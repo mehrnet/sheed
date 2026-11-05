@@ -1,0 +1,18 @@
+[package]
+name = "sheed-master"
+version = "0.1.0"
+description = "Durable master service for sheed"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+muv = { path = "../muv" }
+sheed-billing = { path = "../sheed-billing" }
+sheed-control = { path = "../sheed-control" }
+sheed-store = { path = "../sheed-store" }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["net"] }
+
+[dev-dependencies]
+tempfile = "3"

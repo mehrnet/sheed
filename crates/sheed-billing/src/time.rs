@@ -4,6 +4,8 @@
 //! its own fixed UTC offset stored in 15-minute units. There is no DST: the
 //! minter chooses the offset, and Iran (+03:30) has no DST in any case.
 
+use serde::{Deserialize, Serialize};
+
 /// One 15-minute slot, in seconds.
 pub const SLOT_SECONDS: i64 = 900;
 pub const DAY_SECONDS: i64 = 86_400;
@@ -15,7 +17,7 @@ pub const MAX_TZ_OFFSET_15M: i8 = 56; // +14:00
 /// `days`: Monday = bit 0 ... Sunday = bit 6.
 /// `start_slot` 0..=95, `end_slot` 1..=96, end-exclusive; `start > end` wraps
 /// over midnight and the day bit belongs to the day the window starts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Schedule {
     pub tz_offset_15m: i8,
     pub days: u8,

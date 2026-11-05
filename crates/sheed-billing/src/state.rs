@@ -6,8 +6,11 @@
 //! settle the delta and re-select. There is no per-packet state and no
 //! per-second pricing.
 
+use std::collections::BTreeSet;
+
 use crate::error::BillingError;
 use crate::package::{Amount, GB, Package};
+use crate::snapshot::{PackageSnapshot, SNAPSHOT_VERSION, SubscriptionSnapshot};
 
 /// One activated package.
 #[derive(Debug, Clone)]
@@ -80,6 +83,20 @@ impl PackageState {
 
     fn mark_burned(&mut self) {
         self.burned = true;
+    }
+
+    fn snapshot(&self) -> PackageSnapshot {
+        PackageSnapshot {
+            id: self.id,
+            terms: self.terms.clone(),
+            activated_at: self.activated_at,
+            expires_at: self.expires_at,
+            activation_seq: self.activation_seq,
+            remaining_bytes: self.remaining_bytes,
+            roam_remainder_num: self.roam_remainder_num,
+            burned: self.burned,
+            exhausted: self.exhausted,
+        }
     }
 
     /// Whether this package can be the selected charge at `now`.
@@ -405,6 +422,156 @@ impl Subscription {
     /// Earliest time the selection could change due to time (window/validity).
     pub fn next_event(&self, now: u64) -> Option<u64> {
         self.packages.iter().filter_map(|p| p.next_event(now)).min()
+    }
+
+    pub fn last_event_at(&self) -> u64 {
+        self.last_event_at
+    }
+
+    /// Serialize the exact engine state for persistence.
+    pub fn snapshot(&self) -> SubscriptionSnapshot {
+        SubscriptionSnapshot {
+            version: SNAPSHOT_VERSION,
+            id: self.id,
+            balance_centi: self.balance_centi,
+            last_event_at: self.last_event_at,
+            active_devices: self.active_devices,
+            next_package_id: self.next_package_id,
+            next_activation_seq: self.next_activation_seq,
+            packages: self.packages.iter().map(PackageState::snapshot).collect(),
+        }
+    }
+
+    /// Rebuild the exact engine state from a persisted snapshot.
+    ///
+    /// Every invariant the engine relies on is checked here. Corrupt or
+    /// tampered state is rejected rather than silently normalized, except for
+    /// the one canonical case of a quota package at zero that was persisted
+    /// without the `exhausted` bit.
+    pub fn from_snapshot(snapshot: SubscriptionSnapshot) -> Result<Self, BillingError> {
+        if snapshot.version != SNAPSHOT_VERSION {
+            return Err(BillingError::UnsupportedSnapshotVersion(snapshot.version));
+        }
+
+        let mut packages = Vec::with_capacity(snapshot.packages.len());
+        let mut ids = BTreeSet::new();
+        let mut sequences = BTreeSet::new();
+
+        for package in snapshot.packages {
+            package.terms.validate()?;
+            if !ids.insert(package.id) {
+                return Err(BillingError::InvalidSnapshot("duplicate package id"));
+            }
+            if !sequences.insert(package.activation_seq) {
+                return Err(BillingError::InvalidSnapshot(
+                    "duplicate activation sequence",
+                ));
+            }
+            if package.activated_at > snapshot.last_event_at {
+                return Err(BillingError::InvalidSnapshot(
+                    "package activated after the last event",
+                ));
+            }
+            let seconds = u64::from(package.terms.duration_h) * 3600;
+            let expected = package
+                .activated_at
+                .checked_add(seconds)
+                .ok_or(BillingError::Overflow)?;
+            if package.expires_at != expected {
+                return Err(BillingError::InvalidSnapshot(
+                    "expiry does not match activation plus duration",
+                ));
+            }
+            if package.burned && package.exhausted {
+                return Err(BillingError::InvalidSnapshot(
+                    "package is both burned and exhausted",
+                ));
+            }
+
+            let (remaining_bytes, exhausted) = match package.terms.amount {
+                Amount::Quota { .. } => {
+                    let quota = package
+                        .terms
+                        .quota_bytes()
+                        .expect("quota amount has a quota");
+                    if package.remaining_bytes > quota {
+                        return Err(BillingError::InvalidSnapshot(
+                            "remaining bytes exceed the quota",
+                        ));
+                    }
+                    if package.roam_remainder_num != 0 {
+                        return Err(BillingError::InvalidSnapshot(
+                            "quota package has a roaming remainder",
+                        ));
+                    }
+                    if package.exhausted && package.remaining_bytes > 0 {
+                        return Err(BillingError::InvalidSnapshot(
+                            "exhausted package still has quota",
+                        ));
+                    }
+                    (
+                        package.remaining_bytes,
+                        package.exhausted || package.remaining_bytes == 0,
+                    )
+                }
+                Amount::Roaming { .. } => {
+                    if package.remaining_bytes != 0 {
+                        return Err(BillingError::InvalidSnapshot("roaming pass has a quota"));
+                    }
+                    if package.roam_remainder_num >= GB {
+                        return Err(BillingError::InvalidSnapshot(
+                            "roaming remainder is out of range",
+                        ));
+                    }
+                    if package.exhausted {
+                        return Err(BillingError::InvalidSnapshot(
+                            "roaming pass cannot be exhausted",
+                        ));
+                    }
+                    (0, false)
+                }
+            };
+
+            packages.push(PackageState {
+                id: package.id,
+                terms: package.terms,
+                activated_at: package.activated_at,
+                expires_at: package.expires_at,
+                activation_seq: package.activation_seq,
+                remaining_bytes,
+                roam_remainder_num: package.roam_remainder_num,
+                burned: package.burned,
+                exhausted,
+            });
+        }
+
+        if let Some(max_id) = packages.iter().map(|package| package.id).max()
+            && snapshot.next_package_id <= max_id
+        {
+            return Err(BillingError::InvalidSnapshot(
+                "next_package_id is not ahead of existing packages",
+            ));
+        }
+        if let Some(max_seq) = packages.iter().map(|package| package.activation_seq).max()
+            && snapshot.next_activation_seq <= max_seq
+        {
+            return Err(BillingError::InvalidSnapshot(
+                "next_activation_seq is not ahead of existing packages",
+            ));
+        }
+
+        let mut subscription = Subscription {
+            id: snapshot.id,
+            packages,
+            balance_centi: snapshot.balance_centi,
+            active: None,
+            last_event_at: snapshot.last_event_at,
+            active_devices: snapshot.active_devices,
+            next_package_id: snapshot.next_package_id,
+            next_activation_seq: snapshot.next_activation_seq,
+        };
+        subscription.active = subscription.select(subscription.last_event_at);
+        Ok(subscription)
     }
 }
 

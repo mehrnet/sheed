@@ -201,8 +201,9 @@ bytes.
 
 ## 8. Master registry and time
 
-* The master owns the authoritative `Subscription` ledger (in memory in this
-  milestone; persistence is the next layer).
+* The master owns the authoritative `Subscription` ledger. The pure hub is in
+  memory; the durable service in `sheed-master` write-through persists it to
+  SQLite. See [`persistence.md`](persistence.md).
 * `Registry::apply_report` calls `Subscription::advance(now, bytes)`. The
   ledger never charges more than the package/balance allows; excess is reported
   as `unconsumed` and the report is still acknowledged.
@@ -273,11 +274,16 @@ same way.
 
 ## 12. Non-goals for this milestone
 
-* persistence / crash recovery (next layer);
-* listening sockets, TLS/mTLS, authentication;
+* TLS/mTLS and node authentication (the current TCP helper is explicitly
+  insecure; use a TLS/auth adapter);
+* multi-master / HA and schema migrations beyond v1;
 * data-plane credential provisioning and kernel meter/limiter adapters;
-* panel/HTTP APIs;
+* panel/HTTP APIs and the offline minting CLI;
 * strict balance leases (deliberately rejected; see the billing spec).
+
+Persistence, transactional redemption, and the connection actor are now
+implemented in `sheed-store` / `sheed-master`; see
+[`persistence.md`](persistence.md).
 
 ---
 

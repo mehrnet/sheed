@@ -1,0 +1,17 @@
+[package]
+name = "sheed-store"
+version = "0.1.0"
+description = "SQLite persistence and transactional voucher redemption for sheed"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+muv = { path = "../muv" }
+sheed-billing = { path = "../sheed-billing" }
+postcard = { workspace = true }
+rusqlite = { version = "0.41", default-features = false, features = ["bundled"] }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"

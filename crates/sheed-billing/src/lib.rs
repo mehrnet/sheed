@@ -18,6 +18,7 @@ pub mod error;
 pub mod node;
 pub mod package;
 pub mod redemption;
+pub mod snapshot;
 pub mod state;
 pub mod throttle;
 pub mod time;
@@ -27,8 +28,9 @@ pub use node::{NodeEstimate, NodeReport, SoftSnapshot};
 pub use package::{Amount, CONTRACT_ID, GB, MAX_DURATION_HOURS, ORDER_OPTS_LEN, Package};
 pub use redemption::{
     ClaimedPackage, InMemoryRedemptionStore, MAX_CLAIM_WINDOW_HOURS, ProviderOrder,
-    RedemptionRecord, RedemptionStore, StoreResult, claim,
+    RedemptionRecord, RedemptionStore, StoreResult, VerifiedVoucher, claim, verify_claim,
 };
+pub use snapshot::{PackageSnapshot, SNAPSHOT_VERSION, SubscriptionSnapshot};
 pub use state::{
     ChargeEntry, ChargeReport, PackageState, Subscription, affordable_bytes, roaming_cost,
 };

@@ -458,6 +458,8 @@ warnings`, and `cargo test --workspace --all-targets`.
 
 * `contract_id = 1` is frozen. Any change to the `order_opts` layout or
   semantics requires a new `contract_id`.
+* Durable state uses `SubscriptionSnapshot` schema version 1; see
+  [`persistence.md`](persistence.md).
 * Reserved bits/bytes must stay zero in v1. They are rejected, not ignored.
 * Old tokens remain redeemable only while their contract version is
   implemented. The current implementation supports contract 1 only.

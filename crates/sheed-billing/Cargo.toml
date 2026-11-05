@@ -8,6 +8,7 @@ rust-version.workspace = true
 
 [dependencies]
 muv = { path = "../muv" }
+serde = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]

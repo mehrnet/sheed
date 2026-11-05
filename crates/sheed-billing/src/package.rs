@@ -4,6 +4,8 @@
 //! minter chooses the terms, including priority. The master only validates
 //! ranges and enforces them.
 
+use serde::{Deserialize, Serialize};
+
 use crate::error::BillingError;
 use crate::time::Schedule;
 
@@ -14,7 +16,7 @@ pub const GB: u64 = 1 << 30;
 /// The longest package validity: one year.
 pub const MAX_DURATION_HOURS: u16 = 8760;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Amount {
     /// Prepaid data allowance. `gb` is at least 1.
     Quota { gb: u32 },
@@ -22,7 +24,7 @@ pub enum Amount {
     Roaming { centi_per_gb: u32 },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Package {
     pub amount: Amount,
     /// `None` means 24/7; `Some` restricts consumption to the window.

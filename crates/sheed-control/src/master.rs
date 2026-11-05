@@ -109,6 +109,28 @@ impl Registry {
         Ok(())
     }
 
+    /// Replace or insert a subscription with a known control version. Used by
+    /// the persistence layer when loading the master.
+    pub fn insert_with_version(
+        &mut self,
+        subscription_id: SubscriptionId,
+        subscription: Subscription,
+        version: u64,
+    ) -> Result<(), MasterError> {
+        if subscription.id() != subscription_id {
+            return Err(MasterError::SubscriptionIdMismatch {
+                expected: subscription_id,
+                got: subscription.id(),
+            });
+        }
+        if version == 0 {
+            return Err(MasterError::InvalidSnapshotVersion(version));
+        }
+        self.subscriptions.insert(subscription_id, subscription);
+        self.versions.insert(subscription_id, version);
+        Ok(())
+    }
+
     pub fn contains(&self, subscription_id: SubscriptionId) -> bool {
         self.subscriptions.contains_key(&subscription_id)
     }
@@ -265,13 +287,18 @@ impl Registry {
         Ok(changed)
     }
 
-    /// Advance every subscription to `now`, returning the ones whose visible
-    /// state changed.
+    /// Advance subscriptions whose next event is due at `now`, returning the
+    /// ones whose visible state changed. Subscriptions with no due event are
+    /// left untouched; this keeps a one-second master tick cheap.
     pub fn tick(&mut self, now: u64) -> Vec<SubscriptionId> {
         let ids: Vec<_> = self.subscriptions.keys().copied().collect();
         let mut changed = Vec::new();
         for subscription_id in ids {
-            if self.refresh(subscription_id, now).unwrap_or(false) {
+            let due = self.subscriptions.get(&subscription_id).is_some_and(|sub| {
+                sub.next_event(sub.last_event_at())
+                    .is_some_and(|event| event <= now)
+            });
+            if due && self.refresh(subscription_id, now).unwrap_or(false) {
                 changed.push(subscription_id);
             }
         }
@@ -385,6 +412,7 @@ pub struct MasterHub {
     node_connections: BTreeMap<NodeId, ConnectionId>,
     next_connection_id: ConnectionId,
     last_now: u64,
+    dirty: BTreeSet<SubscriptionId>,
 }
 
 impl MasterHub {
@@ -397,6 +425,7 @@ impl MasterHub {
             node_connections: BTreeMap::new(),
             next_connection_id: 1,
             last_now: 0,
+            dirty: BTreeSet::new(),
         })
     }
 
@@ -413,6 +442,46 @@ impl MasterHub {
     fn clamp_now(&mut self, now: u64) -> u64 {
         self.last_now = self.last_now.max(now);
         self.last_now
+    }
+
+    /// Raise the master clock to at least `now`. Used after loading persisted
+    /// state or after a store transaction applied a later timestamp.
+    pub fn observe_time(&mut self, now: u64) -> u64 {
+        self.clamp_now(now)
+    }
+
+    fn mark_dirty(&mut self, subscription_id: SubscriptionId) {
+        self.dirty.insert(subscription_id);
+    }
+
+    /// Take the set of subscriptions whose durable state changed since the
+    /// last drain. A persistence layer saves these and then clears the set.
+    pub fn take_dirty(&mut self) -> BTreeSet<SubscriptionId> {
+        std::mem::take(&mut self.dirty)
+    }
+
+    /// Restore dirty markers after a failed persistence attempt.
+    pub fn restore_dirty(&mut self, dirty: BTreeSet<SubscriptionId>) {
+        self.dirty.extend(dirty);
+    }
+
+    /// Load a subscription with its persisted control version. Removes it from
+    /// the dirty set because the caller has just read it from durable state.
+    pub fn load_subscription(
+        &mut self,
+        subscription_id: SubscriptionId,
+        subscription: Subscription,
+        control_version: u64,
+    ) -> Result<(), MasterError> {
+        self.registry
+            .insert_with_version(subscription_id, subscription, control_version)?;
+        self.dirty.remove(&subscription_id);
+        Ok(())
+    }
+
+    /// Load an assignment without generating control messages.
+    pub fn load_assignment(&mut self, node_id: NodeId, subscription_id: SubscriptionId) {
+        self.registry.assign(node_id, subscription_id);
     }
 
     pub fn registry(&self) -> &Registry {
@@ -452,7 +521,9 @@ impl MasterHub {
         subscription_id: SubscriptionId,
         subscription: Subscription,
     ) -> Result<(), MasterError> {
-        self.registry.insert(subscription_id, subscription)
+        self.registry.insert(subscription_id, subscription)?;
+        self.mark_dirty(subscription_id);
+        Ok(())
     }
 
     pub fn insert_empty_subscription(
@@ -478,7 +549,9 @@ impl MasterHub {
             return Err(MasterError::TooManySubscriptions { node: node_id });
         }
         self.registry.assign(node_id, subscription_id);
-        let _ = self.registry.refresh(subscription_id, now);
+        if self.registry.refresh(subscription_id, now).unwrap_or(false) {
+            self.mark_dirty(subscription_id);
+        }
         Ok(self.push_assignment(node_id, subscription_id))
     }
 
@@ -511,6 +584,7 @@ impl MasterHub {
     ) -> Result<Vec<(ConnectionId, Message)>, MasterError> {
         let now = self.clamp_now(now);
         self.registry.activate(subscription_id, package, now)?;
+        self.mark_dirty(subscription_id);
         Ok(self.broadcast(subscription_id, now))
     }
 
@@ -522,6 +596,7 @@ impl MasterHub {
     ) -> Result<Vec<(ConnectionId, Message)>, MasterError> {
         let now = self.clamp_now(now);
         self.registry.credit(subscription_id, centi, now)?;
+        self.mark_dirty(subscription_id);
         Ok(self.broadcast(subscription_id, now))
     }
 
@@ -532,7 +607,9 @@ impl MasterHub {
         now: u64,
     ) -> Result<Vec<(ConnectionId, Message)>, MasterError> {
         let now = self.clamp_now(now);
-        self.registry.burn(subscription_id, package_id, now)?;
+        if self.registry.burn(subscription_id, package_id, now)? {
+            self.mark_dirty(subscription_id);
+        }
         Ok(self.broadcast(subscription_id, now))
     }
 
@@ -545,6 +622,7 @@ impl MasterHub {
         let now = self.clamp_now(now);
         self.registry
             .set_active_devices(subscription_id, devices, now)?;
+        self.mark_dirty(subscription_id);
         Ok(self.broadcast(subscription_id, now))
     }
 
@@ -556,7 +634,9 @@ impl MasterHub {
         now: u64,
     ) -> Vec<(ConnectionId, Message)> {
         let now = self.clamp_now(now);
-        let _ = self.registry.refresh(subscription_id, now);
+        if self.registry.refresh(subscription_id, now).unwrap_or(false) {
+            self.mark_dirty(subscription_id);
+        }
         self.snapshots_for([subscription_id])
     }
 
@@ -592,6 +672,9 @@ impl MasterHub {
     pub fn tick(&mut self, now: u64) -> Vec<(ConnectionId, Message)> {
         let now = self.clamp_now(now);
         let changed = self.registry.tick(now);
+        for subscription_id in &changed {
+            self.mark_dirty(*subscription_id);
+        }
         self.snapshots_for(changed)
     }
 
@@ -729,7 +812,11 @@ impl MasterHub {
                 entry.bytes,
                 now,
             ) {
-                Ok(ReportOutcome::Applied { .. } | ReportOutcome::Duplicate { .. }) => {
+                Ok(ReportOutcome::Applied { .. }) => {
+                    affected.insert(entry.subscription_id);
+                    self.mark_dirty(entry.subscription_id);
+                }
+                Ok(ReportOutcome::Duplicate { .. }) => {
                     affected.insert(entry.subscription_id);
                 }
                 Err(MasterError::SequenceGap { expected, .. }) => {
@@ -871,6 +958,8 @@ pub enum MasterError {
     UnknownSubscription(SubscriptionId),
     #[error("subscription {0} already exists")]
     DuplicateSubscription(SubscriptionId),
+    #[error("invalid persisted snapshot version {0}")]
+    InvalidSnapshotVersion(u64),
     #[error("subscription id mismatch: expected {expected}, got {got}")]
     SubscriptionIdMismatch {
         expected: SubscriptionId,
@@ -1175,6 +1264,26 @@ mod tests {
         let snapshot = snapshot_for(&out, conn, SUB).unwrap();
         assert!(!snapshot.enabled);
         assert_eq!(snapshot.remaining_bytes, 0);
+    }
+
+    #[test]
+    fn tick_before_the_next_event_does_not_bump_the_version() {
+        let mut hub = hub();
+        hub.insert_empty_subscription(SUB).unwrap();
+        hub.activate(SUB, nightly(10, 720, 0), T0).unwrap();
+        hub.assign(NODE_A, SUB, T0).unwrap();
+        let conn = hub.connect();
+        let _ = hub.handle(conn, hello(NODE_A, EPOCH), T0);
+        let version = hub.registry().version(SUB).unwrap();
+
+        let out = hub.tick(T0 + 1);
+        assert!(out.is_empty());
+        assert_eq!(hub.registry().version(SUB), Some(version));
+
+        let open = T0 + 14 * 3600 + 1800;
+        let out = hub.tick(open);
+        assert!(!out.is_empty());
+        assert!(hub.registry().version(SUB).unwrap() > version);
     }
 
     #[test]

@@ -29,4 +29,8 @@ pub enum BillingError {
     ClockWentBackwards,
     #[error("invalid throttle tier (zero/duplicate threshold or non-monotonic rate)")]
     InvalidThrottleTier,
+    #[error("unsupported subscription snapshot version {0}")]
+    UnsupportedSnapshotVersion(u16),
+    #[error("invalid subscription snapshot: {0}")]
+    InvalidSnapshot(&'static str),
 }

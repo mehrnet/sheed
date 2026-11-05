@@ -90,6 +90,51 @@ impl RedemptionStore for InMemoryRedemptionStore {
     }
 }
 
+/// A cryptographically authenticated voucher with its decoded package.
+///
+/// Time is **not** checked here: an already-redeemed voucher must remain
+/// idempotent after its claim window. Call [`VerifiedVoucher::verify_time`]
+/// before creating a new claim.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedVoucher {
+    pub package: Package,
+    pub provider_id: u16,
+    pub product_id: u16,
+    pub order_id: u32,
+    pub token: [u8; muv::TOKEN_LEN],
+    payload: VoucherPayload,
+}
+
+impl VerifiedVoucher {
+    pub fn order(&self) -> ProviderOrder {
+        ProviderOrder {
+            provider_id: self.provider_id,
+            order_id: self.order_id,
+        }
+    }
+
+    pub fn verify_time(&self, now: u64) -> Result<(), BillingError> {
+        muv::verify_payload_time(&self.payload, now)?;
+        Ok(())
+    }
+}
+
+/// Authenticate and decode a voucher without enforcing its claim window.
+pub fn verify_claim(key: &muv::MasterKey, token: &str) -> Result<VerifiedVoucher, BillingError> {
+    let payload: VoucherPayload = muv::verify(key, token)?;
+    validate_payload(&payload)?;
+    let package = Package::decode(payload.contract_id, &payload.order_opts)?;
+    let token = token_bytes(token)?;
+    Ok(VerifiedVoucher {
+        package,
+        provider_id: payload.provider_id,
+        product_id: payload.product_id,
+        order_id: payload.order_id,
+        token,
+        payload,
+    })
+}
+
 /// The package a valid token grants, plus the redemption result.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClaimedPackage {
@@ -118,67 +163,54 @@ pub fn claim<S: RedemptionStore + ?Sized>(
     now: u64,
     subscription_id: u64,
 ) -> Result<ClaimedPackage, BillingError> {
-    // Decrypt/authenticate first. This does not enforce time, so the master
-    // can find the existing record for a spent voucher whose claim window has
-    // since elapsed.
-    let payload: VoucherPayload = muv::verify(key, token)?;
-    validate_payload(&payload)?;
-    let package = Package::decode(payload.contract_id, &payload.order_opts)?;
-    let token_bytes = token_bytes(token)?;
-    let order = ProviderOrder {
-        provider_id: payload.provider_id,
-        order_id: payload.order_id,
-    };
+    let verified = verify_claim(key, token)?;
+    let order = verified.order();
 
     // Fast idempotent replay path.
     if let Some(existing) = store.get(&order) {
-        return reconcile(existing, &payload, token_bytes, subscription_id, package);
+        return reconcile(existing, &verified, subscription_id);
     }
 
     // A new claim must be inside its claim window and not unreasonably far in
     // the future.
-    muv::verify_payload_time(&payload, now)?;
+    verified.verify_time(now)?;
 
     let record = RedemptionRecord {
         key: order,
         subscription_id,
-        token: token_bytes,
+        token: verified.token,
         redeemed_at: now,
     };
 
     match store.insert_if_absent(record) {
         StoreResult::Inserted => Ok(ClaimedPackage {
-            package,
-            provider_id: payload.provider_id,
-            product_id: payload.product_id,
-            order_id: payload.order_id,
+            package: verified.package,
+            provider_id: verified.provider_id,
+            product_id: verified.product_id,
+            order_id: verified.order_id,
             already_redeemed: false,
         }),
         // Another claim won the race between `get` and `insert`.
-        StoreResult::Existing(existing) => {
-            reconcile(existing, &payload, token_bytes, subscription_id, package)
-        }
+        StoreResult::Existing(existing) => reconcile(existing, &verified, subscription_id),
     }
 }
 
 fn reconcile(
     existing: RedemptionRecord,
-    payload: &VoucherPayload,
-    token_bytes: [u8; muv::TOKEN_LEN],
+    verified: &VerifiedVoucher,
     subscription_id: u64,
-    package: Package,
 ) -> Result<ClaimedPackage, BillingError> {
-    if existing.token != token_bytes {
+    if existing.token != verified.token {
         return Err(BillingError::TokenMismatch);
     }
     if existing.subscription_id != subscription_id {
         return Err(BillingError::RedeemedElsewhere);
     }
     Ok(ClaimedPackage {
-        package,
-        provider_id: payload.provider_id,
-        product_id: payload.product_id,
-        order_id: payload.order_id,
+        package: verified.package.clone(),
+        provider_id: verified.provider_id,
+        product_id: verified.product_id,
+        order_id: verified.order_id,
         already_redeemed: true,
     })
 }

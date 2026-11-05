@@ -15,6 +15,8 @@ code: the **billing engine** and the **voucher token** implementation.
 | [`crates/muv`](crates/muv) | `muv` voucher envelope: 512-bit AES-256-SIV key, 31-byte payload, 47-byte ciphertext, exactly 64 Base62 characters. |
 | [`crates/sheed-billing`](crates/sheed-billing) | Pure, deterministic package selection, calendar windows, quota/roaming consumption, balance, burn, throttling, redemption, and soft multi-node accounting. |
 | [`crates/sheed-control`](crates/sheed-control) | Node↔master control protocol, sequenced usage reports, snapshots/acks, resync, master hub, and the node poll loop. |
+| [`crates/sheed-store`](crates/sheed-store) | SQLite WAL persistence, exact subscription snapshots, assignments, and atomic voucher redemption. |
+| [`crates/sheed-master`](crates/sheed-master) | Durable master service, write-through ledger persistence, and connection actor/server. |
 
 The billing crate uses no wall clock, network, or database. Callers pass Unix
 timestamps and byte deltas; the engine returns charges, balance changes, and
@@ -26,9 +28,11 @@ the next decision boundary.
 * `sheed-billing`: complete core, with unit, integration, property, oracle,
   concurrency, and redemption-flow tests.
 * `sheed-control`: protocol v1, pure node/master state machines, tokio framing
-  and node poll loop, with end-to-end simulation tests. Master persistence,
-  the listening TLS server, auth, and data-plane adapters are **not** in this
-  repository yet.
+  and node poll loop, with end-to-end simulation tests.
+* `sheed-store` + `sheed-master`: SQLite-backed durable master, transactional
+  redemption, restart-safe subscription state, and a connection actor. The TCP
+  listener is explicitly **insecure**; TLS/auth, the panel/HTTP surface, and
+  data-plane adapters are **not** in this repository yet.
 
 The frozen semantics — token layout, `order_opts` v1, priority order, schedule
 rules, roaming rounding, and soft-accounting rules — are in
@@ -83,8 +87,11 @@ crates/sheed-control/       control protocol + poll loop
   src/master.rs             master hub, ledger registry, snapshots
   src/runtime.rs            async node poll loop
   tests/                    protocol properties + node/master simulation
+crates/sheed-store/         SQLite persistence + atomic redemption
+crates/sheed-master/        durable service + connection actor/server
 docs/billing.md             normative billing specification
 docs/control-protocol.md    normative control protocol
+docs/persistence.md         durable master, schema, transactions, server
 ```
 
 ## License
