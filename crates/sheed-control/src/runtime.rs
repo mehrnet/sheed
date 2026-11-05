@@ -1,0 +1,281 @@
+//! Tokio adapter for the node poll loop.
+//!
+//! The session state machine is synchronous. This module owns the socket
+//! halves, a timer, and a reader task. The reader task is separate so a tick
+//! can never cancel a partially-read frame (a classic `select!` + `read_exact`
+//! corruption bug).
+
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::mpsc;
+use tokio::time::MissedTickBehavior;
+
+use crate::frame::{read_message, write_message};
+use crate::node::{Meter, NodeError, NodeSession, ThrottleSink};
+use crate::protocol::{Message, ProtocolError};
+
+/// Current Unix time in milliseconds.
+pub fn unix_time_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .try_into()
+        .unwrap_or(u64::MAX)
+}
+
+/// Run one node control connection until EOF or an error.
+///
+/// The caller is responsible for calling [`NodeSession::begin_session`] with a
+/// new epoch before each reconnect. On return, the caller may reconnect with a
+/// backoff; the session keeps unreported usage and the last throttle state.
+pub async fn run_node_connection<S, M, T>(
+    stream: S,
+    session: &mut NodeSession,
+    meter: &mut M,
+    sink: &mut T,
+) -> Result<(), NodeError>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    M: Meter + Send + 'static,
+    T: ThrottleSink + Send + 'static,
+{
+    let (mut reader, mut writer) = tokio::io::split(stream);
+    let max_frame_bytes = session.max_frame_bytes();
+
+    write_message(&mut writer, &session.hello(), max_frame_bytes).await?;
+
+    let (incoming_tx, mut incoming_rx) = mpsc::channel::<Result<Message, ProtocolError>>(64);
+    let reader_task = tokio::spawn(async move {
+        loop {
+            match read_message(&mut reader, max_frame_bytes).await {
+                Ok(Some(message)) => {
+                    if incoming_tx.send(Ok(message)).await.is_err() {
+                        break;
+                    }
+                }
+                Ok(None) => break,
+                Err(error) => {
+                    let _ = incoming_tx.send(Err(error)).await;
+                    break;
+                }
+            }
+        }
+    });
+
+    let tick_interval = Duration::from_millis(u64::from(session.tick_interval_ms()));
+    let mut ticker = tokio::time::interval(tick_interval);
+    ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
+
+    let result = async {
+        loop {
+            tokio::select! {
+                incoming = incoming_rx.recv() => match incoming {
+                    Some(Ok(message)) => {
+                        let now_ms = unix_time_ms();
+                        let out = session.on_message(message, now_ms, meter, sink)?;
+                        for message in out {
+                            write_message(&mut writer, &message, max_frame_bytes).await?;
+                        }
+                    }
+                    Some(Err(error)) => return Err(NodeError::Protocol(error)),
+                    None => return Ok(()),
+                },
+                _ = ticker.tick() => {
+                    let now_ms = unix_time_ms();
+                    let out = session.on_tick(now_ms, meter, sink);
+                    for message in out {
+                        write_message(&mut writer, &message, max_frame_bytes).await?;
+                    }
+                }
+            }
+        }
+    }
+    .await;
+
+    reader_task.abort();
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use sheed_billing::{ThrottlePolicy, ThrottleTier};
+    use tokio::time::timeout;
+
+    use super::*;
+    use crate::frame::read_message;
+    use crate::node::{Meter, NodeConfig, ThrottleSink};
+    use crate::protocol::{Assign, Heartbeat, Message, PROTOCOL_VERSION, Snapshot, Welcome};
+
+    #[derive(Clone)]
+    struct AtomicMeter(Arc<AtomicU64>);
+
+    impl Meter for AtomicMeter {
+        fn sample(&mut self, _subscription_id: u64) -> u64 {
+            self.0.load(Ordering::Relaxed)
+        }
+    }
+
+    #[derive(Clone)]
+    struct RecordingSink(Arc<Mutex<(u64, bool)>>);
+
+    impl ThrottleSink for RecordingSink {
+        fn apply(&mut self, _subscription_id: u64, rate_bps: u64, enabled: bool) {
+            *self.0.lock().unwrap() = (rate_bps, enabled);
+        }
+    }
+
+    fn config() -> NodeConfig {
+        let mut config = NodeConfig::new(1);
+        config.report_interval_ms = 100;
+        config.heartbeat_interval_ms = 1_000;
+        config.tick_interval_ms = 10;
+        config.throttle_policy = ThrottlePolicy::new(
+            1_000,
+            vec![
+                ThrottleTier {
+                    remaining_at_most_bytes: 10,
+                    rate_bps: 10,
+                },
+                ThrottleTier {
+                    remaining_at_most_bytes: 100,
+                    rate_bps: 100,
+                },
+            ],
+        )
+        .unwrap();
+        config
+    }
+
+    #[tokio::test]
+    async fn hello_then_report_over_a_stream() {
+        let (node_side, mut master_side) = tokio::io::duplex(64 * 1024);
+        let meter = AtomicMeter(Arc::new(AtomicU64::new(0)));
+        let sink = RecordingSink(Arc::new(Mutex::new((0, false))));
+        let session = NodeSession::new(config(), 7).unwrap();
+
+        let node_meter = meter.clone();
+        let node_sink = sink.clone();
+        let node_task = tokio::spawn(async move {
+            let mut session = session;
+            let mut meter = node_meter;
+            let mut sink = node_sink;
+            run_node_connection(node_side, &mut session, &mut meter, &mut sink).await
+        });
+
+        let hello = timeout(
+            Duration::from_secs(2),
+            read_message(&mut master_side, 1 << 20),
+        )
+        .await
+        .expect("hello timed out")
+        .unwrap()
+        .unwrap();
+        let Message::Hello(hello) = hello else {
+            panic!("expected Hello, got {hello:?}");
+        };
+        assert_eq!(hello.node_id, 1);
+        assert_eq!(hello.epoch, 7);
+        assert_eq!(hello.protocol_version, PROTOCOL_VERSION);
+
+        write_message(
+            &mut master_side,
+            &Message::Welcome(Welcome {
+                protocol_version: PROTOCOL_VERSION,
+                node_id: 1,
+                epoch: 7,
+                master_time: 1_800_000_000,
+                report_interval_ms: 100,
+                heartbeat_interval_ms: 1_000,
+            }),
+            1 << 20,
+        )
+        .await
+        .unwrap();
+        write_message(
+            &mut master_side,
+            &Message::Assign(Assign {
+                subscription_id: 42,
+            }),
+            1 << 20,
+        )
+        .await
+        .unwrap();
+        write_message(
+            &mut master_side,
+            &Message::Snapshot(Snapshot {
+                subscription_id: 42,
+                epoch: 7,
+                version: 1,
+                remaining_bytes: 1_000,
+                acked_report_seq: 0,
+                enabled: true,
+            }),
+            1 << 20,
+        )
+        .await
+        .unwrap();
+
+        // Give the node time to process Assign/Snapshot before moving the
+        // meter, so the assignment baseline is zero.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        meter.0.store(100, Ordering::Relaxed);
+
+        let report = timeout(Duration::from_secs(3), async {
+            loop {
+                match read_message(&mut master_side, 1 << 20)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                {
+                    Message::Report(report) => return report,
+                    Message::Heartbeat(Heartbeat { .. }) => continue,
+                    other => panic!("unexpected message: {other:?}"),
+                }
+            }
+        })
+        .await
+        .expect("report timed out");
+        assert_eq!(report.epoch, 7);
+        assert_eq!(report.entries.len(), 1);
+        assert_eq!(report.entries[0].subscription_id, 42);
+        assert_eq!(report.entries[0].seq, 1);
+        assert_eq!(report.entries[0].bytes, 100);
+
+        let (rate, enabled) = *sink.0.lock().unwrap();
+        assert!(enabled);
+        assert_eq!(rate, 1_000);
+
+        write_message(
+            &mut master_side,
+            &Message::Snapshot(Snapshot {
+                subscription_id: 42,
+                epoch: 7,
+                version: 2,
+                remaining_bytes: 900,
+                acked_report_seq: 1,
+                enabled: true,
+            }),
+            1 << 20,
+        )
+        .await
+        .unwrap();
+
+        // Let the node process the ack, then end the connection.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        node_task.abort();
+        drop(master_side);
+    }
+
+    #[test]
+    fn unix_time_is_plausible() {
+        // 2020-01-01 .. 2100-01-01 in milliseconds.
+        let now = unix_time_ms();
+        assert!(now > 1_577_836_800_000);
+        assert!(now < 4_102_444_800_000);
+    }
+}

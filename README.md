@@ -14,6 +14,7 @@ code: the **billing engine** and the **voucher token** implementation.
 |---|---|
 | [`crates/muv`](crates/muv) | `muv` voucher envelope: 512-bit AES-256-SIV key, 31-byte payload, 47-byte ciphertext, exactly 64 Base62 characters. |
 | [`crates/sheed-billing`](crates/sheed-billing) | Pure, deterministic package selection, calendar windows, quota/roaming consumption, balance, burn, throttling, redemption, and soft multi-node accounting. |
+| [`crates/sheed-control`](crates/sheed-control) | Node↔master control protocol, sequenced usage reports, snapshots/acks, resync, master hub, and the node poll loop. |
 
 The billing crate uses no wall clock, network, or database. Callers pass Unix
 timestamps and byte deltas; the engine returns charges, balance changes, and
@@ -24,13 +25,16 @@ the next decision boundary.
 * `muv`: complete, byte-for-byte compatible with the reference vector.
 * `sheed-billing`: complete core, with unit, integration, property, oracle,
   concurrency, and redemption-flow tests.
-* Panel, persistence, HTTP, and node data-plane integration are **not** in this
+* `sheed-control`: protocol v1, pure node/master state machines, tokio framing
+  and node poll loop, with end-to-end simulation tests. Master persistence,
+  the listening TLS server, auth, and data-plane adapters are **not** in this
   repository yet.
 
 The frozen semantics — token layout, `order_opts` v1, priority order, schedule
 rules, roaming rounding, and soft-accounting rules — are in
-[`docs/billing.md`](docs/billing.md). Read that before changing anything in the
-accounting path.
+[`docs/billing.md`](docs/billing.md). The node/master wire contract is in
+[`docs/control-protocol.md`](docs/control-protocol.md). Read both before
+changing the accounting or control path.
 
 ## Quick start
 
@@ -72,7 +76,15 @@ crates/sheed-billing/       billing core
   src/throttle.rs           near-exhaustion rate tiers
   src/node.rs               per-node soft snapshot accounting
   tests/                    integration, property, oracle, flow tests
-docs/billing.md             normative specification
+crates/sheed-control/       control protocol + poll loop
+  src/protocol.rs           versioned postcard messages
+  src/frame.rs              length-prefixed tokio framing
+  src/node.rs               node session, meter sampling, throttling
+  src/master.rs             master hub, ledger registry, snapshots
+  src/runtime.rs            async node poll loop
+  tests/                    protocol properties + node/master simulation
+docs/billing.md             normative billing specification
+docs/control-protocol.md    normative control protocol
 ```
 
 ## License

@@ -1,0 +1,296 @@
+# sheed control protocol — v1
+
+Status: **implemented in `crates/sheed-control`**. This document is normative
+for the node↔master control stream. Billing semantics remain in
+[`billing.md`](billing.md).
+
+The protocol carries only control and accounting data. It does not carry
+WireGuard/VLESS credentials or user traffic.
+
+---
+
+## 1. Roles and transport
+
+* Nodes connect **outbound** to the master. This works through NAT and keeps
+  the master from needing a route to every node.
+* One ordered, reliable byte stream per connection. TLS/TCP or a QUIC stream
+  are both suitable. The framing and state machine are transport-agnostic.
+* The transport must authenticate the node (mTLS or a bearer token) and bind
+  the connection to a `node_id`. That layer is not part of this crate yet.
+* Messages are versioned by `Hello`/`Welcome` (`PROTOCOL_VERSION = 1`). An
+  incompatible schema change bumps the version.
+
+---
+
+## 2. Framing and encoding
+
+```text
+frame := u32_be(payload_len) || postcard(Message)
+```
+
+* `payload_len` must be non-zero and at most **1 MiB** (`MAX_FRAME_BYTES`).
+* A clean EOF between frames is `Ok(None)`; EOF in the middle of a frame is an
+  error.
+* Collections are bounded: at most **4096** report entries per message
+  (`MAX_REPORTS_PER_MESSAGE`). Diagnostic strings are at most **256** bytes.
+* `postcard` is deterministic and compact. The enum variant index is part of
+  the payload; the version gate in `Hello`/`Welcome` protects compatibility.
+
+The tokio adapter uses a dedicated reader task, so a timer tick can never
+cancel a partially-read frame.
+
+---
+
+## 3. Message summary
+
+| Message | Direction | Purpose |
+|---|---|---|
+| `Hello` | node → master | Protocol version, node id, connection epoch, software version. |
+| `Welcome` | master → node | Accepts the session, echoes the epoch, sets report/heartbeat intervals and master time. |
+| `Assign` | master → node | The node now meters this subscription. Followed by a `Snapshot`. |
+| `AssignmentsComplete` | master → node | End of the initial assignment replay; remove any local subscription that was not re-assigned. |
+| `Unassign` | master → node | Stop metering; the data-plane adapter should tear down. |
+| `Snapshot` | master → node | Authoritative remaining bytes, version, per-node ack, enabled flag. |
+| `Report` | node → master | Batched `(subscription, seq, bytes)` usage. |
+| `Heartbeat` | node → master | Liveness + epoch. |
+| `HeartbeatAck` | master → node | Echoes the nonce and master time. |
+| `Resync` | master → node | The report sequence has a gap; drop acknowledged reports and resend the rest. |
+| `Error` | both | Code + diagnostic; the transport may close the connection. |
+
+`ConnectionId` is a server-local routing handle; it never appears on the wire.
+
+---
+
+## 4. Session lifecycle
+
+1. Node opens a connection and sends `Hello { version, node_id, epoch,
+   software_version }`. A new `epoch` is generated for **every connection
+   attempt**.
+2. Master validates the version, replaces any older connection for the same
+   `node_id` (the old connection receives an `Error`), resets that node's ack
+   counters, and replies `Welcome`.
+3. Master sends `Assign` + `Snapshot` for every subscription assigned to the
+   node, then `AssignmentsComplete`.
+4. Node marks every existing local subscription unconfirmed on `Welcome`;
+   each `Assign` confirms one. On `AssignmentsComplete` it removes the rest
+   (applying rate 0). This cleans up subscriptions that were unassigned while
+   the node was offline.
+5. Node samples its meter baseline on `Assign` and applies `Snapshot`:
+   `rate = policy.rate_for(remaining)` when `enabled`, else `0`.
+6. Node's poll loop samples meters on every tick, records usage, applies
+   throttle changes immediately, and sends `Report` every report interval plus
+   `Heartbeat` every heartbeat interval.
+7. Master applies reports to the authoritative ledger and broadcasts fresh
+   snapshots.
+8. On disconnect, the node keeps its session object, calls `begin_session(new
+   epoch)`, and reconnects. In-flight reports are dropped; unreported usage is
+   kept. The master's fresh snapshot is authoritative.
+9. The node uses exponential backoff between reconnect attempts (runtime
+   concern; the state machine only requires a new epoch per attempt).
+
+### Why a new epoch per connection?
+
+The master can reset per-node ack state without a persistent session table.
+Any late message from the old connection is rejected by the epoch check.
+
+**Bounded trade-off:** reports sent but not acknowledged before a disconnect
+are dropped. If the master had applied them, the new snapshot already reflects
+them; if not, those bytes are not charged. This is a bounded **undercharge**
+(one report interval), never a double charge. Unreported usage continues under
+the new epoch.
+
+---
+
+## 5. Reports and sequencing
+
+* A report sequence is scoped to `(node_id, epoch, subscription_id)` and
+  starts at **1**.
+* The master applies only `acked + 1`.
+  * `seq <= acked` → duplicate, ignored, re-acknowledged with a snapshot.
+  * `seq > acked + 1` → `Resync { acked_report_seq: acked }`.
+* A `Report` may contain several subscriptions and several strictly increasing
+  entries for the same subscription.
+* Zero-byte reports are not sent.
+* A report changes the ledger (or at least the ack). The master broadcasts the
+  new snapshot to **every assigned node**, not just the reporter, so stale
+  local views converge.
+* A duplicate report does not re-charge. It may produce an ack-only snapshot
+  with the same ledger version and a higher ack.
+
+### Resync
+
+On `Resync`:
+
+1. Drop in-flight reports with `seq <= acked_report_seq`.
+2. Keep later reports and resend them in order.
+3. Advance the local sequence past the ack.
+4. If there is a hole (a report was lost before it could be sent), drop the
+   later reports rather than charge out of order. This is a bounded
+   undercharge and never an overcharge.
+
+---
+
+## 6. Snapshots
+
+```rust
+Snapshot {
+    subscription_id,
+    epoch,
+    version,            // monotonic per subscription
+    remaining_bytes,    // zero when blocked/closed/exhausted
+    acked_report_seq,   // per (node, epoch, subscription)
+    enabled,            // an eligible package exists
+}
+```
+
+Rules:
+
+* `remaining_bytes == 0` or `enabled == false` → the node applies rate 0.
+* Older versions are ignored.
+* An **equal** version is ignored unless it advances `acked_report_seq`; an
+  ack-only update clears acknowledged in-flight reports but does not change
+  the remaining estimate.
+* A regressing ack is ignored.
+* A snapshot from another epoch is rejected (the runtime disconnects/reconnects).
+* The master is authoritative. The node never adds bytes that the master did
+  not send.
+
+`version` is bumped on:
+
+* package activation, burn, credit, device-count changes;
+* a report that moves the ledger;
+* a window/validity transition that changes the active package or remaining.
+
+`acked_report_seq` is per node and per epoch; it is not a global watermark.
+
+---
+
+## 7. Poll loop and throttling
+
+`NodeSession::on_tick(now_ms, meter, sink)` is the poll loop:
+
+1. Sample every assigned subscription's cumulative meter.
+2. `delta = sample - last_sample`; if the counter reset, delta is 0 and the
+   baseline resets.
+3. `estimate.record_usage(delta)`.
+4. Recompute `rate = policy.rate_for(estimate.estimated_remaining())` when
+   enabled, else 0.
+5. Apply the rate through `ThrottleSink` if it changed.
+6. Every report interval, move each non-zero `unreported` counter into a
+   sequenced report; the bytes remain in the local estimate until acknowledged.
+7. Every heartbeat interval, emit `Heartbeat`.
+
+Sampling continues while unregistered, so a control-plane outage does not lose
+usage.
+
+Defaults and bounds:
+
+| Setting | Default | Bounds |
+|---|---|---|
+| `report_interval_ms` | 10 000 | 100 ..= 300 000 |
+| `heartbeat_interval_ms` | 30 000 | 1 000 ..= 300 000 |
+| `tick_interval_ms` | 500 | 1 ..= report interval |
+
+The master's `Welcome` may override the intervals; the node clamps them.
+
+Throttling is advisory to the node's kernel meter. The node's `ThrottlePolicy`
+is local; different nodes may apply different rate tables to the same remaining
+bytes.
+
+---
+
+## 8. Master registry and time
+
+* The master owns the authoritative `Subscription` ledger (in memory in this
+  milestone; persistence is the next layer).
+* `Registry::apply_report` calls `Subscription::advance(now, bytes)`. The
+  ledger never charges more than the package/balance allows; excess is reported
+  as `unconsumed` and the report is still acknowledged.
+* `Registry::tick(now)` advances every subscription to `now` with zero bytes
+  and bumps versions for visible changes. The runtime calls it at
+  `next_deadline(now)` and periodically as a safety net.
+* The hub clamps its clock monotonically (`now = max(last_now, now)`). A
+  backwards NTP step cannot rewind a subscription.
+* On window open/close and validity expiry, the hub broadcasts new snapshots to
+  every assigned, connected node.
+
+The ledger's time attribution rule is the same as the billing spec: bytes in a
+report belong to the selection at the start of the report interval. Nodes
+should report frequently; crossing a window boundary with a large batch
+attributes the batch to the old selection and is bounded by one report
+interval.
+
+---
+
+## 9. Assignment and teardown
+
+* `Assign` is billing-level only. Data-plane credentials are provisioned by a
+  separate adapter/configuration path.
+* `Unassign` removes the node's ack state immediately. The master should drain
+  gracefully: stop new traffic, let the node send its final report, then
+  unassign. The current node implementation removes the subscription and
+  applies rate 0 on `Unassign`; any later report is rejected as
+  `UnknownSubscription`.
+* Assignments survive node disconnects; they are replayed on the next `Hello`.
+* The replay is bracketed by `Welcome` and `AssignmentsComplete`. A node that
+  reconnects after an administrative unassignment removes the stale local
+  subscription instead of reporting into `UnknownSubscription` forever.
+
+---
+
+## 10. Errors and failure handling
+
+| Code | Meaning |
+|---|---|
+| `ProtocolVersion` | The peer's protocol version is not supported. |
+| `NotRegistered` | A non-`Hello` message arrived before `Welcome`. |
+| `UnknownSubscription` | Report for a subscription not assigned to this node. |
+| `StaleEpoch` | Message belongs to a previous connection attempt. |
+| `UnexpectedMessage` | Message direction/state is invalid. |
+| `SequenceGap` | See `Resync`. |
+| `InvalidMessage` | Semantic limits violated (report count, string length). |
+| `Internal` | Master-side ledger/clock failure; the node should reconnect. |
+
+A node receiving `Error` returns `NodeError::Remote`; the runtime closes and
+reconnects with backoff. A connection that hits a frame/IO error is treated the
+same way.
+
+---
+
+## 11. Security and trust
+
+* The transport must authenticate the node and protect the stream. The
+  protocol itself has no authentication; `node_id` is only trusted because the
+  transport says so.
+* The master trusts the node's byte reports. A compromised node can
+  under-report (revenue loss) or over-report its own usage (self-harm); it
+  cannot make the master charge another subscription or exceed the ledger.
+* Snapshot/ack messages are master→node only. A node cannot grant itself bytes.
+* Frame and collection limits bound decode work. The transport should also
+  apply connection rate limits and idle timeouts.
+
+---
+
+## 12. Non-goals for this milestone
+
+* persistence / crash recovery (next layer);
+* listening sockets, TLS/mTLS, authentication;
+* data-plane credential provisioning and kernel meter/limiter adapters;
+* panel/HTTP APIs;
+* strict balance leases (deliberately rejected; see the billing spec).
+
+---
+
+## 13. Test matrix
+
+| Area | Tests |
+|---|---|
+| Postcard roundtrip, semantic limits, garbage decode | `src/protocol.rs`, `tests/properties.rs` |
+| Frame roundtrip, EOF, truncation, oversize | `src/frame.rs` |
+| Node setup, baseline, throttle, reports, acks, resync, reconnect | `src/node.rs` |
+| Master registration, assignment, reports, duplicates, gaps, overdraw, windows, reconnect | `src/master.rs` |
+| Node↔master simulation | `tests/e2e.rs` |
+| Async stream poll loop | `src/runtime.rs` |
+
+CI runs `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D
+warnings`, and `cargo test --workspace --all-targets`.

@@ -1,0 +1,1081 @@
+//! Node-side session state and poll loop.
+//!
+//! This module is deliberately synchronous and transport-free. The runtime
+//! calls [`NodeSession::on_tick`] on a timer and [`NodeSession::on_message`]
+//! for decoded frames. All timing is passed in milliseconds, so tests can
+//! drive days of behavior instantly.
+
+use std::collections::BTreeMap;
+
+use sheed_billing::{NodeEstimate, SoftSnapshot, ThrottlePolicy};
+
+use crate::protocol::{
+    Assign, ErrorCode, ErrorMessage, Heartbeat, HeartbeatAck, Hello, MAX_FRAME_BYTES,
+    MAX_STRING_BYTES, Message, NodeId, PROTOCOL_VERSION, Report, ReportEntry, Resync, SessionEpoch,
+    Snapshot, SubscriptionId, Unassign, Welcome,
+};
+
+pub const MIN_REPORT_INTERVAL_MS: u32 = 100;
+pub const MAX_REPORT_INTERVAL_MS: u32 = 300_000;
+pub const MIN_HEARTBEAT_INTERVAL_MS: u32 = 1_000;
+pub const MAX_HEARTBEAT_INTERVAL_MS: u32 = 300_000;
+pub const DEFAULT_REPORT_INTERVAL_MS: u32 = 10_000;
+pub const DEFAULT_HEARTBEAT_INTERVAL_MS: u32 = 30_000;
+pub const DEFAULT_TICK_INTERVAL_MS: u32 = 500;
+
+/// Handler for the node's cumulative kernel meter.
+pub trait Meter {
+    /// Cumulative bytes passed for `subscription_id`. The value must be
+    /// monotonic; if it decreases (counter reset), the node treats the delta
+    /// as zero and resets its baseline.
+    fn sample(&mut self, subscription_id: SubscriptionId) -> u64;
+}
+
+/// Handler for the node's kernel rate limiter.
+pub trait ThrottleSink {
+    /// Apply `rate_bps` to the subscription. `enabled == false` or
+    /// `rate_bps == 0` both mean "block".
+    fn apply(&mut self, subscription_id: SubscriptionId, rate_bps: u64, enabled: bool);
+}
+
+#[derive(Debug, Default)]
+pub struct NoopMeter;
+
+impl Meter for NoopMeter {
+    fn sample(&mut self, _subscription_id: SubscriptionId) -> u64 {
+        0
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct NoopSink;
+
+impl ThrottleSink for NoopSink {
+    fn apply(&mut self, _subscription_id: SubscriptionId, _rate_bps: u64, _enabled: bool) {}
+}
+
+#[derive(Debug, Clone)]
+pub struct NodeConfig {
+    pub node_id: NodeId,
+    pub software_version: String,
+    pub report_interval_ms: u32,
+    pub heartbeat_interval_ms: u32,
+    /// How often the runtime calls [`NodeSession::on_tick`]. Sampling is
+    /// cheap; this is independent of the report interval.
+    pub tick_interval_ms: u32,
+    pub max_frame_bytes: usize,
+    pub throttle_policy: ThrottlePolicy,
+}
+
+impl NodeConfig {
+    pub fn new(node_id: NodeId) -> Self {
+        Self {
+            node_id,
+            software_version: format!("sheed-control/{}", env!("CARGO_PKG_VERSION")),
+            report_interval_ms: DEFAULT_REPORT_INTERVAL_MS,
+            heartbeat_interval_ms: DEFAULT_HEARTBEAT_INTERVAL_MS,
+            tick_interval_ms: DEFAULT_TICK_INTERVAL_MS,
+            max_frame_bytes: MAX_FRAME_BYTES,
+            throttle_policy: ThrottlePolicy::default_policy(),
+        }
+    }
+
+    fn validate(&self) -> Result<(), NodeError> {
+        if self.software_version.len() > MAX_STRING_BYTES {
+            return Err(NodeError::InvalidConfig("software_version is too long"));
+        }
+        if !(MIN_REPORT_INTERVAL_MS..=MAX_REPORT_INTERVAL_MS).contains(&self.report_interval_ms) {
+            return Err(NodeError::InvalidConfig("report interval out of range"));
+        }
+        if !(MIN_HEARTBEAT_INTERVAL_MS..=MAX_HEARTBEAT_INTERVAL_MS)
+            .contains(&self.heartbeat_interval_ms)
+        {
+            return Err(NodeError::InvalidConfig("heartbeat interval out of range"));
+        }
+        if self.tick_interval_ms == 0 || self.tick_interval_ms > self.report_interval_ms {
+            return Err(NodeError::InvalidConfig("tick interval out of range"));
+        }
+        if self.max_frame_bytes == 0 || self.max_frame_bytes > MAX_FRAME_BYTES {
+            return Err(NodeError::InvalidConfig("max_frame_bytes out of range"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone)]
+struct SubscriptionRuntime {
+    estimate: NodeEstimate,
+    last_sample: u64,
+    enabled: bool,
+    applied_rate_bps: u64,
+    /// Confirmed by the current assignment-sync generation.
+    confirmed: bool,
+}
+
+/// One node's control session and local soft-accounting state.
+#[derive(Debug)]
+pub struct NodeSession {
+    config: NodeConfig,
+    epoch: SessionEpoch,
+    registered: bool,
+    subscriptions: BTreeMap<SubscriptionId, SubscriptionRuntime>,
+    report_interval_ms: u32,
+    heartbeat_interval_ms: u32,
+    next_report_ms: u64,
+    next_heartbeat_ms: u64,
+    heartbeat_nonce: u64,
+    last_master_time: Option<u64>,
+    sync_pending: bool,
+}
+
+impl NodeSession {
+    pub fn new(config: NodeConfig, epoch: SessionEpoch) -> Result<Self, NodeError> {
+        config.validate()?;
+        let report_interval_ms = config.report_interval_ms;
+        let heartbeat_interval_ms = config.heartbeat_interval_ms;
+        Ok(Self {
+            config,
+            epoch,
+            registered: false,
+            subscriptions: BTreeMap::new(),
+            report_interval_ms,
+            heartbeat_interval_ms,
+            next_report_ms: 0,
+            next_heartbeat_ms: 0,
+            heartbeat_nonce: 0,
+            last_master_time: None,
+            sync_pending: false,
+        })
+    }
+
+    /// Start a new control session (new connection/epoch).
+    ///
+    /// In-flight reports are dropped because the master may already have
+    /// applied them; the fresh snapshot is authoritative. Unreported usage is
+    /// kept and will be sent under the new epoch. Throttling is left at its
+    /// last value so a brief control-plane outage does not cut users off.
+    pub fn begin_session(&mut self, epoch: SessionEpoch, now_ms: u64) {
+        self.epoch = epoch;
+        self.registered = false;
+        self.sync_pending = false;
+        for runtime in self.subscriptions.values_mut() {
+            runtime.estimate.begin_session();
+        }
+        self.next_report_ms = now_ms.saturating_add(u64::from(self.report_interval_ms));
+        self.next_heartbeat_ms = now_ms.saturating_add(u64::from(self.heartbeat_interval_ms));
+    }
+
+    pub fn hello(&self) -> Message {
+        Message::Hello(Hello {
+            protocol_version: PROTOCOL_VERSION,
+            node_id: self.config.node_id,
+            epoch: self.epoch,
+            software_version: self.config.software_version.clone(),
+        })
+    }
+
+    pub fn epoch(&self) -> SessionEpoch {
+        self.epoch
+    }
+
+    pub fn registered(&self) -> bool {
+        self.registered
+    }
+
+    pub fn node_id(&self) -> NodeId {
+        self.config.node_id
+    }
+
+    pub fn max_frame_bytes(&self) -> usize {
+        self.config.max_frame_bytes
+    }
+
+    pub fn tick_interval_ms(&self) -> u32 {
+        self.config.tick_interval_ms
+    }
+
+    pub fn report_interval_ms(&self) -> u32 {
+        self.report_interval_ms
+    }
+
+    pub fn heartbeat_interval_ms(&self) -> u32 {
+        self.heartbeat_interval_ms
+    }
+
+    pub fn last_master_time(&self) -> Option<u64> {
+        self.last_master_time
+    }
+
+    pub fn assignment_count(&self) -> usize {
+        self.subscriptions.len()
+    }
+
+    pub fn subscription_ids(&self) -> impl Iterator<Item = SubscriptionId> + '_ {
+        self.subscriptions.keys().copied()
+    }
+
+    pub fn estimated_remaining(&self, subscription_id: SubscriptionId) -> Option<u64> {
+        self.subscriptions
+            .get(&subscription_id)
+            .map(|r| r.estimate.estimated_remaining())
+    }
+
+    pub fn rate_bps(&self, subscription_id: SubscriptionId) -> Option<u64> {
+        self.subscriptions
+            .get(&subscription_id)
+            .map(|r| r.applied_rate_bps)
+    }
+
+    pub fn is_enabled(&self, subscription_id: SubscriptionId) -> Option<bool> {
+        self.subscriptions.get(&subscription_id).map(|r| r.enabled)
+    }
+
+    /// Handle one decoded master message. Returns messages to send back.
+    pub fn on_message<M: Meter, S: ThrottleSink>(
+        &mut self,
+        message: Message,
+        now_ms: u64,
+        meter: &mut M,
+        sink: &mut S,
+    ) -> Result<Vec<Message>, NodeError> {
+        match message {
+            Message::Welcome(welcome) => {
+                self.on_welcome(welcome, now_ms)?;
+                Ok(Vec::new())
+            }
+            Message::Assign(assign) => {
+                self.on_assign(assign, meter, sink);
+                Ok(Vec::new())
+            }
+            Message::AssignmentsComplete => {
+                self.on_assignments_complete(sink);
+                Ok(Vec::new())
+            }
+            Message::Unassign(unassign) => {
+                self.on_unassign(unassign, sink);
+                Ok(Vec::new())
+            }
+            Message::Snapshot(snapshot) => {
+                self.on_snapshot(snapshot, sink)?;
+                Ok(Vec::new())
+            }
+            Message::Resync(resync) => self.on_resync(resync, sink),
+            Message::HeartbeatAck(ack) => {
+                self.on_heartbeat_ack(ack);
+                Ok(Vec::new())
+            }
+            Message::Error(error) => Err(NodeError::Remote(error)),
+            other => Err(NodeError::Unexpected(kind(&other))),
+        }
+    }
+
+    /// Sample meters, update estimates, apply throttles, and emit reports and
+    /// heartbeats that are due. Sampling continues while unregistered so usage
+    /// during a disconnect is not lost.
+    pub fn on_tick<M: Meter, S: ThrottleSink>(
+        &mut self,
+        now_ms: u64,
+        meter: &mut M,
+        sink: &mut S,
+    ) -> Vec<Message> {
+        let policy = &self.config.throttle_policy;
+        for (subscription_id, runtime) in self.subscriptions.iter_mut() {
+            let sample = meter.sample(*subscription_id);
+            let delta = sample.saturating_sub(runtime.last_sample);
+            runtime.last_sample = sample;
+            if delta == 0 {
+                continue;
+            }
+            runtime.estimate.record_usage(delta);
+            let rate = if runtime.enabled {
+                policy.rate_for(runtime.estimate.estimated_remaining())
+            } else {
+                0
+            };
+            if rate != runtime.applied_rate_bps {
+                sink.apply(*subscription_id, rate, runtime.enabled);
+                runtime.applied_rate_bps = rate;
+            }
+        }
+
+        if !self.registered {
+            return Vec::new();
+        }
+
+        let mut out = Vec::new();
+        if now_ms >= self.next_report_ms {
+            let mut entries = Vec::new();
+            for (subscription_id, runtime) in self.subscriptions.iter_mut() {
+                // During the assignment replay, do not report an unconfirmed
+                // subscription: the master may have unassigned it while we
+                // were offline, and a report would race the barrier.
+                if !runtime.confirmed {
+                    continue;
+                }
+                if runtime.estimate.unreported_bytes() > 0 {
+                    let report = runtime.estimate.take_report();
+                    entries.push(ReportEntry {
+                        subscription_id: *subscription_id,
+                        seq: report.seq,
+                        bytes: report.bytes,
+                    });
+                }
+            }
+            if !entries.is_empty() {
+                out.push(Message::Report(Report {
+                    epoch: self.epoch,
+                    entries,
+                }));
+            }
+            self.next_report_ms = now_ms.saturating_add(u64::from(self.report_interval_ms));
+        }
+
+        if now_ms >= self.next_heartbeat_ms {
+            self.heartbeat_nonce = self.heartbeat_nonce.wrapping_add(1);
+            out.push(Message::Heartbeat(Heartbeat {
+                epoch: self.epoch,
+                nonce: self.heartbeat_nonce,
+            }));
+            self.next_heartbeat_ms = now_ms.saturating_add(u64::from(self.heartbeat_interval_ms));
+        }
+        out
+    }
+
+    fn on_welcome(&mut self, welcome: Welcome, now_ms: u64) -> Result<(), NodeError> {
+        if welcome.protocol_version != PROTOCOL_VERSION {
+            return Err(NodeError::UnsupportedVersion(welcome.protocol_version));
+        }
+        if welcome.node_id != self.config.node_id {
+            return Err(NodeError::NodeId {
+                expected: self.config.node_id,
+                got: welcome.node_id,
+            });
+        }
+        if welcome.epoch != self.epoch {
+            return Err(NodeError::Epoch {
+                expected: self.epoch,
+                got: welcome.epoch,
+            });
+        }
+        if self.registered {
+            // A duplicate Welcome on a live session must not invalidate the
+            // confirmed assignment set.
+            return Ok(());
+        }
+        self.registered = true;
+        self.report_interval_ms = welcome
+            .report_interval_ms
+            .clamp(MIN_REPORT_INTERVAL_MS, MAX_REPORT_INTERVAL_MS);
+        self.heartbeat_interval_ms = welcome
+            .heartbeat_interval_ms
+            .clamp(MIN_HEARTBEAT_INTERVAL_MS, MAX_HEARTBEAT_INTERVAL_MS);
+        self.next_report_ms = now_ms.saturating_add(u64::from(self.report_interval_ms));
+        self.next_heartbeat_ms = now_ms.saturating_add(u64::from(self.heartbeat_interval_ms));
+        self.last_master_time = Some(welcome.master_time);
+        // The master now replays the authoritative assignment set. Anything
+        // left unconfirmed when `AssignmentsComplete` arrives is stale.
+        self.sync_pending = true;
+        for runtime in self.subscriptions.values_mut() {
+            runtime.confirmed = false;
+        }
+        Ok(())
+    }
+
+    fn on_assign<M: Meter, S: ThrottleSink>(
+        &mut self,
+        assign: Assign,
+        meter: &mut M,
+        sink: &mut S,
+    ) {
+        if let Some(runtime) = self.subscriptions.get_mut(&assign.subscription_id) {
+            runtime.confirmed = true;
+            return;
+        }
+        let baseline = meter.sample(assign.subscription_id);
+        self.subscriptions.insert(
+            assign.subscription_id,
+            SubscriptionRuntime {
+                estimate: NodeEstimate::new(SoftSnapshot {
+                    remaining_bytes: 0,
+                    version: 0,
+                    acked_report_seq: 0,
+                }),
+                last_sample: baseline,
+                enabled: false,
+                applied_rate_bps: 0,
+                confirmed: true,
+            },
+        );
+        sink.apply(assign.subscription_id, 0, false);
+    }
+
+    fn on_assignments_complete<S: ThrottleSink>(&mut self, sink: &mut S) {
+        if !self.sync_pending {
+            return;
+        }
+        self.sync_pending = false;
+        let stale: Vec<_> = self
+            .subscriptions
+            .iter()
+            .filter(|(_, runtime)| !runtime.confirmed)
+            .map(|(subscription_id, _)| *subscription_id)
+            .collect();
+        for subscription_id in stale {
+            self.subscriptions.remove(&subscription_id);
+            sink.apply(subscription_id, 0, false);
+        }
+    }
+
+    fn on_unassign<S: ThrottleSink>(&mut self, unassign: Unassign, sink: &mut S) {
+        if self
+            .subscriptions
+            .remove(&unassign.subscription_id)
+            .is_some()
+        {
+            sink.apply(unassign.subscription_id, 0, false);
+        }
+    }
+
+    fn on_snapshot<S: ThrottleSink>(
+        &mut self,
+        snapshot: Snapshot,
+        sink: &mut S,
+    ) -> Result<(), NodeError> {
+        if snapshot.epoch != self.epoch {
+            return Err(NodeError::StaleSnapshot {
+                expected: self.epoch,
+                got: snapshot.epoch,
+            });
+        }
+        let Some(runtime) = self.subscriptions.get_mut(&snapshot.subscription_id) else {
+            // Assign precedes Snapshot on the wire. Ignore a stray snapshot
+            // rather than tearing down a healthy session.
+            return Ok(());
+        };
+        let applied = runtime.estimate.observe(SoftSnapshot {
+            remaining_bytes: snapshot.remaining_bytes,
+            version: snapshot.version,
+            acked_report_seq: snapshot.acked_report_seq,
+        });
+        if !applied {
+            return Ok(());
+        }
+        runtime.enabled = snapshot.enabled;
+        let rate = if runtime.enabled {
+            self.config
+                .throttle_policy
+                .rate_for(runtime.estimate.estimated_remaining())
+        } else {
+            0
+        };
+        if rate != runtime.applied_rate_bps {
+            sink.apply(snapshot.subscription_id, rate, runtime.enabled);
+            runtime.applied_rate_bps = rate;
+        }
+        Ok(())
+    }
+
+    fn on_resync<S: ThrottleSink>(
+        &mut self,
+        resync: Resync,
+        sink: &mut S,
+    ) -> Result<Vec<Message>, NodeError> {
+        if resync.epoch != self.epoch {
+            return Err(NodeError::StaleResync {
+                expected: self.epoch,
+                got: resync.epoch,
+            });
+        }
+        let Some(runtime) = self.subscriptions.get_mut(&resync.subscription_id) else {
+            return Ok(Vec::new());
+        };
+        let pending = runtime.estimate.resync(resync.acked_report_seq);
+        let rate = if runtime.enabled {
+            self.config
+                .throttle_policy
+                .rate_for(runtime.estimate.estimated_remaining())
+        } else {
+            0
+        };
+        if rate != runtime.applied_rate_bps {
+            sink.apply(resync.subscription_id, rate, runtime.enabled);
+            runtime.applied_rate_bps = rate;
+        }
+        if pending.is_empty() {
+            return Ok(Vec::new());
+        }
+        Ok(vec![Message::Report(Report {
+            epoch: self.epoch,
+            entries: pending
+                .into_iter()
+                .map(|report| ReportEntry {
+                    subscription_id: resync.subscription_id,
+                    seq: report.seq,
+                    bytes: report.bytes,
+                })
+                .collect(),
+        })])
+    }
+
+    fn on_heartbeat_ack(&mut self, ack: HeartbeatAck) {
+        self.last_master_time = Some(ack.master_time);
+    }
+}
+
+fn kind(message: &Message) -> &'static str {
+    match message {
+        Message::Hello(_) => "Hello",
+        Message::Welcome(_) => "Welcome",
+        Message::Assign(_) => "Assign",
+        Message::AssignmentsComplete => "AssignmentsComplete",
+        Message::Unassign(_) => "Unassign",
+        Message::Snapshot(_) => "Snapshot",
+        Message::Report(_) => "Report",
+        Message::Heartbeat(_) => "Heartbeat",
+        Message::HeartbeatAck(_) => "HeartbeatAck",
+        Message::Resync(_) => "Resync",
+        Message::Error(_) => "Error",
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum NodeError {
+    #[error("invalid node config: {0}")]
+    InvalidConfig(&'static str),
+    #[error("protocol error: {0}")]
+    Protocol(#[from] crate::protocol::ProtocolError),
+    #[error("remote error {0:?}")]
+    Remote(ErrorMessage),
+    #[error("unexpected message: {0}")]
+    Unexpected(&'static str),
+    #[error("session epoch mismatch: expected {expected}, got {got}")]
+    Epoch {
+        expected: SessionEpoch,
+        got: SessionEpoch,
+    },
+    #[error("node id mismatch: expected {expected}, got {got}")]
+    NodeId { expected: NodeId, got: NodeId },
+    #[error("master sent unsupported protocol version {0}")]
+    UnsupportedVersion(u16),
+    #[error("snapshot epoch mismatch: expected {expected}, got {got}")]
+    StaleSnapshot {
+        expected: SessionEpoch,
+        got: SessionEpoch,
+    },
+    #[error("resync epoch mismatch: expected {expected}, got {got}")]
+    StaleResync {
+        expected: SessionEpoch,
+        got: SessionEpoch,
+    },
+}
+
+impl NodeError {
+    /// A remote protocol error that the runtime may want to surface separately
+    /// from a local/protocol failure.
+    pub fn remote_code(&self) -> Option<ErrorCode> {
+        match self {
+            NodeError::Remote(error) => Some(error.code),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests_support {
+    use super::*;
+    use sheed_billing::ThrottleTier;
+    use std::collections::BTreeMap;
+
+    pub(super) const EPOCH: SessionEpoch = 7;
+    pub(super) const SUB: SubscriptionId = 42;
+
+    #[derive(Default)]
+    pub(super) struct FakeMeter {
+        pub(super) bytes: BTreeMap<SubscriptionId, u64>,
+    }
+
+    impl FakeMeter {
+        pub(super) fn add(&mut self, subscription_id: SubscriptionId, bytes: u64) {
+            *self.bytes.entry(subscription_id).or_default() += bytes;
+        }
+    }
+
+    impl Meter for FakeMeter {
+        fn sample(&mut self, subscription_id: SubscriptionId) -> u64 {
+            self.bytes.get(&subscription_id).copied().unwrap_or(0)
+        }
+    }
+
+    #[derive(Default)]
+    pub(super) struct FakeSink {
+        pub(super) applied: BTreeMap<SubscriptionId, (u64, bool)>,
+    }
+
+    impl ThrottleSink for FakeSink {
+        fn apply(&mut self, subscription_id: SubscriptionId, rate_bps: u64, enabled: bool) {
+            self.applied.insert(subscription_id, (rate_bps, enabled));
+        }
+    }
+
+    pub(super) fn policy() -> ThrottlePolicy {
+        ThrottlePolicy::new(
+            1000,
+            vec![
+                ThrottleTier {
+                    remaining_at_most_bytes: 10,
+                    rate_bps: 10,
+                },
+                ThrottleTier {
+                    remaining_at_most_bytes: 100,
+                    rate_bps: 100,
+                },
+            ],
+        )
+        .unwrap()
+    }
+
+    pub(super) fn config() -> NodeConfig {
+        let mut config = NodeConfig::new(1);
+        config.report_interval_ms = 1_000;
+        config.heartbeat_interval_ms = 5_000;
+        config.tick_interval_ms = 100;
+        config.throttle_policy = policy();
+        config
+    }
+
+    pub(super) fn welcome(epoch: SessionEpoch) -> Message {
+        Message::Welcome(Welcome {
+            protocol_version: PROTOCOL_VERSION,
+            node_id: 1,
+            epoch,
+            master_time: 1_800_000_000,
+            report_interval_ms: 1_000,
+            heartbeat_interval_ms: 5_000,
+        })
+    }
+
+    pub(super) fn assign(subscription_id: SubscriptionId) -> Message {
+        Message::Assign(Assign { subscription_id })
+    }
+
+    pub(super) fn snapshot(
+        subscription_id: SubscriptionId,
+        epoch: SessionEpoch,
+        version: u64,
+        remaining_bytes: u64,
+        acked_report_seq: u64,
+        enabled: bool,
+    ) -> Message {
+        Message::Snapshot(Snapshot {
+            subscription_id,
+            epoch,
+            version,
+            remaining_bytes,
+            acked_report_seq,
+            enabled,
+        })
+    }
+
+    pub(super) fn test_session() -> NodeSession {
+        NodeSession::new(config(), EPOCH).unwrap()
+    }
+
+    pub(super) fn register(session: &mut NodeSession, meter: &mut FakeMeter, sink: &mut FakeSink) {
+        session.on_message(welcome(EPOCH), 0, meter, sink).unwrap();
+        session.on_message(assign(SUB), 0, meter, sink).unwrap();
+        session
+            .on_message(snapshot(SUB, EPOCH, 1, 1000, 0, true), 0, meter, sink)
+            .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tests_support::*;
+    use super::*;
+    use crate::protocol::UnassignReason;
+
+    #[test]
+    fn welcome_assign_snapshot_sets_up_throttling() {
+        let mut session = test_session();
+        let mut meter = FakeMeter::default();
+        let mut sink = FakeSink::default();
+        register(&mut session, &mut meter, &mut sink);
+
+        assert!(session.registered());
+        assert_eq!(session.assignment_count(), 1);
+        assert_eq!(session.estimated_remaining(SUB), Some(1000));
+        assert_eq!(session.rate_bps(SUB), Some(1000));
+        assert_eq!(sink.applied.get(&SUB), Some(&(1000, true)));
+    }
+
+    #[test]
+    fn assignment_samples_a_baseline() {
+        let mut session = test_session();
+        let mut meter = FakeMeter::default();
+        let mut sink = FakeSink::default();
+        meter.add(SUB, 500); // historical bytes before assignment
+
+        session
+            .on_message(welcome(EPOCH), 0, &mut meter, &mut sink)
+            .unwrap();
+        session
+            .on_message(assign(SUB), 0, &mut meter, &mut sink)
+            .unwrap();
+        session
+            .on_message(
+                snapshot(SUB, EPOCH, 1, 1000, 0, true),
+                0,
+                &mut meter,
+                &mut sink,
+            )
+            .unwrap();
+
+        let out = session.on_tick(100, &mut meter, &mut sink);
+        assert!(out.is_empty());
+        assert_eq!(session.estimated_remaining(SUB), Some(1000));
+    }
+
+    #[test]
+    fn ticks_sample_and_throttle_before_reporting() {
+        let mut session = test_session();
+        let mut meter = FakeMeter::default();
+        let mut sink = FakeSink::default();
+        register(&mut session, &mut meter, &mut sink);
+
+        meter.add(SUB, 950);
+        let out = session.on_tick(500, &mut meter, &mut sink);
+        assert!(out.is_empty()); // no report until 1000 ms
+        assert_eq!(session.estimated_remaining(SUB), Some(50));
+        assert_eq!(session.rate_bps(SUB), Some(100)); // <= 100 byte tier
+        assert_eq!(sink.applied.get(&SUB), Some(&(100, true)));
+
+        let out = session.on_tick(1_000, &mut meter, &mut sink);
+        assert_eq!(out.len(), 1);
+        match &out[0] {
+            Message::Report(report) => {
+                assert_eq!(report.epoch, EPOCH);
+                assert_eq!(
+                    report.entries,
+                    vec![ReportEntry {
+                        subscription_id: SUB,
+                        seq: 1,
+                        bytes: 950
+                    }]
+                );
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn ack_snapshot_clears_in_flight_and_updates_throttle() {
+        let mut session = test_session();
+        let mut meter = FakeMeter::default();
+        let mut sink = FakeSink::default();
+        register(&mut session, &mut meter, &mut sink);
+
+        meter.add(SUB, 200);
+        session.on_tick(1_000, &mut meter, &mut sink);
+        assert_eq!(session.estimated_remaining(SUB), Some(800));
+
+        session
+            .on_message(
+                snapshot(SUB, EPOCH, 2, 800, 1, true),
+                1_000,
+                &mut meter,
+                &mut sink,
+            )
+            .unwrap();
+        assert_eq!(session.estimated_remaining(SUB), Some(800));
+        assert_eq!(session.rate_bps(SUB), Some(1000));
+    }
+
+    #[test]
+    fn stale_snapshot_is_ignored() {
+        let mut session = test_session();
+        let mut meter = FakeMeter::default();
+        let mut sink = FakeSink::default();
+        register(&mut session, &mut meter, &mut sink);
+
+        session
+            .on_message(
+                snapshot(SUB, EPOCH, 1, 1, 0, false),
+                0,
+                &mut meter,
+                &mut sink,
+            )
+            .unwrap();
+        assert_eq!(session.estimated_remaining(SUB), Some(1000));
+        assert_eq!(session.rate_bps(SUB), Some(1000));
+        assert_eq!(session.is_enabled(SUB), Some(true));
+    }
+
+    #[test]
+    fn snapshot_from_another_epoch_is_rejected() {
+        let mut session = test_session();
+        let mut meter = FakeMeter::default();
+        let mut sink = FakeSink::default();
+        register(&mut session, &mut meter, &mut sink);
+        assert!(matches!(
+            session.on_message(
+                snapshot(SUB, EPOCH + 1, 2, 1, 0, true),
+                0,
+                &mut meter,
+                &mut sink
+            ),
+            Err(NodeError::StaleSnapshot { .. })
+        ));
+    }
+
+    #[test]
+    fn unassign_stops_traffic_and_removes_the_subscription() {
+        let mut session = test_session();
+        let mut meter = FakeMeter::default();
+        let mut sink = FakeSink::default();
+        register(&mut session, &mut meter, &mut sink);
+
+        session
+            .on_message(
+                Message::Unassign(Unassign {
+                    subscription_id: SUB,
+                    reason: UnassignReason::Expired,
+                }),
+                0,
+                &mut meter,
+                &mut sink,
+            )
+            .unwrap();
+        assert_eq!(session.assignment_count(), 0);
+        assert_eq!(sink.applied.get(&SUB), Some(&(0, false)));
+    }
+
+    #[test]
+    fn resync_resends_pending_reports() {
+        let mut session = test_session();
+        let mut meter = FakeMeter::default();
+        let mut sink = FakeSink::default();
+        register(&mut session, &mut meter, &mut sink);
+
+        meter.add(SUB, 100);
+        session.on_tick(1_000, &mut meter, &mut sink);
+        meter.add(SUB, 100);
+        session.on_tick(2_000, &mut meter, &mut sink);
+
+        let out = session
+            .on_message(
+                Message::Resync(Resync {
+                    subscription_id: SUB,
+                    epoch: EPOCH,
+                    acked_report_seq: 1,
+                }),
+                2_000,
+                &mut meter,
+                &mut sink,
+            )
+            .unwrap();
+        assert_eq!(out.len(), 1);
+        match &out[0] {
+            Message::Report(report) => {
+                assert_eq!(
+                    report.entries,
+                    vec![ReportEntry {
+                        subscription_id: SUB,
+                        seq: 2,
+                        bytes: 100
+                    }]
+                );
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn reconnect_drops_in_flight_but_reports_new_usage() {
+        let mut session = test_session();
+        let mut meter = FakeMeter::default();
+        let mut sink = FakeSink::default();
+        register(&mut session, &mut meter, &mut sink);
+
+        meter.add(SUB, 100);
+        session.on_tick(1_000, &mut meter, &mut sink);
+        session.begin_session(EPOCH + 1, 1_500);
+        assert!(!session.registered());
+        // The in-flight report is dropped; the next authoritative snapshot
+        // will tell us whether the master applied it.
+        assert_eq!(session.estimated_remaining(SUB), Some(1000));
+
+        meter.add(SUB, 50);
+        let out = session.on_tick(2_000, &mut meter, &mut sink);
+        assert!(out.is_empty()); // unregistered: sample but do not report
+
+        session
+            .on_message(welcome(EPOCH + 1), 2_000, &mut meter, &mut sink)
+            .unwrap();
+        session
+            .on_message(assign(SUB), 2_000, &mut meter, &mut sink)
+            .unwrap();
+        session
+            .on_message(Message::AssignmentsComplete, 2_000, &mut meter, &mut sink)
+            .unwrap();
+        let out = session.on_tick(3_000, &mut meter, &mut sink);
+        match &out[0] {
+            Message::Report(report) => {
+                assert_eq!(report.epoch, EPOCH + 1);
+                assert_eq!(
+                    report.entries,
+                    vec![ReportEntry {
+                        subscription_id: SUB,
+                        seq: 1,
+                        bytes: 50
+                    }]
+                );
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn assignment_sync_removes_stale_subscriptions() {
+        let mut session = test_session();
+        let mut meter = FakeMeter::default();
+        let mut sink = FakeSink::default();
+        register(&mut session, &mut meter, &mut sink);
+        assert_eq!(session.assignment_count(), 1);
+
+        // Reconnect with a new epoch. The master's Welcome invalidates the
+        // previous assignment set until it replays it.
+        session.begin_session(EPOCH + 1, 0);
+        session
+            .on_message(welcome(EPOCH + 1), 0, &mut meter, &mut sink)
+            .unwrap();
+        session
+            .on_message(Message::AssignmentsComplete, 0, &mut meter, &mut sink)
+            .unwrap();
+        assert_eq!(session.assignment_count(), 0);
+        assert_eq!(sink.applied.get(&SUB), Some(&(0, false)));
+    }
+
+    #[test]
+    fn assignment_sync_keeps_reassigned_subscriptions() {
+        let mut session = test_session();
+        let mut meter = FakeMeter::default();
+        let mut sink = FakeSink::default();
+        register(&mut session, &mut meter, &mut sink);
+
+        session.begin_session(EPOCH + 1, 0);
+        session
+            .on_message(welcome(EPOCH + 1), 0, &mut meter, &mut sink)
+            .unwrap();
+        session
+            .on_message(assign(SUB), 0, &mut meter, &mut sink)
+            .unwrap();
+        session
+            .on_message(
+                snapshot(SUB, EPOCH + 1, 2, 900, 0, true),
+                0,
+                &mut meter,
+                &mut sink,
+            )
+            .unwrap();
+        session
+            .on_message(Message::AssignmentsComplete, 0, &mut meter, &mut sink)
+            .unwrap();
+        assert_eq!(session.assignment_count(), 1);
+        assert_eq!(session.estimated_remaining(SUB), Some(900));
+    }
+
+    #[test]
+    fn heartbeat_is_emitted_on_schedule() {
+        let mut session = test_session();
+        let mut meter = FakeMeter::default();
+        let mut sink = FakeSink::default();
+        register(&mut session, &mut meter, &mut sink);
+
+        assert!(session.on_tick(4_999, &mut meter, &mut sink).is_empty());
+        let out = session.on_tick(5_000, &mut meter, &mut sink);
+        assert_eq!(out.len(), 1);
+        assert!(matches!(out[0], Message::Heartbeat(_)));
+    }
+
+    #[test]
+    fn invalid_config_is_rejected() {
+        let mut config = config();
+        config.report_interval_ms = 0;
+        assert!(matches!(
+            NodeSession::new(config, EPOCH),
+            Err(NodeError::InvalidConfig(_))
+        ));
+    }
+
+    #[test]
+    fn clock_or_epoch_mismatches_are_not_silently_accepted() {
+        let mut session = test_session();
+        let mut meter = FakeMeter::default();
+        let mut sink = FakeSink::default();
+        assert!(matches!(
+            session.on_message(welcome(EPOCH + 1), 0, &mut meter, &mut sink),
+            Err(NodeError::Epoch { .. })
+        ));
+    }
+}
+
+#[cfg(test)]
+mod assignment_sync_tests {
+    use super::tests_support::*;
+    use super::*;
+
+    #[test]
+    fn reports_are_suppressed_until_the_assignment_is_confirmed() {
+        let mut session = test_session();
+        let mut meter = FakeMeter::default();
+        let mut sink = FakeSink::default();
+        register(&mut session, &mut meter, &mut sink);
+        assert_eq!(session.assignment_count(), 1);
+
+        session.begin_session(EPOCH + 1, 0);
+        session
+            .on_message(welcome(EPOCH + 1), 0, &mut meter, &mut sink)
+            .unwrap();
+        meter.add(SUB, 100);
+
+        // Unconfirmed: usage is sampled but not reported.
+        let out = session.on_tick(1_000, &mut meter, &mut sink);
+        assert!(out.is_empty());
+        assert_eq!(session.estimated_remaining(SUB), Some(900));
+
+        // Re-assign, snapshot, and complete the sync; the accumulated usage is
+        // then reportable.
+        session
+            .on_message(assign(SUB), 1_000, &mut meter, &mut sink)
+            .unwrap();
+        session
+            .on_message(
+                snapshot(SUB, EPOCH + 1, 2, 900, 0, true),
+                1_000,
+                &mut meter,
+                &mut sink,
+            )
+            .unwrap();
+        session
+            .on_message(Message::AssignmentsComplete, 1_000, &mut meter, &mut sink)
+            .unwrap();
+        let out = session.on_tick(2_000, &mut meter, &mut sink);
+        assert!(matches!(out[0], Message::Report(ref report) if report.entries[0].bytes == 100));
+    }
+
+    #[test]
+    fn duplicate_welcome_does_not_invalidate_assignments() {
+        let mut session = test_session();
+        let mut meter = FakeMeter::default();
+        let mut sink = FakeSink::default();
+        register(&mut session, &mut meter, &mut sink);
+        let before = session.assignment_count();
+
+        session
+            .on_message(welcome(EPOCH), 0, &mut meter, &mut sink)
+            .unwrap();
+        assert_eq!(session.assignment_count(), before);
+        assert!(session.registered());
+    }
+}

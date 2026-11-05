@@ -1,0 +1,352 @@
+//! Versioned, length-prefixed control protocol between sheed nodes and the
+//! master.
+//!
+//! The wire format is deliberately small and deterministic:
+//!
+//! ```text
+//! frame := u32_be(payload_len) || postcard(Message)
+//! ```
+//!
+//! The protocol is transport-agnostic. A runtime is expected to run it over
+//! an authenticated, ordered, reliable byte stream (for example TLS/TCP or a
+//! QUIC stream). Reports are sequenced and idempotent; snapshots carry the
+//! master's authoritative remaining bytes and the highest report sequence
+//! included in them.
+
+use serde::{Deserialize, Serialize};
+
+/// Current protocol version. Bump this whenever the message schema changes
+/// incompatibly.
+pub const PROTOCOL_VERSION: u16 = 1;
+
+/// Hard upper bound on one encoded frame.
+pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
+
+/// Hard upper bound on report entries in one message.
+pub const MAX_REPORTS_PER_MESSAGE: usize = 4096;
+
+/// Hard upper bound on diagnostic strings.
+pub const MAX_STRING_BYTES: usize = 256;
+
+pub type NodeId = u64;
+pub type SubscriptionId = u64;
+pub type SessionEpoch = u64;
+pub type ConnectionId = u64;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Message {
+    Hello(Hello),
+    Welcome(Welcome),
+    Assign(Assign),
+    Unassign(Unassign),
+    Snapshot(Snapshot),
+    Report(Report),
+    Heartbeat(Heartbeat),
+    HeartbeatAck(HeartbeatAck),
+    Resync(Resync),
+    Error(ErrorMessage),
+    /// End of the initial assignment replay after `Welcome`. The node removes
+    /// any local subscription that was not re-assigned.
+    ///
+    /// Appended at the end so existing variant indices remain stable.
+    AssignmentsComplete,
+}
+
+/// First message on every connection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hello {
+    pub protocol_version: u16,
+    pub node_id: NodeId,
+    /// New for every connection attempt. Sequences are scoped to it.
+    pub epoch: SessionEpoch,
+    pub software_version: String,
+}
+
+/// Master's acceptance of a [`Hello`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Welcome {
+    pub protocol_version: u16,
+    pub node_id: NodeId,
+    /// Echo of the node's epoch, so a late message from another attempt is
+    /// never accepted.
+    pub epoch: SessionEpoch,
+    /// Master's Unix time in seconds, for diagnostics/skew detection.
+    pub master_time: u64,
+    pub report_interval_ms: u32,
+    pub heartbeat_interval_ms: u32,
+}
+
+/// The master has assigned a subscription to this node. An [`Snapshot`]
+/// carrying the initial state follows immediately.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Assign {
+    pub subscription_id: SubscriptionId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Unassign {
+    pub subscription_id: SubscriptionId,
+    pub reason: UnassignReason,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UnassignReason {
+    Expired,
+    Revoked,
+    Moved,
+    Other,
+}
+
+/// The master's authoritative view of one subscription for one node.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Snapshot {
+    pub subscription_id: SubscriptionId,
+    pub epoch: SessionEpoch,
+    /// Monotonic per subscription. Older or equal versions are ignored by the
+    /// node.
+    pub version: u64,
+    /// Bytes the node may still pass for this subscription. Zero means blocked
+    /// (closed window, exhausted quota, or no eligible package).
+    pub remaining_bytes: u64,
+    /// Highest report sequence from this node/epoch included in
+    /// `remaining_bytes`.
+    pub acked_report_seq: u64,
+    /// Whether a package is currently eligible. `remaining_bytes == 0`
+    /// already blocks traffic; this is for UI/diagnostics.
+    pub enabled: bool,
+}
+
+/// A batch of usage reports. One entry per subscription (or several strictly
+/// increasing sequences for the same subscription).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Report {
+    pub epoch: SessionEpoch,
+    pub entries: Vec<ReportEntry>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReportEntry {
+    pub subscription_id: SubscriptionId,
+    /// Per `(node_id, epoch, subscription_id)`, starting at 1.
+    pub seq: u64,
+    pub bytes: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Heartbeat {
+    pub epoch: SessionEpoch,
+    pub nonce: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeartbeatAck {
+    pub nonce: u64,
+    pub master_time: u64,
+}
+
+/// The master rejected a gap in the report sequence. The node must drop
+/// in-flight reports at or below `acked_report_seq` and resend the rest in
+/// order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Resync {
+    pub subscription_id: SubscriptionId,
+    pub epoch: SessionEpoch,
+    pub acked_report_seq: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ErrorMessage {
+    pub code: ErrorCode,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ErrorCode {
+    ProtocolVersion,
+    NotRegistered,
+    UnknownSubscription,
+    StaleEpoch,
+    UnexpectedMessage,
+    SequenceGap,
+    InvalidMessage,
+    Internal,
+}
+
+impl Message {
+    /// Semantic limits that are cheap to check after decoding.
+    pub fn validate(&self) -> Result<(), ProtocolError> {
+        match self {
+            Message::Hello(hello) if hello.software_version.len() > MAX_STRING_BYTES => {
+                Err(ProtocolError::InvalidMessage("software_version too long"))
+            }
+            Message::Report(report) if report.entries.len() > MAX_REPORTS_PER_MESSAGE => {
+                Err(ProtocolError::TooManyReports(report.entries.len()))
+            }
+            Message::Error(error) if error.detail.len() > MAX_STRING_BYTES => {
+                Err(ProtocolError::InvalidMessage("error detail too long"))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Encode one message. The caller is responsible for framing it.
+pub fn encode(message: &Message) -> Result<Vec<u8>, ProtocolError> {
+    let bytes = postcard::to_stdvec(message)?;
+    if bytes.is_empty() {
+        return Err(ProtocolError::EmptyFrame);
+    }
+    if bytes.len() > MAX_FRAME_BYTES {
+        return Err(ProtocolError::FrameTooLarge(bytes.len()));
+    }
+    Ok(bytes)
+}
+
+/// Decode one message payload and enforce semantic limits.
+pub fn decode(bytes: &[u8]) -> Result<Message, ProtocolError> {
+    if bytes.is_empty() {
+        return Err(ProtocolError::EmptyFrame);
+    }
+    if bytes.len() > MAX_FRAME_BYTES {
+        return Err(ProtocolError::FrameTooLarge(bytes.len()));
+    }
+    let message: Message = postcard::from_bytes(bytes)?;
+    message.validate()?;
+    Ok(message)
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ProtocolError {
+    #[error("frame is too large: {0} bytes")]
+    FrameTooLarge(usize),
+    #[error("frame is empty")]
+    EmptyFrame,
+    #[error("frame ended in the middle of a message")]
+    TruncatedFrame,
+    #[error("report contains too many entries: {0}")]
+    TooManyReports(usize),
+    #[error("invalid message: {0}")]
+    InvalidMessage(&'static str),
+    #[error("codec error: {0}")]
+    Codec(#[from] postcard::Error),
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("unsupported protocol version {0}")]
+    UnsupportedVersion(u16),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hello() -> Message {
+        Message::Hello(Hello {
+            protocol_version: PROTOCOL_VERSION,
+            node_id: 7,
+            epoch: 11,
+            software_version: "sheed-node/0.1".into(),
+        })
+    }
+
+    fn snapshot() -> Message {
+        Message::Snapshot(Snapshot {
+            subscription_id: 42,
+            epoch: 11,
+            version: 3,
+            remaining_bytes: 1 << 30,
+            acked_report_seq: 9,
+            enabled: true,
+        })
+    }
+
+    #[test]
+    fn messages_roundtrip() {
+        for message in [
+            hello(),
+            snapshot(),
+            Message::Welcome(Welcome {
+                protocol_version: PROTOCOL_VERSION,
+                node_id: 7,
+                epoch: 11,
+                master_time: 1_800_000_000,
+                report_interval_ms: 10_000,
+                heartbeat_interval_ms: 30_000,
+            }),
+            Message::Assign(Assign {
+                subscription_id: 42,
+            }),
+            Message::AssignmentsComplete,
+            Message::Unassign(Unassign {
+                subscription_id: 42,
+                reason: UnassignReason::Expired,
+            }),
+            Message::Report(Report {
+                epoch: 11,
+                entries: vec![
+                    ReportEntry {
+                        subscription_id: 42,
+                        seq: 1,
+                        bytes: 123,
+                    },
+                    ReportEntry {
+                        subscription_id: 43,
+                        seq: 1,
+                        bytes: 456,
+                    },
+                ],
+            }),
+            Message::Heartbeat(Heartbeat {
+                epoch: 11,
+                nonce: 5,
+            }),
+            Message::HeartbeatAck(HeartbeatAck {
+                nonce: 5,
+                master_time: 1_800_000_001,
+            }),
+            Message::Resync(Resync {
+                subscription_id: 42,
+                epoch: 11,
+                acked_report_seq: 8,
+            }),
+            Message::Error(ErrorMessage {
+                code: ErrorCode::StaleEpoch,
+                detail: "old epoch".into(),
+            }),
+        ] {
+            let bytes = encode(&message).unwrap();
+            let decoded = decode(&bytes).unwrap();
+            assert_eq!(decoded, message);
+        }
+    }
+
+    #[test]
+    fn oversized_report_is_rejected() {
+        let message = Message::Report(Report {
+            epoch: 1,
+            entries: vec![
+                ReportEntry {
+                    subscription_id: 1,
+                    seq: 1,
+                    bytes: 0,
+                };
+                MAX_REPORTS_PER_MESSAGE + 1
+            ],
+        });
+        assert!(matches!(
+            message.validate(),
+            Err(ProtocolError::TooManyReports(_))
+        ));
+    }
+
+    #[test]
+    fn garbage_does_not_panic() {
+        for bytes in [
+            &[][..],
+            &[0xff][..],
+            &[0xff; 1024][..],
+            &[0x00, 0x01, 0x02][..],
+        ] {
+            let _ = decode(bytes);
+        }
+    }
+}

@@ -72,16 +72,28 @@ impl NodeEstimate {
 
     /// Apply a master snapshot.
     ///
-    /// Older or equal versions are ignored. A snapshot whose ack sequence
-    /// regresses is also ignored: the version must be monotonic in every
-    /// field. Returns whether the snapshot was applied.
+    /// An older version, or one whose ack sequence regresses, is ignored. An
+    /// equal version is ignored unless it advances `acked_report_seq`: that is
+    /// an ack-only update (the ledger value at this version is unchanged), and
+    /// applying it clears acknowledged in-flight reports without moving the
+    /// remaining estimate. Returns whether anything was applied.
     pub fn observe(&mut self, snapshot: SoftSnapshot) -> bool {
-        if snapshot.version <= self.snapshot.version
+        if snapshot.version < self.snapshot.version
             || snapshot.acked_report_seq < self.snapshot.acked_report_seq
         {
             return false;
         }
-        self.snapshot = snapshot;
+        let same_version = snapshot.version == self.snapshot.version;
+        if same_version && snapshot.acked_report_seq == self.snapshot.acked_report_seq {
+            return false;
+        }
+        if same_version {
+            // Keep the existing remaining bytes: at an equal version they are
+            // authoritative and must not be replaced by an ack-only update.
+            self.snapshot.acked_report_seq = snapshot.acked_report_seq;
+        } else {
+            self.snapshot = snapshot;
+        }
         // A snapshot may acknowledge reports beyond anything we still have
         // (e.g. after a restart). Never let the next report reuse an already
         // acknowledged sequence, or the master would treat it as a duplicate.
@@ -116,6 +128,42 @@ impl NodeEstimate {
             self.in_flight.push_back(NodeReport { seq, bytes });
         }
         NodeReport { seq, bytes }
+    }
+
+    /// Start a new control session (a new epoch).
+    ///
+    /// In-flight reports are dropped: the master may already have applied
+    /// them, and the fresh snapshot is authoritative. Unreported usage and the
+    /// last remaining estimate are kept, so a brief control-plane disconnect
+    /// does not lose usage or reset throttling.
+    pub fn begin_session(&mut self) {
+        self.in_flight.clear();
+        self.next_report_seq = 1;
+        self.snapshot.acked_report_seq = 0;
+    }
+
+    /// Reconcile with a control-protocol resync directive.
+    ///
+    /// Drops acknowledged reports, keeps later reports for retransmission, and
+    /// returns the reports that should be resent in order. If the in-flight
+    /// queue has a hole (a report was lost before it was sent), the later
+    /// reports are dropped rather than charged out of order; this is a bounded
+    /// undercharge, never an overcharge.
+    pub fn resync(&mut self, acked_report_seq: u64) -> Vec<NodeReport> {
+        self.snapshot.acked_report_seq = self.snapshot.acked_report_seq.max(acked_report_seq);
+        while self
+            .in_flight
+            .front()
+            .is_some_and(|r| r.seq <= acked_report_seq)
+        {
+            self.in_flight.pop_front();
+        }
+        let expected = acked_report_seq.saturating_add(1);
+        if self.in_flight.front().is_some_and(|r| r.seq > expected) {
+            self.in_flight.clear();
+        }
+        self.next_report_seq = self.next_report_seq.max(expected);
+        self.in_flight.iter().copied().collect()
     }
 
     /// Best local estimate of what is left for this subscription.
@@ -283,6 +331,24 @@ mod tests {
     }
 
     #[test]
+    fn equal_version_with_a_higher_ack_clears_in_flight() {
+        // The ledger version is already current (e.g. the remaining is zero
+        // because another node overdrew it), but this node's report is only
+        // now acknowledged.
+        let mut n = NodeEstimate::new(snapshot(0, 3, 0));
+        n.record_usage(100);
+        let report = n.take_report();
+        assert_eq!(report.seq, 1);
+        assert_eq!(n.estimated_remaining(), 0);
+        assert_eq!(n.in_flight_len(), 1);
+
+        assert!(n.observe(snapshot(0, 3, 1)));
+        assert_eq!(n.in_flight_len(), 0);
+        assert_eq!(n.estimated_remaining(), 0);
+        assert!(!n.observe(snapshot(0, 3, 1))); // same ack: no-op
+    }
+
+    #[test]
     fn two_nodes_can_overdraw_but_throttle_bounds_the_damage() {
         // Both nodes start from the same snapshot; each spends most of it.
         let start = snapshot(1_000, 1, 0);
@@ -325,6 +391,73 @@ mod tests {
         assert!(n.observe(snapshot(700, 4, 8)));
         assert_eq!(n.in_flight_len(), 0);
         assert_eq!(n.estimated_remaining(), 700);
+    }
+
+    #[test]
+    fn begin_session_drops_in_flight_but_keeps_unreported_usage() {
+        let mut n = NodeEstimate::new(snapshot(1000, 1, 0));
+        n.record_usage(300);
+        let first = n.take_report();
+        assert_eq!(first.seq, 1);
+        n.record_usage(50);
+        assert_eq!(n.estimated_remaining(), 650);
+
+        n.begin_session();
+        assert_eq!(n.in_flight_len(), 0);
+        assert_eq!(n.unreported_bytes(), 50);
+        assert_eq!(n.estimated_remaining(), 950);
+        n.record_usage(10);
+        let next = n.take_report();
+        assert_eq!(next.seq, 1);
+        assert_eq!(next.bytes, 60);
+    }
+
+    #[test]
+    fn resync_retransmits_unacknowledged_reports_in_order() {
+        let mut n = NodeEstimate::new(snapshot(1000, 1, 0));
+        n.record_usage(100);
+        let r1 = n.take_report();
+        n.record_usage(200);
+        let r2 = n.take_report();
+        n.record_usage(300);
+        let r3 = n.take_report();
+        assert_eq!((r1.seq, r2.seq, r3.seq), (1, 2, 3));
+
+        let pending = n.resync(1);
+        assert_eq!(pending, vec![r2, r3]);
+        assert_eq!(n.in_flight_len(), 2);
+        // The old snapshot still counts r1 as unacknowledged until the next
+        // authoritative snapshot arrives, so the estimate is conservative.
+        assert_eq!(n.estimated_remaining(), 500);
+    }
+
+    #[test]
+    fn resync_ahead_drops_everything_and_advances_the_sequence() {
+        let mut n = NodeEstimate::new(snapshot(1000, 1, 0));
+        n.record_usage(100);
+        let _r1 = n.take_report();
+        n.record_usage(100);
+        let _r2 = n.take_report();
+
+        assert!(n.resync(2).is_empty());
+        assert_eq!(n.in_flight_len(), 0);
+        assert_eq!(n.estimated_remaining(), 1000);
+        n.record_usage(10);
+        assert_eq!(n.take_report().seq, 3);
+    }
+
+    #[test]
+    fn resync_with_a_lost_report_never_charges_out_of_order() {
+        let mut n = NodeEstimate::new(snapshot(1000, 1, 0));
+        // A hole at sequence 1: only report 2 survived. The node must drop it
+        // rather than let the master charge it out of order.
+        n.in_flight.push_back(NodeReport { seq: 2, bytes: 100 });
+        assert!(n.resync(0).is_empty());
+        assert_eq!(n.in_flight_len(), 0);
+        assert_eq!(n.estimated_remaining(), 1000);
+        // The next report starts at the expected sequence.
+        n.record_usage(10);
+        assert_eq!(n.take_report().seq, 1);
     }
 
     #[test]

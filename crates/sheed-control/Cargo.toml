@@ -1,0 +1,17 @@
+[package]
+name = "sheed-control"
+version = "0.1.0"
+description = "Node/master control protocol and billing poll loop for sheed"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+sheed-billing = { path = "../sheed-billing" }
+postcard = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+proptest = "1"

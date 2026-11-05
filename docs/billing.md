@@ -327,6 +327,9 @@ Rules:
 * Partition damage is bounded by `throttle_rate * report_interval` plus the
   convergence delay, not by the whole balance.
 
+The wire protocol that carries these snapshots and reports is specified in
+[`control-protocol.md`](control-protocol.md).
+
 On restart a node starts from the latest snapshot; its report sequence starts
 at `acked_report_seq + 1`.
 
