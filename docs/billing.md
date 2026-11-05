@@ -367,8 +367,8 @@ at `acked_report_seq + 1`.
 * `expiry_hr > 8760` → `ClaimWindowTooLong`.
 * Unsupported `contract_id` → `UnsupportedContract`.
 * Claim expiry range is `0..=8760` hours (one year), keeping outstanding
-  voucher liability finite. This is a sheed policy; `muv` itself allows a
-  wider field.
+  voucher liability finite. This is a sheed policy (`MAX_CLAIM_WINDOW_HOURS`),
+  independent of the package validity cap; `muv` itself allows a wider field.
 
 ### 14.3 Store contract
 

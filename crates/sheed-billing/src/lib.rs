@@ -26,8 +26,8 @@ pub use error::BillingError;
 pub use node::{NodeEstimate, NodeReport, SoftSnapshot};
 pub use package::{Amount, CONTRACT_ID, GB, MAX_DURATION_HOURS, ORDER_OPTS_LEN, Package};
 pub use redemption::{
-    ClaimedPackage, InMemoryRedemptionStore, ProviderOrder, RedemptionRecord, RedemptionStore,
-    StoreResult, claim,
+    ClaimedPackage, InMemoryRedemptionStore, MAX_CLAIM_WINDOW_HOURS, ProviderOrder,
+    RedemptionRecord, RedemptionStore, StoreResult, claim,
 };
 pub use state::{
     ChargeEntry, ChargeReport, PackageState, Subscription, affordable_bytes, roaming_cost,

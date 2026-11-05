@@ -10,7 +10,13 @@ use std::sync::Mutex;
 use muv::VoucherPayload;
 
 use crate::error::BillingError;
-use crate::package::{CONTRACT_ID, MAX_DURATION_HOURS, ORDER_OPTS_LEN, Package};
+use crate::package::{CONTRACT_ID, ORDER_OPTS_LEN, Package};
+
+/// Billing policy cap on the voucher claim window: one year.
+///
+/// This is independent of `MAX_DURATION_HOURS` (the package validity cap),
+/// even though both values are currently 8760.
+pub const MAX_CLAIM_WINDOW_HOURS: u16 = 8_760;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ProviderOrder {
@@ -181,7 +187,7 @@ fn validate_payload(payload: &VoucherPayload) -> Result<(), BillingError> {
     if payload.contract_id != CONTRACT_ID {
         return Err(BillingError::UnsupportedContract(payload.contract_id));
     }
-    if payload.expiry_hr > MAX_DURATION_HOURS {
+    if payload.expiry_hr > MAX_CLAIM_WINDOW_HOURS {
         // The claim window is capped at one year, same bound as package
         // validity, to keep outstanding voucher liability finite.
         return Err(BillingError::ClaimWindowTooLong);
