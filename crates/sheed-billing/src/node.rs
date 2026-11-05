@@ -1,0 +1,343 @@
+//! Soft multi-node accounting.
+//!
+//! We deliberately do not hand a subscription's balance to a single node:
+//! WireGuard on one node and VLESS on another must both work. Instead each
+//! node keeps the master's latest remaining snapshot, subtracts every byte it
+//! has consumed that the master has not acknowledged yet, and throttles the
+//! subscription as that estimate falls.
+//!
+//! Reports are sequenced. A snapshot echoes the highest report sequence whose
+//! bytes are already included in `remaining_bytes`; the node drops exactly
+//! those reports and keeps subtracting the rest. This makes the estimate
+//! correct across lost, delayed and reordered snapshot deliveries. The worst
+//! case is a bounded underestimate while a report is in flight, never an
+//! overestimate that would let a node overspend.
+//!
+//! A partition still permits bounded overdraw: two nodes can spend from the
+//! same snapshot. Throttling near exhaustion bounds the damage to roughly the
+//! throttle rate times the reporting interval.
+
+use std::collections::VecDeque;
+
+use crate::throttle::ThrottlePolicy;
+
+/// The master's authoritative view of what is left for a subscription.
+///
+/// A snapshot is delivered **per node**: `remaining_bytes` and `version` are
+/// properties of the subscription, but `acked_report_seq` acknowledges that
+/// node's own report stream. Two nodes working on the same subscription each
+/// receive their own snapshot with the same remaining/version and their own
+/// ack sequence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SoftSnapshot {
+    /// Bytes the master believes are still purchasable by the subscription's
+    /// currently selected package. For a roaming pass the master converts the
+    /// remaining balance to bytes at the pass rate.
+    pub remaining_bytes: u64,
+    /// Monotonically increasing master snapshot version.
+    pub version: u64,
+    /// Highest report sequence from **this node** already included in
+    /// `remaining_bytes`. `0` means no node report has been applied yet.
+    pub acked_report_seq: u64,
+}
+
+/// A usage report produced by [`NodeEstimate::take_report`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NodeReport {
+    /// Node-local, monotonically increasing report sequence.
+    pub seq: u64,
+    pub bytes: u64,
+}
+
+/// A node's local estimate for one subscription.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NodeEstimate {
+    snapshot: SoftSnapshot,
+    /// Usage recorded since the last [`NodeEstimate::take_report`].
+    unreported_bytes: u64,
+    next_report_seq: u64,
+    /// Reports sent to the master but not yet acknowledged by a snapshot.
+    in_flight: VecDeque<NodeReport>,
+}
+
+impl NodeEstimate {
+    pub fn new(snapshot: SoftSnapshot) -> Self {
+        Self {
+            next_report_seq: snapshot.acked_report_seq.saturating_add(1),
+            snapshot,
+            unreported_bytes: 0,
+            in_flight: VecDeque::new(),
+        }
+    }
+
+    /// Apply a master snapshot.
+    ///
+    /// Older or equal versions are ignored. A snapshot whose ack sequence
+    /// regresses is also ignored: the version must be monotonic in every
+    /// field. Returns whether the snapshot was applied.
+    pub fn observe(&mut self, snapshot: SoftSnapshot) -> bool {
+        if snapshot.version <= self.snapshot.version
+            || snapshot.acked_report_seq < self.snapshot.acked_report_seq
+        {
+            return false;
+        }
+        self.snapshot = snapshot;
+        // A snapshot may acknowledge reports beyond anything we still have
+        // (e.g. after a restart). Never let the next report reuse an already
+        // acknowledged sequence, or the master would treat it as a duplicate.
+        self.next_report_seq = self
+            .next_report_seq
+            .max(snapshot.acked_report_seq.saturating_add(1));
+        while self
+            .in_flight
+            .front()
+            .is_some_and(|r| r.seq <= snapshot.acked_report_seq)
+        {
+            self.in_flight.pop_front();
+        }
+        true
+    }
+
+    /// Record usage that has not yet been sent to the master.
+    pub fn record_usage(&mut self, bytes: u64) {
+        self.unreported_bytes = self.unreported_bytes.saturating_add(bytes);
+    }
+
+    /// Produce the next usage report. The bytes stay in the local estimate
+    /// until a snapshot acknowledges this report sequence.
+    ///
+    /// The caller must send `seq` to the master and the master must echo it in
+    /// `SoftSnapshot::acked_report_seq`.
+    pub fn take_report(&mut self) -> NodeReport {
+        let seq = self.next_report_seq;
+        self.next_report_seq = self.next_report_seq.saturating_add(1);
+        let bytes = core::mem::take(&mut self.unreported_bytes);
+        if bytes > 0 {
+            self.in_flight.push_back(NodeReport { seq, bytes });
+        }
+        NodeReport { seq, bytes }
+    }
+
+    /// Best local estimate of what is left for this subscription.
+    pub fn estimated_remaining(&self) -> u64 {
+        let pending = self
+            .in_flight
+            .iter()
+            .fold(self.unreported_bytes, |acc, r| acc.saturating_add(r.bytes));
+        self.snapshot.remaining_bytes.saturating_sub(pending)
+    }
+
+    /// Target rate for the node's kernel meter.
+    pub fn rate_bps(&self, policy: &ThrottlePolicy) -> u64 {
+        policy.rate_for(self.estimated_remaining())
+    }
+
+    pub fn snapshot(&self) -> SoftSnapshot {
+        self.snapshot
+    }
+
+    pub fn snapshot_version(&self) -> u64 {
+        self.snapshot.version
+    }
+
+    pub fn unreported_bytes(&self) -> u64 {
+        self.unreported_bytes
+    }
+
+    /// Bytes sent in reports that the master has not acknowledged yet.
+    pub fn in_flight_bytes(&self) -> u64 {
+        self.in_flight
+            .iter()
+            .fold(0, |acc, r| acc.saturating_add(r.bytes))
+    }
+
+    pub fn in_flight_len(&self) -> usize {
+        self.in_flight.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::throttle::ThrottleTier;
+
+    fn snapshot(remaining_bytes: u64, version: u64, acked_report_seq: u64) -> SoftSnapshot {
+        SoftSnapshot {
+            remaining_bytes,
+            version,
+            acked_report_seq,
+        }
+    }
+
+    fn policy() -> ThrottlePolicy {
+        ThrottlePolicy::new(
+            1_000,
+            vec![
+                ThrottleTier {
+                    remaining_at_most_bytes: 10,
+                    rate_bps: 10,
+                },
+                ThrottleTier {
+                    remaining_at_most_bytes: 100,
+                    rate_bps: 100,
+                },
+            ],
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn estimate_subtracts_unreported_usage() {
+        let mut n = NodeEstimate::new(snapshot(1000, 1, 0));
+        assert_eq!(n.estimated_remaining(), 1000);
+        n.record_usage(200);
+        assert_eq!(n.estimated_remaining(), 800);
+        n.record_usage(900);
+        assert_eq!(n.estimated_remaining(), 0);
+        assert_eq!(n.rate_bps(&policy()), 0);
+    }
+
+    #[test]
+    fn report_stays_pending_until_acknowledged() {
+        let mut n = NodeEstimate::new(snapshot(1000, 1, 0));
+        n.record_usage(300);
+        let report = n.take_report();
+        assert_eq!(report, NodeReport { seq: 1, bytes: 300 });
+        assert_eq!(n.unreported_bytes(), 0);
+        assert_eq!(n.in_flight_bytes(), 300);
+        assert_eq!(n.estimated_remaining(), 700);
+
+        // Usage recorded after the report is still subtracted.
+        n.record_usage(50);
+        assert_eq!(n.estimated_remaining(), 650);
+
+        // The master applied report 1 and reduced the remaining bytes.
+        assert!(n.observe(snapshot(700, 2, 1)));
+        assert_eq!(n.in_flight_len(), 0);
+        assert_eq!(n.unreported_bytes(), 50);
+        assert_eq!(n.estimated_remaining(), 650);
+    }
+
+    #[test]
+    fn partial_ack_keeps_later_reports_pending() {
+        let mut n = NodeEstimate::new(snapshot(1000, 1, 0));
+        n.record_usage(100);
+        let r1 = n.take_report();
+        n.record_usage(200);
+        let r2 = n.take_report();
+        assert_eq!((r1.seq, r1.bytes), (1, 100));
+        assert_eq!((r2.seq, r2.bytes), (2, 200));
+        assert_eq!(n.estimated_remaining(), 700);
+
+        // Master applied only report 1: remaining 900, report 2 still pending.
+        assert!(n.observe(snapshot(900, 2, 1)));
+        assert_eq!(n.in_flight_len(), 1);
+        assert_eq!(n.in_flight_bytes(), 200);
+        assert_eq!(n.estimated_remaining(), 700);
+
+        // Report 2 applied: remaining 700.
+        assert!(n.observe(snapshot(700, 3, 2)));
+        assert_eq!(n.in_flight_len(), 0);
+        assert_eq!(n.estimated_remaining(), 700);
+    }
+
+    #[test]
+    fn ack_beyond_in_flight_is_harmless() {
+        let mut n = NodeEstimate::new(snapshot(1000, 1, 0));
+        n.record_usage(100);
+        n.take_report();
+        // Master claims to have applied a report we never sent (e.g. after a
+        // node restart). We drop what we have and trust the authoritative
+        // remaining value.
+        assert!(n.observe(snapshot(900, 2, 9)));
+        assert_eq!(n.in_flight_len(), 0);
+        assert_eq!(n.estimated_remaining(), 900);
+    }
+
+    #[test]
+    fn new_estimate_resumes_after_node_restart() {
+        // The node restarted: it only has the latest snapshot and starts its
+        // own report sequence at the acked one + 1.
+        let mut n = NodeEstimate::new(snapshot(900, 7, 5));
+        assert_eq!(n.take_report().seq, 6);
+        assert_eq!(n.estimated_remaining(), 900);
+    }
+
+    #[test]
+    fn stale_or_equal_snapshots_are_ignored() {
+        let mut n = NodeEstimate::new(snapshot(1000, 2, 0));
+        n.record_usage(100);
+        assert!(!n.observe(snapshot(900, 1, 0)));
+        assert!(!n.observe(snapshot(900, 2, 0)));
+        assert_eq!(n.snapshot_version(), 2);
+        assert_eq!(n.unreported_bytes(), 100);
+        assert_eq!(n.estimated_remaining(), 900);
+    }
+
+    #[test]
+    fn ack_regression_is_ignored() {
+        let mut n = NodeEstimate::new(snapshot(1000, 2, 3));
+        assert!(!n.observe(snapshot(900, 3, 2)));
+        assert_eq!(n.snapshot_version(), 2);
+        assert_eq!(n.estimated_remaining(), 1000);
+    }
+
+    #[test]
+    fn two_nodes_can_overdraw_but_throttle_bounds_the_damage() {
+        // Both nodes start from the same snapshot; each spends most of it.
+        let start = snapshot(1_000, 1, 0);
+        let mut a = NodeEstimate::new(start);
+        let mut b = NodeEstimate::new(start);
+        a.record_usage(800);
+        b.record_usage(800);
+        assert_eq!(a.estimated_remaining(), 200);
+        assert_eq!(b.estimated_remaining(), 200);
+        a.record_usage(200);
+        b.record_usage(200);
+        assert_eq!(a.estimated_remaining(), 0);
+        assert_eq!(b.estimated_remaining(), 0);
+        assert_eq!(a.rate_bps(&policy()), 0);
+        assert_eq!(b.rate_bps(&policy()), 0);
+
+        // The master's next snapshots converge both nodes to the true value,
+        // even though the aggregate is wiped out.
+        assert!(a.observe(snapshot(0, 2, 1)));
+        assert!(b.observe(snapshot(0, 2, 1)));
+        assert_eq!(a.estimated_remaining(), 0);
+        assert_eq!(b.estimated_remaining(), 0);
+    }
+
+    #[test]
+    fn ack_ahead_advances_the_local_report_sequence() {
+        let mut n = NodeEstimate::new(snapshot(1000, 1, 0));
+        // The master is already at report 7 for this node (e.g. the node
+        // restarted and reused an old snapshot).
+        assert!(n.observe(snapshot(900, 2, 7)));
+        n.record_usage(100);
+        let report = n.take_report();
+        assert_eq!(report.seq, 8);
+        assert_eq!(n.in_flight_len(), 1);
+        // A later ack of 7 must not drop report 8.
+        assert!(n.observe(snapshot(800, 3, 7)));
+        assert_eq!(n.in_flight_len(), 1);
+        assert_eq!(n.estimated_remaining(), 700);
+        // Only an ack of 8 settles it.
+        assert!(n.observe(snapshot(700, 4, 8)));
+        assert_eq!(n.in_flight_len(), 0);
+        assert_eq!(n.estimated_remaining(), 700);
+    }
+
+    #[test]
+    fn throttling_uses_the_local_estimate() {
+        let mut n = NodeEstimate::new(snapshot(1_000, 1, 0));
+        assert_eq!(n.rate_bps(&policy()), 1_000);
+        n.record_usage(950);
+        assert_eq!(n.estimated_remaining(), 50);
+        assert_eq!(n.rate_bps(&policy()), 100);
+        n.record_usage(40);
+        assert_eq!(n.estimated_remaining(), 10);
+        assert_eq!(n.rate_bps(&policy()), 10);
+        n.record_usage(10);
+        assert_eq!(n.rate_bps(&policy()), 0);
+    }
+}

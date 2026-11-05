@@ -1,0 +1,15 @@
+[package]
+name = "sheed-billing"
+version = "0.1.0"
+description = "Deterministic package, priority, metering and voucher-redemption engine for sheed"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+muv = { path = "../muv" }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+proptest = "1"
+chrono = "0.4"

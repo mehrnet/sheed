@@ -1,0 +1,15 @@
+[package]
+name = "muv"
+version = "0.1.0"
+description = "Constant-width 64-character AES-256-SIV voucher tokens (muv protocol)"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+aes-siv = { workspace = true }
+thiserror = { workspace = true }
+zeroize = "1"
+
+[dev-dependencies]
+proptest = "1"

@@ -1,0 +1,32 @@
+//! Billing errors. Every failure is explicit; there are no silent fallbacks
+//! in the hot accounting path.
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum BillingError {
+    #[error("unsupported order_opts contract {0}")]
+    UnsupportedContract(u8),
+    #[error("invalid order_opts: {0}")]
+    InvalidOrderOpts(&'static str),
+    #[error("invalid schedule")]
+    InvalidSchedule,
+    #[error("claim window exceeds one year")]
+    ClaimWindowTooLong,
+    #[error("voucher token is invalid: {0}")]
+    Token(#[from] muv::Error),
+    #[error("voucher has already been redeemed")]
+    AlreadyRedeemed,
+    #[error("voucher has already been redeemed for another subscription")]
+    RedeemedElsewhere,
+    #[error("a different token already claimed this provider/order")]
+    TokenMismatch,
+    #[error("no eligible package")]
+    NoEligiblePackage,
+    #[error("package is not burnable")]
+    NotBurnable,
+    #[error("arithmetic overflow")]
+    Overflow,
+    #[error("clock moved backwards")]
+    ClockWentBackwards,
+    #[error("invalid throttle tier (zero/duplicate threshold or non-monotonic rate)")]
+    InvalidThrottleTier,
+}
