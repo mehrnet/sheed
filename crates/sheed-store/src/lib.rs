@@ -130,6 +130,12 @@ impl PgStore {
         Ok(listener)
     }
 
+    /// Readiness probe: verifies that the pool can execute a trivial query.
+    pub async fn ping(&self) -> Result<(), StoreError> {
+        sqlx::query("SELECT 1").execute(&self.pool).await?;
+        Ok(())
+    }
+
     pub async fn load_all(&self) -> Result<PersistedMaster, StoreError> {
         let rows = sqlx::query(
             "SELECT id, control_version, state, next_event_at FROM subscriptions ORDER BY id",

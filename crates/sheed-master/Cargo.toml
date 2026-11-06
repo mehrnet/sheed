@@ -12,7 +12,7 @@ sheed-billing = { path = "../sheed-billing" }
 sheed-control = { path = "../sheed-control" }
 sheed-store = { path = "../sheed-store" }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["net"] }
+tokio = { workspace = true, features = ["net", "signal"] }
 
 [dev-dependencies]
 sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio-rustls", "postgres", "migrate", "macros"] }

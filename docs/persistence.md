@@ -180,7 +180,11 @@ and the server's `a_second_process_receives_the_notification`.
 * a Postgres `PgListener` task feeding `ServiceEvent`s;
 * the actor loop selecting over commands, events, and a one-second tick;
 * per-connection outbound queues (256 messages). A slow client is disconnected
-  rather than blocking the master; it reconnects and receives a fresh snapshot.
+  rather than blocking the master; it reconnects and receives a fresh snapshot;
+* a `watch` lifecycle state (`Serving`/`Draining`/`Failed`) consumed by
+  `/healthz` and `/readyz`; and
+* `Drain` delivery, a deadline, and connection draining for blue/green
+  upgrades.
 
 `serve_connection(stream, handle)` is the transport-agnostic entry point for a
 TLS/mTLS adapter. `serve_tcp_insecure` is deliberately named and performs no
@@ -202,10 +206,11 @@ With the ledger in Postgres:
   master handoff the node keeps enforcing its last snapshot/throttle, buffers
   unreported usage, and reconnects. Data-plane uptime is independent of the
   control-plane upgrade.
+* Readiness and drain are implemented; see [`lifecycle.md`](lifecycle.md) for
+  the proxy checks, the blue/green runbook, and the drain deadline behavior.
 
 Still to add for the full deployment story: TLS/mTLS termination, per-node
-token verification, readiness/drain endpoints, and the proxy switchover
-procedure (documented in the next transport layer).
+token verification, and the proxy TLS passthrough configuration.
 
 ---
 
@@ -236,7 +241,6 @@ Current tests cover:
 ## 11. Out of scope
 
 * TLS/mTLS and per-node token authentication;
-* readiness/drain HTTP endpoints and the nginx/haproxy handoff procedure;
 * the action-manifest API, CLI shell, and web UI;
 * SQLite metrics rollups (separate metrics subsystem);
 * data-plane protocol workers (simple-vless/WireGuard);

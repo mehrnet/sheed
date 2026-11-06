@@ -947,6 +947,7 @@ fn kind(message: &Message) -> &'static str {
         Message::HeartbeatAck(_) => "HeartbeatAck",
         Message::Resync(_) => "Resync",
         Message::Error(_) => "Error",
+        Message::Drain(_) => "Drain",
     }
 }
 

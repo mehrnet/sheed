@@ -5,6 +5,7 @@
 //! can never cancel a partially-read frame (a classic `select!` + `read_exact`
 //! corruption bug).
 
+use std::future::Future;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -30,6 +31,9 @@ pub fn unix_time_ms() -> u64 {
 /// The caller is responsible for calling [`NodeSession::begin_session`] with a
 /// new epoch before each reconnect. On return, the caller may reconnect with a
 /// backoff; the session keeps unreported usage and the last throttle state.
+/// A drain returns `NodeError::Drain` after flushing a final report; the
+/// supervisor should reconnect after a jittered delay. The data plane keeps
+/// enforcing the last snapshot throughout.
 pub async fn run_node_connection<S, M, T>(
     stream: S,
     session: &mut NodeSession,
@@ -74,9 +78,20 @@ where
                 incoming = incoming_rx.recv() => match incoming {
                     Some(Ok(message)) => {
                         let now_ms = unix_time_ms();
-                        let out = session.on_message(message, now_ms, meter, sink)?;
-                        for message in out {
-                            write_message(&mut writer, &message, max_frame_bytes).await?;
+                        match session.on_message(message, now_ms, meter, sink) {
+                            Ok(out) => {
+                                for message in out {
+                                    write_message(&mut writer, &message, max_frame_bytes).await?;
+                                }
+                            }
+                            Err(NodeError::Drain(drain)) => {
+                                let out = session.flush_report(now_ms, meter, sink);
+                                for message in out {
+                                    write_message(&mut writer, &message, max_frame_bytes).await?;
+                                }
+                                return Err(NodeError::Drain(drain));
+                            }
+                            Err(error) => return Err(error),
                         }
                     }
                     Some(Err(error)) => return Err(NodeError::Protocol(error)),
@@ -96,6 +111,59 @@ where
 
     reader_task.abort();
     result
+}
+
+/// Reconnect supervisor for a node.
+///
+/// The caller supplies a connector that opens a fresh stream (normally a new
+/// TLS connection). The supervisor starts a new epoch per attempt, applies
+/// drain jitter, and uses exponential backoff for other failures. The node's
+/// data plane keeps its last throttle throughout; only the control plane
+/// reconnects.
+pub async fn run_node_forever<C, F, S, M, T>(
+    mut connect: C,
+    session: &mut NodeSession,
+    meter: &mut M,
+    sink: &mut T,
+) -> Result<(), NodeError>
+where
+    C: FnMut() -> F,
+    F: Future<Output = Result<S, NodeError>>,
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    M: Meter + Send + 'static,
+    T: ThrottleSink + Send + 'static,
+{
+    let mut backoff_ms = 1_000u64;
+    loop {
+        let epoch = session.epoch().wrapping_add(1);
+        session.begin_session(epoch, unix_time_ms());
+
+        match connect().await {
+            Ok(stream) => match run_node_connection(stream, session, meter, sink).await {
+                Ok(()) | Err(NodeError::Remote(_)) => {
+                    backoff_ms = 1_000;
+                    tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                }
+                Err(NodeError::Drain(drain)) => {
+                    let jitter_ms = if drain.jitter_ms == 0 {
+                        0
+                    } else {
+                        unix_time_ms() % u64::from(drain.jitter_ms)
+                    };
+                    backoff_ms = 1_000;
+                    tokio::time::sleep(Duration::from_millis(jitter_ms)).await;
+                }
+                Err(_) => {
+                    tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                    backoff_ms = (backoff_ms * 2).min(30_000);
+                }
+            },
+            Err(_) => {
+                tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                backoff_ms = (backoff_ms * 2).min(30_000);
+            }
+        }
+    }
 }
 
 #[cfg(test)]

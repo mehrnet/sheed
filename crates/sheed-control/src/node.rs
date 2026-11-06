@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use sheed_billing::{NodeEstimate, SoftSnapshot, ThrottlePolicy};
 
 use crate::protocol::{
-    Assign, ErrorCode, ErrorMessage, Heartbeat, HeartbeatAck, Hello, MAX_FRAME_BYTES,
+    Assign, Drain, ErrorCode, ErrorMessage, Heartbeat, HeartbeatAck, Hello, MAX_FRAME_BYTES,
     MAX_STRING_BYTES, Message, NodeId, PROTOCOL_VERSION, Report, ReportEntry, Resync, SessionEpoch,
     Snapshot, SubscriptionId, Unassign, Welcome,
 };
@@ -264,6 +264,15 @@ impl NodeSession {
                 self.on_heartbeat_ack(ack);
                 Ok(Vec::new())
             }
+            Message::Drain(drain) => {
+                if drain.epoch != self.epoch {
+                    return Err(NodeError::StaleDrain {
+                        expected: self.epoch,
+                        got: drain.epoch,
+                    });
+                }
+                Err(NodeError::Drain(drain))
+            }
             Message::Error(error) => Err(NodeError::Remote(error)),
             other => Err(NodeError::Unexpected(kind(&other))),
         }
@@ -339,6 +348,60 @@ impl NodeSession {
             self.next_heartbeat_ms = now_ms.saturating_add(u64::from(self.heartbeat_interval_ms));
         }
         out
+    }
+
+    /// Flush a final report during a drain, regardless of the report interval.
+    ///
+    /// The report may or may not be acknowledged before the old master exits;
+    /// in-flight reports are dropped on reconnect, which is the documented
+    /// bounded undercharge. Unreported usage is preserved for the next epoch.
+    pub fn flush_report<M: Meter, S: ThrottleSink>(
+        &mut self,
+        now_ms: u64,
+        meter: &mut M,
+        sink: &mut S,
+    ) -> Vec<Message> {
+        let policy = &self.config.throttle_policy;
+        for (subscription_id, runtime) in self.subscriptions.iter_mut() {
+            let sample = meter.sample(*subscription_id);
+            let delta = sample.saturating_sub(runtime.last_sample);
+            runtime.last_sample = sample;
+            if delta > 0 {
+                runtime.estimate.record_usage(delta);
+                let rate = if runtime.enabled {
+                    policy.rate_for(runtime.estimate.estimated_remaining())
+                } else {
+                    0
+                };
+                if rate != runtime.applied_rate_bps {
+                    sink.apply(*subscription_id, rate, runtime.enabled);
+                    runtime.applied_rate_bps = rate;
+                }
+            }
+        }
+        if !self.registered {
+            return Vec::new();
+        }
+        let mut entries = Vec::new();
+        for (subscription_id, runtime) in self.subscriptions.iter_mut() {
+            if runtime.estimate.unreported_bytes() > 0 {
+                let report = runtime.estimate.take_report();
+                entries.push(ReportEntry {
+                    subscription_id: *subscription_id,
+                    seq: report.seq,
+                    bytes: report.bytes,
+                });
+            }
+        }
+        let _ = now_ms;
+        if entries.is_empty() {
+            Vec::new()
+        } else {
+            vec![Message::Report(Report {
+                epoch: self.epoch,
+                entries,
+            })]
+        }
     }
 
     fn on_welcome(&mut self, welcome: Welcome, now_ms: u64) -> Result<(), NodeError> {
@@ -535,6 +598,7 @@ fn kind(message: &Message) -> &'static str {
         Message::HeartbeatAck(_) => "HeartbeatAck",
         Message::Resync(_) => "Resync",
         Message::Error(_) => "Error",
+        Message::Drain(_) => "Drain",
     }
 }
 
@@ -567,6 +631,15 @@ pub enum NodeError {
         expected: SessionEpoch,
         got: SessionEpoch,
     },
+    #[error("drain epoch mismatch: expected {expected}, got {got}")]
+    StaleDrain {
+        expected: SessionEpoch,
+        got: SessionEpoch,
+    },
+    #[error("master requested drain: {0:?}")]
+    Drain(Drain),
+    #[error("transport error: {0}")]
+    Transport(String),
 }
 
 impl NodeError {
@@ -693,7 +766,7 @@ mod tests_support {
 mod tests {
     use super::tests_support::*;
     use super::*;
-    use crate::protocol::UnassignReason;
+    use crate::protocol::{Drain, DrainReason, UnassignReason};
 
     #[test]
     fn welcome_assign_snapshot_sets_up_throttling() {
@@ -983,6 +1056,60 @@ mod tests {
             .unwrap();
         assert_eq!(session.assignment_count(), 1);
         assert_eq!(session.estimated_remaining(SUB), Some(900));
+    }
+
+    #[test]
+    fn drain_is_reported_and_flushes_final_usage() {
+        let mut session = test_session();
+        let mut meter = FakeMeter::default();
+        let mut sink = FakeSink::default();
+        register(&mut session, &mut meter, &mut sink);
+        meter.add(SUB, 50);
+
+        let drain = Drain {
+            epoch: EPOCH,
+            deadline: 1_800_000_030,
+            jitter_ms: 100,
+            reason: DrainReason::Upgrade,
+        };
+        let error = session
+            .on_message(Message::Drain(drain), 1_000, &mut meter, &mut sink)
+            .unwrap_err();
+        assert!(matches!(error, NodeError::Drain(request) if request == drain));
+
+        let out = session.flush_report(1_000, &mut meter, &mut sink);
+        assert!(matches!(
+            out[0],
+            Message::Report(ref report)
+                if report.entries
+                    == vec![ReportEntry {
+                        subscription_id: SUB,
+                        seq: 1,
+                        bytes: 50
+                    }]
+        ));
+    }
+
+    #[test]
+    fn stale_drain_epoch_is_rejected() {
+        let mut session = test_session();
+        let mut meter = FakeMeter::default();
+        let mut sink = FakeSink::default();
+        register(&mut session, &mut meter, &mut sink);
+        let error = session
+            .on_message(
+                Message::Drain(Drain {
+                    epoch: EPOCH + 1,
+                    deadline: 1_800_000_030,
+                    jitter_ms: 100,
+                    reason: DrainReason::Shutdown,
+                }),
+                1_000,
+                &mut meter,
+                &mut sink,
+            )
+            .unwrap_err();
+        assert!(matches!(error, NodeError::StaleDrain { .. }));
     }
 
     #[test]

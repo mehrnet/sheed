@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 /// Current protocol version. Bump this whenever the message schema changes
 /// incompatibly.
-pub const PROTOCOL_VERSION: u16 = 1;
+pub const PROTOCOL_VERSION: u16 = 2;
 
 /// Hard upper bound on one encoded frame.
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
@@ -50,6 +50,9 @@ pub enum Message {
     ///
     /// Appended at the end so existing variant indices remain stable.
     AssignmentsComplete,
+    /// The master is draining this process; reconnect (with jitter) to the
+    /// replacement instance. The data plane keeps its last throttle state.
+    Drain(Drain),
 }
 
 /// First message on every connection.
@@ -142,6 +145,25 @@ pub struct Heartbeat {
 pub struct HeartbeatAck {
     pub nonce: u64,
     pub master_time: u64,
+}
+
+/// The master is going away (deploy/restart). The node should finish its
+/// current work, close the connection, and reconnect after a jittered delay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Drain {
+    pub epoch: SessionEpoch,
+    /// Unix seconds after which the old process will force-close.
+    pub deadline: u64,
+    /// Maximum reconnect jitter the node should apply.
+    pub jitter_ms: u32,
+    pub reason: DrainReason,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DrainReason {
+    Upgrade,
+    Shutdown,
+    Maintenance,
 }
 
 /// The master rejected a gap in the report sequence. The node must drop
@@ -307,6 +329,12 @@ mod tests {
                 subscription_id: 42,
                 epoch: 11,
                 acked_report_seq: 8,
+            }),
+            Message::Drain(Drain {
+                epoch: 11,
+                deadline: 1_800_000_030,
+                jitter_ms: 2_500,
+                reason: DrainReason::Upgrade,
             }),
             Message::Error(ErrorMessage {
                 code: ErrorCode::StaleEpoch,

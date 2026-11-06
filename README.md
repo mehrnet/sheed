@@ -27,13 +27,14 @@ the next decision boundary.
 * `muv`: complete, byte-for-byte compatible with the reference vector.
 * `sheed-billing`: complete core, with unit, integration, property, oracle,
   concurrency, and redemption-flow tests.
-* `sheed-control`: protocol v1, pure node/master state machines, tokio framing
-  and node poll loop, with end-to-end simulation tests.
+* `sheed-control`: protocol v2, pure node/master state machines, tokio framing,
+  node poll loop, and drain handling, with end-to-end simulation tests.
 * `sheed-store` + `sheed-master`: Postgres-authoritative master, transactional
   redemption, stateless services safe for blue/green overlap, and a connection
-  actor. The TCP listener is explicitly **insecure**; TLS/mTLS, per-node token
-  auth, the panel/HTTP surface, metrics, and data-plane adapters are **not** in
-  this repository yet.
+  actor, readiness probes, and graceful drain for blue/green upgrades. The TCP
+  listener is explicitly **insecure**; TLS/mTLS, per-node token auth, the
+  panel/HTTP API, metrics, and data-plane adapters are **not** in this
+  repository yet.
 
 The frozen semantics — token layout, `order_opts` v1, priority order, schedule
 rules, roaming rounding, and soft-accounting rules — are in
@@ -96,6 +97,7 @@ crates/sheed-master/        stateless service + connection actor/server
 docs/billing.md             normative billing specification
 docs/control-protocol.md    normative control protocol
 docs/persistence.md         Postgres master, transactions, blue/green, server
+docs/lifecycle.md           readiness, drain, and blue/green runbook
 ```
 
 ## License

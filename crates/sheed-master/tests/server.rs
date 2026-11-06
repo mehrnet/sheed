@@ -5,12 +5,12 @@ use std::time::Duration;
 use muv::MasterKey;
 use sheed_billing::{Amount, GB, Package};
 use sheed_control::{
-    ConnectionId, Hello, MAX_FRAME_BYTES, MasterConfig, Message, PROTOCOL_VERSION, Report,
-    ReportEntry, Snapshot, read_message, write_message,
+    ConnectionId, Drain, DrainReason, Hello, MAX_FRAME_BYTES, MasterConfig, Message,
+    PROTOCOL_VERSION, Report, ReportEntry, Snapshot, read_message, write_message,
 };
 use sheed_master::{MasterService, server};
 use sheed_store::PgStore;
-use tokio::io::DuplexStream;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::time::timeout;
 
 const T0: u64 = 1_800_000_000;
@@ -67,8 +67,8 @@ async fn service(pool: sqlx::PgPool) -> MasterService {
     service
 }
 
-async fn read_until_snapshot(
-    stream: &mut DuplexStream,
+async fn read_until_snapshot<S: AsyncRead + Unpin>(
+    stream: &mut S,
     predicate: impl Fn(&Snapshot) -> bool,
 ) -> Snapshot {
     for _ in 0..32 {
@@ -188,4 +188,157 @@ async fn a_second_process_receives_the_notification(pool: sqlx::PgPool) {
         })
         .unwrap();
     assert_eq!(snapshot.remaining_bytes, 11 * GB);
+}
+
+async fn read_until_drain<S: AsyncRead + Unpin>(stream: &mut S) -> Drain {
+    for _ in 0..32 {
+        let message = timeout(
+            Duration::from_secs(2),
+            read_message(stream, MAX_FRAME_BYTES),
+        )
+        .await
+        .expect("timed out waiting for a message")
+        .expect("frame error")
+        .expect("clean EOF");
+        if let Message::Drain(drain) = message {
+            return drain;
+        }
+    }
+    panic!("no drain message");
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn drain_notifies_the_node_and_the_actor_finishes(pool: sqlx::PgPool) {
+    let (handle, actor) = server::spawn(service(pool).await).await.unwrap();
+    let (mut client, server_side) = tokio::io::duplex(64 * 1024);
+    let connection = tokio::spawn(server::serve_connection(server_side, handle.clone()));
+
+    write_message(&mut client, &hello(1, 7), MAX_FRAME_BYTES)
+        .await
+        .unwrap();
+    let _ = read_until_snapshot(&mut client, |_| true).await;
+
+    handle
+        .drain(now_secs() + 10, DrainReason::Upgrade)
+        .await
+        .unwrap();
+    let drain = read_until_drain(&mut client).await;
+    assert_eq!(drain.epoch, 7);
+    assert_eq!(drain.reason, DrainReason::Upgrade);
+    assert!(drain.deadline >= now_secs());
+
+    drop(client);
+    let result = timeout(Duration::from_secs(3), actor)
+        .await
+        .expect("actor did not finish after the connection closed")
+        .expect("actor join");
+    assert!(result.is_ok());
+    connection.abort();
+}
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn readiness_is_200_when_serving_and_503_when_draining(pool: sqlx::PgPool) {
+    let service = service(pool).await;
+    let store = service.store().clone();
+    let (handle, actor) = server::spawn(service).await.unwrap();
+    let state = handle.state();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let health = tokio::spawn(server::serve_health(listener, store, state));
+
+    let response = http_get(addr, "/readyz").await;
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    let response = http_get(addr, "/healthz").await;
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+
+    handle
+        .drain(now_secs() + 10, DrainReason::Shutdown)
+        .await
+        .unwrap();
+    let response = http_get(addr, "/readyz").await;
+    assert!(response.starts_with("HTTP/1.1 503"), "{response}");
+
+    health.abort();
+    let _ = timeout(Duration::from_secs(2), actor).await;
+}
+
+async fn http_get(addr: std::net::SocketAddr, path: &str) -> String {
+    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    stream
+        .write_all(
+            format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                .as_bytes(),
+        )
+        .await
+        .unwrap();
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).await.unwrap();
+    String::from_utf8_lossy(&response).to_string()
+}
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn drain_deadline_forces_a_stuck_connection_to_finish(pool: sqlx::PgPool) {
+    let (handle, actor) = server::spawn(service(pool).await).await.unwrap();
+    let (mut client, server_side) = tokio::io::duplex(64 * 1024);
+    let connection = tokio::spawn(server::serve_connection(server_side, handle.clone()));
+
+    write_message(&mut client, &hello(1, 7), MAX_FRAME_BYTES)
+        .await
+        .unwrap();
+    let _ = read_until_snapshot(&mut client, |_| true).await;
+
+    handle
+        .drain(now_secs() + 1, DrainReason::Shutdown)
+        .await
+        .unwrap();
+    let _ = read_until_drain(&mut client).await;
+
+    // Keep the client open: the actor must still finish at the deadline.
+    let result = timeout(Duration::from_secs(4), actor)
+        .await
+        .expect("actor did not honor the drain deadline")
+        .expect("actor join");
+    assert!(result.is_ok());
+    drop(client);
+    connection.abort();
+}
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn tcp_listener_shuts_down_gracefully(pool: sqlx::PgPool) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let service = service(pool).await;
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(server::serve_tcp_insecure_with_shutdown(
+        listener,
+        service,
+        async move {
+            let _ = shutdown_rx.await;
+        },
+        Duration::from_secs(2),
+    ));
+
+    let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+    write_message(&mut client, &hello(1, 7), MAX_FRAME_BYTES)
+        .await
+        .unwrap();
+    let _ = read_until_snapshot(&mut client, |_| true).await;
+
+    shutdown_tx.send(()).unwrap();
+    let _ = read_until_drain(&mut client).await;
+    drop(client);
+
+    let result = timeout(Duration::from_secs(4), server)
+        .await
+        .expect("server did not finish draining")
+        .expect("server join");
+    assert!(result.is_ok());
 }

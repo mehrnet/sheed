@@ -1,4 +1,4 @@
-# sheed control protocol — v1
+# sheed control protocol — v2
 
 Status: **implemented in `crates/sheed-control`**. This document is normative
 for the node↔master control stream. Billing semantics remain in
@@ -17,7 +17,7 @@ WireGuard/VLESS credentials or user traffic.
   are both suitable. The framing and state machine are transport-agnostic.
 * The transport must authenticate the node (mTLS or a bearer token) and bind
   the connection to a `node_id`. That layer is not part of this crate yet.
-* Messages are versioned by `Hello`/`Welcome` (`PROTOCOL_VERSION = 1`). An
+* Messages are versioned by `Hello`/`Welcome` (`PROTOCOL_VERSION = 2`). An
   incompatible schema change bumps the version.
 
 ---
@@ -50,6 +50,7 @@ cancel a partially-read frame.
 | `Assign` | master → node | The node now meters this subscription. Followed by a `Snapshot`. |
 | `AssignmentsComplete` | master → node | End of the initial assignment replay; remove any local subscription that was not re-assigned. |
 | `Unassign` | master → node | Stop metering; the data-plane adapter should tear down. |
+| `Drain` | master → node | The process is being replaced. Flush usage, keep the data plane, reconnect with jitter. |
 | `Snapshot` | master → node | Authoritative remaining bytes, version, per-node ack, enabled flag. |
 | `Report` | node → master | Batched `(subscription, seq, bytes)` usage. |
 | `Heartbeat` | node → master | Liveness + epoch. |
@@ -282,9 +283,9 @@ same way.
 * panel/HTTP APIs and the offline minting CLI;
 * strict balance leases (deliberately rejected; see the billing spec).
 
-Persistence, transactional redemption, and the connection actor are now
-implemented in `sheed-store` / `sheed-master`; see
-[`persistence.md`](persistence.md).
+Persistence, transactional redemption, the connection actor, readiness, and
+graceful drain are now implemented in `sheed-store` / `sheed-master`; see
+[`persistence.md`](persistence.md) and [`lifecycle.md`](lifecycle.md).
 
 ---
 

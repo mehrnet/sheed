@@ -132,6 +132,12 @@ impl MasterService {
         self.sessions.len()
     }
 
+    pub fn session_epoch(&self, connection_id: ConnectionId) -> Option<SessionEpoch> {
+        self.sessions
+            .get(&connection_id)
+            .map(|session| session.epoch)
+    }
+
     pub fn connection_for(&self, node_id: NodeId) -> Option<ConnectionId> {
         self.node_connections.get(&node_id).copied()
     }
@@ -634,7 +640,12 @@ impl MasterService {
     }
 }
 
-pub use server::{ServerError, ServerHandle, serve_connection, serve_tcp_insecure};
+pub use server::{
+    DEFAULT_CONTROL_ADDR, DEFAULT_DRAIN_TIMEOUT, DEFAULT_HTTP_ADDR, DRAIN_JITTER_MS,
+    LifecycleState, ServerError, ServerHandle, serve_connection, serve_health,
+    serve_listener_with_shutdown, serve_tcp_insecure, serve_tcp_insecure_with_shutdown,
+    shutdown_signal,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ServiceError {
@@ -668,5 +679,6 @@ fn message_kind(message: &Message) -> &'static str {
         Message::HeartbeatAck(_) => "HeartbeatAck",
         Message::Resync(_) => "Resync",
         Message::Error(_) => "Error",
+        Message::Drain(_) => "Drain",
     }
 }

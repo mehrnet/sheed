@@ -1,30 +1,47 @@
-//! Connection actor and listener for the stateless Postgres master.
+//! Connection actor, readiness endpoint, and graceful drain.
 //!
-//! The actor owns the [`MasterService`]. Postgres `LISTEN/NOTIFY` events are
-//! merged into the same loop as node messages and the periodic tick, so
-//! snapshots changed by another blue/green process are pushed to this
-//! process's connected nodes.
+//! The control listener and the local HTTP health listener share one process:
 //!
-//! [`serve_tcp_insecure`] performs no TLS or node authentication. Use
-//! [`serve_connection`] from a TLS/auth adapter in production.
+//! * control (usually `127.0.0.1:54331`, behind nginx stream passthrough)
+//! * readiness/health (usually `127.0.0.1:54330`, behind nginx HTTP)
+//!
+//! On SIGTERM the binary flips readiness to 503, stops accepting new control
+//! connections, sends a `Drain` message to every connected node, and waits for
+//! connections to close or a deadline. Nodes keep their data plane alive and
+//! reconnect with jitter; the proxy sends new connections to the green
+//! process.
 
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use sheed_control::protocol::{ConnectionId, MAX_FRAME_BYTES, Message, ProtocolError};
-use sheed_control::{read_message, write_message};
-use tokio::io::{AsyncRead, AsyncWrite};
+use sheed_control::protocol::{ConnectionId, DrainReason, MAX_FRAME_BYTES, Message, ProtocolError};
+use sheed_control::{Drain, read_message, write_message};
+use sheed_store::PgStore;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::MissedTickBehavior;
 
 use crate::{MasterService, ServiceError, ServiceEvent};
+
+pub const DEFAULT_HTTP_ADDR: &str = "127.0.0.1:54330";
+pub const DEFAULT_CONTROL_ADDR: &str = "127.0.0.1:54331";
+pub const DEFAULT_DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
+pub const DRAIN_JITTER_MS: u32 = 5_000;
 
 const COMMAND_QUEUE: usize = 256;
 const OUTBOUND_QUEUE: usize = 256;
 const READER_QUEUE: usize = 64;
 const EVENT_QUEUE: usize = 256;
 const TICK_INTERVAL: Duration = Duration::from_secs(1);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LifecycleState {
+    Serving,
+    Draining,
+    Failed,
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum ServerError {
@@ -57,14 +74,48 @@ enum Command {
     Disconnected {
         connection_id: ConnectionId,
     },
+    Drain {
+        deadline: u64,
+        reason: DrainReason,
+        reply: oneshot::Sender<()>,
+    },
 }
 
 #[derive(Clone)]
 pub struct ServerHandle {
     commands: mpsc::Sender<Command>,
+    state: watch::Sender<LifecycleState>,
 }
 
 impl ServerHandle {
+    /// Readiness signal for the health endpoint.
+    pub fn state(&self) -> watch::Receiver<LifecycleState> {
+        self.state.subscribe()
+    }
+
+    /// Begin graceful drain. The actor sends `Drain` to all nodes and exits
+    /// after every connection closes or `deadline` (Unix seconds) is reached.
+    pub async fn drain(&self, deadline: u64, reason: DrainReason) -> Result<(), ServerError> {
+        let (reply, response) = oneshot::channel();
+        if self
+            .commands
+            .send(Command::Drain {
+                deadline,
+                reason,
+                reply,
+            })
+            .await
+            .is_err()
+        {
+            // The actor already stopped; draining is a no-op.
+            return Ok(());
+        }
+        // The actor may have stopped after accepting the command; that is
+        // still a completed drain.
+        let _ = response.await;
+        Ok(())
+    }
+
     async fn register(&self) -> Result<(ConnectionId, mpsc::Receiver<Message>), ServerError> {
         let (outbound, receiver) = mpsc::channel(OUTBOUND_QUEUE);
         let (reply, response) = oneshot::channel();
@@ -128,8 +179,18 @@ pub async fn spawn(
     });
 
     let (commands, command_rx) = mpsc::channel(COMMAND_QUEUE);
-    let handle = ServerHandle { commands };
-    let actor = tokio::spawn(run_actor(service, command_rx, event_rx, listener_task));
+    let (state_tx, _) = watch::channel(LifecycleState::Serving);
+    let handle = ServerHandle {
+        commands,
+        state: state_tx.clone(),
+    };
+    let actor = tokio::spawn(run_actor(
+        service,
+        command_rx,
+        event_rx,
+        listener_task,
+        state_tx,
+    ));
     Ok((handle, actor))
 }
 
@@ -138,9 +199,12 @@ async fn run_actor(
     mut commands: mpsc::Receiver<Command>,
     mut events: mpsc::Receiver<ServiceEvent>,
     listener_task: tokio::task::JoinHandle<()>,
+    state: watch::Sender<LifecycleState>,
 ) -> Result<(), ServerError> {
     let mut outbound: BTreeMap<ConnectionId, mpsc::Sender<Message>> = BTreeMap::new();
     let mut events_open = true;
+    let mut draining = false;
+    let mut drain_deadline = 0u64;
     let mut ticker = tokio::time::interval(TICK_INTERVAL);
     ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
 
@@ -149,8 +213,12 @@ async fn run_actor(
             command = commands.recv() => match command {
                 Some(Command::Connected { outbound: sender, reply }) => {
                     let connection_id = service.connect();
-                    outbound.insert(connection_id, sender);
                     let _ = reply.send(connection_id);
+                    if !draining {
+                        outbound.insert(connection_id, sender);
+                    }
+                    // During drain, dropping the sender closes the connection
+                    // immediately; the node will reconnect to the new process.
                 }
                 Some(Command::Incoming { connection_id, message, reply }) => {
                     let now = unix_time_secs();
@@ -162,6 +230,7 @@ async fn run_actor(
                         Err(error) => {
                             let message = error.to_string();
                             let _ = reply.send(Err(message));
+                            let _ = state.send(LifecycleState::Failed);
                             break Err(ServerError::Service(error));
                         }
                     }
@@ -169,6 +238,45 @@ async fn run_actor(
                 Some(Command::Disconnected { connection_id }) => {
                     service.disconnect(connection_id);
                     outbound.remove(&connection_id);
+                    if draining && outbound.is_empty() {
+                        break Ok(());
+                    }
+                }
+                Some(Command::Drain { deadline, reason, reply }) => {
+                    if !draining {
+                        draining = true;
+                        drain_deadline = deadline.max(unix_time_secs());
+                        let _ = state.send(LifecycleState::Draining);
+                        let now = unix_time_secs();
+                        let ids: Vec<_> = outbound.keys().copied().collect();
+                        for connection_id in ids {
+                            let epoch = match service.session_epoch(connection_id) {
+                                Some(epoch) => epoch,
+                                None => {
+                                    outbound.remove(&connection_id);
+                                    continue;
+                                }
+                            };
+                            let message = Message::Drain(Drain {
+                                epoch,
+                                deadline: drain_deadline,
+                                jitter_ms: DRAIN_JITTER_MS,
+                                reason,
+                            });
+                            if let Some(sender) = outbound.get(&connection_id)
+                                && sender.try_send(message).is_err()
+                            {
+                                outbound.remove(&connection_id);
+                            }
+                        }
+                        let _ = now;
+                        let _ = reply.send(());
+                        if outbound.is_empty() {
+                            break Ok(());
+                        }
+                    } else {
+                        let _ = reply.send(());
+                    }
                 }
                 None => break Ok(()),
             },
@@ -177,13 +285,16 @@ async fn run_actor(
                     let now = unix_time_secs();
                     match service.handle_event(event, now).await {
                         Ok(output) => route(&mut outbound, output),
-                        Err(error) => break Err(ServerError::Service(error)),
+                        Err(error) => {
+                            let _ = state.send(LifecycleState::Failed);
+                            break Err(ServerError::Service(error));
+                        }
                     }
                 }
                 None => {
-                    // The notification listener died. Local control still
-                    // works, but cross-process fan-out is degraded; a
-                    // supervisor should restart the process.
+                    // Cross-process fan-out is degraded. Readiness must fail so
+                    // the load balancer stops sending new connections here.
+                    let _ = state.send(LifecycleState::Failed);
                     events_open = false;
                 }
             },
@@ -191,12 +302,22 @@ async fn run_actor(
                 let now = unix_time_secs();
                 match service.tick(now).await {
                     Ok(output) => route(&mut outbound, output),
-                    Err(error) => break Err(ServerError::Service(error)),
+                    Err(error) => {
+                        let _ = state.send(LifecycleState::Failed);
+                        break Err(ServerError::Service(error));
+                    }
+                }
+                if draining && (outbound.is_empty() || now >= drain_deadline) {
+                    break Ok(());
                 }
             }
         }
     };
 
+    if result.is_err() {
+        let _ = state.send(LifecycleState::Failed);
+    }
+    outbound.clear();
     listener_task.abort();
     result
 }
@@ -256,18 +377,44 @@ where
     result
 }
 
-/// Plain TCP listener. **No TLS and no node authentication.**
+/// Plain TCP control listener with graceful shutdown.
 ///
-/// Use [`serve_connection`] behind a TLS/mTLS adapter (nginx stream
-/// passthrough with the master terminating TLS, or an in-process rustls
-/// listener) before exposing the master.
-pub async fn serve_tcp_insecure(
+/// **No TLS and no node authentication.** Use a TLS adapter around
+/// [`serve_connection`] in production. This helper is for tests/local use.
+pub async fn serve_tcp_insecure_with_shutdown<F>(
     listener: TcpListener,
     service: MasterService,
-) -> Result<(), ServerError> {
-    let (handle, mut actor) = spawn(service).await?;
+    shutdown: F,
+    drain_timeout: Duration,
+) -> Result<(), ServerError>
+where
+    F: Future<Output = ()> + Send,
+{
+    let (handle, actor) = spawn(service).await?;
+    serve_listener_with_shutdown(listener, handle, actor, shutdown, drain_timeout).await
+}
+
+/// Serve an existing actor/handle. Use this when the health server also needs
+/// [`ServerHandle::state`].
+pub async fn serve_listener_with_shutdown<F>(
+    listener: TcpListener,
+    handle: ServerHandle,
+    mut actor: tokio::task::JoinHandle<Result<(), ServerError>>,
+    shutdown: F,
+    drain_timeout: Duration,
+) -> Result<(), ServerError>
+where
+    F: Future<Output = ()> + Send,
+{
+    tokio::pin!(shutdown);
+
     loop {
         tokio::select! {
+            _ = &mut shutdown => {
+                let deadline = unix_time_secs().saturating_add(drain_timeout.as_secs());
+                handle.drain(deadline, DrainReason::Upgrade).await?;
+                break;
+            }
             result = &mut actor => {
                 return result.map_err(|error| ServerError::Join(error.to_string()))?;
             }
@@ -279,6 +426,114 @@ pub async fn serve_tcp_insecure(
                 });
             }
         }
+    }
+
+    actor
+        .await
+        .map_err(|error| ServerError::Join(error.to_string()))?
+}
+
+pub async fn serve_tcp_insecure(
+    listener: TcpListener,
+    service: MasterService,
+) -> Result<(), ServerError> {
+    serve_tcp_insecure_with_shutdown(
+        listener,
+        service,
+        std::future::pending(),
+        DEFAULT_DRAIN_TIMEOUT,
+    )
+    .await
+}
+
+/// Minimal HTTP/1.1 health endpoint. `/healthz` is liveness; `/readyz` is
+/// readiness (Serving + Postgres reachable).
+pub async fn serve_health(
+    listener: TcpListener,
+    store: PgStore,
+    state: watch::Receiver<LifecycleState>,
+) -> Result<(), ServerError> {
+    loop {
+        let (stream, _) = listener.accept().await?;
+        let store = store.clone();
+        let state = state.clone();
+        tokio::spawn(async move {
+            let _ = health_connection(stream, store, state).await;
+        });
+    }
+}
+
+async fn health_connection(
+    mut stream: tokio::net::TcpStream,
+    store: PgStore,
+    state: watch::Receiver<LifecycleState>,
+) -> Result<(), ServerError> {
+    let mut buffer = [0u8; 2048];
+    let read = tokio::time::timeout(Duration::from_secs(2), stream.read(&mut buffer))
+        .await
+        .map_err(|_| ServerError::Stopped)??;
+    let request = String::from_utf8_lossy(&buffer[..read]);
+    let path = request
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .unwrap_or("/");
+
+    let (status, body) = match path {
+        "/healthz" => (200, "ok"),
+        "/readyz" => {
+            let serving = *state.borrow() == LifecycleState::Serving;
+            let db_ok = serving
+                && tokio::time::timeout(Duration::from_secs(1), store.ping())
+                    .await
+                    .map(|result| result.is_ok())
+                    .unwrap_or(false);
+            if serving && db_ok {
+                (200, "ready")
+            } else {
+                (503, "not ready")
+            }
+        }
+        _ => (404, "not found"),
+    };
+
+    let response = format!(
+        "HTTP/1.1 {status} {}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        if status == 200 {
+            "OK"
+        } else {
+            "Service Unavailable"
+        },
+        body.len(),
+        body
+    );
+    stream.write_all(response.as_bytes()).await?;
+    stream.shutdown().await?;
+    Ok(())
+}
+
+/// Wait for SIGTERM or Ctrl-C. The binary should call
+/// [`ServerHandle::drain`] (or use [`serve_tcp_insecure_with_shutdown`]) when
+/// this resolves.
+pub async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut terminate = match signal(SignalKind::terminate()) {
+            Ok(signal) => signal,
+            Err(_) => {
+                let _ = tokio::signal::ctrl_c().await;
+                return;
+            }
+        };
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = tokio::signal::ctrl_c() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
     }
 }
 

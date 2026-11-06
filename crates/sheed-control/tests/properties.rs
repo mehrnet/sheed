@@ -2,9 +2,9 @@
 
 use proptest::prelude::*;
 use sheed_control::protocol::{
-    Assign, ErrorCode, ErrorMessage, Heartbeat, HeartbeatAck, Hello, MAX_REPORTS_PER_MESSAGE,
-    Message, ProtocolError, Report, ReportEntry, Resync, Snapshot, Unassign, UnassignReason,
-    Welcome, decode, encode,
+    Assign, Drain, DrainReason, ErrorCode, ErrorMessage, Heartbeat, HeartbeatAck, Hello,
+    MAX_REPORTS_PER_MESSAGE, Message, ProtocolError, Report, ReportEntry, Resync, Snapshot,
+    Unassign, UnassignReason, Welcome, decode, encode,
 };
 
 fn arb_string() -> impl Strategy<Value = String> {
@@ -21,6 +21,14 @@ fn arb_code() -> impl Strategy<Value = ErrorCode> {
         Just(ErrorCode::SequenceGap),
         Just(ErrorCode::InvalidMessage),
         Just(ErrorCode::Internal),
+    ]
+}
+
+fn arb_drain_reason() -> impl Strategy<Value = DrainReason> {
+    prop_oneof![
+        Just(DrainReason::Upgrade),
+        Just(DrainReason::Shutdown),
+        Just(DrainReason::Maintenance),
     ]
 }
 
@@ -128,6 +136,16 @@ fn arb_message() -> impl Strategy<Value = Message> {
         ),
         (arb_code(), arb_string())
             .prop_map(|(code, detail)| { Message::Error(ErrorMessage { code, detail }) }),
+        (any::<u64>(), any::<u64>(), any::<u32>(), arb_drain_reason()).prop_map(
+            |(epoch, deadline, jitter_ms, reason)| {
+                Message::Drain(Drain {
+                    epoch,
+                    deadline,
+                    jitter_ms,
+                    reason,
+                })
+            }
+        ),
     ]
 }
 
