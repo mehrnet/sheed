@@ -103,6 +103,7 @@ mod tests {
             node_id: 1,
             epoch: 2,
             software_version: "test".into(),
+            auth_token: "test-token".into(),
         })
     }
 

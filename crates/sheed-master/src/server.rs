@@ -18,12 +18,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use sheed_control::protocol::{ConnectionId, DrainReason, MAX_FRAME_BYTES, Message, ProtocolError};
 use sheed_control::{Drain, read_message, write_message};
 use sheed_store::PgStore;
+use sheed_transport::{ServerConfig, TlsAcceptor};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::MissedTickBehavior;
 
-use crate::{MasterService, ServiceError, ServiceEvent};
+use crate::{MasterService, PeerIdentity, ServiceError, ServiceEvent};
 
 pub const DEFAULT_HTTP_ADDR: &str = "127.0.0.1:54330";
 pub const DEFAULT_CONTROL_ADDR: &str = "127.0.0.1:54331";
@@ -63,6 +64,7 @@ pub enum ServerError {
 
 enum Command {
     Connected {
+        peer: PeerIdentity,
         outbound: mpsc::Sender<Message>,
         reply: oneshot::Sender<ConnectionId>,
     },
@@ -116,11 +118,18 @@ impl ServerHandle {
         Ok(())
     }
 
-    async fn register(&self) -> Result<(ConnectionId, mpsc::Receiver<Message>), ServerError> {
+    async fn register(
+        &self,
+        peer: PeerIdentity,
+    ) -> Result<(ConnectionId, mpsc::Receiver<Message>), ServerError> {
         let (outbound, receiver) = mpsc::channel(OUTBOUND_QUEUE);
         let (reply, response) = oneshot::channel();
         self.commands
-            .send(Command::Connected { outbound, reply })
+            .send(Command::Connected {
+                peer,
+                outbound,
+                reply,
+            })
             .await
             .map_err(|_| ServerError::Stopped)?;
         let connection_id = response.await.map_err(|_| ServerError::Stopped)?;
@@ -211,8 +220,8 @@ async fn run_actor(
     let result = loop {
         tokio::select! {
             command = commands.recv() => match command {
-                Some(Command::Connected { outbound: sender, reply }) => {
-                    let connection_id = service.connect();
+                Some(Command::Connected { peer, outbound: sender, reply }) => {
+                    let connection_id = service.connect_peer(peer);
                     let _ = reply.send(connection_id);
                     if !draining {
                         outbound.insert(connection_id, sender);
@@ -336,12 +345,26 @@ fn route(
     }
 }
 
-/// Serve one already-authenticated stream.
+/// Serve one stream whose transport did not verify a peer certificate.
+/// Production control traffic should use [`serve_connection_with_peer`] from
+/// the TLS listener.
 pub async fn serve_connection<S>(stream: S, handle: ServerHandle) -> Result<(), ServerError>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let (connection_id, mut outbound) = handle.register().await?;
+    serve_connection_with_peer(stream, handle, PeerIdentity::Unverified).await
+}
+
+/// Serve one stream with the peer identity established by the transport.
+pub async fn serve_connection_with_peer<S>(
+    stream: S,
+    handle: ServerHandle,
+    peer: PeerIdentity,
+) -> Result<(), ServerError>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let (connection_id, mut outbound) = handle.register(peer).await?;
     let (mut reader, mut writer) = tokio::io::split(stream);
 
     let (reader_tx, mut reader_rx) = mpsc::channel(READER_QUEUE);
@@ -381,6 +404,77 @@ where
 ///
 /// **No TLS and no node authentication.** Use a TLS adapter around
 /// [`serve_connection`] in production. This helper is for tests/local use.
+/// TLS control listener with mTLS and graceful shutdown.
+///
+/// nginx/haproxy should pass the TCP stream through unchanged; the master
+/// terminates TLS here. The client leaf fingerprint is passed to the service
+/// and checked against the node record together with the `Hello` token.
+pub async fn serve_tls_with_shutdown<F>(
+    listener: TcpListener,
+    service: MasterService,
+    tls_config: std::sync::Arc<ServerConfig>,
+    shutdown: F,
+    drain_timeout: Duration,
+) -> Result<(), ServerError>
+where
+    F: Future<Output = ()> + Send,
+{
+    let (handle, actor) = spawn(service).await?;
+    serve_tls_listener_with_shutdown(listener, handle, actor, tls_config, shutdown, drain_timeout)
+        .await
+}
+
+/// Serve an existing actor/handle over TLS. Use this when the health server
+/// also needs [`ServerHandle::state`].
+pub async fn serve_tls_listener_with_shutdown<F>(
+    listener: TcpListener,
+    handle: ServerHandle,
+    mut actor: tokio::task::JoinHandle<Result<(), ServerError>>,
+    tls_config: std::sync::Arc<ServerConfig>,
+    shutdown: F,
+    drain_timeout: Duration,
+) -> Result<(), ServerError>
+where
+    F: Future<Output = ()> + Send,
+{
+    let acceptor = TlsAcceptor::from(tls_config);
+    tokio::pin!(shutdown);
+
+    loop {
+        tokio::select! {
+            _ = &mut shutdown => {
+                let deadline = unix_time_secs().saturating_add(drain_timeout.as_secs());
+                handle.drain(deadline, DrainReason::Upgrade).await?;
+                break;
+            }
+            result = &mut actor => {
+                return result.map_err(|error| ServerError::Join(error.to_string()))?;
+            }
+            accepted = listener.accept() => {
+                let (stream, _) = accepted?;
+                let acceptor = acceptor.clone();
+                let handle = handle.clone();
+                tokio::spawn(async move {
+                    if let Ok((stream, fingerprint)) =
+                        sheed_transport::accept_tls(&acceptor, stream).await
+                    {
+                        let _ = serve_connection_with_peer(
+                            stream,
+                            handle,
+                            PeerIdentity::Certificate(fingerprint),
+                        )
+                        .await;
+                    }
+                });
+            }
+        }
+    }
+
+    actor
+        .await
+        .map_err(|error| ServerError::Join(error.to_string()))?
+}
+
 pub async fn serve_tcp_insecure_with_shutdown<F>(
     listener: TcpListener,
     service: MasterService,

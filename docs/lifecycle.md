@@ -14,7 +14,7 @@ overlapping processes safe. This document makes the handoff orderly.
 | Listener | Default | Purpose |
 |---|---|---|
 | HTTP health/API | `127.0.0.1:54330` | `/healthz`, `/readyz`; the panel API will share this listener. Nginx terminates public TLS/HTTP here. |
-| Node control | `127.0.0.1:54331` | Raw framed control protocol. In production nginx/haproxy passes the TLS stream through and the master terminates mTLS. |
+| Node control | `127.0.0.1:54331` | Raw framed control protocol over mTLS. nginx/haproxy passes the TLS stream through; the master terminates TLS and pins the client certificate. |
 
 `server::DEFAULT_HTTP_ADDR`, `DEFAULT_CONTROL_ADDR`, and
 `DEFAULT_DRAIN_TIMEOUT` provide the defaults.
@@ -161,12 +161,11 @@ application-level drain is safe regardless.
 
 ### Control TLS passthrough
 
-Until the TLS/mTLS adapter lands, the control listener is the explicitly
-insecure `serve_tcp_insecure` helper. In production it must be wrapped by the
-TLS adapter or kept on localhost behind an authenticated proxy. The drain and
-readiness logic is independent of the transport.
+The production control listener is `serve_tls_with_shutdown`, which requires a
+client certificate and passes its fingerprint into the service for the
+per-node token check. `serve_tcp_insecure` is for local tests only.
 
-An nginx `stream` passthrough sketch (once TLS is enabled) is:
+An nginx `stream` passthrough configuration is:
 
 ```nginx
 stream {
@@ -185,31 +184,34 @@ stream {
 
 ## 7. Wiring the listeners
 
-The health server needs the actor's state; use `spawn` plus
-`serve_listener_with_shutdown`:
+Production wiring:
 
 ```rust
+let health_store = service.store().clone();
 let (handle, actor) = server::spawn(service).await?;
-
 let health_state = handle.state();
-let health_store = store.clone();
-tokio::spawn(server::serve_health(health_listener, health_store, health_state));
+tokio::spawn(server::serve_health(
+    health_listener,
+    health_store,
+    health_state,
+));
 
-server::serve_listener_with_shutdown(
+server::serve_tls_listener_with_shutdown(
     control_listener,
     handle,
     actor,
+    tls_config,
     server::shutdown_signal(),
     server::DEFAULT_DRAIN_TIMEOUT,
 )
 .await?;
 ```
 
-`serve_tcp_insecure_with_shutdown` is the shortcut when the health server is
-not needed. `serve_listener_with_shutdown` is the production-shaped helper:
-the caller owns both listeners and the actor.
-
----
+`serve_tls_with_shutdown` is the shortcut when the caller does not need the
+health server's state; it owns the service and actor. `serve_tls_listener_with_shutdown`
+takes an existing `ServerHandle`/actor, so the health listener can share the
+same lifecycle state. `serve_listener_with_shutdown` and
+`serve_tcp_insecure_with_shutdown` are the unauthenticated local/test helpers.
 
 ## 8. Failure behavior
 
@@ -234,7 +236,8 @@ routing decisions, not `/healthz`.
 * drain deadline forcing a stuck connection to finish;
 * readiness 200 while serving and 503 while draining;
 * health/liveness responses;
-* the TCP listener helper shutting down through a shutdown future.
+* the TCP listener helper shutting down through a shutdown future;
+* full mTLS + token + report/ack + drain over a real TLS stream.
 
 `crates/sheed-control/src/node.rs` covers:
 

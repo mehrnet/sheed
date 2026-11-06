@@ -17,6 +17,7 @@ code: the **billing engine** and the **voucher token** implementation.
 | [`crates/sheed-control`](crates/sheed-control) | Node↔master control protocol, sequenced usage reports, snapshots/acks, resync, master hub, and the node poll loop. |
 | [`crates/sheed-store`](crates/sheed-store) | Postgres-authoritative state, row-locked report/tick transactions, assignments, atomic voucher redemption, and LISTEN/NOTIFY. |
 | [`crates/sheed-master`](crates/sheed-master) | Stateless master service, session/ack state, local + cross-process snapshot fan-out, and connection actor/server. |
+| [`crates/sheed-transport`](crates/sheed-transport) | mTLS server/client configs, client-certificate fingerprints, and CA/certificate provisioning helpers. |
 
 The billing crate uses no wall clock, network, or database. Callers pass Unix
 timestamps and byte deltas; the engine returns charges, balance changes, and
@@ -27,14 +28,15 @@ the next decision boundary.
 * `muv`: complete, byte-for-byte compatible with the reference vector.
 * `sheed-billing`: complete core, with unit, integration, property, oracle,
   concurrency, and redemption-flow tests.
-* `sheed-control`: protocol v2, pure node/master state machines, tokio framing,
-  node poll loop, and drain handling, with end-to-end simulation tests.
+* `sheed-control`: protocol v3, pure node/master state machines, tokio framing,
+  node poll loop, drain handling, and a reconnect supervisor, with end-to-end
+  simulation tests.
 * `sheed-store` + `sheed-master`: Postgres-authoritative master, transactional
   redemption, stateless services safe for blue/green overlap, and a connection
-  actor, readiness probes, and graceful drain for blue/green upgrades. The TCP
-  listener is explicitly **insecure**; TLS/mTLS, per-node token auth, the
-  panel/HTTP API, metrics, and data-plane adapters are **not** in this
-  repository yet.
+  actor, readiness probes, graceful drain for blue/green upgrades, and an mTLS
+  control listener with per-node certificate/token authentication. The
+  panel/HTTP API, certificate-enrollment UI, metrics, and data-plane adapters
+  are **not** in this repository yet.
 
 The frozen semantics — token layout, `order_opts` v1, priority order, schedule
 rules, roaming rounding, and soft-accounting rules — are in
@@ -98,6 +100,7 @@ docs/billing.md             normative billing specification
 docs/control-protocol.md    normative control protocol
 docs/persistence.md         Postgres master, transactions, blue/green, server
 docs/lifecycle.md           readiness, drain, and blue/green runbook
+docs/security.md            mTLS, node certificates, tokens, revocation
 ```
 
 ## License

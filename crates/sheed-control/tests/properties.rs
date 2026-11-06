@@ -21,6 +21,7 @@ fn arb_code() -> impl Strategy<Value = ErrorCode> {
         Just(ErrorCode::SequenceGap),
         Just(ErrorCode::InvalidMessage),
         Just(ErrorCode::Internal),
+        Just(ErrorCode::Unauthorized),
     ]
 }
 
@@ -53,16 +54,24 @@ fn arb_entry() -> impl Strategy<Value = ReportEntry> {
 
 fn arb_message() -> impl Strategy<Value = Message> {
     prop_oneof![
-        (any::<u16>(), any::<u64>(), any::<u64>(), arb_string()).prop_map(
-            |(protocol_version, node_id, epoch, software_version)| {
-                Message::Hello(Hello {
-                    protocol_version,
-                    node_id,
-                    epoch,
-                    software_version,
-                })
-            }
-        ),
+        (
+            any::<u16>(),
+            any::<u64>(),
+            any::<u64>(),
+            arb_string(),
+            arb_string()
+        )
+            .prop_map(
+                |(protocol_version, node_id, epoch, software_version, auth_token)| {
+                    Message::Hello(Hello {
+                        protocol_version,
+                        node_id,
+                        epoch,
+                        software_version,
+                        auth_token,
+                    })
+                }
+            ),
         (
             any::<u16>(),
             any::<u64>(),

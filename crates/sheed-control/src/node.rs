@@ -54,10 +54,31 @@ impl ThrottleSink for NoopSink {
     fn apply(&mut self, _subscription_id: SubscriptionId, _rate_bps: u64, _enabled: bool) {}
 }
 
+/// Per-node bearer token with a redacted `Debug` implementation.
+#[derive(Clone, PartialEq, Eq)]
+pub struct NodeToken(String);
+
+impl NodeToken {
+    pub fn new(token: impl Into<String>) -> Self {
+        Self(token.into())
+    }
+
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl core::fmt::Debug for NodeToken {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("NodeToken(<redacted>)")
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct NodeConfig {
     pub node_id: NodeId,
     pub software_version: String,
+    pub auth_token: NodeToken,
     pub report_interval_ms: u32,
     pub heartbeat_interval_ms: u32,
     /// How often the runtime calls [`NodeSession::on_tick`]. Sampling is
@@ -72,6 +93,7 @@ impl NodeConfig {
         Self {
             node_id,
             software_version: format!("sheed-control/{}", env!("CARGO_PKG_VERSION")),
+            auth_token: NodeToken::new(""),
             report_interval_ms: DEFAULT_REPORT_INTERVAL_MS,
             heartbeat_interval_ms: DEFAULT_HEARTBEAT_INTERVAL_MS,
             tick_interval_ms: DEFAULT_TICK_INTERVAL_MS,
@@ -171,6 +193,7 @@ impl NodeSession {
             node_id: self.config.node_id,
             epoch: self.epoch,
             software_version: self.config.software_version.clone(),
+            auth_token: self.config.auth_token.expose().to_owned(),
         })
     }
 

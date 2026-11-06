@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 /// Current protocol version. Bump this whenever the message schema changes
 /// incompatibly.
-pub const PROTOCOL_VERSION: u16 = 2;
+pub const PROTOCOL_VERSION: u16 = 3;
 
 /// Hard upper bound on one encoded frame.
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
@@ -56,13 +56,29 @@ pub enum Message {
 }
 
 /// First message on every connection.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// `auth_token` is a per-node bearer secret. It is transported inside TLS and
+/// is redacted from `Debug`.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hello {
     pub protocol_version: u16,
     pub node_id: NodeId,
     /// New for every connection attempt. Sequences are scoped to it.
     pub epoch: SessionEpoch,
     pub software_version: String,
+    pub auth_token: String,
+}
+
+impl core::fmt::Debug for Hello {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Hello")
+            .field("protocol_version", &self.protocol_version)
+            .field("node_id", &self.node_id)
+            .field("epoch", &self.epoch)
+            .field("software_version", &self.software_version)
+            .field("auth_token", &"<redacted>")
+            .finish()
+    }
 }
 
 /// Master's acceptance of a [`Hello`].
@@ -192,6 +208,7 @@ pub enum ErrorCode {
     SequenceGap,
     InvalidMessage,
     Internal,
+    Unauthorized,
 }
 
 impl Message {
@@ -267,6 +284,7 @@ mod tests {
             node_id: 7,
             epoch: 11,
             software_version: "sheed-node/0.1".into(),
+            auth_token: "test-token".into(),
         })
     }
 

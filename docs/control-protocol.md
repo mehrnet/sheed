@@ -1,4 +1,4 @@
-# sheed control protocol — v2
+# sheed control protocol — v3
 
 Status: **implemented in `crates/sheed-control`**. This document is normative
 for the node↔master control stream. Billing semantics remain in
@@ -17,7 +17,7 @@ WireGuard/VLESS credentials or user traffic.
   are both suitable. The framing and state machine are transport-agnostic.
 * The transport must authenticate the node (mTLS or a bearer token) and bind
   the connection to a `node_id`. That layer is not part of this crate yet.
-* Messages are versioned by `Hello`/`Welcome` (`PROTOCOL_VERSION = 2`). An
+* Messages are versioned by `Hello`/`Welcome` (`PROTOCOL_VERSION = 3`). An
   incompatible schema change bumps the version.
 
 ---
@@ -45,7 +45,7 @@ cancel a partially-read frame.
 
 | Message | Direction | Purpose |
 |---|---|---|
-| `Hello` | node → master | Protocol version, node id, connection epoch, software version. |
+| `Hello` | node → master | Protocol version, node id, connection epoch, software version, and the per-node auth token. |
 | `Welcome` | master → node | Accepts the session, echoes the epoch, sets report/heartbeat intervals and master time. |
 | `Assign` | master → node | The node now meters this subscription. Followed by a `Snapshot`. |
 | `AssignmentsComplete` | master → node | End of the initial assignment replay; remove any local subscription that was not re-assigned. |
@@ -64,12 +64,14 @@ cancel a partially-read frame.
 
 ## 4. Session lifecycle
 
-1. Node opens a connection and sends `Hello { version, node_id, epoch,
-   software_version }`. A new `epoch` is generated for **every connection
-   attempt**.
-2. Master validates the version, replaces any older connection for the same
-   `node_id` (the old connection receives an `Error`), resets that node's ack
-   counters, and replies `Welcome`.
+1. Node opens a TLS connection and sends `Hello { version, node_id, epoch,
+   software_version, auth_token }`. A new `epoch` is generated for **every
+   connection attempt**.
+2. Master validates the TLS client certificate fingerprint and the token
+   against the Postgres node record (see [`security.md`](security.md)). It then
+   validates the version, replaces any older connection for the same `node_id`
+   (the old connection receives an `Error`), resets that node's ack counters,
+   and replies `Welcome`.
 3. Master sends `Assign` + `Snapshot` for every subscription assigned to the
    node, then `AssignmentsComplete`.
 4. Node marks every existing local subscription unconfirmed on `Welcome`;
@@ -253,6 +255,7 @@ interval.
 | `SequenceGap` | See `Resync`. |
 | `InvalidMessage` | Semantic limits violated (report count, string length). |
 | `Internal` | Master-side ledger/clock failure; the node should reconnect. |
+| `Unauthorized` | TLS certificate/token pair does not match a non-revoked node. |
 
 A node receiving `Error` returns `NodeError::Remote`; the runtime closes and
 reconnects with backoff. A connection that hits a frame/IO error is treated the
@@ -262,12 +265,18 @@ same way.
 
 ## 11. Security and trust
 
-* The transport must authenticate the node and protect the stream. The
-  protocol itself has no authentication; `node_id` is only trusted because the
-  transport says so.
-* The master trusts the node's byte reports. A compromised node can
-  under-report (revenue loss) or over-report its own usage (self-harm); it
-  cannot make the master charge another subscription or exceed the ledger.
+* The control stream runs over mutual TLS. The master requires a client
+  certificate signed by the node CA, pins its SHA-256 fingerprint to a node
+  record, and checks the `Hello.auth_token` against the stored token hash.
+* `GET /readyz` and the future panel API use the local HTTP listener; the
+  control TCP stream is passed through by nginx/haproxy and terminated by the
+  master so the client certificate is visible.
+* The master trusts the node's byte reports after authentication. A
+  compromised node can under-report (revenue loss) or over-report its own
+  usage (self-harm); it cannot make the master charge another subscription or
+  exceed the ledger.
+* The token is redacted from `Debug` in both `NodeConfig` and `Hello`; only the
+  token hash is stored.
 * Snapshot/ack messages are master→node only. A node cannot grant itself bytes.
 * Frame and collection limits bound decode work. The transport should also
   apply connection rate limits and idle timeouts.
@@ -276,16 +285,18 @@ same way.
 
 ## 12. Non-goals for this milestone
 
-* TLS/mTLS and node authentication (the current TCP helper is explicitly
-  insecure; use a TLS/auth adapter);
-* multi-master / HA and schema migrations beyond v1;
+* certificate-enrollment UI/CLI (the transport helpers exist; operator
+  ergonomics are next);
+* multi-master / HA and schema migrations beyond v2;
 * data-plane credential provisioning and kernel meter/limiter adapters;
 * panel/HTTP APIs and the offline minting CLI;
 * strict balance leases (deliberately rejected; see the billing spec).
 
-Persistence, transactional redemption, the connection actor, readiness, and
-graceful drain are now implemented in `sheed-store` / `sheed-master`; see
-[`persistence.md`](persistence.md) and [`lifecycle.md`](lifecycle.md).
+Persistence, transactional redemption, the connection actor, mTLS + per-node
+token authentication, readiness, and graceful drain are now implemented in
+`sheed-store` / `sheed-master` / `sheed-transport`; see
+[`persistence.md`](persistence.md), [`security.md`](security.md), and
+[`lifecycle.md`](lifecycle.md).
 
 ---
 

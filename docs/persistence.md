@@ -73,6 +73,15 @@ redemptions(
 );
 
 CREATE SEQUENCE subscription_id_seq;
+
+nodes(
+    id BIGINT PRIMARY KEY,
+    token_hash BYTEA NOT NULL,       -- SHA-256(token)
+    cert_fingerprint BYTEA NOT NULL, -- SHA-256(client leaf DER)
+    revoked BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at BIGINT NOT NULL,
+    last_seen_at BIGINT
+);
 ```
 
 `next_event_at` is maintained on every save from the billing engine's next
@@ -182,9 +191,11 @@ and the server's `a_second_process_receives_the_notification`.
 * per-connection outbound queues (256 messages). A slow client is disconnected
   rather than blocking the master; it reconnects and receives a fresh snapshot;
 * a `watch` lifecycle state (`Serving`/`Draining`/`Failed`) consumed by
-  `/healthz` and `/readyz`; and
+  `/healthz` and `/readyz`;
 * `Drain` delivery, a deadline, and connection draining for blue/green
-  upgrades.
+  upgrades; and
+* an mTLS listener (`serve_tls_with_shutdown`) that passes the client
+  certificate fingerprint into the service for the node-record auth check.
 
 `serve_connection(stream, handle)` is the transport-agnostic entry point for a
 TLS/mTLS adapter. `serve_tcp_insecure` is deliberately named and performs no
@@ -209,8 +220,9 @@ With the ledger in Postgres:
 * Readiness and drain are implemented; see [`lifecycle.md`](lifecycle.md) for
   the proxy checks, the blue/green runbook, and the drain deadline behavior.
 
-Still to add for the full deployment story: TLS/mTLS termination, per-node
-token verification, and the proxy TLS passthrough configuration.
+mTLS termination and per-node token verification are implemented; see
+[`security.md`](security.md) for enrollment, rotation, revocation, and proxy
+passthrough.
 
 ---
 
@@ -232,15 +244,16 @@ Current tests cover:
 * store save/load, assignments, bootstrap/top-up/replay/expiry, concurrent
   redemption, report conservation/overdraw, due ticks, and notifications;
 * service restart durability, windows, redemption broadcast, two-process
-  convergence, assignment persistence, and session replacement;
-* server assignment/ack over a duplex stream, local broadcast, and
-  cross-process notification delivery.
+  convergence, assignment persistence, session replacement, and node
+  authentication (token/cert/revision);
+* server assignment/ack over a duplex stream, local broadcast, cross-process
+  notification delivery, mTLS + token + drain over a real TLS stream, and
+  readiness/drain.
 
 ---
 
 ## 11. Out of scope
 
-* TLS/mTLS and per-node token authentication;
 * the action-manifest API, CLI shell, and web UI;
 * SQLite metrics rollups (separate metrics subsystem);
 * data-plane protocol workers (simple-vless/WireGuard);

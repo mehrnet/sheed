@@ -1,0 +1,109 @@
+//! Certificate provisioning helpers.
+//!
+//! The CA private key should be kept offline. The master needs only the CA
+//! certificate to verify node clients; it does not need the CA key at runtime.
+
+use std::fmt;
+
+use rcgen::{
+    BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
+    KeyUsagePurpose,
+};
+
+use crate::TransportError;
+
+pub struct GeneratedCa {
+    pub cert_pem: String,
+    pub key_pem: String,
+    issuer: Issuer<'static, KeyPair>,
+}
+
+impl fmt::Debug for GeneratedCa {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("GeneratedCa(<redacted key>)")
+    }
+}
+
+pub struct GeneratedCert {
+    pub cert_pem: String,
+    pub cert_der: Vec<u8>,
+    pub key_pem: String,
+    pub fingerprint: [u8; 32],
+}
+
+impl fmt::Debug for GeneratedCert {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("GeneratedCert(<redacted key>)")
+    }
+}
+
+impl GeneratedCa {
+    pub fn generate() -> Result<Self, TransportError> {
+        let mut params = CertificateParams::new(Vec::<String>::new()).map_err(cert_error)?;
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        params.key_usages = vec![
+            KeyUsagePurpose::DigitalSignature,
+            KeyUsagePurpose::KeyCertSign,
+            KeyUsagePurpose::CrlSign,
+        ];
+        params
+            .distinguished_name
+            .push(DnType::CommonName, "sheed node CA");
+
+        let key = KeyPair::generate().map_err(cert_error)?;
+        let key_pem = key.serialize_pem();
+        let cert = params.self_signed(&key).map_err(cert_error)?;
+        let cert_pem = cert.pem();
+        let issuer = Issuer::new(params, key);
+        Ok(Self {
+            cert_pem,
+            key_pem,
+            issuer,
+        })
+    }
+
+    pub fn issue_server(&self, names: &[&str]) -> Result<GeneratedCert, TransportError> {
+        let san = names
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect::<Vec<_>>();
+        let mut params = CertificateParams::new(san).map_err(cert_error)?;
+        params.distinguished_name.push(
+            DnType::CommonName,
+            names.first().copied().unwrap_or("sheed-master"),
+        );
+        params
+            .extended_key_usages
+            .push(ExtendedKeyUsagePurpose::ServerAuth);
+        self.issue(params)
+    }
+
+    pub fn issue_client(&self, node_id: u64) -> Result<GeneratedCert, TransportError> {
+        let mut params = CertificateParams::new(Vec::<String>::new()).map_err(cert_error)?;
+        params
+            .distinguished_name
+            .push(DnType::CommonName, format!("sheed-node-{node_id}"));
+        params
+            .extended_key_usages
+            .push(ExtendedKeyUsagePurpose::ClientAuth);
+        self.issue(params)
+    }
+
+    fn issue(&self, params: CertificateParams) -> Result<GeneratedCert, TransportError> {
+        let key = KeyPair::generate().map_err(cert_error)?;
+        let key_pem = key.serialize_pem();
+        let cert = params.signed_by(&key, &self.issuer).map_err(cert_error)?;
+        let cert_der = cert.der().to_vec();
+        let fingerprint = crate::sha256(&cert_der);
+        Ok(GeneratedCert {
+            cert_pem: cert.pem(),
+            cert_der,
+            key_pem,
+            fingerprint,
+        })
+    }
+}
+
+fn cert_error(error: rcgen::Error) -> TransportError {
+    TransportError::Certificate(error.to_string())
+}

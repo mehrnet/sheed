@@ -30,6 +30,9 @@ pub struct MasterConfig {
     pub report_interval_ms: u32,
     pub heartbeat_interval_ms: u32,
     pub max_subscriptions_per_node: usize,
+    /// Reject `Hello` unless the TLS peer certificate and per-node token
+    /// match the Postgres node record. Tests may disable this explicitly.
+    pub require_node_auth: bool,
 }
 
 impl Default for MasterConfig {
@@ -39,6 +42,7 @@ impl Default for MasterConfig {
             report_interval_ms: DEFAULT_REPORT_INTERVAL_MS,
             heartbeat_interval_ms: DEFAULT_HEARTBEAT_INTERVAL_MS,
             max_subscriptions_per_node: 100_000,
+            require_node_auth: true,
         }
     }
 }
@@ -1035,6 +1039,7 @@ mod tests {
             node_id,
             epoch,
             software_version: "test-node/1".into(),
+            auth_token: "test-token".into(),
         })
     }
 
@@ -1413,6 +1418,7 @@ mod clock_tests {
                 node_id: 1,
                 epoch: 7,
                 software_version: "test".into(),
+                auth_token: "test-token".into(),
             }),
             1_800_000_000,
         );

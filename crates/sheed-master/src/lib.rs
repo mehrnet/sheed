@@ -57,6 +57,23 @@ impl ServiceEvent {
     }
 }
 
+/// Identity established by the transport before the application handshake.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeerIdentity {
+    Unverified,
+    /// SHA-256 of the client's leaf certificate DER.
+    Certificate([u8; 32]),
+}
+
+impl PeerIdentity {
+    pub fn fingerprint(self) -> Option<[u8; 32]> {
+        match self {
+            PeerIdentity::Unverified => None,
+            PeerIdentity::Certificate(fingerprint) => Some(fingerprint),
+        }
+    }
+}
+
 pub struct MasterService {
     store: PgStore,
     key: MasterKey,
@@ -64,6 +81,7 @@ pub struct MasterService {
     sessions: BTreeMap<ConnectionId, Session>,
     node_connections: BTreeMap<NodeId, ConnectionId>,
     acks: BTreeMap<(ConnectionId, SubscriptionId), u64>,
+    peers: BTreeMap<ConnectionId, PeerIdentity>,
     next_connection_id: ConnectionId,
     last_now: u64,
 }
@@ -89,6 +107,7 @@ impl MasterService {
             sessions: BTreeMap::new(),
             node_connections: BTreeMap::new(),
             acks: BTreeMap::new(),
+            peers: BTreeMap::new(),
             next_connection_id: 1,
             last_now: 0,
         }
@@ -112,12 +131,19 @@ impl MasterService {
     }
 
     pub fn connect(&mut self) -> ConnectionId {
+        self.connect_peer(PeerIdentity::Unverified)
+    }
+
+    /// Register a connection with the identity verified by the TLS layer.
+    pub fn connect_peer(&mut self, peer: PeerIdentity) -> ConnectionId {
         let id = self.next_connection_id;
         self.next_connection_id = self.next_connection_id.saturating_add(1);
+        self.peers.insert(id, peer);
         id
     }
 
     pub fn disconnect(&mut self, connection_id: ConnectionId) {
+        self.peers.remove(&connection_id);
         let Some(session) = self.sessions.remove(&connection_id) else {
             return;
         };
@@ -328,6 +354,30 @@ impl MasterService {
                 connection_id,
                 protocol_error(ErrorCode::InvalidMessage, "software_version too long"),
             )]);
+        }
+        if self.config.require_node_auth {
+            let peer = self
+                .peers
+                .get(&connection_id)
+                .copied()
+                .unwrap_or(PeerIdentity::Unverified);
+            let Some(fingerprint) = peer.fingerprint() else {
+                return Ok(vec![(
+                    connection_id,
+                    protocol_error(ErrorCode::Unauthorized, "client certificate is required"),
+                )]);
+            };
+            let authenticated = self
+                .store
+                .authenticate_node(hello.node_id, &hello.auth_token, &fingerprint)
+                .await?;
+            if !authenticated {
+                return Ok(vec![(
+                    connection_id,
+                    protocol_error(ErrorCode::Unauthorized, "node authentication failed"),
+                )]);
+            }
+            self.store.touch_node(hello.node_id, now).await?;
         }
         if self.sessions.contains_key(&connection_id) {
             return Ok(vec![(
@@ -642,9 +692,9 @@ impl MasterService {
 
 pub use server::{
     DEFAULT_CONTROL_ADDR, DEFAULT_DRAIN_TIMEOUT, DEFAULT_HTTP_ADDR, DRAIN_JITTER_MS,
-    LifecycleState, ServerError, ServerHandle, serve_connection, serve_health,
-    serve_listener_with_shutdown, serve_tcp_insecure, serve_tcp_insecure_with_shutdown,
-    shutdown_signal,
+    LifecycleState, ServerError, ServerHandle, serve_connection, serve_connection_with_peer,
+    serve_health, serve_listener_with_shutdown, serve_tcp_insecure,
+    serve_tcp_insecure_with_shutdown, serve_tls_with_shutdown, shutdown_signal,
 };
 
 #[derive(Debug, thiserror::Error)]

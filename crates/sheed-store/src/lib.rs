@@ -130,6 +130,101 @@ impl PgStore {
         Ok(listener)
     }
 
+    /// Provision or rotate a node's token and certificate fingerprint.
+    ///
+    /// Only the SHA-256 token hash is stored. The fingerprint is the SHA-256
+    /// of the node's client certificate DER.
+    pub async fn upsert_node(
+        &self,
+        node_id: u64,
+        token: &str,
+        cert_fingerprint: [u8; 32],
+        now: u64,
+    ) -> Result<(), StoreError> {
+        let token_hash = sha256(token.as_bytes());
+        sqlx::query(
+            "INSERT INTO nodes (id, token_hash, cert_fingerprint, revoked, created_at, last_seen_at)
+             VALUES ($1, $2, $3, FALSE, $4, NULL)
+             ON CONFLICT (id) DO UPDATE SET
+                token_hash = EXCLUDED.token_hash,
+                cert_fingerprint = EXCLUDED.cert_fingerprint,
+                revoked = FALSE",
+        )
+        .bind(id_i64(node_id)?)
+        .bind(&token_hash[..])
+        .bind(&cert_fingerprint[..])
+        .bind(now_i64(now)?)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Revoke or restore a node.
+    pub async fn set_node_revoked(&self, node_id: u64, revoked: bool) -> Result<(), StoreError> {
+        sqlx::query("UPDATE nodes SET revoked = $2 WHERE id = $1")
+            .bind(id_i64(node_id)?)
+            .bind(revoked)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Verify a node token and client-certificate fingerprint.
+    ///
+    /// Returns `false` for a missing, revoked, or mismatched node. Comparisons
+    /// are constant-time over the digests.
+    pub async fn authenticate_node(
+        &self,
+        node_id: u64,
+        token: &str,
+        cert_fingerprint: &[u8; 32],
+    ) -> Result<bool, StoreError> {
+        use subtle::ConstantTimeEq;
+        let row =
+            sqlx::query("SELECT token_hash, cert_fingerprint, revoked FROM nodes WHERE id = $1")
+                .bind(id_i64(node_id)?)
+                .fetch_optional(&self.pool)
+                .await?;
+        let Some(row) = row else {
+            return Ok(false);
+        };
+        let revoked: bool = row.try_get("revoked")?;
+        if revoked {
+            return Ok(false);
+        }
+        let token_hash: Vec<u8> = row.try_get("token_hash")?;
+        let stored_fingerprint: Vec<u8> = row.try_get("cert_fingerprint")?;
+        if token_hash.len() != 32 || stored_fingerprint.len() != 32 {
+            return Err(StoreError::Corrupt("node auth digest has the wrong length"));
+        }
+        let expected = sha256(token.as_bytes());
+        Ok(bool::from(
+            expected.ct_eq(token_hash.as_slice())
+                & cert_fingerprint
+                    .as_slice()
+                    .ct_eq(stored_fingerprint.as_slice()),
+        ))
+    }
+
+    /// Record a successful node authentication for presence/audit.
+    pub async fn touch_node(&self, node_id: u64, now: u64) -> Result<(), StoreError> {
+        sqlx::query("UPDATE nodes SET last_seen_at = $2 WHERE id = $1")
+            .bind(id_i64(node_id)?)
+            .bind(now_i64(now)?)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn node_revoked(&self, node_id: u64) -> Result<Option<bool>, StoreError> {
+        let row = sqlx::query("SELECT revoked FROM nodes WHERE id = $1")
+            .bind(id_i64(node_id)?)
+            .fetch_optional(&self.pool)
+            .await?;
+        row.map(|row| row.try_get::<bool, _>("revoked").map_err(StoreError::from))
+            .transpose()
+    }
+
     /// Readiness probe: verifies that the pool can execute a trivial query.
     pub async fn ping(&self) -> Result<(), StoreError> {
         sqlx::query("SELECT 1").execute(&self.pool).await?;
@@ -809,4 +904,9 @@ fn u64_from_i64(value: i64) -> Result<u64, StoreError> {
 
 fn now_i64(value: u64) -> Result<i64, StoreError> {
     i64::try_from(value).map_err(|_| StoreError::Corrupt("timestamp out of range"))
+}
+
+fn sha256(data: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(data).into()
 }

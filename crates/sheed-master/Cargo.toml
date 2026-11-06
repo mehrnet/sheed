@@ -11,6 +11,7 @@ muv = { path = "../muv" }
 sheed-billing = { path = "../sheed-billing" }
 sheed-control = { path = "../sheed-control" }
 sheed-store = { path = "../sheed-store" }
+sheed-transport = { path = "../sheed-transport" }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["net", "signal"] }
 

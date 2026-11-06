@@ -1,0 +1,19 @@
+[package]
+name = "sheed-transport"
+version = "0.1.0"
+description = "mTLS transport and node certificate provisioning for sheed"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rcgen = "0.14"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pemfile = "2"
+sha2 = "0.10"
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["net"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-util", "macros", "rt-multi-thread"] }

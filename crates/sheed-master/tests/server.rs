@@ -35,6 +35,7 @@ fn config() -> MasterConfig {
     MasterConfig {
         report_interval_ms: 1_000,
         heartbeat_interval_ms: 5_000,
+        require_node_auth: false,
         ..MasterConfig::default()
     }
 }
@@ -45,6 +46,7 @@ fn hello(node_id: u64, epoch: u64) -> Message {
         node_id,
         epoch,
         software_version: "test".into(),
+        auth_token: "test-token".into(),
     })
 }
 

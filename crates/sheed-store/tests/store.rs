@@ -376,3 +376,63 @@ async fn concurrent_bootstrap_has_one_winner(pool: sqlx::PgPool) {
     assert_eq!(loaded.subscriptions.len(), 1);
     assert_eq!(loaded.subscriptions[0].subscription.packages().len(), 1);
 }
+
+#[sqlx::test]
+async fn node_auth_binds_token_and_certificate(pool: sqlx::PgPool) {
+    let store = PgStore::from_pool(pool);
+    let fingerprint = [7u8; 32];
+    store
+        .upsert_node(5, "secret", fingerprint, NOW)
+        .await
+        .unwrap();
+    assert!(
+        store
+            .authenticate_node(5, "secret", &fingerprint)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .authenticate_node(5, "wrong", &fingerprint)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .authenticate_node(5, "secret", &[8u8; 32])
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .authenticate_node(6, "secret", &fingerprint)
+            .await
+            .unwrap()
+    );
+
+    store.set_node_revoked(5, true).await.unwrap();
+    assert!(
+        !store
+            .authenticate_node(5, "secret", &fingerprint)
+            .await
+            .unwrap()
+    );
+
+    // Re-provisioning rotates the token and clears revocation.
+    store
+        .upsert_node(5, "new-token", fingerprint, NOW + 1)
+        .await
+        .unwrap();
+    assert!(
+        store
+            .authenticate_node(5, "new-token", &fingerprint)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .authenticate_node(5, "secret", &fingerprint)
+            .await
+            .unwrap()
+    );
+}

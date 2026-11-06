@@ -5,10 +5,10 @@ use std::time::Duration;
 use muv::MasterKey;
 use sheed_billing::{Amount, GB, Package, Schedule};
 use sheed_control::{
-    Assign, ConnectionId, Hello, MasterConfig, Message, PROTOCOL_VERSION, Report, ReportEntry,
-    Snapshot,
+    Assign, ConnectionId, ErrorCode, Hello, MasterConfig, Message, PROTOCOL_VERSION, Report,
+    ReportEntry, Snapshot,
 };
-use sheed_master::{MasterService, ServiceEvent};
+use sheed_master::{MasterService, PeerIdentity, ServiceEvent};
 use sheed_store::{PgStore, RedeemOutcome, RedeemTarget};
 
 const T0: u64 = 1_800_000_000;
@@ -26,6 +26,7 @@ fn config() -> MasterConfig {
     MasterConfig {
         report_interval_ms: 1_000,
         heartbeat_interval_ms: 5_000,
+        require_node_auth: false,
         ..MasterConfig::default()
     }
 }
@@ -81,13 +82,25 @@ fn token(
     muv::issue(key, &payload).unwrap()
 }
 
-fn hello(node_id: u64, epoch: u64) -> Message {
+fn hello_token(node_id: u64, epoch: u64, token: &str) -> Message {
     Message::Hello(Hello {
         protocol_version: PROTOCOL_VERSION,
         node_id,
         epoch,
         software_version: "test".into(),
+        auth_token: token.to_owned(),
     })
+}
+
+fn hello(node_id: u64, epoch: u64) -> Message {
+    hello_token(node_id, epoch, "test-token")
+}
+
+fn auth_config() -> MasterConfig {
+    MasterConfig {
+        require_node_auth: true,
+        ..config()
+    }
 }
 
 fn report(epoch: u64, seq: u64, bytes: u64) -> Message {
@@ -389,4 +402,57 @@ async fn a_reconnected_node_replaces_its_old_session(pool: sqlx::PgPool) {
     assert_eq!(service.connection_for(NODE_A), Some(second));
     service.disconnect(first);
     assert_eq!(service.connection_for(NODE_A), Some(second));
+}
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn node_authentication_binds_certificate_and_token(pool: sqlx::PgPool) {
+    let key = key();
+    let store = PgStore::from_pool(pool);
+    let fingerprint = [7u8; 32];
+    store
+        .upsert_node(7, "secret", fingerprint, T0)
+        .await
+        .unwrap();
+    let mut service = MasterService::with_store(store.clone(), key, auth_config());
+
+    let conn = service.connect_peer(PeerIdentity::Certificate(fingerprint));
+    let out = service
+        .handle(conn, hello_token(7, EPOCH_A, "secret"), T0)
+        .await
+        .unwrap();
+    assert!(
+        out.iter()
+            .any(|(_, message)| matches!(message, Message::Welcome(_)))
+    );
+
+    let conn = service.connect_peer(PeerIdentity::Certificate(fingerprint));
+    let out = service
+        .handle(conn, hello_token(7, EPOCH_B, "wrong"), T0 + 1)
+        .await
+        .unwrap();
+    assert!(out.iter().any(|(_, message)| matches!(
+        message,
+        Message::Error(error) if error.code == ErrorCode::Unauthorized
+    )));
+
+    let conn = service.connect();
+    let out = service
+        .handle(conn, hello_token(7, EPOCH_B, "secret"), T0 + 2)
+        .await
+        .unwrap();
+    assert!(out.iter().any(|(_, message)| matches!(
+        message,
+        Message::Error(error) if error.code == ErrorCode::Unauthorized
+    )));
+
+    store.set_node_revoked(7, true).await.unwrap();
+    let conn = service.connect_peer(PeerIdentity::Certificate(fingerprint));
+    let out = service
+        .handle(conn, hello_token(7, EPOCH_B, "secret"), T0 + 3)
+        .await
+        .unwrap();
+    assert!(out.iter().any(|(_, message)| matches!(
+        message,
+        Message::Error(error) if error.code == ErrorCode::Unauthorized
+    )));
 }

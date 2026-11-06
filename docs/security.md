@@ -1,0 +1,246 @@
+# Node authentication and transport security
+
+The node control plane uses **mutual TLS plus a per-node bearer token**. A node
+must present:
+
+1. a client certificate signed by the node CA;
+2. a `Hello` carrying the node's secret token.
+
+The master binds both to a Postgres node record. Neither factor alone is
+sufficient.
+
+The transport is **raw TLS passthrough**: nginx/haproxy forwards the encrypted
+TCP stream to the master, and the master terminates TLS. The HTTP panel/health
+listener remains a separate local HTTP port behind the proxy.
+
+---
+
+## 1. Trust boundaries
+
+| Secret | Holder | Stored at rest |
+|---|---|---|
+| Node CA private key | Offline operator | Offline; never on the master |
+| Node CA certificate | Master, nodes | Public |
+| Master server cert/key | Master | PEM files, `0600` key |
+| Node client cert/key | One node | PEM files, `0600` key |
+| Per-node token | Master + one node | Master stores only `SHA-256(token)` |
+| Postgres credentials | Master | Deployment secret |
+
+The master does **not** need the CA private key at runtime. Compromise of a
+node gives the attacker that node's certificate and token only; the master can
+revoke the node and rotate both.
+
+---
+
+## 2. Node record
+
+Migration `0002_nodes.sql`:
+
+```sql
+nodes(
+    id BIGINT PRIMARY KEY,
+    token_hash BYTEA NOT NULL CHECK (octet_length(token_hash) = 32),
+    cert_fingerprint BYTEA NOT NULL CHECK (octet_length(cert_fingerprint) = 32),
+    revoked BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at BIGINT NOT NULL,
+    last_seen_at BIGINT
+);
+```
+
+* `cert_fingerprint` is `SHA-256` of the client certificate DER.
+* `token_hash` is `SHA-256` of the raw token.
+* `revoked = true` rejects the node even if cert and token are otherwise valid.
+* Re-provisioning through `PgStore::upsert_node` rotates both and clears
+  revocation.
+
+`PgStore::authenticate_node` compares both digests with constant-time equality.
+A missing, revoked, or mismatched node returns `false`; the service responds
+with `ErrorCode::Unauthorized` and never registers the session.
+
+---
+
+## 3. Enrollment flow
+
+1. **Generate the CA once** and keep the private key offline:
+
+   ```rust
+   use sheed_transport::certs::GeneratedCa;
+   let ca = GeneratedCa::generate()?;
+   // Store ca.cert_pem publicly; keep ca.key_pem offline.
+   ```
+
+2. **Issue the master server certificate** for the proxy hostname/IP:
+
+   ```rust
+   let server = ca.issue_server(&["master.example.com", "127.0.0.1"])?;
+   ```
+
+3. **For each node**:
+   * generate a high-entropy token with the operator's CSPRNG;
+   * issue a client certificate (`ca.issue_client(node_id)?`);
+   * store the node record with the token and `client.fingerprint`;
+   * deliver the token, client cert/key, and **CA certificate** to the node.
+
+   ```rust
+   store.upsert_node(node_id, &token, client.fingerprint, now).await?;
+   ```
+
+4. **Master server config**:
+
+   ```rust
+   let tls = sheed_transport::server_config(
+       &server.cert_pem,
+       &server.key_pem,
+       &ca.cert_pem,
+   )?;
+   server::serve_tls_with_shutdown(
+       control_listener,
+       service,
+       tls,
+       server::shutdown_signal(),
+       server::DEFAULT_DRAIN_TIMEOUT,
+   )
+   .await?;
+   ```
+
+5. **Node client config**:
+
+   ```rust
+   let tls = sheed_transport::client_config(
+       &node_cert.cert_pem,
+       &node_cert.key_pem,
+       &ca.cert_pem,
+   )?;
+   let mut config = NodeConfig::new(node_id);
+   config.auth_token = NodeToken::new(token);
+
+   let connector = || async {
+       sheed_transport::connect_tls(master_addr, "master.example.com", tls.clone())
+           .await
+           .map_err(|error| NodeError::Transport(error.to_string()))
+   };
+   sheed_control::run_node_forever(connector, &mut session, &mut meter, &mut sink).await
+   ```
+
+`NodeConfig` and `Hello` implement redacted `Debug` for the token. Do not log
+the raw token or private keys.
+
+---
+
+## 4. Handshake checks
+
+1. TLS handshake: the client cert must chain to the configured node CA.
+2. The master computes `SHA-256(leaf DER)`.
+3. `Hello` arrives with `auth_token` and `node_id` (protocol v3).
+4. The store checks:
+   * node exists;
+   * not revoked;
+   * constant-time token hash match;
+   * constant-time certificate fingerprint match.
+5. On success, `last_seen_at` is updated, the session is registered, and the
+   master sends `Welcome`, assignments, and snapshots.
+6. On failure, the master sends `Error { code: Unauthorized }` and does not
+   register the session. The node supervisor backs off and retries.
+
+The certificate's CN is informational (`sheed-node-<id>`); the authenticated
+identity is the pinned fingerprint plus the token bound to the same node row.
+A certificate issued for node A cannot claim node B unless it also has B's
+token and B's fingerprint is replaced in the database.
+
+---
+
+## 5. Rotation and revocation
+
+**Token rotation** (certificate unchanged):
+
+```rust
+store.upsert_node(node_id, &new_token, existing_fingerprint, now).await?;
+```
+
+**Certificate rotation** (token unchanged):
+
+```rust
+store.upsert_node(node_id, &existing_token, new_fingerprint, now).await?;
+```
+
+**Revoke immediately**:
+
+```rust
+store.set_node_revoked(node_id, true).await?;
+```
+
+Because the check happens on every new `Hello`, revocation takes effect at the
+next reconnect. To force a reconnect, the operator can drain the node's
+connection (the same `Drain` mechanism used for deployments) or revoke and wait
+for the node's next reconnect.
+
+TLS-level CRL/OCSP is not used; the Postgres node record is the revocation
+source of truth. The TLS handshake may still succeed with a revoked cert, but
+the application rejects the node before any data is accepted.
+
+---
+
+## 6. Proxy configuration
+
+HTTP panel/health:
+
+* nginx/haproxy terminates public HTTPS on `127.0.0.1:54330`.
+* `/readyz` is the health check; `/healthz` is liveness.
+
+Node control:
+
+* nginx/haproxy **stream passthrough** to `127.0.0.1:54331`.
+* Do not terminate TLS at the proxy; the master must see the client
+  certificate for fingerprint pinning.
+
+```nginx
+stream {
+    upstream sheed_control {
+        server 127.0.0.1:54331;
+    }
+    server {
+        listen 8443 ssl;   # proxy TLS is passthrough; certs are master-managed
+        proxy_pass sheed_control;
+        proxy_timeout 1h;
+    }
+}
+```
+
+(The exact `stream` listener should not perform TLS termination. If the proxy
+does terminate TLS, it must forward the verified client certificate to the
+master via a trusted mechanism; that adapter is not implemented.)
+
+---
+
+## 7. Failure behavior
+
+| Condition | Result |
+|---|---|
+| No client certificate | TLS handshake fails; no session. |
+| Unknown node id | `Unauthorized`; no session. |
+| Wrong token | `Unauthorized`; no session. |
+| Cert fingerprint mismatch | `Unauthorized`; no session. |
+| Revoked node | `Unauthorized`; no session. |
+| Postgres unavailable during auth | Service error; the actor fails closed; readiness 503. |
+| Token/cert rotated | Next reconnect uses the new values. |
+
+Readiness uses Postgres connectivity and the lifecycle state; `/readyz` is 503
+while draining or failed.
+
+---
+
+## 8. Tests
+
+* `crates/sheed-transport/tests/transport.rs`:
+  * mTLS roundtrip and fingerprint equality;
+  * a client certificate from another CA is rejected;
+  * generated fingerprints match the DER digest.
+* `crates/sheed-store/tests/store.rs`:
+  * token/certificate binding, wrong token, wrong fingerprint, missing node,
+    revocation, and re-provisioning.
+* `crates/sheed-master/tests/service.rs`:
+  * authenticated `Hello`, wrong token, unverified peer, and revoked node.
+* `crates/sheed-master/tests/tls.rs`:
+  * full mTLS + token + report/ack + drain over a real TLS stream.
+
+CI runs these against a Postgres service.
