@@ -201,9 +201,10 @@ bytes.
 
 ## 8. Master registry and time
 
-* The master owns the authoritative `Subscription` ledger. The pure hub is in
-  memory; the durable service in `sheed-master` write-through persists it to
-  SQLite. See [`persistence.md`](persistence.md).
+* The master owns the authoritative `Subscription` ledger in Postgres. The
+  in-memory hub is a test/reference implementation; the production
+  `MasterService` is stateless and applies every operation in a database
+  transaction. See [`persistence.md`](persistence.md).
 * `Registry::apply_report` calls `Subscription::advance(now, bytes)`. The
   ledger never charges more than the package/balance allows; excess is reported
   as `unconsumed` and the report is still acknowledged.

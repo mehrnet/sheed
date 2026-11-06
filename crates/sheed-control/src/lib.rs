@@ -15,7 +15,7 @@ pub use master::{MasterConfig, MasterError, MasterHub, Registry, ReportOutcome};
 pub use node::{Meter, NodeConfig, NodeError, NodeSession, NoopMeter, NoopSink, ThrottleSink};
 pub use protocol::{
     Assign, ConnectionId, ErrorCode, ErrorMessage, Heartbeat, HeartbeatAck, Hello, MAX_FRAME_BYTES,
-    MAX_REPORTS_PER_MESSAGE, Message, NodeId, PROTOCOL_VERSION, Report, ReportEntry, Resync,
-    SessionEpoch, Snapshot, SubscriptionId, Unassign, UnassignReason, Welcome,
+    MAX_REPORTS_PER_MESSAGE, MAX_STRING_BYTES, Message, NodeId, PROTOCOL_VERSION, Report,
+    ReportEntry, Resync, SessionEpoch, Snapshot, SubscriptionId, Unassign, UnassignReason, Welcome,
 };
 pub use runtime::{run_node_connection, unix_time_ms};

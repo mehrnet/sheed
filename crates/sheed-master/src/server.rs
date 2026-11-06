@@ -1,14 +1,12 @@
-//! Connection actor and listener for the master.
+//! Connection actor and listener for the stateless Postgres master.
 //!
-//! One actor owns the [`MasterService`] and routes snapshots/acks to
-//! per-connection outbound queues. A connection task owns its socket and a
-//! dedicated reader task, so a write or timer can never cancel a partial
-//! frame. Slow clients are disconnected rather than allowed to block the
-//! master's actor.
+//! The actor owns the [`MasterService`]. Postgres `LISTEN/NOTIFY` events are
+//! merged into the same loop as node messages and the periodic tick, so
+//! snapshots changed by another blue/green process are pushed to this
+//! process's connected nodes.
 //!
-//! [`serve_tcp_insecure`] is deliberately named: it performs no TLS or node
-//! authentication. Put it behind a TLS-terminating proxy or a future
-//! authenticated transport adapter.
+//! [`serve_tcp_insecure`] performs no TLS or node authentication. Use
+//! [`serve_connection`] from a TLS/auth adapter in production.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -20,11 +18,12 @@ use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::MissedTickBehavior;
 
-use crate::{MasterService, ServiceError};
+use crate::{MasterService, ServiceError, ServiceEvent};
 
 const COMMAND_QUEUE: usize = 256;
 const OUTBOUND_QUEUE: usize = 256;
 const READER_QUEUE: usize = 64;
+const EVENT_QUEUE: usize = 256;
 const TICK_INTERVAL: Duration = Duration::from_secs(1);
 
 #[derive(Debug, thiserror::Error)]
@@ -33,6 +32,8 @@ pub enum ServerError {
     Io(#[from] std::io::Error),
     #[error("protocol error: {0}")]
     Protocol(#[from] ProtocolError),
+    #[error("store error: {0}")]
+    Store(#[from] sheed_store::StoreError),
     #[error("service error: {0}")]
     Service(#[from] ServiceError),
     #[error("server actor stopped")]
@@ -58,7 +59,6 @@ enum Command {
     },
 }
 
-/// Handle used by connection tasks to talk to the actor.
 #[derive(Clone)]
 pub struct ServerHandle {
     commands: mpsc::Sender<Command>,
@@ -104,29 +104,47 @@ impl ServerHandle {
     }
 }
 
-/// Spawn the master actor. The returned task owns the service and exits on a
-/// fatal persistence error.
-pub fn spawn(
+/// Spawn the service actor and the Postgres notification listener.
+pub async fn spawn(
     service: MasterService,
-) -> (
-    ServerHandle,
-    tokio::task::JoinHandle<Result<(), ServerError>>,
-) {
-    let (commands, receiver) = mpsc::channel(COMMAND_QUEUE);
+) -> Result<
+    (
+        ServerHandle,
+        tokio::task::JoinHandle<Result<(), ServerError>>,
+    ),
+    ServerError,
+> {
+    let mut listener = service.store().listener().await?;
+    let (event_tx, event_rx) = mpsc::channel(EVENT_QUEUE);
+    let listener_task = tokio::spawn(async move {
+        while let Ok(notification) = listener.recv().await {
+            if let Some(event) =
+                ServiceEvent::from_notification(notification.channel(), notification.payload())
+                && event_tx.send(event).await.is_err()
+            {
+                break;
+            }
+        }
+    });
+
+    let (commands, command_rx) = mpsc::channel(COMMAND_QUEUE);
     let handle = ServerHandle { commands };
-    let task = tokio::spawn(run_actor(service, receiver));
-    (handle, task)
+    let actor = tokio::spawn(run_actor(service, command_rx, event_rx, listener_task));
+    Ok((handle, actor))
 }
 
 async fn run_actor(
     mut service: MasterService,
     mut commands: mpsc::Receiver<Command>,
+    mut events: mpsc::Receiver<ServiceEvent>,
+    listener_task: tokio::task::JoinHandle<()>,
 ) -> Result<(), ServerError> {
     let mut outbound: BTreeMap<ConnectionId, mpsc::Sender<Message>> = BTreeMap::new();
+    let mut events_open = true;
     let mut ticker = tokio::time::interval(TICK_INTERVAL);
     ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
 
-    loop {
+    let result = loop {
         tokio::select! {
             command = commands.recv() => match command {
                 Some(Command::Connected { outbound: sender, reply }) => {
@@ -136,7 +154,7 @@ async fn run_actor(
                 }
                 Some(Command::Incoming { connection_id, message, reply }) => {
                     let now = unix_time_secs();
-                    match service.handle(connection_id, message, now) {
+                    match service.handle(connection_id, message, now).await {
                         Ok(output) => {
                             route(&mut outbound, output);
                             let _ = reply.send(Ok(()));
@@ -144,9 +162,7 @@ async fn run_actor(
                         Err(error) => {
                             let message = error.to_string();
                             let _ = reply.send(Err(message));
-                            // A store failure means in-memory state is ahead
-                            // of durable state. Fail closed.
-                            return Err(ServerError::Service(error));
+                            break Err(ServerError::Service(error));
                         }
                     }
                 }
@@ -154,17 +170,35 @@ async fn run_actor(
                     service.disconnect(connection_id);
                     outbound.remove(&connection_id);
                 }
-                None => return Ok(()),
+                None => break Ok(()),
+            },
+            event = events.recv(), if events_open => match event {
+                Some(event) => {
+                    let now = unix_time_secs();
+                    match service.handle_event(event, now).await {
+                        Ok(output) => route(&mut outbound, output),
+                        Err(error) => break Err(ServerError::Service(error)),
+                    }
+                }
+                None => {
+                    // The notification listener died. Local control still
+                    // works, but cross-process fan-out is degraded; a
+                    // supervisor should restart the process.
+                    events_open = false;
+                }
             },
             _ = ticker.tick() => {
                 let now = unix_time_secs();
-                match service.tick(now) {
+                match service.tick(now).await {
                     Ok(output) => route(&mut outbound, output),
-                    Err(error) => return Err(error.into()),
+                    Err(error) => break Err(ServerError::Service(error)),
                 }
             }
         }
-    }
+    };
+
+    listener_task.abort();
+    result
 }
 
 fn route(
@@ -176,14 +210,12 @@ fn route(
             .get(&connection_id)
             .map(|sender| sender.try_send(message));
         if matches!(send, None | Some(Err(_))) {
-            // The client is gone or too slow. Dropping the queue closes its
-            // writer; it must reconnect and receive a fresh snapshot.
             outbound.remove(&connection_id);
         }
     }
 }
 
-/// Serve one already-authenticated stream. Use this from a TLS/auth adapter.
+/// Serve one already-authenticated stream.
 pub async fn serve_connection<S>(stream: S, handle: ServerHandle) -> Result<(), ServerError>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -226,18 +258,18 @@ where
 
 /// Plain TCP listener. **No TLS and no node authentication.**
 ///
-/// Use a TLS-terminating proxy or a future authenticated transport adapter
-/// before exposing this to any untrusted network.
+/// Use [`serve_connection`] behind a TLS/mTLS adapter (nginx stream
+/// passthrough with the master terminating TLS, or an in-process rustls
+/// listener) before exposing the master.
 pub async fn serve_tcp_insecure(
     listener: TcpListener,
     service: MasterService,
 ) -> Result<(), ServerError> {
-    let (handle, mut actor) = spawn(service);
+    let (handle, mut actor) = spawn(service).await?;
     loop {
         tokio::select! {
             result = &mut actor => {
-                return result
-                    .map_err(|error| ServerError::Join(error.to_string()))?;
+                return result.map_err(|error| ServerError::Join(error.to_string()))?;
             }
             accepted = listener.accept() => {
                 let (stream, _) = accepted?;

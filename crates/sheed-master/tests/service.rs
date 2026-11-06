@@ -1,5 +1,6 @@
-//! Durable master service tests: restart, write-through reports, window
-//! transitions, and redemption.
+//! Durable master service tests against Postgres.
+
+use std::time::Duration;
 
 use muv::MasterKey;
 use sheed_billing::{Amount, GB, Package, Schedule};
@@ -7,12 +8,14 @@ use sheed_control::{
     Assign, ConnectionId, Hello, MasterConfig, Message, PROTOCOL_VERSION, Report, ReportEntry,
     Snapshot,
 };
-use sheed_master::MasterService;
-use sheed_store::{RedeemOutcome, RedeemTarget};
+use sheed_master::{MasterService, ServiceEvent};
+use sheed_store::{PgStore, RedeemOutcome, RedeemTarget};
 
 const T0: u64 = 1_800_000_000;
-const NODE: u64 = 1;
-const EPOCH: u64 = 7;
+const NODE_A: u64 = 1;
+const NODE_B: u64 = 2;
+const EPOCH_A: u64 = 7;
+const EPOCH_B: u64 = 8;
 const SUB: u64 = 42;
 
 fn key() -> MasterKey {
@@ -27,6 +30,10 @@ fn config() -> MasterConfig {
     }
 }
 
+fn make_service(pool: sqlx::PgPool, key: MasterKey) -> MasterService {
+    MasterService::with_store(PgStore::from_pool(pool), key, config())
+}
+
 fn quota(gb: u32, hours: u16, priority: u8) -> Package {
     Package {
         amount: Amount::Quota { gb },
@@ -38,7 +45,7 @@ fn quota(gb: u32, hours: u16, priority: u8) -> Package {
     }
 }
 
-fn nightly(gb: u32, hours: u16, priority: u8) -> Package {
+fn nightly(gb: u32, hours: u16) -> Package {
     Package {
         amount: Amount::Quota { gb },
         schedule: Some(Schedule {
@@ -49,7 +56,7 @@ fn nightly(gb: u32, hours: u16, priority: u8) -> Package {
         }),
         duration_h: hours,
         device_limit: 0,
-        priority,
+        priority: 0,
         burnable: true,
     }
 }
@@ -74,18 +81,18 @@ fn token(
     muv::issue(key, &payload).unwrap()
 }
 
-fn hello() -> Message {
+fn hello(node_id: u64, epoch: u64) -> Message {
     Message::Hello(Hello {
         protocol_version: PROTOCOL_VERSION,
-        node_id: NODE,
-        epoch: EPOCH,
+        node_id,
+        epoch,
         software_version: "test".into(),
     })
 }
 
-fn report(seq: u64, bytes: u64) -> Message {
+fn report(epoch: u64, seq: u64, bytes: u64) -> Message {
     Message::Report(Report {
-        epoch: EPOCH,
+        epoch,
         entries: vec![ReportEntry {
             subscription_id: SUB,
             seq,
@@ -101,113 +108,138 @@ fn snapshot_for(out: &[(ConnectionId, Message)], conn: ConnectionId) -> Option<S
     })
 }
 
-fn bootstrap_service(path: &std::path::Path) -> MasterService {
-    let mut service = MasterService::open_path(path, key(), config()).unwrap();
-    service.insert_empty_subscription(SUB, T0).unwrap();
-    service.activate(SUB, quota(10, 720, 0), T0).unwrap();
-    service.assign(NODE, SUB, T0).unwrap();
-    service
+async fn bootstrap(service: &mut MasterService, package: Package) {
+    service.insert_empty_subscription(SUB, T0).await.unwrap();
+    service.activate(SUB, package, T0).await.unwrap();
+    service.assign(NODE_A, SUB, T0).await.unwrap();
 }
 
-#[test]
-fn a_report_is_durable_across_restart_and_reconnect() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("master.db");
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn a_report_is_durable_across_service_restart(pool: sqlx::PgPool) {
     let key = key();
+    let mut service = make_service(pool.clone(), key.clone());
+    bootstrap(&mut service, quota(10, 720, 0)).await;
 
-    let version = {
-        let mut service = bootstrap_service(&path);
-        let conn = service.connect();
-        let out = service.handle(conn, hello(), T0).unwrap();
-        assert!(out.iter().any(|(_, message)| matches!(
-            message,
-            Message::Assign(Assign { subscription_id }) if *subscription_id == SUB
-        )));
+    let conn = service.connect();
+    let out = service
+        .handle(conn, hello(NODE_A, EPOCH_A), T0)
+        .await
+        .unwrap();
+    assert!(out.iter().any(|(_, message)| matches!(
+        message,
+        Message::Assign(Assign { subscription_id }) if *subscription_id == SUB
+    )));
 
-        let out = service.handle(conn, report(1, 100), T0 + 1).unwrap();
-        let snapshot = snapshot_for(&out, conn).unwrap();
-        assert_eq!(snapshot.remaining_bytes, 10 * GB - 100);
-        assert_eq!(snapshot.acked_report_seq, 1);
-        service
-            .hub()
-            .registry()
-            .version(SUB)
-            .expect("control version")
-    };
+    let out = service
+        .handle(conn, report(EPOCH_A, 1, 100), T0 + 1)
+        .await
+        .unwrap();
+    let snapshot = snapshot_for(&out, conn).unwrap();
+    assert_eq!(snapshot.remaining_bytes, 10 * GB - 100);
+    assert_eq!(snapshot.acked_report_seq, 1);
+    let version = service
+        .store()
+        .load_subscription(SUB)
+        .await
+        .unwrap()
+        .unwrap()
+        .control_version;
 
-    let mut service = MasterService::open_path(&path, key, config()).unwrap();
-    let subscription = service.hub().registry().subscription(SUB).unwrap();
+    drop(service);
+    let mut service = make_service(pool, key);
+    let persisted = service
+        .store()
+        .load_subscription(SUB)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
-        subscription.active().unwrap().remaining_bytes(),
+        persisted.subscription.estimated_remaining_bytes(),
         10 * GB - 100
     );
-    assert_eq!(service.hub().registry().nodes_for(SUB), vec![NODE]);
-    assert_eq!(service.hub().registry().version(SUB), Some(version));
+    assert_eq!(persisted.control_version, version);
 
-    // A fresh session (new epoch) gets the persisted remaining and a reset ack.
     let conn = service.connect();
-    let out = service.handle(conn, hello(), T0 + 2).unwrap();
+    let out = service
+        .handle(conn, hello(NODE_A, EPOCH_B), T0 + 2)
+        .await
+        .unwrap();
     let snapshot = snapshot_for(&out, conn).unwrap();
     assert_eq!(snapshot.remaining_bytes, 10 * GB - 100);
     assert_eq!(snapshot.acked_report_seq, 0);
-    assert_eq!(snapshot.version, version);
+    assert_eq!(snapshot.version, u64::try_from(version).unwrap());
 }
 
-#[test]
-fn a_window_transition_is_durable() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("master.db");
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn a_window_tick_is_durable(pool: sqlx::PgPool) {
     let key = key();
-
     let open = T0 + 14 * 3600 + 1800;
     {
-        let mut service = MasterService::open_path(&path, key.clone(), config()).unwrap();
-        service.insert_empty_subscription(SUB, T0).unwrap();
-        service.activate(SUB, nightly(10, 720, 0), T0).unwrap();
-        service.assign(NODE, SUB, T0).unwrap();
+        let mut service = make_service(pool.clone(), key.clone());
+        service.insert_empty_subscription(SUB, T0).await.unwrap();
+        service.activate(SUB, nightly(10, 720), T0).await.unwrap();
+        service.assign(NODE_A, SUB, T0).await.unwrap();
         let conn = service.connect();
-        let out = service.handle(conn, hello(), T0).unwrap();
+        let out = service
+            .handle(conn, hello(NODE_A, EPOCH_A), T0)
+            .await
+            .unwrap();
         assert!(!snapshot_for(&out, conn).unwrap().enabled);
 
-        let out = service.tick(open).unwrap();
+        let out = service.tick(open).await.unwrap();
         let snapshot = snapshot_for(&out, conn).unwrap();
         assert!(snapshot.enabled);
         assert_eq!(snapshot.remaining_bytes, 10 * GB);
     }
 
-    let mut service = MasterService::open_path(&path, key, config()).unwrap();
-    let subscription = service.hub().registry().subscription(SUB).unwrap();
-    assert!(subscription.active().is_some());
-    assert_eq!(subscription.estimated_remaining_bytes(), 10 * GB);
+    let mut service = make_service(pool, key);
+    let persisted = service
+        .store()
+        .load_subscription(SUB)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(persisted.subscription.active().is_some());
+    assert_eq!(persisted.subscription.estimated_remaining_bytes(), 10 * GB);
 
     let conn = service.connect();
-    let out = service.handle(conn, hello(), open + 1).unwrap();
+    let out = service
+        .handle(conn, hello(NODE_A, EPOCH_B), open + 1)
+        .await
+        .unwrap();
     let snapshot = snapshot_for(&out, conn).unwrap();
     assert!(snapshot.enabled);
     assert_eq!(snapshot.remaining_bytes, 10 * GB);
 }
 
-#[test]
-fn redemption_updates_store_and_hub_and_broadcasts() {
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn redemption_updates_store_and_broadcasts(pool: sqlx::PgPool) {
     let key = key();
-    let mut service = MasterService::open_in_memory(key.clone(), config()).unwrap();
+    let mut service = make_service(pool, key.clone());
 
     let first = token(&key, T0, 0, 1, &quota(10, 720, 0), 24);
-    let (result, messages) = service.redeem(&first, RedeemTarget::Bootstrap, T0).unwrap();
+    let (result, messages) = service
+        .redeem(&first, RedeemTarget::Bootstrap, T0)
+        .await
+        .unwrap();
     assert_eq!(result.outcome, RedeemOutcome::Bootstrapped);
-    assert_eq!(result.subscription_id, 0);
-    assert!(messages.is_empty()); // no assignment yet
-    assert!(service.hub().registry().subscription(0).is_some());
+    assert!(messages.is_empty());
 
-    service.assign(NODE, 0, T0).unwrap();
+    service
+        .assign(NODE_A, result.subscription_id, T0)
+        .await
+        .unwrap();
     let conn = service.connect();
-    let out = service.handle(conn, hello(), T0).unwrap();
+    let out = service
+        .handle(conn, hello(NODE_A, EPOCH_A), T0)
+        .await
+        .unwrap();
     assert_eq!(snapshot_for(&out, conn).unwrap().remaining_bytes, 10 * GB);
 
-    // A top-up needs to reach the connected node immediately.
     let second = token(&key, T0, 0, 2, &quota(5, 720, 1), 24);
     let (result, messages) = service
-        .redeem(&second, RedeemTarget::TopUp(0), T0 + 1)
+        .redeem(&second, RedeemTarget::TopUp(result.subscription_id), T0 + 1)
+        .await
         .unwrap();
     assert_eq!(result.outcome, RedeemOutcome::ToppedUp);
     assert_eq!(result.subscription.packages().len(), 2);
@@ -215,49 +247,102 @@ fn redemption_updates_store_and_hub_and_broadcasts() {
     assert_eq!(snapshot.remaining_bytes, 10 * GB);
     assert_eq!(
         snapshot.version,
-        service.hub().registry().version(0).unwrap()
-    );
-    assert_eq!(
-        result.subscription.packages().len(),
-        service
-            .hub()
-            .registry()
-            .subscription(0)
-            .unwrap()
-            .packages()
-            .len()
+        u64::try_from(
+            service
+                .store()
+                .load_subscription(result.subscription_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .control_version
+        )
+        .unwrap()
     );
 }
 
-#[test]
-fn assignments_survive_restart_and_unassign_persists() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("master.db");
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn two_blue_green_services_converge_via_notifications(pool: sqlx::PgPool) {
+    let key = key();
+    let mut blue = make_service(pool.clone(), key.clone());
+    let mut green = make_service(pool.clone(), key.clone());
+
+    blue.insert_empty_subscription(SUB, T0).await.unwrap();
+    blue.activate(SUB, quota(10, 720, 0), T0).await.unwrap();
+    blue.assign(NODE_A, SUB, T0).await.unwrap();
+    blue.assign(NODE_B, SUB, T0).await.unwrap();
+
+    let mut listener = blue.store().listener().await.unwrap();
+    let blue_conn = blue.connect();
+    let green_conn = green.connect();
+    let _ = blue
+        .handle(blue_conn, hello(NODE_A, EPOCH_A), T0)
+        .await
+        .unwrap();
+    let green_initial = green
+        .handle(green_conn, hello(NODE_B, EPOCH_B), T0)
+        .await
+        .unwrap();
+    assert_eq!(
+        snapshot_for(&green_initial, green_conn)
+            .unwrap()
+            .remaining_bytes,
+        10 * GB
+    );
+
+    let _ = blue
+        .handle(blue_conn, report(EPOCH_A, 1, 100), T0 + 1)
+        .await
+        .unwrap();
+
+    let notification = tokio::time::timeout(Duration::from_secs(2), listener.recv())
+        .await
+        .expect("notification timed out")
+        .unwrap();
+    let event = ServiceEvent::from_notification(notification.channel(), notification.payload())
+        .expect("known event");
+    let out = green.handle_event(event, T0 + 1).await.unwrap();
+    let snapshot = snapshot_for(&out, green_conn).unwrap();
+    assert_eq!(snapshot.remaining_bytes, 10 * GB - 100);
+    assert_eq!(snapshot.acked_report_seq, 0);
+}
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn assignments_survive_restart_and_unassign_persists(pool: sqlx::PgPool) {
     let key = key();
     {
-        let mut service = bootstrap_service(&path);
+        let mut service = make_service(pool.clone(), key.clone());
+        bootstrap(&mut service, quota(10, 720, 0)).await;
         service
-            .unassign(NODE, SUB, sheed_control::UnassignReason::Revoked)
+            .unassign(NODE_A, SUB, sheed_control::UnassignReason::Revoked)
+            .await
             .unwrap();
     }
 
-    let mut service = MasterService::open_path(&path, key.clone(), config()).unwrap();
-    assert!(service.hub().registry().nodes_for(SUB).is_empty());
+    let mut service = make_service(pool.clone(), key.clone());
+    assert!(
+        service
+            .store()
+            .assignments_for(NODE_A)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 
-    service.assign(NODE, SUB, T0 + 1).unwrap();
+    service.assign(NODE_A, SUB, T0 + 1).await.unwrap();
     drop(service);
-    let service = MasterService::open_path(&path, key.clone(), config()).unwrap();
-    assert_eq!(service.hub().registry().nodes_for(SUB), vec![NODE]);
+    let service = make_service(pool, key);
+    assert_eq!(
+        service.store().assignments_for(NODE_A).await.unwrap(),
+        vec![SUB]
+    );
 }
 
-#[test]
-fn inserting_and_activating_a_subscription_persists() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("master.db");
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn inserting_activating_and_crediting_persist(pool: sqlx::PgPool) {
     let key = key();
     {
-        let mut service = MasterService::open_path(&path, key.clone(), config()).unwrap();
-        service.insert_empty_subscription(9, T0).unwrap();
+        let mut service = make_service(pool.clone(), key.clone());
+        service.insert_empty_subscription(9, T0).await.unwrap();
         service
             .activate(
                 9,
@@ -271,13 +356,37 @@ fn inserting_and_activating_a_subscription_persists() {
                 },
                 T0,
             )
+            .await
             .unwrap();
-        service.credit(9, 1_000, T0 + 1).unwrap();
+        service.credit(9, 1_000, T0 + 1).await.unwrap();
     }
 
-    let service = MasterService::open_path(&path, key, config()).unwrap();
-    let subscription = service.hub().registry().subscription(9).unwrap();
-    assert_eq!(subscription.balance_centi(), 1_000);
-    assert_eq!(subscription.packages().len(), 1);
-    assert!(subscription.active().is_some());
+    let service = make_service(pool, key);
+    let persisted = service.store().load_subscription(9).await.unwrap().unwrap();
+    assert_eq!(persisted.subscription.balance_centi(), 1_000);
+    assert_eq!(persisted.subscription.packages().len(), 1);
+    assert!(persisted.subscription.active().is_some());
+}
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn a_reconnected_node_replaces_its_old_session(pool: sqlx::PgPool) {
+    let mut service = make_service(pool, key());
+    bootstrap(&mut service, quota(10, 720, 0)).await;
+    let first = service.connect();
+    let _ = service
+        .handle(first, hello(NODE_A, EPOCH_A), T0)
+        .await
+        .unwrap();
+    let second = service.connect();
+    let out = service
+        .handle(second, hello(NODE_A, EPOCH_B), T0 + 1)
+        .await
+        .unwrap();
+    assert!(
+        out.iter()
+            .any(|(target, message)| *target == first && matches!(message, Message::Error(_)))
+    );
+    assert_eq!(service.connection_for(NODE_A), Some(second));
+    service.disconnect(first);
+    assert_eq!(service.connection_for(NODE_A), Some(second));
 }

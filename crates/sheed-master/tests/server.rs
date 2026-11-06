@@ -1,14 +1,15 @@
-//! End-to-end server wiring over duplex streams.
+//! End-to-end server wiring over duplex streams against Postgres.
 
 use std::time::Duration;
 
 use muv::MasterKey;
 use sheed_billing::{Amount, GB, Package};
 use sheed_control::{
-    Hello, MAX_FRAME_BYTES, Message, PROTOCOL_VERSION, Report, ReportEntry, Snapshot, read_message,
-    write_message,
+    ConnectionId, Hello, MAX_FRAME_BYTES, MasterConfig, Message, PROTOCOL_VERSION, Report,
+    ReportEntry, Snapshot, read_message, write_message,
 };
 use sheed_master::{MasterService, server};
+use sheed_store::PgStore;
 use tokio::io::DuplexStream;
 use tokio::time::timeout;
 
@@ -27,6 +28,14 @@ fn quota(gb: u32, hours: u16) -> Package {
         device_limit: 0,
         priority: 0,
         burnable: true,
+    }
+}
+
+fn config() -> MasterConfig {
+    MasterConfig {
+        report_interval_ms: 1_000,
+        heartbeat_interval_ms: 5_000,
+        ..MasterConfig::default()
     }
 }
 
@@ -50,20 +59,12 @@ fn report(epoch: u64, seq: u64, bytes: u64) -> Message {
     })
 }
 
-fn service() -> MasterService {
-    let mut service = MasterService::open_in_memory(key(), config()).unwrap();
-    service.insert_empty_subscription(SUB, T0).unwrap();
-    service.activate(SUB, quota(10, 720), T0).unwrap();
-    service.assign(1, SUB, T0).unwrap();
+async fn service(pool: sqlx::PgPool) -> MasterService {
+    let mut service = MasterService::with_store(PgStore::from_pool(pool), key(), config());
+    service.insert_empty_subscription(SUB, T0).await.unwrap();
+    service.activate(SUB, quota(10, 720), T0).await.unwrap();
+    service.assign(1, SUB, T0).await.unwrap();
     service
-}
-
-fn config() -> sheed_control::MasterConfig {
-    sheed_control::MasterConfig {
-        report_interval_ms: 1_000,
-        heartbeat_interval_ms: 5_000,
-        ..sheed_control::MasterConfig::default()
-    }
 }
 
 async fn read_until_snapshot(
@@ -88,9 +89,9 @@ async fn read_until_snapshot(
     panic!("no matching snapshot");
 }
 
-#[tokio::test]
-async fn a_node_gets_its_assignment_and_report_ack_over_a_stream() {
-    let (handle, actor) = server::spawn(service());
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn a_node_gets_its_assignment_and_report_ack_over_a_stream(pool: sqlx::PgPool) {
+    let (handle, actor) = server::spawn(service(pool).await).await.unwrap();
     let (mut client, server_side) = tokio::io::duplex(64 * 1024);
     let connection = tokio::spawn(server::serve_connection(server_side, handle));
 
@@ -102,8 +103,6 @@ async fn a_node_gets_its_assignment_and_report_ack_over_a_stream() {
     assert_eq!(snapshot.remaining_bytes, 10 * GB);
     assert!(snapshot.enabled);
 
-    // The assignment replay is bracketed by AssignmentsComplete; this read
-    // loop also skips it while looking for the snapshot.
     write_message(&mut client, &report(7, 1, 100), MAX_FRAME_BYTES)
         .await
         .unwrap();
@@ -115,11 +114,11 @@ async fn a_node_gets_its_assignment_and_report_ack_over_a_stream() {
     actor.abort();
 }
 
-#[tokio::test]
-async fn a_report_is_broadcast_to_the_other_assigned_node() {
-    let mut service = service();
-    service.assign(2, SUB, T0).unwrap();
-    let (handle, actor) = server::spawn(service);
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn a_report_is_broadcast_to_the_other_assigned_node(pool: sqlx::PgPool) {
+    let mut service = service(pool).await;
+    service.assign(2, SUB, T0).await.unwrap();
+    let (handle, actor) = server::spawn(service).await.unwrap();
 
     let (mut first, first_server) = tokio::io::duplex(64 * 1024);
     let (mut second, second_server) = tokio::io::duplex(64 * 1024);
@@ -145,7 +144,6 @@ async fn a_report_is_broadcast_to_the_other_assigned_node() {
         read_until_snapshot(&mut first, |snapshot| snapshot.acked_report_seq == 1).await;
     assert_eq!(first_after.remaining_bytes, 10 * GB - 100);
 
-    // The reporting node's change is pushed to the other assigned node too.
     let second_after = read_until_snapshot(&mut second, |snapshot| {
         snapshot.remaining_bytes == 10 * GB - 100
     })
@@ -156,4 +154,38 @@ async fn a_report_is_broadcast_to_the_other_assigned_node() {
     first_task.abort();
     second_task.abort();
     actor.abort();
+}
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn a_second_process_receives_the_notification(pool: sqlx::PgPool) {
+    // This exercises the server's listener wiring: a change committed by one
+    // service is delivered to another via Postgres NOTIFY.
+    let mut blue = service(pool.clone()).await;
+    let mut green = MasterService::with_store(PgStore::from_pool(pool.clone()), key(), config());
+    let mut listener = green.store().listener().await.unwrap();
+
+    blue.activate(SUB, quota(11, 1), T0 + 1).await.unwrap();
+
+    let notification = timeout(Duration::from_secs(2), listener.recv())
+        .await
+        .expect("notification timed out")
+        .unwrap();
+    let event = sheed_master::ServiceEvent::from_notification(
+        notification.channel(),
+        notification.payload(),
+    )
+    .expect("known event");
+    let out = green.handle_event(event, T0 + 1).await.unwrap();
+    assert!(out.is_empty()); // green has no connected sessions yet
+
+    let conn: ConnectionId = green.connect();
+    let out = green.handle(conn, hello(1, 9), T0 + 2).await.unwrap();
+    let snapshot = out
+        .iter()
+        .find_map(|(_, message)| match message {
+            Message::Snapshot(snapshot) => Some(snapshot.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(snapshot.remaining_bytes, 11 * GB);
 }

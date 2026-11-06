@@ -1,280 +1,672 @@
-//! Durable master service.
+//! Postgres-authoritative master service.
 //!
-//! [`MasterService`] combines the pure [`MasterHub`] control brain with the
-//! SQLite [`Store`]. Every ledger mutation is written through before the
-//! service acknowledges it; startup reconstructs the exact hub state from the
-//! persisted subscription snapshots, control versions, and assignments.
+//! There is no authoritative in-memory ledger. Every report, tick, admin
+//! mutation, and redemption runs against Postgres under row locks. The service
+//! keeps only session state, per-session report sequences, and connection
+//! routing; two processes can overlap safely during a blue/green rollout.
 //!
-//! Voucher redemption is delegated to the store's single transaction and then
-//! applied to the in-memory hub. A crash cannot burn a voucher without also
-//! persisting the granted package.
+//! Cross-process fan-out uses Postgres `LISTEN/NOTIFY`:
+//! * `sheed_subscription` — a subscription's control version changed;
+//! * `sheed_assignments` — a node's assignment set changed.
+//!
+//! The server actor feeds decoded notifications into [`MasterService::handle_event`].
 
 pub mod server;
 
-use sheed_billing::Subscription;
+use std::collections::{BTreeMap, BTreeSet};
+
+use muv::MasterKey;
+use sheed_billing::{BillingError, Package, Subscription};
 use sheed_control::{
-    ConnectionId, MasterConfig, MasterError, MasterHub, Message, NodeId, SubscriptionId,
-    UnassignReason,
+    Assign, ConnectionId, ErrorCode, ErrorMessage, HeartbeatAck, Hello, MAX_REPORTS_PER_MESSAGE,
+    MAX_STRING_BYTES, MasterConfig, Message, NodeId, PROTOCOL_VERSION, Report, Resync,
+    SessionEpoch, Snapshot, SubscriptionId, Unassign, UnassignReason, Welcome,
 };
-use sheed_store::{RedeemResult, RedeemTarget, Store, StoreError};
+use sheed_store::{
+    ASSIGNMENTS_CHANNEL, PersistedSubscription, PgStore, RedeemResult, RedeemTarget, ReportApply,
+    ReportUpdate, SUBSCRIPTION_CHANNEL, StoreError,
+};
 
-pub use sheed_store::{RedeemOutcome, RedeemTarget as Target};
+const TICK_BATCH: usize = 1024;
 
-/// Parameters for opening a durable master.
+#[derive(Debug, Clone)]
+struct Session {
+    node_id: NodeId,
+    epoch: SessionEpoch,
+    assignments: BTreeSet<SubscriptionId>,
+}
+
+/// Asynchronous change notification delivered by the Postgres listener.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ServiceEvent {
+    SubscriptionChanged(SubscriptionId),
+    AssignmentsChanged(NodeId),
+}
+
+impl ServiceEvent {
+    /// Decode a `PgListener` notification.
+    pub fn from_notification(channel: &str, payload: &str) -> Option<Self> {
+        match channel {
+            SUBSCRIPTION_CHANNEL => {
+                let id = payload.split(':').next()?.parse().ok()?;
+                Some(Self::SubscriptionChanged(id))
+            }
+            ASSIGNMENTS_CHANNEL => payload.parse().ok().map(Self::AssignmentsChanged),
+            _ => None,
+        }
+    }
+}
+
 pub struct MasterService {
-    hub: MasterHub,
-    store: Store,
-    key: muv::MasterKey,
+    store: PgStore,
+    key: MasterKey,
+    config: MasterConfig,
+    sessions: BTreeMap<ConnectionId, Session>,
+    node_connections: BTreeMap<NodeId, ConnectionId>,
+    acks: BTreeMap<(ConnectionId, SubscriptionId), u64>,
+    next_connection_id: ConnectionId,
+    last_now: u64,
 }
 
 impl MasterService {
-    /// Open a store path and reconstruct the hub.
-    pub fn open(
-        store: Store,
-        key: muv::MasterKey,
+    pub async fn open(
+        database_url: &str,
+        key: MasterKey,
         config: MasterConfig,
     ) -> Result<Self, ServiceError> {
-        let mut hub = MasterHub::new(config)?;
-        let persisted = store.load()?;
+        Ok(Self::with_store(
+            PgStore::connect(database_url).await?,
+            key,
+            config,
+        ))
+    }
 
-        let mut known = std::collections::BTreeSet::new();
-        let mut newest_event = 0;
-        for subscription in persisted.subscriptions {
-            known.insert(subscription.id);
-            newest_event = newest_event.max(subscription.subscription.last_event_at());
-            hub.load_subscription(
-                subscription.id,
-                subscription.subscription,
-                subscription.control_version,
-            )?;
+    pub fn with_store(store: PgStore, key: MasterKey, config: MasterConfig) -> Self {
+        Self {
+            store,
+            key,
+            config,
+            sessions: BTreeMap::new(),
+            node_connections: BTreeMap::new(),
+            acks: BTreeMap::new(),
+            next_connection_id: 1,
+            last_now: 0,
         }
-        // Seed the monotonic clock from durable state so the first incoming
-        // message cannot look like a time reversal.
-        hub.observe_time(newest_event);
-        for (node_id, subscription_id) in persisted.assignments {
-            if !known.contains(&subscription_id) {
-                return Err(ServiceError::Corrupt(
-                    "assignment references a missing subscription",
-                ));
-            }
-            hub.load_assignment(node_id, subscription_id);
-        }
-
-        Ok(Self { hub, store, key })
     }
 
-    pub fn open_path(
-        path: impl AsRef<std::path::Path>,
-        key: muv::MasterKey,
-        config: MasterConfig,
-    ) -> Result<Self, ServiceError> {
-        Self::open(Store::open(path)?, key, config)
-    }
-
-    pub fn open_in_memory(key: muv::MasterKey, config: MasterConfig) -> Result<Self, ServiceError> {
-        Self::open(Store::open_in_memory()?, key, config)
-    }
-
-    pub fn hub(&self) -> &MasterHub {
-        &self.hub
-    }
-
-    pub fn store(&self) -> &Store {
+    pub fn store(&self) -> &PgStore {
         &self.store
     }
 
-    pub fn next_deadline(&self, now: u64) -> Option<u64> {
-        self.hub.next_deadline(now)
+    pub fn now(&self) -> u64 {
+        self.last_now
+    }
+
+    pub fn observe_time(&mut self, now: u64) -> u64 {
+        self.clamp_now(now)
+    }
+
+    fn clamp_now(&mut self, now: u64) -> u64 {
+        self.last_now = self.last_now.max(now);
+        self.last_now
     }
 
     pub fn connect(&mut self) -> ConnectionId {
-        self.hub.connect()
+        let id = self.next_connection_id;
+        self.next_connection_id = self.next_connection_id.saturating_add(1);
+        id
     }
 
     pub fn disconnect(&mut self, connection_id: ConnectionId) {
-        self.hub.disconnect(connection_id);
+        let Some(session) = self.sessions.remove(&connection_id) else {
+            return;
+        };
+        self.acks
+            .retain(|(connection, _), _| *connection != connection_id);
+        if self.node_connections.get(&session.node_id) == Some(&connection_id) {
+            self.node_connections.remove(&session.node_id);
+        }
     }
 
-    /// Handle one control message and persist every ledger change it caused.
-    pub fn handle(
+    pub fn session_count(&self) -> usize {
+        self.sessions.len()
+    }
+
+    pub fn connection_for(&self, node_id: NodeId) -> Option<ConnectionId> {
+        self.node_connections.get(&node_id).copied()
+    }
+
+    pub async fn handle(
         &mut self,
         connection_id: ConnectionId,
         message: Message,
         now: u64,
     ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
-        let out = self.hub.handle(connection_id, message, now);
-        self.persist_dirty(self.hub.now())?;
+        let now = self.clamp_now(now);
+        match message {
+            Message::Hello(hello) => self.on_hello(connection_id, hello, now).await,
+            Message::Report(report) => self.on_report(connection_id, report, now).await,
+            Message::Heartbeat(heartbeat) => self.on_heartbeat(connection_id, heartbeat, now),
+            Message::Error(_) => Ok(Vec::new()),
+            other => Ok(vec![(
+                connection_id,
+                protocol_error(
+                    ErrorCode::UnexpectedMessage,
+                    format!("unexpected {}", message_kind(&other)),
+                ),
+            )]),
+        }
+    }
+
+    /// Advance due subscriptions. `FOR UPDATE SKIP LOCKED` in the store makes
+    /// this safe with another master process.
+    pub async fn tick(&mut self, now: u64) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
+        let now = self.clamp_now(now);
+        let changed = self.store.tick_due(now, TICK_BATCH).await?;
+        let mut out = Vec::new();
+        for item in changed {
+            out.extend(self.snapshots_for_item(&item).await?);
+        }
         Ok(out)
     }
 
-    /// Process time transitions and persist any resulting state changes.
-    pub fn tick(&mut self, now: u64) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
-        let out = self.hub.tick(now);
-        self.persist_dirty(self.hub.now())?;
-        Ok(out)
-    }
-
-    pub fn insert_subscription(
+    /// Apply a cross-process change notification.
+    pub async fn handle_event(
         &mut self,
-        subscription_id: SubscriptionId,
-        subscription: Subscription,
-        now: u64,
-    ) -> Result<(), ServiceError> {
-        self.hub
-            .insert_subscription(subscription_id, subscription)?;
-        self.persist_dirty(now)
-    }
-
-    pub fn insert_empty_subscription(
-        &mut self,
-        subscription_id: SubscriptionId,
-        now: u64,
-    ) -> Result<(), ServiceError> {
-        self.hub.insert_empty_subscription(subscription_id)?;
-        self.persist_dirty(now)
-    }
-
-    pub fn assign(
-        &mut self,
-        node_id: NodeId,
-        subscription_id: SubscriptionId,
+        event: ServiceEvent,
         now: u64,
     ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
-        let out = self.hub.assign(node_id, subscription_id, now)?;
-        self.store.save_assignment(node_id, subscription_id)?;
-        self.persist_dirty(self.hub.now())?;
-        Ok(out)
+        let _now = self.clamp_now(now);
+        match event {
+            ServiceEvent::SubscriptionChanged(subscription_id) => {
+                self.snapshots_for(subscription_id).await
+            }
+            ServiceEvent::AssignmentsChanged(node_id) => self.on_assignments_changed(node_id).await,
+        }
     }
 
-    pub fn unassign(
-        &mut self,
-        node_id: NodeId,
-        subscription_id: SubscriptionId,
-        reason: UnassignReason,
-    ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
-        let out = self.hub.unassign(node_id, subscription_id, reason);
-        self.store.remove_assignment(node_id, subscription_id)?;
-        Ok(out)
-    }
-
-    pub fn activate(
-        &mut self,
-        subscription_id: SubscriptionId,
-        package: sheed_billing::Package,
-        now: u64,
-    ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
-        let out = self.hub.activate(subscription_id, package, now)?;
-        self.persist_dirty(self.hub.now())?;
-        Ok(out)
-    }
-
-    pub fn credit(
-        &mut self,
-        subscription_id: SubscriptionId,
-        centi: u64,
-        now: u64,
-    ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
-        let out = self.hub.credit(subscription_id, centi, now)?;
-        self.persist_dirty(self.hub.now())?;
-        Ok(out)
-    }
-
-    pub fn burn(
-        &mut self,
-        subscription_id: SubscriptionId,
-        package_id: u64,
-        now: u64,
-    ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
-        let out = self.hub.burn(subscription_id, package_id, now)?;
-        self.persist_dirty(self.hub.now())?;
-        Ok(out)
-    }
-
-    pub fn set_active_devices(
-        &mut self,
-        subscription_id: SubscriptionId,
-        devices: u32,
-        now: u64,
-    ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
-        let out = self.hub.set_active_devices(subscription_id, devices, now)?;
-        self.persist_dirty(now)?;
-        Ok(out)
-    }
-
-    /// Atomically redeem a voucher, then mirror the granted subscription into
-    /// the hub.
-    pub fn redeem(
+    pub async fn redeem(
         &mut self,
         token: &str,
         target: RedeemTarget,
         now: u64,
     ) -> Result<(RedeemResult, Vec<(ConnectionId, Message)>), ServiceError> {
-        let result = self.store.redeem(&self.key, token, target, now)?;
-        // The store may have applied the change at a later timestamp than the
-        // caller's clock (it clamps to the persisted last event).
-        let effective = self
-            .hub
-            .observe_time(now.max(result.subscription.last_event_at()));
-        self.hub.load_subscription(
-            result.subscription_id,
-            result.subscription.clone(),
-            result.control_version,
-        )?;
-        // A top-up changes the active package/remaining bytes; connected nodes
-        // need the new snapshot immediately.
-        let messages = self.hub.broadcast(result.subscription_id, effective);
-        self.persist_dirty(self.hub.now())?;
+        let result = self.store.redeem(&self.key, token, target, now).await?;
+        self.clamp_now(now.max(result.subscription.last_event_at()));
+        let item = PersistedSubscription {
+            id: result.subscription_id,
+            subscription: result.subscription.clone(),
+            control_version: result.control_version,
+            next_event_at: None,
+        };
+        let messages = self.snapshots_for_item(&item).await?;
         Ok((result, messages))
     }
 
-    fn persist_dirty(&mut self, now: u64) -> Result<(), ServiceError> {
-        let dirty = self.hub.take_dirty();
-        if dirty.is_empty() {
-            return Ok(());
+    pub async fn insert_subscription(
+        &mut self,
+        subscription_id: SubscriptionId,
+        subscription: Subscription,
+        now: u64,
+    ) -> Result<(), ServiceError> {
+        if subscription.id() != subscription_id {
+            return Err(ServiceError::Corrupt("subscription id mismatch"));
         }
-
-        // Clone the state so a failed save can restore the dirty markers
-        // without holding a borrow on the hub.
-        let mut owned = Vec::with_capacity(dirty.len());
-        for subscription_id in &dirty {
-            let subscription = self
-                .hub
-                .registry()
-                .subscription(*subscription_id)
-                .ok_or(ServiceError::Corrupt(
-                    "dirty subscription is missing from the registry",
-                ))?
-                .clone();
-            let version =
-                self.hub
-                    .registry()
-                    .version(*subscription_id)
-                    .ok_or(ServiceError::Corrupt(
-                        "dirty subscription has no control version",
-                    ))?;
-            owned.push((*subscription_id, subscription, version));
-        }
-
-        let refs: Vec<(u64, &Subscription, u64)> = owned
-            .iter()
-            .map(|(id, subscription, version)| (*id, subscription, *version))
-            .collect();
-        if let Err(error) = self.store.save_subscriptions(&refs, now) {
-            self.hub.restore_dirty(dirty);
-            return Err(error.into());
-        }
+        self.store.save_subscription(&subscription, 1, now).await?;
         Ok(())
     }
+
+    pub async fn insert_empty_subscription(
+        &mut self,
+        subscription_id: SubscriptionId,
+        now: u64,
+    ) -> Result<(), ServiceError> {
+        self.insert_subscription(subscription_id, Subscription::new(subscription_id), now)
+            .await
+    }
+
+    pub async fn assign(
+        &mut self,
+        node_id: NodeId,
+        subscription_id: SubscriptionId,
+        now: u64,
+    ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
+        let _ = self.clamp_now(now);
+        self.store.save_assignment(node_id, subscription_id).await?;
+        self.on_assignments_changed(node_id).await
+    }
+
+    pub async fn unassign(
+        &mut self,
+        node_id: NodeId,
+        subscription_id: SubscriptionId,
+        _reason: UnassignReason,
+    ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
+        self.store
+            .remove_assignment(node_id, subscription_id)
+            .await?;
+        self.on_assignments_changed(node_id).await
+    }
+
+    pub async fn activate(
+        &mut self,
+        subscription_id: SubscriptionId,
+        package: Package,
+        now: u64,
+    ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
+        let item = self
+            .store
+            .activate(subscription_id, package, now)
+            .await?
+            .ok_or(ServiceError::UnknownSubscription(subscription_id))?;
+        self.snapshots_for_item(&item).await
+    }
+
+    pub async fn credit(
+        &mut self,
+        subscription_id: SubscriptionId,
+        centi: u64,
+        now: u64,
+    ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
+        let item = self
+            .store
+            .credit(subscription_id, centi, now)
+            .await?
+            .ok_or(ServiceError::UnknownSubscription(subscription_id))?;
+        self.snapshots_for_item(&item).await
+    }
+
+    pub async fn burn(
+        &mut self,
+        subscription_id: SubscriptionId,
+        package_id: u64,
+        now: u64,
+    ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
+        match self.store.burn(subscription_id, package_id, now).await? {
+            Some(item) => self.snapshots_for_item(&item).await,
+            None => Ok(Vec::new()),
+        }
+    }
+
+    pub async fn set_active_devices(
+        &mut self,
+        subscription_id: SubscriptionId,
+        devices: u32,
+        now: u64,
+    ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
+        let item = self
+            .store
+            .set_active_devices(subscription_id, devices, now)
+            .await?
+            .ok_or(ServiceError::UnknownSubscription(subscription_id))?;
+        self.snapshots_for_item(&item).await
+    }
+
+    async fn on_hello(
+        &mut self,
+        connection_id: ConnectionId,
+        hello: Hello,
+        now: u64,
+    ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
+        if hello.protocol_version != self.config.protocol_version {
+            return Ok(vec![(
+                connection_id,
+                protocol_error(
+                    ErrorCode::ProtocolVersion,
+                    format!("unsupported protocol version {}", hello.protocol_version),
+                ),
+            )]);
+        }
+        if hello.software_version.len() > MAX_STRING_BYTES {
+            return Ok(vec![(
+                connection_id,
+                protocol_error(ErrorCode::InvalidMessage, "software_version too long"),
+            )]);
+        }
+        if self.sessions.contains_key(&connection_id) {
+            return Ok(vec![(
+                connection_id,
+                protocol_error(
+                    ErrorCode::UnexpectedMessage,
+                    "connection already registered",
+                ),
+            )]);
+        }
+
+        let mut out = Vec::new();
+        if let Some(old_connection) = self.node_connections.remove(&hello.node_id) {
+            self.sessions.remove(&old_connection);
+            self.acks
+                .retain(|(connection, _), _| *connection != old_connection);
+            if old_connection != connection_id {
+                out.push((
+                    old_connection,
+                    protocol_error(ErrorCode::Internal, "replaced by a new session"),
+                ));
+            }
+        }
+        self.acks
+            .retain(|(connection, _), _| *connection != connection_id);
+
+        let assignments: BTreeSet<SubscriptionId> = self
+            .store
+            .assignments_for(hello.node_id)
+            .await?
+            .into_iter()
+            .collect();
+
+        self.sessions.insert(
+            connection_id,
+            Session {
+                node_id: hello.node_id,
+                epoch: hello.epoch,
+                assignments: assignments.clone(),
+            },
+        );
+        self.node_connections.insert(hello.node_id, connection_id);
+
+        out.push((
+            connection_id,
+            Message::Welcome(Welcome {
+                protocol_version: PROTOCOL_VERSION,
+                node_id: hello.node_id,
+                epoch: hello.epoch,
+                master_time: now,
+                report_interval_ms: self.config.report_interval_ms,
+                heartbeat_interval_ms: self.config.heartbeat_interval_ms,
+            }),
+        ));
+
+        let ids: Vec<_> = assignments.into_iter().collect();
+        let subscriptions = self.store.load_subscriptions(&ids).await?;
+        for item in subscriptions {
+            out.push((
+                connection_id,
+                Message::Assign(Assign {
+                    subscription_id: item.id,
+                }),
+            ));
+            out.push((
+                connection_id,
+                Message::Snapshot(self.snapshot_for(&item, connection_id)),
+            ));
+        }
+        out.push((connection_id, Message::AssignmentsComplete));
+        Ok(out)
+    }
+
+    async fn on_report(
+        &mut self,
+        connection_id: ConnectionId,
+        report: Report,
+        now: u64,
+    ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
+        let Some(session) = self.sessions.get(&connection_id).cloned() else {
+            return Ok(vec![(
+                connection_id,
+                protocol_error(ErrorCode::NotRegistered, "send Hello first"),
+            )]);
+        };
+        if report.epoch != session.epoch {
+            return Ok(vec![(
+                connection_id,
+                protocol_error(ErrorCode::StaleEpoch, "report epoch does not match session"),
+            )]);
+        }
+        if report.entries.len() > MAX_REPORTS_PER_MESSAGE {
+            return Ok(vec![(
+                connection_id,
+                protocol_error(ErrorCode::InvalidMessage, "too many report entries"),
+            )]);
+        }
+
+        let mut pending: Vec<(ReportUpdate, u64)> = Vec::new();
+        let mut affected = BTreeSet::new();
+        let mut gapped = BTreeSet::new();
+        let mut out = Vec::new();
+
+        for entry in report.entries {
+            if gapped.contains(&entry.subscription_id) {
+                continue;
+            }
+            if !session.assignments.contains(&entry.subscription_id) {
+                out.push((
+                    connection_id,
+                    protocol_error(
+                        ErrorCode::UnknownSubscription,
+                        format!("node is not assigned to {}", entry.subscription_id),
+                    ),
+                ));
+                continue;
+            }
+            let acked = self
+                .acks
+                .get(&(connection_id, entry.subscription_id))
+                .copied()
+                .unwrap_or(0);
+            if entry.seq <= acked {
+                affected.insert(entry.subscription_id);
+                continue;
+            }
+            if entry.seq != acked.saturating_add(1) {
+                gapped.insert(entry.subscription_id);
+                out.push((
+                    connection_id,
+                    Message::Resync(Resync {
+                        subscription_id: entry.subscription_id,
+                        epoch: session.epoch,
+                        acked_report_seq: acked,
+                    }),
+                ));
+                continue;
+            }
+            pending.push((
+                ReportUpdate {
+                    subscription_id: entry.subscription_id,
+                    bytes: entry.bytes,
+                },
+                entry.seq,
+            ));
+        }
+
+        if !pending.is_empty() {
+            let updates: Vec<ReportUpdate> = pending.iter().map(|(update, _)| *update).collect();
+            let results = self.store.apply_reports(&updates, now).await?;
+            for (result, (_, seq)) in results.into_iter().zip(pending) {
+                match result {
+                    ReportApply::Applied(applied) => {
+                        self.acks
+                            .insert((connection_id, applied.subscription_id), seq);
+                        affected.insert(applied.subscription_id);
+                    }
+                    ReportApply::UnknownSubscription(subscription_id) => {
+                        out.push((
+                            connection_id,
+                            protocol_error(
+                                ErrorCode::UnknownSubscription,
+                                format!("unknown subscription {subscription_id}"),
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
+
+        for subscription_id in affected {
+            out.extend(self.snapshots_for(subscription_id).await?);
+        }
+        Ok(out)
+    }
+
+    fn on_heartbeat(
+        &mut self,
+        connection_id: ConnectionId,
+        heartbeat: sheed_control::Heartbeat,
+        now: u64,
+    ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
+        let Some(session) = self.sessions.get(&connection_id) else {
+            return Ok(vec![(
+                connection_id,
+                protocol_error(ErrorCode::NotRegistered, "send Hello first"),
+            )]);
+        };
+        if heartbeat.epoch != session.epoch {
+            return Ok(vec![(
+                connection_id,
+                protocol_error(
+                    ErrorCode::StaleEpoch,
+                    "heartbeat epoch does not match session",
+                ),
+            )]);
+        }
+        Ok(vec![(
+            connection_id,
+            Message::HeartbeatAck(HeartbeatAck {
+                nonce: heartbeat.nonce,
+                master_time: now,
+            }),
+        )])
+    }
+
+    async fn snapshots_for(
+        &self,
+        subscription_id: SubscriptionId,
+    ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
+        let Some(item) = self.store.load_subscription(subscription_id).await? else {
+            return Ok(Vec::new());
+        };
+        self.snapshots_for_item(&item).await
+    }
+
+    async fn snapshots_for_item(
+        &self,
+        item: &PersistedSubscription,
+    ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
+        let mut out = Vec::new();
+        for node_id in self.store.nodes_for(item.id).await? {
+            let Some(connection_id) = self.node_connections.get(&node_id).copied() else {
+                continue;
+            };
+            if self.sessions.contains_key(&connection_id) {
+                out.push((
+                    connection_id,
+                    Message::Snapshot(self.snapshot_for(item, connection_id)),
+                ));
+            }
+        }
+        Ok(out)
+    }
+
+    fn snapshot_for(&self, item: &PersistedSubscription, connection_id: ConnectionId) -> Snapshot {
+        let session = self
+            .sessions
+            .get(&connection_id)
+            .expect("snapshot for a registered session");
+        let enabled = item.subscription.active().is_some();
+        Snapshot {
+            subscription_id: item.id,
+            epoch: session.epoch,
+            version: u64::try_from(item.control_version).unwrap_or(0),
+            remaining_bytes: if enabled {
+                item.subscription.estimated_remaining_bytes()
+            } else {
+                0
+            },
+            acked_report_seq: self
+                .acks
+                .get(&(connection_id, item.id))
+                .copied()
+                .unwrap_or(0),
+            enabled,
+        }
+    }
+
+    async fn on_assignments_changed(
+        &mut self,
+        node_id: NodeId,
+    ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
+        let Some(connection_id) = self.node_connections.get(&node_id).copied() else {
+            return Ok(Vec::new());
+        };
+        let Some(session) = self.sessions.get(&connection_id).cloned() else {
+            return Ok(Vec::new());
+        };
+
+        let latest: BTreeSet<SubscriptionId> = self
+            .store
+            .assignments_for(node_id)
+            .await?
+            .into_iter()
+            .collect();
+        let added: Vec<_> = latest.difference(&session.assignments).copied().collect();
+        let removed: Vec<_> = session.assignments.difference(&latest).copied().collect();
+
+        let mut out = Vec::new();
+        if !added.is_empty() {
+            let subscriptions = self.store.load_subscriptions(&added).await?;
+            for item in subscriptions {
+                out.push((
+                    connection_id,
+                    Message::Assign(Assign {
+                        subscription_id: item.id,
+                    }),
+                ));
+                out.push((
+                    connection_id,
+                    Message::Snapshot(self.snapshot_for(&item, connection_id)),
+                ));
+            }
+        }
+        for subscription_id in removed {
+            self.acks.remove(&(connection_id, subscription_id));
+            out.push((
+                connection_id,
+                Message::Unassign(Unassign {
+                    subscription_id,
+                    reason: UnassignReason::Other,
+                }),
+            ));
+        }
+        if let Some(session) = self.sessions.get_mut(&connection_id) {
+            session.assignments = latest;
+        }
+        Ok(out)
+    }
 }
+
+pub use server::{ServerError, ServerHandle, serve_connection, serve_tcp_insecure};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ServiceError {
     #[error("store error: {0}")]
     Store(#[from] StoreError),
-    #[error("master error: {0}")]
-    Master(#[from] MasterError),
-    #[error("corrupt master state: {0}")]
+    #[error("billing error: {0}")]
+    Billing(#[from] BillingError),
+    #[error("unknown subscription {0}")]
+    UnknownSubscription(u64),
+    #[error("corrupt service state: {0}")]
     Corrupt(&'static str),
 }
 
-pub use server::{ServerError, ServerHandle, serve_connection, serve_tcp_insecure};
+fn protocol_error(code: ErrorCode, detail: impl Into<String>) -> Message {
+    Message::Error(ErrorMessage {
+        code,
+        detail: detail.into(),
+    })
+}
+
+fn message_kind(message: &Message) -> &'static str {
+    match message {
+        Message::Hello(_) => "Hello",
+        Message::Welcome(_) => "Welcome",
+        Message::Assign(_) => "Assign",
+        Message::AssignmentsComplete => "AssignmentsComplete",
+        Message::Unassign(_) => "Unassign",
+        Message::Snapshot(_) => "Snapshot",
+        Message::Report(_) => "Report",
+        Message::Heartbeat(_) => "Heartbeat",
+        Message::HeartbeatAck(_) => "HeartbeatAck",
+        Message::Resync(_) => "Resync",
+        Message::Error(_) => "Error",
+    }
+}

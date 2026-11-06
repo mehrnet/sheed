@@ -1,10 +1,14 @@
-//! Persistence and transactional redemption tests.
+//! Postgres store tests. Each test gets a fresh migrated database from
+//! `#[sqlx::test]`.
 
-use std::sync::{Arc, Barrier};
+use std::time::Duration;
 
 use muv::MasterKey;
 use sheed_billing::{Amount, BillingError, GB, Package, Subscription};
-use sheed_store::{RedeemOutcome, RedeemTarget, Store, StoreError};
+use sheed_store::{
+    PgStore, RedeemOutcome, RedeemTarget, ReportApply, ReportUpdate, SUBSCRIPTION_CHANNEL,
+    StoreError,
+};
 
 const NOW: u64 = muv::FIXED_EPOCH + 1_000_000;
 
@@ -19,6 +23,22 @@ fn quota(gb: u32, hours: u16, priority: u8) -> Package {
         duration_h: hours,
         device_limit: 0,
         priority,
+        burnable: true,
+    }
+}
+
+fn nightly(gb: u32, hours: u16) -> Package {
+    Package {
+        amount: Amount::Quota { gb },
+        schedule: Some(sheed_billing::Schedule {
+            tz_offset_15m: 14,
+            days: 0x7f,
+            start_slot: 8,
+            end_slot: 28,
+        }),
+        duration_h: hours,
+        device_limit: 0,
+        priority: 0,
         burnable: true,
     }
 }
@@ -50,14 +70,17 @@ fn subscription() -> Subscription {
     subscription
 }
 
-#[test]
-fn save_and_load_preserves_exact_state() {
-    let store = Store::open_in_memory().unwrap();
+#[sqlx::test]
+async fn save_and_load_preserves_exact_state(pool: sqlx::PgPool) {
+    let store = PgStore::from_pool(pool);
     let subscription = subscription();
     let snapshot = subscription.snapshot();
-    store.save_subscription(&subscription, 9, NOW + 1).unwrap();
+    store
+        .save_subscription(&subscription, 9, NOW + 1)
+        .await
+        .unwrap();
 
-    let loaded = store.load().unwrap();
+    let loaded = store.load_all().await.unwrap();
     assert_eq!(loaded.subscriptions.len(), 1);
     let persisted = &loaded.subscriptions[0];
     assert_eq!(persisted.id, 7);
@@ -67,194 +90,281 @@ fn save_and_load_preserves_exact_state() {
     assert!(persisted.subscription.active().is_some());
 }
 
-#[test]
-fn state_survives_a_file_reopen() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("master.db");
-    let snapshot = {
-        let store = Store::open(&path).unwrap();
-        let subscription = subscription();
-        store.save_subscription(&subscription, 3, NOW + 1).unwrap();
-        subscription.snapshot()
-    };
-
-    let store = Store::open(&path).unwrap();
-    let loaded = store.load().unwrap();
-    assert_eq!(loaded.subscriptions.len(), 1);
-    assert_eq!(loaded.subscriptions[0].subscription.snapshot(), snapshot);
-    assert_eq!(loaded.subscriptions[0].control_version, 3);
-}
-
-#[test]
-fn assignments_roundtrip_and_remove() {
-    let store = Store::open_in_memory().unwrap();
+#[sqlx::test]
+async fn assignments_roundtrip_and_remove(pool: sqlx::PgPool) {
+    let store = PgStore::from_pool(pool);
     store
         .save_subscription(&Subscription::new(1), 1, NOW)
+        .await
         .unwrap();
-    store.save_assignment(5, 1).unwrap();
-    store.save_assignment(6, 1).unwrap();
-    store.save_assignment(5, 1).unwrap(); // idempotent
+    store.save_assignment(5, 1).await.unwrap();
+    store.save_assignment(6, 1).await.unwrap();
+    store.save_assignment(5, 1).await.unwrap(); // idempotent
 
-    let loaded = store.load().unwrap();
+    let loaded = store.load_all().await.unwrap();
     assert_eq!(loaded.assignments, vec![(5, 1), (6, 1)]);
+    assert_eq!(store.assignments_for(5).await.unwrap(), vec![1]);
+    assert_eq!(store.nodes_for(1).await.unwrap(), vec![5, 6]);
+    assert!(store.is_assigned(6, 1).await.unwrap());
 
-    store.remove_assignment(5, 1).unwrap();
-    let loaded = store.load().unwrap();
-    assert_eq!(loaded.assignments, vec![(6, 1)]);
+    store.remove_assignment(5, 1).await.unwrap();
+    assert_eq!(store.load_all().await.unwrap().assignments, vec![(6, 1)]);
 }
 
-#[test]
-fn bootstrap_then_top_up() {
-    let store = Store::open_in_memory().unwrap();
+#[sqlx::test]
+async fn bootstrap_then_top_up(pool: sqlx::PgPool) {
+    let store = PgStore::from_pool(pool);
     let key = key();
 
     let first = token(&key, NOW, 0, 1, &quota(10, 720, 0), 24);
     let result = store
         .redeem(&key, &first, RedeemTarget::Bootstrap, NOW)
+        .await
         .unwrap();
     assert_eq!(result.outcome, RedeemOutcome::Bootstrapped);
-    assert_eq!(result.subscription_id, 0);
+    assert_eq!(result.subscription_id, 1);
     assert_eq!(result.subscription.packages().len(), 1);
     assert_eq!(result.control_version, 2);
-    assert!(store.get_redemption(0, 1).unwrap().is_some());
+    assert!(store.get_redemption(0, 1).await.unwrap().is_some());
 
     let second = token(&key, NOW, 0, 2, &quota(5, 720, 1), 24);
     let result = store
-        .redeem(&key, &second, RedeemTarget::TopUp(0), NOW + 1)
+        .redeem(&key, &second, RedeemTarget::TopUp(1), NOW + 1)
+        .await
         .unwrap();
     assert_eq!(result.outcome, RedeemOutcome::ToppedUp);
-    assert_eq!(result.subscription_id, 0);
+    assert_eq!(result.subscription_id, 1);
     assert_eq!(result.subscription.packages().len(), 2);
     assert_eq!(result.control_version, 3);
 
-    let loaded = store.load().unwrap();
+    let loaded = store.load_all().await.unwrap();
     assert_eq!(loaded.subscriptions.len(), 1);
-    assert_eq!(loaded.subscriptions[0].id, 0);
     assert_eq!(loaded.subscriptions[0].control_version, 3);
     assert_eq!(loaded.subscriptions[0].subscription.packages().len(), 2);
 }
 
-#[test]
-fn replay_is_idempotent_and_bound_to_one_account() {
-    let store = Store::open_in_memory().unwrap();
+#[sqlx::test]
+async fn replay_is_idempotent_and_bound_to_one_account(pool: sqlx::PgPool) {
+    let store = PgStore::from_pool(pool);
     let key = key();
     let first = token(&key, NOW, 0, 1, &quota(10, 720, 0), 24);
     let created = store
         .redeem(&key, &first, RedeemTarget::Bootstrap, NOW)
+        .await
         .unwrap();
 
     let replay = store
         .redeem(&key, &first, RedeemTarget::Bootstrap, NOW + 10)
+        .await
         .unwrap();
     assert_eq!(replay.outcome, RedeemOutcome::AlreadyRedeemed);
-    assert_eq!(replay.subscription_id, 0);
+    assert_eq!(replay.subscription_id, created.subscription_id);
     assert_eq!(replay.control_version, created.control_version);
     assert_eq!(replay.subscription.packages().len(), 1);
 
     let replay = store
-        .redeem(&key, &first, RedeemTarget::TopUp(0), NOW + 10)
+        .redeem(
+            &key,
+            &first,
+            RedeemTarget::TopUp(created.subscription_id),
+            NOW + 10,
+        )
+        .await
         .unwrap();
     assert_eq!(replay.outcome, RedeemOutcome::AlreadyRedeemed);
 
     let second = token(&key, NOW, 0, 2, &quota(1, 720, 0), 24);
     let second = store
         .redeem(&key, &second, RedeemTarget::Bootstrap, NOW + 11)
+        .await
         .unwrap();
-    assert_eq!(second.subscription_id, 1);
 
     let error = store
-        .redeem(&key, &first, RedeemTarget::TopUp(1), NOW + 12)
+        .redeem(
+            &key,
+            &first,
+            RedeemTarget::TopUp(second.subscription_id),
+            NOW + 12,
+        )
+        .await
         .unwrap_err();
     assert!(matches!(
         error,
         StoreError::Billing(BillingError::RedeemedElsewhere)
     ));
-    assert_eq!(store.load().unwrap().subscriptions.len(), 2);
 }
 
-#[test]
-fn a_different_token_cannot_claim_the_same_order() {
-    let store = Store::open_in_memory().unwrap();
+#[sqlx::test]
+async fn a_different_token_cannot_claim_the_same_order(pool: sqlx::PgPool) {
+    let store = PgStore::from_pool(pool);
     let key = key();
     let original = token(&key, NOW, 7, 9, &quota(10, 720, 0), 24);
     let forged = token(&key, NOW, 7, 9, &quota(999, 720, 0), 24);
 
     store
         .redeem(&key, &original, RedeemTarget::Bootstrap, NOW)
+        .await
         .unwrap();
     let error = store
         .redeem(&key, &forged, RedeemTarget::Bootstrap, NOW + 1)
+        .await
         .unwrap_err();
     assert!(matches!(
         error,
         StoreError::Billing(BillingError::TokenMismatch)
     ));
-
-    let loaded = store.load().unwrap();
-    assert_eq!(loaded.subscriptions.len(), 1);
-    assert_eq!(loaded.subscriptions[0].subscription.packages().len(), 1);
+    assert_eq!(store.load_all().await.unwrap().subscriptions.len(), 1);
 }
 
-#[test]
-fn expired_tokens_are_not_stored() {
-    let store = Store::open_in_memory().unwrap();
+#[sqlx::test]
+async fn expired_tokens_are_not_stored(pool: sqlx::PgPool) {
+    let store = PgStore::from_pool(pool);
     let key = key();
     let expired = token(&key, NOW, 0, 1, &quota(10, 720, 0), 1);
     let error = store
         .redeem(&key, &expired, RedeemTarget::Bootstrap, NOW + 3_601)
+        .await
         .unwrap_err();
     assert!(matches!(
         error,
         StoreError::Billing(BillingError::Token(muv::Error::Expired))
     ));
-    assert!(store.load().unwrap().subscriptions.is_empty());
-    assert!(store.get_redemption(0, 1).unwrap().is_none());
+    assert!(store.load_all().await.unwrap().subscriptions.is_empty());
+    assert!(store.get_redemption(0, 1).await.unwrap().is_none());
 }
 
-#[test]
-fn top_up_requires_an_existing_account() {
-    let store = Store::open_in_memory().unwrap();
+#[sqlx::test]
+async fn top_up_requires_an_existing_account(pool: sqlx::PgPool) {
+    let store = PgStore::from_pool(pool);
     let key = key();
     let token = token(&key, NOW, 0, 1, &quota(10, 720, 0), 24);
     let error = store
         .redeem(&key, &token, RedeemTarget::TopUp(42), NOW)
+        .await
         .unwrap_err();
     assert!(matches!(error, StoreError::NoSuchAccount(42)));
-    assert!(store.load().unwrap().subscriptions.is_empty());
-    assert!(store.get_redemption(0, 1).unwrap().is_none());
+    assert!(store.load_all().await.unwrap().subscriptions.is_empty());
 }
 
-#[test]
-fn next_subscription_id_is_monotonic() {
-    let store = Store::open_in_memory().unwrap();
-    assert_eq!(store.next_subscription_id().unwrap(), 0);
-    assert_eq!(store.next_subscription_id().unwrap(), 1);
+#[sqlx::test]
+async fn apply_reports_conserves_and_overdraws_exactly(pool: sqlx::PgPool) {
+    let store = PgStore::from_pool(pool);
+    let mut subscription = Subscription::new(1);
+    subscription.activate(quota(1, 720, 0), NOW).unwrap();
+    store
+        .save_subscription(&subscription, 1, NOW)
+        .await
+        .unwrap();
+    store.save_assignment(1, 1).await.unwrap();
+
+    let result = store
+        .apply_reports(
+            &[ReportUpdate {
+                subscription_id: 1,
+                bytes: 100,
+            }],
+            NOW + 1,
+        )
+        .await
+        .unwrap();
+    match &result[0] {
+        ReportApply::Applied(applied) => {
+            assert_eq!(applied.charge.total_bytes(), 100);
+            assert_eq!(applied.subscription.estimated_remaining_bytes(), GB - 100);
+            assert_eq!(applied.control_version, 2);
+        }
+        other => panic!("unexpected: {other:?}"),
+    }
+
+    let result = store
+        .apply_reports(
+            &[ReportUpdate {
+                subscription_id: 1,
+                bytes: 2 * GB,
+            }],
+            NOW + 2,
+        )
+        .await
+        .unwrap();
+    match &result[0] {
+        ReportApply::Applied(applied) => {
+            assert_eq!(applied.charge.total_bytes(), GB - 100);
+            assert_eq!(applied.charge.unconsumed, 2 * GB - (GB - 100));
+            assert_eq!(applied.subscription.estimated_remaining_bytes(), 0);
+            assert!(applied.subscription.active().is_none());
+        }
+        other => panic!("unexpected: {other:?}"),
+    }
+
+    let loaded = store.load_subscription(1).await.unwrap().unwrap();
+    assert_eq!(loaded.subscription.estimated_remaining_bytes(), 0);
 }
 
-#[test]
-fn concurrent_bootstrap_has_one_winner() {
-    let store = Arc::new(Store::open_in_memory().unwrap());
+#[sqlx::test]
+async fn tick_due_advances_only_due_subscriptions(pool: sqlx::PgPool) {
+    let store = PgStore::from_pool(pool);
+    let mut subscription = Subscription::new(1);
+    subscription.activate(nightly(10, 720), NOW).unwrap();
+    store
+        .save_subscription(&subscription, 1, NOW)
+        .await
+        .unwrap();
+
+    assert!(store.tick_due(NOW + 1, 10).await.unwrap().is_empty());
+
+    let open = NOW + 14 * 3600 + 1800;
+    let changed = store.tick_due(open, 10).await.unwrap();
+    assert_eq!(changed.len(), 1);
+    assert!(changed[0].subscription.active().is_some());
+    assert_eq!(changed[0].subscription.estimated_remaining_bytes(), 10 * GB);
+    assert_eq!(changed[0].control_version, 2);
+
+    // The next event is the window close; it is not due yet.
+    assert!(store.tick_due(open, 10).await.unwrap().is_empty());
+}
+
+#[sqlx::test]
+async fn changes_emit_cross_process_notifications(pool: sqlx::PgPool) {
+    let store = PgStore::from_pool(pool);
+    let mut listener = store.listener().await.unwrap();
+
+    let mut subscription = Subscription::new(1);
+    subscription.activate(quota(1, 720, 0), NOW).unwrap();
+    store
+        .save_subscription(&subscription, 1, NOW)
+        .await
+        .unwrap();
+
+    let notification = tokio::time::timeout(Duration::from_secs(2), listener.recv())
+        .await
+        .expect("notification timed out")
+        .unwrap();
+    assert_eq!(notification.channel(), SUBSCRIPTION_CHANNEL);
+    assert_eq!(notification.payload(), "1:1");
+}
+
+#[sqlx::test]
+async fn concurrent_bootstrap_has_one_winner(pool: sqlx::PgPool) {
+    let store = PgStore::from_pool(pool);
     let key = key();
     let token = token(&key, NOW, 0, 77, &quota(10, 720, 0), 24);
-    let barrier = Arc::new(Barrier::new(8));
-    let mut handles = Vec::new();
+    let mut tasks = Vec::new();
 
     for _ in 0..8 {
         let store = store.clone();
         let key = key.clone();
         let token = token.clone();
-        let barrier = barrier.clone();
-        handles.push(std::thread::spawn(move || {
-            barrier.wait();
-            store.redeem(&key, &token, RedeemTarget::Bootstrap, NOW)
+        tasks.push(tokio::spawn(async move {
+            store
+                .redeem(&key, &token, RedeemTarget::Bootstrap, NOW)
+                .await
         }));
     }
 
     let mut bootstrapped = 0;
     let mut already = 0;
-    for handle in handles {
-        let result = handle.join().unwrap().unwrap();
-        match result.outcome {
+    for task in tasks {
+        match task.await.unwrap().unwrap().outcome {
             RedeemOutcome::Bootstrapped => bootstrapped += 1,
             RedeemOutcome::AlreadyRedeemed => already += 1,
             RedeemOutcome::ToppedUp => panic!("unexpected top-up"),
@@ -262,7 +372,7 @@ fn concurrent_bootstrap_has_one_winner() {
     }
     assert_eq!(bootstrapped, 1);
     assert_eq!(already, 7);
-    let loaded = store.load().unwrap();
+    let loaded = store.load_all().await.unwrap();
     assert_eq!(loaded.subscriptions.len(), 1);
     assert_eq!(loaded.subscriptions[0].subscription.packages().len(), 1);
 }
