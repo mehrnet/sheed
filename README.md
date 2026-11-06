@@ -16,7 +16,9 @@ code: the **billing engine** and the **voucher token** implementation.
 | [`crates/sheed-billing`](crates/sheed-billing) | Pure, deterministic package selection, calendar windows, quota/roaming consumption, balance, burn, throttling, redemption, and soft multi-node accounting. |
 | [`crates/sheed-control`](crates/sheed-control) | Node↔master control protocol, sequenced usage reports, snapshots/acks, resync, master hub, and the node poll loop. |
 | [`crates/sheed-store`](crates/sheed-store) | Postgres-authoritative state, row-locked report/tick transactions, assignments, atomic voucher redemption, and LISTEN/NOTIFY. |
-| [`crates/sheed-master`](crates/sheed-master) | Stateless master service, session/ack state, local + cross-process snapshot fan-out, and connection actor/server. |
+| [`crates/sheed-api`](crates/sheed-api) | Shared action-manifest contract: actions, fields, choices, permissions, confirmations, and input validation. |
+| [`crates/sheed-master`](crates/sheed-master) | Stateless master service, session/ack state, local + cross-process snapshot fan-out, connection actor/server, and the manifest-driven HTTP API + web shell. |
+| [`crates/sheed-cli`](crates/sheed-cli) | `sheedctl`: a manifest-driven CLI that renders and executes the same actions as the web shell. |
 | [`crates/sheed-transport`](crates/sheed-transport) | mTLS server/client configs, client-certificate fingerprints, and CA/certificate provisioning helpers. |
 
 The billing crate uses no wall clock, network, or database. Callers pass Unix
@@ -34,15 +36,18 @@ the next decision boundary.
 * `sheed-store` + `sheed-master`: Postgres-authoritative master, transactional
   redemption, stateless services safe for blue/green overlap, and a connection
   actor, readiness probes, graceful drain for blue/green upgrades, and an mTLS
-  control listener with per-node certificate/token authentication. The
-  panel/HTTP API, certificate-enrollment UI, metrics, and data-plane adapters
-  are **not** in this repository yet.
+  control listener with per-node certificate/token authentication.
+* `sheed-api` + `sheed-master` API + `sheedctl` + web shell: one owner
+  capability manifest drives the HTTP API, dynamic CLI, and browser UI; the
+  panel uses Argon2 passwords and hashed bearer tokens. Certificate-enrollment
+  UI, metrics, and data-plane adapters are **not** in this repository yet.
 
 The frozen semantics — token layout, `order_opts` v1, priority order, schedule
 rules, roaming rounding, and soft-accounting rules — are in
 [`docs/billing.md`](docs/billing.md). The node/master wire contract is in
-[`docs/control-protocol.md`](docs/control-protocol.md). Read both before
-changing the accounting or control path.
+[`docs/control-protocol.md`](docs/control-protocol.md). The panel contract,
+CLI, and web shell are in [`docs/api.md`](docs/api.md). Read them before
+changing the accounting, control path, or panel capability set.
 
 ## Quick start
 
@@ -54,6 +59,33 @@ cargo test --workspace
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 ```
+
+## Panel API, CLI, and web shell
+
+The master's HTTP listener (`127.0.0.1:54330` by default) serves the panel API
+and the web shell when the process is embedded with
+`sheed_master::serve_api`. The API manifest is the single source of truth: the
+CLI and browser UI render the actions, fields, choices, permissions, and
+confirmation dialogs that the API returns.
+
+```bash
+cargo build -p sheed-cli
+export SHEED_SERVER=http://127.0.0.1:54330
+
+# One-shot owner setup, then log in.
+sheedctl setup --username root
+export SHEED_TOKEN="$(sheedctl login --username root)"
+
+sheedctl actions
+sheedctl show subscriptions.credit
+sheedctl run subscriptions.create_empty --field subscription_id=1 --yes
+sheedctl run subscriptions.credit \
+  --field subscription_id=1 --field centi=500 --yes
+```
+
+Open `http://127.0.0.1:54330/` for the manifest-driven web shell. See
+[`docs/api.md`](docs/api.md) for the manifest schema, every action, role
+permissions, error shape, and known gaps (notably: no idempotency keys yet).
 
 ## What the engine guarantees
 
@@ -95,12 +127,18 @@ crates/sheed-control/       control protocol + poll loop
   src/runtime.rs            async node poll loop
   tests/                    protocol properties + node/master simulation
 crates/sheed-store/         Postgres state + transactional redemption
+crates/sheed-api/           shared action-manifest contract
+crates/sheed-cli/           sheedctl manifest-driven CLI
 crates/sheed-master/        stateless service + connection actor/server
+  src/actions.rs            action registry and handlers
+  src/api.rs                HTTP API, auth, static web shell
+  web/                      manifest-driven browser UI
 docs/billing.md             normative billing specification
 docs/control-protocol.md    normative control protocol
 docs/persistence.md         Postgres master, transactions, blue/green, server
 docs/lifecycle.md           readiness, drain, and blue/green runbook
 docs/security.md            mTLS, node certificates, tokens, revocation
+docs/api.md                 action-manifest API, sheedctl, and web shell
 ```
 
 ## License

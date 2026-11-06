@@ -254,7 +254,10 @@ Current tests cover:
 
 ## 11. Out of scope
 
-* the action-manifest API, CLI shell, and web UI;
 * SQLite metrics rollups (separate metrics subsystem);
 * data-plane protocol workers (simple-vless/WireGuard);
+* certificate-enrollment UI/CLI and API idempotency keys;
 * multi-master/HA beyond Postgres row locking, and migrations beyond v1.
+
+The action-manifest API, `sheedctl`, and web shell are implemented; see
+[`api.md`](api.md).

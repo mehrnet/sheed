@@ -1,0 +1,368 @@
+# Action-manifest API, CLI, and web shell
+
+Status: **implemented** in `crates/sheed-api`, `crates/sheed-master::api`,
+`crates/sheed-master::actions`, and `crates/sheed-cli`.
+
+The master exposes one capability contract. The CLI (`sheedctl`) and the web
+shell do **not** hardcode menus, forms, buttons, choices, permission checks, or
+confirmation dialogs. They fetch `/api/v1/manifest` and render and execute
+whatever the authenticated principal is allowed to see. Adding an action to
+`crates/sheed-master/src/actions.rs` exposes it in both interfaces at once.
+
+---
+
+## 1. Listeners
+
+| Listener | Default | Purpose |
+|---|---|---|
+| HTTP API + web shell | `127.0.0.1:54330` | `/api/v1/*`, `/`, `/healthz`, `/readyz`. Put nginx/haproxy HTTPS in front. |
+| Node control | `127.0.0.1:54331` | Raw mTLS-framed control protocol. Raw TLS passthrough only. |
+
+The API listener is plain HTTP on loopback. The public edge terminates HTTPS and
+must **not** expose `54331` to browsers. See [`lifecycle.md`](lifecycle.md) and
+[`security.md`](security.md).
+
+The API is stateless with respect to billing. Handlers read and write Postgres
+directly; `LISTEN/NOTIFY` delivers mutations to connected nodes, so blue and
+green masters converge without an RPC hop. Readiness still requires
+`LifecycleState::Serving` and a reachable database.
+
+---
+
+## 2. Authentication
+
+### 2.1 One-shot owner setup
+
+```http
+GET /api/v1/setup
+```
+
+```json
+{ "needs_setup": true }
+```
+
+`POST /api/v1/setup` with a username and password creates the only owner. The
+database enforces a unique owner with a partial index, so concurrent or later
+setup attempts return `409 conflict`.
+
+```http
+POST /api/v1/setup
+Content-Type: application/json
+
+{ "username": "root", "password": "correct horse battery staple" }
+```
+
+```json
+{
+  "token": "<64 hex characters>",
+  "principal": {
+    "user_id": 1,
+    "username": "root",
+    "role": "owner",
+    "permissions": ["*"]
+  }
+}
+```
+
+Passwords are hashed with Argon2. Usernames are trimmed and must be 3–64
+characters; passwords must be 8–256 characters.
+
+### 2.2 Login
+
+```http
+POST /api/v1/auth/login
+Content-Type: application/json
+
+{ "username": "root", "password": "correct horse battery staple" }
+```
+
+Returns the same shape as setup. Every login creates a new bearer token. The
+raw token is shown once; the database stores only `SHA-256(token)`.
+
+### 2.3 Bearer tokens
+
+```http
+Authorization: Bearer <token>
+```
+
+`GET /api/v1/me` returns the current principal. Missing, revoked, unknown, or
+disabled-user tokens return `401`.
+
+Owners can mint additional tokens with the `access.token.create` action. Token
+rows can be revoked in Postgres (`api_tokens.revoked = TRUE`); there is no
+token-revocation action yet.
+
+---
+
+## 3. Manifest
+
+```http
+GET /api/v1/manifest
+Authorization: Bearer <token>
+```
+
+The response is filtered to the caller's permissions.
+
+```json
+{
+  "version": 1,
+  "generated_at": 1793932800,
+  "principal": {
+    "user_id": 1,
+    "username": "root",
+    "role": "owner",
+    "permissions": ["*"]
+  },
+  "navigation": [
+    {
+      "id": "subscriptions",
+      "label": "Subscriptions",
+      "icon": "users",
+      "order": 10,
+      "actions": ["subscriptions.list", "subscriptions.get"]
+    }
+  ],
+  "actions": [
+    {
+      "id": "subscriptions.credit",
+      "title": "Credit balance",
+      "description": "Add centi-units to the subscription balance.",
+      "category": "subscriptions",
+      "method": "POST",
+      "path": "/api/v1/actions/subscriptions.credit",
+      "permissions": ["subscriptions.write"],
+      "fields": [
+        {
+          "name": "subscription_id",
+          "label": "Subscription ID",
+          "description": "",
+          "type": "integer",
+          "required": true,
+          "default": null,
+          "choices": [],
+          "min": 0,
+          "max": null,
+          "placeholder": null,
+          "advanced": false
+        }
+      ],
+      "confirm": {
+        "title": "Credit this balance?",
+        "body": "Balance changes are immediate and auditable.",
+        "confirm_label": "Credit",
+        "danger": "warning"
+      },
+      "danger": "warning",
+      "result": "JSON object",
+      "safe": false
+    }
+  ]
+}
+```
+
+Field types: `string`, `text`, `secret`, `integer`, `boolean`, `select`, `json`.
+Danger levels: `normal`, `warning`, `danger`.
+
+- `safe: true` means the action is read-only and can be retried freely.
+- `safe: false` is a mutation. **There is no idempotency-key replay cache yet**
+  (see §8), so do not blindly retry mutating requests.
+- `confirm` is advisory UI metadata; the API does not enforce it. The CLI asks
+  unless `--yes` is passed; the web shell opens the modal.
+
+---
+
+## 4. Executing actions
+
+All actions use one endpoint:
+
+```http
+POST /api/v1/actions/{id}
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{ ...flat fields... }
+```
+
+An empty body is treated as `{}` for fieldless actions. Unknown fields are
+rejected. Defaults and `required` rules from the manifest are applied before the
+handler runs. `null` is treated as absent.
+
+Validation errors return `400`; a principal lacking every listed permission
+returns `403`. Action handlers map missing resources to `404`, conflicting
+state to `409`, and a detached control server to `503`.
+
+### 4.1 Action catalog
+
+| Action | Permissions | Fields | Notes |
+|---|---|---|---|
+| `server.status` | `system.read` | — | Lifecycle, DB reachability, counts, version. Safe. |
+| `subscriptions.list` | `subscriptions.read` | `limit` (default 100, 1–1000) | Compact list. Safe. |
+| `subscriptions.get` | `subscriptions.read` | `subscription_id` | Full persisted snapshot plus summary. Safe. |
+| `subscriptions.create_empty` | `subscriptions.write` | `subscription_id` | Fails with `409` if it already exists. |
+| `subscriptions.activate_quota` | `subscriptions.write` | `subscription_id`, `gb`, `duration_h` (default 720), `priority` (default 10), `device_limit` (default 0), `burnable` (default false), `schedule` (advanced JSON) | `priority` `0` is highest. |
+| `subscriptions.activate_roaming` | `subscriptions.write` | `subscription_id`, `centi_per_gb`, `duration_h`, `priority`, `device_limit`, `burnable`, `schedule` (advanced JSON) | Drains the shared balance. |
+| `subscriptions.credit` | `subscriptions.write` | `subscription_id`, `centi` (≥1), `note` | Immediate balance change. |
+| `subscriptions.burn` | `subscriptions.write` | `subscription_id`, `package_id` | Danger; forfeits the package. |
+| `subscriptions.set_devices` | `subscriptions.write` | `subscription_id`, `devices` | Active device count. |
+| `subscriptions.assign` | `subscriptions.write` | `node_id`, `subscription_id` | Idempotent. Missing subscription is `404`. |
+| `subscriptions.unassign` | `subscriptions.write` | `node_id`, `subscription_id` | Returns `unassigned: true/false`. |
+| `vouchers.redeem` | `vouchers.write` | `token` (secret), `target` (`bootstrap`/`topup`), `subscription_id` for top-up | Atomic and single-use. |
+| `nodes.list` | `nodes.read` | — | Safe. |
+| `nodes.provision` | `nodes.write` | `node_id`, `token` (secret), `cert_fingerprint` (64 hex) | Rotates token/cert and clears revocation. |
+| `nodes.revoke` | `nodes.write` | `node_id`, `revoked` (default true) | Danger. Missing node is `404`. |
+| `nodes.drain` | `nodes.write`, `system.write` | `deadline_seconds` (default 30, 1–3600), `reason` (`upgrade`/`shutdown`/`maintenance`) | Danger. `503` if no control server is attached. |
+| `access.token.create` | `auth.write` | `name` (default `cli`) | Raw token is shown once. |
+
+### 4.2 Example
+
+```bash
+curl -sS http://127.0.0.1:54330/api/v1/actions/subscriptions.credit \
+  -H "Authorization: Bearer $SHEED_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"subscription_id":1,"centi":500}'
+```
+
+```json
+{
+  "subscription_id": 1,
+  "credited_centi": 500,
+  "balance_centi": 500,
+  "control_version": 2
+}
+```
+
+### 4.3 Error shape
+
+Every API error uses the same envelope:
+
+```json
+{
+  "error": {
+    "code": "bad_request",
+    "message": "`centi` is required"
+  }
+}
+```
+
+| Status | Typical code |
+|---|---|
+| `400` | `bad_request` |
+| `401` | `unauthorized` |
+| `403` | `forbidden` |
+| `404` | `not_found` |
+| `409` | `conflict` |
+| `500` | `internal` |
+| `503` | `unavailable` |
+
+---
+
+## 5. Roles and permissions
+
+Roles are stored in `panel_users.role`. Permissions are derived from the role in
+`crates/sheed-store/src/lib.rs`:
+
+| Role | Permissions |
+|---|---|
+| `owner` | `*` |
+| `admin` | `subscriptions.read`, `subscriptions.write`, `vouchers.write`, `nodes.read`, `nodes.write`, `system.read` |
+| `viewer` | `subscriptions.read`, `nodes.read`, `system.read` |
+
+An action is visible and executable only when the principal holds **all** of its
+listed permissions. The manifest filters actions and empty navigation groups.
+
+There is currently no API action for creating `admin`/`viewer` users or for
+changing a password. Owner setup is the only user-creation path.
+
+---
+
+## 6. `sheedctl`
+
+```bash
+cargo build -p sheed-cli
+export SHEED_SERVER=http://127.0.0.1:54330
+
+# First run only.
+sheedctl setup --username root          # prompts for the password
+export SHEED_TOKEN="$(sheedctl login --username root)"  # prompts; token on stdout
+
+sheedctl actions
+sheedctl show subscriptions.credit
+sheedctl manifest
+
+# Typed fields are parsed from the manifest.
+sheedctl run subscriptions.create_empty --field subscription_id=1 --yes
+sheedctl run subscriptions.credit \
+  --field subscription_id=1 --field centi=500 --yes
+
+# Or send a full JSON object.
+sheedctl run nodes.provision --json \
+  '{"node_id":5,"token":"...","cert_fingerprint":"..."}' --yes
+```
+
+- `--server` and `--token` default to `SHEED_SERVER` and `SHEED_TOKEN`.
+- Required fields with no value are prompted only on a TTY; otherwise the
+  command fails with the missing field list.
+- Confirmation dialogs come from the action's `confirm` block. `--yes` skips
+  them; non-TTY runs fail unless `--yes` is passed.
+- `--json` accepts a JSON object; repeated `--field name=value` overrides win.
+- Tokens and secrets are never echoed by the CLI's own output.
+
+---
+
+## 7. Web shell
+
+The same API process serves the shell:
+
+```
+GET /            index.html
+GET /app.js      manifest-driven UI
+GET /style.css   styling
+```
+
+The shell:
+
+1. calls `GET /api/v1/setup` and shows the one-shot owner form when needed;
+2. otherwise uses a token from `localStorage` (or shows login);
+3. fetches `/api/v1/manifest` and builds navigation and forms from it;
+4. renders field types, choices, defaults, advanced sections, and confirmation
+   modals from the manifest;
+5. posts to each action's manifest-provided `path`.
+
+It never embeds a hardcoded action list. If the token expires, it clears the
+stored token and returns to login. All dynamic text is inserted with
+`textContent`, not HTML interpolation.
+
+---
+
+## 8. Known gaps
+
+- **No idempotency keys.** Mutating actions have no replay cache. A retried
+  `subscriptions.credit` can credit twice. `safe: true` actions are read-only.
+- **No token revocation action.** Revoke `api_tokens.revoked` in Postgres, or
+  add an action when needed.
+- **No user or password management actions.** Only the one-shot owner exists.
+- **No standalone master binary yet.** `sheed-master` is a library. Embed it:
+
+  ```rust
+  let (handle, actor) = sheed_master::server::spawn(service).await?;
+  let state = sheed_master::ApiState::new(store, key, handle.state(), Some(handle.clone()));
+  tokio::spawn(sheed_master::serve_api(http_listener, state, shutdown));
+  tokio::spawn(async move { actor.await });
+  ```
+
+- **No CSRF concern for the web shell** because it uses bearer tokens from
+  `localStorage`, not cookies. Put the public edge behind HTTPS and do not
+  expose the loopback listener.
+
+---
+
+## 9. Tests
+
+- `crates/sheed-api`: manifest validation, defaults, permissions.
+- `crates/sheed-store/tests/store.rs`: owner setup, login, token auth/revocation,
+  node and subscription summaries.
+- `crates/sheed-master/tests/api.rs`: setup, one-shot conflict, manifest
+  filtering, action execution, bearer auth, empty/invalid bodies, missing
+  resources, readiness, static shell.
+- `crates/sheed-cli/tests/cli.rs`: `actions`, `show`, and `run` against a
+  wiremock manifest, including missing-required-field behavior.

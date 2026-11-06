@@ -1,0 +1,361 @@
+//! Action-manifest HTTP API and the static web shell.
+//!
+//! The API is stateless with respect to the billing ledger: it talks to
+//! Postgres directly. The control actor observes the same `NOTIFY` events, so
+//! API mutations reach connected nodes without an RPC hop.
+
+use std::future::Future;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use axum::{
+    Json, Router,
+    body::Bytes,
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode, header},
+    response::{Html, IntoResponse, Response},
+    routing::{get, post},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sheed_api::{ApiErrorBody, Manifest, Principal};
+use sheed_store::{PanelPrincipal, PgStore, StoreError};
+use tokio::net::TcpListener;
+use tokio::sync::watch;
+
+use crate::actions::{self, ActionError};
+use crate::server::{LifecycleState, ServerHandle};
+use crate::{MasterKey, ServerError};
+
+const INDEX_HTML: &str = include_str!("../web/index.html");
+const APP_JS: &str = include_str!("../web/app.js");
+const STYLE_CSS: &str = include_str!("../web/style.css");
+
+#[derive(Clone)]
+pub struct ApiState {
+    pub store: PgStore,
+    pub key: MasterKey,
+    pub lifecycle: watch::Receiver<LifecycleState>,
+    pub server: Option<ServerHandle>,
+    pub started_at: u64,
+}
+
+impl ApiState {
+    pub fn new(
+        store: PgStore,
+        key: MasterKey,
+        lifecycle: watch::Receiver<LifecycleState>,
+        server: Option<ServerHandle>,
+    ) -> Self {
+        Self {
+            store,
+            key,
+            lifecycle,
+            server,
+            started_at: now_secs(),
+        }
+    }
+}
+
+pub fn router(state: ApiState) -> Router {
+    Router::new()
+        .route("/healthz", get(healthz))
+        .route("/readyz", get(readyz))
+        .route("/", get(index))
+        .route("/app.js", get(app_js))
+        .route("/style.css", get(style_css))
+        .route("/api/v1/setup", get(setup_status).post(setup))
+        .route("/api/v1/auth/login", post(login))
+        .route("/api/v1/me", get(me))
+        .route("/api/v1/manifest", get(manifest))
+        .route("/api/v1/actions/{id}", post(run_action))
+        .fallback(not_found)
+        .with_state(state)
+}
+
+pub async fn serve_api<F>(
+    listener: TcpListener,
+    state: ApiState,
+    shutdown: F,
+) -> Result<(), ServerError>
+where
+    F: Future<Output = ()> + Send + 'static,
+{
+    axum::serve(listener, router(state))
+        .with_graceful_shutdown(shutdown)
+        .await?;
+    Ok(())
+}
+
+async fn healthz() -> &'static str {
+    "ok"
+}
+
+async fn readyz(State(state): State<ApiState>) -> Response {
+    let serving = *state.lifecycle.borrow() == LifecycleState::Serving;
+    let database = serving
+        && tokio::time::timeout(Duration::from_secs(1), state.store.ping())
+            .await
+            .map(|result| result.is_ok())
+            .unwrap_or(false);
+    if serving && database {
+        (StatusCode::OK, "ready").into_response()
+    } else {
+        (StatusCode::SERVICE_UNAVAILABLE, "not ready").into_response()
+    }
+}
+
+async fn index() -> Html<&'static str> {
+    Html(INDEX_HTML)
+}
+
+async fn app_js() -> impl IntoResponse {
+    (
+        [(
+            header::CONTENT_TYPE,
+            "application/javascript; charset=utf-8",
+        )],
+        APP_JS,
+    )
+}
+
+async fn style_css() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+        STYLE_CSS,
+    )
+}
+
+#[derive(Debug, Serialize)]
+struct SetupStatus {
+    needs_setup: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct Credentials {
+    username: String,
+    password: String,
+}
+
+#[derive(Debug, Serialize)]
+struct AuthResponse {
+    token: String,
+    principal: Principal,
+}
+
+async fn setup_status(State(state): State<ApiState>) -> Result<Json<SetupStatus>, ApiFailure> {
+    let needs_setup = !state.store.owner_exists().await.map_err(store_failure)?;
+    Ok(Json(SetupStatus { needs_setup }))
+}
+
+async fn setup(
+    State(state): State<ApiState>,
+    Json(body): Json<Credentials>,
+) -> Result<Json<AuthResponse>, ApiFailure> {
+    validate_credentials(&body)?;
+    if state.store.owner_exists().await.map_err(store_failure)? {
+        return Err(ApiFailure::conflict("owner account already exists"));
+    }
+    let owner = state
+        .store
+        .create_owner(body.username.trim(), &body.password, now_secs())
+        .await
+        .map_err(|error| match error {
+            StoreError::Conflict(_) => ApiFailure::conflict("owner account already exists"),
+            other => store_failure(other),
+        })?;
+    let token = state
+        .store
+        .create_api_token(owner.user_id, "setup", now_secs())
+        .await
+        .map_err(store_failure)?;
+    Ok(Json(AuthResponse {
+        token,
+        principal: to_principal(owner),
+    }))
+}
+
+async fn login(
+    State(state): State<ApiState>,
+    Json(body): Json<Credentials>,
+) -> Result<Json<AuthResponse>, ApiFailure> {
+    validate_credentials(&body)?;
+    let owner = state
+        .store
+        .verify_login(body.username.trim(), &body.password)
+        .await
+        .map_err(store_failure)?
+        .ok_or_else(ApiFailure::unauthorized)?;
+    let token = state
+        .store
+        .create_api_token(owner.user_id, "login", now_secs())
+        .await
+        .map_err(store_failure)?;
+    Ok(Json(AuthResponse {
+        token,
+        principal: to_principal(owner),
+    }))
+}
+
+async fn me(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+) -> Result<Json<Principal>, ApiFailure> {
+    let principal = authenticate(&state, &headers).await?;
+    Ok(Json(principal))
+}
+
+async fn manifest(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+) -> Result<Json<Manifest>, ApiFailure> {
+    let principal = authenticate(&state, &headers).await?;
+    Ok(Json(actions::manifest(&principal, now_secs())))
+}
+
+async fn run_action(
+    State(state): State<ApiState>,
+    Path(action_id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<Value>, ApiFailure> {
+    let principal = authenticate(&state, &headers).await?;
+    let spec = actions::find(&action_id)
+        .ok_or_else(|| ApiFailure::not_found(format!("unknown action `{action_id}`")))?;
+    if !spec.can(&principal) {
+        return Err(ApiFailure::forbidden(
+            "your role cannot execute this action",
+        ));
+    }
+    let input = if body.is_empty() {
+        Value::Object(serde_json::Map::new())
+    } else {
+        serde_json::from_slice(&body).map_err(|error| {
+            ApiFailure::bad_request(format!("request body is not valid JSON: {error}"))
+        })?
+    };
+    let normalized = spec
+        .validate_input(&input)
+        .map_err(ApiFailure::bad_request)?;
+    let value = actions::execute(&state, &principal, &action_id, &normalized, now_secs())
+        .await
+        .map_err(ApiFailure::from)?;
+    Ok(Json(value))
+}
+
+async fn authenticate(state: &ApiState, headers: &HeaderMap) -> Result<Principal, ApiFailure> {
+    let token = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .ok_or_else(ApiFailure::unauthorized)?;
+    state
+        .store
+        .authenticate_api_token(token)
+        .await
+        .map_err(store_failure)?
+        .map(to_principal)
+        .ok_or_else(ApiFailure::unauthorized)
+}
+
+fn validate_credentials(credentials: &Credentials) -> Result<(), ApiFailure> {
+    let username = credentials.username.trim();
+    if username.len() < 3 || username.len() > 64 {
+        return Err(ApiFailure::bad_request(
+            "username must be between 3 and 64 characters",
+        ));
+    }
+    if credentials.password.len() < 8 || credentials.password.len() > 256 {
+        return Err(ApiFailure::bad_request(
+            "password must be between 8 and 256 characters",
+        ));
+    }
+    Ok(())
+}
+
+fn to_principal(principal: PanelPrincipal) -> Principal {
+    Principal {
+        user_id: principal.user_id,
+        username: principal.username,
+        role: principal.role,
+        permissions: principal.permissions,
+    }
+}
+
+async fn not_found() -> impl IntoResponse {
+    ApiFailure::not_found("route not found")
+}
+
+#[derive(Debug)]
+pub struct ApiFailure {
+    status: StatusCode,
+    code: &'static str,
+    message: String,
+}
+
+impl ApiFailure {
+    fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            code,
+            message: message.into(),
+        }
+    }
+
+    fn bad_request(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::BAD_REQUEST, "bad_request", message)
+    }
+
+    fn unauthorized() -> Self {
+        Self::new(
+            StatusCode::UNAUTHORIZED,
+            "unauthorized",
+            "missing or invalid bearer token",
+        )
+    }
+
+    fn forbidden(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::FORBIDDEN, "forbidden", message)
+    }
+
+    fn not_found(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::NOT_FOUND, "not_found", message)
+    }
+
+    fn conflict(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::CONFLICT, "conflict", message)
+    }
+
+    fn internal(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", message)
+    }
+}
+
+impl From<ActionError> for ApiFailure {
+    fn from(error: ActionError) -> Self {
+        let status =
+            StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        Self::new(status, error.code, error.message)
+    }
+}
+
+impl IntoResponse for ApiFailure {
+    fn into_response(self) -> Response {
+        (
+            self.status,
+            Json(ApiErrorBody::new(self.code, self.message)),
+        )
+            .into_response()
+    }
+}
+
+fn store_failure(error: StoreError) -> ApiFailure {
+    eprintln!("sheed-api storage error: {error}");
+    ApiFailure::internal("internal storage error")
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}

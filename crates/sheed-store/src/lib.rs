@@ -40,6 +40,10 @@ pub enum StoreError {
     Corrupt(&'static str),
     #[error("account {0} does not exist")]
     NoSuchAccount(u64),
+    #[error("authentication error: {0}")]
+    Auth(String),
+    #[error("conflict: {0}")]
+    Conflict(&'static str),
 }
 
 #[derive(Debug, Clone)]
@@ -95,6 +99,34 @@ pub struct RedeemResult {
     pub subscription_id: u64,
     pub subscription: Subscription,
     pub control_version: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PanelPrincipal {
+    pub user_id: u64,
+    pub username: String,
+    pub role: String,
+    pub permissions: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct NodeSummary {
+    pub id: u64,
+    pub revoked: bool,
+    pub created_at: u64,
+    pub last_seen_at: Option<u64>,
+    pub cert_fingerprint: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct SubscriptionSummary {
+    pub id: u64,
+    pub control_version: i64,
+    pub balance_centi: u64,
+    pub active_package_id: Option<u64>,
+    pub remaining_bytes: u64,
+    pub packages: usize,
+    pub last_event_at: u64,
 }
 
 #[derive(Clone)]
@@ -159,14 +191,14 @@ impl PgStore {
         Ok(())
     }
 
-    /// Revoke or restore a node.
-    pub async fn set_node_revoked(&self, node_id: u64, revoked: bool) -> Result<(), StoreError> {
-        sqlx::query("UPDATE nodes SET revoked = $2 WHERE id = $1")
+    /// Revoke or restore a node. Returns whether the node exists.
+    pub async fn set_node_revoked(&self, node_id: u64, revoked: bool) -> Result<bool, StoreError> {
+        let result = sqlx::query("UPDATE nodes SET revoked = $2 WHERE id = $1")
             .bind(id_i64(node_id)?)
             .bind(revoked)
             .execute(&self.pool)
             .await?;
-        Ok(())
+        Ok(result.rows_affected() > 0)
     }
 
     /// Verify a node token and client-certificate fingerprint.
@@ -223,6 +255,218 @@ impl PgStore {
             .await?;
         row.map(|row| row.try_get::<bool, _>("revoked").map_err(StoreError::from))
             .transpose()
+    }
+
+    pub async fn owner_exists(&self) -> Result<bool, StoreError> {
+        let row = sqlx::query("SELECT 1 FROM panel_users WHERE role = 'owner' LIMIT 1")
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(row.is_some())
+    }
+
+    pub async fn create_owner(
+        &self,
+        username: &str,
+        password: &str,
+        now: u64,
+    ) -> Result<PanelPrincipal, StoreError> {
+        let password_hash = hash_password(password)?;
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO panel_users (username, password_hash, role, created_at)
+             VALUES ($1, $2, 'owner', $3)
+             RETURNING id",
+        )
+        .bind(username)
+        .bind(password_hash)
+        .bind(now_i64(now)?)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(map_conflict("owner account already exists"))?;
+        Ok(principal(u64_from_i64(id)?, username.to_owned(), "owner"))
+    }
+
+    /// Verify a username/password pair. Returns `None` for invalid credentials.
+    pub async fn verify_login(
+        &self,
+        username: &str,
+        password: &str,
+    ) -> Result<Option<PanelPrincipal>, StoreError> {
+        let row = sqlx::query(
+            "SELECT id, password_hash, role, disabled FROM panel_users WHERE username = $1",
+        )
+        .bind(username)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let disabled: bool = row.try_get("disabled")?;
+        if disabled {
+            return Ok(None);
+        }
+        let password_hash: String = row.try_get("password_hash")?;
+        if !verify_password(password, &password_hash)? {
+            return Ok(None);
+        }
+        let id: i64 = row.try_get("id")?;
+        let role: String = row.try_get("role")?;
+        Ok(Some(principal(
+            u64_from_i64(id)?,
+            username.to_owned(),
+            &role,
+        )))
+    }
+
+    /// Create a bearer token. The raw value is returned once; only its hash is
+    /// stored.
+    pub async fn create_api_token(
+        &self,
+        user_id: u64,
+        name: &str,
+        now: u64,
+    ) -> Result<String, StoreError> {
+        use rand::RngCore;
+        let mut bytes = [0u8; 32];
+        rand::rngs::OsRng.fill_bytes(&mut bytes);
+        let token = hex::encode(bytes);
+        let hash = sha256(token.as_bytes());
+        sqlx::query(
+            "INSERT INTO api_tokens (user_id, token_hash, name, created_at)
+             VALUES ($1, $2, $3, $4)",
+        )
+        .bind(id_i64(user_id)?)
+        .bind(&hash[..])
+        .bind(name)
+        .bind(now_i64(now)?)
+        .execute(&self.pool)
+        .await?;
+        Ok(token)
+    }
+
+    pub async fn authenticate_api_token(
+        &self,
+        token: &str,
+    ) -> Result<Option<PanelPrincipal>, StoreError> {
+        let hash = sha256(token.as_bytes());
+        let row = sqlx::query(
+            "SELECT u.id, u.username, u.role
+             FROM api_tokens t
+             JOIN panel_users u ON u.id = t.user_id
+             WHERE t.token_hash = $1 AND t.revoked = FALSE AND u.disabled = FALSE",
+        )
+        .bind(&hash[..])
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let id: i64 = row.try_get("id")?;
+        let username: String = row.try_get("username")?;
+        let role: String = row.try_get("role")?;
+        let user_id = u64_from_i64(id)?;
+        sqlx::query("UPDATE api_tokens SET last_used_at = $2 WHERE token_hash = $1")
+            .bind(&hash[..])
+            .bind(now_i64(unix_now())?)
+            .execute(&self.pool)
+            .await?;
+        Ok(Some(principal(user_id, username, &role)))
+    }
+
+    pub async fn revoke_api_token(&self, token: &str) -> Result<bool, StoreError> {
+        let hash = sha256(token.as_bytes());
+        let result = sqlx::query("UPDATE api_tokens SET revoked = TRUE WHERE token_hash = $1")
+            .bind(&hash[..])
+            .execute(&self.pool)
+            .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    pub async fn list_nodes(&self) -> Result<Vec<NodeSummary>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT id, revoked, created_at, last_seen_at, cert_fingerprint
+             FROM nodes ORDER BY id",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                let id: i64 = row.try_get("id")?;
+                let revoked: bool = row.try_get("revoked")?;
+                let created_at: i64 = row.try_get("created_at")?;
+                let last_seen_at: Option<i64> = row.try_get("last_seen_at")?;
+                let fingerprint: Vec<u8> = row.try_get("cert_fingerprint")?;
+                Ok(NodeSummary {
+                    id: u64_from_i64(id)?,
+                    revoked,
+                    created_at: u64_from_i64(created_at)?,
+                    last_seen_at: last_seen_at.map(u64_from_i64).transpose()?,
+                    cert_fingerprint: hex::encode(fingerprint),
+                })
+            })
+            .collect()
+    }
+
+    pub async fn count_nodes(&self) -> Result<u64, StoreError> {
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM nodes")
+            .fetch_one(&self.pool)
+            .await?;
+        u64_from_i64(count)
+    }
+
+    pub async fn count_subscriptions(&self) -> Result<u64, StoreError> {
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM subscriptions")
+            .fetch_one(&self.pool)
+            .await?;
+        u64_from_i64(count)
+    }
+
+    pub async fn list_subscriptions(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<SubscriptionSummary>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT id, control_version, state, next_event_at FROM subscriptions ORDER BY id LIMIT $1",
+        )
+        .bind(limit as i64)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                let item = decode_subscription(row)?;
+                Ok(SubscriptionSummary {
+                    id: item.id,
+                    control_version: item.control_version,
+                    balance_centi: item.subscription.balance_centi(),
+                    active_package_id: item.subscription.active().map(|p| p.id()),
+                    remaining_bytes: item.subscription.estimated_remaining_bytes(),
+                    packages: item.subscription.packages().len(),
+                    last_event_at: item.subscription.last_event_at(),
+                })
+            })
+            .collect()
+    }
+
+    /// Insert a new subscription without overwriting an existing row.
+    pub async fn insert_subscription(
+        &self,
+        subscription: &Subscription,
+        control_version: i64,
+        now: u64,
+    ) -> Result<(), StoreError> {
+        let blob = postcard::to_stdvec(&subscription.snapshot())?;
+        sqlx::query(
+            "INSERT INTO subscriptions (id, control_version, state, next_event_at, updated_at)
+             VALUES ($1, $2, $3, $4, $5)",
+        )
+        .bind(id_i64(subscription.id())?)
+        .bind(control_version)
+        .bind(blob)
+        .bind(next_event_at(subscription)?)
+        .bind(now_i64(now)?)
+        .execute(&self.pool)
+        .await
+        .map_err(map_conflict("subscription already exists"))?;
+        Ok(())
     }
 
     /// Readiness probe: verifies that the pool can execute a trivial query.
@@ -474,7 +718,7 @@ impl PgStore {
         &self,
         node_id: u64,
         subscription_id: u64,
-    ) -> Result<(), StoreError> {
+    ) -> Result<bool, StoreError> {
         let mut tx = self.pool.begin().await?;
         let removed =
             sqlx::query("DELETE FROM assignments WHERE node_id = $1 AND subscription_id = $2")
@@ -482,11 +726,12 @@ impl PgStore {
                 .bind(id_i64(subscription_id)?)
                 .execute(&mut *tx)
                 .await?;
-        if removed.rows_affected() > 0 {
+        let removed = removed.rows_affected() > 0;
+        if removed {
             notify(&mut tx, ASSIGNMENTS_CHANNEL, &node_id.to_string()).await?;
         }
         tx.commit().await?;
-        Ok(())
+        Ok(removed)
     }
 
     /// Apply usage to one or more subscriptions in a single transaction.
@@ -909,4 +1154,72 @@ fn now_i64(value: u64) -> Result<i64, StoreError> {
 fn sha256(data: &[u8]) -> [u8; 32] {
     use sha2::{Digest, Sha256};
     Sha256::digest(data).into()
+}
+
+fn permissions_for_role(role: &str) -> Vec<String> {
+    let permissions: &[&str] = match role {
+        "owner" => &["*"],
+        "admin" => &[
+            "subscriptions.read",
+            "subscriptions.write",
+            "vouchers.write",
+            "nodes.read",
+            "nodes.write",
+            "system.read",
+        ],
+        "viewer" => &["subscriptions.read", "nodes.read", "system.read"],
+        _ => &[],
+    };
+    permissions
+        .iter()
+        .map(|permission| (*permission).to_owned())
+        .collect()
+}
+
+fn principal(user_id: u64, username: String, role: &str) -> PanelPrincipal {
+    PanelPrincipal {
+        user_id,
+        username,
+        role: role.to_owned(),
+        permissions: permissions_for_role(role),
+    }
+}
+
+fn hash_password(password: &str) -> Result<String, StoreError> {
+    use argon2::password_hash::SaltString;
+    use argon2::{Argon2, PasswordHasher};
+    let salt = SaltString::generate(&mut rand::rngs::OsRng);
+    Argon2::default()
+        .hash_password(password.as_bytes(), &salt)
+        .map(|hash| hash.to_string())
+        .map_err(|error| StoreError::Auth(error.to_string()))
+}
+
+fn verify_password(password: &str, hash: &str) -> Result<bool, StoreError> {
+    use argon2::password_hash::PasswordHash;
+    use argon2::{Argon2, PasswordVerifier};
+    let parsed = PasswordHash::new(hash).map_err(|error| StoreError::Auth(error.to_string()))?;
+    Ok(Argon2::default()
+        .verify_password(password.as_bytes(), &parsed)
+        .is_ok())
+}
+
+fn map_conflict(message: &'static str) -> impl FnOnce(sqlx::Error) -> StoreError {
+    move |error| {
+        if error
+            .as_database_error()
+            .is_some_and(|error| error.is_unique_violation())
+        {
+            StoreError::Conflict(message)
+        } else {
+            StoreError::Sqlx(error)
+        }
+    }
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
 }

@@ -10,6 +10,9 @@ rust-version.workspace = true
 muv = { path = "../muv" }
 sheed-billing = { path = "../sheed-billing" }
 postcard = { workspace = true }
+argon2 = "0.5"
+hex = "0.4"
+rand = "0.8"
 sha2 = "0.10"
 subtle = "2"
 sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio-rustls", "postgres", "migrate", "macros"] }

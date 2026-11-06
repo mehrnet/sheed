@@ -11,6 +11,8 @@
 //!
 //! The server actor feeds decoded notifications into [`MasterService::handle_event`].
 
+pub mod actions;
+pub mod api;
 pub mod server;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -690,6 +692,7 @@ impl MasterService {
     }
 }
 
+pub use api::{ApiState, router as api_router, serve_api};
 pub use server::{
     DEFAULT_CONTROL_ADDR, DEFAULT_DRAIN_TIMEOUT, DEFAULT_HTTP_ADDR, DRAIN_JITTER_MS,
     LifecycleState, ServerError, ServerHandle, serve_connection, serve_connection_with_peer,

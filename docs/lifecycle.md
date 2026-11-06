@@ -13,7 +13,7 @@ overlapping processes safe. This document makes the handoff orderly.
 
 | Listener | Default | Purpose |
 |---|---|---|
-| HTTP health/API | `127.0.0.1:54330` | `/healthz`, `/readyz`; the panel API will share this listener. Nginx terminates public TLS/HTTP here. |
+| HTTP health/API | `127.0.0.1:54330` | `/healthz`, `/readyz`, `/api/v1/*`, and the web shell share this listener. Nginx terminates public TLS/HTTP here. |
 | Node control | `127.0.0.1:54331` | Raw framed control protocol over mTLS. nginx/haproxy passes the TLS stream through; the master terminates TLS and pins the client certificate. |
 
 `server::DEFAULT_HTTP_ADDR`, `DEFAULT_CONTROL_ADDR`, and
@@ -187,13 +187,17 @@ stream {
 Production wiring:
 
 ```rust
-let health_store = service.store().clone();
 let (handle, actor) = server::spawn(service).await?;
-let health_state = handle.state();
-tokio::spawn(server::serve_health(
-    health_listener,
-    health_store,
-    health_state,
+let api_state = sheed_master::ApiState::new(
+    store.clone(),
+    key.clone(),
+    handle.state(),
+    Some(handle.clone()),
+);
+tokio::spawn(sheed_master::serve_api(
+    api_listener,
+    api_state,
+    server::shutdown_signal(),
 ));
 
 server::serve_tls_listener_with_shutdown(
@@ -207,11 +211,13 @@ server::serve_tls_listener_with_shutdown(
 .await?;
 ```
 
-`serve_tls_with_shutdown` is the shortcut when the caller does not need the
-health server's state; it owns the service and actor. `serve_tls_listener_with_shutdown`
-takes an existing `ServerHandle`/actor, so the health listener can share the
-same lifecycle state. `serve_listener_with_shutdown` and
-`serve_tcp_insecure_with_shutdown` are the unauthenticated local/test helpers.
+`serve_api` serves `/healthz`, `/readyz`, `/api/v1/*`, and the web shell on one
+listener and shares the actor's lifecycle state, so readiness flips to `503`
+during drain. `serve_health` remains available for health-only deployments that
+do not expose the panel. `serve_tls_listener_with_shutdown` takes an existing
+`ServerHandle`/actor so the API and control listeners share the same lifecycle.
+`serve_listener_with_shutdown` and `serve_tcp_insecure_with_shutdown` are the
+unauthenticated local/test helpers.
 
 ## 8. Failure behavior
 

@@ -436,3 +436,81 @@ async fn node_auth_binds_token_and_certificate(pool: sqlx::PgPool) {
             .unwrap()
     );
 }
+
+#[sqlx::test]
+async fn owner_login_and_api_tokens(pool: sqlx::PgPool) {
+    let store = PgStore::from_pool(pool);
+    assert!(!store.owner_exists().await.unwrap());
+
+    let owner = store
+        .create_owner("root", "correct horse battery staple", NOW)
+        .await
+        .unwrap();
+    assert!(store.owner_exists().await.unwrap());
+    assert_eq!(owner.role, "owner");
+    assert!(owner.permissions.iter().any(|permission| permission == "*"));
+
+    // Only one owner is allowed.
+    assert!(matches!(
+        store.create_owner("second", "password", NOW).await,
+        Err(StoreError::Conflict(_)) | Err(StoreError::Sqlx(_))
+    ));
+
+    let login = store
+        .verify_login("root", "correct horse battery staple")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(login.user_id, owner.user_id);
+    assert!(store.verify_login("root", "wrong").await.unwrap().is_none());
+
+    let token = store
+        .create_api_token(owner.user_id, "cli", NOW)
+        .await
+        .unwrap();
+    let principal = store.authenticate_api_token(&token).await.unwrap().unwrap();
+    assert_eq!(principal.user_id, owner.user_id);
+    assert_eq!(principal.role, "owner");
+
+    assert!(store.revoke_api_token(&token).await.unwrap());
+    assert!(
+        store
+            .authenticate_api_token(&token)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[sqlx::test]
+async fn subscription_insert_list_and_counts(pool: sqlx::PgPool) {
+    let store = PgStore::from_pool(pool);
+    store
+        .insert_subscription(&Subscription::new(1), 1, NOW)
+        .await
+        .unwrap();
+    assert!(matches!(
+        store
+            .insert_subscription(&Subscription::new(1), 1, NOW)
+            .await,
+        Err(StoreError::Conflict(_))
+    ));
+
+    let list = store.list_subscriptions(10).await.unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].id, 1);
+    assert_eq!(list[0].packages, 0);
+    assert_eq!(store.count_subscriptions().await.unwrap(), 1);
+}
+
+#[sqlx::test]
+async fn node_summaries_are_listed(pool: sqlx::PgPool) {
+    let store = PgStore::from_pool(pool);
+    store.upsert_node(5, "token", [9u8; 32], NOW).await.unwrap();
+    let nodes = store.list_nodes().await.unwrap();
+    assert_eq!(nodes.len(), 1);
+    assert_eq!(nodes[0].id, 5);
+    assert!(!nodes[0].revoked);
+    assert_eq!(nodes[0].cert_fingerprint, hex::encode([9u8; 32]));
+    assert_eq!(store.count_nodes().await.unwrap(), 1);
+}

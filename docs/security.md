@@ -212,7 +212,33 @@ master via a trusted mechanism; that adapter is not implemented.)
 
 ---
 
-## 7. Failure behavior
+## 7. Panel authentication
+
+The HTTP panel uses a separate credential system from node mTLS:
+
+* **Passwords** are hashed with Argon2 (the `argon2` defaults, Argon2id) and a
+  random per-user salt. Plaintext is never stored or logged.
+* **Bearer tokens** are 32 random bytes rendered as 64 hex characters. The
+  database stores only `SHA-256(token)`; the raw value is returned once at
+  setup/login/token creation.
+* **Owner setup is one-shot.** `panel_users` has a partial unique index on
+  `role = 'owner'`, so a second setup attempt returns `409 conflict` even under
+  concurrent requests.
+* **Roles** map to permission sets in `sheed-store`; `owner` has `*`. The
+  manifest filters actions the caller cannot execute, and the action endpoint
+  re-checks permissions server-side.
+* **Transport.** The panel listener is plain HTTP on loopback
+  (`127.0.0.1:54330`). The public edge must terminate HTTPS. The web shell keeps
+  the token in `localStorage` and sends it as `Authorization: Bearer`, so there
+  is no cookie-based CSRF surface; do not expose the loopback port directly.
+
+There is no API token-revocation action yet; set `api_tokens.revoked = TRUE` in
+Postgres. There is also no admin/viewer user-creation endpoint yet. See
+[`api.md`](api.md) for the full contract.
+
+---
+
+## 8. Failure behavior
 
 | Condition | Result |
 |---|---|
@@ -229,7 +255,7 @@ while draining or failed.
 
 ---
 
-## 8. Tests
+## 9. Tests
 
 * `crates/sheed-transport/tests/transport.rs`:
   * mTLS roundtrip and fingerprint equality;
@@ -242,5 +268,9 @@ while draining or failed.
   * authenticated `Hello`, wrong token, unverified peer, and revoked node.
 * `crates/sheed-master/tests/tls.rs`:
   * full mTLS + token + report/ack + drain over a real TLS stream.
+* `crates/sheed-store/tests/store.rs` and
+  `crates/sheed-master/tests/api.rs`:
+  * owner setup/login, Argon2 verification, bearer-token hashing and revocation,
+    one-shot owner conflict, manifest permission filtering, and 401/403 paths.
 
 CI runs these against a Postgres service.
