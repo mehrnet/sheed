@@ -222,9 +222,11 @@ The HTTP panel uses a separate credential system from node mTLS:
 * **Bearer tokens** are 32 random bytes rendered as 64 hex characters. The
   database stores only `SHA-256(token)`; the raw value is returned once at
   setup/login/token creation.
-* **Owner setup is one-shot.** `panel_users` has a partial unique index on
-  `role = 'owner'`, so a second setup attempt returns `409 conflict` even under
-  concurrent requests.
+* **Owner creation is CLI-only.** `sheed -C <instance> setup` writes directly
+  to the instance Postgres database. There is no owner-creation HTTP endpoint;
+  `POST /api/v1/setup` is not routed (405). This prevents a remote race where an
+  attacker creates the first owner through a proxied panel. `panel_users` still
+  has a partial unique index on `role = 'owner'`.
 * **Roles** map to permission sets in `sheed-store`; `owner` has `*`. The
   manifest filters actions the caller cannot execute, and the action endpoint
   re-checks permissions server-side.
@@ -275,7 +277,8 @@ while draining or failed.
   * full mTLS + token + report/ack + drain over a real TLS stream.
 * `crates/sheed-store/tests/store.rs` and
   `crates/sheed-master/tests/api.rs`:
-  * owner setup/login, Argon2 verification, bearer-token hashing and revocation,
-    one-shot owner conflict, manifest permission filtering, and 401/403 paths.
+  * CLI owner creation, login, Argon2 verification, bearer-token hashing and
+    revocation, one-owner enforcement, manifest permission filtering, and
+    401/403 paths.
 
 CI runs these against a Postgres service.

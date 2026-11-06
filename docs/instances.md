@@ -229,7 +229,9 @@ All panel capabilities remain available from the CLI. With `-C`, the CLI uses
 that instance's API URL and cached token:
 
 ```bash
+# Owner creation is local-only: it writes to the instance Postgres database.
 sheed -C /srv/sheed/one setup --username root
+# Login obtains a fresh HTTP bearer token from the running panel.
 sheed -C /srv/sheed/one login --username root
 sheed -C /srv/sheed/one actions
 sheed -C /srv/sheed/one show subscriptions.credit

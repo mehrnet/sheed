@@ -66,8 +66,8 @@ mod tests {
 
     #[test]
     fn ids_are_opaque_sortable_strings() {
-        let first = new();
-        let second = new();
+        let first = Id::from_parts(1, 0);
+        let second = Id::from_parts(2, 0);
         assert_eq!(first.to_string().len(), 26);
         assert!(first < second);
         assert_eq!(parse(&first.to_string()).unwrap(), first);

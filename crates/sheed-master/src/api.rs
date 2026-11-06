@@ -63,7 +63,7 @@ pub fn router(state: ApiState) -> Router {
         .route("/", get(index))
         .route("/app.js", get(app_js))
         .route("/style.css", get(style_css))
-        .route("/api/v1/setup", get(setup_status).post(setup))
+        .route("/api/v1/setup", get(setup_status))
         .route("/api/v1/auth/login", post(login))
         .route("/api/v1/me", get(me))
         .route("/api/v1/manifest", get(manifest))
@@ -145,33 +145,6 @@ struct AuthResponse {
 async fn setup_status(State(state): State<ApiState>) -> Result<Json<SetupStatus>, ApiFailure> {
     let needs_setup = !state.store.owner_exists().await.map_err(store_failure)?;
     Ok(Json(SetupStatus { needs_setup }))
-}
-
-async fn setup(
-    State(state): State<ApiState>,
-    Json(body): Json<Credentials>,
-) -> Result<Json<AuthResponse>, ApiFailure> {
-    validate_credentials(&body)?;
-    if state.store.owner_exists().await.map_err(store_failure)? {
-        return Err(ApiFailure::conflict("owner account already exists"));
-    }
-    let owner = state
-        .store
-        .create_owner(body.username.trim(), &body.password, now_secs())
-        .await
-        .map_err(|error| match error {
-            StoreError::Conflict(_) => ApiFailure::conflict("owner account already exists"),
-            other => store_failure(other),
-        })?;
-    let token = state
-        .store
-        .create_api_token(owner.user_id, "setup", now_secs())
-        .await
-        .map_err(store_failure)?;
-    Ok(Json(AuthResponse {
-        token,
-        principal: to_principal(owner),
-    }))
 }
 
 async fn login(
@@ -319,10 +292,6 @@ impl ApiFailure {
 
     fn not_found(message: impl Into<String>) -> Self {
         Self::new(StatusCode::NOT_FOUND, "not_found", message)
-    }
-
-    fn conflict(message: impl Into<String>) -> Self {
-        Self::new(StatusCode::CONFLICT, "conflict", message)
     }
 
     fn internal(message: impl Into<String>) -> Self {

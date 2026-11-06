@@ -28,14 +28,6 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Create the owner account (only if no owner exists).
-    Setup {
-        #[arg(long)]
-        username: String,
-        /// Omit to be prompted securely.
-        #[arg(long)]
-        password: Option<String>,
-    },
     /// Log in and print a bearer token.
     Login {
         #[arg(long)]
@@ -78,7 +70,6 @@ async fn main() {
 async fn run() -> Result<()> {
     let cli = Cli::parse();
     let command = match cli.command {
-        Command::Setup { username, password } => ClientCommand::Setup { username, password },
         Command::Login { username, password } => ClientCommand::Login { username, password },
         Command::Manifest => ClientCommand::Manifest,
         Command::Actions => ClientCommand::Actions,

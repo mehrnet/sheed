@@ -14,6 +14,7 @@ use tower::ServiceExt;
 
 const NODE_ID: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
 const MISSING_NODE_ID: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
+const PASSWORD: &str = "correct horse battery staple";
 
 fn key() -> MasterKey {
     MasterKey::from_bytes(core::array::from_fn(|i| (i as u8).wrapping_mul(31)))
@@ -34,24 +35,16 @@ fn request(method: &str, path: &str) -> axum::http::request::Builder {
     Request::builder().method(method).uri(path)
 }
 
-async fn setup_owner(app: &axum::Router) -> (String, Value) {
-    let response = app
-        .clone()
-        .oneshot(
-            request("POST", "/api/v1/setup")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(
-                    json!({"username":"root","password":"correct horse battery staple"})
-                        .to_string(),
-                ))
-                .unwrap(),
-        )
+async fn seed_owner(pool: &sqlx::PgPool) -> String {
+    let store = PgStore::from_pool(pool.clone());
+    let owner = store
+        .create_owner("root", PASSWORD, 1_800_000_000)
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let value = body(response).await;
-    let token = value["token"].as_str().unwrap().to_owned();
-    (token, value)
+    store
+        .create_api_token(owner.user_id, "test", 1_800_000_000)
+        .await
+        .unwrap()
 }
 
 async fn action(
@@ -77,7 +70,7 @@ async fn action(
 
 #[sqlx::test(migrations = "../sheed-store/migrations")]
 async fn setup_manifest_and_core_actions(pool: sqlx::PgPool) {
-    let app = router(state(pool));
+    let app = router(state(pool.clone()));
 
     let response = app
         .clone()
@@ -87,10 +80,9 @@ async fn setup_manifest_and_core_actions(pool: sqlx::PgPool) {
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(body(response).await["needs_setup"], true);
 
-    let (token, principal) = setup_owner(&app).await;
-    assert_eq!(principal["principal"]["role"], "owner");
+    let token = seed_owner(&pool).await;
 
-    // Setup is one-shot.
+    // Owner creation is CLI-only; the HTTP setup route is GET-only.
     let response = app
         .clone()
         .oneshot(
@@ -103,7 +95,15 @@ async fn setup_manifest_and_core_actions(pool: sqlx::PgPool) {
         )
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+
+    let response = app
+        .clone()
+        .oneshot(request("GET", "/api/v1/setup").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body(response).await["needs_setup"], false);
 
     let response = app
         .clone()
@@ -206,8 +206,8 @@ async fn setup_manifest_and_core_actions(pool: sqlx::PgPool) {
 
 #[sqlx::test(migrations = "../sheed-store/migrations")]
 async fn login_bearer_and_auth_errors(pool: sqlx::PgPool) {
-    let app = router(state(pool));
-    let _ = setup_owner(&app).await;
+    let app = router(state(pool.clone()));
+    let _ = seed_owner(&pool).await;
 
     let response = app
         .clone()
@@ -287,8 +287,8 @@ async fn login_bearer_and_auth_errors(pool: sqlx::PgPool) {
 
 #[sqlx::test(migrations = "../sheed-store/migrations")]
 async fn empty_body_invalid_json_and_missing_resources(pool: sqlx::PgPool) {
-    let app = router(state(pool));
-    let (token, _) = setup_owner(&app).await;
+    let app = router(state(pool.clone()));
+    let token = seed_owner(&pool).await;
 
     // A fieldless action accepts an entirely empty body.
     let response = app

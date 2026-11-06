@@ -32,11 +32,6 @@ pub struct ClientOptions {
 /// Client-side commands. Server/instance commands live in the `sheed` binary.
 #[derive(Debug, Clone)]
 pub enum ClientCommand {
-    /// Create the owner account (only if no owner exists).
-    Setup {
-        username: String,
-        password: Option<String>,
-    },
     /// Log in and print a bearer token.
     Login {
         username: String,
@@ -67,17 +62,6 @@ pub async fn execute(command: ClientCommand, options: ClientOptions) -> Result<(
         ApiClient::new(options.api_url.clone(), options.token.clone())?.with_credentials(&options);
 
     match command {
-        ClientCommand::Setup { username, password } => {
-            let password = password.unwrap_or_else(read_password);
-            let value = client
-                .post_public(
-                    "/api/v1/setup",
-                    &json!({ "username": username, "password": password }),
-                )
-                .await?;
-            print_auth("owner setup", &value);
-            save_token(&value, options.save_token.as_ref())?;
-        }
         ClientCommand::Login { username, password } => {
             let password = password.unwrap_or_else(read_password);
             let value = client

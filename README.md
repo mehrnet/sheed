@@ -105,9 +105,12 @@ target/debug/sheed -C /tmp/sheed1 init \
   --database-url postgres://sheed@127.0.0.1:5432/sheed1 \
   --generate-certs
 
-# Serve it, then set up the owner in another shell.
+# Create the owner directly in Postgres and cache the CLI token.
+# This is CLI-only; there is no HTTP owner-setup endpoint.
+target/debug/sheed -C /tmp/sheed1 setup --username root
+
+# Serve it, then open the web UI and sign in.
 target/debug/sheed -C /tmp/sheed1 serve
-target/debug/sheed -C /tmp/sheed1 setup --username root   # saves the token
 target/debug/sheed -C /tmp/sheed1 actions
 target/debug/sheed -C /tmp/sheed1 run subscriptions.credit \
   --field subscription_id=1 --field centi=500 --yes

@@ -1,8 +1,10 @@
 //! `sheed` — directory-scoped sheed panel and CLI.
 
+use std::io::IsTerminal;
 use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use serde_json::json;
 use sheed_client::{ClientCommand, ClientOptions};
@@ -11,6 +13,7 @@ use sheed::config::{self, Instance};
 use sheed::init::{self, InitOptions};
 use sheed::serve::{self, ServeOptions};
 use sheed::service::{self, systemd_unit};
+use sheed_store::{PgStore, StoreError};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -138,7 +141,7 @@ enum Command {
         ca_key: Option<PathBuf>,
     },
 
-    /// Create the owner account (only if no owner exists).
+    /// Create the owner account directly in the instance database (CLI only).
     Setup {
         #[arg(long)]
         username: String,
@@ -319,6 +322,14 @@ async fn run() -> Result<()> {
             let instance = instance.require_config()?;
             issue_node_cert(&instance, &node_id, output, ca, ca_key)?;
         }
+        Command::Setup { username, password } => {
+            let instance = instance.require_config()?;
+            let password = match password {
+                Some(password) => password,
+                None => prompt_new_password()?,
+            };
+            setup_owner(&instance, &username, &password, cli.save_token.clone()).await?;
+        }
         Command::Logout => {
             let path = instance.token_path();
             match std::fs::remove_file(&path) {
@@ -334,7 +345,7 @@ async fn run() -> Result<()> {
         command => {
             let command = to_client_command(command);
             let save_token = match &command {
-                ClientCommand::Login { .. } | ClientCommand::Setup { .. } => cli
+                ClientCommand::Login { .. } => cli
                     .save_token
                     .clone()
                     .or_else(|| instance.config_path.exists().then(|| instance.token_path())),
@@ -362,6 +373,69 @@ async fn run() -> Result<()> {
         }
     }
     Ok(())
+}
+
+async fn setup_owner(
+    instance: &Instance,
+    username: &str,
+    password: &str,
+    save_token: Option<PathBuf>,
+) -> Result<()> {
+    let username = username.trim();
+    if username.len() < 3 || username.len() > 64 {
+        bail!("username must be between 3 and 64 characters");
+    }
+    if password.len() < 8 || password.len() > 256 {
+        bail!("password must be between 8 and 256 characters");
+    }
+
+    let database_url = instance.database_url()?;
+    let store = PgStore::connect(&database_url)
+        .await
+        .context("connecting to the instance database")?;
+    if store.owner_exists().await? {
+        bail!(
+            "owner account already exists; use `sheed -C {} login`",
+            instance.root.display()
+        );
+    }
+
+    let owner = store
+        .create_owner(username, password, now_secs())
+        .await
+        .map_err(|error| match error {
+            StoreError::Conflict(_) => anyhow::anyhow!("owner account already exists"),
+            other => other.into(),
+        })?;
+    let token = store
+        .create_api_token(owner.user_id, "cli", now_secs())
+        .await?;
+
+    let token_path = save_token.unwrap_or_else(|| instance.token_path());
+    config::write_private(&token_path, token.as_bytes())?;
+    eprintln!("owner created: {} ({})", owner.username, owner.role);
+    println!("{token}");
+    eprintln!("saved token to {}", token_path.display());
+    Ok(())
+}
+
+fn prompt_new_password() -> Result<String> {
+    if !std::io::stdin().is_terminal() {
+        bail!("pass --password when stdin is not a terminal");
+    }
+    let first = rpassword::prompt_password("Password: ")?;
+    let second = rpassword::prompt_password("Confirm password: ")?;
+    if first != second {
+        bail!("passwords do not match");
+    }
+    Ok(first)
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
 }
 
 fn issue_node_cert(
@@ -427,7 +501,6 @@ fn issue_node_cert(
 
 fn to_client_command(command: Command) -> ClientCommand {
     match command {
-        Command::Setup { username, password } => ClientCommand::Setup { username, password },
         Command::Login { username, password } => ClientCommand::Login { username, password },
         Command::Me => ClientCommand::Me,
         Command::Manifest => ClientCommand::Manifest,

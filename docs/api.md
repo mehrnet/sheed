@@ -34,7 +34,7 @@ green masters converge without an RPC hop. Readiness still requires
 
 ## 2. Authentication
 
-### 2.1 One-shot owner setup
+### 2.1 Owner creation (CLI only)
 
 ```http
 GET /api/v1/setup
@@ -44,28 +44,25 @@ GET /api/v1/setup
 { "needs_setup": true }
 ```
 
-`POST /api/v1/setup` with a username and password creates the only owner. The
-database enforces a unique owner with a partial index, so concurrent or later
-setup attempts return `409 conflict`.
+`GET` is the only method on this route. `POST /api/v1/setup` returns
+`405 Method Not Allowed`.
 
-```http
-POST /api/v1/setup
-Content-Type: application/json
+Owner creation is deliberately **not an HTTP endpoint**. Run it on the panel
+host, where the CLI can reach the instance database and configuration:
 
-{ "username": "root", "password": "correct horse battery staple" }
+```bash
+sheed -C /srv/sheed/panel setup --username root
 ```
 
-```json
-{
-  "token": "<64 hex characters>",
-  "principal": {
-    "user_id": 1,
-    "username": "root",
-    "role": "owner",
-    "permissions": ["*"]
-  }
-}
-```
+The CLI connects directly to the instance Postgres database, creates the only
+owner, creates a CLI bearer token, and writes it to
+`<instance>/secrets/api.token` with mode `0600`.
+
+This avoids a remote setup race: if the panel is proxied publicly, an exposed
+setup endpoint would let an attacker create the first owner. Creating the owner
+requires local access to the instance directory and database credentials.
+`panel_users` still has a partial unique index on `role = 'owner'`, so even
+concurrent local setup attempts cannot create two owners.
 
 Passwords are hashed with Argon2. Usernames are trimmed and must be 3–64
 characters; passwords must be 8–256 characters.
@@ -290,7 +287,7 @@ the full instance model.
 cargo build -p sheed
 
 # Local instance (starts the API separately with `serve`).
-sheed -C /tmp/sheed1 setup --username root   # prompts; saves the token
+sheed -C /tmp/sheed1 setup --username root   # local DB; no HTTP setup
 sheed -C /tmp/sheed1 actions
 sheed -C /tmp/sheed1 show subscriptions.credit
 sheed -C /tmp/sheed1 manifest
@@ -347,7 +344,8 @@ GET /style.css   styling
 
 The shell:
 
-1. calls `GET /api/v1/setup` and shows the one-shot owner form when needed;
+1. calls `GET /api/v1/setup`; if no owner exists, it shows the CLI command
+   to create one (there is no browser setup form);
 2. otherwise uses a token from `localStorage` (or shows login);
 3. fetches `/api/v1/manifest` and builds navigation and forms from it;
 4. renders field types, choices, defaults, advanced sections, and confirmation
@@ -366,7 +364,7 @@ stored token and returns to login. All dynamic text is inserted with
   `subscriptions.credit` can credit twice. `safe: true` actions are read-only.
 - **No token revocation action.** Revoke `api_tokens.revoked` in Postgres, or
   add an action when needed.
-- **No user or password management actions.** Only the one-shot owner exists.
+- **No user or password management actions.** Only the single owner exists.
 - **No per-instance admin/viewer creation endpoint yet.** The role permission
   sets exist in the store, but only the owner can be created through the API.
 - **No CSRF concern for the web shell** because it uses bearer tokens from

@@ -34,7 +34,7 @@ async function api(path, options = {}) {
       state.token = null;
       state.manifest = null;
       localStorage.removeItem(TOKEN_KEY);
-      showAuth("login");
+      showLogin();
     }
     const error = new Error(data?.error?.message || `HTTP ${response.status}`);
     error.status = response.status;
@@ -88,32 +88,24 @@ function confirmModal(confirm) {
   });
 }
 
-function showAuth(mode) {
+function showLogin() {
   const app = document.getElementById("app");
-  const isSetup = mode === "setup";
   const username = el("input", { type: "text", autocomplete: "username", placeholder: "root" });
-  const password = el("input", { type: "password", autocomplete: isSetup ? "new-password" : "current-password" });
-  const confirm = el("input", { type: "password", autocomplete: "new-password" });
+  const password = el("input", { type: "password", autocomplete: "current-password" });
   const error = el("div", { class: "error" });
-  const submit = el("button", { class: "primary", type: "submit" }, isSetup ? "Create owner" : "Sign in");
+  const submit = el("button", { class: "primary", type: "submit" }, "Sign in");
   const form = el("form", {},
     el("div", { class: "field" }, el("label", { text: "Username" }), username),
     el("div", { class: "field" }, el("label", { text: "Password" }), password),
-    isSetup ? el("div", { class: "field" }, el("label", { text: "Confirm password" }), confirm) : null,
     error,
     el("div", { class: "actions-row" }, submit)
   );
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     error.textContent = "";
-    if (isSetup && password.value !== confirm.value) {
-      error.textContent = "Passwords do not match.";
-      return;
-    }
     submit.disabled = true;
     try {
-      const path = isSetup ? "/api/v1/setup" : "/api/v1/auth/login";
-      const data = await publicJSON(path, {
+      const data = await publicJSON("/api/v1/auth/login", {
         method: "POST",
         body: JSON.stringify({ username: username.value, password: password.value }),
       });
@@ -130,12 +122,29 @@ function showAuth(mode) {
     el("div", { class: "auth-wrap" },
       el("div", { class: "auth-card" },
         el("div", { class: "brand", text: "sheed" }),
-        el("p", { text: isSetup ? "Create the owner account. This is only available once." : "Sign in to the sheed control panel." }),
+        el("p", { text: "Sign in to the sheed control panel." }),
         form
       )
     )
   );
   setTimeout(() => username.focus(), 0);
+}
+
+function showNoOwner() {
+  const app = document.getElementById("app");
+  app.replaceChildren(
+    el("div", { class: "auth-wrap" },
+      el("div", { class: "auth-card" },
+        el("div", { class: "brand", text: "sheed" }),
+        el("p", { text: "No owner account exists yet." }),
+        el("p", { text: "For security, owner creation is CLI-only. Run this on the panel host:" }),
+        el("pre", { class: "result" }, "sheed -C <instance> setup --username root"),
+        el("div", { class: "actions-row" },
+          el("button", { class: "primary", onclick: () => location.reload() }, "Refresh")
+        )
+      )
+    )
+  );
 }
 
 async function loadManifest() {
@@ -388,7 +397,7 @@ function logout() {
   state.manifest = null;
   state.selected = null;
   localStorage.removeItem(TOKEN_KEY);
-  showAuth("login");
+  showLogin();
 }
 
 (async function boot() {
@@ -396,12 +405,12 @@ function logout() {
   try {
     const setup = await publicJSON("/api/v1/setup");
     if (setup.needs_setup) {
-      showAuth("setup");
+      showNoOwner();
       return;
     }
     const token = localStorage.getItem(TOKEN_KEY);
     if (!token) {
-      showAuth("login");
+      showLogin();
       return;
     }
     state.token = token;
@@ -411,7 +420,7 @@ function logout() {
       if (error.status === 401) {
         localStorage.removeItem(TOKEN_KEY);
         state.token = null;
-        showAuth("login");
+        showLogin();
         return;
       }
       throw error;
