@@ -12,6 +12,9 @@ use sheed_store::PgStore;
 use tokio::sync::watch;
 use tower::ServiceExt;
 
+const NODE_ID: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+const MISSING_NODE_ID: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
+
 fn key() -> MasterKey {
     MasterKey::from_bytes(core::array::from_fn(|i| (i as u8).wrapping_mul(31)))
 }
@@ -169,7 +172,7 @@ async fn setup_manifest_and_core_actions(pool: sqlx::PgPool) {
         &token,
         "nodes.provision",
         json!({
-            "node_id": 5,
+            "node_id": NODE_ID,
             "token": "node-secret",
             "cert_fingerprint": "11".repeat(32)
         }),
@@ -179,7 +182,7 @@ async fn setup_manifest_and_core_actions(pool: sqlx::PgPool) {
     let (status, value) = action(&app, &token, "nodes.list", json!({})).await;
     assert_eq!(status, StatusCode::OK, "{value}");
     assert_eq!(value["nodes"].as_array().unwrap().len(), 1);
-    assert_eq!(value["nodes"][0]["node_id"], 5);
+    assert_eq!(value["nodes"][0]["node_id"], NODE_ID);
 
     let (status, value) = action(&app, &token, "server.status", json!({})).await;
     assert_eq!(status, StatusCode::OK, "{value}");
@@ -315,14 +318,20 @@ async fn empty_body_invalid_json_and_missing_resources(pool: sqlx::PgPool) {
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     assert_eq!(body(response).await["error"]["code"], "bad_request");
 
-    let (status, value) = action(&app, &token, "nodes.revoke", json!({"node_id": 404})).await;
+    let (status, value) = action(
+        &app,
+        &token,
+        "nodes.revoke",
+        json!({"node_id": MISSING_NODE_ID}),
+    )
+    .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
 
     let (status, value) = action(
         &app,
         &token,
         "subscriptions.assign",
-        json!({"node_id": 1, "subscription_id": 404}),
+        json!({"node_id": NODE_ID, "subscription_id": 404}),
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{value}");

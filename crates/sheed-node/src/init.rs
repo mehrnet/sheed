@@ -10,7 +10,6 @@ use crate::config::{self, Config, NodeInstance};
 #[derive(Debug, Clone, Default)]
 pub struct InitOptions {
     pub name: Option<String>,
-    pub id: Option<u64>,
     pub control: Option<String>,
     pub server_name: Option<String>,
     pub token: Option<String>,
@@ -27,6 +26,7 @@ pub struct InitReport {
     pub config_path: std::path::PathBuf,
     pub token_path: std::path::PathBuf,
     pub control: String,
+    pub node_id: Option<sheed_id::Id>,
     pub created_config: bool,
     pub generated_token: bool,
     pub copied_certs: bool,
@@ -36,10 +36,8 @@ pub struct InitReport {
 pub fn init(mut instance: NodeInstance, options: InitOptions) -> Result<InitReport> {
     let config_existed = instance.config_path.exists();
     if config_existed && !options.force {
-        let changing = options.name.is_some()
-            || options.id.is_some()
-            || options.control.is_some()
-            || options.server_name.is_some();
+        let changing =
+            options.name.is_some() || options.control.is_some() || options.server_name.is_some();
         if changing {
             anyhow::bail!(
                 "{} already exists; pass --force to change node identity or panel endpoint",
@@ -57,8 +55,8 @@ pub fn init(mut instance: NodeInstance, options: InitOptions) -> Result<InitRepo
     } else if !config_existed {
         instance.config.node.name = default_name(&instance.root);
     }
-    if let Some(id) = options.id {
-        instance.config.node.id = Some(id);
+    if instance.config.node.id.is_none() {
+        instance.config.node.id = Some(sheed_id::new());
     }
     if let Some(control) = options.control.clone() {
         instance.config.panel.control = control;
@@ -86,6 +84,7 @@ pub fn init(mut instance: NodeInstance, options: InitOptions) -> Result<InitRepo
         config_path: instance.config_path.clone(),
         token_path: instance.token_path(),
         control: instance.config.panel.control.clone(),
+        node_id: instance.config.node.id,
         created_config,
         generated_token,
         copied_certs,
@@ -204,7 +203,6 @@ mod tests {
             instance,
             InitOptions {
                 name: Some("node-1".into()),
-                id: Some(7),
                 control: Some("tls://panel.example:54331".into()),
                 ..InitOptions::default()
             },
@@ -216,7 +214,7 @@ mod tests {
         assert!(root.join("secrets/node.token").is_file());
         assert!(root.join("state").is_dir());
         let saved = Config::load(&root.join("sheed-node.toml")).unwrap();
-        assert_eq!(saved.node.id, Some(7));
+        assert!(saved.node.id.is_some());
         assert_eq!(saved.node.name, "node-1");
         assert_eq!(saved.panel.control, "tls://panel.example:54331");
         let _ = std::fs::remove_dir_all(&root);
@@ -229,7 +227,6 @@ mod tests {
         let first = init(
             instance,
             InitOptions {
-                id: Some(1),
                 token: Some("fixed-token".into()),
                 ..InitOptions::default()
             },

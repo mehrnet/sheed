@@ -4,6 +4,10 @@
 use std::time::Duration;
 
 use muv::MasterKey;
+fn nid(n: u128) -> sheed_id::Id {
+    sheed_id::Id::from(n)
+}
+
 use sheed_billing::{Amount, BillingError, GB, Package, Subscription};
 use sheed_store::{
     PgStore, RedeemOutcome, RedeemTarget, ReportApply, ReportUpdate, SUBSCRIPTION_CHANNEL,
@@ -97,18 +101,21 @@ async fn assignments_roundtrip_and_remove(pool: sqlx::PgPool) {
         .save_subscription(&Subscription::new(1), 1, NOW)
         .await
         .unwrap();
-    store.save_assignment(5, 1).await.unwrap();
-    store.save_assignment(6, 1).await.unwrap();
-    store.save_assignment(5, 1).await.unwrap(); // idempotent
+    store.save_assignment(nid(5), 1).await.unwrap();
+    store.save_assignment(nid(6), 1).await.unwrap();
+    store.save_assignment(nid(5), 1).await.unwrap(); // idempotent
 
     let loaded = store.load_all().await.unwrap();
-    assert_eq!(loaded.assignments, vec![(5, 1), (6, 1)]);
-    assert_eq!(store.assignments_for(5).await.unwrap(), vec![1]);
-    assert_eq!(store.nodes_for(1).await.unwrap(), vec![5, 6]);
-    assert!(store.is_assigned(6, 1).await.unwrap());
+    assert_eq!(loaded.assignments, vec![(nid(5), 1), (nid(6), 1)]);
+    assert_eq!(store.assignments_for(nid(5)).await.unwrap(), vec![1]);
+    assert_eq!(store.nodes_for(1).await.unwrap(), vec![nid(5), nid(6)]);
+    assert!(store.is_assigned(nid(6), 1).await.unwrap());
 
-    store.remove_assignment(5, 1).await.unwrap();
-    assert_eq!(store.load_all().await.unwrap().assignments, vec![(6, 1)]);
+    store.remove_assignment(nid(5), 1).await.unwrap();
+    assert_eq!(
+        store.load_all().await.unwrap().assignments,
+        vec![(nid(6), 1)]
+    );
 }
 
 #[sqlx::test]
@@ -255,7 +262,7 @@ async fn apply_reports_conserves_and_overdraws_exactly(pool: sqlx::PgPool) {
         .save_subscription(&subscription, 1, NOW)
         .await
         .unwrap();
-    store.save_assignment(1, 1).await.unwrap();
+    store.save_assignment(nid(1), 1).await.unwrap();
 
     let result = store
         .apply_reports(
@@ -382,56 +389,56 @@ async fn node_auth_binds_token_and_certificate(pool: sqlx::PgPool) {
     let store = PgStore::from_pool(pool);
     let fingerprint = [7u8; 32];
     store
-        .upsert_node(5, "secret", fingerprint, NOW)
+        .upsert_node(nid(5), "secret", fingerprint, NOW)
         .await
         .unwrap();
     assert!(
         store
-            .authenticate_node(5, "secret", &fingerprint)
+            .authenticate_node(nid(5), "secret", &fingerprint)
             .await
             .unwrap()
     );
     assert!(
         !store
-            .authenticate_node(5, "wrong", &fingerprint)
+            .authenticate_node(nid(5), "wrong", &fingerprint)
             .await
             .unwrap()
     );
     assert!(
         !store
-            .authenticate_node(5, "secret", &[8u8; 32])
+            .authenticate_node(nid(5), "secret", &[8u8; 32])
             .await
             .unwrap()
     );
     assert!(
         !store
-            .authenticate_node(6, "secret", &fingerprint)
+            .authenticate_node(nid(6), "secret", &fingerprint)
             .await
             .unwrap()
     );
 
-    store.set_node_revoked(5, true).await.unwrap();
+    store.set_node_revoked(nid(5), true).await.unwrap();
     assert!(
         !store
-            .authenticate_node(5, "secret", &fingerprint)
+            .authenticate_node(nid(5), "secret", &fingerprint)
             .await
             .unwrap()
     );
 
     // Re-provisioning rotates the token and clears revocation.
     store
-        .upsert_node(5, "new-token", fingerprint, NOW + 1)
+        .upsert_node(nid(5), "new-token", fingerprint, NOW + 1)
         .await
         .unwrap();
     assert!(
         store
-            .authenticate_node(5, "new-token", &fingerprint)
+            .authenticate_node(nid(5), "new-token", &fingerprint)
             .await
             .unwrap()
     );
     assert!(
         !store
-            .authenticate_node(5, "secret", &fingerprint)
+            .authenticate_node(nid(5), "secret", &fingerprint)
             .await
             .unwrap()
     );
@@ -506,10 +513,13 @@ async fn subscription_insert_list_and_counts(pool: sqlx::PgPool) {
 #[sqlx::test]
 async fn node_summaries_are_listed(pool: sqlx::PgPool) {
     let store = PgStore::from_pool(pool);
-    store.upsert_node(5, "token", [9u8; 32], NOW).await.unwrap();
+    store
+        .upsert_node(nid(5), "token", [9u8; 32], NOW)
+        .await
+        .unwrap();
     let nodes = store.list_nodes().await.unwrap();
     assert_eq!(nodes.len(), 1);
-    assert_eq!(nodes[0].id, 5);
+    assert_eq!(nodes[0].id, nid(5));
     assert!(!nodes[0].revoked);
     assert_eq!(nodes[0].cert_fingerprint, hex::encode([9u8; 32]));
     assert_eq!(store.count_nodes().await.unwrap(), 1);

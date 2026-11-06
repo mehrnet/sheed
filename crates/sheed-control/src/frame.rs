@@ -100,7 +100,7 @@ mod tests {
     fn hello() -> Message {
         Message::Hello(Hello {
             protocol_version: PROTOCOL_VERSION,
-            node_id: 1,
+            node_id: sheed_id::Id::from(1u128),
             epoch: 2,
             software_version: "test".into(),
             auth_token: "test-token".into(),

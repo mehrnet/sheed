@@ -85,9 +85,13 @@ Paths support a leading `~/`; absolute paths are used unchanged.
 All sections and keys are optional except the database and master key needed by
 `serve`.
 
+`init` writes a machine-appointed ULID to `[instance] id`. It is opaque and
+must not be chosen by a human or replaced with a sequential number.
+
 ```toml
 [instance]
 name = "sheed1"
+id = "01J..."   # machine-appointed by init; do not choose a number
 
 [api]
 listen = "127.0.0.1:54330"

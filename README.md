@@ -14,7 +14,8 @@ The stack is split into two binaries:
   database; it dials its owning panel, applies assignments, and reports usage.
 
 Both come from this workspace and share the control protocol and transport.
-The panel is directory-scoped: one shared installation can serve many
+Infrastructure ids are machine-appointed ULIDs, never `--id 5` or other
+human-chosen numbers. The panel is directory-scoped: one shared installation can serve many
 independent panel instances, each with its own `sheed.toml`, database, master
 key, certificates, runtime paths, and services.
 
@@ -22,6 +23,7 @@ key, certificates, runtime paths, and services.
 
 | Crate | Purpose |
 |---|---|
+| [`crates/sheed-id`](crates/sheed-id) | Machine-appointed ULID identifiers for panels, nodes, and future resources; no human-chosen numeric ids. |
 | [`crates/muv`](crates/muv) | `muv` voucher envelope: 512-bit AES-256-SIV key, 31-byte payload, 47-byte ciphertext, exactly 64 Base62 characters. |
 | [`crates/sheed-billing`](crates/sheed-billing) | Pure, deterministic package selection, calendar windows, quota/roaming consumption, balance, burn, throttling, redemption, and soft multi-node accounting. |
 | [`crates/sheed-control`](crates/sheed-control) | Node↔master control protocol, sequenced usage reports, snapshots/acks, resync, master hub, and the node poll loop. |
@@ -127,29 +129,35 @@ multi-instance deployment model.
 user database. It dials the panel and waits for assignments.
 
 ```bash
-cargo build -p sheed-node
+cargo build -p sheed -p sheed-node
 
-# On the panel: issue a development node certificate and fingerprint.
-target/debug/sheed -C /tmp/sheed1 node-cert --node-id 5 \
-  --output /tmp/node5-certs
-
-# On the node: create its directory, copy certs, generate a token.
+# 1. On the node: create the directory. It generates its machine ID and token.
 target/debug/sheed-node -C /tmp/node5 init \
-  --id 5 \
   --control tls://panel.example:54331 \
-  --server-name panel.example \
+  --server-name panel.example
+# note the printed 26-character node ID
+
+# 2. On the panel: issue a certificate for that exact ID.
+target/debug/sheed -C /tmp/sheed1 node-cert \
+  --node-id <printed-id> --output /tmp/node5-certs
+
+# 3. Back on the node: copy the certificates. The existing ID is kept.
+target/debug/sheed-node -C /tmp/node5 init \
   --ca /tmp/node5-certs/ca.crt \
   --cert /tmp/node5-certs/node.crt \
   --key /tmp/node5-certs/node.key
 
-# On the panel: provision the node token and fingerprint.
+# 4. On the panel: provision the token and fingerprint for the same ID.
 target/debug/sheed -C /tmp/sheed1 run nodes.provision \
-  --field node_id=5 --field token=<token> \
+  --field node_id=<printed-id> --field token=<token> \
   --field cert_fingerprint=<fingerprint> --yes
 
-# Run the node.
+# 5. Run the node.
 target/debug/sheed-node -C /tmp/node5 run
 ```
+
+Node IDs are machine-appointed ULIDs. There is no `--id 5`; the node generates
+its ID at `init` and keeps it across reinitialization.
 
 See [`docs/node.md`](docs/node.md) for the node contract, certificate flow, and
 current scope.
@@ -178,6 +186,7 @@ current scope.
 
 ```text
 crates/muv/                 token envelope, base62, AES-256-SIV
+crates/sheed-id/            machine-appointed ULID identifiers
 crates/sheed-billing/       billing core
   src/package.rs            order_opts v1 codec
   src/time.rs               schedule/window arithmetic

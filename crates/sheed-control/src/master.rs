@@ -998,8 +998,12 @@ mod tests {
     const T0: u64 = 1_800_000_000;
     const MIB: u64 = 1024 * 1024;
     const SUB: SubscriptionId = 42;
-    const NODE_A: NodeId = 1;
-    const NODE_B: NodeId = 2;
+    fn node_a() -> NodeId {
+        NodeId::from(1u128)
+    }
+    fn node_b() -> NodeId {
+        NodeId::from(2u128)
+    }
     const EPOCH: SessionEpoch = 7;
 
     fn hub() -> MasterHub {
@@ -1083,18 +1087,18 @@ mod tests {
 
     fn setup_and_hello(gb: u32) -> (MasterHub, ConnectionId) {
         let mut hub = setup(gb);
-        hub.assign(NODE_A, SUB, T0).unwrap();
+        hub.assign(node_a(), SUB, T0).unwrap();
         let conn = hub.connect();
-        let _ = hub.handle(conn, hello(NODE_A, EPOCH), T0);
+        let _ = hub.handle(conn, hello(node_a(), EPOCH), T0);
         (hub, conn)
     }
 
     #[test]
     fn hello_sends_welcome_assign_and_snapshot() {
         let mut hub = setup(10);
-        hub.assign(NODE_A, SUB, T0).unwrap();
+        hub.assign(node_a(), SUB, T0).unwrap();
         let conn = hub.connect();
-        let out = hub.handle(conn, hello(NODE_A, EPOCH), T0);
+        let out = hub.handle(conn, hello(node_a(), EPOCH), T0);
 
         assert!(
             out.iter()
@@ -1111,7 +1115,7 @@ mod tests {
         assert_eq!(snapshot.remaining_bytes, 10 * GB);
         assert_eq!(snapshot.acked_report_seq, 0);
         assert!(snapshot.enabled);
-        assert_eq!(hub.connection_for(NODE_A), Some(conn));
+        assert_eq!(hub.connection_for(node_a()), Some(conn));
     }
 
     #[test]
@@ -1164,7 +1168,7 @@ mod tests {
     #[test]
     fn unregistered_and_stale_epoch_reports_are_rejected() {
         let mut hub = setup(10);
-        hub.assign(NODE_A, SUB, T0).unwrap();
+        hub.assign(node_a(), SUB, T0).unwrap();
         let conn = hub.connect();
         let out = hub.handle(conn, report(EPOCH, SUB, 1, 1), T0);
         assert!(matches!(
@@ -1172,7 +1176,7 @@ mod tests {
             Message::Error(ref error) if error.code == ErrorCode::NotRegistered
         ));
 
-        let _ = hub.handle(conn, hello(NODE_A, EPOCH), T0);
+        let _ = hub.handle(conn, hello(node_a(), EPOCH), T0);
         let out = hub.handle(conn, report(EPOCH + 1, SUB, 1, 1), T0 + 1);
         assert!(matches!(
             out[0].1,
@@ -1183,12 +1187,12 @@ mod tests {
     #[test]
     fn two_nodes_overdraw_and_everyone_is_corrected() {
         let mut hub = setup(1);
-        hub.assign(NODE_A, SUB, T0).unwrap();
-        hub.assign(NODE_B, SUB, T0).unwrap();
+        hub.assign(node_a(), SUB, T0).unwrap();
+        hub.assign(node_b(), SUB, T0).unwrap();
         let conn_a = hub.connect();
-        let _ = hub.handle(conn_a, hello(NODE_A, EPOCH), T0);
+        let _ = hub.handle(conn_a, hello(node_a(), EPOCH), T0);
         let conn_b = hub.connect();
-        let _ = hub.handle(conn_b, hello(NODE_B, EPOCH), T0);
+        let _ = hub.handle(conn_b, hello(node_b(), EPOCH), T0);
 
         let out_a = hub.handle(conn_a, report(EPOCH, SUB, 1, 800 * MIB), T0 + 1);
         assert_eq!(
@@ -1222,10 +1226,10 @@ mod tests {
         let mut registry = Registry::new();
         registry.insert(SUB, Subscription::new(SUB)).unwrap();
         registry.activate(SUB, quota(1, 720, 0), T0).unwrap();
-        registry.assign(NODE_A, SUB);
+        registry.assign(node_a(), SUB);
 
         let outcome = registry
-            .apply_report(NODE_A, SUB, 1, 2 * GB, T0 + 1)
+            .apply_report(node_a(), SUB, 1, 2 * GB, T0 + 1)
             .unwrap();
         match outcome {
             ReportOutcome::Applied { acked, report } => {
@@ -1249,9 +1253,9 @@ mod tests {
         let mut hub = hub();
         hub.insert_empty_subscription(SUB).unwrap();
         hub.activate(SUB, nightly(10, 720, 0), T0).unwrap();
-        hub.assign(NODE_A, SUB, T0).unwrap();
+        hub.assign(node_a(), SUB, T0).unwrap();
         let conn = hub.connect();
-        let out = hub.handle(conn, hello(NODE_A, EPOCH), T0);
+        let out = hub.handle(conn, hello(node_a(), EPOCH), T0);
         let snapshot = snapshot_for(&out, conn, SUB).unwrap();
         assert!(!snapshot.enabled);
         assert_eq!(snapshot.remaining_bytes, 0);
@@ -1277,9 +1281,9 @@ mod tests {
         let mut hub = hub();
         hub.insert_empty_subscription(SUB).unwrap();
         hub.activate(SUB, nightly(10, 720, 0), T0).unwrap();
-        hub.assign(NODE_A, SUB, T0).unwrap();
+        hub.assign(node_a(), SUB, T0).unwrap();
         let conn = hub.connect();
-        let _ = hub.handle(conn, hello(NODE_A, EPOCH), T0);
+        let _ = hub.handle(conn, hello(node_a(), EPOCH), T0);
         let version = hub.registry().version(SUB).unwrap();
 
         let out = hub.tick(T0 + 1);
@@ -1296,10 +1300,10 @@ mod tests {
     fn assign_after_hello_pushes_the_assignment() {
         let mut hub = setup(10);
         let conn = hub.connect();
-        let out = hub.handle(conn, hello(NODE_A, EPOCH), T0);
+        let out = hub.handle(conn, hello(node_a(), EPOCH), T0);
         assert!(snapshot_for(&out, conn, SUB).is_none());
 
-        let out = hub.assign(NODE_A, SUB, T0).unwrap();
+        let out = hub.assign(node_a(), SUB, T0).unwrap();
         assert!(out.iter().any(|(c, m)| *c == conn
             && matches!(m, Message::Assign(assign) if assign.subscription_id == SUB)));
         assert_eq!(
@@ -1311,7 +1315,7 @@ mod tests {
     #[test]
     fn unassign_sends_a_message_and_rejects_later_reports() {
         let (mut hub, conn) = setup_and_hello(10);
-        let out = hub.unassign(NODE_A, SUB, UnassignReason::Revoked);
+        let out = hub.unassign(node_a(), SUB, UnassignReason::Revoked);
         assert!(matches!(out[0].1, Message::Unassign(_)));
 
         let out = hub.handle(conn, report(EPOCH, SUB, 1, 1), T0 + 1);
@@ -1324,23 +1328,23 @@ mod tests {
     #[test]
     fn reconnect_replaces_the_old_session_without_losing_the_new_one() {
         let mut hub = setup(10);
-        hub.assign(NODE_A, SUB, T0).unwrap();
+        hub.assign(node_a(), SUB, T0).unwrap();
         let conn1 = hub.connect();
-        let _ = hub.handle(conn1, hello(NODE_A, EPOCH), T0);
+        let _ = hub.handle(conn1, hello(node_a(), EPOCH), T0);
 
         let conn2 = hub.connect();
-        let out = hub.handle(conn2, hello(NODE_A, EPOCH + 1), T0 + 1);
+        let out = hub.handle(conn2, hello(node_a(), EPOCH + 1), T0 + 1);
         assert!(
             out.iter()
                 .any(|(c, m)| *c == conn1 && matches!(m, Message::Error(_)))
         );
-        assert_eq!(hub.connection_for(NODE_A), Some(conn2));
+        assert_eq!(hub.connection_for(node_a()), Some(conn2));
 
         let out = hub.handle(conn2, report(EPOCH + 1, SUB, 1, 100), T0 + 2);
         assert_eq!(snapshot_for(&out, conn2, SUB).unwrap().acked_report_seq, 1);
 
         hub.disconnect(conn1);
-        assert_eq!(hub.connection_for(NODE_A), Some(conn2));
+        assert_eq!(hub.connection_for(node_a()), Some(conn2));
         assert_eq!(hub.session_count(), 1);
     }
 
@@ -1379,10 +1383,10 @@ mod tests {
         .unwrap();
         hub.insert_empty_subscription(SUB).unwrap();
         hub.insert_empty_subscription(SUB + 1).unwrap();
-        hub.assign(NODE_A, SUB, T0).unwrap();
+        hub.assign(node_a(), SUB, T0).unwrap();
         assert!(matches!(
-            hub.assign(NODE_A, SUB + 1, T0),
-            Err(MasterError::TooManySubscriptions { node: NODE_A })
+            hub.assign(node_a(), SUB + 1, T0),
+            Err(MasterError::TooManySubscriptions { node }) if node == node_a()
         ));
     }
 }
@@ -1391,6 +1395,10 @@ mod tests {
 mod clock_tests {
     use super::*;
     use crate::protocol::ReportEntry;
+
+    fn node_a() -> NodeId {
+        NodeId::from(1u128)
+    }
 
     #[test]
     fn backwards_clock_steps_are_clamped() {
@@ -1409,13 +1417,13 @@ mod clock_tests {
             1_800_000_000,
         )
         .unwrap();
-        hub.assign(1, 42, 1_800_000_000).unwrap();
+        hub.assign(node_a(), 42, 1_800_000_000).unwrap();
         let conn = hub.connect();
         let _ = hub.handle(
             conn,
             Message::Hello(Hello {
                 protocol_version: PROTOCOL_VERSION,
-                node_id: 1,
+                node_id: node_a(),
                 epoch: 7,
                 software_version: "test".into(),
                 auth_token: "test-token".into(),

@@ -1,4 +1,4 @@
-# sheed control protocol — v3
+# sheed control protocol — v4
 
 Status: **implemented in `crates/sheed-control`**. This document is normative
 for the node↔master control stream. Billing semantics remain in
@@ -17,7 +17,9 @@ WireGuard/VLESS credentials or user traffic.
   are both suitable. The framing and state machine are transport-agnostic.
 * The transport must authenticate the node (mTLS or a bearer token) and bind
   the connection to a `node_id`. That layer is not part of this crate yet.
-* Messages are versioned by `Hello`/`Welcome` (`PROTOCOL_VERSION = 3`). An
+* `NodeId` is a machine-appointed ULID (26 Crockford Base32 characters), not a
+  human-chosen integer. Node and panel ids are never numeric.
+* Messages are versioned by `Hello`/`Welcome` (`PROTOCOL_VERSION = 4`). An
   incompatible schema change bumps the version.
 
 ---

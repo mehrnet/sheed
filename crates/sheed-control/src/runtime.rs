@@ -198,7 +198,7 @@ mod tests {
     }
 
     fn config() -> NodeConfig {
-        let mut config = NodeConfig::new(1);
+        let mut config = NodeConfig::new(sheed_id::Id::from(1u128));
         config.report_interval_ms = 100;
         config.heartbeat_interval_ms = 1_000;
         config.tick_interval_ms = 10;
@@ -246,7 +246,7 @@ mod tests {
         let Message::Hello(hello) = hello else {
             panic!("expected Hello, got {hello:?}");
         };
-        assert_eq!(hello.node_id, 1);
+        assert_eq!(hello.node_id, sheed_id::Id::from(1u128));
         assert_eq!(hello.epoch, 7);
         assert_eq!(hello.protocol_version, PROTOCOL_VERSION);
 
@@ -254,7 +254,7 @@ mod tests {
             &mut master_side,
             &Message::Welcome(Welcome {
                 protocol_version: PROTOCOL_VERSION,
-                node_id: 1,
+                node_id: sheed_id::Id::from(1u128),
                 epoch: 7,
                 master_time: 1_800_000_000,
                 report_interval_ms: 100,

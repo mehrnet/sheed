@@ -5,7 +5,7 @@ use std::time::Duration;
 use muv::MasterKey;
 use sheed_billing::{Amount, GB, Package};
 use sheed_control::{
-    ConnectionId, Drain, DrainReason, Hello, MAX_FRAME_BYTES, MasterConfig, Message,
+    ConnectionId, Drain, DrainReason, Hello, MAX_FRAME_BYTES, MasterConfig, Message, NodeId,
     PROTOCOL_VERSION, Report, ReportEntry, Snapshot, read_message, write_message,
 };
 use sheed_master::{MasterService, server};
@@ -40,7 +40,7 @@ fn config() -> MasterConfig {
     }
 }
 
-fn hello(node_id: u64, epoch: u64) -> Message {
+fn hello(node_id: NodeId, epoch: u64) -> Message {
     Message::Hello(Hello {
         protocol_version: PROTOCOL_VERSION,
         node_id,
@@ -65,7 +65,7 @@ async fn service(pool: sqlx::PgPool) -> MasterService {
     let mut service = MasterService::with_store(PgStore::from_pool(pool), key(), config());
     service.insert_empty_subscription(SUB, T0).await.unwrap();
     service.activate(SUB, quota(10, 720), T0).await.unwrap();
-    service.assign(1, SUB, T0).await.unwrap();
+    service.assign(NodeId::from(1u128), SUB, T0).await.unwrap();
     service
 }
 
@@ -97,7 +97,7 @@ async fn a_node_gets_its_assignment_and_report_ack_over_a_stream(pool: sqlx::PgP
     let (mut client, server_side) = tokio::io::duplex(64 * 1024);
     let connection = tokio::spawn(server::serve_connection(server_side, handle));
 
-    write_message(&mut client, &hello(1, 7), MAX_FRAME_BYTES)
+    write_message(&mut client, &hello(NodeId::from(1u128), 7), MAX_FRAME_BYTES)
         .await
         .unwrap();
     let snapshot = read_until_snapshot(&mut client, |_| true).await;
@@ -119,7 +119,7 @@ async fn a_node_gets_its_assignment_and_report_ack_over_a_stream(pool: sqlx::PgP
 #[sqlx::test(migrations = "../sheed-store/migrations")]
 async fn a_report_is_broadcast_to_the_other_assigned_node(pool: sqlx::PgPool) {
     let mut service = service(pool).await;
-    service.assign(2, SUB, T0).await.unwrap();
+    service.assign(NodeId::from(2u128), SUB, T0).await.unwrap();
     let (handle, actor) = server::spawn(service).await.unwrap();
 
     let (mut first, first_server) = tokio::io::duplex(64 * 1024);
@@ -127,11 +127,11 @@ async fn a_report_is_broadcast_to_the_other_assigned_node(pool: sqlx::PgPool) {
     let first_task = tokio::spawn(server::serve_connection(first_server, handle.clone()));
     let second_task = tokio::spawn(server::serve_connection(second_server, handle));
 
-    write_message(&mut first, &hello(1, 7), MAX_FRAME_BYTES)
+    write_message(&mut first, &hello(NodeId::from(1u128), 7), MAX_FRAME_BYTES)
         .await
         .unwrap();
     let first_initial = read_until_snapshot(&mut first, |_| true).await;
-    write_message(&mut second, &hello(2, 8), MAX_FRAME_BYTES)
+    write_message(&mut second, &hello(NodeId::from(2u128), 8), MAX_FRAME_BYTES)
         .await
         .unwrap();
     let second_initial = read_until_snapshot(&mut second, |_| true).await;
@@ -181,7 +181,10 @@ async fn a_second_process_receives_the_notification(pool: sqlx::PgPool) {
     assert!(out.is_empty()); // green has no connected sessions yet
 
     let conn: ConnectionId = green.connect();
-    let out = green.handle(conn, hello(1, 9), T0 + 2).await.unwrap();
+    let out = green
+        .handle(conn, hello(NodeId::from(1u128), 9), T0 + 2)
+        .await
+        .unwrap();
     let snapshot = out
         .iter()
         .find_map(|(_, message)| match message {
@@ -222,7 +225,7 @@ async fn drain_notifies_the_node_and_the_actor_finishes(pool: sqlx::PgPool) {
     let (mut client, server_side) = tokio::io::duplex(64 * 1024);
     let connection = tokio::spawn(server::serve_connection(server_side, handle.clone()));
 
-    write_message(&mut client, &hello(1, 7), MAX_FRAME_BYTES)
+    write_message(&mut client, &hello(NodeId::from(1u128), 7), MAX_FRAME_BYTES)
         .await
         .unwrap();
     let _ = read_until_snapshot(&mut client, |_| true).await;
@@ -292,7 +295,7 @@ async fn drain_deadline_forces_a_stuck_connection_to_finish(pool: sqlx::PgPool) 
     let (mut client, server_side) = tokio::io::duplex(64 * 1024);
     let connection = tokio::spawn(server::serve_connection(server_side, handle.clone()));
 
-    write_message(&mut client, &hello(1, 7), MAX_FRAME_BYTES)
+    write_message(&mut client, &hello(NodeId::from(1u128), 7), MAX_FRAME_BYTES)
         .await
         .unwrap();
     let _ = read_until_snapshot(&mut client, |_| true).await;
@@ -329,7 +332,7 @@ async fn tcp_listener_shuts_down_gracefully(pool: sqlx::PgPool) {
     ));
 
     let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
-    write_message(&mut client, &hello(1, 7), MAX_FRAME_BYTES)
+    write_message(&mut client, &hello(NodeId::from(1u128), 7), MAX_FRAME_BYTES)
         .await
         .unwrap();
     let _ = read_until_snapshot(&mut client, |_| true).await;

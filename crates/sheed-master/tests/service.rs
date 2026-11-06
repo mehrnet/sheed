@@ -5,15 +5,22 @@ use std::time::Duration;
 use muv::MasterKey;
 use sheed_billing::{Amount, GB, Package, Schedule};
 use sheed_control::{
-    Assign, ConnectionId, ErrorCode, Hello, MasterConfig, Message, PROTOCOL_VERSION, Report,
-    ReportEntry, Snapshot,
+    Assign, ConnectionId, ErrorCode, Hello, MasterConfig, Message, NodeId, PROTOCOL_VERSION,
+    Report, ReportEntry, Snapshot,
 };
 use sheed_master::{MasterService, PeerIdentity, ServiceEvent};
 use sheed_store::{PgStore, RedeemOutcome, RedeemTarget};
 
 const T0: u64 = 1_800_000_000;
-const NODE_A: u64 = 1;
-const NODE_B: u64 = 2;
+fn node_a() -> NodeId {
+    NodeId::from(1u128)
+}
+fn node_b() -> NodeId {
+    NodeId::from(2u128)
+}
+fn node_c() -> NodeId {
+    NodeId::from(7u128)
+}
 const EPOCH_A: u64 = 7;
 const EPOCH_B: u64 = 8;
 const SUB: u64 = 42;
@@ -82,7 +89,7 @@ fn token(
     muv::issue(key, &payload).unwrap()
 }
 
-fn hello_token(node_id: u64, epoch: u64, token: &str) -> Message {
+fn hello_token(node_id: NodeId, epoch: u64, token: &str) -> Message {
     Message::Hello(Hello {
         protocol_version: PROTOCOL_VERSION,
         node_id,
@@ -92,7 +99,7 @@ fn hello_token(node_id: u64, epoch: u64, token: &str) -> Message {
     })
 }
 
-fn hello(node_id: u64, epoch: u64) -> Message {
+fn hello(node_id: NodeId, epoch: u64) -> Message {
     hello_token(node_id, epoch, "test-token")
 }
 
@@ -124,7 +131,7 @@ fn snapshot_for(out: &[(ConnectionId, Message)], conn: ConnectionId) -> Option<S
 async fn bootstrap(service: &mut MasterService, package: Package) {
     service.insert_empty_subscription(SUB, T0).await.unwrap();
     service.activate(SUB, package, T0).await.unwrap();
-    service.assign(NODE_A, SUB, T0).await.unwrap();
+    service.assign(node_a(), SUB, T0).await.unwrap();
 }
 
 #[sqlx::test(migrations = "../sheed-store/migrations")]
@@ -135,7 +142,7 @@ async fn a_report_is_durable_across_service_restart(pool: sqlx::PgPool) {
 
     let conn = service.connect();
     let out = service
-        .handle(conn, hello(NODE_A, EPOCH_A), T0)
+        .handle(conn, hello(node_a(), EPOCH_A), T0)
         .await
         .unwrap();
     assert!(out.iter().any(|(_, message)| matches!(
@@ -174,7 +181,7 @@ async fn a_report_is_durable_across_service_restart(pool: sqlx::PgPool) {
 
     let conn = service.connect();
     let out = service
-        .handle(conn, hello(NODE_A, EPOCH_B), T0 + 2)
+        .handle(conn, hello(node_a(), EPOCH_B), T0 + 2)
         .await
         .unwrap();
     let snapshot = snapshot_for(&out, conn).unwrap();
@@ -191,10 +198,10 @@ async fn a_window_tick_is_durable(pool: sqlx::PgPool) {
         let mut service = make_service(pool.clone(), key.clone());
         service.insert_empty_subscription(SUB, T0).await.unwrap();
         service.activate(SUB, nightly(10, 720), T0).await.unwrap();
-        service.assign(NODE_A, SUB, T0).await.unwrap();
+        service.assign(node_a(), SUB, T0).await.unwrap();
         let conn = service.connect();
         let out = service
-            .handle(conn, hello(NODE_A, EPOCH_A), T0)
+            .handle(conn, hello(node_a(), EPOCH_A), T0)
             .await
             .unwrap();
         assert!(!snapshot_for(&out, conn).unwrap().enabled);
@@ -217,7 +224,7 @@ async fn a_window_tick_is_durable(pool: sqlx::PgPool) {
 
     let conn = service.connect();
     let out = service
-        .handle(conn, hello(NODE_A, EPOCH_B), open + 1)
+        .handle(conn, hello(node_a(), EPOCH_B), open + 1)
         .await
         .unwrap();
     let snapshot = snapshot_for(&out, conn).unwrap();
@@ -239,12 +246,12 @@ async fn redemption_updates_store_and_broadcasts(pool: sqlx::PgPool) {
     assert!(messages.is_empty());
 
     service
-        .assign(NODE_A, result.subscription_id, T0)
+        .assign(node_a(), result.subscription_id, T0)
         .await
         .unwrap();
     let conn = service.connect();
     let out = service
-        .handle(conn, hello(NODE_A, EPOCH_A), T0)
+        .handle(conn, hello(node_a(), EPOCH_A), T0)
         .await
         .unwrap();
     assert_eq!(snapshot_for(&out, conn).unwrap().remaining_bytes, 10 * GB);
@@ -281,18 +288,18 @@ async fn two_blue_green_services_converge_via_notifications(pool: sqlx::PgPool) 
 
     blue.insert_empty_subscription(SUB, T0).await.unwrap();
     blue.activate(SUB, quota(10, 720, 0), T0).await.unwrap();
-    blue.assign(NODE_A, SUB, T0).await.unwrap();
-    blue.assign(NODE_B, SUB, T0).await.unwrap();
+    blue.assign(node_a(), SUB, T0).await.unwrap();
+    blue.assign(node_b(), SUB, T0).await.unwrap();
 
     let mut listener = blue.store().listener().await.unwrap();
     let blue_conn = blue.connect();
     let green_conn = green.connect();
     let _ = blue
-        .handle(blue_conn, hello(NODE_A, EPOCH_A), T0)
+        .handle(blue_conn, hello(node_a(), EPOCH_A), T0)
         .await
         .unwrap();
     let green_initial = green
-        .handle(green_conn, hello(NODE_B, EPOCH_B), T0)
+        .handle(green_conn, hello(node_b(), EPOCH_B), T0)
         .await
         .unwrap();
     assert_eq!(
@@ -326,7 +333,7 @@ async fn assignments_survive_restart_and_unassign_persists(pool: sqlx::PgPool) {
         let mut service = make_service(pool.clone(), key.clone());
         bootstrap(&mut service, quota(10, 720, 0)).await;
         service
-            .unassign(NODE_A, SUB, sheed_control::UnassignReason::Revoked)
+            .unassign(node_a(), SUB, sheed_control::UnassignReason::Revoked)
             .await
             .unwrap();
     }
@@ -335,17 +342,17 @@ async fn assignments_survive_restart_and_unassign_persists(pool: sqlx::PgPool) {
     assert!(
         service
             .store()
-            .assignments_for(NODE_A)
+            .assignments_for(node_a())
             .await
             .unwrap()
             .is_empty()
     );
 
-    service.assign(NODE_A, SUB, T0 + 1).await.unwrap();
+    service.assign(node_a(), SUB, T0 + 1).await.unwrap();
     drop(service);
     let service = make_service(pool, key);
     assert_eq!(
-        service.store().assignments_for(NODE_A).await.unwrap(),
+        service.store().assignments_for(node_a()).await.unwrap(),
         vec![SUB]
     );
 }
@@ -387,21 +394,21 @@ async fn a_reconnected_node_replaces_its_old_session(pool: sqlx::PgPool) {
     bootstrap(&mut service, quota(10, 720, 0)).await;
     let first = service.connect();
     let _ = service
-        .handle(first, hello(NODE_A, EPOCH_A), T0)
+        .handle(first, hello(node_a(), EPOCH_A), T0)
         .await
         .unwrap();
     let second = service.connect();
     let out = service
-        .handle(second, hello(NODE_A, EPOCH_B), T0 + 1)
+        .handle(second, hello(node_a(), EPOCH_B), T0 + 1)
         .await
         .unwrap();
     assert!(
         out.iter()
             .any(|(target, message)| *target == first && matches!(message, Message::Error(_)))
     );
-    assert_eq!(service.connection_for(NODE_A), Some(second));
+    assert_eq!(service.connection_for(node_a()), Some(second));
     service.disconnect(first);
-    assert_eq!(service.connection_for(NODE_A), Some(second));
+    assert_eq!(service.connection_for(node_a()), Some(second));
 }
 
 #[sqlx::test(migrations = "../sheed-store/migrations")]
@@ -410,14 +417,14 @@ async fn node_authentication_binds_certificate_and_token(pool: sqlx::PgPool) {
     let store = PgStore::from_pool(pool);
     let fingerprint = [7u8; 32];
     store
-        .upsert_node(7, "secret", fingerprint, T0)
+        .upsert_node(node_c(), "secret", fingerprint, T0)
         .await
         .unwrap();
     let mut service = MasterService::with_store(store.clone(), key, auth_config());
 
     let conn = service.connect_peer(PeerIdentity::Certificate(fingerprint));
     let out = service
-        .handle(conn, hello_token(7, EPOCH_A, "secret"), T0)
+        .handle(conn, hello_token(node_c(), EPOCH_A, "secret"), T0)
         .await
         .unwrap();
     assert!(
@@ -427,7 +434,7 @@ async fn node_authentication_binds_certificate_and_token(pool: sqlx::PgPool) {
 
     let conn = service.connect_peer(PeerIdentity::Certificate(fingerprint));
     let out = service
-        .handle(conn, hello_token(7, EPOCH_B, "wrong"), T0 + 1)
+        .handle(conn, hello_token(node_c(), EPOCH_B, "wrong"), T0 + 1)
         .await
         .unwrap();
     assert!(out.iter().any(|(_, message)| matches!(
@@ -437,7 +444,7 @@ async fn node_authentication_binds_certificate_and_token(pool: sqlx::PgPool) {
 
     let conn = service.connect();
     let out = service
-        .handle(conn, hello_token(7, EPOCH_B, "secret"), T0 + 2)
+        .handle(conn, hello_token(node_c(), EPOCH_B, "secret"), T0 + 2)
         .await
         .unwrap();
     assert!(out.iter().any(|(_, message)| matches!(
@@ -445,10 +452,10 @@ async fn node_authentication_binds_certificate_and_token(pool: sqlx::PgPool) {
         Message::Error(error) if error.code == ErrorCode::Unauthorized
     )));
 
-    store.set_node_revoked(7, true).await.unwrap();
+    store.set_node_revoked(node_c(), true).await.unwrap();
     let conn = service.connect_peer(PeerIdentity::Certificate(fingerprint));
     let out = service
-        .handle(conn, hello_token(7, EPOCH_B, "secret"), T0 + 3)
+        .handle(conn, hello_token(node_c(), EPOCH_B, "secret"), T0 + 3)
         .await
         .unwrap();
     assert!(out.iter().any(|(_, message)| matches!(

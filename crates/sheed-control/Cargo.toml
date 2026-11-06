@@ -7,6 +7,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+sheed-id = { path = "../sheed-id" }
 sheed-billing = { path = "../sheed-billing" }
 postcard = { workspace = true }
 serde = { workspace = true }

@@ -38,7 +38,7 @@ Migration `0002_nodes.sql`:
 
 ```sql
 nodes(
-    id BIGINT PRIMARY KEY,
+    id TEXT PRIMARY KEY,             -- machine-appointed ULID
     token_hash BYTEA NOT NULL CHECK (octet_length(token_hash) = 32),
     cert_fingerprint BYTEA NOT NULL CHECK (octet_length(cert_fingerprint) = 32),
     revoked BOOLEAN NOT NULL DEFAULT FALSE,
@@ -77,7 +77,8 @@ with `ErrorCode::Unauthorized` and never registers the session.
 
 3. **For each node**:
    * generate a high-entropy token with the operator's CSPRNG;
-   * issue a client certificate (`ca.issue_client(node_id)?`);
+   * issue a client certificate for the node's machine-appointed ULID
+     (`ca.issue_client(node_id)?`);
    * store the node record with the token and `client.fingerprint`;
    * deliver the token, client cert/key, and **CA certificate** to the node.
 
@@ -131,7 +132,7 @@ the raw token or private keys.
 
 1. TLS handshake: the client cert must chain to the configured node CA.
 2. The master computes `SHA-256(leaf DER)`.
-3. `Hello` arrives with `auth_token` and `node_id` (protocol v3).
+3. `Hello` arrives with `auth_token` and `node_id` (protocol v4). The node id is a machine-appointed ULID.
 4. The store checks:
    * node exists;
    * not revoked;

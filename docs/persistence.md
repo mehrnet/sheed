@@ -58,7 +58,7 @@ CREATE INDEX subscriptions_next_event
     ON subscriptions (next_event_at) WHERE next_event_at IS NOT NULL;
 
 assignments(
-    node_id BIGINT NOT NULL,
+    node_id TEXT NOT NULL,          -- machine-appointed ULID
     subscription_id BIGINT NOT NULL REFERENCES subscriptions(id) ON DELETE CASCADE,
     PRIMARY KEY (node_id, subscription_id)
 );
@@ -75,7 +75,7 @@ redemptions(
 CREATE SEQUENCE subscription_id_seq;
 
 nodes(
-    id BIGINT PRIMARY KEY,
+    id TEXT PRIMARY KEY,             -- machine-appointed ULID
     token_hash BYTEA NOT NULL,       -- SHA-256(token)
     cert_fingerprint BYTEA NOT NULL, -- SHA-256(client leaf DER)
     revoked BOOLEAN NOT NULL DEFAULT FALSE,

@@ -5,14 +5,16 @@ use std::collections::{BTreeMap, VecDeque};
 
 use sheed_billing::{Amount, GB, Package, Schedule, ThrottlePolicy, ThrottleTier};
 use sheed_control::{
-    ConnectionId, MasterConfig, MasterHub, Message, Meter, NodeConfig, NodeSession, Snapshot,
-    ThrottleSink,
+    ConnectionId, MasterConfig, MasterHub, Message, Meter, NodeConfig, NodeId, NodeSession,
+    Snapshot, ThrottleSink,
 };
 
 const T0: u64 = 1_800_000_000;
 const T0_MS: u64 = T0 * 1000;
 const SUB: u64 = 42;
-const NODE: u64 = 1;
+fn node() -> NodeId {
+    NodeId::from(1u128)
+}
 const EPOCH: u64 = 7;
 
 #[derive(Default)]
@@ -88,7 +90,7 @@ fn policy() -> ThrottlePolicy {
 }
 
 fn node_config() -> NodeConfig {
-    let mut config = NodeConfig::new(NODE);
+    let mut config = NodeConfig::new(node());
     config.report_interval_ms = 1_000;
     config.heartbeat_interval_ms = 5_000;
     config.tick_interval_ms = 100;
@@ -131,7 +133,7 @@ fn setup(package: Package) -> (MasterHub, ConnectionId, NodeSession, FakeMeter, 
     .unwrap();
     hub.insert_empty_subscription(SUB).unwrap();
     hub.activate(SUB, package, T0).unwrap();
-    hub.assign(NODE, SUB, T0).unwrap();
+    hub.assign(node(), SUB, T0).unwrap();
     let conn = hub.connect();
     let mut node = NodeSession::new(node_config(), EPOCH).unwrap();
     let mut meter = FakeMeter::default();

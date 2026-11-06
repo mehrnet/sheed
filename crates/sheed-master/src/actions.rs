@@ -294,9 +294,9 @@ pub fn specs() -> Vec<ActionSpec> {
             "subscriptions",
             vec!["subscriptions.write".into()],
             vec![
-                Field::new("node_id", "Node ID", FieldKind::Integer)
+                Field::new("node_id", "Node ID", FieldKind::String)
                     .required()
-                    .min(0),
+                    .description("Machine-appointed 26-character node ULID."),
                 sub_id(),
             ],
         ),
@@ -307,9 +307,9 @@ pub fn specs() -> Vec<ActionSpec> {
             "subscriptions",
             vec!["subscriptions.write".into()],
             vec![
-                Field::new("node_id", "Node ID", FieldKind::Integer)
+                Field::new("node_id", "Node ID", FieldKind::String)
                     .required()
-                    .min(0),
+                    .description("Machine-appointed 26-character node ULID."),
                 sub_id(),
             ],
         )
@@ -354,9 +354,9 @@ pub fn specs() -> Vec<ActionSpec> {
             "nodes",
             vec!["nodes.write".into()],
             vec![
-                Field::new("node_id", "Node ID", FieldKind::Integer)
+                Field::new("node_id", "Node ID", FieldKind::String)
                     .required()
-                    .min(0),
+                    .description("Machine-appointed 26-character node ULID."),
                 Field::new("token", "Node token", FieldKind::Secret).required(),
                 Field::new(
                     "cert_fingerprint",
@@ -379,9 +379,9 @@ pub fn specs() -> Vec<ActionSpec> {
             "nodes",
             vec!["nodes.write".into()],
             vec![
-                Field::new("node_id", "Node ID", FieldKind::Integer)
+                Field::new("node_id", "Node ID", FieldKind::String)
                     .required()
-                    .min(0),
+                    .description("Machine-appointed 26-character node ULID."),
                 Field::new("revoked", "Revoked", FieldKind::Boolean).default_value(true),
             ],
         )
@@ -721,7 +721,7 @@ async fn set_devices(
 }
 
 async fn assign(state: &ApiState, input: &Map<String, Value>) -> Result<Value, ActionError> {
-    let node_id = get_u64(input, "node_id")?;
+    let node_id = get_id(input, "node_id")?;
     let subscription_id = get_u64(input, "subscription_id")?;
     if state
         .store
@@ -747,7 +747,7 @@ async fn assign(state: &ApiState, input: &Map<String, Value>) -> Result<Value, A
 }
 
 async fn unassign(state: &ApiState, input: &Map<String, Value>) -> Result<Value, ActionError> {
-    let node_id = get_u64(input, "node_id")?;
+    let node_id = get_id(input, "node_id")?;
     let subscription_id = get_u64(input, "subscription_id")?;
     let removed = state
         .store
@@ -805,7 +805,7 @@ async fn list_nodes(state: &ApiState) -> Result<Value, ActionError> {
     let nodes = state.store.list_nodes().await.map_err(store_error)?;
     Ok(json!({
         "nodes": nodes.into_iter().map(|node| json!({
-            "node_id": node.id,
+            "node_id": node.id.to_string(),
             "revoked": node.revoked,
             "created_at": node.created_at,
             "last_seen_at": node.last_seen_at,
@@ -819,7 +819,7 @@ async fn provision_node(
     input: &Map<String, Value>,
     now: u64,
 ) -> Result<Value, ActionError> {
-    let node_id = get_u64(input, "node_id")?;
+    let node_id = get_id(input, "node_id")?;
     let token = get_str(input, "token")?;
     let fingerprint_hex = get_str(input, "cert_fingerprint")?;
     let bytes = hex::decode(fingerprint_hex)
@@ -836,7 +836,7 @@ async fn provision_node(
 }
 
 async fn revoke_node(state: &ApiState, input: &Map<String, Value>) -> Result<Value, ActionError> {
-    let node_id = get_u64(input, "node_id")?;
+    let node_id = get_id(input, "node_id")?;
     let revoked = input
         .get("revoked")
         .and_then(Value::as_bool)
@@ -921,6 +921,18 @@ fn get_str<'a>(input: &'a Map<String, Value>, name: &str) -> Result<&'a str, Act
         .get(name)
         .and_then(Value::as_str)
         .ok_or_else(|| ActionError::bad_request(format!("`{name}` is required")))
+}
+
+fn get_id(input: &Map<String, Value>, name: &str) -> Result<sheed_id::Id, ActionError> {
+    let value = input
+        .get(name)
+        .and_then(Value::as_str)
+        .ok_or_else(|| ActionError::bad_request(format!("`{name}` is required")))?;
+    sheed_id::parse(value).map_err(|_| {
+        ActionError::bad_request(format!(
+            "`{name}` must be a 26-character machine-appointed ULID"
+        ))
+    })
 }
 
 fn get_u64(input: &Map<String, Value>, name: &str) -> Result<u64, ActionError> {

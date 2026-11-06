@@ -8,6 +8,7 @@ rust-version.workspace = true
 
 [dependencies]
 muv = { path = "../muv" }
+sheed-id = { path = "../sheed-id" }
 sheed-billing = { path = "../sheed-billing" }
 postcard = { workspace = true }
 argon2 = "0.5"

@@ -3,7 +3,7 @@
 use proptest::prelude::*;
 use sheed_control::protocol::{
     Assign, Drain, DrainReason, ErrorCode, ErrorMessage, Heartbeat, HeartbeatAck, Hello,
-    MAX_REPORTS_PER_MESSAGE, Message, ProtocolError, Report, ReportEntry, Resync, Snapshot,
+    MAX_REPORTS_PER_MESSAGE, Message, NodeId, ProtocolError, Report, ReportEntry, Resync, Snapshot,
     Unassign, UnassignReason, Welcome, decode, encode,
 };
 
@@ -42,6 +42,10 @@ fn arb_reason() -> impl Strategy<Value = UnassignReason> {
     ]
 }
 
+fn arb_node_id() -> impl Strategy<Value = NodeId> {
+    any::<u128>().prop_map(NodeId::from)
+}
+
 fn arb_entry() -> impl Strategy<Value = ReportEntry> {
     (any::<u64>(), any::<u64>(), any::<u64>()).prop_map(|(subscription_id, seq, bytes)| {
         ReportEntry {
@@ -56,7 +60,7 @@ fn arb_message() -> impl Strategy<Value = Message> {
     prop_oneof![
         (
             any::<u16>(),
-            any::<u64>(),
+            arb_node_id(),
             any::<u64>(),
             arb_string(),
             arb_string()
@@ -74,7 +78,7 @@ fn arb_message() -> impl Strategy<Value = Message> {
             ),
         (
             any::<u16>(),
-            any::<u64>(),
+            arb_node_id(),
             any::<u64>(),
             any::<u64>(),
             any::<u32>(),

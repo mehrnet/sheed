@@ -92,7 +92,10 @@ impl GeneratedCa {
         self.issue(params)
     }
 
-    pub fn issue_client(&self, node_id: u64) -> Result<GeneratedCert, TransportError> {
+    pub fn issue_client(
+        &self,
+        node_id: impl core::fmt::Display,
+    ) -> Result<GeneratedCert, TransportError> {
         let mut params = CertificateParams::new(Vec::<String>::new()).map_err(cert_error)?;
         params
             .distinguished_name

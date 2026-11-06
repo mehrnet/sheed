@@ -124,9 +124,9 @@ enum Command {
 
     /// Issue a node client certificate from this instance's local CA.
     NodeCert {
-        /// Node id to embed in the certificate.
+        /// Machine-appointed node id (26-character ULID) to embed in the certificate.
         #[arg(long)]
-        node_id: u64,
+        node_id: String,
         /// Output directory (default: certs/issued/node-<id>).
         #[arg(long, value_name = "DIR")]
         output: Option<PathBuf>,
@@ -230,6 +230,9 @@ async fn run() -> Result<()> {
             )?;
             println!("initialized {}", report.root.display());
             println!("  config:     {}", report.config_path.display());
+            if let Some(id) = report.instance_id {
+                println!("  instance id: {id}");
+            }
             println!(
                 "  master key: {} ({})",
                 report.key_path.display(),
@@ -314,7 +317,7 @@ async fn run() -> Result<()> {
             ca_key,
         } => {
             let instance = instance.require_config()?;
-            issue_node_cert(&instance, node_id, output, ca, ca_key)?;
+            issue_node_cert(&instance, &node_id, output, ca, ca_key)?;
         }
         Command::Logout => {
             let path = instance.token_path();
@@ -363,11 +366,13 @@ async fn run() -> Result<()> {
 
 fn issue_node_cert(
     instance: &Instance,
-    node_id: u64,
+    node_id: &str,
     output: Option<PathBuf>,
     ca: Option<PathBuf>,
     ca_key: Option<PathBuf>,
 ) -> Result<()> {
+    let node_id = sheed_id::parse(node_id)
+        .context("node id must be a machine-appointed 26-character ULID")?;
     let ca_path = ca
         .map(|path| config::resolve(&instance.root, &path.to_string_lossy()))
         .unwrap_or_else(|| instance.certs_dir().join("ca.crt"));
@@ -409,9 +414,10 @@ fn issue_node_cert(
     println!("  fingerprint: {}", hex::encode(cert.fingerprint));
     println!();
     println!("next on the node:");
-    println!("  sheed-node -C <node-dir> init --id {node_id} --control tls://<panel>:54331 \\");
+    println!("  # the node config already contains id {node_id}; no --id is passed");
+    println!("  sheed-node -C <node-dir> init --control tls://<panel>:54331 \\");
     println!(
-        "    --ca {} --cert {} --key {} --token <node-token>",
+        "    --ca {} --cert {} --key {}",
         ca_out.display(),
         cert_path.display(),
         node_key_path.display()
@@ -452,6 +458,7 @@ fn print_config(instance: &Instance, json: bool) -> Result<()> {
         "root": instance.root.display().to_string(),
         "config": instance.config_path.display().to_string(),
         "name": instance.config.instance.name.clone(),
+        "id": instance.config.instance.id.map(|id| id.to_string()),
         "api_url": instance.api_url(),
         "api_listen": instance.config.api.listen.clone(),
         "control_listen": instance.config.control.listen.clone(),
@@ -472,6 +479,15 @@ fn print_config(instance: &Instance, json: bool) -> Result<()> {
         println!("root:      {}", instance.root.display());
         println!("config:    {}", instance.config_path.display());
         println!("name:      {}", instance.config.instance.name);
+        println!(
+            "id:        {}",
+            instance
+                .config
+                .instance
+                .id
+                .map(|id| id.to_string())
+                .unwrap_or_else(|| "<missing>".to_owned())
+        );
         println!(
             "api:       {} (listen {})",
             instance.api_url(),

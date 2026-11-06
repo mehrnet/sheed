@@ -196,6 +196,8 @@ state to `409`, and a detached control server to `503`.
 
 ### 4.1 Action catalog
 
+Infrastructure identifiers (`node_id`) are machine-appointed ULIDs: 26-character strings. The panel never accepts a human-chosen numeric node id.
+
 | Action | Permissions | Fields | Notes |
 |---|---|---|---|
 | `server.status` | `system.read` | — | Lifecycle, DB reachability, counts, version. Safe. |
@@ -207,12 +209,12 @@ state to `409`, and a detached control server to `503`.
 | `subscriptions.credit` | `subscriptions.write` | `subscription_id`, `centi` (≥1), `note` | Immediate balance change. |
 | `subscriptions.burn` | `subscriptions.write` | `subscription_id`, `package_id` | Danger; forfeits the package. |
 | `subscriptions.set_devices` | `subscriptions.write` | `subscription_id`, `devices` | Active device count. |
-| `subscriptions.assign` | `subscriptions.write` | `node_id`, `subscription_id` | Idempotent. Missing subscription is `404`. |
-| `subscriptions.unassign` | `subscriptions.write` | `node_id`, `subscription_id` | Returns `unassigned: true/false`. |
+| `subscriptions.assign` | `subscriptions.write` | `node_id` (ULID), `subscription_id` | Idempotent. Missing subscription is `404`. |
+| `subscriptions.unassign` | `subscriptions.write` | `node_id` (ULID), `subscription_id` | Returns `unassigned: true/false`. |
 | `vouchers.redeem` | `vouchers.write` | `token` (secret), `target` (`bootstrap`/`topup`), `subscription_id` for top-up | Atomic and single-use. |
 | `nodes.list` | `nodes.read` | — | Safe. |
-| `nodes.provision` | `nodes.write` | `node_id`, `token` (secret), `cert_fingerprint` (64 hex) | Rotates token/cert and clears revocation. |
-| `nodes.revoke` | `nodes.write` | `node_id`, `revoked` (default true) | Danger. Missing node is `404`. |
+| `nodes.provision` | `nodes.write` | `node_id` (ULID), `token` (secret), `cert_fingerprint` (64 hex) | Rotates token/cert and clears revocation. |
+| `nodes.revoke` | `nodes.write` | `node_id` (ULID), `revoked` (default true) | Danger. Missing node is `404`. |
 | `nodes.drain` | `nodes.write`, `system.write` | `deadline_seconds` (default 30, 1–3600), `reason` (`upgrade`/`shutdown`/`maintenance`) | Danger. `503` if no control server is attached. |
 | `access.token.create` | `auth.write` | `name` (default `cli`) | Raw token is shown once. |
 
@@ -300,7 +302,7 @@ sheed -C /tmp/sheed1 run subscriptions.credit \
 
 # Or send a full JSON object.
 sheed -C /tmp/sheed1 run nodes.provision --json \
-  '{"node_id":5,"token":"...","cert_fingerprint":"..."}' --yes
+  '{"node_id":"01J...","token":"...","cert_fingerprint":"..."}' --yes
 
 # Remote instance, authenticating per command.
 sheed --api-url https://panel.example.com \

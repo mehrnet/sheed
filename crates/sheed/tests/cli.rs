@@ -41,6 +41,7 @@ fn init_and_config_are_directory_scoped() {
     assert!(output.status.success());
     let config: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(config["name"], "one");
+    assert_eq!(config["id"].as_str().unwrap().len(), 26);
     assert_eq!(config["root"], root.to_str().unwrap());
     assert_eq!(config["api_listen"], "127.0.0.1:54330");
     assert!(
@@ -137,13 +138,13 @@ fn node_cert_issues_a_client_certificate_and_fingerprint() {
             root.to_str().unwrap(),
             "node-cert",
             "--node-id",
-            "5",
+            "01ARZ3NDEKTSV4RRFFQ69G5FAV",
             "--output",
             certs.to_str().unwrap(),
         ])
         .assert()
         .success()
-        .stdout(predicate::str::contains("issued node 5 certificate"))
+        .stdout(predicate::str::contains("issued node"))
         .stdout(predicate::str::contains("fingerprint:"));
 
     assert!(certs.join("node.crt").is_file());

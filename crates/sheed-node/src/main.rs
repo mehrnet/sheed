@@ -47,9 +47,6 @@ enum Command {
         /// Node name (default: the directory name).
         #[arg(long)]
         name: Option<String>,
-        /// Node id assigned by the panel.
-        #[arg(long)]
-        id: Option<u64>,
         /// Panel control endpoint, for example tls://panel.example:54331.
         #[arg(long, value_name = "URL")]
         control: Option<String>,
@@ -104,7 +101,6 @@ async fn run() -> Result<()> {
     match cli.command {
         Command::Init {
             name,
-            id,
             control,
             server_name,
             token,
@@ -118,7 +114,6 @@ async fn run() -> Result<()> {
                 instance,
                 InitOptions {
                     name,
-                    id,
                     control,
                     server_name,
                     token,
@@ -131,6 +126,9 @@ async fn run() -> Result<()> {
             )?;
             println!("initialized {}", report.root.display());
             println!("  config: {}", report.config_path.display());
+            if let Some(id) = report.node_id {
+                println!("  id:     {id}");
+            }
             println!("  token:  {}", report.token_path.display());
             println!("  panel:  {}", report.control);
             if let Some(fingerprint) = &report.fingerprint {

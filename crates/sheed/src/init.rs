@@ -22,6 +22,7 @@ pub struct InitReport {
     pub key_path: PathBuf,
     pub token_path: PathBuf,
     pub database_url: String,
+    pub instance_id: Option<sheed_id::Id>,
     pub created_config: bool,
     pub created_key: bool,
     pub generated_certs: bool,
@@ -49,6 +50,9 @@ pub fn init(mut instance: Instance, options: InitOptions) -> Result<InitReport> 
         }
     } else if let Some(name) = options.name {
         instance.config.instance.name = name;
+    }
+    if instance.config.instance.id.is_none() {
+        instance.config.instance.id = Some(sheed_id::new());
     }
 
     if let Some(url) = options.database_url.clone() {
@@ -81,6 +85,7 @@ pub fn init(mut instance: Instance, options: InitOptions) -> Result<InitReport> 
         key_path: instance.key_path(),
         token_path: instance.token_path(),
         database_url,
+        instance_id: instance.config.instance.id,
         created_config,
         created_key,
         generated_certs,
@@ -182,6 +187,7 @@ mod tests {
         assert!(text.contains("postgres://localhost/one"));
         let saved = Config::load(&root.join("sheed.toml")).unwrap();
         assert_eq!(saved.instance.name, "one");
+        assert!(saved.instance.id.is_some());
         let _ = std::fs::remove_dir_all(&root);
     }
 

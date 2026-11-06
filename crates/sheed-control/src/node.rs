@@ -731,7 +731,7 @@ mod tests_support {
     }
 
     pub(super) fn config() -> NodeConfig {
-        let mut config = NodeConfig::new(1);
+        let mut config = NodeConfig::new(sheed_id::Id::from(1u128));
         config.report_interval_ms = 1_000;
         config.heartbeat_interval_ms = 5_000;
         config.tick_interval_ms = 100;
@@ -742,7 +742,7 @@ mod tests_support {
     pub(super) fn welcome(epoch: SessionEpoch) -> Message {
         Message::Welcome(Welcome {
             protocol_version: PROTOCOL_VERSION,
-            node_id: 1,
+            node_id: sheed_id::Id::from(1u128),
             epoch,
             master_time: 1_800_000_000,
             report_interval_ms: 1_000,

@@ -11,7 +11,7 @@ CREATE INDEX IF NOT EXISTS subscriptions_next_event
     WHERE next_event_at IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS assignments (
-    node_id BIGINT NOT NULL,
+    node_id TEXT NOT NULL,
     subscription_id BIGINT NOT NULL REFERENCES subscriptions(id) ON DELETE CASCADE,
     PRIMARY KEY (node_id, subscription_id)
 );

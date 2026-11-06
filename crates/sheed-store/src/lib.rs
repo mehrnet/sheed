@@ -20,6 +20,7 @@ use sheed_billing::{
     BillingError, ChargeReport, ProviderOrder, RedemptionRecord, Subscription,
     SubscriptionSnapshot, verify_claim,
 };
+use sheed_id::Id;
 use sqlx::postgres::{PgListener, PgPool, PgPoolOptions, Postgres};
 use sqlx::{Row, Transaction};
 
@@ -44,6 +45,8 @@ pub enum StoreError {
     Auth(String),
     #[error("conflict: {0}")]
     Conflict(&'static str),
+    #[error("invalid machine id: {0}")]
+    InvalidId(String),
 }
 
 #[derive(Debug, Clone)]
@@ -57,7 +60,7 @@ pub struct PersistedSubscription {
 #[derive(Debug, Default)]
 pub struct PersistedMaster {
     pub subscriptions: Vec<PersistedSubscription>,
-    pub assignments: Vec<(u64, u64)>,
+    pub assignments: Vec<(Id, u64)>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -111,7 +114,7 @@ pub struct PanelPrincipal {
 
 #[derive(Debug, Clone)]
 pub struct NodeSummary {
-    pub id: u64,
+    pub id: Id,
     pub revoked: bool,
     pub created_at: u64,
     pub last_seen_at: Option<u64>,
@@ -168,7 +171,7 @@ impl PgStore {
     /// of the node's client certificate DER.
     pub async fn upsert_node(
         &self,
-        node_id: u64,
+        node_id: Id,
         token: &str,
         cert_fingerprint: [u8; 32],
         now: u64,
@@ -182,7 +185,7 @@ impl PgStore {
                 cert_fingerprint = EXCLUDED.cert_fingerprint,
                 revoked = FALSE",
         )
-        .bind(id_i64(node_id)?)
+        .bind(node_id.to_string())
         .bind(&token_hash[..])
         .bind(&cert_fingerprint[..])
         .bind(now_i64(now)?)
@@ -192,9 +195,9 @@ impl PgStore {
     }
 
     /// Revoke or restore a node. Returns whether the node exists.
-    pub async fn set_node_revoked(&self, node_id: u64, revoked: bool) -> Result<bool, StoreError> {
+    pub async fn set_node_revoked(&self, node_id: Id, revoked: bool) -> Result<bool, StoreError> {
         let result = sqlx::query("UPDATE nodes SET revoked = $2 WHERE id = $1")
-            .bind(id_i64(node_id)?)
+            .bind(node_id.to_string())
             .bind(revoked)
             .execute(&self.pool)
             .await?;
@@ -207,14 +210,14 @@ impl PgStore {
     /// are constant-time over the digests.
     pub async fn authenticate_node(
         &self,
-        node_id: u64,
+        node_id: Id,
         token: &str,
         cert_fingerprint: &[u8; 32],
     ) -> Result<bool, StoreError> {
         use subtle::ConstantTimeEq;
         let row =
             sqlx::query("SELECT token_hash, cert_fingerprint, revoked FROM nodes WHERE id = $1")
-                .bind(id_i64(node_id)?)
+                .bind(node_id.to_string())
                 .fetch_optional(&self.pool)
                 .await?;
         let Some(row) = row else {
@@ -239,18 +242,18 @@ impl PgStore {
     }
 
     /// Record a successful node authentication for presence/audit.
-    pub async fn touch_node(&self, node_id: u64, now: u64) -> Result<(), StoreError> {
+    pub async fn touch_node(&self, node_id: Id, now: u64) -> Result<(), StoreError> {
         sqlx::query("UPDATE nodes SET last_seen_at = $2 WHERE id = $1")
-            .bind(id_i64(node_id)?)
+            .bind(node_id.to_string())
             .bind(now_i64(now)?)
             .execute(&self.pool)
             .await?;
         Ok(())
     }
 
-    pub async fn node_revoked(&self, node_id: u64) -> Result<Option<bool>, StoreError> {
+    pub async fn node_revoked(&self, node_id: Id) -> Result<Option<bool>, StoreError> {
         let row = sqlx::query("SELECT revoked FROM nodes WHERE id = $1")
-            .bind(id_i64(node_id)?)
+            .bind(node_id.to_string())
             .fetch_optional(&self.pool)
             .await?;
         row.map(|row| row.try_get::<bool, _>("revoked").map_err(StoreError::from))
@@ -390,13 +393,13 @@ impl PgStore {
         .await?;
         rows.iter()
             .map(|row| {
-                let id: i64 = row.try_get("id")?;
+                let id: String = row.try_get("id")?;
                 let revoked: bool = row.try_get("revoked")?;
                 let created_at: i64 = row.try_get("created_at")?;
                 let last_seen_at: Option<i64> = row.try_get("last_seen_at")?;
                 let fingerprint: Vec<u8> = row.try_get("cert_fingerprint")?;
                 Ok(NodeSummary {
-                    id: u64_from_i64(id)?,
+                    id: parse_id(&id)?,
                     revoked,
                     created_at: u64_from_i64(created_at)?,
                     last_seen_at: last_seen_at.map(u64_from_i64).transpose()?,
@@ -494,9 +497,9 @@ impl PgStore {
         let assignments = rows
             .iter()
             .map(|row| {
-                let node: i64 = row.try_get("node_id")?;
+                let node: String = row.try_get("node_id")?;
                 let subscription: i64 = row.try_get("subscription_id")?;
-                Ok((u64_from_i64(node)?, u64_from_i64(subscription)?))
+                Ok((parse_id(&node)?, u64_from_i64(subscription)?))
             })
             .collect::<Result<Vec<_>, StoreError>>()?;
 
@@ -649,11 +652,11 @@ impl PgStore {
         Ok(())
     }
 
-    pub async fn assignments_for(&self, node_id: u64) -> Result<Vec<u64>, StoreError> {
+    pub async fn assignments_for(&self, node_id: Id) -> Result<Vec<u64>, StoreError> {
         let rows = sqlx::query(
             "SELECT subscription_id FROM assignments WHERE node_id = $1 ORDER BY subscription_id",
         )
-        .bind(id_i64(node_id)?)
+        .bind(node_id.to_string())
         .fetch_all(&self.pool)
         .await?;
         rows.iter()
@@ -664,7 +667,7 @@ impl PgStore {
             .collect()
     }
 
-    pub async fn nodes_for(&self, subscription_id: u64) -> Result<Vec<u64>, StoreError> {
+    pub async fn nodes_for(&self, subscription_id: u64) -> Result<Vec<Id>, StoreError> {
         let rows = sqlx::query(
             "SELECT node_id FROM assignments WHERE subscription_id = $1 ORDER BY node_id",
         )
@@ -673,20 +676,16 @@ impl PgStore {
         .await?;
         rows.iter()
             .map(|row| {
-                let id: i64 = row.try_get("node_id")?;
-                u64_from_i64(id)
+                let id: String = row.try_get("node_id")?;
+                parse_id(&id)
             })
             .collect()
     }
 
-    pub async fn is_assigned(
-        &self,
-        node_id: u64,
-        subscription_id: u64,
-    ) -> Result<bool, StoreError> {
+    pub async fn is_assigned(&self, node_id: Id, subscription_id: u64) -> Result<bool, StoreError> {
         let row =
             sqlx::query("SELECT 1 FROM assignments WHERE node_id = $1 AND subscription_id = $2")
-                .bind(id_i64(node_id)?)
+                .bind(node_id.to_string())
                 .bind(id_i64(subscription_id)?)
                 .fetch_optional(&self.pool)
                 .await?;
@@ -695,7 +694,7 @@ impl PgStore {
 
     pub async fn save_assignment(
         &self,
-        node_id: u64,
+        node_id: Id,
         subscription_id: u64,
     ) -> Result<(), StoreError> {
         let mut tx = self.pool.begin().await?;
@@ -703,7 +702,7 @@ impl PgStore {
             "INSERT INTO assignments (node_id, subscription_id) VALUES ($1, $2)
              ON CONFLICT (node_id, subscription_id) DO NOTHING",
         )
-        .bind(id_i64(node_id)?)
+        .bind(node_id.to_string())
         .bind(id_i64(subscription_id)?)
         .execute(&mut *tx)
         .await?;
@@ -716,13 +715,13 @@ impl PgStore {
 
     pub async fn remove_assignment(
         &self,
-        node_id: u64,
+        node_id: Id,
         subscription_id: u64,
     ) -> Result<bool, StoreError> {
         let mut tx = self.pool.begin().await?;
         let removed =
             sqlx::query("DELETE FROM assignments WHERE node_id = $1 AND subscription_id = $2")
-                .bind(id_i64(node_id)?)
+                .bind(node_id.to_string())
                 .bind(id_i64(subscription_id)?)
                 .execute(&mut *tx)
                 .await?;
@@ -1222,4 +1221,8 @@ fn unix_now() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+fn parse_id(value: &str) -> Result<Id, StoreError> {
+    sheed_id::parse(value).map_err(|error| StoreError::InvalidId(error.to_string()))
 }

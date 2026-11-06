@@ -1,0 +1,15 @@
+[package]
+name = "sheed-id"
+version = "0.1.0"
+description = "Machine-appointed, opaque identifiers for sheed"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+thiserror = { workspace = true }
+ulid = { version = "1", features = ["serde"] }
+
+[dev-dependencies]
+serde_json = "1"

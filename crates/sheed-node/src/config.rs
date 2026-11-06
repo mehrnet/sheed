@@ -28,7 +28,7 @@ pub struct Config {
 #[serde(default, deny_unknown_fields)]
 pub struct NodeSection {
     pub name: String,
-    pub id: Option<u64>,
+    pub id: Option<sheed_id::Id>,
     pub token_file: String,
     pub report_interval_ms: u32,
     pub heartbeat_interval_ms: u32,
@@ -372,10 +372,11 @@ mod tests {
     #[test]
     fn config_roundtrips() {
         let mut config = Config::default();
-        config.node.id = Some(7);
+        let id = sheed_id::new();
+        config.node.id = Some(id);
         config.node.name = "node-7".into();
         let parsed: Config = toml::from_str(&config.to_toml().unwrap()).unwrap();
-        assert_eq!(parsed.node.id, Some(7));
+        assert_eq!(parsed.node.id, Some(id));
         assert_eq!(parsed.node.name, "node-7");
     }
 }

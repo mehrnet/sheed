@@ -21,7 +21,7 @@ pub async fn run(instance: NodeInstance) -> Result<()> {
     let node = instance.config.node.clone();
     let node_id = node
         .id
-        .context("node.id is not configured; run `sheed-node init --id ...`")?;
+        .context("node.id is not configured; run `sheed-node init`")?;
     let token = instance.read_token()?;
 
     let (address, host) = control_address(&instance.config.panel.control)?;

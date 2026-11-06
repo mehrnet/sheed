@@ -5,8 +5,8 @@ use std::time::Duration;
 use muv::MasterKey;
 use sheed_billing::{Amount, GB, Package};
 use sheed_control::{
-    Drain, Hello, MAX_FRAME_BYTES, MasterConfig, Message, PROTOCOL_VERSION, Report, ReportEntry,
-    Snapshot, read_message, write_message,
+    Drain, Hello, MAX_FRAME_BYTES, MasterConfig, Message, NodeId, PROTOCOL_VERSION, Report,
+    ReportEntry, Snapshot, read_message, write_message,
 };
 use sheed_master::{MasterService, server};
 use sheed_store::PgStore;
@@ -33,7 +33,7 @@ fn quota(gb: u32, hours: u16) -> Package {
     }
 }
 
-fn hello_token(node_id: u64, epoch: u64, token: &str) -> Message {
+fn hello_token(node_id: NodeId, epoch: u64, token: &str) -> Message {
     Message::Hello(Hello {
         protocol_version: PROTOCOL_VERSION,
         node_id,
@@ -105,7 +105,7 @@ async fn mtls_node_token_and_drain_over_tls(pool: sqlx::PgPool) {
 
     let store = PgStore::from_pool(pool);
     store
-        .upsert_node(1, "secret", client_cert.fingerprint, T0)
+        .upsert_node(NodeId::from(1u128), "secret", client_cert.fingerprint, T0)
         .await
         .unwrap();
 
@@ -121,7 +121,7 @@ async fn mtls_node_token_and_drain_over_tls(pool: sqlx::PgPool) {
     );
     service.insert_empty_subscription(SUB, T0).await.unwrap();
     service.activate(SUB, quota(10, 720), T0).await.unwrap();
-    service.assign(1, SUB, T0).await.unwrap();
+    service.assign(NodeId::from(1u128), SUB, T0).await.unwrap();
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -137,9 +137,13 @@ async fn mtls_node_token_and_drain_over_tls(pool: sqlx::PgPool) {
     ));
 
     let mut client = connect_tls(addr, "localhost", client_tls).await.unwrap();
-    write_message(&mut client, &hello_token(1, 7, "secret"), MAX_FRAME_BYTES)
-        .await
-        .unwrap();
+    write_message(
+        &mut client,
+        &hello_token(NodeId::from(1u128), 7, "secret"),
+        MAX_FRAME_BYTES,
+    )
+    .await
+    .unwrap();
     let snapshot = read_until_snapshot(&mut client, |_| true).await;
     assert_eq!(snapshot.remaining_bytes, 10 * GB);
     assert_eq!(snapshot.epoch, 7);

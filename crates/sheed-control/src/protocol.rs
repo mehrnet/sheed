@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 /// Current protocol version. Bump this whenever the message schema changes
 /// incompatibly.
-pub const PROTOCOL_VERSION: u16 = 3;
+pub const PROTOCOL_VERSION: u16 = 4;
 
 /// Hard upper bound on one encoded frame.
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
@@ -28,7 +28,7 @@ pub const MAX_REPORTS_PER_MESSAGE: usize = 4096;
 /// Hard upper bound on diagnostic strings.
 pub const MAX_STRING_BYTES: usize = 256;
 
-pub type NodeId = u64;
+pub type NodeId = sheed_id::Id;
 pub type SubscriptionId = u64;
 pub type SessionEpoch = u64;
 pub type ConnectionId = u64;
@@ -281,7 +281,7 @@ mod tests {
     fn hello() -> Message {
         Message::Hello(Hello {
             protocol_version: PROTOCOL_VERSION,
-            node_id: 7,
+            node_id: sheed_id::Id::from(7u128),
             epoch: 11,
             software_version: "sheed-node/0.1".into(),
             auth_token: "test-token".into(),
@@ -306,7 +306,7 @@ mod tests {
             snapshot(),
             Message::Welcome(Welcome {
                 protocol_version: PROTOCOL_VERSION,
-                node_id: 7,
+                node_id: sheed_id::Id::from(7u128),
                 epoch: 11,
                 master_time: 1_800_000_000,
                 report_interval_ms: 10_000,
