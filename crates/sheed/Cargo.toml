@@ -1,0 +1,33 @@
+[package]
+name = "sheed"
+version = "0.1.0"
+description = "Directory-scoped sheed instance runner and CLI"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "sheed"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive", "env"] }
+hex = "0.4"
+muv = { path = "../muv" }
+rand = "0.8"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { workspace = true }
+serde_json = "1"
+sheed-client = { path = "../sheed-client" }
+sheed-control = { path = "../sheed-control" }
+sheed-master = { path = "../sheed-master" }
+sheed-transport = { path = "../sheed-transport" }
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "sync"] }
+toml = "0.8"
+
+[dev-dependencies]
+assert_cmd = "2"
+predicates = "3"
+serde_json = "1"
+tempfile = "3"

@@ -184,7 +184,18 @@ stream {
 
 ## 7. Wiring the listeners
 
-Production wiring:
+Production wiring is packaged by `sheed`:
+
+```bash
+sheed -C /srv/sheed/one serve
+```
+
+It binds the configured API and control listeners, shares the actor's lifecycle
+state between `/readyz` and drain, writes `run/sheed.pid`, and removes it on
+exit. `sheed -C /srv/sheed/one service unit` renders the matching systemd unit.
+See [`instances.md`](instances.md).
+
+The equivalent library wiring, for embedders:
 
 ```rust
 let (handle, actor) = server::spawn(service).await?;

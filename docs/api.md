@@ -275,37 +275,58 @@ changing a password. Owner setup is the only user-creation path.
 
 ---
 
-## 6. `sheedctl`
+## 6. `sheed` CLI
+
+`sheed` is the primary CLI. It is directory-scoped (`-C`), can control a local
+or remote instance, and can serve one. See [`instances.md`](instances.md) for
+the full instance model.
 
 ```bash
-cargo build -p sheed-cli
-export SHEED_SERVER=http://127.0.0.1:54330
+cargo build -p sheed
 
-# First run only.
-sheedctl setup --username root          # prompts for the password
-export SHEED_TOKEN="$(sheedctl login --username root)"  # prompts; token on stdout
-
-sheedctl actions
-sheedctl show subscriptions.credit
-sheedctl manifest
+# Local instance (starts the API separately with `serve`).
+sheed -C /tmp/sheed1 setup --username root   # prompts; saves the token
+sheed -C /tmp/sheed1 actions
+sheed -C /tmp/sheed1 show subscriptions.credit
+sheed -C /tmp/sheed1 manifest
 
 # Typed fields are parsed from the manifest.
-sheedctl run subscriptions.create_empty --field subscription_id=1 --yes
-sheedctl run subscriptions.credit \
+sheed -C /tmp/sheed1 run subscriptions.create_empty --field subscription_id=1 --yes
+sheed -C /tmp/sheed1 run subscriptions.credit \
   --field subscription_id=1 --field centi=500 --yes
 
 # Or send a full JSON object.
-sheedctl run nodes.provision --json \
+sheed -C /tmp/sheed1 run nodes.provision --json \
   '{"node_id":5,"token":"...","cert_fingerprint":"..."}' --yes
+
+# Remote instance, authenticating per command.
+sheed --api-url https://panel.example.com \
+  --user root --password '...' status
 ```
 
-- `--server` and `--token` default to `SHEED_SERVER` and `SHEED_TOKEN`.
+Credential and URL resolution:
+
+- `-C` selects the instance; its `api.public_url` or `api.listen` supplies the
+  URL, and `secrets/api.token` supplies the cached token.
+- `--api-url` / `SHEED_API_URL` overrides the URL.
+- `--token` / `SHEED_TOKEN` overrides the cached token.
+- `--user` / `SHEED_USER` performs a login when no token is supplied; the
+  password comes from `--password` / `SHEED_PASSWORD` or a TTY prompt.
+- `setup` and `login` save the token to the instance by default when a config
+  exists; `--save-token FILE` chooses another path.
+
+Common command behavior:
+
 - Required fields with no value are prompted only on a TTY; otherwise the
   command fails with the missing field list.
 - Confirmation dialogs come from the action's `confirm` block. `--yes` skips
   them; non-TTY runs fail unless `--yes` is passed.
 - `--json` accepts a JSON object; repeated `--field name=value` overrides win.
 - Tokens and secrets are never echoed by the CLI's own output.
+
+`sheedctl` remains as a compatibility wrapper for the original flat interface:
+`sheedctl --server URL --token TOKEN actions|show|run|manifest|status|me`.
+It uses the same manifest-driven client.
 
 ---
 
@@ -341,18 +362,14 @@ stored token and returns to login. All dynamic text is inserted with
 - **No token revocation action.** Revoke `api_tokens.revoked` in Postgres, or
   add an action when needed.
 - **No user or password management actions.** Only the one-shot owner exists.
-- **No standalone master binary yet.** `sheed-master` is a library. Embed it:
-
-  ```rust
-  let (handle, actor) = sheed_master::server::spawn(service).await?;
-  let state = sheed_master::ApiState::new(store, key, handle.state(), Some(handle.clone()));
-  tokio::spawn(sheed_master::serve_api(http_listener, state, shutdown));
-  tokio::spawn(async move { actor.await });
-  ```
-
+- **No per-instance admin/viewer creation endpoint yet.** The role permission
+  sets exist in the store, but only the owner can be created through the API.
 - **No CSRF concern for the web shell** because it uses bearer tokens from
   `localStorage`, not cookies. Put the public edge behind HTTPS and do not
   expose the loopback listener.
+
+`sheed serve` is the runnable master. `sheed-master` also remains usable as a
+library for embedding the same API and control actor.
 
 ---
 
@@ -364,5 +381,9 @@ stored token and returns to login. All dynamic text is inserted with
 - `crates/sheed-master/tests/api.rs`: setup, one-shot conflict, manifest
   filtering, action execution, bearer auth, empty/invalid bodies, missing
   resources, readiness, static shell.
-- `crates/sheed-cli/tests/cli.rs`: `actions`, `show`, and `run` against a
-  wiremock manifest, including missing-required-field behavior.
+- `crates/sheed-client`: typed field parsing, defaults, missing-field behavior.
+- `crates/sheed`: config/path resolution, init idempotence and key retention,
+  API URL derivation, systemd unit rendering, URL redaction, and CLI instance
+  tests.
+- `crates/sheed-cli/tests/cli.rs`: compatibility `sheedctl` `actions`, `show`,
+  and `run` against a wiremock manifest, including missing-field behavior.

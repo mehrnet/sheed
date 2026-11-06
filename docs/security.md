@@ -231,10 +231,14 @@ The HTTP panel uses a separate credential system from node mTLS:
   (`127.0.0.1:54330`). The public edge must terminate HTTPS. The web shell keeps
   the token in `localStorage` and sends it as `Authorization: Bearer`, so there
   is no cookie-based CSRF surface; do not expose the loopback port directly.
+* **Instance scoping.** `sheed` keeps each deployment's cached CLI token at
+  `<instance>/secrets/api.token` with mode `0600`; `sheed logout` removes it.
+  Remote invocations can instead pass `--token`, or `--user`/`--password` for
+  automatic login. No token is shared between instances by default.
 
 There is no API token-revocation action yet; set `api_tokens.revoked = TRUE` in
 Postgres. There is also no admin/viewer user-creation endpoint yet. See
-[`api.md`](api.md) for the full contract.
+[`api.md`](api.md) and [`instances.md`](instances.md) for the full contract.
 
 ---
 

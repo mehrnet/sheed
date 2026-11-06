@@ -268,7 +268,7 @@ same way.
 * The control stream runs over mutual TLS. The master requires a client
   certificate signed by the node CA, pins its SHA-256 fingerprint to a node
   record, and checks the `Hello.auth_token` against the stored token hash.
-* `GET /readyz` and the future panel API use the local HTTP listener; the
+* `GET /readyz` and the panel API use the local HTTP listener; the
   control TCP stream is passed through by nginx/haproxy and terminated by the
   master so the client certificate is visible.
 * The master trusts the node's byte reports after authentication. A

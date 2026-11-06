@@ -2,11 +2,14 @@
 
 Deterministic billing core for the `sheed` network family.
 
-`sheed` is a single binary with `master`, `node`, and `all` roles. Nodes hold
-outbound control connections, meter subscriptions in the kernel, and never
-require a per-subscription balance lease. This repository currently contains
-the part that must be provably correct before any panel, database, or network
-code: the **billing engine** and the **voucher token** implementation.
+`sheed` is a deterministic billing and control plane for the `sheed` network
+family. Nodes hold outbound control connections, meter subscriptions in the
+kernel, and never require a per-subscription balance lease.
+
+The binary is **directory-scoped**: one shared installation can serve many
+independent instances on the same machine. Each instance has its own
+`sheed.toml`, database, master key, certificates, runtime paths, and services;
+the binaries and modules are shared and versioned outside the instance.
 
 ## Crates
 
@@ -18,7 +21,9 @@ code: the **billing engine** and the **voucher token** implementation.
 | [`crates/sheed-store`](crates/sheed-store) | Postgres-authoritative state, row-locked report/tick transactions, assignments, atomic voucher redemption, and LISTEN/NOTIFY. |
 | [`crates/sheed-api`](crates/sheed-api) | Shared action-manifest contract: actions, fields, choices, permissions, confirmations, and input validation. |
 | [`crates/sheed-master`](crates/sheed-master) | Stateless master service, session/ack state, local + cross-process snapshot fan-out, connection actor/server, and the manifest-driven HTTP API + web shell. |
-| [`crates/sheed-cli`](crates/sheed-cli) | `sheedctl`: a manifest-driven CLI that renders and executes the same actions as the web shell. |
+| [`crates/sheed-client`](crates/sheed-client) | Manifest-driven API client: manifest rendering, typed field parsing, auto-login, and action execution. |
+| [`crates/sheed-cli`](crates/sheed-cli) | `sheedctl`: compatibility CLI for the original `--server`/`--token` interface. |
+| [`crates/sheed`](crates/sheed) | `sheed`: directory-scoped instance runner (`init`, `config`, `serve`, `service unit`) and the primary CLI. |
 | [`crates/sheed-transport`](crates/sheed-transport) | mTLS server/client configs, client-certificate fingerprints, and CA/certificate provisioning helpers. |
 
 The billing crate uses no wall clock, network, or database. Callers pass Unix
@@ -37,17 +42,23 @@ the next decision boundary.
   redemption, stateless services safe for blue/green overlap, and a connection
   actor, readiness probes, graceful drain for blue/green upgrades, and an mTLS
   control listener with per-node certificate/token authentication.
-* `sheed-api` + `sheed-master` API + `sheedctl` + web shell: one owner
+* `sheed-api` + `sheed-master` API + `sheed` + web shell: one owner
   capability manifest drives the HTTP API, dynamic CLI, and browser UI; the
-  panel uses Argon2 passwords and hashed bearer tokens. Certificate-enrollment
-  UI, metrics, and data-plane adapters are **not** in this repository yet.
+  panel uses Argon2 passwords and hashed bearer tokens.
+* `sheed`: runnable instances with directory-scoped config, per-instance
+  databases/secrets/runtime paths, local or remote CLI control, optional local
+  certificate generation, and systemd unit rendering. Certificate-enrollment
+  UI, metrics, and data-plane adapters (simple-vless/WireGuard) are **not** in
+  this repository yet.
 
 The frozen semantics — token layout, `order_opts` v1, priority order, schedule
 rules, roaming rounding, and soft-accounting rules — are in
 [`docs/billing.md`](docs/billing.md). The node/master wire contract is in
 [`docs/control-protocol.md`](docs/control-protocol.md). The panel contract,
-CLI, and web shell are in [`docs/api.md`](docs/api.md). Read them before
-changing the accounting, control path, or panel capability set.
+CLI, and web shell are in [`docs/api.md`](docs/api.md). The instance layout,
+configuration, and multi-deployment model are in
+[`docs/instances.md`](docs/instances.md). Read them before changing the
+accounting, control path, or panel capability set.
 
 ## Quick start
 
@@ -62,30 +73,37 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 ## Panel API, CLI, and web shell
 
-The master's HTTP listener (`127.0.0.1:54330` by default) serves the panel API
-and the web shell when the process is embedded with
-`sheed_master::serve_api`. The API manifest is the single source of truth: the
-CLI and browser UI render the actions, fields, choices, permissions, and
-confirmation dialogs that the API returns.
+`sheed` serves the panel API and web shell for one instance directory. The API
+manifest is the single source of truth: the CLI and browser UI render the
+actions, fields, choices, permissions, and confirmation dialogs that the API
+returns. The same binary can control a local instance or any remote instance.
 
 ```bash
-cargo build -p sheed-cli
-export SHEED_SERVER=http://127.0.0.1:54330
+cargo build -p sheed
 
-# One-shot owner setup, then log in.
-sheedctl setup --username root
-export SHEED_TOKEN="$(sheedctl login --username root)"
+# Create an instance and a local development certificate.
+target/debug/sheed -C /tmp/sheed1 init \
+  --name sheed1 \
+  --database-url postgres://sheed@127.0.0.1:5432/sheed1 \
+  --generate-certs
 
-sheedctl actions
-sheedctl show subscriptions.credit
-sheedctl run subscriptions.create_empty --field subscription_id=1 --yes
-sheedctl run subscriptions.credit \
+# Serve it, then set up the owner in another shell.
+target/debug/sheed -C /tmp/sheed1 serve
+target/debug/sheed -C /tmp/sheed1 setup --username root   # saves the token
+target/debug/sheed -C /tmp/sheed1 actions
+target/debug/sheed -C /tmp/sheed1 run subscriptions.credit \
   --field subscription_id=1 --field centi=500 --yes
+
+# Control a remote instance with a URL and credentials.
+target/debug/sheed --api-url https://panel.example.com \
+  --user root --password '...' actions
 ```
 
 Open `http://127.0.0.1:54330/` for the manifest-driven web shell. See
 [`docs/api.md`](docs/api.md) for the manifest schema, every action, role
 permissions, error shape, and known gaps (notably: no idempotency keys yet).
+See [`docs/instances.md`](docs/instances.md) for the full configuration and
+multi-instance deployment model.
 
 ## What the engine guarantees
 
@@ -128,7 +146,13 @@ crates/sheed-control/       control protocol + poll loop
   tests/                    protocol properties + node/master simulation
 crates/sheed-store/         Postgres state + transactional redemption
 crates/sheed-api/           shared action-manifest contract
-crates/sheed-cli/           sheedctl manifest-driven CLI
+crates/sheed-client/        manifest-driven API client
+crates/sheed-cli/           compatibility sheedctl binary
+crates/sheed/               directory-scoped sheed binary
+  src/config.rs             sheed.toml, path resolution, instance discovery
+  src/init.rs               layout, master key, optional local certificates
+  src/serve.rs              control actor + HTTP API lifecycle
+  src/service.rs            systemd unit rendering
 crates/sheed-master/        stateless service + connection actor/server
   src/actions.rs            action registry and handlers
   src/api.rs                HTTP API, auth, static web shell
@@ -138,7 +162,8 @@ docs/control-protocol.md    normative control protocol
 docs/persistence.md         Postgres master, transactions, blue/green, server
 docs/lifecycle.md           readiness, drain, and blue/green runbook
 docs/security.md            mTLS, node certificates, tokens, revocation
-docs/api.md                 action-manifest API, sheedctl, and web shell
+docs/api.md                 action-manifest API, CLI, and web shell
+docs/instances.md           installation/instance layout and multi-deployment
 ```
 
 ## License

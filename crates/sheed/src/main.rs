@@ -1,0 +1,447 @@
+//! `sheed` — directory-scoped instance runner and manifest-driven CLI.
+
+use std::path::PathBuf;
+
+use anyhow::{Context, Result};
+use clap::{Parser, Subcommand};
+use serde_json::json;
+use sheed_client::{ClientCommand, ClientOptions};
+
+use sheed::config::{self, Instance};
+use sheed::init::{self, InitOptions};
+use sheed::serve::{self, ServeOptions};
+use sheed::service::{self, systemd_unit};
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "sheed",
+    version,
+    about = "Directory-scoped sheed instance runner and CLI"
+)]
+struct Cli {
+    /// Instance directory (default: $SHEED_HOME or the current directory).
+    #[arg(
+        short = 'C',
+        long = "directory",
+        global = true,
+        env = "SHEED_HOME",
+        value_name = "DIR"
+    )]
+    directory: Option<PathBuf>,
+
+    /// Instance configuration file (default: <dir>/sheed.toml).
+    #[arg(long, global = true, env = "SHEED_CONFIG", value_name = "FILE")]
+    config: Option<PathBuf>,
+
+    /// Remote API URL (default: this instance's api.public_url or listen).
+    #[arg(long, global = true, env = "SHEED_API_URL", value_name = "URL")]
+    api_url: Option<String>,
+
+    /// Bearer token for remote control.
+    #[arg(long, global = true, env = "SHEED_TOKEN", hide_env_values = true)]
+    token: Option<String>,
+
+    /// Username for automatic login when no token is supplied.
+    #[arg(long, global = true, env = "SHEED_USER", value_name = "USER")]
+    user: Option<String>,
+
+    /// Password for automatic login. Prompted on a TTY when omitted.
+    #[arg(long, global = true, env = "SHEED_PASSWORD", hide_env_values = true)]
+    password: Option<String>,
+
+    /// Persist a newly issued token to this file.
+    #[arg(long, global = true, value_name = "FILE")]
+    save_token: Option<PathBuf>,
+
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Create or update an instance directory.
+    Init {
+        /// Instance name (default: the directory name).
+        #[arg(long)]
+        name: Option<String>,
+        /// Postgres URL (default: postgres://sheed@127.0.0.1:5432/<name>).
+        #[arg(long, value_name = "URL")]
+        database_url: Option<String>,
+        /// Generate a local CA and master certificate.
+        #[arg(long)]
+        generate_certs: bool,
+        /// Rewrite the config and certificates; never rotates the master key.
+        #[arg(long)]
+        force: bool,
+    },
+
+    /// Print the resolved instance configuration and paths.
+    Config {
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Serve this instance (control listener + HTTP API + web shell).
+    Serve {
+        /// Override api.listen.
+        #[arg(long, value_name = "ADDR")]
+        api_listen: Option<String>,
+        /// Override control.listen.
+        #[arg(long, value_name = "ADDR")]
+        control_listen: Option<String>,
+        /// Override database.url.
+        #[arg(long, value_name = "URL")]
+        database_url: Option<String>,
+        /// Override master.key_file.
+        #[arg(long, value_name = "FILE")]
+        key_file: Option<PathBuf>,
+        /// PEM master certificate (with --tls-key and --client-ca).
+        #[arg(long, value_name = "FILE")]
+        tls_cert: Option<PathBuf>,
+        /// PEM master private key (with --tls-cert and --client-ca).
+        #[arg(long, value_name = "FILE")]
+        tls_key: Option<PathBuf>,
+        /// PEM CA used to verify node certificates.
+        #[arg(long, value_name = "FILE")]
+        client_ca: Option<PathBuf>,
+        /// Do not open the node-control listener.
+        #[arg(long)]
+        no_control: bool,
+        /// Allow an insecure non-loopback control listener (do not use in production).
+        #[arg(long)]
+        insecure_control: bool,
+        /// Override the drain grace period in seconds.
+        #[arg(long, value_name = "SECONDS")]
+        drain_timeout: Option<u64>,
+    },
+
+    /// Render service-manager files for this instance.
+    Service {
+        #[command(subcommand)]
+        command: ServiceCommand,
+    },
+
+    /// Create the owner account (only if no owner exists).
+    Setup {
+        #[arg(long)]
+        username: String,
+        /// Omit to be prompted securely.
+        #[arg(long)]
+        password: Option<String>,
+    },
+
+    /// Log in and print a bearer token.
+    Login {
+        #[arg(long)]
+        username: String,
+        #[arg(long)]
+        password: Option<String>,
+    },
+
+    /// Remove the cached instance token.
+    Logout,
+
+    /// Show the authenticated principal.
+    Me,
+
+    /// Print the raw action manifest.
+    Manifest,
+
+    /// List available actions.
+    Actions,
+
+    /// Show one action's fields, permissions, and confirmation.
+    Show { action: String },
+
+    /// Execute an action. Field values are `name=value`.
+    Run {
+        action: String,
+        #[arg(long = "field", value_name = "NAME=VALUE")]
+        fields: Vec<String>,
+        /// Provide the whole request body as JSON.
+        #[arg(long)]
+        json: Option<String>,
+        /// Skip the confirmation dialog.
+        #[arg(long)]
+        yes: bool,
+    },
+
+    /// Show master status (`server.status`).
+    Status,
+}
+
+#[derive(Debug, Subcommand)]
+enum ServiceCommand {
+    /// Print a systemd unit, or write it with `--output`.
+    Unit {
+        /// Write the unit to this file instead of stdout.
+        #[arg(long, value_name = "FILE")]
+        output: Option<PathBuf>,
+        /// Run the service as this user.
+        #[arg(long, value_name = "USER")]
+        user: Option<String>,
+    },
+}
+
+#[tokio::main]
+async fn main() {
+    if let Err(error) = run().await {
+        eprintln!("error: {error:#}");
+        std::process::exit(1);
+    }
+}
+
+async fn run() -> Result<()> {
+    let cli = Cli::parse();
+    let instance = Instance::discover(cli.directory.clone(), cli.config.clone())?;
+
+    match cli.command {
+        Command::Init {
+            name,
+            database_url,
+            generate_certs,
+            force,
+        } => {
+            let report = init::init(
+                instance,
+                InitOptions {
+                    name,
+                    database_url,
+                    generate_certs,
+                    force,
+                },
+            )?;
+            println!("initialized {}", report.root.display());
+            println!("  config:     {}", report.config_path.display());
+            println!(
+                "  master key: {} ({})",
+                report.key_path.display(),
+                if report.created_key {
+                    "created"
+                } else {
+                    "kept"
+                }
+            );
+            println!("  token file: {}", report.token_path.display());
+            println!("  database:   {}", redact_url(&report.database_url));
+            println!(
+                "  certs:      {}",
+                if report.generated_certs {
+                    "generated local CA + master certificate"
+                } else {
+                    "not configured (control runs insecure on loopback)"
+                }
+            );
+            println!();
+            println!("next:");
+            println!("  sheed -C {} serve", report.root.display());
+            println!("  sheed -C {} setup --username root", report.root.display());
+        }
+        Command::Config { json } => print_config(&instance, json)?,
+        Command::Serve {
+            api_listen,
+            control_listen,
+            database_url,
+            key_file,
+            tls_cert,
+            tls_key,
+            client_ca,
+            no_control,
+            insecure_control,
+            drain_timeout,
+        } => {
+            let instance = instance.require_config()?;
+            serve::serve(
+                instance,
+                ServeOptions {
+                    api_listen,
+                    control_listen,
+                    database_url,
+                    key_file,
+                    tls_cert,
+                    tls_key,
+                    client_ca,
+                    no_control,
+                    insecure_control,
+                    drain_timeout_seconds: drain_timeout,
+                },
+            )
+            .await?;
+        }
+        Command::Service { command } => {
+            let instance = instance.require_config()?;
+            match command {
+                ServiceCommand::Unit { output, user } => {
+                    let executable =
+                        std::env::current_exe().context("resolving the sheed executable")?;
+                    match output {
+                        Some(output) => {
+                            let output = config::resolve(&instance.root, &output.to_string_lossy());
+                            let path = service::write_unit(
+                                &instance,
+                                &executable,
+                                user.as_deref(),
+                                Some(&output),
+                            )?;
+                            println!("wrote {}", path.display());
+                        }
+                        None => print!("{}", systemd_unit(&instance, &executable, user.as_deref())),
+                    }
+                }
+            }
+        }
+        Command::Logout => {
+            let path = instance.token_path();
+            match std::fs::remove_file(&path) {
+                Ok(()) => println!("removed {}", path.display()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    eprintln!("no cached token at {}", path.display());
+                }
+                Err(error) => {
+                    return Err(error).with_context(|| format!("removing {}", path.display()));
+                }
+            }
+        }
+        command => {
+            let command = to_client_command(command);
+            let save_token = match &command {
+                ClientCommand::Login { .. } | ClientCommand::Setup { .. } => cli
+                    .save_token
+                    .clone()
+                    .or_else(|| instance.config_path.exists().then(|| instance.token_path())),
+                _ => cli.save_token.clone(),
+            };
+            let token = if cli.token.is_some() {
+                cli.token.clone()
+            } else if cli.user.is_some() {
+                None
+            } else {
+                config::read_secret(&instance.token_path())?
+            };
+            let api_url = cli.api_url.clone().unwrap_or_else(|| instance.api_url());
+            sheed_client::execute(
+                command,
+                ClientOptions {
+                    api_url,
+                    token,
+                    username: cli.user.clone(),
+                    password: cli.password.clone(),
+                    save_token,
+                },
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
+fn to_client_command(command: Command) -> ClientCommand {
+    match command {
+        Command::Setup { username, password } => ClientCommand::Setup { username, password },
+        Command::Login { username, password } => ClientCommand::Login { username, password },
+        Command::Me => ClientCommand::Me,
+        Command::Manifest => ClientCommand::Manifest,
+        Command::Actions => ClientCommand::Actions,
+        Command::Show { action } => ClientCommand::Show { action },
+        Command::Run {
+            action,
+            fields,
+            json,
+            yes,
+        } => ClientCommand::Run {
+            action,
+            fields,
+            json,
+            yes,
+        },
+        Command::Status => ClientCommand::Status,
+        other => unreachable!("not a client command: {other:?}"),
+    }
+}
+
+fn print_config(instance: &Instance, json: bool) -> Result<()> {
+    let database = instance
+        .database_url()
+        .map(|url| redact_url(&url))
+        .unwrap_or_else(|_| "<not configured>".to_owned());
+    let paths = json!({
+        "root": instance.root.display().to_string(),
+        "config": instance.config_path.display().to_string(),
+        "name": instance.config.instance.name.clone(),
+        "api_url": instance.api_url(),
+        "api_listen": instance.config.api.listen.clone(),
+        "control_listen": instance.config.control.listen.clone(),
+        "control_tls": instance.config.control.has_tls(),
+        "database": database,
+        "key_file": instance.key_path().display().to_string(),
+        "token_file": instance.token_path().display().to_string(),
+        "data": instance.data_dir().display().to_string(),
+        "run": instance.run_dir().display().to_string(),
+        "logs": instance.log_dir().display().to_string(),
+        "certs": instance.certs_dir().display().to_string(),
+        "secrets": instance.secrets_dir().display().to_string(),
+        "services": instance.services_dir().display().to_string(),
+    });
+    if json {
+        println!("{}", serde_json::to_string_pretty(&paths)?);
+    } else {
+        println!("root:      {}", instance.root.display());
+        println!("config:    {}", instance.config_path.display());
+        println!("name:      {}", instance.config.instance.name);
+        println!(
+            "api:       {} (listen {})",
+            instance.api_url(),
+            instance.config.api.listen
+        );
+        println!(
+            "control:   {} ({})",
+            instance.config.control.listen,
+            if instance.config.control.has_tls() {
+                "mTLS"
+            } else {
+                "insecure"
+            }
+        );
+        println!("database:  {database}");
+        println!("key:       {}", instance.key_path().display());
+        println!("token:     {}", instance.token_path().display());
+        println!("data:      {}", instance.data_dir().display());
+        println!("run:       {}", instance.run_dir().display());
+        println!("logs:      {}", instance.log_dir().display());
+        println!("certs:     {}", instance.certs_dir().display());
+        println!("secrets:   {}", instance.secrets_dir().display());
+        println!("services:  {}", instance.services_dir().display());
+    }
+    Ok(())
+}
+
+/// Hide credentials in a database URL before printing it.
+fn redact_url(url: &str) -> String {
+    let Some(scheme_end) = url.find("://") else {
+        return url.to_owned();
+    };
+    let rest = &url[scheme_end + 3..];
+    let Some(at) = rest.find('@') else {
+        return url.to_owned();
+    };
+    format!("{}://***@{}", &url[..scheme_end], &rest[at + 1..])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redacts_database_credentials() {
+        assert_eq!(
+            redact_url("postgres://user:secret@db.example/sheed"),
+            "postgres://***@db.example/sheed"
+        );
+        assert_eq!(
+            redact_url("postgres://db.example/sheed"),
+            "postgres://db.example/sheed"
+        );
+        assert_eq!(redact_url("not a url"), "not a url");
+    }
+}

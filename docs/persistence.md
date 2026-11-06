@@ -259,5 +259,5 @@ Current tests cover:
 * certificate-enrollment UI/CLI and API idempotency keys;
 * multi-master/HA beyond Postgres row locking, and migrations beyond v1.
 
-The action-manifest API, `sheedctl`, and web shell are implemented; see
-[`api.md`](api.md).
+The action-manifest API, `sheed` (`sheed serve`), `sheedctl`, and the web shell
+are implemented; see [`api.md`](api.md) and [`instances.md`](instances.md).
