@@ -6,10 +6,17 @@ Deterministic billing core for the `sheed` network family.
 family. Nodes hold outbound control connections, meter subscriptions in the
 kernel, and never require a per-subscription balance lease.
 
-The binary is **directory-scoped**: one shared installation can serve many
-independent instances on the same machine. Each instance has its own
-`sheed.toml`, database, master key, certificates, runtime paths, and services;
-the binaries and modules are shared and versioned outside the instance.
+The stack is split into two binaries:
+
+* **`sheed`** — the panel: UI/API, users, subscriptions, billing, grants, audit,
+  and panel-to-panel control.
+* **`sheed-node`** — the data-plane node: no login, no panel API, no user
+  database; it dials its owning panel, applies assignments, and reports usage.
+
+Both come from this workspace and share the control protocol and transport.
+The panel is directory-scoped: one shared installation can serve many
+independent panel instances, each with its own `sheed.toml`, database, master
+key, certificates, runtime paths, and services.
 
 ## Crates
 
@@ -23,7 +30,8 @@ the binaries and modules are shared and versioned outside the instance.
 | [`crates/sheed-master`](crates/sheed-master) | Stateless master service, session/ack state, local + cross-process snapshot fan-out, connection actor/server, and the manifest-driven HTTP API + web shell. |
 | [`crates/sheed-client`](crates/sheed-client) | Manifest-driven API client: manifest rendering, typed field parsing, auto-login, and action execution. |
 | [`crates/sheed-cli`](crates/sheed-cli) | `sheedctl`: compatibility CLI for the original `--server`/`--token` interface. |
-| [`crates/sheed`](crates/sheed) | `sheed`: directory-scoped instance runner (`init`, `config`, `serve`, `service unit`) and the primary CLI. |
+| [`crates/sheed`](crates/sheed) | `sheed`: the panel binary (`init`, `config`, `serve`, `service unit`, `node-cert`, and the primary CLI). |
+| [`crates/sheed-node`](crates/sheed-node) | `sheed-node`: the data-plane node binary (`init`, `config`, `status`, `run`); no panel login/API/store. |
 | [`crates/sheed-transport`](crates/sheed-transport) | mTLS server/client configs, client-certificate fingerprints, and CA/certificate provisioning helpers. |
 
 The billing crate uses no wall clock, network, or database. Callers pass Unix
@@ -45,11 +53,18 @@ the next decision boundary.
 * `sheed-api` + `sheed-master` API + `sheed` + web shell: one owner
   capability manifest drives the HTTP API, dynamic CLI, and browser UI; the
   panel uses Argon2 passwords and hashed bearer tokens.
-* `sheed`: runnable instances with directory-scoped config, per-instance
+* `sheed`: runnable panel instances with directory-scoped config, per-instance
   databases/secrets/runtime paths, local or remote CLI control, optional local
-  certificate generation, and systemd unit rendering. Certificate-enrollment
-  UI, metrics, and data-plane adapters (simple-vless/WireGuard) are **not** in
-  this repository yet.
+  certificate generation, node-certificate issuance, and systemd unit
+  rendering.
+* `sheed-node`: the separate data-plane node binary. It has no panel API,
+  login, user database, or Postgres dependency. It enrolls with a panel over
+  mTLS using a pinned certificate and token, runs the sequenced
+  assignment/snapshot/report loop, reconnects after panel restarts, and writes
+  a pid/status file. Xray/WireGuard config projection and native usage meters
+  are the next node layer.
+* Certificate-enrollment UI, metrics, panel-to-panel grants, and data-plane
+  protocol workers (simple-vless/WireGuard) are **not** in this repository yet.
 
 The frozen semantics — token layout, `order_opts` v1, priority order, schedule
 rules, roaming rounding, and soft-accounting rules — are in
@@ -57,8 +72,9 @@ rules, roaming rounding, and soft-accounting rules — are in
 [`docs/control-protocol.md`](docs/control-protocol.md). The panel contract,
 CLI, and web shell are in [`docs/api.md`](docs/api.md). The instance layout,
 configuration, and multi-deployment model are in
-[`docs/instances.md`](docs/instances.md). Read them before changing the
-accounting, control path, or panel capability set.
+[`docs/instances.md`](docs/instances.md). The node binary and its
+no-login/no-API contract are in [`docs/node.md`](docs/node.md). Read them
+before changing the accounting, control path, or panel capability set.
 
 ## Quick start
 
@@ -105,6 +121,39 @@ permissions, error shape, and known gaps (notably: no idempotency keys yet).
 See [`docs/instances.md`](docs/instances.md) for the full configuration and
 multi-instance deployment model.
 
+## Data-plane node
+
+`sheed-node` is deliberately not a panel. It has no login, no web UI, and no
+user database. It dials the panel and waits for assignments.
+
+```bash
+cargo build -p sheed-node
+
+# On the panel: issue a development node certificate and fingerprint.
+target/debug/sheed -C /tmp/sheed1 node-cert --node-id 5 \
+  --output /tmp/node5-certs
+
+# On the node: create its directory, copy certs, generate a token.
+target/debug/sheed-node -C /tmp/node5 init \
+  --id 5 \
+  --control tls://panel.example:54331 \
+  --server-name panel.example \
+  --ca /tmp/node5-certs/ca.crt \
+  --cert /tmp/node5-certs/node.crt \
+  --key /tmp/node5-certs/node.key
+
+# On the panel: provision the node token and fingerprint.
+target/debug/sheed -C /tmp/sheed1 run nodes.provision \
+  --field node_id=5 --field token=<token> \
+  --field cert_fingerprint=<fingerprint> --yes
+
+# Run the node.
+target/debug/sheed-node -C /tmp/node5 run
+```
+
+See [`docs/node.md`](docs/node.md) for the node contract, certificate flow, and
+current scope.
+
 ## What the engine guarantees
 
 * Packages are self-describing. The master has no product catalog and no price
@@ -148,11 +197,15 @@ crates/sheed-store/         Postgres state + transactional redemption
 crates/sheed-api/           shared action-manifest contract
 crates/sheed-client/        manifest-driven API client
 crates/sheed-cli/           compatibility sheedctl binary
-crates/sheed/               directory-scoped sheed binary
+crates/sheed/               directory-scoped sheed panel binary
   src/config.rs             sheed.toml, path resolution, instance discovery
   src/init.rs               layout, master key, optional local certificates
   src/serve.rs              control actor + HTTP API lifecycle
   src/service.rs            systemd unit rendering
+crates/sheed-node/          separate data-plane node binary
+  src/config.rs             sheed-node.toml and node-local paths
+  src/init.rs               node layout, token, certificate copies
+  src/runtime.rs            mTLS control loop, pid, shutdown
 crates/sheed-master/        stateless service + connection actor/server
   src/actions.rs            action registry and handlers
   src/api.rs                HTTP API, auth, static web shell
@@ -164,6 +217,7 @@ docs/lifecycle.md           readiness, drain, and blue/green runbook
 docs/security.md            mTLS, node certificates, tokens, revocation
 docs/api.md                 action-manifest API, CLI, and web shell
 docs/instances.md           installation/instance layout and multi-deployment
+docs/node.md                node binary, no-login contract, enrollment
 ```
 
 ## License

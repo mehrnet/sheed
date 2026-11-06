@@ -113,3 +113,40 @@ fn service_unit_uses_the_instance_directory() {
             root.display()
         )));
 }
+
+#[test]
+fn node_cert_issues_a_client_certificate_and_fingerprint() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path().join("five");
+    let certs = workspace.path().join("node-certs");
+    sheed()
+        .args([
+            "-C",
+            root.to_str().unwrap(),
+            "init",
+            "--name",
+            "five",
+            "--generate-certs",
+        ])
+        .assert()
+        .success();
+
+    sheed()
+        .args([
+            "-C",
+            root.to_str().unwrap(),
+            "node-cert",
+            "--node-id",
+            "5",
+            "--output",
+            certs.to_str().unwrap(),
+        ])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("issued node 5 certificate"))
+        .stdout(predicate::str::contains("fingerprint:"));
+
+    assert!(certs.join("node.crt").is_file());
+    assert!(certs.join("node.key").is_file());
+    assert!(certs.join("ca.crt").is_file());
+}

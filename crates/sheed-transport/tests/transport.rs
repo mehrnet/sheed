@@ -81,3 +81,11 @@ fn generated_certificates_have_expected_fingerprints() {
     assert_eq!(server.fingerprint, sha256(&server.cert_der));
     assert_ne!(server.fingerprint, ca.issue_client(1).unwrap().fingerprint);
 }
+
+#[test]
+fn pem_fingerprint_matches_the_der_digest() {
+    let ca = sheed_transport::certs::GeneratedCa::generate().unwrap();
+    let client = ca.issue_client(7).unwrap();
+    let from_pem = sheed_transport::certificate_fingerprint_pem(&client.cert_pem).unwrap();
+    assert_eq!(from_pem, client.fingerprint);
+}

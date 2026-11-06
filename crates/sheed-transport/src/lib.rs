@@ -50,6 +50,13 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
     Sha256::digest(data).into()
 }
 
+/// SHA-256 fingerprint of the first certificate in a PEM bundle.
+pub fn certificate_fingerprint_pem(pem: &str) -> Result<[u8; 32], TransportError> {
+    let certs = parse_certs(pem)?;
+    let first = certs.first().ok_or(TransportError::MissingCertificate)?;
+    Ok(sha256(first.as_ref()))
+}
+
 fn install_provider() {
     // Safe to call more than once; ignore the "already installed" result.
     let _ = rustls::crypto::ring::default_provider().install_default();

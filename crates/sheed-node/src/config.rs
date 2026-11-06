@@ -1,0 +1,381 @@
+//! Node-only configuration.
+//!
+//! A node has no panel database, no login, and no action manifest. It is a
+//! data-plane executor: it dials its owning panel, receives assignments, and
+//! reports usage. The node directory contains only its config, certificates,
+//! token, and local state.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+
+pub const DEFAULT_CONFIG_FILE: &str = "sheed-node.toml";
+pub const DEFAULT_CONTROL: &str = "tls://127.0.0.1:54331";
+pub const DEFAULT_SERVER_NAME: &str = "localhost";
+pub const DEFAULT_REPORT_INTERVAL_MS: u32 = 10_000;
+pub const DEFAULT_HEARTBEAT_INTERVAL_MS: u32 = 30_000;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    pub node: NodeSection,
+    pub panel: PanelSection,
+    pub paths: PathsSection,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NodeSection {
+    pub name: String,
+    pub id: Option<u64>,
+    pub token_file: String,
+    pub report_interval_ms: u32,
+    pub heartbeat_interval_ms: u32,
+}
+
+impl Default for NodeSection {
+    fn default() -> Self {
+        Self {
+            name: "node".to_owned(),
+            id: None,
+            token_file: "secrets/node.token".to_owned(),
+            report_interval_ms: DEFAULT_REPORT_INTERVAL_MS,
+            heartbeat_interval_ms: DEFAULT_HEARTBEAT_INTERVAL_MS,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PanelSection {
+    /// `tls://host:port` or plain `host:port`.
+    pub control: String,
+    /// TLS server name used for verification and SNI.
+    pub server_name: String,
+    pub ca: String,
+    pub cert: String,
+    pub key: String,
+}
+
+impl Default for PanelSection {
+    fn default() -> Self {
+        Self {
+            control: DEFAULT_CONTROL.to_owned(),
+            server_name: DEFAULT_SERVER_NAME.to_owned(),
+            ca: "certs/ca.crt".to_owned(),
+            cert: "certs/node.crt".to_owned(),
+            key: "certs/node.key".to_owned(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PathsSection {
+    pub state: String,
+    pub data: String,
+    pub logs: String,
+    pub secrets: String,
+    pub certs: String,
+}
+
+impl Default for PathsSection {
+    fn default() -> Self {
+        Self {
+            state: "state".to_owned(),
+            data: "data".to_owned(),
+            logs: "logs".to_owned(),
+            secrets: "secrets".to_owned(),
+            certs: "certs".to_owned(),
+        }
+    }
+}
+
+impl Config {
+    pub fn load(path: &Path) -> Result<Self> {
+        let text =
+            std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+        toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))
+    }
+
+    pub fn to_toml(&self) -> Result<String> {
+        toml::to_string_pretty(self).context("serializing node configuration")
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct NodeInstance {
+    pub root: PathBuf,
+    pub config_path: PathBuf,
+    pub config: Config,
+}
+
+impl NodeInstance {
+    pub fn discover(directory: Option<PathBuf>, config_path: Option<PathBuf>) -> Result<Self> {
+        let (root, config_path) = match (directory, config_path) {
+            (Some(directory), Some(config)) => (directory, config),
+            (Some(directory), None) => (directory.clone(), directory.join(DEFAULT_CONFIG_FILE)),
+            (None, Some(config)) => {
+                let root = config
+                    .parent()
+                    .filter(|parent| !parent.as_os_str().is_empty())
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|| PathBuf::from("."));
+                (root, config)
+            }
+            (None, None) => {
+                let root = std::env::var_os("SHEED_NODE_HOME")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| PathBuf::from("."));
+                let config = root.join(DEFAULT_CONFIG_FILE);
+                (root, config)
+            }
+        };
+
+        let root =
+            std::path::absolute(&root).with_context(|| format!("resolving {}", root.display()))?;
+        let config_path = std::path::absolute(&config_path)
+            .with_context(|| format!("resolving {}", config_path.display()))?;
+        let config = if config_path.exists() {
+            Config::load(&config_path)?
+        } else {
+            Config::default()
+        };
+        Ok(Self {
+            root,
+            config_path,
+            config,
+        })
+    }
+
+    pub fn require_config(self) -> Result<Self> {
+        if !self.config_path.exists() {
+            bail!(
+                "no node configuration at {}; run `sheed-node -C {} init`",
+                self.config_path.display(),
+                self.root.display()
+            );
+        }
+        Ok(self)
+    }
+
+    pub fn path(&self, value: &str) -> PathBuf {
+        resolve(&self.root, value)
+    }
+
+    pub fn state_dir(&self) -> PathBuf {
+        self.path(&self.config.paths.state)
+    }
+
+    pub fn data_dir(&self) -> PathBuf {
+        self.path(&self.config.paths.data)
+    }
+
+    pub fn log_dir(&self) -> PathBuf {
+        self.path(&self.config.paths.logs)
+    }
+
+    pub fn secrets_dir(&self) -> PathBuf {
+        self.path(&self.config.paths.secrets)
+    }
+
+    pub fn certs_dir(&self) -> PathBuf {
+        self.path(&self.config.paths.certs)
+    }
+
+    pub fn token_path(&self) -> PathBuf {
+        self.path(&self.config.node.token_file)
+    }
+
+    pub fn ca_path(&self) -> PathBuf {
+        self.path(&self.config.panel.ca)
+    }
+
+    pub fn cert_path(&self) -> PathBuf {
+        self.path(&self.config.panel.cert)
+    }
+
+    pub fn key_path(&self) -> PathBuf {
+        self.path(&self.config.panel.key)
+    }
+
+    /// SHA-256 fingerprint of the node's client certificate, if present.
+    pub fn certificate_fingerprint(&self) -> Result<Option<String>> {
+        certificate_fingerprint(&self.cert_path())
+    }
+
+    pub fn pid_path(&self) -> PathBuf {
+        self.state_dir().join("sheed-node.pid")
+    }
+
+    pub fn ensure_layout(&self) -> Result<()> {
+        for directory in [
+            self.state_dir(),
+            self.data_dir(),
+            self.log_dir(),
+            self.secrets_dir(),
+            self.certs_dir(),
+        ] {
+            std::fs::create_dir_all(&directory)
+                .with_context(|| format!("creating {}", directory.display()))?;
+        }
+        Ok(())
+    }
+
+    pub fn write_config(&self) -> Result<()> {
+        if let Some(parent) = self.config_path.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("creating {}", parent.display()))?;
+        }
+        std::fs::write(&self.config_path, self.config.to_toml()?)
+            .with_context(|| format!("writing {}", self.config_path.display()))
+    }
+
+    pub fn read_token(&self) -> Result<String> {
+        let path = self.token_path();
+        let token = std::fs::read_to_string(&path)
+            .with_context(|| format!("reading node token {}", path.display()))?;
+        let token = token.trim().to_owned();
+        if token.is_empty() {
+            bail!("node token {} is empty", path.display());
+        }
+        Ok(token)
+    }
+
+    pub fn write_token(&self, token: &str) -> Result<()> {
+        let path = self.token_path();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("creating {}", parent.display()))?;
+        }
+        write_private(&path, token.as_bytes())?;
+        Ok(())
+    }
+}
+
+pub fn resolve(root: &Path, value: &str) -> PathBuf {
+    if let Some(rest) = value.strip_prefix("~/")
+        && let Some(home) = std::env::var_os("HOME")
+    {
+        return PathBuf::from(home).join(rest);
+    }
+    let path = Path::new(value);
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        root.join(path)
+    }
+}
+
+pub fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("creating {}", parent.display()))?;
+    }
+    #[cfg(unix)]
+    {
+        use std::io::Write as _;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .mode(0o600)
+            .open(path)
+            .with_context(|| format!("writing {}", path.display()))?;
+        file.write_all(bytes)?;
+        file.write_all(b"\n")?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+            .with_context(|| format!("restricting {}", path.display()))?;
+    }
+    #[cfg(not(unix))]
+    {
+        let mut data = bytes.to_vec();
+        data.push(b'\n');
+        std::fs::write(path, data).with_context(|| format!("writing {}", path.display()))?;
+    }
+    Ok(())
+}
+
+/// Hex-encode bytes without pulling in a hex dependency.
+pub fn hex_encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+/// SHA-256 fingerprint of a PEM certificate file, if it exists.
+pub fn certificate_fingerprint(path: &Path) -> Result<Option<String>> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    let pem = std::fs::read_to_string(path)
+        .with_context(|| format!("reading certificate {}", path.display()))?;
+    let fingerprint = sheed_transport::certificate_fingerprint_pem(&pem)
+        .with_context(|| format!("parsing certificate {}", path.display()))?;
+    Ok(Some(hex_encode(&fingerprint)))
+}
+
+/// Split a `tls://host:port` or `host:port` control endpoint.
+pub fn control_address(value: &str) -> Result<(&str, String)> {
+    let trimmed = value.trim();
+    let address = trimmed
+        .strip_prefix("tls://")
+        .or_else(|| trimmed.strip_prefix("https://"))
+        .unwrap_or(trimmed)
+        .trim_end_matches('/');
+    if address.is_empty() {
+        bail!("panel.control is empty");
+    }
+    let host = if let Some(rest) = address.strip_prefix('[') {
+        rest.split(']').next().unwrap_or_default().to_owned()
+    } else {
+        address
+            .rsplit_once(':')
+            .map(|(host, _)| host.to_owned())
+            .unwrap_or_default()
+    };
+    Ok((address, host))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relative_paths_resolve_against_the_node_root() {
+        let root = Path::new("/srv/node1");
+        assert_eq!(resolve(root, "state"), PathBuf::from("/srv/node1/state"));
+        assert_eq!(
+            resolve(root, "/var/lib/node1"),
+            PathBuf::from("/var/lib/node1")
+        );
+    }
+
+    #[test]
+    fn control_address_accepts_tls_and_plain_forms() {
+        assert_eq!(
+            control_address("tls://panel.example:54331").unwrap(),
+            ("panel.example:54331", "panel.example".to_owned())
+        );
+        assert_eq!(
+            control_address("panel.example:54331").unwrap(),
+            ("panel.example:54331", "panel.example".to_owned())
+        );
+        assert!(control_address("").is_err());
+    }
+
+    #[test]
+    fn config_roundtrips() {
+        let mut config = Config::default();
+        config.node.id = Some(7);
+        config.node.name = "node-7".into();
+        let parsed: Config = toml::from_str(&config.to_toml().unwrap()).unwrap();
+        assert_eq!(parsed.node.id, Some(7));
+        assert_eq!(parsed.node.name, "node-7");
+    }
+}

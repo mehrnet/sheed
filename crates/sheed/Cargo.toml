@@ -1,7 +1,7 @@
 [package]
 name = "sheed"
 version = "0.1.0"
-description = "Directory-scoped sheed instance runner and CLI"
+description = "Directory-scoped sheed panel and CLI"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true

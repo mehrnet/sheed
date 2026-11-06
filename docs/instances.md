@@ -27,6 +27,24 @@ against that root. Nothing is written to the shared installation at runtime.
 /opt/sheed/current/bin/sheed -C /srv/sheed/two serve
 ```
 
+## Panel and node are different modes
+
+This document covers **panel** instances. A panel is an authority: it has a
+database, users, subscriptions, billing, audit, and panel-to-panel control.
+
+The data plane is a separate binary, `sheed-node`:
+
+- no login, no web UI, no action manifest;
+- no user database and no Postgres requirement;
+- dials its owning panel over mTLS;
+- applies assignments and reports usage.
+
+A node directory uses `sheed-node.toml` and its own layout, not `sheed.toml`.
+See [`node.md`](node.md) for the node contract and enrollment flow.
+
+A node can run on a customer VPS with no panel installed. A panel can run
+without a node if all data-plane work happens on remote nodes.
+
 ---
 
 ## 1. Instance layout

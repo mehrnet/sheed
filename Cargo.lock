@@ -2480,6 +2480,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "sheed-node"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "assert_cmd",
+ "clap",
+ "predicates",
+ "rand 0.8.8",
+ "serde",
+ "serde_json",
+ "sheed-control",
+ "sheed-transport",
+ "tempfile",
+ "tokio",
+ "toml",
+]
+
+[[package]]
 name = "sheed-store"
 version = "0.1.0"
 dependencies = [

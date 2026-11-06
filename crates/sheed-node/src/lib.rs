@@ -1,0 +1,13 @@
+//! Lightweight sheed data-plane node.
+//!
+//! A node is not a panel. It has no login, no action manifest, no user
+//! database, and no authority over subscriptions. It dials its owning panel,
+//! receives assignments, reports usage, and applies data-plane state.
+
+pub mod config;
+pub mod init;
+pub mod runtime;
+
+pub use config::{Config, NodeInstance};
+pub use init::{InitOptions, InitReport, init};
+pub use runtime::run;

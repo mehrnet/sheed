@@ -1,4 +1,4 @@
-//! `sheed` — directory-scoped instance runner and manifest-driven CLI.
+//! `sheed` — directory-scoped sheed panel and CLI.
 
 use std::path::PathBuf;
 
@@ -16,7 +16,7 @@ use sheed::service::{self, systemd_unit};
 #[command(
     name = "sheed",
     version,
-    about = "Directory-scoped sheed instance runner and CLI"
+    about = "Directory-scoped sheed panel and CLI"
 )]
 struct Cli {
     /// Instance directory (default: $SHEED_HOME or the current directory).
@@ -120,6 +120,22 @@ enum Command {
     Service {
         #[command(subcommand)]
         command: ServiceCommand,
+    },
+
+    /// Issue a node client certificate from this instance's local CA.
+    NodeCert {
+        /// Node id to embed in the certificate.
+        #[arg(long)]
+        node_id: u64,
+        /// Output directory (default: certs/issued/node-<id>).
+        #[arg(long, value_name = "DIR")]
+        output: Option<PathBuf>,
+        /// CA certificate (default: this instance's certs/ca.crt).
+        #[arg(long, value_name = "FILE")]
+        ca: Option<PathBuf>,
+        /// CA private key (default: this instance's certs/ca.key).
+        #[arg(long, value_name = "FILE")]
+        ca_key: Option<PathBuf>,
     },
 
     /// Create the owner account (only if no owner exists).
@@ -291,6 +307,15 @@ async fn run() -> Result<()> {
                 }
             }
         }
+        Command::NodeCert {
+            node_id,
+            output,
+            ca,
+            ca_key,
+        } => {
+            let instance = instance.require_config()?;
+            issue_node_cert(&instance, node_id, output, ca, ca_key)?;
+        }
         Command::Logout => {
             let path = instance.token_path();
             match std::fs::remove_file(&path) {
@@ -333,6 +358,64 @@ async fn run() -> Result<()> {
             .await?;
         }
     }
+    Ok(())
+}
+
+fn issue_node_cert(
+    instance: &Instance,
+    node_id: u64,
+    output: Option<PathBuf>,
+    ca: Option<PathBuf>,
+    ca_key: Option<PathBuf>,
+) -> Result<()> {
+    let ca_path = ca
+        .map(|path| config::resolve(&instance.root, &path.to_string_lossy()))
+        .unwrap_or_else(|| instance.certs_dir().join("ca.crt"));
+    let key_path = ca_key
+        .map(|path| config::resolve(&instance.root, &path.to_string_lossy()))
+        .unwrap_or_else(|| instance.certs_dir().join("ca.key"));
+    let ca_pem = std::fs::read_to_string(&ca_path)
+        .with_context(|| format!("reading {}", ca_path.display()))?;
+    let key_pem = std::fs::read_to_string(&key_path)
+        .with_context(|| format!("reading {}", key_path.display()))?;
+    let ca = sheed_transport::certs::GeneratedCa::from_pem(&ca_pem, &key_pem)
+        .context("loading the CA certificate/key")?;
+    let cert = ca
+        .issue_client(node_id)
+        .context("issuing the node certificate")?;
+
+    let output = output
+        .map(|path| config::resolve(&instance.root, &path.to_string_lossy()))
+        .unwrap_or_else(|| {
+            instance
+                .certs_dir()
+                .join("issued")
+                .join(format!("node-{node_id}"))
+        });
+    std::fs::create_dir_all(&output).with_context(|| format!("creating {}", output.display()))?;
+    let cert_path = output.join("node.crt");
+    let node_key_path = output.join("node.key");
+    let ca_out = output.join("ca.crt");
+    std::fs::write(&cert_path, &cert.cert_pem)
+        .with_context(|| format!("writing {}", cert_path.display()))?;
+    config::write_private(&node_key_path, cert.key_pem.as_bytes())?;
+    std::fs::write(&ca_out, &ca.cert_pem)
+        .with_context(|| format!("writing {}", ca_out.display()))?;
+
+    println!("issued node {node_id} certificate");
+    println!("  cert:        {}", cert_path.display());
+    println!("  key:         {}", node_key_path.display());
+    println!("  ca:          {}", ca_out.display());
+    println!("  fingerprint: {}", hex::encode(cert.fingerprint));
+    println!();
+    println!("next on the node:");
+    println!("  sheed-node -C <node-dir> init --id {node_id} --control tls://<panel>:54331 \\");
+    println!(
+        "    --ca {} --cert {} --key {} --token <node-token>",
+        ca_out.display(),
+        cert_path.display(),
+        node_key_path.display()
+    );
     Ok(())
 }
 

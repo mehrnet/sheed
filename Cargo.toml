@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/muv", "crates/sheed-billing", "crates/sheed-control", "crates/sheed-store", "crates/sheed-master", "crates/sheed-transport", "crates/sheed-api", "crates/sheed-client", "crates/sheed-cli", "crates/sheed"]
+members = ["crates/muv", "crates/sheed-billing", "crates/sheed-control", "crates/sheed-store", "crates/sheed-master", "crates/sheed-transport", "crates/sheed-api", "crates/sheed-client", "crates/sheed-cli", "crates/sheed", "crates/sheed-node"]
 
 [workspace.package]
 edition = "2024"

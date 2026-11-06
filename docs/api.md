@@ -9,6 +9,9 @@ confirmation dialogs. They fetch `/api/v1/manifest` and render and execute
 whatever the authenticated principal is allowed to see. Adding an action to
 `crates/sheed-master/src/actions.rs` exposes it in both interfaces at once.
 
+This API belongs to **panels only**. `sheed-node` has no HTTP API, no login, and
+no action manifest; see [`node.md`](node.md).
+
 ---
 
 ## 1. Listeners

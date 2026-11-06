@@ -38,6 +38,20 @@ impl fmt::Debug for GeneratedCert {
 }
 
 impl GeneratedCa {
+    /// Load an existing CA certificate and private key from PEM.
+    ///
+    /// The CA key should normally stay offline; this is used by the operator's
+    /// certificate-issuing step, not by the running master.
+    pub fn from_pem(cert_pem: &str, key_pem: &str) -> Result<Self, TransportError> {
+        let key = KeyPair::from_pem(key_pem).map_err(cert_error)?;
+        let issuer = Issuer::from_ca_cert_pem(cert_pem, key).map_err(cert_error)?;
+        Ok(Self {
+            cert_pem: cert_pem.to_owned(),
+            key_pem: key_pem.to_owned(),
+            issuer,
+        })
+    }
+
     pub fn generate() -> Result<Self, TransportError> {
         let mut params = CertificateParams::new(Vec::<String>::new()).map_err(cert_error)?;
         params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
