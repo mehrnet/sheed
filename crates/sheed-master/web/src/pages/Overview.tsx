@@ -3,7 +3,8 @@ import { errorMessage, runAction } from "../api";
 import { navigate } from "../router";
 import type { ServerStatus } from "../types";
 import { Icon } from "../components/Icon";
-import { ErrorPanel, Loading, dateTime, relative } from "../components/ui";
+import { ErrorPanel, Loading, relative } from "../components/ui";
+import { dateTime, num, t, tOr } from "../i18n";
 
 export function Overview(props: { refresh: number }) {
   const [data, setData] = createSignal<ServerStatus | null>(null);
@@ -32,15 +33,15 @@ export function Overview(props: { refresh: number }) {
     <div class="stack">
       <section class="hero">
         <div>
-          <div class="eyebrow"><Icon name="activity" size={14} /> Control plane</div>
-          <h1>Overview</h1>
-          <p class="muted">Lifecycle, database reachability, and ledger size for this panel instance.</p>
+          <div class="eyebrow"><Icon name="activity" size={14} /> {t("overview.eyebrow")}</div>
+          <h1>{t("overview.title")}</h1>
+          <p class="muted">{t("overview.subtitle")}</p>
         </div>
         <Show when={data()}>
           {(status) => (
             <div class={`hero-status ${status().ready ? "ok" : "bad"}`}>
               <span class="status-dot" />
-              {status().ready ? "Serving" : "Not ready"}
+              {status().ready ? t("overview.serving") : t("overview.notReady")}
             </div>
           )}
         </Show>
@@ -51,48 +52,48 @@ export function Overview(props: { refresh: number }) {
       </Show>
 
       <Show when={loading()}>
-        <Loading label="Loading server status" rows={4} />
+        <Loading label={t("overview.loading")} rows={4} />
       </Show>
 
       <Show when={!loading() && data()}>
         {(status) => (
           <>
             <section class="stat-grid">
-              <StatCard icon="activity" label="Readiness" value={status().ready ? "Ready" : "Blocked"} tone={status().ready ? "ok" : "bad"} detail={status().lifecycle} />
-              <StatCard icon="database" label="Database" value={status().database} tone={status().database === "ok" ? "ok" : "bad"} detail="Postgres" />
-              <StatCard icon="users" label="Subscriptions" value={status().subscriptions.toLocaleString()} detail="in this instance" />
-              <StatCard icon="server" label="Nodes" value={status().nodes.toLocaleString()} detail="registered" />
+              <StatCard icon="activity" label={t("overview.readiness")} value={status().ready ? t("overview.ready") : t("overview.blocked")} tone={status().ready ? "ok" : "bad"} detail={tOr(`lifecycle.${status().lifecycle.toLowerCase()}`, status().lifecycle)} />
+              <StatCard icon="database" label={t("overview.database")} value={tOr(`database.${status().database}`, status().database)} tone={status().database === "ok" ? "ok" : "bad"} detail="Postgres" />
+              <StatCard icon="users" label={t("overview.subscriptions")} value={num(status().subscriptions)} detail={t("overview.inThisInstance")} />
+              <StatCard icon="server" label={t("overview.nodes")} value={num(status().nodes)} detail={t("overview.registered")} />
             </section>
 
             <section class="two-col">
               <div class="card">
                 <div class="card-head">
                   <div>
-                    <h2>Runtime</h2>
-                    <p class="muted">Process and clock details.</p>
+                    <h2>{t("overview.runtime")}</h2>
+                    <p class="muted">{t("overview.runtimeSubtitle")}</p>
                   </div>
                   <span class="pill">v{status().version}</span>
                 </div>
                 <dl class="detail-list">
-                  <div><dt>Lifecycle</dt><dd>{status().lifecycle}</dd></div>
-                  <div><dt>Started</dt><dd>{dateTime(status().started_at)}</dd></div>
-                  <div><dt>Uptime</dt><dd>{relative(status().started_at)}</dd></div>
-                  <div><dt>Server time</dt><dd>{dateTime(status().now)}</dd></div>
+                  <div><dt>{t("overview.lifecycle")}</dt><dd>{tOr(`lifecycle.${status().lifecycle.toLowerCase()}`, status().lifecycle)}</dd></div>
+                  <div><dt>{t("overview.started")}</dt><dd>{dateTime(status().started_at)}</dd></div>
+                  <div><dt>{t("overview.uptime")}</dt><dd>{relative(status().started_at)}</dd></div>
+                  <div><dt>{t("overview.serverTime")}</dt><dd>{dateTime(status().now)}</dd></div>
                 </dl>
               </div>
 
               <div class="card">
                 <div class="card-head">
                   <div>
-                    <h2>Jump back in</h2>
-                    <p class="muted">Each category is a nav item.</p>
+                    <h2>{t("overview.jumpBack")}</h2>
+                    <p class="muted">{t("overview.jumpBackSubtitle")}</p>
                   </div>
                 </div>
                 <div class="quick-links">
-                  <QuickLink icon="users" title="Subscriptions" body="Search, inspect, and credit subscriptions." onClick={() => navigate("/subscriptions")} />
-                  <QuickLink icon="ticket" title="Vouchers" body="Redeem a muv token." onClick={() => navigate("/vouchers")} />
-                  <QuickLink icon="server" title="Nodes" body="Provision, revoke, and drain." onClick={() => navigate("/nodes")} />
-                  <QuickLink icon="key" title="Access" body="Create API tokens." onClick={() => navigate("/access")} />
+                  <QuickLink icon="users" title={t("nav.subscriptions")} body={t("overview.quickSubscriptionsBody")} onClick={() => navigate("/subscriptions")} />
+                  <QuickLink icon="ticket" title={t("nav.vouchers")} body={t("overview.quickVouchersBody")} onClick={() => navigate("/vouchers")} />
+                  <QuickLink icon="server" title={t("nav.nodes")} body={t("overview.quickNodesBody")} onClick={() => navigate("/nodes")} />
+                  <QuickLink icon="key" title={t("nav.access")} body={t("overview.quickAccessBody")} onClick={() => navigate("/access")} />
                 </div>
               </div>
             </section>

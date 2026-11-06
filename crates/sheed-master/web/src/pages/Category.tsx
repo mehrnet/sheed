@@ -3,6 +3,7 @@ import { navigate } from "../router";
 import type { ActionSpec, Manifest, NavItem } from "../types";
 import { Icon } from "../components/Icon";
 import { DangerPill } from "../components/ui";
+import { num, t, tOr } from "../i18n";
 
 export function Category(props: { category: string; manifest: Manifest }) {
   const nav = () => props.manifest.navigation.find((item) => item.id === props.category);
@@ -18,17 +19,17 @@ export function Category(props: { category: string; manifest: Manifest }) {
   return (
     <Show
       when={nav()}
-      fallback={<NotFound title="Category not found" body={`There is no "${props.category}" category in this manifest.`} />}
+      fallback={<NotFound title={t("category.notFound")} body={t("category.notFoundBody", { category: props.category })} />}
     >
       {(item) => (
         <div class="stack">
           <section class="page-head">
             <div>
-              <div class="eyebrow"><Icon name={item().icon} size={14} /> Category</div>
-              <h1>{item().label}</h1>
+              <div class="eyebrow"><Icon name={item().icon} size={14} /> {t("category.eyebrow")}</div>
+              <h1>{tOr(`nav.${item().id}`, item().label)}</h1>
               <p class="muted">{categoryBlurb(item().id)}</p>
             </div>
-            <span class="count-pill">{actions().length} actions</span>
+            <span class="count-pill">{num(actions().length)} {t("category.actions")}</span>
           </section>
 
           <div class="action-grid">
@@ -39,11 +40,11 @@ export function Category(props: { category: string; manifest: Manifest }) {
                     <span class="action-icon"><Icon name={iconFor(action)} size={20} /></span>
                     <DangerPill level={action.danger} />
                   </div>
-                  <h3>{action.title}</h3>
-                  <p>{action.description}</p>
+                  <h3>{tOr(`actions.${action.id}.title`, action.title)}</h3>
+                  <p>{tOr(`actions.${action.id}.description`, action.description)}</p>
                   <div class="action-card-foot">
                     <span class="mono subtle">{action.id}</span>
-                    <span class="open-link">Open <Icon name="arrow-right" size={14} /></span>
+                    <span class="open-link">{t("common.open")} <Icon name="arrow-right" size={14} /></span>
                   </div>
                 </button>
               )}
@@ -57,10 +58,10 @@ export function Category(props: { category: string; manifest: Manifest }) {
 
 function categoryBlurb(id: string): string {
   switch (id) {
-    case "vouchers": return "Redeem single-use muv tokens into subscriptions.";
-    case "nodes": return "Enroll, revoke, and drain data-plane nodes.";
-    case "access": return "Create bearer tokens for CLI and automation.";
-    default: return "Actions exposed by this panel instance.";
+    case "vouchers": return t("category.blurbVouchers");
+    case "nodes": return t("category.blurbNodes");
+    case "access": return t("category.blurbAccess");
+    default: return t("category.blurbDefault");
   }
 }
 
@@ -76,9 +77,9 @@ export function NotFound(props: { title?: string; body?: string }) {
   return (
     <div class="empty-state">
       <div class="empty-icon"><Icon name="alert" size={28} /></div>
-      <h3>{props.title ?? "Page not found"}</h3>
-      <p>{props.body ?? "The route does not exist."}</p>
-      <button class="primary" onClick={() => navigate("/")}>Back to overview</button>
+      <h3>{props.title ?? t("app.pageNotFound")}</h3>
+      <p>{props.body ?? t("app.routeNotFound")}</p>
+      <button class="primary" onClick={() => navigate("/")}>{t("app.backToOverview")}</button>
     </div>
   );
 }

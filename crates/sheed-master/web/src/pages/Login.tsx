@@ -1,6 +1,7 @@
 import { createSignal, Show } from "solid-js";
 import { errorMessage, login } from "../api";
 import { Icon } from "../components/Icon";
+import { t } from "../i18n";
 
 export function Login(props: { onAuthenticated: () => Promise<void> }) {
   const [username, setUsername] = createSignal("");
@@ -34,12 +35,12 @@ export function Login(props: { onAuthenticated: () => Promise<void> }) {
           <span class="brand-mark"><Icon name="shield" size={24} /></span>
           <span class="brand-name">sheed</span>
         </div>
-        <h1>Welcome back</h1>
-        <p class="muted">Sign in to this panel instance.</p>
+        <h1>{t("auth.welcomeBack")}</h1>
+        <p class="muted">{t("auth.subtitle")}</p>
 
         <form onSubmit={submit} class="stack-sm">
           <div class="field">
-            <label for="login-username">Username</label>
+            <label for="login-username">{t("auth.username")}</label>
             <input
               id="login-username"
               type="text"
@@ -51,7 +52,7 @@ export function Login(props: { onAuthenticated: () => Promise<void> }) {
             />
           </div>
           <div class="field">
-            <label for="login-password">Password</label>
+            <label for="login-password">{t("auth.password")}</label>
             <input
               id="login-password"
               type="password"
@@ -66,12 +67,12 @@ export function Login(props: { onAuthenticated: () => Promise<void> }) {
             </div>
           </Show>
           <button class="primary wide" type="submit" disabled={loading() || !username() || !password()}>
-            <Show when={loading()} fallback={<>Sign in <Icon name="arrow-right" size={16} /></>}>
-              <span class="spinner" /> Signing in…
+            <Show when={loading()} fallback={<>{t("auth.signIn")} <Icon name="arrow-right" size={16} /></>}>
+              <span class="spinner" /> {t("auth.signingIn")}
             </Show>
           </button>
         </form>
-        <p class="auth-foot">Owner creation is CLI-only by design.</p>
+        <p class="auth-foot">{t("auth.ownerCli")}</p>
       </div>
     </div>
   );

@@ -1,6 +1,6 @@
 import { createEffect, createSignal, onCleanup, onMount, Show, Switch, Match } from "solid-js";
 import { ApiError, errorMessage, fetchManifest, getToken, setToken, setupStatus } from "./api";
-import { initRouter, matchRoute, navigate, path } from "./router";
+import { initRouter, matchRoute, path } from "./router";
 import { RealtimeClient, type RealtimeMode } from "./realtime";
 import type { Manifest } from "./types";
 import { Shell } from "./components/Shell";
@@ -12,6 +12,7 @@ import { ActionPage } from "./pages/ActionPage";
 import { Category, NotFound } from "./pages/Category";
 import { Login } from "./pages/Login";
 import { NoOwner } from "./pages/NoOwner";
+import { t, tOr } from "./i18n";
 
 type View = "boot" | "no-owner" | "login" | "app" | "fatal";
 
@@ -38,7 +39,7 @@ export default function App() {
 
   function acceptEvent() {
     setRefreshTick((value) => value + 1);
-    setToast("Updated");
+    setToast(t("app.updated"));
     if (toastTimer) window.clearTimeout(toastTimer);
     toastTimer = window.setTimeout(() => setToast(null), 1200);
   }
@@ -89,16 +90,18 @@ export default function App() {
   const route = () => matchRoute(path());
   const title = () => {
     const current = route();
-    if (current.name === "overview") return "Overview";
-    if (current.name === "subscriptions") return "Subscriptions";
-    if (current.name === "subscription") return `Subscription #${current.params.id}`;
+    if (current.name === "overview") return t("nav.overview");
+    if (current.name === "subscriptions") return t("nav.subscriptions");
+    if (current.name === "subscription") return `${t("subscription.title")} #${current.params.id}`;
     if (current.name === "action") {
-      return manifest()?.actions.find((action) => action.id === current.params.id)?.title ?? "Action";
+      const action = manifest()?.actions.find((candidate) => candidate.id === current.params.id);
+      return action ? tOr(`actions.${action.id}.title`, action.title) : t("action.eyebrow");
     }
     if (current.name === "category") {
-      return manifest()?.navigation.find((item) => item.id === current.params.category)?.label ?? "Panel";
+      const item = manifest()?.navigation.find((candidate) => candidate.id === current.params.category);
+      return item ? tOr(`nav.${item.id}`, item.label) : t("app.notFound");
     }
-    return "Not found";
+    return t("app.notFound");
   };
 
   const subscriptionActions = () =>
@@ -132,10 +135,10 @@ export default function App() {
                 <span class="brand-mark"><Icon name="shield" size={24} /></span>
                 <span class="brand-name">sheed</span>
               </div>
-              <h1>Cannot reach the panel</h1>
+              <h1>{t("auth.cannotReach")}</h1>
               <p class="muted">{bootError()}</p>
               <button class="primary" onClick={() => window.location.reload()}>
-                <Icon name="refresh" size={16} /> Retry
+                <Icon name="refresh" size={16} /> {t("common.retry")}
               </button>
             </div>
           </div>
@@ -147,7 +150,7 @@ export default function App() {
               manifest={loaded()}
               mode={mode()}
               title={title()}
-              subtitle={loaded().principal.role}
+              subtitle={t(`role.${loaded().principal.role}`)}
               onLogout={logout}
             >
               <Switch fallback={<NotFound />}>
@@ -192,5 +195,3 @@ export default function App() {
   );
 }
 
-// Keep navigate imported for future keyboard shortcuts/links.
-void navigate;

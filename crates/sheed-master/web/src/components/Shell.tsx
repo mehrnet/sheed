@@ -4,6 +4,8 @@ import type { RealtimeMode } from "../realtime";
 import { path, navigate } from "../router";
 import { ConnectionBadge } from "./ui";
 import { Icon } from "./Icon";
+import { AccountMenu } from "./AccountMenu";
+import { t, tOr } from "../i18n";
 
 export function Shell(props: {
   manifest: Manifest;
@@ -38,16 +40,7 @@ export function Shell(props: {
 
         <div class="header-actions">
           <ConnectionBadge mode={props.mode} />
-          <div class="user-chip" title={`${props.manifest.principal.username} · ${props.manifest.principal.role}`}>
-            <span class="avatar">{props.manifest.principal.username.slice(0, 1).toUpperCase()}</span>
-            <span class="user-meta">
-              <span class="user-name">{props.manifest.principal.username}</span>
-              <span class="user-role">{props.manifest.principal.role}</span>
-            </span>
-          </div>
-          <button class="icon-button" onClick={props.onLogout} aria-label="Sign out" title="Sign out">
-            <Icon name="logout" size={18} />
-          </button>
+          <AccountMenu principal={props.manifest.principal} onLogout={props.onLogout} />
         </div>
       </header>
 
@@ -55,7 +48,7 @@ export function Shell(props: {
         <div class="page">{props.children}</div>
       </main>
 
-      <nav class="bottom-nav" aria-label="Primary">
+      <nav class="bottom-nav" aria-label={t("common.primaryNav")}>
         <div class="bottom-nav-inner">
           <For each={navItems()}>
             {(item) => (
@@ -65,7 +58,7 @@ export function Shell(props: {
                 aria-current={isActive(item) ? "page" : undefined}
               >
                 <Icon name={item.icon} size={20} />
-                <span>{item.label}</span>
+                <span>{tOr(`nav.${item.id}`, item.label)}</span>
               </button>
             )}
           </For>

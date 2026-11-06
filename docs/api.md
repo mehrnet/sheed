@@ -360,6 +360,13 @@ It never embeds a hardcoded action list. Data loads throw on failure and clear
 old data instead of showing mock or stale values. If the token expires, it
 clears the stored token and returns to login.
 
+The account menu exposes theme (dark, light, midnight) and locale (English,
+Persian/RTL) choices, plus sign-out. Both are persisted in `localStorage`.
+Locales are declared in `web/src/i18n.ts` as `LOCALES` entries with a code,
+native name, `ltr`/`rtl` direction, an embedded SVG flag data URL, and a
+locale-keyed message table. Adding a locale means adding one entry and its
+message keys, not pairing English strings with translations.
+
 ### Realtime invalidation
 
 Mutating actions publish an invalidation event. The browser reloads the current

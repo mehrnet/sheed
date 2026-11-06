@@ -2,13 +2,14 @@ import { Show } from "solid-js";
 import type { Confirm } from "../types";
 import type { RealtimeMode } from "../realtime";
 import { Icon } from "./Icon";
+import { num, t } from "../i18n";
 
 export function Loading(props: { label?: string; rows?: number }) {
   return (
     <div class="loading-block" aria-live="polite">
       <div class="skeleton skeleton-title" />
       <ForRows count={props.rows ?? 4} />
-      <span class="sr-only">{props.label ?? "Loading"}</span>
+      <span class="sr-only">{props.label ?? t("common.loading")}</span>
     </div>
   );
 }
@@ -30,12 +31,12 @@ export function ErrorPanel(props: { message: string; retry?: () => void }) {
         <Icon name="alert" size={22} />
       </div>
       <div class="error-copy">
-        <strong>Could not load this view</strong>
+        <strong>{t("error.loadView")}</strong>
         <p>{props.message}</p>
       </div>
       <Show when={props.retry}>
         <button class="secondary" onClick={() => props.retry?.()}>
-          <Icon name="refresh" size={16} /> Retry
+          <Icon name="refresh" size={16} /> {t("common.retry")}
         </button>
       </Show>
     </div>
@@ -49,7 +50,7 @@ export function EmptyState(props: { icon?: string; title: string; body: string; 
       <h3>{props.title}</h3>
       <p>{props.body}</p>
       <Show when={props.action}>
-        <button class="primary" onClick={() => props.action?.()}>{props.actionLabel ?? "Continue"}</button>
+        <button class="primary" onClick={() => props.action?.()}>{props.actionLabel ?? t("empty.continue")}</button>
       </Show>
     </div>
   );
@@ -58,10 +59,10 @@ export function EmptyState(props: { icon?: string; title: string; body: string; 
 export function ConnectionBadge(props: { mode: RealtimeMode }) {
   const label = () => {
     switch (props.mode) {
-      case "live": return "Live";
-      case "polling": return "Polling";
-      case "connecting": return "Connecting";
-      default: return "Offline";
+      case "live": return t("connection.live");
+      case "polling": return t("connection.polling");
+      case "connecting": return t("connection.connecting");
+      default: return t("connection.offline");
     }
   };
   const icon = () => (props.mode === "offline" ? "wifi-off" : "wifi");
@@ -74,7 +75,7 @@ export function ConnectionBadge(props: { mode: RealtimeMode }) {
 }
 
 export function DangerPill(props: { level: "normal" | "warning" | "danger" }) {
-  return <span class={`pill danger-${props.level}`}>{props.level}</span>;
+  return <span class={`pill danger-${props.level}`}>{t(`danger.${props.level}`)}</span>;
 }
 
 export function ConfirmDialog(props: {
@@ -93,7 +94,7 @@ export function ConfirmDialog(props: {
         <h2>{props.confirm.title}</h2>
         <p>{props.confirm.body}</p>
         <div class="modal-actions">
-          <button class="secondary" onClick={props.onCancel}>Cancel</button>
+          <button class="secondary" onClick={props.onCancel}>{t("common.cancel")}</button>
           <button class={props.confirm.danger === "danger" ? "danger" : "primary"} onClick={props.onConfirm}>
             {props.confirm.confirm_label}
           </button>
@@ -112,19 +113,14 @@ export function bytes(value: number): string {
 }
 
 export function centi(value: number): string {
-  return (value / 100).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-}
-
-export function dateTime(value: number): string {
-  if (!value) return "—";
-  return new Date(value * 1000).toLocaleString();
+  return num(value / 100, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
 export function relative(value: number): string {
   if (!value) return "—";
   const seconds = Math.max(0, Math.floor(Date.now() / 1000) - value);
-  if (seconds < 60) return `${seconds}s ago`;
-  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
-  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`;
-  return `${Math.floor(seconds / 86400)}d ago`;
+  if (seconds < 60) return t("time.secondsAgo", { count: num(seconds) });
+  if (seconds < 3600) return t("time.minutesAgo", { count: num(Math.floor(seconds / 60)) });
+  if (seconds < 86400) return t("time.hoursAgo", { count: num(Math.floor(seconds / 3600)) });
+  return t("time.daysAgo", { count: num(Math.floor(seconds / 86400)) });
 }

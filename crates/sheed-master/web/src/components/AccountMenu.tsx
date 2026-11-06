@@ -1,0 +1,122 @@
+import { For, Show, createSignal, onCleanup, onMount } from "solid-js";
+import {
+  LOCALES,
+  locale,
+  setLocale,
+  setTheme,
+  t,
+  theme,
+  themeLabel,
+  themes,
+} from "../i18n";
+import type { Principal } from "../types";
+import { Icon } from "./Icon";
+
+export function AccountMenu(props: { principal: Principal; onLogout: () => void }) {
+  const [open, setOpen] = createSignal(false);
+  let root: HTMLDivElement | undefined;
+
+  const onDocumentClick = (event: MouseEvent) => {
+    if (open() && root && !root.contains(event.target as Node)) setOpen(false);
+  };
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key === "Escape") setOpen(false);
+  };
+
+  onMount(() => {
+    document.addEventListener("click", onDocumentClick);
+    document.addEventListener("keydown", onKeyDown);
+  });
+  onCleanup(() => {
+    document.removeEventListener("click", onDocumentClick);
+    document.removeEventListener("keydown", onKeyDown);
+  });
+
+  return (
+    <div class="account-menu" ref={root}>
+      <button
+        class="account-trigger"
+        onClick={() => setOpen((value) => !value)}
+        aria-haspopup="menu"
+        aria-expanded={open()}
+      >
+        <span class="avatar">{props.principal.username.slice(0, 1).toUpperCase()}</span>
+        <span class="user-meta">
+          <span class="user-name">{props.principal.username}</span>
+          <span class="user-role">{t(`role.${props.principal.role}`)}</span>
+        </span>
+        <Icon name="chevron-down" size={15} class={`account-chevron ${open() ? "open" : ""}`} />
+      </button>
+
+      <Show when={open()}>
+        <div class="account-dropdown" role="menu">
+          <div class="account-head">
+            <span class="avatar large">{props.principal.username.slice(0, 1).toUpperCase()}</span>
+            <div>
+              <div class="account-name">{props.principal.username}</div>
+              <div class="account-role">
+                {t(`role.${props.principal.role}`)}
+                <span class="dot-sep">·</span>
+                {t("common.account")}
+              </div>
+            </div>
+          </div>
+
+          <div class="account-section">
+            <div class="account-section-title">
+              <Icon name="palette" size={15} /> {t("common.appearance")}
+            </div>
+            <div class="theme-grid">
+              <For each={themes}>
+                {(item) => (
+                  <button
+                    class={`appearance-choice ${theme() === item ? "active" : ""}`}
+                    onClick={() => setTheme(item)}
+                    role="menuitemradio"
+                    aria-checked={theme() === item}
+                  >
+                    <span class={`swatch swatch-${item}`} />
+                    <span>{themeLabel(item)}</span>
+                    <Show when={theme() === item}>
+                      <Icon name="check" size={14} />
+                    </Show>
+                  </button>
+                )}
+              </For>
+            </div>
+          </div>
+
+          <div class="account-section">
+            <div class="account-section-title">
+              <Icon name="globe" size={15} /> {t("common.language")}
+            </div>
+            <div class="locale-list">
+              <For each={LOCALES}>
+                {(item) => (
+                  <button
+                    class={`locale-choice ${locale() === item.code ? "active" : ""}`}
+                    onClick={() => setLocale(item.code)}
+                    role="menuitemradio"
+                    aria-checked={locale() === item.code}
+                  >
+                    <img class="flag" src={item.icon} alt="" />
+                    <span class="locale-name">{item.nativeName}</span>
+                    <span class="locale-code">{item.code.toUpperCase()}</span>
+                    <Show when={locale() === item.code}>
+                      <Icon name="check" size={14} />
+                    </Show>
+                  </button>
+                )}
+              </For>
+            </div>
+          </div>
+
+          <button class="account-signout" onClick={props.onLogout} role="menuitem">
+            <Icon name="logout" size={16} />
+            {t("common.signOut")}
+          </button>
+        </div>
+      </Show>
+    </div>
+  );
+}

@@ -4,6 +4,7 @@ import { navigate } from "../router";
 import type { ActionSpec, SubscriptionSummary } from "../types";
 import { Icon } from "../components/Icon";
 import { ErrorPanel, Loading, bytes, centi, relative } from "../components/ui";
+import { num, t, tOr } from "../i18n";
 
 export function Subscriptions(props: { refresh: number; actions: ActionSpec[] }) {
   const [query, setQuery] = createSignal("");
@@ -81,17 +82,17 @@ export function Subscriptions(props: { refresh: number; actions: ActionSpec[] })
     <div class="stack">
       <section class="page-head">
         <div>
-          <div class="eyebrow"><Icon name="users" size={14} /> Ledger</div>
-          <h1>Subscriptions</h1>
-          <p class="muted">Search by subscription id, page through the ledger, and open an exact snapshot.</p>
+          <div class="eyebrow"><Icon name="users" size={14} /> {t("subscriptions.eyebrow")}</div>
+          <h1>{t("subscriptions.title")}</h1>
+          <p class="muted">{t("subscriptions.subtitle")}</p>
         </div>
         <details class="action-menu">
-          <summary><Icon name="plus" size={16} /> Actions</summary>
+          <summary><Icon name="plus" size={16} /> {t("common.actions")}</summary>
           <div class="action-menu-list">
             <For each={props.actions}>
               {(action) => (
                 <button onClick={() => navigate(`/actions/${action.id}`)}>
-                  <span>{action.title}</span>
+                  <span>{tOr(`actions.${action.id}.title`, action.title)}</span>
                   <Icon name="chevron-right" size={14} />
                 </button>
               )}
@@ -105,19 +106,19 @@ export function Subscriptions(props: { refresh: number; actions: ActionSpec[] })
           <Icon name="search" size={18} />
           <input
             type="search"
-            placeholder="Search subscription id…"
+            placeholder={t("subscriptions.searchPlaceholder")}
             value={query()}
             onInput={(event) => setQuery(event.currentTarget.value)}
           />
           <Show when={query()}>
-            <button class="icon-button subtle" onClick={() => setQuery("")} aria-label="Clear search">
+            <button class="icon-button subtle" onClick={() => setQuery("")} aria-label={t("common.clearSearch")}>
               <Icon name="x" size={16} />
             </button>
           </Show>
         </label>
         <div class="toolbar-meta">
-          <span class="muted">{total().toLocaleString()} total</span>
-          <button class="icon-button" onClick={() => void load(cursor())} aria-label="Refresh" title="Refresh">
+          <span class="muted">{num(total())} {t("common.total")}</span>
+          <button class="icon-button" onClick={() => void load(cursor())} aria-label={t("common.refresh")} title={t("common.refresh")}>
             <Icon name="refresh" size={17} />
           </button>
         </div>
@@ -128,7 +129,7 @@ export function Subscriptions(props: { refresh: number; actions: ActionSpec[] })
       </Show>
 
       <Show when={loading()}>
-        <Loading label="Loading subscriptions" rows={6} />
+        <Loading label={t("subscriptions.loading")} rows={6} />
       </Show>
 
       <Show when={!loading() && !error()}>
@@ -137,8 +138,8 @@ export function Subscriptions(props: { refresh: number; actions: ActionSpec[] })
           fallback={
             <div class="empty-state">
               <div class="empty-icon"><Icon name="users" size={28} /></div>
-              <h3>{query() ? "No matching subscriptions" : "No subscriptions yet"}</h3>
-              <p>{query() ? "Try a different id." : "Create one from the Actions menu, then credit it."}</p>
+              <h3>{query() ? t("subscriptions.emptySearchTitle") : t("subscriptions.emptyTitle")}</h3>
+              <p>{query() ? t("subscriptions.emptySearchBody") : t("subscriptions.emptyBody")}</p>
             </div>
           }
         >
@@ -147,12 +148,12 @@ export function Subscriptions(props: { refresh: number; actions: ActionSpec[] })
               <table>
                 <thead>
                   <tr>
-                    <th>Subscription</th>
-                    <th class="numeric">Balance</th>
-                    <th>Active package</th>
-                    <th class="numeric">Remaining</th>
-                    <th class="numeric">Packages</th>
-                    <th>Last event</th>
+                    <th>{t("subscriptions.colSubscription")}</th>
+                    <th class="numeric">{t("subscriptions.colBalance")}</th>
+                    <th>{t("subscriptions.colActivePackage")}</th>
+                    <th class="numeric">{t("subscriptions.colRemaining")}</th>
+                    <th class="numeric">{t("subscriptions.colPackages")}</th>
+                    <th>{t("subscriptions.colLastEvent")}</th>
                     <th />
                   </tr>
                 </thead>
@@ -174,7 +175,7 @@ export function Subscriptions(props: { refresh: number; actions: ActionSpec[] })
                         <td class="numeric">{centi(item.balance_centi)}</td>
                         <td>{item.active_package_id === null ? <span class="muted">—</span> : <span class="mono">#{item.active_package_id}</span>}</td>
                         <td class="numeric">{bytes(item.remaining_bytes)}</td>
-                        <td class="numeric">{item.packages}</td>
+                        <td class="numeric">{num(item.packages)}</td>
                         <td>{relative(item.last_event_at)}</td>
                         <td class="row-action"><Icon name="chevron-right" size={16} /></td>
                       </tr>
@@ -185,11 +186,11 @@ export function Subscriptions(props: { refresh: number; actions: ActionSpec[] })
             </div>
             <div class="pagination">
               <button class="secondary" disabled={stack().length === 0} onClick={previousPage}>
-                <Icon name="chevron-left" size={16} /> Previous
+                <Icon name="chevron-left" size={16} /> {t("common.previous")}
               </button>
-              <span class="muted">Page {stack().length + 1}</span>
+              <span class="muted">{t("common.page")} {num(stack().length + 1)}</span>
               <button class="secondary" disabled={!nextCursor()} onClick={nextPage}>
-                Next <Icon name="chevron-right" size={16} />
+                {t("common.next")} <Icon name="chevron-right" size={16} />
               </button>
             </div>
           </section>
