@@ -198,7 +198,7 @@ Infrastructure identifiers (`node_id`) are machine-appointed ULIDs: 26-character
 | Action | Permissions | Fields | Notes |
 |---|---|---|---|
 | `server.status` | `system.read` | — | Lifecycle, DB reachability, counts, version. Safe. |
-| `subscriptions.list` | `subscriptions.read` | `limit` (default 100, 1–1000) | Compact list. Safe. |
+| `subscriptions.list` | `subscriptions.read` | `query`, `limit` (default 25, 1–100), `cursor` | Search by id and keyset-paginate. Returns `subscriptions`, `total`, and `next_cursor`. Safe. |
 | `subscriptions.get` | `subscriptions.read` | `subscription_id` | Full persisted snapshot plus summary. Safe. |
 | `subscriptions.create_empty` | `subscriptions.write` | `subscription_id` | Fails with `409` if it already exists. |
 | `subscriptions.activate_quota` | `subscriptions.write` | `subscription_id`, `gb`, `duration_h` (default 720), `priority` (default 10), `device_limit` (default 0), `burnable` (default false), `schedule` (advanced JSON) | `priority` `0` is highest. |
@@ -342,19 +342,40 @@ GET /app.js      manifest-driven UI
 GET /style.css   styling
 ```
 
-The shell:
+The shell is a SolidJS application (source in `crates/sheed-master/web/src`,
+built into `web/dist` and embedded in the Rust binary).
 
 1. calls `GET /api/v1/setup`; if no owner exists, it shows the CLI command
    to create one (there is no browser setup form);
 2. otherwise uses a token from `localStorage` (or shows login);
 3. fetches `/api/v1/manifest` and builds navigation and forms from it;
-4. renders field types, choices, defaults, advanced sections, and confirmation
+4. renders a shared header plus one bottom-nav item per category;
+5. uses History API routes (`/subscriptions`, `/subscriptions/<id>`,
+   `/actions/<id>`, `/<category>`) and serves the SPA shell for non-API GETs;
+6. renders field types, choices, defaults, advanced sections, and confirmation
    modals from the manifest;
-5. posts to each action's manifest-provided `path`.
+7. posts to each action's manifest-provided `path`.
 
-It never embeds a hardcoded action list. If the token expires, it clears the
-stored token and returns to login. All dynamic text is inserted with
-`textContent`, not HTML interpolation.
+It never embeds a hardcoded action list. Data loads throw on failure and clear
+old data instead of showing mock or stale values. If the token expires, it
+clears the stored token and returns to login.
+
+### Realtime invalidation
+
+Mutating actions publish an invalidation event. The browser reloads the current
+view after receiving one.
+
+```http
+POST /api/v1/events/ticket          Bearer auth; returns a 60-second ticket
+GET  /api/v1/events?ticket=...&since=...       WebSocket
+GET  /api/v1/events/poll?ticket=...&since=...  HTTP long-poll (25s hold)
+```
+
+WebSocket is the default transport. If it fails, the browser falls back to
+long-polling while probing WebSocket in the background with backoff. Three
+probes that stay open long enough switch the main transport back to WebSocket.
+Tickets are short-lived and are separate from panel bearer tokens, so tokens
+never appear in a URL.
 
 ---
 
@@ -370,6 +391,10 @@ stored token and returns to login. All dynamic text is inserted with
 - **No CSRF concern for the web shell** because it uses bearer tokens from
   `localStorage`, not cookies. Put the public edge behind HTTPS and do not
   expose the loopback listener.
+- **Realtime events are process-local.** A blue/green pair does not share the
+  in-memory event hub yet; a browser connected to the old process may miss an
+  invalidation published by the new one. Reloading the view is always safe.
+  Postgres `LISTEN/NOTIFY` can be added to bridge this later.
 
 `sheed serve` is the runnable master. `sheed-master` also remains usable as a
 library for embedding the same API and control actor.
@@ -380,10 +405,11 @@ library for embedding the same API and control actor.
 
 - `crates/sheed-api`: manifest validation, defaults, permissions.
 - `crates/sheed-store/tests/store.rs`: owner setup, login, token auth/revocation,
-  node and subscription summaries.
-- `crates/sheed-master/tests/api.rs`: setup, one-shot conflict, manifest
-  filtering, action execution, bearer auth, empty/invalid bodies, missing
-  resources, readiness, static shell.
+  node and subscription summaries, subscription search/cursor pagination.
+- `crates/sheed-master/tests/api.rs`: CLI-seeded owner, manifest filtering,
+  action execution, bearer auth, empty/invalid bodies, missing resources,
+  subscription search/pagination, event ticket + long-poll backlog, readiness,
+  static shell.
 - `crates/sheed-client`: typed field parsing, defaults, missing-field behavior.
 - `crates/sheed`: config/path resolution, init idempotence and key retention,
   API URL derivation, systemd unit rendering, URL redaction, and CLI instance

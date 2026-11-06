@@ -13,6 +13,7 @@
 
 pub mod actions;
 pub mod api;
+pub mod events;
 pub mod server;
 
 use std::collections::{BTreeMap, BTreeSet};

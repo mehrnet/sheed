@@ -336,3 +336,90 @@ async fn empty_body_invalid_json_and_missing_resources(pool: sqlx::PgPool) {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
 }
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn subscription_search_pagination_and_event_feed(pool: sqlx::PgPool) {
+    let app = router(state(pool.clone()));
+    let token = seed_owner(&pool).await;
+
+    for id in 1..=3 {
+        let (status, value) = action(
+            &app,
+            &token,
+            "subscriptions.create_empty",
+            json!({ "subscription_id": id }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+    }
+
+    let (status, page) = action(&app, &token, "subscriptions.list", json!({ "limit": 2 })).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(page["subscriptions"].as_array().unwrap().len(), 2);
+    assert_eq!(page["total"], 3);
+    assert_eq!(page["next_cursor"], "2");
+
+    let (status, page) = action(
+        &app,
+        &token,
+        "subscriptions.list",
+        json!({ "limit": 2, "cursor": "2" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(page["subscriptions"].as_array().unwrap().len(), 1);
+    assert_eq!(page["subscriptions"][0]["subscription_id"], 3);
+    assert!(page["next_cursor"].is_null());
+
+    let (status, page) = action(
+        &app,
+        &token,
+        "subscriptions.list",
+        json!({ "limit": 10, "query": "2" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(page["subscriptions"].as_array().unwrap().len(), 1);
+    assert_eq!(page["subscriptions"][0]["subscription_id"], 2);
+
+    // Event feed: ticket requires auth, and the backlog is immediately available.
+    let response = app
+        .clone()
+        .oneshot(
+            request("POST", "/api/v1/events/ticket")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::from("{}"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let ticket = body(response).await["ticket"].as_str().unwrap().to_owned();
+
+    let response = app
+        .clone()
+        .oneshot(
+            request(
+                "GET",
+                &format!("/api/v1/events/poll?ticket={ticket}&since=0"),
+            )
+            .body(Body::empty())
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let batch = body(response).await;
+    assert!(!batch["events"].as_array().unwrap().is_empty());
+    assert!(batch["cursor"].as_u64().unwrap() >= 1);
+
+    let response = app
+        .oneshot(
+            request("POST", "/api/v1/events/ticket")
+                .body(Body::from("{}"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}

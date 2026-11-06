@@ -122,6 +122,13 @@ pub struct NodeSummary {
 }
 
 #[derive(Debug, Clone)]
+pub struct SubscriptionPage {
+    pub items: Vec<SubscriptionSummary>,
+    pub total: u64,
+    pub next_cursor: Option<u64>,
+}
+
+#[derive(Debug, Clone)]
 pub struct SubscriptionSummary {
     pub id: u64,
     pub control_version: i64,
@@ -427,26 +434,70 @@ impl PgStore {
         &self,
         limit: usize,
     ) -> Result<Vec<SubscriptionSummary>, StoreError> {
+        Ok(self.list_subscriptions_page(None, None, limit).await?.items)
+    }
+
+    /// Search and keyset-paginate subscriptions by id.
+    pub async fn list_subscriptions_page(
+        &self,
+        query: Option<&str>,
+        after: Option<u64>,
+        limit: usize,
+    ) -> Result<SubscriptionPage, StoreError> {
+        let limit = limit.clamp(1, 1000) as i64;
+        let pattern = query
+            .filter(|value| !value.is_empty())
+            .map(|value| format!("%{}%", escape_like(value)));
         let rows = sqlx::query(
-            "SELECT id, control_version, state, next_event_at FROM subscriptions ORDER BY id LIMIT $1",
+            "SELECT id, control_version, state, next_event_at
+             FROM subscriptions
+             WHERE ($1::text IS NULL OR id::text ILIKE $1 ESCAPE '\\')
+               AND ($2::bigint IS NULL OR id > $2)
+             ORDER BY id
+             LIMIT $3",
         )
-        .bind(limit as i64)
+        .bind(pattern.as_deref())
+        .bind(after.map(id_i64).transpose()?)
+        .bind(limit + 1)
         .fetch_all(&self.pool)
         .await?;
-        rows.iter()
+
+        let mut items = rows
+            .iter()
             .map(|row| {
                 let item = decode_subscription(row)?;
                 Ok(SubscriptionSummary {
                     id: item.id,
                     control_version: item.control_version,
                     balance_centi: item.subscription.balance_centi(),
-                    active_package_id: item.subscription.active().map(|p| p.id()),
+                    active_package_id: item.subscription.active().map(|package| package.id()),
                     remaining_bytes: item.subscription.estimated_remaining_bytes(),
                     packages: item.subscription.packages().len(),
                     last_event_at: item.subscription.last_event_at(),
                 })
             })
-            .collect()
+            .collect::<Result<Vec<_>, StoreError>>()?;
+        let has_more = items.len() as i64 > limit;
+        if has_more {
+            items.truncate(limit as usize);
+        }
+        let next_cursor = if has_more {
+            items.last().map(|item| item.id)
+        } else {
+            None
+        };
+        let total: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM subscriptions
+             WHERE ($1::text IS NULL OR id::text ILIKE $1 ESCAPE '\\')",
+        )
+        .bind(pattern.as_deref())
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(SubscriptionPage {
+            items,
+            total: u64_from_i64(total)?,
+            next_cursor,
+        })
     }
 
     /// Insert a new subscription without overwriting an existing row.
@@ -1225,4 +1276,11 @@ fn unix_now() -> u64 {
 
 fn parse_id(value: &str) -> Result<Id, StoreError> {
     sheed_id::parse(value).map_err(|error| StoreError::InvalidId(error.to_string()))
+}
+
+fn escape_like(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
 }

@@ -10,8 +10,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use axum::{
     Json, Router,
     body::Bytes,
-    extract::{Path, State},
-    http::{HeaderMap, StatusCode, header},
+    extract::{
+        OriginalUri, Path, Query, State, WebSocketUpgrade,
+        ws::{Message as WsMessage, WebSocket},
+    },
+    http::{HeaderMap, Method, StatusCode, header},
     response::{Html, IntoResponse, Response},
     routing::{get, post},
 };
@@ -23,12 +26,13 @@ use tokio::net::TcpListener;
 use tokio::sync::watch;
 
 use crate::actions::{self, ActionError};
+use crate::events::{ApiEvent, EventHub};
 use crate::server::{LifecycleState, ServerHandle};
 use crate::{MasterKey, ServerError};
 
-const INDEX_HTML: &str = include_str!("../web/index.html");
-const APP_JS: &str = include_str!("../web/app.js");
-const STYLE_CSS: &str = include_str!("../web/style.css");
+const INDEX_HTML: &str = include_str!("../web/dist/index.html");
+const APP_JS: &str = include_str!("../web/dist/app.js");
+const STYLE_CSS: &str = include_str!("../web/dist/style.css");
 
 #[derive(Clone)]
 pub struct ApiState {
@@ -37,6 +41,7 @@ pub struct ApiState {
     pub lifecycle: watch::Receiver<LifecycleState>,
     pub server: Option<ServerHandle>,
     pub started_at: u64,
+    pub events: EventHub,
 }
 
 impl ApiState {
@@ -52,6 +57,7 @@ impl ApiState {
             lifecycle,
             server,
             started_at: now_secs(),
+            events: EventHub::new(),
         }
     }
 }
@@ -68,7 +74,10 @@ pub fn router(state: ApiState) -> Router {
         .route("/api/v1/me", get(me))
         .route("/api/v1/manifest", get(manifest))
         .route("/api/v1/actions/{id}", post(run_action))
-        .fallback(not_found)
+        .route("/api/v1/events/ticket", post(event_ticket))
+        .route("/api/v1/events", get(events_socket))
+        .route("/api/v1/events/poll", get(events_poll))
+        .fallback(spa_fallback)
         .with_state(state)
 }
 
@@ -212,6 +221,9 @@ async fn run_action(
     let value = actions::execute(&state, &principal, &action_id, &normalized, now_secs())
         .await
         .map_err(ApiFailure::from)?;
+    if !spec.safe {
+        state.events.publish("action", Some(&action_id));
+    }
     Ok(Json(value))
 }
 
@@ -254,8 +266,114 @@ fn to_principal(principal: PanelPrincipal) -> Principal {
     }
 }
 
-async fn not_found() -> impl IntoResponse {
-    ApiFailure::not_found("route not found")
+async fn spa_fallback(OriginalUri(uri): OriginalUri, method: Method) -> Response {
+    if method == Method::GET && !uri.path().starts_with("/api/") {
+        Html(INDEX_HTML).into_response()
+    } else {
+        ApiFailure::not_found("route not found").into_response()
+    }
+}
+
+#[derive(Debug, serde::Serialize)]
+struct EventTicket {
+    ticket: String,
+    expires_in: u64,
+}
+
+async fn event_ticket(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+) -> Result<Json<EventTicket>, ApiFailure> {
+    let _ = authenticate(&state, &headers).await?;
+    Ok(Json(EventTicket {
+        ticket: state.events.ticket(),
+        expires_in: 60,
+    }))
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct EventQuery {
+    ticket: String,
+    #[serde(default)]
+    since: u64,
+}
+
+async fn events_socket(
+    State(state): State<ApiState>,
+    Query(query): Query<EventQuery>,
+    ws: WebSocketUpgrade,
+) -> Result<Response, ApiFailure> {
+    if !state.events.authorize(&query.ticket) {
+        return Err(ApiFailure::unauthorized());
+    }
+    let cursor = query.since;
+    Ok(ws.on_upgrade(move |socket| events_loop(state, socket, cursor)))
+}
+
+async fn events_loop(state: ApiState, mut socket: WebSocket, cursor: u64) {
+    let mut receiver = state.events.subscribe();
+    for event in state.events.after(cursor) {
+        if send_event(&mut socket, &event).await.is_err() {
+            return;
+        }
+    }
+    loop {
+        tokio::select! {
+            incoming = receiver.recv() => match incoming {
+                Ok(event) => {
+                    if send_event(&mut socket, &event).await.is_err() {
+                        break;
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    let resync = ApiEvent {
+                        id: state.events.cursor(),
+                        kind: "resync".into(),
+                        action: None,
+                        at: now_secs(),
+                    };
+                    if send_event(&mut socket, &resync).await.is_err() {
+                        break;
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            },
+            message = socket.recv() => match message {
+                Some(Ok(WsMessage::Close(_))) | None => break,
+                Some(Err(_)) => break,
+                Some(Ok(_)) => {}
+            },
+        }
+    }
+}
+
+async fn send_event(socket: &mut WebSocket, event: &ApiEvent) -> Result<(), ()> {
+    let text = serde_json::to_string(event).map_err(|_| ())?;
+    socket
+        .send(WsMessage::Text(text.into()))
+        .await
+        .map_err(|_| ())
+}
+
+#[derive(Debug, serde::Serialize)]
+struct EventBatch {
+    events: Vec<ApiEvent>,
+    cursor: u64,
+}
+
+async fn events_poll(
+    State(state): State<ApiState>,
+    Query(query): Query<EventQuery>,
+) -> Result<Json<EventBatch>, ApiFailure> {
+    if !state.events.authorize(&query.ticket) {
+        return Err(ApiFailure::unauthorized());
+    }
+    let events = state
+        .events
+        .wait_after(query.since, Duration::from_secs(25))
+        .await;
+    let cursor = events.last().map(|event| event.id).unwrap_or(query.since);
+    Ok(Json(EventBatch { events, cursor }))
 }
 
 #[derive(Debug)]

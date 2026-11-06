@@ -1,0 +1,46 @@
+const icons: Record<string, string[]> = {
+  dashboard: ["M3 3h7v7H3z", "M14 3h7v7h-7z", "M3 14h7v7H3z", "M14 14h7v7h-7z"],
+  users: ["M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2", "M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8", "M22 21v-2a4 4 0 0 0-3-3.87", "M16 3.13a4 4 0 0 1 0 7.75"],
+  ticket: ["M3 9a3 3 0 0 1 0-6h18a3 3 0 0 1 0 6", "M3 15a3 3 0 0 0 0 6h18a3 3 0 0 0 0-6", "M13 3v18", "M9 8h.01", "M9 16h.01"],
+  server: ["M4 4h16v6H4z", "M4 14h16v6H4z", "M8 7h.01", "M8 17h.01"],
+  key: ["M21 2l-2 2", "M15.5 8.5l3 3", "M10 14a5 5 0 1 1-7-7 5 5 0 0 1 7 7z", "M10 14l3 3", "M13 17l3-3", "M16 20l4-4"],
+  search: ["M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16z", "M21 21l-4.35-4.35"],
+  refresh: ["M21 12a9 9 0 0 1-15 6.7L3 16", "M3 12a9 9 0 0 1 15-6.7L21 8", "M3 21v-5h5", "M21 3v5h-5"],
+  logout: ["M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4", "M16 17l5-5-5-5", "M21 12H9"],
+  "chevron-left": ["M15 18l-6-6 6-6"],
+  "chevron-right": ["M9 18l6-6-6-6"],
+  alert: ["M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z", "M12 9v4", "M12 17h.01"],
+  check: ["M20 6L9 17l-5-5"],
+  wifi: ["M5 12.5a10 10 0 0 1 14 0", "M8.5 16a5 5 0 0 1 7 0", "M2 9a15 15 0 0 1 20 0", "M12 20h.01"],
+  "wifi-off": ["M2 2l20 20", "M8.5 16a5 5 0 0 1 7 0", "M5 12.5a10 10 0 0 1 4-2.3", "M15 10.2a10 10 0 0 1 4 2.3", "M2 9a15 15 0 0 1 4-2.7", "M18 6.3A15 15 0 0 1 22 9", "M12 20h.01"],
+  activity: ["M22 12h-4l-3 9L9 3l-3 9H2"],
+  plus: ["M12 5v14", "M5 12h14"],
+  x: ["M18 6L6 18", "M6 6l12 12"],
+  "arrow-right": ["M5 12h14", "M13 6l6 6-6 6"],
+  shield: ["M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"],
+  database: ["M12 8c4.4 0 8-1.3 8-3s-3.6-3-8-3-8 1.3-8 3 3.6 3 8 3z", "M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5", "M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"],
+  clock: ["M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z", "M12 6v6l4 2"],
+  package: ["M21 8l-9-5-9 5 9 5 9-5z", "M3 8v8l9 5 9-5V8", "M12 13v8"],
+};
+
+export function Icon(props: { name: string; size?: number; class?: string }) {
+  const paths = () => icons[props.name] ?? icons.activity;
+  return (
+    <svg
+      class={props.class}
+      width={props.size ?? 20}
+      height={props.size ?? 20}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.8"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+    >
+      {paths().map((d) => (
+        <path d={d} />
+      ))}
+    </svg>
+  );
+}

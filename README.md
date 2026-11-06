@@ -54,7 +54,10 @@ the next decision boundary.
   control listener with per-node certificate/token authentication.
 * `sheed-api` + `sheed-master` API + `sheed` + web shell: one owner
   capability manifest drives the HTTP API, dynamic CLI, and browser UI; the
-  panel uses Argon2 passwords and hashed bearer tokens.
+  panel uses Argon2 passwords and hashed bearer tokens. The browser UI is
+  SolidJS with manifest-driven navigation, searchable/paginated subscriptions,
+  History API routes, and WebSocket-first invalidation with an HTTP long-poll
+  fallback.
 * `sheed`: runnable panel instances with directory-scoped config, per-instance
   databases/secrets/runtime paths, local or remote CLI control, optional local
   certificate generation, node-certificate issuance, and systemd unit
@@ -98,6 +101,10 @@ returns. The same binary can control a local instance or any remote instance.
 
 ```bash
 cargo build -p sheed
+
+# If you changed the web UI, rebuild the embedded SolidJS bundle first:
+npm --prefix crates/sheed-master/web install
+npm --prefix crates/sheed-master/web run build
 
 # Create an instance and a local development certificate.
 target/debug/sheed -C /tmp/sheed1 init \
@@ -221,7 +228,7 @@ crates/sheed-node/          separate data-plane node binary
 crates/sheed-master/        stateless service + connection actor/server
   src/actions.rs            action registry and handlers
   src/api.rs                HTTP API, auth, static web shell
-  web/                      manifest-driven browser UI
+  web/                      SolidJS panel UI (src/; built into dist/)
 docs/billing.md             normative billing specification
 docs/control-protocol.md    normative control protocol
 docs/persistence.md         Postgres master, transactions, blue/green, server

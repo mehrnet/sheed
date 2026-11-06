@@ -1,0 +1,143 @@
+import type { Manifest, SubscriptionPage, SubscriptionSummary } from "./types";
+
+const TOKEN_KEY = "sheed_token";
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code?: string;
+
+  constructor(message: string, status: number, code?: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+export function getToken(): string | null {
+  return localStorage.getItem(TOKEN_KEY);
+}
+
+export function setToken(token: string | null) {
+  if (token) localStorage.setItem(TOKEN_KEY, token);
+  else localStorage.removeItem(TOKEN_KEY);
+}
+
+async function request<T>(
+  path: string,
+  options: RequestInit = {},
+  authenticated = true,
+): Promise<T> {
+  const headers = new Headers(options.headers ?? {});
+  headers.set("Content-Type", "application/json");
+  const token = getToken();
+  if (authenticated && token) headers.set("Authorization", `Bearer ${token}`);
+
+  let response: Response;
+  try {
+    response = await fetch(path, { ...options, headers });
+  } catch (error) {
+    throw new ApiError(
+      error instanceof Error && error.message ? `network error: ${error.message}` : "network error",
+      0,
+    );
+  }
+
+  let body: unknown = null;
+  const text = await response.text();
+  if (text) {
+    try {
+      body = JSON.parse(text);
+    } catch {
+      body = text;
+    }
+  }
+
+  if (!response.ok) {
+    const envelope = body as { error?: { code?: string; message?: string } } | null;
+    const message = envelope?.error?.message ?? `HTTP ${response.status}`;
+    if (response.status === 401 && authenticated) setToken(null);
+    throw new ApiError(message, response.status, envelope?.error?.code);
+  }
+  return body as T;
+}
+
+export async function setupStatus(): Promise<{ needs_setup: boolean }> {
+  return request("/api/v1/setup", {}, false);
+}
+
+export async function login(
+  username: string,
+  password: string,
+): Promise<{ token: string; principal: { username: string; role: string } }> {
+  const response = await request<{
+    token: string;
+    principal: { username: string; role: string };
+  }>("/api/v1/auth/login", {
+    method: "POST",
+    body: JSON.stringify({ username, password }),
+  }, false);
+  setToken(response.token);
+  return response;
+}
+
+export async function fetchManifest(): Promise<Manifest> {
+  return request("/api/v1/manifest");
+}
+
+export async function runAction<T = unknown>(id: string, input: Record<string, unknown>): Promise<T> {
+  return request(`/api/v1/actions/${encodeURIComponent(id)}`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function eventTicket(): Promise<{ ticket: string; expires_in: number }> {
+  return request("/api/v1/events/ticket", { method: "POST", body: "{}" });
+}
+
+export async function pollEvents(
+  ticket: string,
+  since: number,
+  signal?: AbortSignal,
+): Promise<{ events: import("./types").ApiEvent[]; cursor: number }> {
+  return request(
+    `/api/v1/events/poll?ticket=${encodeURIComponent(ticket)}&since=${since}`,
+    { signal },
+    false,
+  );
+}
+
+export async function listSubscriptions(
+  query: string,
+  cursor: string | null,
+  limit = 20,
+): Promise<SubscriptionPage> {
+  return runAction<SubscriptionPage>("subscriptions.list", {
+    query,
+    limit,
+    ...(cursor ? { cursor } : {}),
+  });
+}
+
+export async function getSubscription(id: number): Promise<{
+  subscription_id: number;
+  control_version: number;
+  snapshot: unknown;
+  summary: SubscriptionSummary;
+}> {
+  return runAction("subscriptions.get", { subscription_id: id });
+}
+
+export function errorMessage(error: unknown): string {
+  if (error instanceof ApiError) {
+    return error.code ? `${error.message} (${error.code})` : error.message;
+  }
+  if (error instanceof Error) return error.message;
+  return String(error);
+}
+
+export function wsUrl(ticket: string, since: number): string {
+  const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+  return `${protocol}//${window.location.host}/api/v1/events?ticket=${encodeURIComponent(ticket)}&since=${since}`;
+}

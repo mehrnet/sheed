@@ -139,10 +139,15 @@ pub fn specs() -> Vec<ActionSpec> {
             "subscriptions",
             vec!["subscriptions.read".into()],
             vec![
+                Field::new("query", "Search", FieldKind::String)
+                    .description("Match subscription ids."),
                 Field::new("limit", "Limit", FieldKind::Integer)
-                    .default_value(100)
+                    .default_value(25)
                     .min(1)
-                    .max(1000),
+                    .max(100),
+                Field::new("cursor", "Cursor", FieldKind::String)
+                    .description("Opaque page cursor from a previous response.")
+                    .advanced(),
             ],
         )
         .safe(),
@@ -575,14 +580,28 @@ async fn list_subscriptions(
     state: &ApiState,
     input: &Map<String, Value>,
 ) -> Result<Value, ActionError> {
-    let limit = input.get("limit").and_then(Value::as_u64).unwrap_or(100) as usize;
-    let items = state
+    let limit = input.get("limit").and_then(Value::as_u64).unwrap_or(25) as usize;
+    let query = input
+        .get("query")
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty());
+    let cursor = input
+        .get("cursor")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .map(|value| {
+            value.parse::<u64>().map_err(|_| {
+                ActionError::bad_request("`cursor` is not a valid subscription cursor")
+            })
+        })
+        .transpose()?;
+    let page = state
         .store
-        .list_subscriptions(limit)
+        .list_subscriptions_page(query, cursor, limit)
         .await
         .map_err(store_error)?;
     Ok(json!({
-        "subscriptions": items.into_iter().map(|item| json!({
+        "subscriptions": page.items.into_iter().map(|item| json!({
             "subscription_id": item.id,
             "control_version": item.control_version,
             "balance_centi": item.balance_centi,
@@ -590,7 +609,10 @@ async fn list_subscriptions(
             "remaining_bytes": item.remaining_bytes,
             "packages": item.packages,
             "last_event_at": item.last_event_at,
-        })).collect::<Vec<_>>()
+        })).collect::<Vec<_>>(),
+        "next_cursor": page.next_cursor.map(|cursor| cursor.to_string()),
+        "total": page.total,
+        "query": query,
     }))
 }
 

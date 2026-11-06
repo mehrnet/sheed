@@ -524,3 +524,35 @@ async fn node_summaries_are_listed(pool: sqlx::PgPool) {
     assert_eq!(nodes[0].cert_fingerprint, hex::encode([9u8; 32]));
     assert_eq!(store.count_nodes().await.unwrap(), 1);
 }
+
+#[sqlx::test]
+async fn subscriptions_page_search_and_cursor(pool: sqlx::PgPool) {
+    let store = PgStore::from_pool(pool);
+    for id in 1..=3 {
+        store
+            .insert_subscription(&Subscription::new(id), 1, NOW)
+            .await
+            .unwrap();
+    }
+
+    let first = store.list_subscriptions_page(None, None, 2).await.unwrap();
+    assert_eq!(first.items.len(), 2);
+    assert_eq!(first.total, 3);
+    assert_eq!(first.next_cursor, Some(2));
+
+    let second = store
+        .list_subscriptions_page(None, Some(2), 2)
+        .await
+        .unwrap();
+    assert_eq!(second.items.len(), 1);
+    assert_eq!(second.items[0].id, 3);
+    assert_eq!(second.next_cursor, None);
+
+    let searched = store
+        .list_subscriptions_page(Some("2"), None, 10)
+        .await
+        .unwrap();
+    assert_eq!(searched.items.len(), 1);
+    assert_eq!(searched.items[0].id, 2);
+    assert_eq!(searched.total, 1);
+}
