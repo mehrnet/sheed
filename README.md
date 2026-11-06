@@ -43,11 +43,10 @@ changing the accounting or control path.
 
 ## Quick start
 
-Postgres is required for the store/master tests. For a local cluster:
+Postgres is required for the store/master tests. For a disposable local cluster:
 
 ```bash
-export DATABASE_URL=postgres://sheed@127.0.0.1:55432/sheed_test
-
+eval "$(./scripts/dev-postgres.sh)"
 cargo test --workspace
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
