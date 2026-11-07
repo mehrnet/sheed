@@ -53,10 +53,7 @@ export function LogModal(props: {
           <span class="modal-bar-icon"><Icon name="receipt" size={22} /></span>
           <div class="modal-bar-copy">
             <h2 id="log-modal-title">{t("logs.jobTitle", { id: num(props.entry.log_id) })}</h2>
-            <p>
-              {tOr(`logs.source.${props.entry.source}`, props.entry.source)} ·{" "}
-              {tOr(`logs.level.${props.entry.level}`, props.entry.level)}
-            </p>
+            <p>{t("logs.jobSubtitle")}</p>
           </div>
           <div class="modal-bar-actions">
             <button class="icon-button" onClick={props.onClose} aria-label={t("common.close")}>
@@ -66,30 +63,40 @@ export function LogModal(props: {
         </header>
 
         <div class="modal-body">
-          <div class="log-meta">
-            <span class="log-source">
-              {tOr(`logs.source.${props.entry.source}`, props.entry.source)}
-            </span>
-            <span class="mono log-meta-id" title={props.entry.source_id ?? ""}>
-              {props.entry.source_id ?? "—"}
-            </span>
-            <span class={`job-log-level ${props.entry.level}`}>
-              {tOr(`logs.level.${props.entry.level}`, props.entry.level)}
-            </span>
-            <Show when={props.entry.actor}>
-              <span class="log-meta-actor">
-                <Icon name="user" size={12} /> {props.entry.actor}
-              </span>
-            </Show>
-            <span class="log-meta-time">{dateTime(props.entry.created_at)}</span>
-          </div>
+          <Show
+            when={jobId()}
+            fallback={
+              <>
+                <div class="log-meta">
+                  <span class="log-source">
+                    {tOr(`logs.source.${props.entry.source}`, props.entry.source)}
+                  </span>
+                  <span class="mono log-meta-id" title={props.entry.source_id ?? ""}>
+                    {props.entry.source_id ?? "—"}
+                  </span>
+                  <span class={`job-log-level ${props.entry.level}`}>
+                    {tOr(`logs.level.${props.entry.level}`, props.entry.level)}
+                  </span>
+                  <Show when={props.entry.actor}>
+                    <span class="log-meta-actor">
+                      <Icon name="user" size={12} /> {props.entry.actor}
+                    </span>
+                  </Show>
+                  <span class="log-meta-time">{dateTime(props.entry.created_at)}</span>
+                </div>
 
-          <div class={`log-message ${props.entry.level}`}>{props.entry.message}</div>
+                <div class={`log-message ${props.entry.level}`}>{props.entry.message}</div>
 
-          <Show when={jobId()}>
+                <Show when={props.entry.context}>
+                  {(context) => <JsonView value={context()} label={t("logs.context")} />}
+                </Show>
+              </>
+            }
+          >
             {(value) => (
               <JobLifecycle
                 jobId={value()}
+                entry={props.entry}
                 manifest={props.manifest}
                 highlightLogId={
                   props.entry.source === "job" ? props.entry.log_id : undefined
@@ -97,10 +104,6 @@ export function LogModal(props: {
                 onReplayed={props.onReplayed}
               />
             )}
-          </Show>
-
-          <Show when={!jobId() && props.entry.context}>
-            {(context) => <JsonView value={context()} label={t("logs.context")} />}
           </Show>
         </div>
       </div>

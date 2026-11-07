@@ -957,14 +957,7 @@ body.modal-open .toast { bottom: auto; top: 16px; }
 }
 
 /* job lifecycle inside a journal entry */
-.job-lifecycle { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); }
-.job-lifecycle-head {
-  display: flex; align-items: flex-start; justify-content: space-between;
-  gap: 12px; margin-bottom: 10px;
-}
-.job-lifecycle-head h3 { margin-bottom: 2px; }
-.job-lifecycle-head .muted { font-size: 11px; }
-.job-lifecycle .job-summary-grid { margin-top: 8px; }
+.job-lifecycle { display: flex; flex-direction: column; gap: 12px; }
 .log-source-id {
   display: inline-block; max-width: 180px; overflow: hidden; text-overflow: ellipsis;
   white-space: nowrap; color: var(--muted); font-size: 10.5px;
@@ -1198,13 +1191,6 @@ body.modal-open .toast { bottom: auto; top: 16px; }
 .log-meta-id { color: var(--muted); font-size: 10.5px; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .log-meta-actor { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: 10.5px; }
 .log-meta-time { color: var(--faint); font-size: 10.5px; margin-inline-start: auto; }
-.job-lifecycle-meta {
-  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
-  padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px;
-  background: var(--bg-soft); color: var(--muted); font-size: 10.5px;
-}
-.job-lifecycle-meta .job-kind { color: var(--text); font-size: 11px; }
-
 /* lifecycle failure banner */
 .flow-failure {
   display: flex; align-items: flex-start; gap: 9px; padding: 10px;
@@ -1217,3 +1203,19 @@ body.modal-open .toast { bottom: auto; top: 16px; }
 }
 .flow-failure strong { display: block; color: var(--danger); font-size: 12px; }
 .flow-failure p { color: var(--muted); font-size: 11px; margin-top: 2px; }
+
+/* unified flow summary */
+.flow-summary {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+  padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg-soft);
+}
+.flow-summary-main { display: flex; flex-direction: column; gap: 6px; min-width: 0; flex: 1; }
+.flow-summary-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.flow-summary-id {
+  color: var(--muted); font-size: 10.5px; max-width: 260px; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap;
+}
+.flow-summary-actor { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: 10.5px; }
+.flow-summary-time { color: var(--faint); font-size: 10.5px; margin-inline-start: auto; }
+.flow-summary-job { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; color: var(--muted); font-size: 10.5px; }
+.flow-summary-job .job-kind { color: var(--text); font-size: 11px; }

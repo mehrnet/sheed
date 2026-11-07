@@ -529,14 +529,12 @@ export function flowStatusIcon(status: FlowStatus): string {
 }
 
 export function duration(seconds: number): string {
-  if (seconds < 1) return "<1s";
-  if (seconds < 60) return `${seconds.toFixed(seconds < 10 ? 1 : 0)}s`;
-  if (seconds < 3600) {
-    const minutes = Math.floor(seconds / 60);
-    const remainder = Math.round(seconds % 60);
-    return `${minutes}m ${remainder}s`;
-  }
-  const hours = Math.floor(seconds / 3600);
-  const minutes = Math.round((seconds % 3600) / 60);
-  return `${hours}h ${minutes}m`;
+  const ms = Math.round(seconds * 1000);
+  if (ms < 60_000) return `${ms.toLocaleString()} ms`;
+  const total = Math.round(ms / 1000);
+  const minutes = Math.floor(total / 60);
+  const remainder = total % 60;
+  if (minutes < 60) return `${minutes}m ${remainder}s`;
+  const hours = Math.floor(minutes / 60);
+  return `${hours}h ${minutes % 60}m`;
 }
