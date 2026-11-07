@@ -76,9 +76,11 @@ export function LogModal(props: {
             <span class={`job-log-level ${props.entry.level}`}>
               {tOr(`logs.level.${props.entry.level}`, props.entry.level)}
             </span>
-            <span class="log-meta-actor">
-              <Icon name="user" size={12} /> {props.entry.actor ?? "—"}
-            </span>
+            <Show when={props.entry.actor}>
+              <span class="log-meta-actor">
+                <Icon name="user" size={12} /> {props.entry.actor}
+              </span>
+            </Show>
             <span class="log-meta-time">{dateTime(props.entry.created_at)}</span>
           </div>
 
@@ -89,6 +91,9 @@ export function LogModal(props: {
               <JobLifecycle
                 jobId={value()}
                 manifest={props.manifest}
+                highlightLogId={
+                  props.entry.source === "job" ? props.entry.log_id : undefined
+                }
                 onReplayed={props.onReplayed}
               />
             )}

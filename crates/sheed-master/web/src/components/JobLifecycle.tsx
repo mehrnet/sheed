@@ -11,6 +11,7 @@ import { showToast } from "../toast";
 export function JobLifecycle(props: {
   jobId: number;
   manifest: Manifest;
+  highlightLogId?: number;
   onReplayed: () => void;
 }) {
   const [job, setJob] = createSignal<Job | null>(null);
@@ -47,6 +48,20 @@ export function JobLifecycle(props: {
       to: node.id,
       status: node.status,
     }));
+  });
+  const jobData = createMemo(() => {
+    const current = job();
+    if (!current) return {};
+    const payload = asRecord(current.payload);
+    const result = asRecord(current.result);
+    const outcome: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(result)) {
+      if (key in payload && JSON.stringify(payload[key]) === JSON.stringify(value)) continue;
+      outcome[key] = value;
+    }
+    const data: Record<string, unknown> = { input: payload };
+    if (Object.keys(outcome).length > 0) data.outcome = outcome;
+    return data;
   });
   const totalSeconds = () => {
     const current = job();
@@ -177,22 +192,23 @@ export function JobLifecycle(props: {
                   nodes={lifecycleNodes()}
                   edges={lifecycleEdges()}
                   emptyLabel={t("jobs.noLogs")}
+                  highlight={
+                    props.highlightLogId ? `log-${props.highlightLogId}` : undefined
+                  }
                 />
               </Show>
             </section>
 
-            <JsonView
-              value={{
-                payload: current().payload,
-                result: current().result,
-              }}
-              label={t("jobs.data")}
-            />
+            <JsonView value={jobData()} label={t("jobs.data")} />
           </>
         )}
       </Show>
     </section>
   );
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" ? (value as Record<string, unknown>) : {};
 }
 
 function logFlowKey(message: string): string | null {

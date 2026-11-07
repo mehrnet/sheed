@@ -1,4 +1,12 @@
-import { For, Show, createMemo, createSignal } from "solid-js";
+import {
+  For,
+  Show,
+  createEffect,
+  createMemo,
+  createSignal,
+  onCleanup,
+  onMount,
+} from "solid-js";
 import { Icon } from "./Icon";
 import { FlowNodeModal } from "./FlowNodeModal";
 import { dateTime, t } from "../i18n";
@@ -40,17 +48,30 @@ const NODE_H = 112;
 const GAP_X = 44;
 const GAP_Y = 18;
 const PAD = 16;
+const MIN_SCALE = 0.35;
+const MAX_SCALE = 2.5;
 let nextGraph = 1;
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
 
 export function FlowGraph(props: {
   nodes: FlowNode[];
   edges: FlowEdge[];
   emptyLabel?: string;
+  highlight?: string;
 }) {
   const [hovered, setHovered] = createSignal<FlowNode | null>(null);
   const [pointer, setPointer] = createSignal({ x: 0, y: 0 });
   const [activeNode, setActiveNode] = createSignal<FlowNode | null>(null);
+  const [viewportSize, setViewportSize] = createSignal({ width: 0, height: 0 });
+  const [scale, setScale] = createSignal(1);
+  const [offset, setOffset] = createSignal({ x: 0, y: 0 });
+  const [dragging, setDragging] = createSignal(false);
   const markerId = `flow-arrow-${nextGraph++}`;
+  let viewportRef: HTMLDivElement | undefined;
+  let fitted = false;
 
   const layout = createMemo(() => {
     const byColumn = new Map<number, FlowNode[]>();
@@ -77,7 +98,11 @@ export function FlowGraph(props: {
     }
     const width = PAD * 2 + (maxColumn + 1) * NODE_W + maxColumn * GAP_X;
     const height = PAD * 2 + maxRows * NODE_H + Math.max(0, maxRows - 1) * GAP_Y;
-    return { positions, width: Math.max(width, NODE_W + PAD * 2), height: Math.max(height, NODE_H + PAD * 2) };
+    return {
+      positions,
+      width: Math.max(width, NODE_W + PAD * 2),
+      height: Math.max(height, NODE_H + PAD * 2),
+    };
   });
 
   const paths = createMemo(() =>
@@ -93,17 +118,137 @@ export function FlowGraph(props: {
       const forward = x2 >= x1;
       const c1 = forward ? x1 + dx : x1 - dx;
       const c2 = forward ? x2 - dx : x2 + dx;
-      return [{
-        edge,
-        path: `M ${x1} ${y1} C ${c1} ${y1}, ${c2} ${y2}, ${x2} ${y2}`,
-        labelX: (x1 + x2) / 2,
-        labelY: (y1 + y2) / 2 - 10,
-      }];
+      return [
+        {
+          edge,
+          path: `M ${x1} ${y1} C ${c1} ${y1}, ${c2} ${y2}, ${x2} ${y2}`,
+          labelX: (x1 + x2) / 2,
+          labelY: (y1 + y2) / 2 - 10,
+        },
+      ];
     }),
   );
 
   const popoverX = () => Math.min(pointer().x + 14, window.innerWidth - 300);
   const popoverY = () => Math.min(pointer().y + 14, window.innerHeight - 240);
+
+  function fit() {
+    const viewport = viewportSize();
+    const graph = layout();
+    if (viewport.width <= 0 || viewport.height <= 0) return;
+    const next = clamp(
+      Math.min((viewport.width - 24) / graph.width, (viewport.height - 24) / graph.height),
+      MIN_SCALE,
+      1,
+    );
+    setScale(next);
+    setOffset({
+      x: (viewport.width - graph.width * next) / 2,
+      y: (viewport.height - graph.height * next) / 2,
+    });
+    fitted = true;
+  }
+
+  function zoomAt(clientX: number, clientY: number, factor: number) {
+    if (!viewportRef) return;
+    const rect = viewportRef.getBoundingClientRect();
+    const px = clientX - rect.left;
+    const py = clientY - rect.top;
+    const oldScale = scale();
+    const nextScale = clamp(oldScale * factor, MIN_SCALE, MAX_SCALE);
+    const ratio = nextScale / oldScale;
+    const current = offset();
+    setOffset({
+      x: px - (px - current.x) * ratio,
+      y: py - (py - current.y) * ratio,
+    });
+    setScale(nextScale);
+    fitted = true;
+  }
+
+  function zoomCenter(factor: number) {
+    if (!viewportRef) return;
+    const rect = viewportRef.getBoundingClientRect();
+    zoomAt(rect.left + rect.width / 2, rect.top + rect.height / 2, factor);
+  }
+
+  const pointers = new Map<number, { x: number; y: number }>();
+  let panStart = { x: 0, y: 0, ox: 0, oy: 0 };
+  let pinchStart = { distance: 0, scale: 1, ox: 0, oy: 0, cx: 0, cy: 0 };
+
+  function onPointerDown(event: PointerEvent) {
+    const target = event.target as HTMLElement;
+    if (target.closest(".flow-node, .flow-controls")) return;
+    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+    pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (pointers.size === 1) {
+      setDragging(true);
+      panStart = {
+        x: event.clientX,
+        y: event.clientY,
+        ox: offset().x,
+        oy: offset().y,
+      };
+    } else if (pointers.size === 2) {
+      setDragging(false);
+      const [a, b] = [...pointers.values()];
+      pinchStart = {
+        distance: Math.hypot(a.x - b.x, a.y - b.y),
+        scale: scale(),
+        ox: offset().x,
+        oy: offset().y,
+        cx: (a.x + b.x) / 2,
+        cy: (a.y + b.y) / 2,
+      };
+    }
+  }
+
+  function onPointerMove(event: PointerEvent) {
+    if (!pointers.has(event.pointerId)) return;
+    pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (pointers.size >= 2) {
+      const [a, b] = [...pointers.values()];
+      const distance = Math.hypot(a.x - b.x, a.y - b.y);
+      if (pinchStart.distance <= 0 || !viewportRef) return;
+      const nextScale = clamp(
+        pinchStart.scale * (distance / pinchStart.distance),
+        MIN_SCALE,
+        MAX_SCALE,
+      );
+      const rect = viewportRef.getBoundingClientRect();
+      const cx = pinchStart.cx - rect.left;
+      const cy = pinchStart.cy - rect.top;
+      const ratio = nextScale / pinchStart.scale;
+      setOffset({
+        x: cx - (cx - pinchStart.ox) * ratio,
+        y: cy - (cy - pinchStart.oy) * ratio,
+      });
+      setScale(nextScale);
+      fitted = true;
+    } else if (dragging()) {
+      setOffset({
+        x: panStart.ox + event.clientX - panStart.x,
+        y: panStart.oy + event.clientY - panStart.y,
+      });
+    }
+  }
+
+  function onPointerUp(event: PointerEvent) {
+    pointers.delete(event.pointerId);
+    if (pointers.size === 0) {
+      setDragging(false);
+    } else if (pointers.size === 1) {
+      const [remaining] = [...pointers.values()];
+      setDragging(true);
+      panStart = {
+        x: remaining.x,
+        y: remaining.y,
+        ox: offset().x,
+        oy: offset().y,
+      };
+    }
+    if (pointers.size < 2) pinchStart.distance = 0;
+  }
 
   function showSummary(node: FlowNode, event: MouseEvent) {
     setHovered(node);
@@ -121,16 +266,89 @@ export function FlowGraph(props: {
     setActiveNode(node);
   }
 
+  onMount(() => {
+    const element = viewportRef;
+    if (!element) return;
+    const measure = () => {
+      const rect = element.getBoundingClientRect();
+      setViewportSize({ width: rect.width, height: rect.height });
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    const onWheel = (event: WheelEvent) => {
+      event.preventDefault();
+      zoomAt(event.clientX, event.clientY, event.deltaY < 0 ? 1.1 : 0.9);
+    };
+    element.addEventListener("wheel", onWheel, { passive: false });
+    onCleanup(() => {
+      observer.disconnect();
+      element.removeEventListener("wheel", onWheel);
+    });
+  });
+
+  createEffect(() => {
+    const viewport = viewportSize();
+    layout();
+    if (!fitted && viewport.width > 0) fit();
+  });
+
   if (props.nodes.length === 0) {
     return <div class="flow-empty">{props.emptyLabel ?? t("flow.empty")}</div>;
   }
 
   return (
     <div class="flow-graph">
-      <div class="flow-canvas-wrap">
+      <div class="flow-toolbar">
+        <span class="flow-gesture-hint">{t("flow.gestureHint")}</span>
+        <div class="flow-controls">
+          <button
+            type="button"
+            class="flow-control-button"
+            onClick={() => zoomCenter(0.9)}
+            aria-label={t("flow.zoomOut")}
+            title={t("flow.zoomOut")}
+          >
+            <Icon name="minus" size={14} />
+          </button>
+          <span class="flow-zoom-value">{Math.round(scale() * 100)}%</span>
+          <button
+            type="button"
+            class="flow-control-button"
+            onClick={() => zoomCenter(1.1)}
+            aria-label={t("flow.zoomIn")}
+            title={t("flow.zoomIn")}
+          >
+            <Icon name="plus" size={14} />
+          </button>
+          <button
+            type="button"
+            class="flow-control-button"
+            onClick={fit}
+            aria-label={t("flow.fit")}
+            title={t("flow.fit")}
+          >
+            <Icon name="refresh" size={13} />
+          </button>
+        </div>
+      </div>
+
+      <div
+        class={`flow-viewport ${dragging() ? "dragging" : ""}`}
+        ref={viewportRef}
+        style={{ height: `${Math.min(layout().height, 460)}px` }}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onPointerCancel={onPointerUp}
+      >
         <div
           class="flow-canvas"
-          style={{ width: `${layout().width}px`, height: `${layout().height}px` }}
+          style={{
+            width: `${layout().width}px`,
+            height: `${layout().height}px`,
+            transform: `translate(${offset().x}px, ${offset().y}px) scale(${scale()})`,
+          }}
         >
           <svg
             class="flow-edges"
@@ -186,7 +404,9 @@ export function FlowGraph(props: {
             {(position) => (
               <button
                 type="button"
-                class={`flow-node ${position.node.status}`}
+                class={`flow-node ${position.node.status} ${
+                  props.highlight === position.node.id ? "highlighted" : ""
+                }`}
                 style={{
                   left: `${position.x}px`,
                   top: `${position.y}px`,
@@ -236,6 +456,7 @@ export function FlowGraph(props: {
             )}
           </For>
         </div>
+
       </div>
 
       <Show when={hovered()}>

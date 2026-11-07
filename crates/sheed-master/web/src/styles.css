@@ -1024,15 +1024,42 @@ body.modal-open .toast { bottom: auto; top: 16px; }
 
 /* flow graph */
 .flow-graph { display: flex; flex-direction: column; gap: 12px; }
-.flow-canvas-wrap {
-  overflow-x: auto; overflow-y: hidden; border: 1px solid var(--line);
+.flow-viewport {
+  position: relative; overflow: hidden; border: 1px solid var(--line);
   border-radius: 12px; background:
     linear-gradient(rgba(90,167,255,.035) 1px, transparent 1px),
     linear-gradient(90deg, rgba(90,167,255,.035) 1px, transparent 1px),
     var(--bg-soft);
   background-size: 22px 22px;
+  cursor: grab; touch-action: none; user-select: none;
 }
-.flow-canvas { position: relative; }
+.flow-viewport.dragging { cursor: grabbing; }
+.flow-canvas {
+  position: absolute; top: 0; left: 0; transform-origin: 0 0;
+  will-change: transform;
+}
+.flow-toolbar {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.flow-gesture-hint { color: var(--faint); font-size: 9.5px; }
+.flow-controls {
+  display: flex; align-items: center; gap: 2px; padding: 2px;
+  border: 1px solid var(--line); border-radius: 8px;
+  background: var(--panel-solid);
+}
+.flow-control-button {
+  width: 24px; height: 24px; display: grid; place-items: center;
+  border: 0; border-radius: 5px; background: transparent; color: var(--muted);
+  cursor: pointer;
+}
+.flow-control-button:hover { background: var(--panel-2); color: var(--text); }
+.flow-zoom-value {
+  min-width: 36px; text-align: center; color: var(--muted);
+  font-size: 9.5px; font-variant-numeric: tabular-nums;
+}
+.flow-node.highlighted {
+  box-shadow: 0 0 0 2px var(--accent), 0 7px 22px rgba(0,0,0,.24);
+}
 .flow-edges { position: absolute; inset: 0; pointer-events: none; color: var(--faint); }
 .flow-edge { fill: none; stroke: currentColor; stroke-width: 1.6; }
 .flow-edge.success { color: var(--ok); }

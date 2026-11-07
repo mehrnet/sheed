@@ -476,10 +476,10 @@ built into `web/dist` and embedded in the Rust binary).
     modal with a danger explanation; Escape and backdrop clicks only close the
     top modal, and the toast layer stays above every modal;
 12. shows a Routing page with the subscription→node assignment topology as an
-    interactive flow graph and live billing/node counters;
-13. renders job lifecycles as an interactive flow graph with per-step time,
-    duration, status, a hover summary popover, and a click-through detail
-    modal;
+    interactive flow graph with pan/zoom, fit, and live billing/node counters;
+13. renders job lifecycles as an interactive flow graph with pan/zoom, fit,
+    per-step time/duration/status, the selected log step highlighted, a hover
+    summary popover, and a click-through detail modal;
 14. shows a Logs page over the unified journal with source/level filters,
     search, counts, and a structured context modal;
 15. opens the related job lifecycle inline when a job log or a job-producing
