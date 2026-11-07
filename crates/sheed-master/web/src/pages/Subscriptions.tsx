@@ -1,12 +1,14 @@
 import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import { errorMessage, listSubscriptions } from "../api";
-import { navigate } from "../router";
-import type { ActionSpec, SubscriptionSummary } from "../types";
+import type { ActionSpec, Manifest, SubscriptionSummary } from "../types";
 import { Icon } from "../components/Icon";
+import { ActionLauncher, launcherActions } from "../components/ActionLauncher";
+import { ActionModal } from "../components/ActionModal";
+import { SubscriptionModal } from "../components/SubscriptionModal";
 import { ErrorPanel, Loading, bytes, centi, relative } from "../components/ui";
-import { num, t, tOr } from "../i18n";
+import { num, t } from "../i18n";
 
-export function Subscriptions(props: { refresh: number; actions: ActionSpec[] }) {
+export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
   const [query, setQuery] = createSignal("");
   const [items, setItems] = createSignal<SubscriptionSummary[]>([]);
   const [total, setTotal] = createSignal(0);
@@ -15,7 +17,12 @@ export function Subscriptions(props: { refresh: number; actions: ActionSpec[] })
   const [stack, setStack] = createSignal<(string | null)[]>([]);
   const [loading, setLoading] = createSignal(true);
   const [error, setError] = createSignal<string | null>(null);
+  const [selectedAction, setSelectedAction] = createSignal<ActionSpec | null>(null);
+  const [initial, setInitial] = createSignal<Record<string, unknown> | undefined>();
+  const [selectedSubscription, setSelectedSubscription] = createSignal<number | null>(null);
   let searchTimer: number | undefined;
+
+  const actions = () => launcherActions(props.manifest, "subscriptions");
 
   async function load(at: string | null) {
     setLoading(true);
@@ -78,6 +85,11 @@ export function Subscriptions(props: { refresh: number; actions: ActionSpec[] })
     void load(previous);
   }
 
+  function openAction(action: ActionSpec, values?: Record<string, unknown>) {
+    setInitial(values);
+    setSelectedAction(action);
+  }
+
   return (
     <div class="stack">
       <section class="page-head">
@@ -86,20 +98,10 @@ export function Subscriptions(props: { refresh: number; actions: ActionSpec[] })
           <h1>{t("subscriptions.title")}</h1>
           <p class="muted">{t("subscriptions.subtitle")}</p>
         </div>
-        <details class="action-menu">
-          <summary><Icon name="plus" size={16} /> {t("common.actions")}</summary>
-          <div class="action-menu-list">
-            <For each={props.actions}>
-              {(action) => (
-                <button onClick={() => navigate(`/actions/${action.id}`)}>
-                  <span>{tOr(`actions.${action.id}.title`, action.title)}</span>
-                  <Icon name="chevron-right" size={14} />
-                </button>
-              )}
-            </For>
-          </div>
-        </details>
+        <span class="count-pill">{num(total())} {t("common.total")}</span>
       </section>
+
+      <ActionLauncher actions={actions()} onSelect={(action) => openAction(action)} />
 
       <section class="toolbar card">
         <label class="search-field">
@@ -163,21 +165,35 @@ export function Subscriptions(props: { refresh: number; actions: ActionSpec[] })
                       <tr
                         class="clickable"
                         tabIndex={0}
-                        onClick={() => navigate(`/subscriptions/${item.subscription_id}`)}
+                        onClick={() => setSelectedSubscription(item.subscription_id)}
                         onKeyDown={(event) => {
                           if (event.key === "Enter" || event.key === " ") {
                             event.preventDefault();
-                            navigate(`/subscriptions/${item.subscription_id}`);
+                            setSelectedSubscription(item.subscription_id);
                           }
                         }}
                       >
-                        <td><span class="mono strong">#{item.subscription_id}</span></td>
+                        <td>
+                          <span class="cell-with-icon">
+                            <span class="cell-icon"><Icon name="users" size={15} /></span>
+                            <span class="mono strong">#{item.subscription_id}</span>
+                          </span>
+                        </td>
                         <td class="numeric">{centi(item.balance_centi)}</td>
-                        <td>{item.active_package_id === null ? <span class="muted">—</span> : <span class="mono">#{item.active_package_id}</span>}</td>
+                        <td>
+                          {item.active_package_id === null ? (
+                            <span class="muted">—</span>
+                          ) : (
+                            <span class="cell-with-icon">
+                              <span class="cell-icon"><Icon name="package" size={14} /></span>
+                              <span class="mono">#{item.active_package_id}</span>
+                            </span>
+                          )}
+                        </td>
                         <td class="numeric">{bytes(item.remaining_bytes)}</td>
                         <td class="numeric">{num(item.packages)}</td>
                         <td>{relative(item.last_event_at)}</td>
-                        <td class="row-action"><Icon name="chevron-right" size={16} /></td>
+                        <td class="row-action"><Icon name="eye" size={16} /></td>
                       </tr>
                     )}
                   </For>
@@ -195,6 +211,27 @@ export function Subscriptions(props: { refresh: number; actions: ActionSpec[] })
             </div>
           </section>
         </Show>
+      </Show>
+
+      <Show when={selectedAction()}>
+        {(action) => (
+          <ActionModal
+            action={action()}
+            initial={initial()}
+            onClose={() => setSelectedAction(null)}
+            onExecuted={() => void load(cursor())}
+          />
+        )}
+      </Show>
+
+      <Show when={selectedSubscription()}>
+        {(id) => (
+          <SubscriptionModal
+            id={id()}
+            refresh={props.refresh}
+            onClose={() => setSelectedSubscription(null)}
+          />
+        )}
       </Show>
     </div>
   );

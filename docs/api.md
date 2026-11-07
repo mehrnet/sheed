@@ -350,11 +350,13 @@ built into `web/dist` and embedded in the Rust binary).
 2. otherwise uses a token from `localStorage` (or shows login);
 3. fetches `/api/v1/manifest` and builds navigation and forms from it;
 4. renders a shared header plus one bottom-nav item per category;
-5. uses History API routes (`/subscriptions`, `/subscriptions/<id>`,
-   `/actions/<id>`, `/<category>`) and serves the SPA shell for non-API GETs;
-6. renders field types, choices, defaults, advanced sections, and confirmation
-   modals from the manifest;
-7. posts to each action's manifest-provided `path`.
+5. uses one History API route per category (`/`, `/subscriptions`, `/nodes`,
+   `/vouchers`, `/access`) and serves the SPA shell for non-API GETs;
+6. keeps listings and action launchers on the category page; action forms and
+   subscription details open in modals rather than nested routes;
+7. renders field types, choices, defaults, advanced sections, and confirmation
+   panels from the manifest;
+8. posts to each action's manifest-provided `path`.
 
 It never embeds a hardcoded action list. Data loads throw on failure and clear
 old data instead of showing mock or stale values. If the token expires, it

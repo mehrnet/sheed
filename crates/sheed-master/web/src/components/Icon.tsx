@@ -27,7 +27,51 @@ const icons: Record<string, string[]> = {
   "chevron-down": ["M6 9l6 6 6-6"],
   user: ["M20 21a8 8 0 0 0-16 0", "M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8"],
   package: ["M21 8l-9-5-9 5 9 5 9-5z", "M3 8v8l9 5 9-5V8", "M12 13v8"],
+  list: ["M8 6h13", "M8 12h13", "M8 18h13", "M3 6h.01", "M3 12h.01", "M3 18h.01"],
+  "user-plus": ["M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2", "M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8", "M19 8v6", "M22 11h-6"],
+  "package-plus": ["M21 8l-9-5-9 5 9 5 9-5z", "M3 8v8l9 5 9-5V8", "M12 13v8", "M16 16v6", "M19 19h-6"],
+  wallet: ["M20 7H5a2 2 0 0 1 0-4h13v4", "M3 5v14a2 2 0 0 0 2 2h15V7H5a2 2 0 0 1-2-2z", "M16 13h.01"],
+  flame: ["M12 22c4 0 7-3 7-7 0-4-3-6-4-9-1 2-2 3-4 4 0-3-2-5-3-7-1 4-5 7-5 12 0 4 3 7 6 7z"],
+  devices: ["M2 4h14v10H2z", "M2 18h14", "M18 8h4v12h-4z", "M20 16h.01"],
+  link: ["M10 13a5 5 0 0 0 7.5.5l2-2a5 5 0 0 0-7-7l-1 1", "M14 11a5 5 0 0 0-7.5-.5l-2 2a5 5 0 0 0 7 7l1-1"],
+  unlink: ["M9 17H7a5 5 0 0 1 0-10h2", "M15 7h2a5 5 0 0 1 0 10h-2", "M8 12h8", "M4 4l16 16"],
+  "server-plus": ["M4 4h16v6H4z", "M4 14h9v6H4z", "M8 7h.01", "M8 17h.01", "M18 14v6", "M15 17h6"],
+  "shield-off": ["M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z", "M4 4l16 16"],
+  power: ["M18.36 6.64a9 9 0 1 1-12.73 0", "M12 2v10"],
+  eye: ["M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z", "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z"],
+  "key-plus": ["M21 2l-2 2", "M15.5 8.5l3 3", "M10 14a5 5 0 1 1-7-7 5 5 0 0 1 7 7z", "M10 14l3 3", "M13 17l3-3", "M16 20l4-4", "M19 2v6", "M22 5h-6"],
+  info: ["M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z", "M12 16v-4", "M12 8h.01"],
+  fingerprint: ["M12 10a2 2 0 0 1 2 2c0 3-1 5-2 6", "M8.5 8.5A5 5 0 0 1 17 12c0 4-1.5 6.5-3 8", "M5 12a7 7 0 0 1 12-5", "M12 4a8 8 0 0 1 8 8c0 5-1 7-2 9", "M4 20c1-2 2-4 2-8a6 6 0 0 1 .5-2.5", "M8 20c.7-1.5 1-3 1-5a3 3 0 0 1 3-3"],
+  receipt: ["M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1z", "M8 7h8", "M8 11h8", "M8 15h5"],
 };
+
+export function actionIcon(id: string): string {
+  switch (id) {
+    case "server.status": return "activity";
+    case "subscriptions.list": return "list";
+    case "subscriptions.get": return "eye";
+    case "subscriptions.create_empty": return "user-plus";
+    case "subscriptions.activate_quota": return "package-plus";
+    case "subscriptions.activate_roaming": return "globe";
+    case "subscriptions.credit": return "wallet";
+    case "subscriptions.burn": return "flame";
+    case "subscriptions.set_devices": return "devices";
+    case "subscriptions.assign": return "link";
+    case "subscriptions.unassign": return "unlink";
+    case "vouchers.redeem": return "ticket";
+    case "nodes.list": return "server";
+    case "nodes.provision": return "server-plus";
+    case "nodes.revoke": return "shield-off";
+    case "nodes.drain": return "power";
+    case "access.token.create": return "key-plus";
+    default:
+      if (id.startsWith("nodes.")) return "server";
+      if (id.startsWith("vouchers.")) return "ticket";
+      if (id.startsWith("access.")) return "key";
+      if (id.startsWith("subscriptions.")) return "users";
+      return "activity";
+  }
+}
 
 export function Icon(props: { name: string; size?: number; class?: string }) {
   const paths = () => icons[props.name] ?? icons.activity;

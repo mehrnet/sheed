@@ -89,6 +89,14 @@ export interface SubscriptionPage {
   query: string | null;
 }
 
+export interface NodeSummary {
+  node_id: string;
+  revoked: boolean;
+  created_at: number;
+  last_seen_at: number | null;
+  cert_fingerprint: string;
+}
+
 export interface ServerStatus {
   ready: boolean;
   lifecycle: string;

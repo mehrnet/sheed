@@ -19,22 +19,13 @@ export function initRouter() {
 }
 
 export interface Route {
-  name: "overview" | "subscriptions" | "subscription" | "category" | "action" | "not-found";
+  name: "overview" | "category" | "not-found";
   params: Record<string, string>;
 }
 
 export function matchRoute(value: string): Route {
   const parts = value.split("/").filter(Boolean);
   if (parts.length === 0) return { name: "overview", params: {} };
-  if (parts[0] === "subscriptions" && parts.length === 1) {
-    return { name: "subscriptions", params: {} };
-  }
-  if (parts[0] === "subscriptions" && parts.length === 2) {
-    return { name: "subscription", params: { id: parts[1] } };
-  }
-  if (parts[0] === "actions" && parts.length === 2) {
-    return { name: "action", params: { id: parts[1] } };
-  }
   if (parts.length === 1) {
     return { name: "category", params: { category: parts[0] } };
   }

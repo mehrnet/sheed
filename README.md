@@ -55,10 +55,10 @@ the next decision boundary.
 * `sheed-api` + `sheed-master` API + `sheed` + web shell: one owner
   capability manifest drives the HTTP API, dynamic CLI, and browser UI; the
   panel uses Argon2 passwords and hashed bearer tokens. The browser UI is
-  SolidJS with manifest-driven navigation, searchable/paginated subscriptions,
-  History API routes, WebSocket-first invalidation with an HTTP long-poll
-  fallback, and theme/locale controls (English, Persian/RTL) in the account
-  menu.
+  SolidJS with manifest-driven navigation, one page per category, searchable
+  and paginated subscriptions, action/detail modals, WebSocket-first
+  invalidation with an HTTP long-poll fallback, and theme/locale controls
+  (English, Persian/RTL) in the account menu.
 * `sheed`: runnable panel instances with directory-scoped config, per-instance
   databases/secrets/runtime paths, local or remote CLI control, optional local
   certificate generation, node-certificate issuance, and systemd unit

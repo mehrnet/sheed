@@ -7,8 +7,9 @@ import { Shell } from "./components/Shell";
 import { Icon } from "./components/Icon";
 import { Overview } from "./pages/Overview";
 import { Subscriptions } from "./pages/Subscriptions";
-import { SubscriptionDetail } from "./pages/SubscriptionDetail";
-import { ActionPage } from "./pages/ActionPage";
+import { Nodes } from "./pages/Nodes";
+import { Vouchers } from "./pages/Vouchers";
+import { Access } from "./pages/Access";
 import { Category, NotFound } from "./pages/Category";
 import { Login } from "./pages/Login";
 import { NoOwner } from "./pages/NoOwner";
@@ -91,21 +92,12 @@ export default function App() {
   const title = () => {
     const current = route();
     if (current.name === "overview") return t("nav.overview");
-    if (current.name === "subscriptions") return t("nav.subscriptions");
-    if (current.name === "subscription") return `${t("subscription.title")} #${current.params.id}`;
-    if (current.name === "action") {
-      const action = manifest()?.actions.find((candidate) => candidate.id === current.params.id);
-      return action ? tOr(`actions.${action.id}.title`, action.title) : t("action.eyebrow");
-    }
     if (current.name === "category") {
       const item = manifest()?.navigation.find((candidate) => candidate.id === current.params.category);
       return item ? tOr(`nav.${item.id}`, item.label) : t("app.notFound");
     }
     return t("app.notFound");
   };
-
-  const subscriptionActions = () =>
-    manifest()?.actions.filter((action) => action.category === "subscriptions") ?? [];
 
   return (
     <>
@@ -157,30 +149,20 @@ export default function App() {
                 <Match when={route().name === "overview"}>
                   <Overview refresh={refreshTick()} />
                 </Match>
-                <Match when={route().name === "subscriptions"}>
-                  <Subscriptions refresh={refreshTick()} actions={subscriptionActions()} />
+                <Match when={route().name === "category" && route().params.category === "subscriptions"}>
+                  <Subscriptions refresh={refreshTick()} manifest={loaded()} />
                 </Match>
-                <Match when={route().name === "subscription"}>
-                  <SubscriptionDetail id={route().params.id} refresh={refreshTick()} />
+                <Match when={route().name === "category" && route().params.category === "nodes"}>
+                  <Nodes manifest={loaded()} refresh={refreshTick()} />
                 </Match>
-                <Match when={route().name === "action"}>
-                  <ActionPage
-                    actionId={route().params.id}
-                    manifest={loaded()}
-                    onExecuted={() => acceptEvent()}
-                  />
+                <Match when={route().name === "category" && route().params.category === "vouchers"}>
+                  <Vouchers manifest={loaded()} />
+                </Match>
+                <Match when={route().name === "category" && route().params.category === "access"}>
+                  <Access manifest={loaded()} />
                 </Match>
                 <Match when={route().name === "category"}>
-                  <Switch
-                    fallback={<Category category={route().params.category} manifest={loaded()} />}
-                  >
-                    <Match when={route().params.category === "overview"}>
-                      <Overview refresh={refreshTick()} />
-                    </Match>
-                    <Match when={route().params.category === "subscriptions"}>
-                      <Subscriptions refresh={refreshTick()} actions={subscriptionActions()} />
-                    </Match>
-                  </Switch>
+                  <Category category={route().params.category} manifest={loaded()} />
                 </Match>
               </Switch>
             </Shell>
