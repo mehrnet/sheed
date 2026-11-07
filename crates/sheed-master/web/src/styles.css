@@ -669,3 +669,49 @@ body.modal-open { overflow: hidden; }
   .confirm-inline { grid-template-columns: auto 1fr; }
   .confirm-inline-actions { grid-column: 1 / -1; justify-content: flex-end; }
 }
+
+/* selection and batch actions */
+.select-col { width: 38px; padding-inline-end: 0 !important; }
+.select-col input, .table-card input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--accent-2); cursor: pointer; }
+tr.selected td { background: var(--accent-soft); }
+.page-size { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 11px; }
+.page-size select {
+  min-height: 30px; padding: 3px 24px 3px 8px; border: 1px solid var(--line);
+  border-radius: 8px; background: var(--bg-soft); color: var(--text);
+}
+.bulk-bar {
+  display: flex; align-items: center; gap: 12px; padding: 9px 11px;
+  border: 1px solid rgba(90,167,255,.28); border-radius: 12px;
+  background: var(--accent-soft);
+}
+.bulk-label { display: inline-flex; align-items: center; gap: 6px; color: var(--accent); font-weight: 700; font-size: 12px; white-space: nowrap; }
+.bulk-actions { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; flex: 1; }
+.bulk-action {
+  display: inline-flex; align-items: center; gap: 5px; padding: 5px 8px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2);
+  color: var(--text); font-size: 11px; font-weight: 650;
+}
+.bulk-action:hover { border-color: var(--accent); background: var(--panel-solid); }
+
+/* subscription action tabs */
+.tab-bar {
+  display: flex; gap: 4px; overflow-x: auto; padding: 5px; margin: 4px 0 14px;
+  border: 1px solid var(--line); border-radius: 11px; background: var(--bg-soft);
+  scrollbar-width: thin;
+}
+.tab-item {
+  display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
+  padding: 7px 10px; border: 0; border-radius: 8px; background: transparent;
+  color: var(--muted); font-size: 11.5px; font-weight: 650;
+}
+.tab-item:hover { color: var(--text); background: var(--panel-2); }
+.tab-item.active { color: #fff; background: var(--accent-2); }
+.tab-panel { min-height: 140px; }
+.tab-panel .action-form > form .form-grid { margin-top: 0; }
+
+@media (max-width: 760px) {
+  .bulk-bar { flex-wrap: wrap; }
+  .bulk-actions { order: 3; width: 100%; }
+}
+
+body.modal-open .toast { display: none; }

@@ -8,8 +8,19 @@ import { SubscriptionModal } from "../components/SubscriptionModal";
 import { ErrorPanel, Loading, bytes, centi, relative } from "../components/ui";
 import { num, t } from "../i18n";
 
+const BATCH_BUTTONS: Array<{ id: string; icon: string; label: string }> = [
+  { id: "subscriptions.batch_credit", icon: "wallet", label: "bulk.credit" },
+  { id: "subscriptions.batch_debit", icon: "wallet", label: "bulk.debit" },
+  { id: "subscriptions.batch_activate_quota", icon: "package-plus", label: "bulk.quota" },
+  { id: "subscriptions.batch_activate_roaming", icon: "globe", label: "bulk.roaming" },
+  { id: "subscriptions.batch_set_devices", icon: "devices", label: "bulk.devices" },
+  { id: "subscriptions.batch_assign", icon: "link", label: "bulk.assign" },
+  { id: "subscriptions.batch_unassign", icon: "unlink", label: "bulk.unassign" },
+];
+
 export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
   const [query, setQuery] = createSignal("");
+  const [limit, setLimit] = createSignal(50);
   const [items, setItems] = createSignal<SubscriptionSummary[]>([]);
   const [total, setTotal] = createSignal(0);
   const [nextCursor, setNextCursor] = createSignal<string | null>(null);
@@ -20,18 +31,28 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
   const [selectedAction, setSelectedAction] = createSignal<ActionSpec | null>(null);
   const [initial, setInitial] = createSignal<Record<string, unknown> | undefined>();
   const [selectedSubscription, setSelectedSubscription] = createSignal<number | null>(null);
+  const [selected, setSelected] = createSignal<Set<number>>(new Set());
   let searchTimer: number | undefined;
 
   const actions = () => launcherActions(props.manifest, "subscriptions");
+  const batchActions = () =>
+    BATCH_BUTTONS.flatMap((button) => {
+      const action = props.manifest.actions.find((candidate) => candidate.id === button.id);
+      return action ? [{ ...button, action }] : [];
+    });
+  const allSelected = () =>
+    items().length > 0 && items().every((item) => selected().has(item.subscription_id));
+  const selectedCount = () => selected().size;
 
   async function load(at: string | null) {
     setLoading(true);
     setError(null);
     setItems([]);
     setNextCursor(null);
+    setSelected(new Set<number>());
     setCursor(at);
     try {
-      const page = await listSubscriptions(query(), at);
+      const page = await listSubscriptions(query(), at, limit());
       setItems(page.subscriptions);
       setTotal(page.total);
       setNextCursor(page.next_cursor);
@@ -53,6 +74,17 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
           setStack([]);
           void load(null);
         }, 280);
+      },
+      { defer: true },
+    ),
+  );
+
+  createEffect(
+    on(
+      limit,
+      () => {
+        setStack([]);
+        void load(null);
       },
       { defer: true },
     ),
@@ -90,6 +122,27 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
     setSelectedAction(action);
   }
 
+  function toggle(id: number) {
+    const next = new Set(selected());
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    setSelected(next);
+  }
+
+  function toggleAll() {
+    const next = new Set(selected());
+    if (allSelected()) {
+      for (const item of items()) next.delete(item.subscription_id);
+    } else {
+      for (const item of items()) next.add(item.subscription_id);
+    }
+    setSelected(next);
+  }
+
+  function openBatch(action: ActionSpec) {
+    openAction(action, { subscriptions: [...selected()] });
+  }
+
   return (
     <div class="stack">
       <section class="page-head">
@@ -119,12 +172,42 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
           </Show>
         </label>
         <div class="toolbar-meta">
+          <label class="page-size">
+            <span>{t("common.pageSize")}</span>
+            <select value={limit()} onChange={(event) => setLimit(Number(event.currentTarget.value))}>
+              <For each={[25, 50, 100, 250, 500, 1000]}>
+                {(size) => <option value={size}>{num(size)}</option>}
+              </For>
+            </select>
+          </label>
           <span class="muted">{num(total())} {t("common.total")}</span>
           <button class="icon-button" onClick={() => void load(cursor())} aria-label={t("common.refresh")} title={t("common.refresh")}>
             <Icon name="refresh" size={17} />
           </button>
         </div>
       </section>
+
+      <Show when={selectedCount() > 0}>
+        <section class="bulk-bar">
+          <div class="bulk-label">
+            <Icon name="check" size={16} />
+            {t("bulk.selected", { count: num(selectedCount()) })}
+          </div>
+          <div class="bulk-actions">
+            <For each={batchActions()}>
+              {(button) => (
+                <button class="bulk-action" onClick={() => openBatch(button.action)}>
+                  <Icon name={button.icon} size={15} />
+                  {t(button.label)}
+                </button>
+              )}
+            </For>
+          </div>
+          <button class="icon-button" onClick={() => setSelected(new Set<number>())} title={t("bulk.clear")} aria-label={t("bulk.clear")}>
+            <Icon name="x" size={16} />
+          </button>
+        </section>
+      </Show>
 
       <Show when={error()}>
         <ErrorPanel message={error()!} retry={() => void load(cursor())} />
@@ -150,6 +233,14 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
               <table>
                 <thead>
                   <tr>
+                    <th class="select-col">
+                      <input
+                        type="checkbox"
+                        checked={allSelected()}
+                        onChange={toggleAll}
+                        aria-label={t("common.selectAll")}
+                      />
+                    </th>
                     <th>{t("subscriptions.colSubscription")}</th>
                     <th class="numeric">{t("subscriptions.colBalance")}</th>
                     <th>{t("subscriptions.colActivePackage")}</th>
@@ -164,6 +255,7 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
                     {(item) => (
                       <tr
                         class="clickable"
+                        classList={{ selected: selected().has(item.subscription_id) }}
                         tabIndex={0}
                         onClick={() => setSelectedSubscription(item.subscription_id)}
                         onKeyDown={(event) => {
@@ -173,6 +265,14 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
                           }
                         }}
                       >
+                        <td class="select-col" onClick={(event) => event.stopPropagation()}>
+                          <input
+                            type="checkbox"
+                            checked={selected().has(item.subscription_id)}
+                            onChange={() => toggle(item.subscription_id)}
+                            aria-label={t("common.selectRow")}
+                          />
+                        </td>
                         <td>
                           <span class="cell-with-icon">
                             <span class="cell-icon"><Icon name="users" size={15} /></span>
@@ -218,8 +318,12 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
           <ActionModal
             action={action()}
             initial={initial()}
+            hideFields={action().id.startsWith("subscriptions.batch_") ? ["subscriptions"] : []}
             onClose={() => setSelectedAction(null)}
-            onExecuted={() => void load(cursor())}
+            onExecuted={() => {
+              setSelected(new Set<number>());
+              void load(cursor());
+            }}
           />
         )}
       </Show>
@@ -229,7 +333,9 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
           <SubscriptionModal
             id={id()}
             refresh={props.refresh}
+            manifest={props.manifest}
             onClose={() => setSelectedSubscription(null)}
+            onExecuted={() => void load(cursor())}
           />
         )}
       </Show>

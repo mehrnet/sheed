@@ -423,3 +423,83 @@ async fn subscription_search_pagination_and_event_feed(pool: sqlx::PgPool) {
         .unwrap();
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn batch_credit_debit_and_errors(pool: sqlx::PgPool) {
+    let app = router(state(pool.clone()));
+    let token = seed_owner(&pool).await;
+    for id in 1..=2 {
+        let (status, value) = action(
+            &app,
+            &token,
+            "subscriptions.create_empty",
+            json!({ "subscription_id": id }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+    }
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "subscriptions.batch_credit",
+        json!({ "subscriptions": [1, 2], "centi": 500 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["applied"], 2);
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "subscriptions.get",
+        json!({ "subscription_id": 1 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["summary"]["balance_centi"], 500);
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "subscriptions.batch_debit",
+        json!({ "subscriptions": [1, 2], "centi": 200 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["applied"], 2);
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "subscriptions.batch_debit",
+        json!({ "subscriptions": [1, 2], "centi": 400 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
+    assert!(
+        value["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("insufficient")
+    );
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "subscriptions.get",
+        json!({ "subscription_id": 2 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["summary"]["balance_centi"], 300);
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "subscriptions.batch_credit",
+        json!({ "subscriptions": [1, 99], "centi": 1 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
+}

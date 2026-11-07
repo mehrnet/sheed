@@ -111,7 +111,7 @@ export async function pollEvents(
 export async function listSubscriptions(
   query: string,
   cursor: string | null,
-  limit = 20,
+  limit = 50,
 ): Promise<SubscriptionPage> {
   return runAction<SubscriptionPage>("subscriptions.list", {
     query,

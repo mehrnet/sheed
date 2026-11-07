@@ -47,6 +47,8 @@ pub enum StoreError {
     Conflict(&'static str),
     #[error("invalid machine id: {0}")]
     InvalidId(String),
+    #[error("subscription {0} does not exist")]
+    UnknownSubscription(u64),
 }
 
 #[derive(Debug, Clone)]
@@ -623,6 +625,19 @@ impl PgStore {
         .await
     }
 
+    pub async fn debit(
+        &self,
+        subscription_id: u64,
+        centi: u64,
+        now: u64,
+    ) -> Result<Option<PersistedSubscription>, StoreError> {
+        self.update(subscription_id, now, |subscription, effective| {
+            subscription.debit(centi, effective)?;
+            Ok(true)
+        })
+        .await
+    }
+
     pub async fn burn(
         &self,
         subscription_id: u64,
@@ -646,6 +661,119 @@ impl PgStore {
             Ok(true)
         })
         .await
+    }
+
+    pub async fn batch_credit(
+        &self,
+        subscription_ids: &[u64],
+        centi: u64,
+        now: u64,
+    ) -> Result<Vec<PersistedSubscription>, StoreError> {
+        self.batch_update(subscription_ids, now, |subscription, effective| {
+            subscription.credit(centi, effective)?;
+            Ok(true)
+        })
+        .await
+    }
+
+    pub async fn batch_debit(
+        &self,
+        subscription_ids: &[u64],
+        centi: u64,
+        now: u64,
+    ) -> Result<Vec<PersistedSubscription>, StoreError> {
+        self.batch_update(subscription_ids, now, |subscription, effective| {
+            subscription.debit(centi, effective)?;
+            Ok(true)
+        })
+        .await
+    }
+
+    pub async fn batch_activate(
+        &self,
+        subscription_ids: &[u64],
+        package: sheed_billing::Package,
+        now: u64,
+    ) -> Result<Vec<PersistedSubscription>, StoreError> {
+        self.batch_update(subscription_ids, now, |subscription, effective| {
+            subscription.activate(package.clone(), effective)?;
+            Ok(true)
+        })
+        .await
+    }
+
+    pub async fn batch_set_active_devices(
+        &self,
+        subscription_ids: &[u64],
+        devices: u32,
+        now: u64,
+    ) -> Result<Vec<PersistedSubscription>, StoreError> {
+        self.batch_update(subscription_ids, now, |subscription, effective| {
+            subscription.set_active_devices(devices, effective)?;
+            Ok(true)
+        })
+        .await
+    }
+
+    /// Apply one billing mutation to every selected subscription in a single
+    /// transaction. Any error rolls the whole batch back.
+    pub async fn batch_update<F>(
+        &self,
+        subscription_ids: &[u64],
+        now: u64,
+        mut change: F,
+    ) -> Result<Vec<PersistedSubscription>, StoreError>
+    where
+        F: FnMut(&mut Subscription, u64) -> Result<bool, BillingError>,
+    {
+        let mut ids = subscription_ids.to_vec();
+        ids.sort_unstable();
+        ids.dedup();
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let sql_ids = ids
+            .iter()
+            .map(|id| id_i64(*id))
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mut tx = self.pool.begin().await?;
+        let rows = sqlx::query(
+            "SELECT id, control_version, state, next_event_at
+             FROM subscriptions
+             WHERE id = ANY($1)
+             ORDER BY id
+             FOR UPDATE",
+        )
+        .bind(&sql_ids)
+        .fetch_all(&mut *tx)
+        .await?;
+        let mut items = rows
+            .iter()
+            .map(decode_subscription)
+            .collect::<Result<Vec<_>, StoreError>>()?;
+        if items.len() != ids.len() {
+            let existing: std::collections::BTreeSet<u64> =
+                items.iter().map(|item| item.id).collect();
+            let missing = ids
+                .into_iter()
+                .find(|id| !existing.contains(id))
+                .unwrap_or_default();
+            return Err(StoreError::UnknownSubscription(missing));
+        }
+
+        let mut changed = Vec::with_capacity(items.len());
+        for item in &mut items {
+            let effective = now.max(item.subscription.last_event_at());
+            if change(&mut item.subscription, effective)? {
+                item.control_version = item.control_version.saturating_add(1);
+                item.next_event_at = next_event_at(&item.subscription)?;
+                upsert_subscription(&mut tx, item, now_i64(effective)?, true).await?;
+                changed.push(item.clone());
+            }
+        }
+        tx.commit().await?;
+        Ok(changed)
     }
 
     async fn update<F>(
@@ -762,6 +890,63 @@ impl PgStore {
         }
         tx.commit().await?;
         Ok(())
+    }
+
+    pub async fn save_assignments(
+        &self,
+        node_id: Id,
+        subscription_ids: &[u64],
+    ) -> Result<usize, StoreError> {
+        let ids = sorted_ids(subscription_ids)?;
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let mut tx = self.pool.begin().await?;
+        ensure_subscriptions_exist(&mut tx, &ids).await?;
+        let mut applied = 0usize;
+        for subscription_id in ids {
+            let result = sqlx::query(
+                "INSERT INTO assignments (node_id, subscription_id) VALUES ($1, $2)
+                 ON CONFLICT (node_id, subscription_id) DO NOTHING",
+            )
+            .bind(node_id.to_string())
+            .bind(id_i64(subscription_id)?)
+            .execute(&mut *tx)
+            .await?;
+            applied += result.rows_affected() as usize;
+        }
+        if applied > 0 {
+            notify(&mut tx, ASSIGNMENTS_CHANNEL, &node_id.to_string()).await?;
+        }
+        tx.commit().await?;
+        Ok(applied)
+    }
+
+    pub async fn remove_assignments(
+        &self,
+        node_id: Id,
+        subscription_ids: &[u64],
+    ) -> Result<usize, StoreError> {
+        let ids = sorted_ids(subscription_ids)?;
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let mut tx = self.pool.begin().await?;
+        let mut removed = 0usize;
+        for subscription_id in ids {
+            let result =
+                sqlx::query("DELETE FROM assignments WHERE node_id = $1 AND subscription_id = $2")
+                    .bind(node_id.to_string())
+                    .bind(id_i64(subscription_id)?)
+                    .execute(&mut *tx)
+                    .await?;
+            removed += result.rows_affected() as usize;
+        }
+        if removed > 0 {
+            notify(&mut tx, ASSIGNMENTS_CHANNEL, &node_id.to_string()).await?;
+        }
+        tx.commit().await?;
+        Ok(removed)
     }
 
     pub async fn remove_assignment(
@@ -1272,6 +1457,38 @@ fn unix_now() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+fn sorted_ids(values: &[u64]) -> Result<Vec<u64>, StoreError> {
+    let mut ids = values.to_vec();
+    ids.sort_unstable();
+    ids.dedup();
+    for id in &ids {
+        id_i64(*id)?;
+    }
+    Ok(ids)
+}
+
+async fn ensure_subscriptions_exist(
+    tx: &mut Transaction<'_, sqlx::Postgres>,
+    ids: &[u64],
+) -> Result<(), StoreError> {
+    let sql_ids = ids
+        .iter()
+        .map(|id| id_i64(*id))
+        .collect::<Result<Vec<_>, _>>()?;
+    let rows = sqlx::query("SELECT id FROM subscriptions WHERE id = ANY($1)")
+        .bind(&sql_ids)
+        .fetch_all(&mut **tx)
+        .await?;
+    let existing: std::collections::BTreeSet<u64> = rows
+        .iter()
+        .map(|row| u64_from_i64(row.get::<i64, _>("id")))
+        .collect::<Result<_, _>>()?;
+    if let Some(missing) = ids.iter().find(|id| !existing.contains(id)) {
+        return Err(StoreError::UnknownSubscription(*missing));
+    }
+    Ok(())
 }
 
 fn parse_id(value: &str) -> Result<Id, StoreError> {

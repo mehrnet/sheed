@@ -12,7 +12,10 @@ const INTERNAL_ACTIONS = new Set([
 
 export function launcherActions(manifest: Manifest, category: string): ActionSpec[] {
   return manifest.actions.filter(
-    (action) => action.category === category && !INTERNAL_ACTIONS.has(action.id),
+    (action) =>
+      action.category === category &&
+      !INTERNAL_ACTIONS.has(action.id) &&
+      !action.id.startsWith("subscriptions.batch_"),
   );
 }
 

@@ -307,6 +307,21 @@ impl Subscription {
         self.on_event(now)
     }
 
+    /// Debit the subscription balance (external/admin adjustment).
+    ///
+    /// The balance may not go below zero; the whole operation is rejected.
+    /// Settle bytes up to `now` before calling this.
+    pub fn debit(&mut self, centi: u64, now: u64) -> Result<(), BillingError> {
+        if now < self.last_event_at {
+            return Err(BillingError::ClockWentBackwards);
+        }
+        self.balance_centi = self
+            .balance_centi
+            .checked_sub(centi)
+            .ok_or(BillingError::InsufficientBalance)?;
+        self.on_event(now)
+    }
+
     /// Update the concurrent device count and re-evaluate package eligibility.
     pub fn set_active_devices(&mut self, devices: u32, now: u64) -> Result<(), BillingError> {
         if now < self.last_event_at {
@@ -868,5 +883,26 @@ mod tests {
             Err(BillingError::ClockWentBackwards)
         );
         assert_eq!(s.active_devices(), 0);
+    }
+}
+
+#[cfg(test)]
+mod debit_tests {
+    use super::*;
+
+    const T0: u64 = 1_800_000_000;
+
+    #[test]
+    fn debit_subtracts_and_rejects_overdraft() {
+        let mut subscription = Subscription::with_balance(1, 100);
+        subscription.debit(40, T0).unwrap();
+        assert_eq!(subscription.balance_centi(), 60);
+        assert_eq!(
+            subscription.debit(61, T0),
+            Err(BillingError::InsufficientBalance)
+        );
+        assert_eq!(subscription.balance_centi(), 60);
+        subscription.debit(60, T0).unwrap();
+        assert_eq!(subscription.balance_centi(), 0);
     }
 }

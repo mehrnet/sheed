@@ -25,6 +25,8 @@ pub enum BillingError {
     NotBurnable,
     #[error("arithmetic overflow")]
     Overflow,
+    #[error("insufficient balance")]
+    InsufficientBalance,
     #[error("clock moved backwards")]
     ClockWentBackwards,
     #[error("invalid throttle tier (zero/duplicate threshold or non-monotonic rate)")]

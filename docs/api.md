@@ -198,16 +198,21 @@ Infrastructure identifiers (`node_id`) are machine-appointed ULIDs: 26-character
 | Action | Permissions | Fields | Notes |
 |---|---|---|---|
 | `server.status` | `system.read` | — | Lifecycle, DB reachability, counts, version. Safe. |
-| `subscriptions.list` | `subscriptions.read` | `query`, `limit` (default 25, 1–100), `cursor` | Search by id and keyset-paginate. Returns `subscriptions`, `total`, and `next_cursor`. Safe. |
+| `subscriptions.list` | `subscriptions.read` | `query`, `limit` (default 50, 1–1000), `cursor` | Search by id and keyset-paginate. Returns `subscriptions`, `total`, and `next_cursor`. Safe. |
 | `subscriptions.get` | `subscriptions.read` | `subscription_id` | Full persisted snapshot plus summary. Safe. |
 | `subscriptions.create_empty` | `subscriptions.write` | `subscription_id` | Fails with `409` if it already exists. |
 | `subscriptions.activate_quota` | `subscriptions.write` | `subscription_id`, `gb`, `duration_h` (default 720), `priority` (default 10), `device_limit` (default 0), `burnable` (default false), `schedule` (advanced JSON) | `priority` `0` is highest. |
 | `subscriptions.activate_roaming` | `subscriptions.write` | `subscription_id`, `centi_per_gb`, `duration_h`, `priority`, `device_limit`, `burnable`, `schedule` (advanced JSON) | Drains the shared balance. |
-| `subscriptions.credit` | `subscriptions.write` | `subscription_id`, `centi` (≥1), `note` | Immediate balance change. |
+| `subscriptions.credit` | `subscriptions.write` | `subscription_id`, `centi` (≥1), `note` | Adds balance. |
+| `subscriptions.debit` | `subscriptions.write` | `subscription_id`, `centi` (≥1), `note` | Removes balance; rejects overdraft. |
 | `subscriptions.burn` | `subscriptions.write` | `subscription_id`, `package_id` | Danger; forfeits the package. |
 | `subscriptions.set_devices` | `subscriptions.write` | `subscription_id`, `devices` | Active device count. |
 | `subscriptions.assign` | `subscriptions.write` | `node_id` (ULID), `subscription_id` | Idempotent. Missing subscription is `404`. |
 | `subscriptions.unassign` | `subscriptions.write` | `node_id` (ULID), `subscription_id` | Returns `unassigned: true/false`. |
+| `subscriptions.batch_credit` / `batch_debit` | `subscriptions.write` | `subscriptions` (JSON array, 1–1000 ids), `centi`, `note` | One transaction; all-or-nothing. |
+| `subscriptions.batch_activate_quota` / `batch_activate_roaming` | `subscriptions.write` | `subscriptions`, package fields | Grants the same package to every selected subscription atomically. |
+| `subscriptions.batch_set_devices` | `subscriptions.write` | `subscriptions`, `devices` | Applies one device count to every selection. |
+| `subscriptions.batch_assign` / `batch_unassign` | `subscriptions.write` | `subscriptions`, `node_id` (ULID) | Assigns or removes the whole selection from one node. |
 | `vouchers.redeem` | `vouchers.write` | `token` (secret), `target` (`bootstrap`/`topup`), `subscription_id` for top-up | Atomic and single-use. |
 | `nodes.list` | `nodes.read` | — | Safe. |
 | `nodes.provision` | `nodes.write` | `node_id` (ULID), `token` (secret), `cert_fingerprint` (64 hex) | Rotates token/cert and clears revocation. |
@@ -352,11 +357,14 @@ built into `web/dist` and embedded in the Rust binary).
 4. renders a shared header plus one bottom-nav item per category;
 5. uses one History API route per category (`/`, `/subscriptions`, `/nodes`,
    `/vouchers`, `/access`) and serves the SPA shell for non-API GETs;
-6. keeps listings and action launchers on the category page; action forms and
-   subscription details open in modals rather than nested routes;
-7. renders field types, choices, defaults, advanced sections, and confirmation
+6. keeps listings and action launchers on the category page; subscription
+   details open in a modal with Overview/Credit/Debit/Quota/Roaming/Devices/
+   Assign/Burn tabs, so single-subscription operations stay in one place;
+7. supports checkbox multi-select with a batch toolbar (credit, debit, quota,
+   roaming, devices, assign, unassign) for up to 1,000 selected subscriptions;
+8. renders field types, choices, defaults, advanced sections, and confirmation
    panels from the manifest;
-8. posts to each action's manifest-provided `path`.
+9. posts to each action's manifest-provided `path`.
 
 It never embeds a hardcoded action list. Data loads throw on failure and clear
 old data instead of showing mock or stale values. If the token expires, it

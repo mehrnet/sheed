@@ -556,3 +556,82 @@ async fn subscriptions_page_search_and_cursor(pool: sqlx::PgPool) {
     assert_eq!(searched.items[0].id, 2);
     assert_eq!(searched.total, 1);
 }
+
+#[sqlx::test]
+async fn batch_credit_debit_is_atomic(pool: sqlx::PgPool) {
+    let store = PgStore::from_pool(pool);
+    for id in 1..=2 {
+        store
+            .insert_subscription(&Subscription::new(id), 1, NOW)
+            .await
+            .unwrap();
+    }
+
+    let changed = store.batch_credit(&[1, 2], 500, NOW).await.unwrap();
+    assert_eq!(changed.len(), 2);
+    assert_eq!(
+        store
+            .load_subscription(1)
+            .await
+            .unwrap()
+            .unwrap()
+            .subscription
+            .balance_centi(),
+        500
+    );
+    assert_eq!(
+        store
+            .load_subscription(2)
+            .await
+            .unwrap()
+            .unwrap()
+            .subscription
+            .balance_centi(),
+        500
+    );
+
+    let changed = store.batch_debit(&[1, 2], 200, NOW).await.unwrap();
+    assert_eq!(changed.len(), 2);
+    assert_eq!(
+        store
+            .load_subscription(1)
+            .await
+            .unwrap()
+            .unwrap()
+            .subscription
+            .balance_centi(),
+        300
+    );
+
+    assert!(matches!(
+        store.batch_debit(&[1, 2], 400, NOW).await,
+        Err(StoreError::Billing(
+            sheed_billing::BillingError::InsufficientBalance
+        ))
+    ));
+    assert_eq!(
+        store
+            .load_subscription(1)
+            .await
+            .unwrap()
+            .unwrap()
+            .subscription
+            .balance_centi(),
+        300
+    );
+    assert_eq!(
+        store
+            .load_subscription(2)
+            .await
+            .unwrap()
+            .unwrap()
+            .subscription
+            .balance_centi(),
+        300
+    );
+
+    assert!(matches!(
+        store.batch_credit(&[1, 99], 1, NOW).await,
+        Err(StoreError::UnknownSubscription(99))
+    ));
+}

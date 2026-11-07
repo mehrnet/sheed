@@ -11,7 +11,7 @@ use sheed_api::{
 };
 use sheed_billing::{Amount, Package, Schedule, Subscription};
 use sheed_control::DrainReason;
-use sheed_store::{RedeemOutcome, RedeemTarget, StoreError};
+use sheed_store::{PersistedSubscription, RedeemOutcome, RedeemTarget, StoreError};
 
 use crate::api::ApiState;
 
@@ -68,6 +68,13 @@ fn sub_id() -> Field {
     Field::new("subscription_id", "Subscription ID", FieldKind::Integer)
         .required()
         .min(0)
+}
+
+fn multi_sub_id() -> Field {
+    Field::new("subscriptions", "Subscriptions", FieldKind::Json)
+        .required()
+        .advanced()
+        .description("JSON array of subscription ids (1–1000).")
 }
 
 fn schedule_field() -> Field {
@@ -142,9 +149,9 @@ pub fn specs() -> Vec<ActionSpec> {
                 Field::new("query", "Search", FieldKind::String)
                     .description("Match subscription ids."),
                 Field::new("limit", "Limit", FieldKind::Integer)
-                    .default_value(25)
+                    .default_value(50)
                     .min(1)
-                    .max(100),
+                    .max(1000),
                 Field::new("cursor", "Cursor", FieldKind::String)
                     .description("Opaque page cursor from a previous response.")
                     .advanced(),
@@ -258,6 +265,28 @@ pub fn specs() -> Vec<ActionSpec> {
         )
         .danger(DangerLevel::Warning),
         ActionSpec::new(
+            "subscriptions.debit",
+            "Debit balance",
+            "Remove centi-units from the subscription balance.",
+            "subscriptions",
+            vec!["subscriptions.write".into()],
+            vec![
+                sub_id(),
+                Field::new("centi", "Amount (centi)", FieldKind::Integer)
+                    .required()
+                    .min(1),
+                Field::new("note", "Note", FieldKind::String),
+            ],
+        )
+        .confirm(
+            Confirm::new(
+                "Debit this balance?",
+                "The balance cannot go below zero; otherwise the change is rejected.",
+            )
+            .confirm_label("Debit"),
+        )
+        .danger(DangerLevel::Warning),
+        ActionSpec::new(
             "subscriptions.burn",
             "Burn package",
             "Forfeit a package's remaining quota or budget.",
@@ -318,6 +347,173 @@ pub fn specs() -> Vec<ActionSpec> {
                 sub_id(),
             ],
         )
+        .danger(DangerLevel::Warning),
+        ActionSpec::new(
+            "subscriptions.batch_credit",
+            "Credit selected subscriptions",
+            "Add centi-units to every selected subscription in one transaction.",
+            "subscriptions",
+            vec!["subscriptions.write".into()],
+            vec![
+                multi_sub_id(),
+                Field::new("centi", "Amount (centi)", FieldKind::Integer)
+                    .required()
+                    .min(1),
+                Field::new("note", "Note", FieldKind::String),
+            ],
+        )
+        .confirm(
+            Confirm::new(
+                "Credit the selected subscriptions?",
+                "Every selected balance changes immediately and atomically.",
+            )
+            .confirm_label("Credit all"),
+        )
+        .danger(DangerLevel::Warning),
+        ActionSpec::new(
+            "subscriptions.batch_debit",
+            "Debit selected subscriptions",
+            "Remove centi-units from every selected subscription in one transaction.",
+            "subscriptions",
+            vec!["subscriptions.write".into()],
+            vec![
+                multi_sub_id(),
+                Field::new("centi", "Amount (centi)", FieldKind::Integer)
+                    .required()
+                    .min(1),
+                Field::new("note", "Note", FieldKind::String),
+            ],
+        )
+        .confirm(
+            Confirm::new(
+                "Debit the selected subscriptions?",
+                "The whole batch is rejected if any balance would go below zero.",
+            )
+            .confirm_label("Debit all"),
+        )
+        .danger(DangerLevel::Warning),
+        ActionSpec::new(
+            "subscriptions.batch_activate_quota",
+            "Activate quota package on selected",
+            "Grant the same quota package to every selected subscription.",
+            "subscriptions",
+            vec!["subscriptions.write".into()],
+            vec![
+                multi_sub_id(),
+                Field::new("gb", "Quota (GiB)", FieldKind::Integer)
+                    .required()
+                    .min(1)
+                    .max(u32::MAX as i64),
+                Field::new("duration_h", "Validity (hours)", FieldKind::Integer)
+                    .default_value(720)
+                    .min(1)
+                    .max(8760),
+                Field::new("priority", "Priority (0 highest)", FieldKind::Integer)
+                    .default_value(10)
+                    .min(0)
+                    .max(255),
+                Field::new("device_limit", "Device limit (0 unlimited)", FieldKind::Integer)
+                    .default_value(0)
+                    .min(0)
+                    .max(255),
+                Field::new("burnable", "User may burn", FieldKind::Boolean)
+                    .default_value(false),
+                schedule_field(),
+            ],
+        )
+        .confirm(Confirm::new(
+            "Activate a quota package on the selected subscriptions?",
+            "This grants a new package on every selected subscription.",
+        ))
+        .danger(DangerLevel::Warning),
+        ActionSpec::new(
+            "subscriptions.batch_activate_roaming",
+            "Activate roaming pass on selected",
+            "Grant the same roaming pass to every selected subscription.",
+            "subscriptions",
+            vec!["subscriptions.write".into()],
+            vec![
+                multi_sub_id(),
+                Field::new("centi_per_gb", "Rate (centi/GiB)", FieldKind::Integer)
+                    .required()
+                    .min(1)
+                    .max(u32::MAX as i64),
+                Field::new("duration_h", "Validity (hours)", FieldKind::Integer)
+                    .default_value(720)
+                    .min(1)
+                    .max(8760),
+                Field::new("priority", "Priority (0 highest)", FieldKind::Integer)
+                    .default_value(10)
+                    .min(0)
+                    .max(255),
+                Field::new("device_limit", "Device limit (0 unlimited)", FieldKind::Integer)
+                    .default_value(0)
+                    .min(0)
+                    .max(255),
+                Field::new("burnable", "User may burn", FieldKind::Boolean)
+                    .default_value(false),
+                schedule_field(),
+            ],
+        )
+        .confirm(Confirm::new(
+            "Activate a roaming pass on the selected subscriptions?",
+            "This grants a new balance-funded package on every selected subscription.",
+        ))
+        .danger(DangerLevel::Warning),
+        ActionSpec::new(
+            "subscriptions.batch_set_devices",
+            "Set devices on selected",
+            "Set the same active device count on every selected subscription.",
+            "subscriptions",
+            vec!["subscriptions.write".into()],
+            vec![
+                multi_sub_id(),
+                Field::new("devices", "Active devices", FieldKind::Integer)
+                    .required()
+                    .min(0)
+                    .max(u32::MAX as i64),
+            ],
+        )
+        .confirm(Confirm::new(
+            "Set the device count on the selected subscriptions?",
+            "Package eligibility is re-evaluated for every selected subscription.",
+        ))
+        .danger(DangerLevel::Warning),
+        ActionSpec::new(
+            "subscriptions.batch_assign",
+            "Assign selected to node",
+            "Assign every selected subscription to one node.",
+            "subscriptions",
+            vec!["subscriptions.write".into()],
+            vec![
+                multi_sub_id(),
+                Field::new("node_id", "Node ID", FieldKind::String)
+                    .required()
+                    .description("Machine-appointed 26-character node ULID."),
+            ],
+        )
+        .confirm(Confirm::new(
+            "Assign the selected subscriptions?",
+            "All selected subscriptions are assigned to the chosen node.",
+        ))
+        .danger(DangerLevel::Warning),
+        ActionSpec::new(
+            "subscriptions.batch_unassign",
+            "Unassign selected from node",
+            "Remove every selected subscription from one node.",
+            "subscriptions",
+            vec!["subscriptions.write".into()],
+            vec![
+                multi_sub_id(),
+                Field::new("node_id", "Node ID", FieldKind::String)
+                    .required()
+                    .description("Machine-appointed 26-character node ULID."),
+            ],
+        )
+        .confirm(Confirm::new(
+            "Unassign the selected subscriptions?",
+            "All selected subscriptions are removed from the chosen node.",
+        ))
         .danger(DangerLevel::Warning),
         ActionSpec::new(
             "vouchers.redeem",
@@ -539,6 +735,18 @@ pub async fn execute(
             activate(state, input, now, roaming_package(input)?).await
         }
         "subscriptions.credit" => credit(state, input, now).await,
+        "subscriptions.debit" => debit(state, input, now).await,
+        "subscriptions.batch_credit" => batch_credit(state, input, now).await,
+        "subscriptions.batch_debit" => batch_debit(state, input, now).await,
+        "subscriptions.batch_activate_quota" => {
+            batch_activate(state, input, now, quota_package(input)?).await
+        }
+        "subscriptions.batch_activate_roaming" => {
+            batch_activate(state, input, now, roaming_package(input)?).await
+        }
+        "subscriptions.batch_set_devices" => batch_set_devices(state, input, now).await,
+        "subscriptions.batch_assign" => batch_assign(state, input).await,
+        "subscriptions.batch_unassign" => batch_unassign(state, input).await,
         "subscriptions.burn" => burn(state, input, now).await,
         "subscriptions.set_devices" => set_devices(state, input, now).await,
         "subscriptions.assign" => assign(state, input).await,
@@ -694,6 +902,156 @@ async fn credit(
         "balance_centi": persisted.subscription.balance_centi(),
         "control_version": persisted.control_version,
     }))
+}
+
+async fn debit(
+    state: &ApiState,
+    input: &Map<String, Value>,
+    now: u64,
+) -> Result<Value, ActionError> {
+    let id = get_u64(input, "subscription_id")?;
+    let centi = get_u64(input, "centi")?;
+    let persisted = state
+        .store
+        .debit(id, centi, now)
+        .await
+        .map_err(store_error)?
+        .ok_or_else(|| ActionError::not_found(format!("subscription {id} does not exist")))?;
+    Ok(json!({
+        "subscription_id": id,
+        "debited_centi": centi,
+        "balance_centi": persisted.subscription.balance_centi(),
+        "control_version": persisted.control_version,
+    }))
+}
+
+async fn batch_credit(
+    state: &ApiState,
+    input: &Map<String, Value>,
+    now: u64,
+) -> Result<Value, ActionError> {
+    let ids = subscription_ids(input)?;
+    let centi = get_u64(input, "centi")?;
+    let changed = state
+        .store
+        .batch_credit(&ids, centi, now)
+        .await
+        .map_err(store_error)?;
+    Ok(batch_json(&changed))
+}
+
+async fn batch_debit(
+    state: &ApiState,
+    input: &Map<String, Value>,
+    now: u64,
+) -> Result<Value, ActionError> {
+    let ids = subscription_ids(input)?;
+    let centi = get_u64(input, "centi")?;
+    let changed = state
+        .store
+        .batch_debit(&ids, centi, now)
+        .await
+        .map_err(store_error)?;
+    Ok(batch_json(&changed))
+}
+
+async fn batch_activate(
+    state: &ApiState,
+    input: &Map<String, Value>,
+    now: u64,
+    package: Package,
+) -> Result<Value, ActionError> {
+    let ids = subscription_ids(input)?;
+    let changed = state
+        .store
+        .batch_activate(&ids, package, now)
+        .await
+        .map_err(store_error)?;
+    Ok(batch_json(&changed))
+}
+
+async fn batch_set_devices(
+    state: &ApiState,
+    input: &Map<String, Value>,
+    now: u64,
+) -> Result<Value, ActionError> {
+    let ids = subscription_ids(input)?;
+    let devices = u32::try_from(get_u64(input, "devices")?)
+        .map_err(|_| ActionError::bad_request("devices is too large"))?;
+    let changed = state
+        .store
+        .batch_set_active_devices(&ids, devices, now)
+        .await
+        .map_err(store_error)?;
+    Ok(batch_json(&changed))
+}
+
+async fn batch_assign(state: &ApiState, input: &Map<String, Value>) -> Result<Value, ActionError> {
+    let ids = subscription_ids(input)?;
+    let node_id = get_id(input, "node_id")?;
+    let applied = state
+        .store
+        .save_assignments(node_id, &ids)
+        .await
+        .map_err(store_error)?;
+    Ok(json!({
+        "applied": applied,
+        "node_id": node_id.to_string(),
+        "subscription_ids": ids,
+    }))
+}
+
+async fn batch_unassign(
+    state: &ApiState,
+    input: &Map<String, Value>,
+) -> Result<Value, ActionError> {
+    let ids = subscription_ids(input)?;
+    let node_id = get_id(input, "node_id")?;
+    let removed = state
+        .store
+        .remove_assignments(node_id, &ids)
+        .await
+        .map_err(store_error)?;
+    Ok(json!({
+        "removed": removed,
+        "node_id": node_id.to_string(),
+        "subscription_ids": ids,
+    }))
+}
+
+fn batch_json(changed: &[PersistedSubscription]) -> Value {
+    json!({
+        "applied": changed.len(),
+        "subscription_ids": changed.iter().map(|item| item.id).collect::<Vec<_>>(),
+    })
+}
+
+fn subscription_ids(input: &Map<String, Value>) -> Result<Vec<u64>, ActionError> {
+    let value = input
+        .get("subscriptions")
+        .ok_or_else(|| ActionError::bad_request("`subscriptions` is required"))?;
+    let array = value
+        .as_array()
+        .ok_or_else(|| ActionError::bad_request("`subscriptions` must be an array of ids"))?;
+    if array.is_empty() {
+        return Err(ActionError::bad_request("select at least one subscription"));
+    }
+    if array.len() > 1000 {
+        return Err(ActionError::bad_request(
+            "at most 1000 subscriptions per batch",
+        ));
+    }
+    let mut ids = array
+        .iter()
+        .map(|value| {
+            value
+                .as_u64()
+                .ok_or_else(|| ActionError::bad_request("subscription ids must be integers"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    ids.sort_unstable();
+    ids.dedup();
+    Ok(ids)
 }
 
 async fn burn(
@@ -965,8 +1323,27 @@ fn get_u64(input: &Map<String, Value>, name: &str) -> Result<u64, ActionError> {
 }
 
 fn store_error(error: StoreError) -> ActionError {
-    eprintln!("sheed-api store error: {error}");
-    ActionError::internal("internal storage error")
+    match error {
+        StoreError::UnknownSubscription(id) => {
+            ActionError::not_found(format!("subscription {id} does not exist"))
+        }
+        StoreError::Billing(error) => billing_action_error(error),
+        other => {
+            eprintln!("sheed-api store error: {other}");
+            ActionError::internal("internal storage error")
+        }
+    }
+}
+
+fn billing_action_error(error: sheed_billing::BillingError) -> ActionError {
+    use sheed_billing::BillingError;
+    match error {
+        BillingError::InsufficientBalance => ActionError::bad_request("insufficient balance"),
+        BillingError::NotBurnable => ActionError::conflict("package is not burnable"),
+        BillingError::ClockWentBackwards => ActionError::conflict("clock moved backwards"),
+        BillingError::Overflow => ActionError::bad_request("arithmetic overflow"),
+        other => ActionError::bad_request(format!("billing error: {other}")),
+    }
 }
 
 fn action_billing_error(error: sheed_billing::BillingError) -> ActionError {
