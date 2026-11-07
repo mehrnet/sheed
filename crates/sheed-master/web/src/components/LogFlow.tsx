@@ -1,0 +1,252 @@
+import { Show, createMemo } from "solid-js";
+import {
+  FlowGraph,
+  type FlowEdge,
+  type FlowMetric,
+  type FlowNode,
+  type FlowStatus,
+} from "./FlowGraph";
+import { humanLabel } from "./JsonView";
+import { Icon } from "./Icon";
+import type { JournalEntry, Manifest } from "../types";
+import { dateTime, num, t, tOr } from "../i18n";
+
+export function LogFlow(props: { entry: JournalEntry; manifest: Manifest }) {
+  const context = () => asRecord(props.entry.context);
+  const input = () => asRecord(context().input);
+  const preview = () => asRecord(context().preview);
+  const result = () => asRecord(context().result);
+  const error = () => context().error;
+  const actionTitle = () => {
+    const action = props.manifest.actions.find((item) => item.id === props.entry.source_id);
+    return action
+      ? tOr(`actions.${action.id}.title`, action.title)
+      : props.entry.source_id ?? props.entry.message;
+  };
+  const status = () => actionStatus(props.entry);
+
+  const nodes = createMemo<FlowNode[]>(() => {
+    const items: FlowNode[] = [];
+    const hasInput = Object.keys(input()).length > 0;
+    const hasPreview = Object.keys(preview()).length > 0;
+    const hasResult = Object.keys(result()).length > 0;
+    const hasError = typeof error() === "string";
+    let column = 0;
+
+    if (hasInput) {
+      items.push({
+        id: "input",
+        title: t("flow.input"),
+        subtitle: props.entry.source_id ?? "",
+        status: "idle",
+        metrics: inputMetrics(input()),
+        details: input(),
+        column: column++,
+        row: 0,
+        icon: "list",
+      });
+    }
+
+    items.push({
+      id: "action",
+      title: actionTitle(),
+      subtitle: props.entry.message,
+      status: status(),
+      at: props.entry.created_at,
+      details:
+        hasInput || hasPreview || hasResult || hasError
+          ? { message: props.entry.message, level: props.entry.level }
+          : props.entry.context,
+      column: column++,
+      row: 0,
+      icon: "activity",
+    });
+
+    if (hasPreview) {
+      items.push({
+        id: "outcome",
+        title: t("flow.preview"),
+        subtitle: String(preview().summary ?? ""),
+        status: "preview",
+        metrics: previewMetrics(preview()),
+        details: preview(),
+        column: column++,
+        row: 0,
+        icon: "eye",
+      });
+    } else if (hasError) {
+      items.push({
+        id: "outcome",
+        title: t("flow.error"),
+        subtitle: String(error()),
+        status: "failed",
+        metrics: [{ label: t("flow.error"), value: String(error()), tone: "danger" }],
+        details: { error: error() },
+        column: column++,
+        row: 0,
+        icon: "alert",
+      });
+    } else if (hasResult) {
+      items.push({
+        id: "outcome",
+        title: t("flow.result"),
+        status: "success",
+        metrics: resultMetrics(result()),
+        details: result(),
+        column: column++,
+        row: 0,
+        icon: "check",
+      });
+    }
+    return items;
+  });
+
+  const edges = createMemo<FlowEdge[]>(() => {
+    const items = nodes();
+    return items.slice(1).map((node, index) => ({
+      id: `edge-${index}`,
+      from: items[index].id,
+      to: node.id,
+      status: node.status,
+    }));
+  });
+
+  return (
+    <section class="log-flow">
+      <div class="flow-summary">
+        <div class="flow-summary-main">
+          <div class="flow-summary-meta">
+            <span class="log-source">
+              {tOr(`logs.source.${props.entry.source}`, props.entry.source)}
+            </span>
+            <span class="mono flow-summary-id" title={props.entry.source_id ?? ""}>
+              {props.entry.source_id ?? "—"}
+            </span>
+            <span class={`job-log-level ${props.entry.level}`}>
+              {tOr(`logs.level.${props.entry.level}`, props.entry.level)}
+            </span>
+            <Show when={props.entry.actor}>
+              <span class="flow-summary-actor">
+                <Icon name="user" size={12} /> {props.entry.actor}
+              </span>
+            </Show>
+            <span class="flow-summary-time">{dateTime(props.entry.created_at)}</span>
+          </div>
+          <div class="flow-summary-job">
+            <span class="job-kind">{actionTitle()}</span>
+            <span class={`pill job-status ${status()}`}>
+              {t(`flow.status.${status()}`)}
+            </span>
+            <span>{props.entry.message}</span>
+          </div>
+        </div>
+      </div>
+
+      <FlowGraph
+        nodes={nodes()}
+        edges={edges()}
+        highlight="action"
+        emptyLabel={t("flow.empty")}
+      />
+    </section>
+  );
+}
+
+function actionStatus(entry: JournalEntry): FlowStatus {
+  switch (entry.message) {
+    case "Action previewed":
+      return "preview";
+    case "Action completed":
+      return "success";
+    case "Action failed":
+      return "failed";
+    case "Action started":
+      return "running";
+    default:
+      return entry.level === "error" ? "failed" : entry.level === "warn" ? "warning" : "idle";
+  }
+}
+
+function inputMetrics(input: Record<string, unknown>): FlowMetric[] | undefined {
+  const metrics: FlowMetric[] = [];
+  if (typeof input.subscription_id === "number") {
+    metrics.push({ label: t("subscription.title"), value: `#${input.subscription_id}` });
+  }
+  if (typeof input.centi === "number") {
+    metrics.push({ label: t("flow.amount"), value: money(input.centi) });
+  }
+  if (typeof input.node_id === "string") {
+    metrics.push({ label: t("nodes.colNode"), value: shortId(input.node_id) });
+  }
+  if (Array.isArray(input.node_ids)) {
+    metrics.push({ label: t("subscription.assignedNodes"), value: String(input.node_ids.length) });
+  }
+  if (typeof input.devices === "number") {
+    metrics.push({ label: t("subscription.activeDevices"), value: num(input.devices) });
+  }
+  if (typeof input.job_id === "number") {
+    metrics.push({ label: t("flow.job"), value: `#${input.job_id}` });
+  }
+  return metrics.length > 0 ? metrics : undefined;
+}
+
+function previewMetrics(preview: Record<string, unknown>): FlowMetric[] | undefined {
+  const changes = Array.isArray(preview.changes) ? preview.changes : [];
+  const metrics: FlowMetric[] = [];
+  for (const change of changes.slice(0, 3)) {
+    const item = asRecord(change);
+    const field = String(item.field ?? "");
+    if (!field) continue;
+    metrics.push({
+      label: humanLabel(field),
+      value: `${formatValue(field, item.before)} → ${formatValue(field, item.after)}`,
+    });
+  }
+  return metrics.length > 0 ? metrics : undefined;
+}
+
+function resultMetrics(result: Record<string, unknown>): FlowMetric[] | undefined {
+  const metrics: FlowMetric[] = [];
+  if (Array.isArray(result.added)) {
+    metrics.push({ label: t("routing.added"), value: String(result.added.length), tone: "ok" });
+  }
+  if (Array.isArray(result.removed)) {
+    metrics.push({ label: t("routing.removed"), value: String(result.removed.length) });
+  }
+  if (typeof result.notified === "boolean") {
+    metrics.push({
+      label: t("routing.notified"),
+      value: result.notified ? t("json.yes") : t("json.no"),
+      tone: result.notified ? "ok" : "warn",
+    });
+  }
+  if (typeof result.job_id === "number") {
+    metrics.push({ label: t("flow.job"), value: `#${result.job_id}` });
+  }
+  return metrics.length > 0 ? metrics : undefined;
+}
+
+function formatValue(field: string, value: unknown): string {
+  if (value === null || value === undefined) return "—";
+  if (typeof value === "boolean") return value ? t("json.yes") : t("json.no");
+  if (typeof value === "number") {
+    if (field.endsWith("_centi") || field === "centi") return money(value);
+    if (field.endsWith("_bytes") || field === "bytes") return num(value);
+    return num(value);
+  }
+  if (Array.isArray(value)) return value.length > 0 ? value.join(", ") : "—";
+  if (typeof value === "object") return JSON.stringify(value);
+  return String(value);
+}
+
+function money(centi: number): string {
+  return (centi / 100).toFixed(2);
+}
+
+function shortId(value: string): string {
+  return value.length > 12 ? `${value.slice(0, 8)}…${value.slice(-3)}` : value;
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+}

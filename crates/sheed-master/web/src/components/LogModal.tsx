@@ -2,8 +2,8 @@ import { Show, onCleanup, onMount } from "solid-js";
 import type { JournalEntry, Manifest } from "../types";
 import { Icon } from "./Icon";
 import { JobLifecycle } from "./JobLifecycle";
-import { JsonView } from "./JsonView";
-import { dateTime, num, t, tOr } from "../i18n";
+import { LogFlow } from "./LogFlow";
+import { num, t } from "../i18n";
 import { isTopModal, modalDepth, newModalId, registerModal } from "../modalStack";
 
 export function LogModal(props: {
@@ -64,33 +64,7 @@ export function LogModal(props: {
         <div class="modal-body">
           <Show
             when={jobId()}
-            fallback={
-              <>
-                <div class="log-meta">
-                  <span class="log-source">
-                    {tOr(`logs.source.${props.entry.source}`, props.entry.source)}
-                  </span>
-                  <span class="mono log-meta-id" title={props.entry.source_id ?? ""}>
-                    {props.entry.source_id ?? "—"}
-                  </span>
-                  <span class={`job-log-level ${props.entry.level}`}>
-                    {tOr(`logs.level.${props.entry.level}`, props.entry.level)}
-                  </span>
-                  <Show when={props.entry.actor}>
-                    <span class="log-meta-actor">
-                      <Icon name="user" size={12} /> {props.entry.actor}
-                    </span>
-                  </Show>
-                  <span class="log-meta-time">{dateTime(props.entry.created_at)}</span>
-                </div>
-
-                <div class={`log-message ${props.entry.level}`}>{props.entry.message}</div>
-
-                <Show when={props.entry.context}>
-                  {(context) => <JsonView value={context()} label={t("logs.context")} />}
-                </Show>
-              </>
-            }
+            fallback={<LogFlow entry={props.entry} manifest={props.manifest} />}
           >
             {(value) => (
               <JobLifecycle

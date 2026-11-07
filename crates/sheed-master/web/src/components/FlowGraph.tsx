@@ -11,7 +11,14 @@ import { Icon } from "./Icon";
 import { FlowNodeModal } from "./FlowNodeModal";
 import { dateTime, t } from "../i18n";
 
-export type FlowStatus = "pending" | "running" | "success" | "failed" | "warning" | "idle";
+export type FlowStatus =
+  | "pending"
+  | "running"
+  | "success"
+  | "failed"
+  | "warning"
+  | "preview"
+  | "idle";
 
 export interface FlowMetric {
   label: string;
@@ -519,6 +526,8 @@ export function flowStatusIcon(status: FlowStatus): string {
       return "clock";
     case "warning":
       return "alert";
+    case "preview":
+      return "eye";
     default:
       return "info";
   }

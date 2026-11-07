@@ -480,16 +480,18 @@ built into `web/dist` and embedded in the Rust binary).
 13. renders job lifecycles as an interactive flow graph with pan/zoom, fit,
     per-step time/duration/status, the selected log step highlighted, a hover
     summary popover, and a click-through detail modal;
-14. shows a Logs page over the unified journal with source/level filters,
+14. renders non-job action logs as Input → Action → Preview/Result/Error flows,
+    including dry-run preview changes and action metrics;
+15. shows a Logs page over the unified journal with source/level filters,
     search, counts, and a structured context modal;
-15. opens the related job lifecycle inline when a job log or a job-producing
+16. opens the related job lifecycle inline when a job log or a job-producing
     action log is opened, including node metrics, per-step payload/result/error
     details, and Replay;
-16. offers Preview for manifest actions marked `previewable`, rendering the
+17. offers Preview for manifest actions marked `previewable`, rendering the
     dry-run summary, description, changes, and warnings before execution;
-17. renders log contexts, job payloads/results, and subscription snapshots with
+18. renders log contexts, job payloads/results, and subscription snapshots with
     the same human-readable JSON viewer;
-18. posts to each action's manifest-provided `path`.
+19. posts to each action's manifest-provided `path`.
 
 It never embeds a hardcoded action list. Data loads throw on failure and clear
 old data instead of showing mock or stale values. If the token expires, it

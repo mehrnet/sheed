@@ -276,7 +276,7 @@ function isMachineId(value: string): boolean {
   return /^[0-9A-HJKMNP-TV-Z]{26}$/.test(value);
 }
 
-function humanLabel(key: string): string {
+export function humanLabel(key: string): string {
   if (!key) return "";
   const words = key
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
