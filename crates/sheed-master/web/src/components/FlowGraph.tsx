@@ -43,18 +43,13 @@ export interface FlowEdge {
   details?: unknown;
 }
 
-const NODE_W = 200;
-const NODE_H = 112;
-const GAP_X = 44;
-const GAP_Y = 18;
-const PAD = 16;
-const MIN_SCALE = 0.35;
-const MAX_SCALE = 2.5;
+const NODE_W = 12.5;
+const NODE_H = 7;
+const GAP_X = 2.75;
+const GAP_Y = 1.125;
+const PAD = 1;
+const ZOOM_LEVELS = [0.35, 0.5, 0.67, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5];
 let nextGraph = 1;
-
-function clamp(value: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, value));
-}
 
 export function FlowGraph(props: {
   nodes: FlowNode[];
@@ -63,11 +58,9 @@ export function FlowGraph(props: {
   highlight?: string;
 }) {
   const [hovered, setHovered] = createSignal<FlowNode | null>(null);
-  const [pointer, setPointer] = createSignal({ x: 0, y: 0 });
   const [activeNode, setActiveNode] = createSignal<FlowNode | null>(null);
   const [viewportSize, setViewportSize] = createSignal({ width: 0, height: 0 });
-  const [scale, setScale] = createSignal(1);
-  const [offset, setOffset] = createSignal({ x: 0, y: 0 });
+  const [zoomIndex, setZoomIndex] = createSignal(5);
   const [dragging, setDragging] = createSignal(false);
   const markerId = `flow-arrow-${nextGraph++}`;
   let viewportRef: HTMLDivElement | undefined;
@@ -81,28 +74,35 @@ export function FlowGraph(props: {
       list.push(node);
       byColumn.set(column, list);
     }
-    const positions = new Map<string, { x: number; y: number; node: FlowNode }>();
+
     let maxColumn = 0;
     let maxRows = 0;
+    const columns: FlowNode[][] = [];
     for (const [column, list] of byColumn) {
       maxColumn = Math.max(maxColumn, column);
       list.sort((a, b) => (a.row ?? 0) - (b.row ?? 0));
       maxRows = Math.max(maxRows, list.length);
-      list.forEach((node, index) => {
+      columns[column] = list;
+    }
+    const normalized: FlowNode[][] = [];
+    for (let index = 0; index <= maxColumn; index += 1) {
+      normalized.push(columns[index] ?? []);
+    }
+
+    const positions = new Map<string, { x: number; y: number; node: FlowNode }>();
+    normalized.forEach((list, column) => {
+      list.forEach((node, row) => {
         positions.set(node.id, {
           x: PAD + column * (NODE_W + GAP_X),
-          y: PAD + (node.row ?? index) * (NODE_H + GAP_Y),
+          y: PAD + row * (NODE_H + GAP_Y),
           node,
         });
       });
-    }
-    const width = PAD * 2 + (maxColumn + 1) * NODE_W + maxColumn * GAP_X;
+    });
+
+    const width = PAD * 2 + normalized.length * NODE_W + Math.max(0, normalized.length - 1) * GAP_X;
     const height = PAD * 2 + maxRows * NODE_H + Math.max(0, maxRows - 1) * GAP_Y;
-    return {
-      positions,
-      width: Math.max(width, NODE_W + PAD * 2),
-      height: Math.max(height, NODE_H + PAD * 2),
-    };
+    return { columns: normalized, positions, width, height, rows: maxRows };
   });
 
   const paths = createMemo(() =>
@@ -114,7 +114,7 @@ export function FlowGraph(props: {
       const y1 = from.y + NODE_H / 2;
       const x2 = to.x;
       const y2 = to.y + NODE_H / 2;
-      const dx = Math.max(44, Math.abs(x2 - x1) / 2);
+      const dx = Math.max(2.75, Math.abs(x2 - x1) / 2);
       const forward = x2 >= x1;
       const c1 = forward ? x1 + dx : x1 - dx;
       const c2 = forward ? x2 - dx : x2 + dx;
@@ -123,60 +123,72 @@ export function FlowGraph(props: {
           edge,
           path: `M ${x1} ${y1} C ${c1} ${y1}, ${c2} ${y2}, ${x2} ${y2}`,
           labelX: (x1 + x2) / 2,
-          labelY: (y1 + y2) / 2 - 10,
+          labelY: (y1 + y2) / 2 - 0.625,
         },
       ];
     }),
   );
 
-  const viewportHeight = () => Math.min(Math.max(layout().height + 64, 360), 520);
+  const zoomPercent = () => Math.round(ZOOM_LEVELS[zoomIndex()] * 100);
 
-  const popoverX = () => Math.min(pointer().x + 14, window.innerWidth - 300);
-  const popoverY = () => Math.min(pointer().y + 14, window.innerHeight - 240);
+  function rootRem(): number {
+    return parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+  }
+
+  function centerScroll() {
+    const viewport = viewportRef;
+    if (!viewport) return;
+    requestAnimationFrame(() => {
+      viewport.scrollLeft = Math.max(0, (viewport.scrollWidth - viewport.clientWidth) / 2);
+      viewport.scrollTop = Math.max(0, (viewport.scrollHeight - viewport.clientHeight) / 2);
+    });
+  }
 
   function fit() {
-    const viewport = viewportSize();
+    const viewport = viewportRef;
+    if (!viewport) return;
     const graph = layout();
-    if (viewport.width <= 0 || viewport.height <= 0) return;
-    const next = clamp(
-      Math.min((viewport.width - 32) / graph.width, (viewport.height - 32) / graph.height),
-      MIN_SCALE,
-      1,
+    const rem = rootRem();
+    const availableWidth = viewport.clientWidth - 2 * rem;
+    const availableHeight = viewport.clientHeight - 2 * rem;
+    const maxScale = Math.min(
+      availableWidth / (graph.width * rem),
+      availableHeight / (graph.height * rem),
     );
-    setScale(next);
-    setOffset({
-      x: (viewport.width - graph.width * next) / 2,
-      y: (viewport.height - graph.height * next) / 2,
-    });
+    let index = 0;
+    for (let candidate = 0; candidate < ZOOM_LEVELS.length; candidate += 1) {
+      if (ZOOM_LEVELS[candidate] <= maxScale) index = candidate;
+    }
+    setZoomIndex(index);
     fitted = true;
+    centerScroll();
   }
 
-  function zoomAt(clientX: number, clientY: number, factor: number) {
-    if (!viewportRef) return;
-    const rect = viewportRef.getBoundingClientRect();
-    const px = clientX - rect.left;
-    const py = clientY - rect.top;
-    const oldScale = scale();
-    const nextScale = clamp(oldScale * factor, MIN_SCALE, MAX_SCALE);
-    const ratio = nextScale / oldScale;
-    const current = offset();
-    setOffset({
-      x: px - (px - current.x) * ratio,
-      y: py - (py - current.y) * ratio,
-    });
-    setScale(nextScale);
+  function zoomTo(index: number, clientX?: number, clientY?: number) {
+    const viewport = viewportRef;
+    if (!viewport) return;
+    const next = Math.min(ZOOM_LEVELS.length - 1, Math.max(0, index));
+    if (next === zoomIndex()) return;
+    const rect = viewport.getBoundingClientRect();
+    const localX = clientX !== undefined ? clientX - rect.left : rect.width / 2;
+    const localY = clientY !== undefined ? clientY - rect.top : rect.height / 2;
+    const ratioX = (viewport.scrollLeft + localX) / Math.max(1, viewport.scrollWidth);
+    const ratioY = (viewport.scrollTop + localY) / Math.max(1, viewport.scrollHeight);
+    setZoomIndex(next);
     fitted = true;
+    requestAnimationFrame(() => {
+      viewport.scrollLeft = ratioX * viewport.scrollWidth - localX;
+      viewport.scrollTop = ratioY * viewport.scrollHeight - localY;
+    });
   }
 
-  function zoomCenter(factor: number) {
-    if (!viewportRef) return;
-    const rect = viewportRef.getBoundingClientRect();
-    zoomAt(rect.left + rect.width / 2, rect.top + rect.height / 2, factor);
+  function zoomBy(delta: number) {
+    zoomTo(zoomIndex() + delta);
   }
 
   const pointers = new Map<number, { x: number; y: number }>();
-  let panStart = { x: 0, y: 0, ox: 0, oy: 0 };
-  let pinchStart = { distance: 0, scale: 1, ox: 0, oy: 0, cx: 0, cy: 0 };
+  let panStart = { x: 0, y: 0, left: 0, top: 0 };
+  let pinchStart = { distance: 0, zoom: 5, cx: 0, cy: 0 };
 
   function onPointerDown(event: PointerEvent) {
     const target = event.target as HTMLElement;
@@ -188,17 +200,15 @@ export function FlowGraph(props: {
       panStart = {
         x: event.clientX,
         y: event.clientY,
-        ox: offset().x,
-        oy: offset().y,
+        left: viewportRef?.scrollLeft ?? 0,
+        top: viewportRef?.scrollTop ?? 0,
       };
     } else if (pointers.size === 2) {
       setDragging(false);
       const [a, b] = [...pointers.values()];
       pinchStart = {
         distance: Math.hypot(a.x - b.x, a.y - b.y),
-        scale: scale(),
-        ox: offset().x,
-        oy: offset().y,
+        zoom: zoomIndex(),
         cx: (a.x + b.x) / 2,
         cy: (a.y + b.y) / 2,
       };
@@ -211,27 +221,23 @@ export function FlowGraph(props: {
     if (pointers.size >= 2) {
       const [a, b] = [...pointers.values()];
       const distance = Math.hypot(a.x - b.x, a.y - b.y);
-      if (pinchStart.distance <= 0 || !viewportRef) return;
-      const nextScale = clamp(
-        pinchStart.scale * (distance / pinchStart.distance),
-        MIN_SCALE,
-        MAX_SCALE,
-      );
-      const rect = viewportRef.getBoundingClientRect();
-      const cx = pinchStart.cx - rect.left;
-      const cy = pinchStart.cy - rect.top;
-      const ratio = nextScale / pinchStart.scale;
-      setOffset({
-        x: cx - (cx - pinchStart.ox) * ratio,
-        y: cy - (cy - pinchStart.oy) * ratio,
-      });
-      setScale(nextScale);
-      fitted = true;
+      if (pinchStart.distance <= 0) return;
+      const targetScale = ZOOM_LEVELS[pinchStart.zoom] * (distance / pinchStart.distance);
+      let nearest = 0;
+      for (let index = 0; index < ZOOM_LEVELS.length; index += 1) {
+        if (
+          Math.abs(ZOOM_LEVELS[index] - targetScale) <
+          Math.abs(ZOOM_LEVELS[nearest] - targetScale)
+        ) {
+          nearest = index;
+        }
+      }
+      zoomTo(nearest, pinchStart.cx, pinchStart.cy);
     } else if (dragging()) {
-      setOffset({
-        x: panStart.ox + event.clientX - panStart.x,
-        y: panStart.oy + event.clientY - panStart.y,
-      });
+      const viewport = viewportRef;
+      if (!viewport) return;
+      viewport.scrollLeft = panStart.left - (event.clientX - panStart.x);
+      viewport.scrollTop = panStart.top - (event.clientY - panStart.y);
     }
   }
 
@@ -245,22 +251,15 @@ export function FlowGraph(props: {
       panStart = {
         x: remaining.x,
         y: remaining.y,
-        ox: offset().x,
-        oy: offset().y,
+        left: viewportRef?.scrollLeft ?? 0,
+        top: viewportRef?.scrollTop ?? 0,
       };
     }
     if (pointers.size < 2) pinchStart.distance = 0;
   }
 
-  function showSummary(node: FlowNode, event: MouseEvent) {
+  function showSummary(node: FlowNode) {
     setHovered(node);
-    setPointer({ x: event.clientX, y: event.clientY });
-  }
-
-  function focusSummary(node: FlowNode, element: HTMLElement) {
-    const rect = element.getBoundingClientRect();
-    setHovered(node);
-    setPointer({ x: rect.right, y: rect.top + rect.height / 2 });
   }
 
   function openDetails(node: FlowNode) {
@@ -272,15 +271,14 @@ export function FlowGraph(props: {
     const element = viewportRef;
     if (!element) return;
     const measure = () => {
-      const rect = element.getBoundingClientRect();
-      setViewportSize({ width: rect.width, height: rect.height });
+      setViewportSize({ width: element.clientWidth, height: element.clientHeight });
     };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     const onWheel = (event: WheelEvent) => {
       event.preventDefault();
-      zoomAt(event.clientX, event.clientY, event.deltaY < 0 ? 1.1 : 0.9);
+      zoomTo(zoomIndex() + (event.deltaY < 0 ? 1 : -1), event.clientX, event.clientY);
     };
     element.addEventListener("wheel", onWheel, { passive: false });
     onCleanup(() => {
@@ -307,17 +305,17 @@ export function FlowGraph(props: {
           <button
             type="button"
             class="flow-control-button"
-            onClick={() => zoomCenter(0.9)}
+            onClick={() => zoomBy(-1)}
             aria-label={t("flow.zoomOut")}
             title={t("flow.zoomOut")}
           >
             <Icon name="minus" size={14} />
           </button>
-          <span class="flow-zoom-value">{Math.round(scale() * 100)}%</span>
+          <span class="flow-zoom-value">{zoomPercent()}%</span>
           <button
             type="button"
             class="flow-control-button"
-            onClick={() => zoomCenter(1.1)}
+            onClick={() => zoomBy(1)}
             aria-label={t("flow.zoomIn")}
             title={t("flow.zoomIn")}
           >
@@ -336,39 +334,33 @@ export function FlowGraph(props: {
       </div>
 
       <div
-        class={`flow-viewport ${dragging() ? "dragging" : ""}`}
+        class={`flow-viewport flow-rows-${Math.min(layout().rows, 4)} ${
+          dragging() ? "dragging" : ""
+        }`}
         ref={viewportRef}
-        style={{ height: `${viewportHeight()}px` }}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
         onPointerCancel={onPointerUp}
       >
-        <div
-          class="flow-canvas"
-          style={{
-            width: `${layout().width}px`,
-            height: `${layout().height}px`,
-            transform: `translate(${offset().x}px, ${offset().y}px) scale(${scale()})`,
-          }}
-        >
+        <div class={`flow-canvas flow-zoom-${zoomIndex()}`}>
           <svg
             class="flow-edges"
-            width={layout().width}
-            height={layout().height}
+            viewBox={`0 0 ${layout().width} ${layout().height}`}
+            preserveAspectRatio="none"
             aria-hidden="true"
           >
             <defs>
               <marker
                 id={markerId}
-                viewBox="0 0 10 10"
-                refX="9"
-                refY="5"
-                markerWidth="7"
-                markerHeight="7"
+                viewBox="0 0 1 1"
+                refX="0.9"
+                refY="0.5"
+                markerWidth="0.4375"
+                markerHeight="0.4375"
                 orient="auto-start-reverse"
               >
-                <path d="M 0 0 L 10 5 L 0 10 z" fill="currentColor" />
+                <path d="M 0 0 L 1 0.5 L 0 1 z" fill="currentColor" />
               </marker>
             </defs>
             <For each={paths()}>
@@ -380,94 +372,96 @@ export function FlowGraph(props: {
                 />
               )}
             </For>
+            <For each={paths()}>
+              {(entry) => (
+                <Show when={entry.edge.label || entry.edge.metrics?.length}>
+                  <text
+                    class={`flow-edge-label-text ${entry.edge.status ?? "idle"}`}
+                    x={entry.labelX}
+                    y={entry.labelY}
+                    text-anchor="middle"
+                    font-size="0.5938"
+                  >
+                    {entry.edge.label}
+                    <Show when={entry.edge.metrics?.[0]}>
+                      {(metric) => (
+                        <tspan
+                          class="flow-edge-label-metric"
+                          x={entry.labelX}
+                          dy="0.75rem"
+                          font-size="0.5625"
+                        >
+                          {metric().label}: {metric().value}
+                        </tspan>
+                      )}
+                    </Show>
+                  </text>
+                </Show>
+              )}
+            </For>
           </svg>
 
-          <For each={paths()}>
-            {(entry) => (
-              <Show when={entry.edge.label || entry.edge.metrics?.length}>
-                <div
-                  class={`flow-edge-label ${entry.edge.status ?? "idle"}`}
-                  style={{ left: `${entry.labelX}px`, top: `${entry.labelY}px` }}
-                >
-                  {entry.edge.label}
-                  <Show when={entry.edge.metrics?.[0]}>
-                    {(metric) => (
-                      <span class={`flow-edge-metric ${metric().tone ?? ""}`}>
-                        {metric().label}: {metric().value}
-                      </span>
-                    )}
-                  </Show>
-                </div>
-              </Show>
-            )}
-          </For>
-
-          <For each={[...layout().positions.values()]}>
-            {(position) => (
-              <button
-                type="button"
-                class={`flow-node ${position.node.status} ${
-                  props.highlight === position.node.id ? "highlighted" : ""
-                }`}
-                style={{
-                  left: `${position.x}px`,
-                  top: `${position.y}px`,
-                  width: `${NODE_W}px`,
-                }}
-                onMouseEnter={(event) => showSummary(position.node, event)}
-                onMouseMove={(event) => showSummary(position.node, event)}
-                onMouseLeave={() => setHovered(null)}
-                onFocus={(event) => focusSummary(position.node, event.currentTarget)}
-                onBlur={() => setHovered(null)}
-                onClick={() => openDetails(position.node)}
-              >
-                <span class="flow-node-top">
-                  <span class={`flow-node-icon ${position.node.status}`}>
-                    <Icon name={position.node.icon ?? flowStatusIcon(position.node.status)} size={15} />
-                  </span>
-                  <span class="flow-node-copy">
-                    <strong>{position.node.title}</strong>
-                    <Show when={position.node.subtitle}>
-                      <span>{position.node.subtitle}</span>
-                    </Show>
-                  </span>
-                </span>
-                <span class="flow-node-meta">
-                  <span class={`flow-status ${position.node.status}`}>
-                    {t(`flow.status.${position.node.status}`)}
-                  </span>
-                  <Show when={position.node.at}>
-                    <span>{dateTime(position.node.at!)}</span>
-                  </Show>
-                  <Show when={position.node.duration_secs !== null && position.node.duration_secs !== undefined}>
-                    <span>{duration(position.node.duration_secs!)}</span>
-                  </Show>
-                </span>
-                <Show when={position.node.metrics && position.node.metrics.length > 0}>
-                  <span class="flow-node-metrics">
-                    <For each={(position.node.metrics ?? []).slice(0, 3)}>
-                      {(metric) => (
-                        <span class={`flow-metric ${metric.tone ?? ""}`}>
-                          {metric.label}: <b>{metric.value}</b>
+          <For each={layout().columns}>
+            {(column) => (
+              <div class="flow-column">
+                <For each={column}>
+                  {(node) => (
+                    <button
+                      type="button"
+                      class={`flow-node ${node.status} ${
+                        props.highlight === node.id ? "highlighted" : ""
+                      } ${hovered()?.id === node.id ? "flow-node-hovered" : ""}`}
+                      onMouseEnter={() => showSummary(node)}
+                      onMouseLeave={() => setHovered(null)}
+                      onFocus={() => showSummary(node)}
+                      onBlur={() => setHovered(null)}
+                      onClick={() => openDetails(node)}
+                    >
+                      <span class="flow-node-top">
+                        <span class={`flow-node-icon ${node.status}`}>
+                          <Icon name={node.icon ?? flowStatusIcon(node.status)} size={15} />
                         </span>
-                      )}
-                    </For>
-                  </span>
-                </Show>
-              </button>
+                        <span class="flow-node-copy">
+                          <strong>{node.title}</strong>
+                          <Show when={node.subtitle}>
+                            <span>{node.subtitle}</span>
+                          </Show>
+                        </span>
+                      </span>
+                      <span class="flow-node-meta">
+                        <span class={`flow-status ${node.status}`}>
+                          {t(`flow.status.${node.status}`)}
+                        </span>
+                        <Show when={node.at}>
+                          <span>{dateTime(node.at!)}</span>
+                        </Show>
+                        <Show when={node.duration_secs !== null && node.duration_secs !== undefined}>
+                          <span>{duration(node.duration_secs!)}</span>
+                        </Show>
+                      </span>
+                      <Show when={node.metrics && node.metrics.length > 0}>
+                        <span class="flow-node-metrics">
+                          <For each={(node.metrics ?? []).slice(0, 3)}>
+                            {(metric) => (
+                              <span class={`flow-metric ${metric.tone ?? ""}`}>
+                                {metric.label}: <b>{metric.value}</b>
+                              </span>
+                            )}
+                          </For>
+                        </span>
+                      </Show>
+                    </button>
+                  )}
+                </For>
+              </div>
             )}
           </For>
         </div>
-
       </div>
 
       <Show when={hovered()}>
         {(node) => (
-          <div
-            class="flow-popover"
-            style={{ left: `${popoverX()}px`, top: `${popoverY()}px` }}
-            role="tooltip"
-          >
+          <div class="flow-popover" role="tooltip">
             <div class="flow-popover-head">
               <span class={`flow-node-icon ${node().status}`}>
                 <Icon name={node().icon ?? flowStatusIcon(node().status)} size={15} />

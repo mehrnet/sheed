@@ -195,8 +195,7 @@ export function SubscriptionModal(props: {
   return (
     <>
     <div
-      class="modal-backdrop action-backdrop"
-      style={{ "z-index": String(60 + modalDepth(modalId)) }}
+      class={`modal-backdrop action-backdrop modal-depth-${Math.min(modalDepth(modalId), 8)}`}
       onClick={(event) => {
         if (event.target === event.currentTarget) props.onClose();
       }}

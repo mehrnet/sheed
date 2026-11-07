@@ -19,7 +19,7 @@ function ForRows(props: { count: number }) {
   return (
     <>
       {Array.from({ length: props.count }, (_, index) => (
-        <div class="skeleton skeleton-row" style={{ "animation-delay": `${index * 60}ms` }} />
+        <div class={`skeleton skeleton-row skeleton-delay-${Math.min(index, 5)}`} />
       ))}
     </>
   );
@@ -101,8 +101,7 @@ export function ConfirmDialog(props: {
 
   return (
     <div
-      class="modal-backdrop action-backdrop"
-      style={{ "z-index": String(60 + modalDepth(id)) }}
+      class={`modal-backdrop action-backdrop modal-depth-${Math.min(modalDepth(id), 8)}`}
       onClick={(event) => {
         if (event.target === event.currentTarget) props.onCancel();
       }}

@@ -27,8 +27,7 @@ export function FlowNodeModal(props: { node: FlowNode; onClose: () => void }) {
 
   return (
     <div
-      class="modal-backdrop action-backdrop"
-      style={{ "z-index": String(60 + modalDepth(id)) }}
+      class={`modal-backdrop action-backdrop modal-depth-${Math.min(modalDepth(id), 8)}`}
       onClick={(event) => {
         if (event.target === event.currentTarget) props.onClose();
       }}
