@@ -10,7 +10,8 @@ import {
 } from "solid-js";
 import { Icon } from "./Icon";
 import { FlowNodeModal } from "./FlowNodeModal";
-import { dateTime, t } from "../i18n";
+import { dateTime, num, t } from "../i18n";
+import { humanLabel } from "./JsonView";
 
 export type FlowStatus =
   | "pending"
@@ -476,26 +477,20 @@ export function FlowGraph(props: {
         {(node) => (
           <div class="flow-popover" role="tooltip">
             <div class="flow-popover-head">
-              <span class={`flow-node-icon ${node().status}`}>
-                <Icon name={node().icon ?? flowStatusIcon(node().status)} size={15} />
-              </span>
-              <div>
-                <strong>{node().title}</strong>
-                <Show when={node().subtitle}>
-                  <span>{node().subtitle}</span>
-                </Show>
-              </div>
-              <span class={`flow-status ${node().status}`}>
-                {t(`flow.status.${node().status}`)}
-              </span>
+              <span class="flow-popover-label">{t("flow.details")}</span>
+              <strong>{node().title}</strong>
             </div>
-            <Show when={(node().metrics?.length ?? 0) > 0}>
-              <div class="flow-popover-metrics">
-                <For each={node().metrics ?? []}>
-                  {(metric) => (
-                    <span class={`flow-metric ${metric.tone ?? ""}`}>
-                      {metric.label}: <b>{metric.value}</b>
-                    </span>
+            <Show
+              when={previewFields(node().details).length > 0}
+              fallback={<div class="flow-popover-empty">{t("flow.noDetails")}</div>}
+            >
+              <div class="flow-popover-fields">
+                <For each={previewFields(node().details)}>
+                  {(field) => (
+                    <div class="flow-popover-field">
+                      <span>{field.label}</span>
+                      <b>{field.value}</b>
+                    </div>
                   )}
                 </For>
               </div>
@@ -510,6 +505,36 @@ export function FlowGraph(props: {
       </Show>
     </div>
   );
+}
+
+function previewFields(details: unknown): Array<{ label: string; value: string }> {
+  if (!details || typeof details !== "object") return [];
+  const fields: Array<{ label: string; value: string }> = [];
+  for (const [key, value] of Object.entries(details as Record<string, unknown>)) {
+    if (value && typeof value === "object" && !Array.isArray(value)) {
+      for (const [childKey, childValue] of Object.entries(value as Record<string, unknown>)) {
+        fields.push({
+          label: `${humanLabel(key)} · ${humanLabel(childKey)}`,
+          value: previewValue(childValue),
+        });
+        if (fields.length >= 5) return fields;
+      }
+    } else {
+      fields.push({ label: humanLabel(key), value: previewValue(value) });
+      if (fields.length >= 5) return fields;
+    }
+  }
+  return fields;
+}
+
+function previewValue(value: unknown): string {
+  if (value === null || value === undefined) return "—";
+  if (typeof value === "boolean") return value ? t("json.yes") : t("json.no");
+  if (typeof value === "number") return num(value);
+  if (Array.isArray(value)) return `${value.length} item(s)`;
+  if (typeof value === "object") return `${Object.keys(value).length} field(s)`;
+  const text = String(value);
+  return text.length > 72 ? `${text.slice(0, 69)}…` : text;
 }
 
 export function flowStatusIcon(status: FlowStatus): string {

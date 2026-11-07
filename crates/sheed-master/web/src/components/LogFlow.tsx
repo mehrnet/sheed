@@ -80,10 +80,7 @@ export function LogFlow(props: { entry: JournalEntry; manifest: Manifest }) {
       subtitle: props.entry.message,
       status: status(),
       at: props.entry.created_at,
-      details:
-        hasInput || hasPreview || hasResult || hasError
-          ? { message: props.entry.message, level: props.entry.level }
-          : props.entry.context,
+      details: props.entry.context,
       column: column++,
       row: 0,
       icon: "activity",

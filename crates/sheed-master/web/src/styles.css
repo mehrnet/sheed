@@ -1201,15 +1201,15 @@ body.modal-open .toast { bottom: auto; top: 1rem; }
   from { opacity: 0; transform: translateY(0.1875rem); }
   to { opacity: 1; transform: translateY(0); }
 }
-.flow-popover-head { display: flex; align-items: flex-start; gap: 0.4375rem; }
-.flow-popover-head > div { display: flex; flex-direction: column; min-width: 0; flex: 1; }
-.flow-popover-head strong { font-size: 0.75rem; line-height: 1.2; }
-.flow-popover-head span:not(.flow-status):not(.flow-node-icon) {
-  color: var(--muted); font-size: 0.625rem;
-}
-.flow-popover-meta { display: flex; flex-wrap: wrap; gap: 0.5rem; color: var(--muted); font-size: 0.625rem; margin-top: 0.375rem; }
-.flow-popover-metrics { display: flex; flex-wrap: wrap; gap: 0.25rem; margin-top: 0.4375rem; }
-.flow-popover-hint { margin-top: 0.4375rem; color: var(--faint); font-size: 0.5938rem; }
+.flow-popover-head { display: flex; align-items: baseline; gap: 0.375rem; }
+.flow-popover-label { color: var(--muted); font-size: 0.5938rem; font-weight: 650; }
+.flow-popover-head strong { font-size: 0.75rem; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.flow-popover-fields { display: flex; flex-direction: column; gap: 0.25rem; margin-top: 0.5rem; }
+.flow-popover-field { display: grid; grid-template-columns: minmax(0, 42%) 1fr; gap: 0.5rem; font-size: 0.625rem; }
+.flow-popover-field span { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.flow-popover-field b { color: var(--text); font-weight: 650; overflow-wrap: anywhere; }
+.flow-popover-empty { color: var(--muted); font-size: 0.625rem; margin-top: 0.5rem; }
+.flow-popover-hint { margin-top: 0.5rem; color: var(--faint); font-size: 0.5938rem; }
 
 /* lifecycle failure banner */
 .flow-failure {

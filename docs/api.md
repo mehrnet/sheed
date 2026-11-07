@@ -480,10 +480,11 @@ built into `web/dist` and embedded in the Rust binary).
 13. renders job lifecycles as an interactive flow graph from the requester
     trigger/request through queued/started/applied/failed, with pan/zoom, fit,
     per-step time/duration/status, the selected log step highlighted, a hover
-    summary popover, and a click-through detail modal;
+    data-preview popover, and a click-through detail modal;
 14. renders non-job action logs as Trigger/request → Input → Action →
     Proposed result/Result/Error flows, including dry-run preview changes and
-    action metrics;
+    action metrics; the static card shows identity/status/timing, hover shows
+    the node data fields, and click opens the full detail modal;
 15. shows a Logs page over the unified journal with source/level filters,
     search, counts, and a structured context modal;
 16. opens the related job lifecycle inline when a job log or a job-producing
