@@ -9,10 +9,11 @@ import type {
   SubscriptionSummary,
 } from "../types";
 import { Icon, actionIcon } from "./Icon";
-import { ActionForm } from "./ActionForm";
+import { ActionModal } from "./ActionModal";
 import { Menu } from "./Menu";
 import { ErrorPanel, Loading, bytes, centi } from "./ui";
 import { dateTime, num, t, tOr } from "../i18n";
+import { isTopModal, modalDepth, newModalId, registerModal } from "../modalStack";
 
 interface Detail {
   subscription_id: number;
@@ -124,17 +125,19 @@ export function SubscriptionModal(props: {
     setSelectedAction(current);
   }
 
+  const modalId = newModalId("subscription");
+
   onMount(() => {
     void load(true);
     void loadNodes();
+    const unregister = registerModal(modalId);
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") props.onClose();
+      if (event.key === "Escape" && isTopModal(modalId)) props.onClose();
     };
     document.addEventListener("keydown", onKey);
-    document.body.classList.add("modal-open");
     onCleanup(() => {
       document.removeEventListener("keydown", onKey);
-      document.body.classList.remove("modal-open");
+      unregister();
     });
   });
 
@@ -147,8 +150,10 @@ export function SubscriptionModal(props: {
   );
 
   return (
+    <>
     <div
       class="modal-backdrop action-backdrop"
+      style={{ "z-index": String(60 + modalDepth(modalId)) }}
       onClick={(event) => {
         if (event.target === event.currentTarget) props.onClose();
       }}
@@ -176,31 +181,6 @@ export function SubscriptionModal(props: {
         <Show when={!loading() && data()}>
           {(detail) => (
             <>
-              <Show when={selectedAction()}>
-                {(current) => (
-                  <section class="inline-action-panel">
-                    <header class="inline-action-head">
-                      <span class="inline-action-icon">
-                        <Icon name={actionIcon(current().id)} size={18} />
-                      </span>
-                      <strong>{tOr(`actions.${current().id}.title`, current().title)}</strong>
-                      <button class="icon-button" onClick={() => setSelectedAction(null)} aria-label={t("common.close")}>
-                        <Icon name="x" size={16} />
-                      </button>
-                    </header>
-                    <ActionForm
-                      action={current()}
-                      initial={actionInitial()}
-                      hideFields={["subscription_id"]}
-                      onExecuted={() => {
-                        props.onExecuted();
-                        void load(false);
-                      }}
-                    />
-                  </section>
-                )}
-              </Show>
-
               <div class="detail-stat-grid">
                 <div class="detail-stat">
                   <div class="detail-stat-top">
@@ -350,6 +330,21 @@ export function SubscriptionModal(props: {
         </Show>
       </div>
     </div>
+    <Show when={selectedAction()}>
+      {(current) => (
+        <ActionModal
+          action={current()}
+          initial={actionInitial()}
+          hideFields={["subscription_id"]}
+          onClose={() => setSelectedAction(null)}
+          onExecuted={() => {
+            props.onExecuted();
+            void load(false);
+          }}
+        />
+      )}
+    </Show>
+    </>
   );
 }
 

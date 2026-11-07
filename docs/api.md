@@ -360,8 +360,9 @@ built into `web/dist` and embedded in the Rust binary).
    `/vouchers`, `/access`) and serves the SPA shell for non-API GETs;
 6. keeps listings on the category page; subscription details open in one
    scrollable modal with balance, remaining, devices, assigned nodes, package
-   cards, and collapsible details. Balance/devices/package `…` menus open the
-   relevant action form inline, and node assignment uses an icon dropdown;
+   cards, and collapsible details. Balance/devices/package `…` menus open a new
+   action modal on top; closing it returns to the subscription modal. Node
+   assignment uses an icon dropdown and direct assign/unassign actions;
 7. shows one primary category action (for example Create subscription) and a
    quiet `…` menu for secondary operations;
 8. supports checkbox multi-select with batch actions in the `…` menu (credit,

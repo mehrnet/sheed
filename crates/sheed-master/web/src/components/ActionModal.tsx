@@ -4,6 +4,7 @@ import { Icon, actionIcon } from "./Icon";
 import { DangerPill } from "./ui";
 import { ActionForm } from "./ActionForm";
 import { t, tOr } from "../i18n";
+import { isTopModal, modalDepth, newModalId, registerModal } from "../modalStack";
 
 export function ActionModal(props: {
   action: ActionSpec;
@@ -12,21 +13,24 @@ export function ActionModal(props: {
   onClose: () => void;
   onExecuted: () => void;
 }) {
+  const id = newModalId("action");
+
   onMount(() => {
+    const unregister = registerModal(id);
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") props.onClose();
+      if (event.key === "Escape" && isTopModal(id)) props.onClose();
     };
     document.addEventListener("keydown", onKey);
-    document.body.classList.add("modal-open");
     onCleanup(() => {
       document.removeEventListener("keydown", onKey);
-      document.body.classList.remove("modal-open");
+      unregister();
     });
   });
 
   return (
     <div
       class="modal-backdrop action-backdrop"
+      style={{ "z-index": String(60 + modalDepth(id)) }}
       onClick={(event) => {
         if (event.target === event.currentTarget) props.onClose();
       }}
