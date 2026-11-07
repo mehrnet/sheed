@@ -196,10 +196,13 @@ export function JobLifecycle(props: {
               </Show>
             </section>
 
-            <JsonView value={current().payload} label={t("jobs.payload")} />
-            <Show when={current().result !== null}>
-              <JsonView value={current().result} label={t("jobs.result")} />
-            </Show>
+            <JsonView
+              value={{
+                payload: current().payload,
+                result: current().result,
+              }}
+              label={t("jobs.data")}
+            />
           </>
         )}
       </Show>
