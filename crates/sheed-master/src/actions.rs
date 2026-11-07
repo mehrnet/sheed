@@ -145,7 +145,7 @@ pub fn specs() -> Vec<ActionSpec> {
             "jobs.list",
             "List jobs",
             "List queued, applied, and failed fleet jobs.",
-            "jobs",
+            "logs",
             vec!["system.read".into()],
             vec![
                 Field::new("status", "Status", FieldKind::Select)
@@ -169,7 +169,7 @@ pub fn specs() -> Vec<ActionSpec> {
             "jobs.get",
             "Get job",
             "Read a job, its payload/result, and its structured log.",
-            "jobs",
+            "logs",
             vec!["system.read".into()],
             vec![
                 Field::new("job_id", "Job ID", FieldKind::Integer)
@@ -183,7 +183,7 @@ pub fn specs() -> Vec<ActionSpec> {
             "jobs.replay",
             "Replay job",
             "Reset a finished job to pending and run it again.",
-            "jobs",
+            "logs",
             vec!["system.write".into()],
             vec![
                 Field::new("job_id", "Job ID", FieldKind::Integer)
@@ -825,13 +825,6 @@ pub fn manifest(principal: &Principal, now: u64) -> Manifest {
             label: "Nodes".into(),
             icon: "server".into(),
             order: 30,
-            actions: Vec::new(),
-        },
-        NavItem {
-            id: "jobs".into(),
-            label: "Jobs".into(),
-            icon: "activity".into(),
-            order: 35,
             actions: Vec::new(),
         },
         NavItem {

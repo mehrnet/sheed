@@ -10,7 +10,6 @@ import { Subscriptions } from "./pages/Subscriptions";
 import { Nodes } from "./pages/Nodes";
 import { Vouchers } from "./pages/Vouchers";
 import { Access } from "./pages/Access";
-import { Jobs } from "./pages/Jobs";
 import { Logs } from "./pages/Logs";
 import { Category, NotFound } from "./pages/Category";
 import { Login } from "./pages/Login";
@@ -159,11 +158,8 @@ export default function App() {
                 <Match when={route().name === "category" && route().params.category === "access"}>
                   <Access manifest={loaded()} />
                 </Match>
-                <Match when={route().name === "category" && route().params.category === "jobs"}>
-                  <Jobs manifest={loaded()} refresh={refreshTick()} />
-                </Match>
                 <Match when={route().name === "category" && route().params.category === "logs"}>
-                  <Logs refresh={refreshTick()} />
+                  <Logs manifest={loaded()} refresh={refreshTick()} />
                 </Match>
                 <Match when={route().name === "category"}>
                   <Category category={route().params.category} manifest={loaded()} />

@@ -79,7 +79,7 @@ export function Overview(props: { refresh: number }) {
                   <div><dt>{t("overview.started")}</dt><dd>{dateTime(status().started_at)}</dd></div>
                   <div><dt>{t("overview.uptime")}</dt><dd>{relative(status().started_at)}</dd></div>
                   <div>
-                    <dt>{t("nav.jobs")}</dt>
+                    <dt>{t("overview.jobs")}</dt>
                     <dd>
                       {num(status().jobs.pending)} {t("jobs.pending").toLowerCase()} ·{" "}
                       {num(status().jobs.failed)} {t("jobs.failed").toLowerCase()}

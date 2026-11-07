@@ -1,12 +1,12 @@
 import { createEffect, createSignal, For, on, onMount, Show } from "solid-js";
 import { errorMessage, runAction } from "../api";
-import type { JournalCounts, JournalEntry } from "../types";
+import type { JournalCounts, JournalEntry, Manifest } from "../types";
 import { Icon } from "../components/Icon";
 import { LogModal } from "../components/LogModal";
 import { ErrorPanel, Loading } from "../components/ui";
 import { dateTime, num, t, tOr } from "../i18n";
 
-export function Logs(props: { refresh: number }) {
+export function Logs(props: { manifest: Manifest; refresh: number }) {
   const [entries, setEntries] = createSignal<JournalEntry[]>([]);
   const [counts, setCounts] = createSignal<JournalCounts>({
     job: 0,
@@ -157,6 +157,7 @@ export function Logs(props: { refresh: number }) {
                   <tr>
                     <th>{t("logs.colTime")}</th>
                     <th>{t("logs.colSource")}</th>
+                    <th>{t("logs.sourceId")}</th>
                     <th>{t("logs.colLevel")}</th>
                     <th>{t("logs.colMessage")}</th>
                     <th>{t("logs.colActor")}</th>
@@ -170,6 +171,11 @@ export function Logs(props: { refresh: number }) {
                         <td>
                           <span class="log-source">
                             {tOr(`logs.source.${entry.source}`, entry.source)}
+                          </span>
+                        </td>
+                        <td>
+                          <span class="mono log-source-id" title={entry.source_id ?? ""}>
+                            {entry.source_id ?? "—"}
                           </span>
                         </td>
                         <td>
@@ -194,7 +200,14 @@ export function Logs(props: { refresh: number }) {
       </Show>
 
       <Show when={selected()}>
-        {(entry) => <LogModal entry={entry()} onClose={() => setSelected(null)} />}
+        {(entry) => (
+          <LogModal
+            entry={entry()}
+            manifest={props.manifest}
+            onClose={() => setSelected(null)}
+            onReplayed={() => void load()}
+          />
+        )}
       </Show>
     </div>
   );

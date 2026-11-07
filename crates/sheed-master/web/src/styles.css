@@ -955,3 +955,17 @@ body.modal-open .toast { bottom: auto; top: 16px; }
   .log-count-grid { grid-template-columns: 1fr; }
   .log-search { min-width: 100%; }
 }
+
+/* job lifecycle inside a journal entry */
+.job-lifecycle { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); }
+.job-lifecycle-head {
+  display: flex; align-items: flex-start; justify-content: space-between;
+  gap: 12px; margin-bottom: 10px;
+}
+.job-lifecycle-head h3 { margin-bottom: 2px; }
+.job-lifecycle-head .muted { font-size: 11px; }
+.job-lifecycle .job-summary-grid { margin-top: 8px; }
+.log-source-id {
+  display: inline-block; max-width: 180px; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; color: var(--muted); font-size: 10.5px;
+}

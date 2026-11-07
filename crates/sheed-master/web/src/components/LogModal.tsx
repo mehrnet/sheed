@@ -1,11 +1,31 @@
 import { Show, onCleanup, onMount, type JSX } from "solid-js";
-import type { JournalEntry } from "../types";
+import type { JournalEntry, Manifest } from "../types";
 import { Icon } from "./Icon";
+import { JobLifecycle } from "./JobLifecycle";
 import { dateTime, num, t, tOr } from "../i18n";
 import { isTopModal, modalDepth, newModalId, registerModal } from "../modalStack";
 
-export function LogModal(props: { entry: JournalEntry; onClose: () => void }) {
+export function LogModal(props: {
+  entry: JournalEntry;
+  manifest: Manifest;
+  onClose: () => void;
+  onReplayed: () => void;
+}) {
   const id = newModalId("log");
+  const jobId = () => {
+    if (props.entry.source === "job") {
+      const value = Number(props.entry.source_id);
+      return Number.isInteger(value) && value > 0 ? value : null;
+    }
+    if (props.entry.source === "action") {
+      const context = asRecord(props.entry.context);
+      const result = asRecord(context.result);
+      const job = asRecord(result.job);
+      const value = job.job_id ?? result.job_id ?? context.job_id;
+      return typeof value === "number" && value > 0 ? value : null;
+    }
+    return null;
+  };
 
   onMount(() => {
     const unregister = registerModal(id);
@@ -73,10 +93,24 @@ export function LogModal(props: { entry: JournalEntry; onClose: () => void }) {
               </details>
             )}
           </Show>
+
+          <Show when={jobId()}>
+            {(value) => (
+              <JobLifecycle
+                jobId={value()}
+                manifest={props.manifest}
+                onReplayed={props.onReplayed}
+              />
+            )}
+          </Show>
         </div>
       </div>
     </div>
   );
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" ? (value as Record<string, unknown>) : {};
 }
 
 function Summary(props: { label: string; value: JSX.Element | string }) {

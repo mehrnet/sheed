@@ -300,9 +300,10 @@ Replay is explicit: `jobs.replay` resets an `applied` or `failed` job to
 Replaying an assignment job re-applies the desired node set; replaying a node
 sync re-sends every assignment and snapshot to the node.
 
-The web shell has a **Jobs** page with status counts, filters, job detail,
-payload/result disclosures, the structured log, and a Replay button. The
-overview page also shows pending/failed counts.
+The web shell has no separate Jobs page. Job logs are part of the **Logs**
+journal; opening a job log, or an action log whose result contains a job id,
+shows the full job lifecycle inline with payload/result, structured logs, and
+a Replay button. The overview page still shows pending/failed counts.
 
 ### 4.5 Previews
 
@@ -451,7 +452,7 @@ built into `web/dist` and embedded in the Rust binary).
 3. fetches `/api/v1/manifest` and builds navigation and forms from it;
 4. renders a shared header plus one bottom-nav item per category;
 5. uses one History API route per category (`/`, `/subscriptions`, `/nodes`,
-   `/vouchers`, `/jobs`, `/logs`, `/access`) and serves the SPA shell for non-API GETs;
+   `/vouchers`, `/logs`, `/access`) and serves the SPA shell for non-API GETs;
 6. keeps listings on the category page; subscription details open in one
    scrollable modal with balance, remaining, devices, assigned nodes, package
    cards, and collapsible details. Balance/devices/package `…` menus open a new
@@ -470,10 +471,10 @@ built into `web/dist` and embedded in the Rust binary).
 11. opens confirmation-required actions as a separate stacked confirmation
     modal with a danger explanation; Escape and backdrop clicks only close the
     top modal, and the toast layer stays above every modal;
-12. shows a Jobs page with status counts, filters, job detail, payload/result
-    disclosures, structured logs, and Replay;
-13. shows a Logs page over the unified journal with source/level filters,
+12. shows a Logs page over the unified journal with source/level filters,
     search, counts, and a structured context modal;
+13. opens the related job lifecycle inline when a job log or a job-producing
+    action log is opened, including payload/result, logs, and Replay;
 14. offers Preview for manifest actions marked `previewable`, rendering the
     dry-run summary, description, changes, and warnings before execution;
 15. posts to each action's manifest-provided `path`.
