@@ -8,6 +8,7 @@ import { Icon } from "./components/Icon";
 import { Overview } from "./pages/Overview";
 import { Subscriptions } from "./pages/Subscriptions";
 import { Nodes } from "./pages/Nodes";
+import { Routing } from "./pages/Routing";
 import { Vouchers } from "./pages/Vouchers";
 import { Access } from "./pages/Access";
 import { Logs } from "./pages/Logs";
@@ -157,6 +158,9 @@ export default function App() {
                 </Match>
                 <Match when={route().name === "category" && route().params.category === "access"}>
                   <Access manifest={loaded()} />
+                </Match>
+                <Match when={route().name === "category" && route().params.category === "routing"}>
+                  <Routing refresh={refreshTick()} />
                 </Match>
                 <Match when={route().name === "category" && route().params.category === "logs"}>
                   <Logs manifest={loaded()} refresh={refreshTick()} />

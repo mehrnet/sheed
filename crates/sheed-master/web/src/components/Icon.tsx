@@ -46,6 +46,7 @@ const icons: Record<string, string[]> = {
   receipt: ["M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1z", "M8 7h8", "M8 11h8", "M8 15h5"],
   more: ["M5 12h.01", "M12 12h.01", "M19 12h.01"],
   filter: ["M22 3H2l8 9.46V19l4 2v-8.54L22 3z"],
+  route: ["M4 19h4a2 2 0 0 0 2-2v-4a2 2 0 0 1 2-2h4a2 2 0 0 0 2-2V5", "M4 19a2 2 0 1 0 0-4 2 2 0 0 0 0 4", "M20 5a2 2 0 1 0 0-4 2 2 0 0 0 0 4"],
 };
 
 export function actionIcon(id: string): string {
@@ -70,12 +71,14 @@ export function actionIcon(id: string): string {
     case "jobs.list": return "list";
     case "jobs.get": return "eye";
     case "jobs.replay": return "refresh";
+    case "routing.graph": return "route";
     case "access.token.create": return "key-plus";
     default:
       if (id.startsWith("nodes.")) return "server";
       if (id.startsWith("vouchers.")) return "ticket";
       if (id.startsWith("access.")) return "key";
       if (id.startsWith("jobs.")) return "activity";
+      if (id.startsWith("routing.")) return "route";
       if (id.startsWith("subscriptions.")) return "users";
       return "activity";
   }

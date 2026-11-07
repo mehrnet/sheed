@@ -86,10 +86,6 @@ export function LogModal(props: {
 
           <div class={`log-message ${props.entry.level}`}>{props.entry.message}</div>
 
-          <Show when={props.entry.context}>
-            {(context) => <JsonView value={context()} label={t("logs.context")} />}
-          </Show>
-
           <Show when={jobId()}>
             {(value) => (
               <JobLifecycle
@@ -97,6 +93,15 @@ export function LogModal(props: {
                 manifest={props.manifest}
                 onReplayed={props.onReplayed}
               />
+            )}
+          </Show>
+
+          <Show when={props.entry.context}>
+            {(context) => (
+              <details class="advanced" open={!jobId()}>
+                <summary>{t("logs.context")}</summary>
+                <JsonView value={context()} label={t("logs.context")} />
+              </details>
             )}
           </Show>
         </div>

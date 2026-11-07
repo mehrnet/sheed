@@ -568,6 +568,56 @@ async fn preview_is_dry_run_and_journal_lists_actions_and_jobs(pool: sqlx::PgPoo
 }
 
 #[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn routing_graph_returns_assignment_topology(pool: sqlx::PgPool) {
+    let app = router(state(pool.clone()));
+    let token = seed_owner(&pool).await;
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "subscriptions.create_empty",
+        json!({"subscription_id": 1}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "nodes.provision",
+        json!({
+            "node_id": NODE_ID,
+            "token": "node-secret",
+            "cert_fingerprint": "11".repeat(32)
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "subscriptions.set_assignments",
+        json!({"subscription_id": 1, "node_ids": [NODE_ID]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let job_id = value["job"]["job_id"].as_u64().unwrap();
+    let _ = wait_for_job(&app, &token, job_id).await;
+
+    let (status, value) = action(&app, &token, "routing.graph", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["summary"]["subscriptions"], 1);
+    assert_eq!(value["summary"]["nodes"], 1);
+    assert_eq!(value["summary"]["assignments"], 1);
+    assert_eq!(value["summary"]["unassigned"], 0);
+    assert_eq!(value["nodes"].as_array().unwrap().len(), 2);
+    assert_eq!(value["edges"].as_array().unwrap().len(), 1);
+    assert_eq!(value["edges"][0]["from"], "subscription-1");
+    assert_eq!(value["edges"][0]["to"], format!("node-{NODE_ID}"));
+}
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
 async fn login_bearer_and_auth_errors(pool: sqlx::PgPool) {
     let app = router(state(pool.clone()));
     let _ = seed_owner(&pool).await;

@@ -233,6 +233,7 @@ Infrastructure identifiers (`node_id`) are machine-appointed ULIDs: 26-character
 | `nodes.sync` | `nodes.write` | `node_id` (ULID) | Queues a full assignment/snapshot replay for one node. |
 | `nodes.revoke` | `nodes.write` | `node_id` (ULID), `revoked` (default true) | Danger. Missing node is `404`. |
 | `nodes.drain` | `nodes.write`, `system.write` | `deadline_seconds` (default 30, 1–3600), `reason` (`upgrade`/`shutdown`/`maintenance`) | Danger. `503` if no control server is attached. |
+| `routing.graph` | `system.read` | — | Subscription→node assignment topology with live billing/node counters. Safe. |
 | `access.token.create` | `auth.write` | `name` (default `cli`) | Raw token is shown once. |
 
 ### 4.2 Example
@@ -302,8 +303,9 @@ sync re-sends every assignment and snapshot to the node.
 
 The web shell has no separate Jobs page. Job logs are part of the **Logs**
 journal; opening a job log, or an action log whose result contains a job id,
-shows the full job lifecycle inline with payload/result, structured logs, and
-a Replay button. The overview page still shows pending/failed counts.
+shows the full job lifecycle as an interactive flow graph with per-step time,
+duration, status, hover/click details, payload/result, and a Replay button.
+The overview page still shows pending/failed counts.
 
 ### 4.5 Previews
 
@@ -472,15 +474,19 @@ built into `web/dist` and embedded in the Rust binary).
 11. opens confirmation-required actions as a separate stacked confirmation
     modal with a danger explanation; Escape and backdrop clicks only close the
     top modal, and the toast layer stays above every modal;
-12. shows a Logs page over the unified journal with source/level filters,
+12. shows a Routing page with the subscription→node assignment topology as an
+    interactive flow graph and live billing/node counters;
+13. renders job lifecycles as an interactive flow graph with per-step time,
+    duration, status, and hover/click detail;
+14. shows a Logs page over the unified journal with source/level filters,
     search, counts, and a structured context modal;
-13. opens the related job lifecycle inline when a job log or a job-producing
+15. opens the related job lifecycle inline when a job log or a job-producing
     action log is opened, including payload/result, logs, and Replay;
-14. offers Preview for manifest actions marked `previewable`, rendering the
+16. offers Preview for manifest actions marked `previewable`, rendering the
     dry-run summary, description, changes, and warnings before execution;
-15. renders log contexts, job payloads/results, and subscription snapshots with
+17. renders log contexts, job payloads/results, and subscription snapshots with
     the same human-readable JSON viewer;
-16. posts to each action's manifest-provided `path`.
+18. posts to each action's manifest-provided `path`.
 
 It never embeds a hardcoded action list. Data loads throw on failure and clear
 old data instead of showing mock or stale values. If the token expires, it
@@ -524,6 +530,9 @@ never appear in a URL.
   redemption do not expose a dry-run preview yet.
 - **Schedules and backups are not implemented.** The journal schema and Logs
   page already accept `schedule`, `backup`, and `system` sources.
+- **The routing graph is the current assignment topology.** Kernel firewall
+  rules, multi-hop relays, and packet-level counters are not modeled yet; the
+  `FlowGraph` component is ready to render them when nodes report that data.
 - **No token revocation action.** Revoke `api_tokens.revoked` in Postgres, or
   add an action when needed.
 - **No user or password management actions.** Only the single owner exists.
@@ -548,9 +557,9 @@ library for embedding the same API and control actor.
 - `crates/sheed-store/tests/store.rs`: owner setup, login, token auth/revocation,
   node and subscription summaries, subscription search/cursor pagination.
 - `crates/sheed-master/tests/api.rs`: CLI-seeded owner, manifest filtering,
-  action execution, preview dry-runs, journal filters, bearer auth,
-  empty/invalid bodies, missing resources, subscription search/pagination,
-  event ticket + long-poll backlog, readiness, static shell.
+  action execution, preview dry-runs, journal filters, routing topology,
+  bearer auth, empty/invalid bodies, missing resources, subscription
+  search/pagination, event ticket + long-poll backlog, readiness, static shell.
 - `crates/sheed-client`: typed field parsing, defaults, missing-field behavior.
 - `crates/sheed`: config/path resolution, init idempotence and key retention,
   API URL derivation, systemd unit rendering, URL redaction, and CLI instance
