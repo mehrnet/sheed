@@ -213,11 +213,7 @@ pub fn specs() -> Vec<ActionSpec> {
                     .default_value(false),
                 schedule_field(),
             ],
-        )
-        .confirm(Confirm::new(
-            "Activate quota package?",
-            "This grants a new package on the subscription.",
-        )),
+        ),
         ActionSpec::new(
             "subscriptions.activate_roaming",
             "Activate roaming pass",
@@ -246,11 +242,7 @@ pub fn specs() -> Vec<ActionSpec> {
                     .default_value(false),
                 schedule_field(),
             ],
-        )
-        .confirm(Confirm::new(
-            "Activate roaming pass?",
-            "This grants a new balance-funded package on the subscription.",
-        )),
+        ),
         ActionSpec::new(
             "subscriptions.credit",
             "Credit balance",
@@ -264,13 +256,6 @@ pub fn specs() -> Vec<ActionSpec> {
                     .min(1),
                 Field::new("note", "Note", FieldKind::String),
             ],
-        )
-        .confirm(
-            Confirm::new(
-                "Credit this balance?",
-                "Balance changes are immediate and auditable.",
-            )
-            .confirm_label("Credit"),
         )
         .danger(DangerLevel::Warning),
         ActionSpec::new(
@@ -286,13 +271,6 @@ pub fn specs() -> Vec<ActionSpec> {
                     .min(1),
                 Field::new("note", "Note", FieldKind::String),
             ],
-        )
-        .confirm(
-            Confirm::new(
-                "Debit this balance?",
-                "The balance cannot go below zero; otherwise the change is rejected.",
-            )
-            .confirm_label("Debit"),
         )
         .danger(DangerLevel::Warning),
         ActionSpec::new(
@@ -316,6 +294,20 @@ pub fn specs() -> Vec<ActionSpec> {
             .danger(DangerLevel::Danger),
         )
         .danger(DangerLevel::Danger),
+        ActionSpec::new(
+            "subscriptions.void_package",
+            "Void package",
+            "Void an activated package as an operator compensation. The burnable flag is ignored.",
+            "subscriptions",
+            vec!["subscriptions.write".into()],
+            vec![
+                sub_id(),
+                Field::new("package_id", "Package ID", FieldKind::Integer)
+                    .required()
+                    .min(0),
+            ],
+        )
+        .danger(DangerLevel::Warning),
         ActionSpec::new(
             "subscriptions.set_devices",
             "Set active devices",
@@ -758,6 +750,7 @@ pub async fn execute(
         "subscriptions.batch_assign" => batch_assign(state, input).await,
         "subscriptions.batch_unassign" => batch_unassign(state, input).await,
         "subscriptions.burn" => burn(state, input, now).await,
+        "subscriptions.void_package" => void_package(state, input, now).await,
         "subscriptions.set_devices" => set_devices(state, input, now).await,
         "subscriptions.assign" => assign(state, input).await,
         "subscriptions.unassign" => unassign(state, input).await,
@@ -902,8 +895,14 @@ async fn activate(
         .await
         .map_err(store_error)?
         .ok_or_else(|| ActionError::not_found(format!("subscription {id} does not exist")))?;
+    let package_id = persisted
+        .subscription
+        .packages()
+        .last()
+        .map(|package| package.id());
     Ok(json!({
         "subscription_id": id,
+        "package_id": package_id,
         "control_version": persisted.control_version,
         "summary": subscription_json(&persisted.subscription, persisted.control_version),
     }))
@@ -1101,6 +1100,31 @@ async fn burn(
         "subscription_id": id,
         "package_id": package_id,
         "burned": true,
+        "control_version": persisted.control_version,
+    }))
+}
+
+async fn void_package(
+    state: &ApiState,
+    input: &Map<String, Value>,
+    now: u64,
+) -> Result<Value, ActionError> {
+    let id = get_u64(input, "subscription_id")?;
+    let package_id = get_u64(input, "package_id")?;
+    let persisted = state
+        .store
+        .void_package(id, package_id, now)
+        .await
+        .map_err(store_error)?
+        .ok_or_else(|| {
+            ActionError::conflict(format!(
+                "package {package_id} on subscription {id} is already spent"
+            ))
+        })?;
+    Ok(json!({
+        "subscription_id": id,
+        "package_id": package_id,
+        "voided": true,
         "control_version": persisted.control_version,
     }))
 }

@@ -293,6 +293,26 @@ impl Subscription {
         Ok(true)
     }
 
+    /// Void a package as an operator compensation.
+    ///
+    /// Unlike [`burn`], this bypasses the `burnable` flag: an operator may
+    /// revoke a package that was activated by mistake. The package is marked
+    /// burned so it stops being eligible and the removal stays auditable.
+    pub fn void_package(&mut self, id: u64, now: u64) -> Result<bool, BillingError> {
+        if now < self.last_event_at {
+            return Err(BillingError::ClockWentBackwards);
+        }
+        let Some(p) = self.packages.iter_mut().find(|p| p.id == id) else {
+            return Ok(false);
+        };
+        if p.burned || p.exhausted {
+            return Ok(false);
+        }
+        p.mark_burned();
+        self.on_event(now)?;
+        Ok(true)
+    }
+
     /// Credit the subscription balance (external/admin adjustment).
     ///
     /// Settle bytes up to `now` before calling this.
@@ -803,6 +823,18 @@ mod tests {
         assert_eq!(s.burn(id, T0), Err(BillingError::NotBurnable));
         assert!(s.active().is_some());
         assert!(!s.package(id).unwrap().burned());
+    }
+
+    #[test]
+    fn operator_can_void_a_non_burnable_package() {
+        let mut s = Subscription::new(1);
+        let mut p = quota(10, 10, 0);
+        p.burnable = false;
+        let id = s.activate(p, T0).unwrap();
+        assert_eq!(s.void_package(id, T0), Ok(true));
+        assert!(s.package(id).unwrap().burned());
+        assert!(s.active().is_none());
+        assert_eq!(s.void_package(id, T0), Ok(false));
     }
 
     #[test]

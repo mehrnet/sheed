@@ -14,6 +14,7 @@ import { Category, NotFound } from "./pages/Category";
 import { Login } from "./pages/Login";
 import { NoOwner } from "./pages/NoOwner";
 import { t, tOr } from "./i18n";
+import { ToastHost } from "./toast";
 
 type View = "boot" | "no-owner" | "login" | "app" | "fatal";
 
@@ -23,8 +24,6 @@ export default function App() {
   const [bootError, setBootError] = createSignal<string | null>(null);
   const [mode, setMode] = createSignal<RealtimeMode>("connecting");
   const [refreshTick, setRefreshTick] = createSignal(0);
-  const [toast, setToast] = createSignal<string | null>(null);
-  let toastTimer: number | undefined;
 
   async function loadManifest() {
     const loaded = await fetchManifest();
@@ -40,9 +39,6 @@ export default function App() {
 
   function acceptEvent() {
     setRefreshTick((value) => value + 1);
-    setToast(t("app.updated"));
-    if (toastTimer) window.clearTimeout(toastTimer);
-    toastTimer = window.setTimeout(() => setToast(null), 1200);
   }
 
   onMount(() => {
@@ -170,9 +166,7 @@ export default function App() {
         </Match>
       </Switch>
 
-      <Show when={toast()}>
-        <div class="toast"><Icon name="check" size={15} /> {toast()}</div>
-      </Show>
+      <ToastHost />
     </>
   );
 }

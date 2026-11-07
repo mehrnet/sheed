@@ -4,11 +4,13 @@ import { errorMessage, runAction } from "../api";
 import type { ActionSpec, Field } from "../types";
 import { Icon } from "./Icon";
 import { t, tOr } from "../i18n";
+import { showToast } from "../toast";
 
 export function ActionForm(props: {
   action: ActionSpec;
   initial?: Record<string, unknown>;
   hideFields?: string[];
+  undo?: { label?: string; run: () => Promise<void> | void };
   onExecuted: () => void;
   onClose?: () => void;
 }) {
@@ -19,7 +21,13 @@ export function ActionForm(props: {
   const [loading, setLoading] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [result, setResult] = createSignal<unknown>(null);
+  const [summary, setSummary] = createSignal("");
   const [pending, setPending] = createSignal<Record<string, unknown> | null>(null);
+  const tokenValue = () => {
+    if (props.action.id !== "access.token.create") return null;
+    const value = asRecord(result()).token;
+    return typeof value === "string" ? value : null;
+  };
 
   function confirmCopy() {
     const confirm = props.action.confirm;
@@ -90,8 +98,28 @@ export function ActionForm(props: {
     setLoading(true);
     setError(null);
     setResult(null);
+    setSummary("");
     try {
-      setResult(await runAction(props.action.id, body));
+      const response = await runAction(props.action.id, body);
+      setResult(response);
+      const message = summarize(props.action.id, body, response);
+      setSummary(message);
+      const undo =
+        props.undo ??
+        automaticUndo(props.action.id, body, response);
+      showToast(
+        message,
+        undo
+          ? {
+              actionLabel: undo.label ?? t("common.undo"),
+              duration: 5_000,
+              onAction: async () => {
+                await undo.run();
+                props.onExecuted();
+              },
+            }
+          : { duration: 2_500 },
+      );
       props.onExecuted();
     } catch (cause) {
       setError(errorMessage(cause));
@@ -186,15 +214,34 @@ export function ActionForm(props: {
 
         <Show when={result() !== null}>
           <div class="action-result">
-            <div class="result-head">
-              <span class="pill ok"><Icon name="check" size={14} /> {t("common.ok")}</span>
+            <div class="action-success">
+              <span class="success-icon"><Icon name="check" size={18} /></span>
+              <div class="success-copy">
+                <strong>{summary()}</strong>
+                <Show when={tokenValue()}>
+                  {(token) => (
+                    <>
+                      <div class="token-row">
+                        <code class="token-value">{token()}</code>
+                        <button type="button" class="secondary" onClick={() => void copyToken(token())}>
+                          <Icon name="key" size={14} /> {t("common.copy")}
+                        </button>
+                      </div>
+                      <div class="hint">{t("result.tokenOnce")}</div>
+                    </>
+                  )}
+                </Show>
+              </div>
               <Show when={props.onClose}>
                 <button type="button" class="secondary" onClick={props.onClose}>
                   {t("common.close")}
                 </button>
               </Show>
             </div>
-            <pre class="json-block">{JSON.stringify(result(), null, 2)}</pre>
+            <details class="result-details">
+              <summary>{t("common.details")}</summary>
+              <pre class="json-block">{JSON.stringify(result(), null, 2)}</pre>
+            </details>
           </div>
         </Show>
 
@@ -223,6 +270,156 @@ export function ActionForm(props: {
       </form>
     </div>
   );
+}
+
+async function copyToken(token: string) {
+  try {
+    await navigator.clipboard.writeText(token);
+    showToast(t("common.copied"), { duration: 1_500 });
+  } catch {
+    showToast(t("common.copyFailed"), { duration: 2_500 });
+  }
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+}
+
+function money(value: unknown): string {
+  return (Number(value ?? 0) / 100).toFixed(2);
+}
+
+function shortId(value: unknown): string {
+  const text = String(value ?? "");
+  return text.length > 14 ? `${text.slice(0, 8)}…${text.slice(-3)}` : text;
+}
+
+function summarize(actionId: string, body: Record<string, unknown>, result: unknown): string {
+  const data = asRecord(result);
+  switch (actionId) {
+    case "subscriptions.create":
+      return t("result.subscriptionCreated", { id: String(data.subscription_id ?? "") });
+    case "subscriptions.credit":
+      return t("result.balanceCredited", {
+        amount: money(body.centi),
+        balance: money(data.balance_centi),
+      });
+    case "subscriptions.debit":
+      return t("result.balanceDebited", {
+        amount: money(body.centi),
+        balance: money(data.balance_centi),
+      });
+    case "subscriptions.activate_quota":
+    case "subscriptions.activate_roaming":
+      return t("result.packageActivated", { id: String(data.package_id ?? "") });
+    case "subscriptions.set_devices":
+      return t("result.devicesSet", { count: String(data.devices ?? body.devices ?? "") });
+    case "subscriptions.assign":
+      return t("result.assigned", { node: shortId(data.node_id ?? body.node_id) });
+    case "subscriptions.unassign":
+      return t("result.unassigned", { node: shortId(data.node_id ?? body.node_id) });
+    case "subscriptions.burn":
+      return t("result.packageBurned", { id: String(data.package_id ?? body.package_id ?? "") });
+    case "subscriptions.batch_credit":
+    case "subscriptions.batch_debit":
+    case "subscriptions.batch_activate_quota":
+    case "subscriptions.batch_activate_roaming":
+    case "subscriptions.batch_set_devices":
+      return t("result.batchApplied", { count: String(data.applied ?? "") });
+    case "subscriptions.batch_assign":
+      return t("result.batchApplied", { count: String(data.applied ?? "") });
+    case "subscriptions.batch_unassign":
+      return t("result.batchApplied", { count: String(data.removed ?? "") });
+    case "nodes.provision":
+      return t("result.nodeProvisioned", { node: shortId(data.node_id ?? body.node_id) });
+    case "nodes.revoke":
+      return t("result.nodeRevocation", { node: shortId(data.node_id ?? body.node_id) });
+    case "nodes.drain":
+      return t("result.drainRequested", { reason: String(data.reason ?? "") });
+    case "vouchers.redeem":
+      return t("result.voucherRedeemed", {
+        outcome: String(data.outcome ?? ""),
+        id: String(data.subscription_id ?? ""),
+      });
+    case "access.token.create":
+      return t("result.tokenCreated");
+    default:
+      return t("result.completed");
+  }
+}
+
+function automaticUndo(
+  actionId: string,
+  body: Record<string, unknown>,
+  result: unknown,
+): { label?: string; run: () => Promise<void> } | null {
+  const data = asRecord(result);
+  const subscriptionId = body.subscription_id;
+  switch (actionId) {
+    case "subscriptions.credit":
+      return {
+        run: async () => {
+          await runAction("subscriptions.debit", { subscription_id: subscriptionId, centi: body.centi });
+        },
+      };
+    case "subscriptions.debit":
+      return {
+        run: async () => {
+          await runAction("subscriptions.credit", { subscription_id: subscriptionId, centi: body.centi });
+        },
+      };
+    case "subscriptions.activate_quota":
+    case "subscriptions.activate_roaming": {
+      const packageId = data.package_id;
+      if (typeof packageId !== "number") return null;
+      return {
+        run: async () => {
+          await runAction("subscriptions.void_package", {
+            subscription_id: subscriptionId,
+            package_id: packageId,
+          });
+        },
+      };
+    }
+    case "subscriptions.assign":
+      return {
+        run: async () => {
+          await runAction("subscriptions.unassign", {
+            subscription_id: subscriptionId,
+            node_id: body.node_id,
+          });
+        },
+      };
+    case "subscriptions.unassign":
+      return {
+        run: async () => {
+          await runAction("subscriptions.assign", {
+            subscription_id: subscriptionId,
+            node_id: body.node_id,
+          });
+        },
+      };
+    case "subscriptions.batch_credit":
+      return {
+        run: async () => {
+          await runAction("subscriptions.batch_debit", {
+            subscriptions: body.subscriptions,
+            centi: body.centi,
+          });
+        },
+      };
+    case "subscriptions.batch_debit":
+      return {
+        run: async () => {
+          await runAction("subscriptions.batch_credit", {
+            subscriptions: body.subscriptions,
+            centi: body.centi,
+          });
+        },
+      };
+    default:
+      return null;
+  }
 }
 
 function initialValues(

@@ -10,6 +10,7 @@ export function ActionModal(props: {
   action: ActionSpec;
   initial?: Record<string, unknown>;
   hideFields?: string[];
+  undo?: { label?: string; run: () => Promise<void> | void };
   onClose: () => void;
   onExecuted: () => void;
 }) {
@@ -61,6 +62,7 @@ export function ActionModal(props: {
           action={props.action}
           initial={props.initial}
           hideFields={props.hideFields}
+          undo={props.undo}
           onExecuted={props.onExecuted}
           onClose={props.onClose}
         />

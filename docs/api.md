@@ -146,12 +146,7 @@ The response is filtered to the caller's permissions.
           "advanced": false
         }
       ],
-      "confirm": {
-        "title": "Credit this balance?",
-        "body": "Balance changes are immediate and auditable.",
-        "confirm_label": "Credit",
-        "danger": "warning"
-      },
+      "confirm": null,
       "danger": "warning",
       "result": "JSON object",
       "safe": false
@@ -167,7 +162,19 @@ Danger levels: `normal`, `warning`, `danger`.
 - `safe: false` is a mutation. **There is no idempotency-key replay cache yet**
   (see §8), so do not blindly retry mutating requests.
 - `confirm` is advisory UI metadata; the API does not enforce it. The CLI asks
-  unless `--yes` is passed; the web shell opens the modal.
+  unless `--yes` is passed; the web shell opens the confirmation panel.
+- Confirmation is reserved for destructive or security-sensitive mutations:
+  burn, voucher redemption, node provision/revoke/drain, API-token creation,
+  and batch operations. Reversible single-subscription actions (credit, debit,
+  package activation, set devices, assign/unassign) execute immediately.
+- Successful mutations are reported as localized human summaries; the raw
+  action response stays behind a `Details` disclosure. API-token creation shows
+  the token once with a copy button.
+- Reversible actions raise a five-second toast with `Undo`. Undo issues the
+  inverse mutation: credit↔debit, assign↔unassign, set devices restores the
+  previous count, and a package activation is voided through
+  `subscriptions.void_package`. That operator action bypasses the package's
+  `burnable` flag and marks it spent so it can no longer be selected.
 
 ---
 
@@ -370,7 +377,9 @@ built into `web/dist` and embedded in the Rust binary).
    subscriptions;
 9. renders field types, choices, defaults, advanced sections, and confirmation
    panels from the manifest;
-10. posts to each action's manifest-provided `path`.
+10. reports success as a localized summary with raw JSON under `Details`, and
+    offers a five-second `Undo` toast for reversible mutations;
+11. posts to each action's manifest-provided `path`.
 
 It never embeds a hardcoded action list. Data loads throw on failure and clear
 old data instead of showing mock or stale values. If the token expires, it

@@ -658,6 +658,18 @@ impl PgStore {
         .await
     }
 
+    pub async fn void_package(
+        &self,
+        subscription_id: u64,
+        package_id: u64,
+        now: u64,
+    ) -> Result<Option<PersistedSubscription>, StoreError> {
+        self.update(subscription_id, now, |subscription, effective| {
+            subscription.void_package(package_id, effective)
+        })
+        .await
+    }
+
     pub async fn set_active_devices(
         &self,
         subscription_id: u64,

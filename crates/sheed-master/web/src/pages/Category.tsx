@@ -14,7 +14,8 @@ export function Category(props: { category: string; manifest: Manifest }) {
       (action) =>
         action.category === props.category &&
         !action.safe &&
-        !action.id.startsWith("subscriptions.batch_"),
+        !action.id.startsWith("subscriptions.batch_") &&
+        !action.id.startsWith("subscriptions.void_"),
     );
   const primary = () => actions()[0];
   const rest = () => actions().slice(1);

@@ -13,6 +13,7 @@ import { ActionModal } from "./ActionModal";
 import { Menu } from "./Menu";
 import { ErrorPanel, Loading, bytes, centi } from "./ui";
 import { dateTime, num, t, tOr } from "../i18n";
+import { showToast } from "../toast";
 import { isTopModal, modalDepth, newModalId, registerModal } from "../modalStack";
 
 interface Detail {
@@ -40,6 +41,9 @@ export function SubscriptionModal(props: {
   const [assignmentError, setAssignmentError] = createSignal<string | null>(null);
   const [selectedAction, setSelectedAction] = createSignal<ActionSpec | null>(null);
   const [actionInitial, setActionInitial] = createSignal<Record<string, unknown>>({});
+  const [actionUndo, setActionUndo] = createSignal<
+    { label?: string; run: () => Promise<void> | void } | undefined
+  >();
 
   const action = (id: string) => props.manifest.actions.find((candidate) => candidate.id === id);
   const snapshot = () => data()?.snapshot;
@@ -93,6 +97,18 @@ export function SubscriptionModal(props: {
         subscription_id: props.id,
         node_id: node,
       });
+      showToast(t("result.assigned", { node: shortId(node) }), {
+        actionLabel: t("common.undo"),
+        duration: 5_000,
+        onAction: async () => {
+          await runAction("subscriptions.unassign", {
+            subscription_id: props.id,
+            node_id: node,
+          });
+          props.onExecuted();
+          await load(false);
+        },
+      });
       props.onExecuted();
       await load(false);
     } catch (cause) {
@@ -110,6 +126,18 @@ export function SubscriptionModal(props: {
         subscription_id: props.id,
         node_id: node,
       });
+      showToast(t("result.unassigned", { node: shortId(node) }), {
+        actionLabel: t("common.undo"),
+        duration: 5_000,
+        onAction: async () => {
+          await runAction("subscriptions.assign", {
+            subscription_id: props.id,
+            node_id: node,
+          });
+          props.onExecuted();
+          await load(false);
+        },
+      });
       props.onExecuted();
       await load(false);
     } catch (cause) {
@@ -119,9 +147,14 @@ export function SubscriptionModal(props: {
     }
   }
 
-  function openAction(current: ActionSpec | undefined, extra: Record<string, unknown> = {}) {
+  function openAction(
+    current: ActionSpec | undefined,
+    extra: Record<string, unknown> = {},
+    undo?: { label?: string; run: () => Promise<void> | void },
+  ) {
     if (!current) return;
     setActionInitial({ subscription_id: props.id, ...extra });
+    setActionUndo(undo);
     setSelectedAction(current);
   }
 
@@ -213,7 +246,25 @@ export function SubscriptionModal(props: {
                   <div class="detail-stat-top">
                     <span class="detail-stat-icon"><Icon name="devices" size={18} /></span>
                     <Menu title={t("subscription.setDevices")}>
-                      <button class="menu-item" onClick={() => openAction(action("subscriptions.set_devices"))}>
+                      <button
+                        class="menu-item"
+                        onClick={() => {
+                          const previous = detail().snapshot.active_devices;
+                          openAction(
+                            action("subscriptions.set_devices"),
+                            {},
+                            {
+                              label: t("common.undo"),
+                              run: async () => {
+                                await runAction("subscriptions.set_devices", {
+                                  subscription_id: props.id,
+                                  devices: previous,
+                                });
+                              },
+                            },
+                          );
+                        }}
+                      >
                         <Icon name="devices" size={15} /> {t("subscription.setDevices")}
                       </button>
                     </Menu>
@@ -336,6 +387,7 @@ export function SubscriptionModal(props: {
           action={current()}
           initial={actionInitial()}
           hideFields={["subscription_id"]}
+          undo={actionUndo()}
           onClose={() => setSelectedAction(null)}
           onExecuted={() => {
             props.onExecuted();
