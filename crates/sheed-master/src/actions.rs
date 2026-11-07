@@ -11,7 +11,7 @@ use sheed_api::{
 };
 use sheed_billing::{Amount, Package, Schedule, Subscription};
 use sheed_control::DrainReason;
-use sheed_store::{PersistedSubscription, RedeemOutcome, RedeemTarget, StoreError};
+use sheed_store::{AssignmentJob, PersistedSubscription, RedeemOutcome, RedeemTarget, StoreError};
 
 use crate::api::ApiState;
 
@@ -139,6 +139,20 @@ pub fn specs() -> Vec<ActionSpec> {
         )
         .safe()
         .result("Lifecycle, readiness, subscription/node counts, version."),
+        ActionSpec::new(
+            "jobs.get",
+            "Get job",
+            "Read the status of a queued fleet job.",
+            "system",
+            vec!["subscriptions.read".into()],
+            vec![
+                Field::new("job_id", "Job ID", FieldKind::Integer)
+                    .required()
+                    .min(1),
+            ],
+        )
+        .safe()
+        .result("Job status, target nodes, timestamps, and any error."),
         ActionSpec::new(
             "subscriptions.list",
             "List subscriptions",
@@ -291,6 +305,7 @@ pub fn specs() -> Vec<ActionSpec> {
                 "Burn this package?",
                 "Remaining quota/budget is forfeited immediately.",
             )
+            .confirm_label("Burn")
             .danger(DangerLevel::Danger),
         )
         .danger(DangerLevel::Danger),
@@ -349,6 +364,20 @@ pub fn specs() -> Vec<ActionSpec> {
             ],
         )
         .danger(DangerLevel::Warning),
+        ActionSpec::new(
+            "subscriptions.set_assignments",
+            "Set node assignments",
+            "Queue the authoritative node set for a subscription. The fleet applies it as a job.",
+            "subscriptions",
+            vec!["subscriptions.write".into()],
+            vec![
+                sub_id(),
+                Field::new("node_ids", "Node IDs", FieldKind::Json)
+                    .required()
+                    .description("JSON array of node ULIDs. An empty array removes all assignments."),
+            ],
+        )
+        .result("Queued job id, target nodes, and pending status."),
         ActionSpec::new(
             "subscriptions.batch_credit",
             "Credit selected subscriptions",
@@ -535,10 +564,13 @@ pub fn specs() -> Vec<ActionSpec> {
                 .min(0),
             ],
         )
-        .confirm(Confirm::new(
-            "Redeem this voucher?",
-            "A voucher can only be redeemed once. The resulting package is activated immediately.",
-        ))
+        .confirm(
+            Confirm::new(
+                "Redeem this voucher?",
+                "A voucher can only be redeemed once. The resulting package is activated immediately.",
+            )
+            .confirm_label("Redeem"),
+        )
         .danger(DangerLevel::Warning),
         ActionSpec::new(
             "nodes.list",
@@ -569,10 +601,13 @@ pub fn specs() -> Vec<ActionSpec> {
                 .description("64 hexadecimal characters; the client certificate DER digest."),
             ],
         )
-        .confirm(Confirm::new(
-            "Provision or rotate this node?",
-            "This replaces the node's token and certificate fingerprint and clears revocation.",
-        ))
+        .confirm(
+            Confirm::new(
+                "Provision or rotate this node?",
+                "This replaces the node's token and certificate fingerprint and clears revocation.",
+            )
+            .confirm_label("Provision"),
+        )
         .danger(DangerLevel::Warning),
         ActionSpec::new(
             "nodes.revoke",
@@ -592,6 +627,7 @@ pub fn specs() -> Vec<ActionSpec> {
                 "Change node revocation?",
                 "A revoked node cannot establish a control session.",
             )
+            .confirm_label("Revoke")
             .danger(DangerLevel::Danger),
         )
         .danger(DangerLevel::Danger),
@@ -620,6 +656,7 @@ pub fn specs() -> Vec<ActionSpec> {
                 "Drain this master?",
                 "Readiness flips to 503, nodes reconnect to the replacement, and the data plane stays up.",
             )
+            .confirm_label("Drain")
             .danger(DangerLevel::Danger),
         )
         .danger(DangerLevel::Danger),
@@ -633,10 +670,13 @@ pub fn specs() -> Vec<ActionSpec> {
                 Field::new("name", "Token name", FieldKind::String).default_value("cli"),
             ],
         )
-        .confirm(Confirm::new(
-            "Create an API token?",
-            "The raw token is displayed once. Store it securely.",
-        ))
+        .confirm(
+            Confirm::new(
+                "Create an API token?",
+                "The raw token is displayed once. Store it securely.",
+            )
+            .confirm_label("Create token"),
+        )
         .danger(DangerLevel::Warning),
     ]
 }
@@ -728,6 +768,7 @@ pub async fn execute(
 ) -> Result<Value, ActionError> {
     match action_id {
         "server.status" => server_status(state, now).await,
+        "jobs.get" => get_job(state, input).await,
         "subscriptions.list" => list_subscriptions(state, input).await,
         "subscriptions.get" => get_subscription(state, input).await,
         "subscriptions.create" => create(state, now).await,
@@ -754,6 +795,7 @@ pub async fn execute(
         "subscriptions.set_devices" => set_devices(state, input, now).await,
         "subscriptions.assign" => assign(state, input).await,
         "subscriptions.unassign" => unassign(state, input).await,
+        "subscriptions.set_assignments" => set_assignments(state, input, now).await,
         "vouchers.redeem" => redeem(state, input, now).await,
         "nodes.list" => list_nodes(state).await,
         "nodes.provision" => provision_node(state, input, now).await,
@@ -1189,6 +1231,103 @@ async fn unassign(state: &ApiState, input: &Map<String, Value>) -> Result<Value,
         "subscription_id": subscription_id,
         "unassigned": removed,
     }))
+}
+
+async fn get_job(state: &ApiState, input: &Map<String, Value>) -> Result<Value, ActionError> {
+    let job_id = get_u64(input, "job_id")?;
+    let job = state
+        .store
+        .get_assignment_job(job_id)
+        .await
+        .map_err(store_error)?
+        .ok_or_else(|| ActionError::not_found(format!("job {job_id} does not exist")))?;
+    Ok(json!({ "job": assignment_job_json(&job) }))
+}
+
+async fn set_assignments(
+    state: &ApiState,
+    input: &Map<String, Value>,
+    now: u64,
+) -> Result<Value, ActionError> {
+    let subscription_id = get_u64(input, "subscription_id")?;
+    let node_ids = get_node_ids(input)?;
+    if state
+        .store
+        .load_subscription(subscription_id)
+        .await
+        .map_err(store_error)?
+        .is_none()
+    {
+        return Err(ActionError::not_found(format!(
+            "subscription {subscription_id} does not exist"
+        )));
+    }
+    for node_id in &node_ids {
+        if state
+            .store
+            .node_revoked(*node_id)
+            .await
+            .map_err(store_error)?
+            .is_none()
+        {
+            return Err(ActionError::not_found(format!(
+                "node {node_id} does not exist"
+            )));
+        }
+    }
+
+    let job = state
+        .store
+        .enqueue_assignment_job(subscription_id, &node_ids, now)
+        .await
+        .map_err(store_error)?;
+    let store = state.store.clone();
+    tokio::spawn(async move {
+        let _ = store.process_assignment_jobs(now).await;
+    });
+    Ok(json!({
+        "subscription_id": subscription_id,
+        "job": assignment_job_json(&job),
+    }))
+}
+
+fn assignment_job_json(job: &AssignmentJob) -> Value {
+    json!({
+        "job_id": job.id,
+        "subscription_id": job.subscription_id,
+        "node_ids": job.node_ids.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        "status": job.status,
+        "created_at": job.created_at,
+        "applied_at": job.applied_at,
+        "error": job.error,
+    })
+}
+
+fn get_node_ids(input: &Map<String, Value>) -> Result<Vec<sheed_id::Id>, ActionError> {
+    let value = input
+        .get("node_ids")
+        .ok_or_else(|| ActionError::bad_request("`node_ids` is required"))?;
+    let array = value
+        .as_array()
+        .ok_or_else(|| ActionError::bad_request("`node_ids` must be an array of node ULIDs"))?;
+    if array.len() > 1000 {
+        return Err(ActionError::bad_request(
+            "`node_ids` may contain at most 1000 nodes",
+        ));
+    }
+    let mut ids = std::collections::BTreeSet::new();
+    for value in array {
+        let text = value
+            .as_str()
+            .ok_or_else(|| ActionError::bad_request("`node_ids` must contain strings"))?;
+        let id = sheed_id::parse(text).map_err(|_| {
+            ActionError::bad_request(
+                "`node_ids` entries must be 26-character machine-appointed ULIDs",
+            )
+        })?;
+        ids.insert(id);
+    }
+    Ok(ids.into_iter().collect())
 }
 
 async fn redeem(

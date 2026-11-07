@@ -205,6 +205,7 @@ Infrastructure identifiers (`node_id`) are machine-appointed ULIDs: 26-character
 | Action | Permissions | Fields | Notes |
 |---|---|---|---|
 | `server.status` | `system.read` | — | Lifecycle, DB reachability, counts, version. Safe. |
+| `jobs.get` | `subscriptions.read` | `job_id` | Read a queued fleet job. Safe. |
 | `subscriptions.list` | `subscriptions.read` | `query`, `limit` (default 50, 1–1000), `cursor` | Search by id and keyset-paginate. Returns `subscriptions`, `total`, and `next_cursor`. Safe. |
 | `subscriptions.get` | `subscriptions.read` | `subscription_id` | Full persisted snapshot plus summary. Safe. |
 | `subscriptions.create` | `subscriptions.write` | — | Creates an empty subscription with the next machine-appointed id. |
@@ -216,6 +217,7 @@ Infrastructure identifiers (`node_id`) are machine-appointed ULIDs: 26-character
 | `subscriptions.burn` | `subscriptions.write` | `subscription_id`, `package_id` | Danger; forfeits the package. |
 | `subscriptions.set_devices` | `subscriptions.write` | `subscription_id`, `devices` | Active device count. |
 | `subscriptions.assign` | `subscriptions.write` | `node_id` (ULID), `subscription_id` | Idempotent. Missing subscription is `404`. |
+| `subscriptions.set_assignments` | `subscriptions.write` | `subscription_id`, `node_ids` (JSON array of ULIDs) | Queues the authoritative node set as a fleet job. An empty array removes all assignments. |
 | `subscriptions.unassign` | `subscriptions.write` | `node_id` (ULID), `subscription_id` | Returns `unassigned: true/false`. |
 | `subscriptions.batch_credit` / `batch_debit` | `subscriptions.write` | `subscriptions` (JSON array, 1–1000 ids), `centi`, `note` | One transaction; all-or-nothing. |
 | `subscriptions.batch_activate_quota` / `batch_activate_roaming` | `subscriptions.write` | `subscriptions`, package fields | Grants the same package to every selected subscription atomically. |
@@ -369,17 +371,21 @@ built into `web/dist` and embedded in the Rust binary).
    scrollable modal with balance, remaining, devices, assigned nodes, package
    cards, and collapsible details. Balance/devices/package `…` menus open a new
    action modal on top; closing it returns to the subscription modal. Node
-   assignment uses an icon dropdown and direct assign/unassign actions;
+   assignment uses a multi-select dropdown with a tick button. Saving queues
+   an assignment job; the panel polls `jobs.get` until the fleet applies it;
 7. shows one primary category action (for example Create subscription) and a
    quiet `…` menu for secondary operations;
 8. supports checkbox multi-select with batch actions in the `…` menu (credit,
    debit, quota, roaming, devices, assign, unassign) for up to 1,000 selected
    subscriptions;
 9. renders field types, choices, defaults, advanced sections, and confirmation
-   panels from the manifest;
+   modals from the manifest;
 10. reports success as a localized summary with raw JSON under `Details`, and
     offers a five-second `Undo` toast for reversible mutations;
-11. posts to each action's manifest-provided `path`.
+11. opens confirmation-required actions as a separate stacked confirmation
+    modal with a danger explanation; Escape and backdrop clicks only close the
+    top modal, and the toast layer stays above every modal;
+12. posts to each action's manifest-provided `path`.
 
 It never embeds a hardcoded action list. Data loads throw on failure and clear
 old data instead of showing mock or stale values. If the token expires, it

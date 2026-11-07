@@ -1,8 +1,9 @@
-import { createSignal, For, Show } from "solid-js";
+import { createEffect, createSignal, For, Show } from "solid-js";
 import { createStore } from "solid-js/store";
 import { errorMessage, runAction } from "../api";
 import type { ActionSpec, Field } from "../types";
 import { Icon } from "./Icon";
+import { ConfirmDialog } from "./ui";
 import { t, tOr } from "../i18n";
 import { showToast } from "../toast";
 
@@ -11,6 +12,8 @@ export function ActionForm(props: {
   initial?: Record<string, unknown>;
   hideFields?: string[];
   undo?: { label?: string; run: () => Promise<void> | void };
+  formId?: string;
+  onStateChange?: (state: { loading: boolean; pending: boolean; hasResult: boolean }) => void;
   onExecuted: () => void;
   onClose?: () => void;
 }) {
@@ -28,6 +31,14 @@ export function ActionForm(props: {
     const value = asRecord(result()).token;
     return typeof value === "string" ? value : null;
   };
+
+  createEffect(() => {
+    props.onStateChange?.({
+      loading: loading(),
+      pending: pending() !== null,
+      hasResult: result() !== null,
+    });
+  });
 
   function confirmCopy() {
     const confirm = props.action.confirm;
@@ -155,7 +166,7 @@ export function ActionForm(props: {
         </div>
       </Show>
 
-      <form onSubmit={submit}>
+      <form id={props.formId} onSubmit={submit}>
         <Show
           when={regularFields().length > 0}
           fallback={<p class="muted">{t("action.noFields")}</p>}
@@ -190,26 +201,14 @@ export function ActionForm(props: {
           </details>
         </Show>
 
-        <Show when={pending()}>
-          <div class="confirm-inline">
-            <div class="confirm-inline-icon"><Icon name="alert" size={20} /></div>
-            <div class="confirm-inline-copy">
-              <strong>{confirmCopy()?.title}</strong>
-              <p>{confirmCopy()?.body}</p>
-            </div>
-            <div class="confirm-inline-actions">
-              <button type="button" class="secondary" onClick={() => setPending(null)}>
-                {t("common.cancel")}
-              </button>
-              <button
-                type="button"
-                class={props.action.danger === "danger" ? "danger" : "primary"}
-                onClick={() => void execute(pending()!)}
-              >
-                {confirmCopy()?.confirm_label ?? t("action.run")}
-              </button>
-            </div>
-          </div>
+        <Show when={pending() && confirmCopy()}>
+          {(confirm) => (
+            <ConfirmDialog
+              confirm={confirm()}
+              onCancel={() => setPending(null)}
+              onConfirm={() => void execute(pending()!)}
+            />
+          )}
         </Show>
 
         <Show when={result() !== null}>
@@ -247,25 +246,6 @@ export function ActionForm(props: {
 
         <footer class="action-modal-foot">
           <span class="muted">{tOr(`actions.${props.action.id}.result`, props.action.result)}</span>
-          <Show when={result() === null}>
-            <button
-              class={props.action.danger === "danger" ? "danger" : "primary"}
-              type="submit"
-              disabled={loading() || pending() !== null}
-            >
-              <Show
-                when={loading()}
-                fallback={
-                  <>
-                    {confirmCopy()?.confirm_label ?? t("action.run")}
-                    <Icon name="arrow-right" size={16} />
-                  </>
-                }
-              >
-                <span class="spinner" /> {t("action.running")}
-              </Show>
-            </button>
-          </Show>
         </footer>
       </form>
     </div>

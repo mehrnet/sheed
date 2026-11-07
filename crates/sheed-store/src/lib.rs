@@ -21,7 +21,7 @@ use sheed_billing::{
     SubscriptionSnapshot, verify_claim,
 };
 use sheed_id::Id;
-use sqlx::postgres::{PgListener, PgPool, PgPoolOptions, Postgres};
+use sqlx::postgres::{PgListener, PgPool, PgPoolOptions, PgRow, Postgres};
 use sqlx::{Row, Transaction};
 
 pub const SUBSCRIPTION_CHANNEL: &str = "sheed_subscription";
@@ -57,6 +57,17 @@ pub struct PersistedSubscription {
     pub subscription: Subscription,
     pub control_version: i64,
     pub next_event_at: Option<i64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct AssignmentJob {
+    pub id: u64,
+    pub subscription_id: u64,
+    pub node_ids: Vec<Id>,
+    pub status: String,
+    pub created_at: u64,
+    pub applied_at: Option<u64>,
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -989,6 +1000,117 @@ impl PgStore {
         Ok(removed)
     }
 
+    /// Queue an authoritative node assignment set for a subscription.
+    pub async fn enqueue_assignment_job(
+        &self,
+        subscription_id: u64,
+        node_ids: &[Id],
+        now: u64,
+    ) -> Result<AssignmentJob, StoreError> {
+        let ids: Vec<String> = node_ids.iter().map(ToString::to_string).collect();
+        let row = sqlx::query(
+            "INSERT INTO assignment_jobs (subscription_id, node_ids, status, created_at)
+             VALUES ($1, $2, 'pending', $3)
+             RETURNING id, subscription_id, node_ids, status, created_at, applied_at, error",
+        )
+        .bind(id_i64(subscription_id)?)
+        .bind(&ids)
+        .bind(now_i64(now)?)
+        .fetch_one(&self.pool)
+        .await?;
+        decode_assignment_job(&row)
+    }
+
+    pub async fn get_assignment_job(
+        &self,
+        job_id: u64,
+    ) -> Result<Option<AssignmentJob>, StoreError> {
+        let row = sqlx::query(
+            "SELECT id, subscription_id, node_ids, status, created_at, applied_at, error
+             FROM assignment_jobs WHERE id = $1",
+        )
+        .bind(id_i64(job_id)?)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref().map(decode_assignment_job).transpose()
+    }
+
+    /// Apply pending assignment jobs in id order.
+    ///
+    /// The job row is locked with `SKIP LOCKED`, so multiple panels can drain
+    /// the queue without applying the same change twice. Assignment rows are
+    /// written in the same transaction as the job completion, and each changed
+    /// node is notified so connected nodes receive the diff.
+    pub async fn process_assignment_jobs(&self, now: u64) -> Result<usize, StoreError> {
+        let mut processed = 0;
+        while processed < 64 {
+            let mut tx = self.pool.begin().await?;
+            let row = sqlx::query(
+                "SELECT id, subscription_id, node_ids FROM assignment_jobs
+                 WHERE status = 'pending' ORDER BY id LIMIT 1
+                 FOR UPDATE SKIP LOCKED",
+            )
+            .fetch_optional(&mut *tx)
+            .await?;
+            let Some(row) = row else {
+                tx.commit().await?;
+                break;
+            };
+
+            let job_id: i64 = row.try_get("id")?;
+            let subscription_id: i64 = row.try_get("subscription_id")?;
+            let node_ids: Vec<String> = row.try_get("node_ids")?;
+            let desired = node_ids
+                .iter()
+                .map(|id| parse_id(id))
+                .collect::<Result<std::collections::BTreeSet<_>, _>>()?;
+
+            let current_rows =
+                sqlx::query("SELECT node_id FROM assignments WHERE subscription_id = $1")
+                    .bind(subscription_id)
+                    .fetch_all(&mut *tx)
+                    .await?;
+            let current = current_rows
+                .iter()
+                .map(|row| {
+                    let id: String = row.try_get("node_id")?;
+                    parse_id(&id)
+                })
+                .collect::<Result<std::collections::BTreeSet<_>, _>>()?;
+
+            for node_id in desired.difference(&current) {
+                sqlx::query(
+                    "INSERT INTO assignments (node_id, subscription_id) VALUES ($1, $2)
+                     ON CONFLICT (node_id, subscription_id) DO NOTHING",
+                )
+                .bind(node_id.to_string())
+                .bind(subscription_id)
+                .execute(&mut *tx)
+                .await?;
+                notify(&mut tx, ASSIGNMENTS_CHANNEL, &node_id.to_string()).await?;
+            }
+            for node_id in current.difference(&desired) {
+                sqlx::query("DELETE FROM assignments WHERE node_id = $1 AND subscription_id = $2")
+                    .bind(node_id.to_string())
+                    .bind(subscription_id)
+                    .execute(&mut *tx)
+                    .await?;
+                notify(&mut tx, ASSIGNMENTS_CHANNEL, &node_id.to_string()).await?;
+            }
+
+            sqlx::query(
+                "UPDATE assignment_jobs SET status = 'applied', applied_at = $2 WHERE id = $1",
+            )
+            .bind(job_id)
+            .bind(now_i64(now)?)
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            processed += 1;
+        }
+        Ok(processed)
+    }
+
     /// Apply usage to one or more subscriptions in a single transaction.
     ///
     /// Rows are locked in ascending id order to avoid deadlocks between
@@ -1375,6 +1497,28 @@ async fn notify(
         .execute(&mut **tx)
         .await?;
     Ok(())
+}
+
+fn decode_assignment_job(row: &PgRow) -> Result<AssignmentJob, StoreError> {
+    let id: i64 = row.try_get("id")?;
+    let subscription_id: i64 = row.try_get("subscription_id")?;
+    let node_ids: Vec<String> = row.try_get("node_ids")?;
+    let status: String = row.try_get("status")?;
+    let created_at: i64 = row.try_get("created_at")?;
+    let applied_at: Option<i64> = row.try_get("applied_at")?;
+    let error: Option<String> = row.try_get("error")?;
+    Ok(AssignmentJob {
+        id: u64_from_i64(id)?,
+        subscription_id: u64_from_i64(subscription_id)?,
+        node_ids: node_ids
+            .iter()
+            .map(|id| parse_id(id))
+            .collect::<Result<_, _>>()?,
+        status,
+        created_at: u64_from_i64(created_at)?,
+        applied_at: applied_at.map(u64_from_i64).transpose()?,
+        error,
+    })
 }
 
 fn next_event_at(subscription: &Subscription) -> Result<Option<i64>, StoreError> {

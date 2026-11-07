@@ -131,6 +131,18 @@ export interface NodeSummary {
   cert_fingerprint: string;
 }
 
+export type JobStatus = "pending" | "applied" | "failed";
+
+export interface AssignmentJob {
+  job_id: number;
+  subscription_id: number;
+  node_ids: string[];
+  status: JobStatus;
+  created_at: number;
+  applied_at: number | null;
+  error: string | null;
+}
+
 export interface ServerStatus {
   ready: boolean;
   lifecycle: string;

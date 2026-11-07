@@ -1,4 +1,4 @@
-import { For, onCleanup, onMount, Show } from "solid-js";
+import { For, Show, createSignal, onCleanup, onMount } from "solid-js";
 import type { ActionSpec } from "../types";
 import { Icon, actionIcon } from "./Icon";
 import { DangerPill } from "./ui";
@@ -15,6 +15,19 @@ export function ActionModal(props: {
   onExecuted: () => void;
 }) {
   const id = newModalId("action");
+  const formId = `${id}-form`;
+  const [formState, setFormState] = createSignal({
+    loading: false,
+    pending: false,
+    hasResult: false,
+  });
+  const runLabel = () =>
+    props.action.confirm
+      ? tOr(
+          `actions.${props.action.id}.confirmLabel`,
+          props.action.confirm.confirm_label || t("action.run"),
+        )
+      : t("action.run");
 
   onMount(() => {
     const unregister = registerModal(id);
@@ -37,35 +50,61 @@ export function ActionModal(props: {
       }}
     >
       <div class="modal action-modal" role="dialog" aria-modal="true" aria-labelledby="action-modal-title">
-        <header class="action-modal-head">
-          <span class="action-modal-icon"><Icon name={actionIcon(props.action.id)} size={22} /></span>
-          <div class="action-modal-copy">
+        <header class="modal-bar">
+          <span class="modal-bar-icon"><Icon name={actionIcon(props.action.id)} size={22} /></span>
+          <div class="modal-bar-copy">
             <div class="eyebrow">{t("action.eyebrow")}</div>
             <h2 id="action-modal-title">{tOr(`actions.${props.action.id}.title`, props.action.title)}</h2>
             <p>{tOr(`actions.${props.action.id}.description`, props.action.description)}</p>
           </div>
-          <button class="icon-button" onClick={props.onClose} aria-label={t("common.close")}>
-            <Icon name="x" size={18} />
-          </button>
+          <div class="modal-bar-actions">
+            <Show when={!formState().hasResult}>
+              <button
+                type="submit"
+                form={formId}
+                class={props.action.danger === "danger" ? "danger" : "primary"}
+                disabled={formState().loading || formState().pending}
+              >
+                <Show
+                  when={formState().loading}
+                  fallback={
+                    <>
+                      {runLabel()}
+                      <Icon name="arrow-right" size={16} />
+                    </>
+                  }
+                >
+                  <span class="spinner" /> {t("action.running")}
+                </Show>
+              </button>
+            </Show>
+            <button class="icon-button" onClick={props.onClose} aria-label={t("common.close")}>
+              <Icon name="x" size={18} />
+            </button>
+          </div>
         </header>
 
-        <div class="chips">
-          <span class="chip mono">{props.action.id}</span>
-          <span class="chip">{props.action.safe ? t("action.readOnly") : t("action.mutation")}</span>
-          <For each={props.action.permissions}>
-            {(permission) => <span class="chip">{permission}</span>}
-          </For>
-          <DangerPill level={props.action.danger} />
-        </div>
+        <div class="modal-body">
+          <div class="chips">
+            <span class="chip mono">{props.action.id}</span>
+            <span class="chip">{props.action.safe ? t("action.readOnly") : t("action.mutation")}</span>
+            <For each={props.action.permissions}>
+              {(permission) => <span class="chip">{permission}</span>}
+            </For>
+            <DangerPill level={props.action.danger} />
+          </div>
 
-        <ActionForm
-          action={props.action}
-          initial={props.initial}
-          hideFields={props.hideFields}
-          undo={props.undo}
-          onExecuted={props.onExecuted}
-          onClose={props.onClose}
-        />
+          <ActionForm
+            action={props.action}
+            initial={props.initial}
+            hideFields={props.hideFields}
+            undo={props.undo}
+            formId={formId}
+            onStateChange={setFormState}
+            onExecuted={props.onExecuted}
+            onClose={props.onClose}
+          />
+        </div>
       </div>
     </div>
   );

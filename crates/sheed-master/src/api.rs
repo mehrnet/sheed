@@ -89,6 +89,16 @@ pub async fn serve_api<F>(
 where
     F: Future<Output = ()> + Send + 'static,
 {
+    let store = state.store.clone();
+    tokio::spawn(async move {
+        loop {
+            match store.process_assignment_jobs(now_secs()).await {
+                Ok(0) => tokio::time::sleep(Duration::from_millis(300)).await,
+                Ok(_) => {}
+                Err(_) => tokio::time::sleep(Duration::from_secs(1)).await,
+            }
+        }
+    });
     axum::serve(listener, router(state))
         .with_graceful_shutdown(shutdown)
         .await?;

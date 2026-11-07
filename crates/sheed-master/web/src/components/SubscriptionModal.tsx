@@ -1,7 +1,8 @@
-import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import { errorMessage, getSubscription, runAction } from "../api";
 import type {
   ActionSpec,
+  AssignmentJob,
   Manifest,
   NodeSummary,
   PackageSnapshot,
@@ -36,9 +37,11 @@ export function SubscriptionModal(props: {
   const [error, setError] = createSignal<string | null>(null);
   const [nodesError, setNodesError] = createSignal<string | null>(null);
   const [loading, setLoading] = createSignal(true);
-  const [selectedNode, setSelectedNode] = createSignal<string | null>(null);
+  const [selectedNodes, setSelectedNodes] = createSignal<string[]>([]);
+  const [nodesDirty, setNodesDirty] = createSignal(false);
   const [assignmentBusy, setAssignmentBusy] = createSignal(false);
   const [assignmentError, setAssignmentError] = createSignal<string | null>(null);
+  const [pendingJob, setPendingJob] = createSignal<number | null>(null);
   const [selectedAction, setSelectedAction] = createSignal<ActionSpec | null>(null);
   const [actionInitial, setActionInitial] = createSignal<Record<string, unknown>>({});
   const [actionUndo, setActionUndo] = createSignal<
@@ -48,17 +51,17 @@ export function SubscriptionModal(props: {
   const action = (id: string) => props.manifest.actions.find((candidate) => candidate.id === id);
   const snapshot = () => data()?.snapshot;
   const assigned = () => data()?.assignments ?? [];
-  const assignedNodes = () =>
-    assigned().map(
-      (id) =>
-        nodes().find((node) => node.node_id === id) ?? {
-          node_id: id,
-          revoked: false,
-          created_at: 0,
-          last_seen_at: null,
-          cert_fingerprint: "",
-        },
-    );
+  const hasChanges = createMemo(() => {
+    const current = [...assigned()].sort().join(",");
+    const next = [...selectedNodes()].sort().join(",");
+    return current !== next;
+  });
+  const nodeLabel = () => {
+    const selected = selectedNodes();
+    if (selected.length === 0) return t("subscription.selectNodes");
+    if (selected.length === 1) return shortId(selected[0]);
+    return t("subscription.nodesSelected", { count: num(selected.length) });
+  };
 
   async function load(initialLoad = false) {
     if (initialLoad) {
@@ -67,7 +70,9 @@ export function SubscriptionModal(props: {
     }
     setError(null);
     try {
-      setData(await getSubscription(props.id));
+      const detail = await getSubscription(props.id);
+      setData(detail);
+      if (!nodesDirty()) setSelectedNodes(detail.assignments);
     } catch (cause) {
       setError(errorMessage(cause));
       if (initialLoad) setData(null);
@@ -81,70 +86,74 @@ export function SubscriptionModal(props: {
     try {
       const response = await runAction<{ nodes: NodeSummary[] }>("nodes.list", {});
       setNodes(response.nodes);
-      if (!selectedNode() && response.nodes[0]) setSelectedNode(response.nodes[0].node_id);
     } catch (cause) {
       setNodesError(errorMessage(cause));
     }
   }
 
-  async function assign() {
-    const node = selectedNode();
-    if (!node) return;
+  function toggleNode(nodeId: string) {
+    setNodesDirty(true);
+    setSelectedNodes((current) =>
+      current.includes(nodeId)
+        ? current.filter((id) => id !== nodeId)
+        : [...current, nodeId],
+    );
+  }
+
+  async function waitForJob(jobId: number): Promise<AssignmentJob | null> {
+    for (let attempt = 0; attempt < 40; attempt += 1) {
+      const response = await runAction<{ job: AssignmentJob }>("jobs.get", { job_id: jobId });
+      if (response.job.status !== "pending") return response.job;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    return null;
+  }
+
+  async function applyAssignments(nodeIds: string[], previous: string[], showUndo: boolean) {
     setAssignmentBusy(true);
     setAssignmentError(null);
     try {
-      await runAction("subscriptions.assign", {
-        subscription_id: props.id,
-        node_id: node,
-      });
-      showToast(t("result.assigned", { node: shortId(node) }), {
-        actionLabel: t("common.undo"),
-        duration: 5_000,
-        onAction: async () => {
-          await runAction("subscriptions.unassign", {
-            subscription_id: props.id,
-            node_id: node,
-          });
-          props.onExecuted();
-          await load(false);
+      const response = await runAction<{ job: AssignmentJob }>(
+        "subscriptions.set_assignments",
+        {
+          subscription_id: props.id,
+          node_ids: nodeIds,
         },
-      });
+      );
+      setPendingJob(response.job.job_id);
+      const job = await waitForJob(response.job.job_id);
+      if (job?.status === "failed") {
+        throw new Error(job.error ?? t("result.assignmentFailed"));
+      }
+      setNodesDirty(false);
       props.onExecuted();
       await load(false);
+      if (job === null) {
+        showToast(t("result.assignmentQueued", { id: String(response.job.job_id) }), {
+          duration: 4_000,
+        });
+        return;
+      }
+      showToast(t("result.assignmentSaved", { count: num(nodeIds.length) }), {
+        actionLabel: showUndo ? t("common.undo") : undefined,
+        duration: showUndo ? 5_000 : 2_500,
+        onAction: showUndo
+          ? async () => {
+              await applyAssignments(previous, nodeIds, false);
+            }
+          : undefined,
+      });
     } catch (cause) {
       setAssignmentError(errorMessage(cause));
     } finally {
       setAssignmentBusy(false);
+      setPendingJob(null);
     }
   }
 
-  async function unassign(node: string) {
-    setAssignmentBusy(true);
-    setAssignmentError(null);
-    try {
-      await runAction("subscriptions.unassign", {
-        subscription_id: props.id,
-        node_id: node,
-      });
-      showToast(t("result.unassigned", { node: shortId(node) }), {
-        actionLabel: t("common.undo"),
-        duration: 5_000,
-        onAction: async () => {
-          await runAction("subscriptions.assign", {
-            subscription_id: props.id,
-            node_id: node,
-          });
-          props.onExecuted();
-          await load(false);
-        },
-      });
-      props.onExecuted();
-      await load(false);
-    } catch (cause) {
-      setAssignmentError(errorMessage(cause));
-    } finally {
-      setAssignmentBusy(false);
-    }
+  async function saveAssignments() {
+    const previous = assigned();
+    await applyAssignments(selectedNodes(), previous, true);
   }
 
   function openAction(
@@ -192,18 +201,29 @@ export function SubscriptionModal(props: {
       }}
     >
       <div class="modal detail-modal" role="dialog" aria-modal="true">
-        <header class="action-modal-head">
-          <span class="action-modal-icon"><Icon name="package" size={22} /></span>
-          <div class="action-modal-copy">
+        <header class="modal-bar">
+          <span class="modal-bar-icon"><Icon name="package" size={22} /></span>
+          <div class="modal-bar-copy">
             <div class="eyebrow">{t("subscription.eyebrow")}</div>
             <h2>{t("subscription.title")} #{props.id}</h2>
             <p>{t("subscription.snapshotSubtitle")}</p>
           </div>
-          <button class="icon-button" onClick={props.onClose} aria-label={t("common.close")}>
-            <Icon name="x" size={18} />
-          </button>
+          <div class="modal-bar-actions">
+            <button
+              class="icon-button"
+              onClick={() => void load(false)}
+              aria-label={t("common.refresh")}
+              title={t("common.refresh")}
+            >
+              <Icon name="refresh" size={17} />
+            </button>
+            <button class="icon-button" onClick={props.onClose} aria-label={t("common.close")}>
+              <Icon name="x" size={18} />
+            </button>
+          </div>
         </header>
 
+        <div class="modal-body">
         <Show when={error()}>
           <ErrorPanel message={error()!} retry={() => void load(true)} />
         </Show>
@@ -286,54 +306,61 @@ export function SubscriptionModal(props: {
                 <div class="assignment-head">
                   <div>
                     <h3>{t("subscription.assignedNodes")}</h3>
-                    <div class="assigned-list">
-                      <Show when={assignedNodes().length > 0} fallback={<span class="muted">{t("subscription.noAssignment")}</span>}>
-                        <For each={assignedNodes()}>
-                          {(node) => (
-                            <span class="assigned-node">
-                              <Icon name="server" size={14} />
-                              <span class="mono">{shortId(node.node_id)}</span>
-                              <button
-                                class="assigned-remove"
-                                disabled={assignmentBusy()}
-                                onClick={() => void unassign(node.node_id)}
-                                aria-label={t("subscription.unassign")}
-                                title={t("subscription.unassign")}
-                              >
-                                <Icon name="x" size={13} />
-                              </button>
-                            </span>
-                          )}
-                        </For>
+                    <p class="muted">
+                      <Show
+                        when={pendingJob()}
+                        fallback={
+                          selectedNodes().length === 1
+                            ? t("subscription.nodeSelected", { count: num(1) })
+                            : selectedNodes().length > 1
+                              ? t("subscription.nodesSelected", {
+                                  count: num(selectedNodes().length),
+                                })
+                              : t("subscription.noAssignment")
+                        }
+                      >
+                        {(jobId) => (
+                          <span class="pill warning">
+                            {t("subscription.assignmentPending", { id: String(jobId()) })}
+                          </span>
+                        )}
                       </Show>
-                    </div>
+                    </p>
                   </div>
                   <div class="assignment-controls">
-                    <Menu
-                      label={selectedNode() ? shortId(selectedNode()!) : t("subscription.selectNode")}
-                      icon="server"
-                      title={t("subscription.selectNode")}
-                    >
+                    <Menu label={nodeLabel()} icon="server" title={t("subscription.selectNodes")}>
                       <Show when={nodes().length > 0} fallback={<div class="menu-empty">{t("subscription.noNodes")}</div>}>
                         <For each={nodes()}>
                           {(node) => (
-                            <button class="menu-item" onClick={() => setSelectedNode(node.node_id)}>
+                            <label
+                              class={`menu-item menu-check ${selectedNodes().includes(node.node_id) ? "selected" : ""}`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={selectedNodes().includes(node.node_id)}
+                                disabled={node.revoked && !selectedNodes().includes(node.node_id)}
+                                onChange={() => toggleNode(node.node_id)}
+                              />
                               <Icon name="server" size={15} />
                               <span class="mono">{shortId(node.node_id)}</span>
                               <span class={`node-status ${node.revoked ? "bad" : "ok"}`}>
                                 {node.revoked ? t("nodes.revoked") : t("nodes.active")}
                               </span>
-                            </button>
+                            </label>
                           )}
                         </For>
                       </Show>
                     </Menu>
                     <button
-                      class="primary compact"
-                      disabled={!selectedNode() || assignmentBusy() || assigned().includes(selectedNode() ?? "")}
-                      onClick={() => void assign()}
+                      class="primary compact tick-button"
+                      disabled={!hasChanges() || assignmentBusy()}
+                      onClick={() => void saveAssignments()}
+                      aria-label={t("subscription.saveAssignment")}
+                      title={t("subscription.saveAssignment")}
                     >
-                      <Icon name="link" size={15} /> {t("subscription.assign")}
+                      <Show when={assignmentBusy()} fallback={<Icon name="check" size={16} />}>
+                        <span class="spinner" />
+                      </Show>
                     </button>
                   </div>
                 </div>
@@ -379,6 +406,7 @@ export function SubscriptionModal(props: {
             </>
           )}
         </Show>
+        </div>
       </div>
     </div>
     <Show when={selectedAction()}>

@@ -1,8 +1,9 @@
-import { Show } from "solid-js";
+import { Show, onCleanup, onMount } from "solid-js";
 import type { Confirm } from "../types";
 import type { RealtimeMode } from "../realtime";
 import { Icon } from "./Icon";
 import { num, t } from "../i18n";
+import { isTopModal, modalDepth, newModalId, registerModal } from "../modalStack";
 
 export function Loading(props: { label?: string; rows?: number }) {
   return (
@@ -83,21 +84,75 @@ export function ConfirmDialog(props: {
   onConfirm: () => void;
   onCancel: () => void;
 }) {
+  const id = newModalId("confirm");
+  const danger = () => props.confirm.danger === "danger";
+
+  onMount(() => {
+    const unregister = registerModal(id);
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && isTopModal(id)) props.onCancel();
+    };
+    document.addEventListener("keydown", onKey);
+    onCleanup(() => {
+      document.removeEventListener("keydown", onKey);
+      unregister();
+    });
+  });
+
   return (
-    <div class="modal-backdrop" onClick={(event) => {
-      if (event.target === event.currentTarget) props.onCancel();
-    }}>
-      <div class="modal" role="dialog" aria-modal="true">
-        <div class={`modal-mark modal-${props.confirm.danger}`}>
-          <Icon name={props.confirm.danger === "danger" ? "alert" : "shield"} size={24} />
-        </div>
-        <h2>{props.confirm.title}</h2>
-        <p>{props.confirm.body}</p>
-        <div class="modal-actions">
-          <button class="secondary" onClick={props.onCancel}>{t("common.cancel")}</button>
-          <button class={props.confirm.danger === "danger" ? "danger" : "primary"} onClick={props.onConfirm}>
-            {props.confirm.confirm_label}
-          </button>
+    <div
+      class="modal-backdrop action-backdrop"
+      style={{ "z-index": String(60 + modalDepth(id)) }}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) props.onCancel();
+      }}
+    >
+      <div
+        class={`modal confirm-modal ${danger() ? "danger" : "warning"}`}
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="confirm-modal-title"
+      >
+        <header class="modal-bar">
+          <span class={`modal-bar-icon ${danger() ? "danger" : "warning"}`}>
+            <Icon name={danger() ? "alert" : "shield"} size={22} />
+          </span>
+          <div class="modal-bar-copy">
+            <div class="eyebrow">{t("confirm.eyebrow")}</div>
+            <h2 id="confirm-modal-title">{props.confirm.title}</h2>
+            <p>{props.confirm.body}</p>
+          </div>
+          <div class="modal-bar-actions">
+            <button type="button" class="secondary" onClick={props.onCancel}>
+              {t("common.cancel")}
+            </button>
+            <button
+              type="button"
+              class={danger() ? "danger" : "primary"}
+              onClick={props.onConfirm}
+            >
+              {props.confirm.confirm_label || t("common.confirm")}
+            </button>
+            <button
+              type="button"
+              class="icon-button"
+              onClick={props.onCancel}
+              aria-label={t("common.close")}
+            >
+              <Icon name="x" size={18} />
+            </button>
+          </div>
+        </header>
+        <div class="modal-body">
+          <div class={`confirm-callout ${danger() ? "danger" : "warning"}`}>
+            <span class="confirm-callout-icon">
+              <Icon name={danger() ? "flame" : "shield"} size={20} />
+            </span>
+            <div>
+              <strong>{danger() ? t("confirm.dangerTitle") : t("confirm.reviewTitle")}</strong>
+              <p>{danger() ? t("confirm.dangerBody") : t("confirm.reviewBody")}</p>
+            </div>
+          </div>
         </div>
       </div>
     </div>
