@@ -89,6 +89,40 @@ export interface SubscriptionPage {
   query: string | null;
 }
 
+export type PackageAmount =
+  | { Quota: { gb: number } }
+  | { Roaming: { centi_per_gb: number } };
+
+export interface PackageSnapshot {
+  id: number;
+  terms: {
+    amount: PackageAmount;
+    schedule: unknown;
+    duration_h: number;
+    device_limit: number;
+    priority: number;
+    burnable: boolean;
+  };
+  activated_at: number;
+  expires_at: number;
+  activation_seq: number;
+  remaining_bytes: number;
+  roam_remainder_num: number;
+  burned: boolean;
+  exhausted: boolean;
+}
+
+export interface SubscriptionSnapshot {
+  version: number;
+  id: number;
+  balance_centi: number;
+  last_event_at: number;
+  active_devices: number;
+  next_package_id: number;
+  next_activation_seq: number;
+  packages: PackageSnapshot[];
+}
+
 export interface NodeSummary {
   node_id: string;
   revoked: boolean;

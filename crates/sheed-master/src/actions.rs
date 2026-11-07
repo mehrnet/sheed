@@ -845,11 +845,13 @@ async fn get_subscription(
         .await
         .map_err(store_error)?
         .ok_or_else(|| ActionError::not_found(format!("subscription {id} does not exist")))?;
+    let assignments = state.store.nodes_for(id).await.map_err(store_error)?;
     Ok(json!({
         "subscription_id": id,
         "control_version": persisted.control_version,
         "snapshot": persisted.subscription.snapshot(),
         "summary": subscription_json(&persisted.subscription, persisted.control_version),
+        "assignments": assignments.iter().map(|node| node.to_string()).collect::<Vec<_>>(),
     }))
 }
 

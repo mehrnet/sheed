@@ -123,8 +123,9 @@ export async function listSubscriptions(
 export async function getSubscription(id: number): Promise<{
   subscription_id: number;
   control_version: number;
-  snapshot: unknown;
+  snapshot: import("./types").SubscriptionSnapshot;
   summary: SubscriptionSummary;
+  assignments: string[];
 }> {
   return runAction("subscriptions.get", { subscription_id: id });
 }

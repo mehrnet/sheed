@@ -358,9 +358,10 @@ built into `web/dist` and embedded in the Rust binary).
 4. renders a shared header plus one bottom-nav item per category;
 5. uses one History API route per category (`/`, `/subscriptions`, `/nodes`,
    `/vouchers`, `/access`) and serves the SPA shell for non-API GETs;
-6. keeps listings on the category page; subscription details open in a modal
-   with Overview/Quota/Roaming/Credit/Debit/Burn/Devices/Assign/Unassign tabs,
-   so single-subscription operations stay inside the subscription;
+6. keeps listings on the category page; subscription details open in one
+   scrollable modal with balance, remaining, devices, assigned nodes, package
+   cards, and collapsible details. Balance/devices/package `…` menus open the
+   relevant action form inline, and node assignment uses an icon dropdown;
 7. shows one primary category action (for example Create subscription) and a
    quiet `…` menu for secondary operations;
 8. supports checkbox multi-select with batch actions in the `…` menu (credit,
