@@ -1,13 +1,12 @@
 import { createSignal, Show } from "solid-js";
 import type { ActionSpec, Manifest } from "../types";
 import { Icon } from "../components/Icon";
-import { ActionLauncher, launcherActions } from "../components/ActionLauncher";
 import { ActionModal } from "../components/ActionModal";
-import { t } from "../i18n";
+import { t, tOr } from "../i18n";
 
 export function Access(props: { manifest: Manifest }) {
   const [selectedAction, setSelectedAction] = createSignal<ActionSpec | null>(null);
-  const actions = () => launcherActions(props.manifest, "access");
+  const createAction = () => props.manifest.actions.find((action) => action.id === "access.token.create");
 
   return (
     <div class="stack">
@@ -17,9 +16,17 @@ export function Access(props: { manifest: Manifest }) {
           <h1>{t("nav.access")}</h1>
           <p class="muted">{t("access.subtitle")}</p>
         </div>
+        <div class="page-actions">
+          <Show when={createAction()}>
+            {(action) => (
+              <button class="primary" onClick={() => setSelectedAction(action())}>
+                <Icon name="key-plus" size={16} />
+                {tOr(`actions.${action().id}.title`, action().title)}
+              </button>
+            )}
+          </Show>
+        </div>
       </section>
-
-      <ActionLauncher actions={actions()} onSelect={(action) => setSelectedAction(action)} />
 
       <section class="info-grid">
         <InfoCard icon="key" title={t("access.infoTitle")} body={t("access.infoBody")} />

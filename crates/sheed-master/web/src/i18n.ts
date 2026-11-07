@@ -64,6 +64,9 @@ const en: Record<string, string> = {
   "time.hoursAgo": "{count}h ago",
   "time.daysAgo": "{count}d ago",
   "common.primaryNav": "Primary navigation",
+  "common.moreActions": "More actions",
+  "common.selectAllPage": "Select all on page",
+  "subscriptions.create": "Create subscription",
 
   "connection.live": "Live",
   "connection.polling": "Polling",
@@ -210,6 +213,7 @@ const en: Record<string, string> = {
   "access.hashingTitle": "Scoped and revocable",
   "access.hashingBody": "Tokens belong to a panel user and can be revoked in the database.",
   "category.noActions": "No actions in this category.",
+  "category.actionsHint": "These operations open in a modal on this page.",
 
   "subscription.tabOverview": "Overview",
   "subscription.tabs.quota": "Quota",
@@ -289,6 +293,11 @@ const fa: Record<string, string> = {
   "time.hoursAgo": "{count} ساعت پیش",
   "time.daysAgo": "{count} روز پیش",
   "common.primaryNav": "ناوبری اصلی",
+  "common.moreActions": "اقدامات بیشتر",
+  "common.selectAllPage": "انتخاب همه در این صفحه",
+  "subscriptions.create": "ساخت اشتراک",
+  "actions.subscriptions.create.title": "ساخت اشتراک",
+  "actions.subscriptions.create.description": "یک اشتراک خالی با شناسه تعیین‌شده توسط سیستم بسازید.",
 
   "connection.live": "زنده",
   "connection.polling": "نظرسنجی",
@@ -435,6 +444,7 @@ const fa: Record<string, string> = {
   "access.hashingTitle": "محدود و قابل لغو",
   "access.hashingBody": "توکن‌ها به یک کاربر پنل تعلق دارند و در پایگاه داده قابل لغو هستند.",
   "category.noActions": "عملیاتی در این دسته وجود ندارد.",
+  "category.actionsHint": "این عملیات در همان صفحه به صورت مودال باز می‌شوند.",
 
   "subscription.tabOverview": "نمای کلی",
   "subscription.tabs.quota": "حجم",

@@ -177,6 +177,15 @@ pub fn specs() -> Vec<ActionSpec> {
         )
         .result("The created subscription id."),
         ActionSpec::new(
+            "subscriptions.create",
+            "Create subscription",
+            "Create an empty subscription with a machine-appointed id.",
+            "subscriptions",
+            vec!["subscriptions.write".into()],
+            vec![],
+        )
+        .result("The created subscription id."),
+        ActionSpec::new(
             "subscriptions.activate_quota",
             "Activate quota package",
             "Activate an all-day or windowed prepaid quota package.",
@@ -729,6 +738,7 @@ pub async fn execute(
         "server.status" => server_status(state, now).await,
         "subscriptions.list" => list_subscriptions(state, input).await,
         "subscriptions.get" => get_subscription(state, input).await,
+        "subscriptions.create" => create(state, now).await,
         "subscriptions.create_empty" => create_empty(state, input, now).await,
         "subscriptions.activate_quota" => activate(state, input, now, quota_package(input)?).await,
         "subscriptions.activate_roaming" => {
@@ -841,6 +851,20 @@ async fn get_subscription(
         "snapshot": persisted.subscription.snapshot(),
         "summary": subscription_json(&persisted.subscription, persisted.control_version),
     }))
+}
+
+async fn create(state: &ApiState, now: u64) -> Result<Value, ActionError> {
+    let id = state
+        .store
+        .next_subscription_id()
+        .await
+        .map_err(store_error)?;
+    state
+        .store
+        .insert_subscription(&Subscription::new(id), 1, now)
+        .await
+        .map_err(store_error)?;
+    Ok(json!({ "subscription_id": id, "created": true }))
 }
 
 async fn create_empty(

@@ -502,6 +502,14 @@ impl PgStore {
         })
     }
 
+    /// Allocate the next machine-appointed subscription id.
+    pub async fn next_subscription_id(&self) -> Result<u64, StoreError> {
+        let id: i64 = sqlx::query_scalar("SELECT nextval('subscription_id_seq')")
+            .fetch_one(&self.pool)
+            .await?;
+        u64_from_i64(id)
+    }
+
     /// Insert a new subscription without overwriting an existing row.
     pub async fn insert_subscription(
         &self,

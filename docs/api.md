@@ -200,7 +200,8 @@ Infrastructure identifiers (`node_id`) are machine-appointed ULIDs: 26-character
 | `server.status` | `system.read` | — | Lifecycle, DB reachability, counts, version. Safe. |
 | `subscriptions.list` | `subscriptions.read` | `query`, `limit` (default 50, 1–1000), `cursor` | Search by id and keyset-paginate. Returns `subscriptions`, `total`, and `next_cursor`. Safe. |
 | `subscriptions.get` | `subscriptions.read` | `subscription_id` | Full persisted snapshot plus summary. Safe. |
-| `subscriptions.create_empty` | `subscriptions.write` | `subscription_id` | Fails with `409` if it already exists. |
+| `subscriptions.create` | `subscriptions.write` | — | Creates an empty subscription with the next machine-appointed id. |
+| `subscriptions.create_empty` | `subscriptions.write` | `subscription_id` | Compatibility/import path; fails with `409` if it already exists. |
 | `subscriptions.activate_quota` | `subscriptions.write` | `subscription_id`, `gb`, `duration_h` (default 720), `priority` (default 10), `device_limit` (default 0), `burnable` (default false), `schedule` (advanced JSON) | `priority` `0` is highest. |
 | `subscriptions.activate_roaming` | `subscriptions.write` | `subscription_id`, `centi_per_gb`, `duration_h`, `priority`, `device_limit`, `burnable`, `schedule` (advanced JSON) | Drains the shared balance. |
 | `subscriptions.credit` | `subscriptions.write` | `subscription_id`, `centi` (≥1), `note` | Adds balance. |
@@ -298,7 +299,7 @@ sheed -C /tmp/sheed1 show subscriptions.credit
 sheed -C /tmp/sheed1 manifest
 
 # Typed fields are parsed from the manifest.
-sheed -C /tmp/sheed1 run subscriptions.create_empty --field subscription_id=1 --yes
+sheed -C /tmp/sheed1 run subscriptions.create --yes
 sheed -C /tmp/sheed1 run subscriptions.credit \
   --field subscription_id=1 --field centi=500 --yes
 
@@ -357,14 +358,17 @@ built into `web/dist` and embedded in the Rust binary).
 4. renders a shared header plus one bottom-nav item per category;
 5. uses one History API route per category (`/`, `/subscriptions`, `/nodes`,
    `/vouchers`, `/access`) and serves the SPA shell for non-API GETs;
-6. keeps listings and action launchers on the category page; subscription
-   details open in a modal with Overview/Credit/Debit/Quota/Roaming/Devices/
-   Assign/Burn tabs, so single-subscription operations stay in one place;
-7. supports checkbox multi-select with a batch toolbar (credit, debit, quota,
-   roaming, devices, assign, unassign) for up to 1,000 selected subscriptions;
-8. renders field types, choices, defaults, advanced sections, and confirmation
+6. keeps listings on the category page; subscription details open in a modal
+   with Overview/Quota/Roaming/Credit/Debit/Burn/Devices/Assign/Unassign tabs,
+   so single-subscription operations stay inside the subscription;
+7. shows one primary category action (for example Create subscription) and a
+   quiet `…` menu for secondary operations;
+8. supports checkbox multi-select with batch actions in the `…` menu (credit,
+   debit, quota, roaming, devices, assign, unassign) for up to 1,000 selected
+   subscriptions;
+9. renders field types, choices, defaults, advanced sections, and confirmation
    panels from the manifest;
-9. posts to each action's manifest-provided `path`.
+10. posts to each action's manifest-provided `path`.
 
 It never embeds a hardcoded action list. Data loads throw on failure and clear
 old data instead of showing mock or stale values. If the token expires, it

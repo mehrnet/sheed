@@ -16,6 +16,7 @@ interface Detail {
 const INTERNAL = new Set([
   "subscriptions.list",
   "subscriptions.get",
+  "subscriptions.create",
   "subscriptions.create_empty",
 ]);
 

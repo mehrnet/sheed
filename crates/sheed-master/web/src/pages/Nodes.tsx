@@ -2,10 +2,10 @@ import { createEffect, createSignal, For, on, onMount, Show } from "solid-js";
 import { errorMessage, runAction } from "../api";
 import type { ActionSpec, Manifest, NodeSummary } from "../types";
 import { Icon } from "../components/Icon";
-import { ActionLauncher, launcherActions } from "../components/ActionLauncher";
+import { Menu } from "../components/Menu";
 import { ActionModal } from "../components/ActionModal";
 import { ErrorPanel, Loading, relative } from "../components/ui";
-import { dateTime, num, t } from "../i18n";
+import { dateTime, num, t, tOr } from "../i18n";
 
 export function Nodes(props: { manifest: Manifest; refresh: number }) {
   const [nodes, setNodes] = createSignal<NodeSummary[]>([]);
@@ -14,7 +14,8 @@ export function Nodes(props: { manifest: Manifest; refresh: number }) {
   const [selectedAction, setSelectedAction] = createSignal<ActionSpec | null>(null);
   const [initial, setInitial] = createSignal<Record<string, unknown> | undefined>();
 
-  const actions = () => launcherActions(props.manifest, "nodes");
+  const provisionAction = () => props.manifest.actions.find((action) => action.id === "nodes.provision");
+  const drainAction = () => props.manifest.actions.find((action) => action.id === "nodes.drain");
   const revokeAction = () => props.manifest.actions.find((action) => action.id === "nodes.revoke");
 
   async function load() {
@@ -59,10 +60,31 @@ export function Nodes(props: { manifest: Manifest; refresh: number }) {
           <h1>{t("nav.nodes")}</h1>
           <p class="muted">{t("nodes.subtitle")}</p>
         </div>
-        <span class="count-pill">{num(nodes().length)} {t("nav.nodes")}</span>
+        <div class="page-actions">
+          <Show when={provisionAction()}>
+            {(action) => (
+              <button class="primary" onClick={() => openAction(action())}>
+                <Icon name="server-plus" size={16} />
+                {tOr(`actions.${action().id}.title`, action().title)}
+              </button>
+            )}
+          </Show>
+          <Menu title={t("common.moreActions")}>
+            <Show when={drainAction()}>
+              {(action) => (
+                <button class="menu-item danger" onClick={() => openAction(action())}>
+                  <Icon name="power" size={15} />
+                  {tOr(`actions.${action().id}.title`, action().title)}
+                </button>
+              )}
+            </Show>
+            <div class="menu-separator" />
+            <button class="menu-item" onClick={() => void load()}>
+              <Icon name="refresh" size={15} /> {t("common.refresh")}
+            </button>
+          </Menu>
+        </div>
       </section>
-
-      <ActionLauncher actions={actions()} onSelect={(action) => openAction(action)} />
 
       <Show when={error()}>
         <ErrorPanel message={error()!} retry={() => void load()} />

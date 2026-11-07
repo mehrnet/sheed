@@ -503,3 +503,23 @@ async fn batch_credit_debit_and_errors(pool: sqlx::PgPool) {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
 }
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn create_subscription_allocates_machine_ids(pool: sqlx::PgPool) {
+    let app = router(state(pool.clone()));
+    let token = seed_owner(&pool).await;
+
+    let (status, first) = action(&app, &token, "subscriptions.create", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let first_id = first["subscription_id"].as_u64().unwrap();
+    assert_eq!(first["created"], true);
+
+    let (status, second) = action(&app, &token, "subscriptions.create", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    let second_id = second["subscription_id"].as_u64().unwrap();
+    assert_ne!(first_id, second_id);
+
+    let (status, list) = action(&app, &token, "subscriptions.list", json!({ "limit": 10 })).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    assert_eq!(list["total"], 2);
+}

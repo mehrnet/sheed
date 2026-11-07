@@ -2,11 +2,11 @@ import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from "s
 import { errorMessage, listSubscriptions } from "../api";
 import type { ActionSpec, Manifest, SubscriptionSummary } from "../types";
 import { Icon } from "../components/Icon";
-import { ActionLauncher, launcherActions } from "../components/ActionLauncher";
+import { Menu } from "../components/Menu";
 import { ActionModal } from "../components/ActionModal";
 import { SubscriptionModal } from "../components/SubscriptionModal";
 import { ErrorPanel, Loading, bytes, centi, relative } from "../components/ui";
-import { num, t } from "../i18n";
+import { num, t, tOr } from "../i18n";
 
 const BATCH_BUTTONS: Array<{ id: string; icon: string; label: string }> = [
   { id: "subscriptions.batch_credit", icon: "wallet", label: "bulk.credit" },
@@ -34,7 +34,8 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
   const [selected, setSelected] = createSignal<Set<number>>(new Set());
   let searchTimer: number | undefined;
 
-  const actions = () => launcherActions(props.manifest, "subscriptions");
+  const createAction = () =>
+    props.manifest.actions.find((action) => action.id === "subscriptions.create");
   const batchActions = () =>
     BATCH_BUTTONS.flatMap((button) => {
       const action = props.manifest.actions.find((candidate) => candidate.id === button.id);
@@ -151,10 +152,41 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
           <h1>{t("subscriptions.title")}</h1>
           <p class="muted">{t("subscriptions.subtitle")}</p>
         </div>
-        <span class="count-pill">{num(total())} {t("common.total")}</span>
+        <div class="page-actions">
+          <Show when={createAction()}>
+            {(action) => (
+              <button class="primary" onClick={() => openAction(action())}>
+                <Icon name="user-plus" size={16} />
+                {tOr(`actions.${action().id}.title`, action().title)}
+              </button>
+            )}
+          </Show>
+          <Menu badge={selectedCount()} title={t("common.moreActions")}>
+            <Show when={selectedCount() > 0}>
+              <div class="menu-label">{t("bulk.title")} ({num(selectedCount())})</div>
+              <For each={batchActions()}>
+                {(button) => (
+                  <button class="menu-item" onClick={() => openBatch(button.action)}>
+                    <Icon name={button.icon} size={15} />
+                    {t(button.label)}
+                  </button>
+                )}
+              </For>
+              <div class="menu-separator" />
+              <button class="menu-item" onClick={() => setSelected(new Set<number>())}>
+                <Icon name="x" size={15} /> {t("bulk.clear")}
+              </button>
+              <div class="menu-separator" />
+            </Show>
+            <button class="menu-item" onClick={toggleAll}>
+              <Icon name="check" size={15} /> {t("common.selectAllPage")}
+            </button>
+            <button class="menu-item" onClick={() => void load(cursor())}>
+              <Icon name="refresh" size={15} /> {t("common.refresh")}
+            </button>
+          </Menu>
+        </div>
       </section>
-
-      <ActionLauncher actions={actions()} onSelect={(action) => openAction(action)} />
 
       <section class="toolbar card">
         <label class="search-field">
@@ -180,34 +212,16 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
               </For>
             </select>
           </label>
-          <span class="muted">{num(total())} {t("common.total")}</span>
+          <span class="muted">
+            {selectedCount() > 0
+              ? t("bulk.selected", { count: num(selectedCount()) })
+              : `${num(total())} ${t("common.total")}`}
+          </span>
           <button class="icon-button" onClick={() => void load(cursor())} aria-label={t("common.refresh")} title={t("common.refresh")}>
             <Icon name="refresh" size={17} />
           </button>
         </div>
       </section>
-
-      <Show when={selectedCount() > 0}>
-        <section class="bulk-bar">
-          <div class="bulk-label">
-            <Icon name="check" size={16} />
-            {t("bulk.selected", { count: num(selectedCount()) })}
-          </div>
-          <div class="bulk-actions">
-            <For each={batchActions()}>
-              {(button) => (
-                <button class="bulk-action" onClick={() => openBatch(button.action)}>
-                  <Icon name={button.icon} size={15} />
-                  {t(button.label)}
-                </button>
-              )}
-            </For>
-          </div>
-          <button class="icon-button" onClick={() => setSelected(new Set<number>())} title={t("bulk.clear")} aria-label={t("bulk.clear")}>
-            <Icon name="x" size={16} />
-          </button>
-        </section>
-      </Show>
 
       <Show when={error()}>
         <ErrorPanel message={error()!} retry={() => void load(cursor())} />
@@ -322,7 +336,13 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
             onClose={() => setSelectedAction(null)}
             onExecuted={() => {
               setSelected(new Set<number>());
-              void load(cursor());
+              if (action().id === "subscriptions.create") {
+                setStack([]);
+                setQuery("");
+                void load(null);
+              } else {
+                void load(cursor());
+              }
             }}
           />
         )}
