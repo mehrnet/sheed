@@ -132,6 +132,28 @@ async fn setup_manifest_and_core_actions(pool: sqlx::PgPool) {
     assert_eq!(manifest.principal.role, "owner");
     assert_eq!(manifest.principal.permissions, vec!["*"]);
 
+    // The navigation contract is generated from the action registry, not a
+    // second hand-maintained list.
+    for item in &manifest.navigation {
+        let expected: Vec<_> = manifest
+            .actions
+            .iter()
+            .filter(|action| action.category == item.id)
+            .map(|action| action.id.clone())
+            .collect();
+        assert_eq!(item.actions, expected, "navigation `{}` drifted", item.id);
+    }
+    for action in &manifest.actions {
+        assert!(
+            manifest
+                .navigation
+                .iter()
+                .any(|item| item.id == action.category),
+            "action `{}` has no navigation category",
+            action.id
+        );
+    }
+
     let (status, value) = action(
         &app,
         &token,

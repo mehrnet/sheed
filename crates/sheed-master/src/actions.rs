@@ -746,65 +746,50 @@ pub fn manifest(principal: &Principal, now: u64) -> Manifest {
             label: "Overview".into(),
             icon: "dashboard".into(),
             order: 0,
-            actions: vec!["server.status".into()],
+            actions: Vec::new(),
         },
         NavItem {
             id: "subscriptions".into(),
             label: "Subscriptions".into(),
             icon: "users".into(),
             order: 10,
-            actions: vec![
-                "subscriptions.list".into(),
-                "subscriptions.get".into(),
-                "subscriptions.create_empty".into(),
-                "subscriptions.activate_quota".into(),
-                "subscriptions.activate_roaming".into(),
-                "subscriptions.credit".into(),
-                "subscriptions.burn".into(),
-                "subscriptions.set_devices".into(),
-                "subscriptions.assign".into(),
-                "subscriptions.unassign".into(),
-            ],
+            actions: Vec::new(),
         },
         NavItem {
             id: "vouchers".into(),
             label: "Vouchers".into(),
             icon: "ticket".into(),
             order: 20,
-            actions: vec!["vouchers.redeem".into()],
+            actions: Vec::new(),
         },
         NavItem {
             id: "nodes".into(),
             label: "Nodes".into(),
             icon: "server".into(),
             order: 30,
-            actions: vec![
-                "nodes.list".into(),
-                "nodes.provision".into(),
-                "nodes.sync".into(),
-                "nodes.revoke".into(),
-                "nodes.drain".into(),
-            ],
+            actions: Vec::new(),
         },
         NavItem {
             id: "jobs".into(),
             label: "Jobs".into(),
             icon: "activity".into(),
             order: 35,
-            actions: vec!["jobs.list".into(), "jobs.get".into(), "jobs.replay".into()],
+            actions: Vec::new(),
         },
         NavItem {
             id: "access".into(),
             label: "Access".into(),
             icon: "key".into(),
             order: 40,
-            actions: vec!["access.token.create".into()],
+            actions: Vec::new(),
         },
     ];
-    let visible: std::collections::BTreeSet<&str> =
-        actions.iter().map(|action| action.id.as_str()).collect();
     for item in &mut navigation {
-        item.actions.retain(|id| visible.contains(id.as_str()));
+        item.actions = actions
+            .iter()
+            .filter(|action| action.category == item.id)
+            .map(|action| action.id.clone())
+            .collect();
     }
     navigation.retain(|item| !item.actions.is_empty());
 
