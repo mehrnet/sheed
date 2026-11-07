@@ -1204,3 +1204,16 @@ body.modal-open .toast { bottom: auto; top: 16px; }
   background: var(--bg-soft); color: var(--muted); font-size: 10.5px;
 }
 .job-lifecycle-meta .job-kind { color: var(--text); font-size: 11px; }
+
+/* lifecycle failure banner */
+.flow-failure {
+  display: flex; align-items: flex-start; gap: 9px; padding: 10px;
+  border: 1px solid rgba(255,107,107,.35); border-radius: 10px;
+  background: var(--danger-soft);
+}
+.flow-failure-icon {
+  width: 30px; height: 30px; display: grid; place-items: center; flex: none;
+  border-radius: 8px; color: var(--danger); background: rgba(255,107,107,.12);
+}
+.flow-failure strong { display: block; color: var(--danger); font-size: 12px; }
+.flow-failure p { color: var(--muted); font-size: 11px; margin-top: 2px; }

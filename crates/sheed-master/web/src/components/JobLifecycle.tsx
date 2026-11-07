@@ -3,8 +3,14 @@ import { errorMessage, runAction } from "../api";
 import type { Job, JobLog, Manifest } from "../types";
 import { Icon } from "./Icon";
 import { ErrorPanel, Loading } from "./ui";
-import { JsonView } from "./JsonView";
-import { FlowGraph, duration, type FlowEdge, type FlowNode, type FlowStatus } from "./FlowGraph";
+import {
+  FlowGraph,
+  duration,
+  type FlowEdge,
+  type FlowMetric,
+  type FlowNode,
+  type FlowStatus,
+} from "./FlowGraph";
 import { num, t, tOr } from "../i18n";
 import { showToast } from "../toast";
 
@@ -22,9 +28,25 @@ export function JobLifecycle(props: {
   const replayAction = () => props.manifest.actions.find((action) => action.id === "jobs.replay");
   const lifecycleNodes = createMemo<FlowNode[]>(() => {
     const entries = logs();
+    const currentJob = job();
     return entries.map((entry, index) => {
       const previous = index > 0 ? entries[index - 1] : null;
       const key = logFlowKey(entry.message);
+      const details: Record<string, unknown> = {};
+      let metrics: FlowMetric[] | undefined;
+      if (entry.message === "Job queued" && currentJob) {
+        if (entry.context) details.context = entry.context;
+        details.payload = currentJob.payload;
+        metrics = payloadMetrics(currentJob.payload);
+      } else if (entry.message === "Job applied" && currentJob) {
+        if (currentJob.result !== null) details.result = currentJob.result;
+        metrics = resultMetrics(currentJob.result);
+      } else if (entry.message === "Job failed" && currentJob?.error) {
+        details.error = currentJob.error;
+        metrics = [{ label: t("jobs.failed"), value: currentJob.error, tone: "danger" }];
+      } else if (entry.context) {
+        details.context = entry.context;
+      }
       return {
         id: `log-${entry.log_id}`,
         title: key ? tOr(key, entry.message) : entry.message,
@@ -34,7 +56,8 @@ export function JobLifecycle(props: {
         duration_secs: previous
           ? Math.max(0, entry.created_at - previous.created_at)
           : null,
-        details: entry.context ?? undefined,
+        details: Object.keys(details).length > 0 ? details : undefined,
+        metrics,
         column: index,
         row: 0,
       };
@@ -48,20 +71,6 @@ export function JobLifecycle(props: {
       to: node.id,
       status: node.status,
     }));
-  });
-  const jobData = createMemo(() => {
-    const current = job();
-    if (!current) return {};
-    const payload = asRecord(current.payload);
-    const result = asRecord(current.result);
-    const outcome: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(result)) {
-      if (key in payload && JSON.stringify(payload[key]) === JSON.stringify(value)) continue;
-      outcome[key] = value;
-    }
-    const data: Record<string, unknown> = { input: payload };
-    if (Object.keys(outcome).length > 0) data.outcome = outcome;
-    return data;
   });
   const totalSeconds = () => {
     const current = job();
@@ -179,6 +188,18 @@ export function JobLifecycle(props: {
               {(message) => <div class="inline-error job-error">{message()}</div>}
             </Show>
 
+            <Show when={current().error}>
+              {(message) => (
+                <div class="flow-failure" role="alert">
+                  <span class="flow-failure-icon"><Icon name="alert" size={17} /></span>
+                  <div>
+                    <strong>{t("jobs.failed")}</strong>
+                    <p>{message()}</p>
+                  </div>
+                </div>
+              )}
+            </Show>
+
             <section class="job-log-section">
               <div class="job-log-head">
                 <h3>{t("jobs.transitions")}</h3>
@@ -199,12 +220,49 @@ export function JobLifecycle(props: {
               </Show>
             </section>
 
-            <JsonView value={jobData()} label={t("jobs.data")} />
           </>
         )}
       </Show>
     </section>
   );
+}
+
+function payloadMetrics(payload: unknown): FlowMetric[] | undefined {
+  const data = asRecord(payload);
+  const metrics: FlowMetric[] = [];
+  if (typeof data.subscription_id === "number") {
+    metrics.push({ label: t("subscription.title"), value: `#${data.subscription_id}` });
+  }
+  if (Array.isArray(data.node_ids)) {
+    metrics.push({ label: t("subscription.assignedNodes"), value: String(data.node_ids.length) });
+  }
+  if (typeof data.node_id === "string") {
+    metrics.push({ label: t("nodes.colNode"), value: shortId(data.node_id) });
+  }
+  return metrics.length > 0 ? metrics : undefined;
+}
+
+function resultMetrics(result: unknown): FlowMetric[] | undefined {
+  const data = asRecord(result);
+  const metrics: FlowMetric[] = [];
+  if (Array.isArray(data.added)) {
+    metrics.push({ label: t("routing.added"), value: String(data.added.length), tone: "ok" });
+  }
+  if (Array.isArray(data.removed)) {
+    metrics.push({ label: t("routing.removed"), value: String(data.removed.length) });
+  }
+  if (typeof data.notified === "boolean") {
+    metrics.push({
+      label: t("routing.notified"),
+      value: data.notified ? t("json.yes") : t("json.no"),
+      tone: data.notified ? "ok" : "warn",
+    });
+  }
+  return metrics.length > 0 ? metrics : undefined;
+}
+
+function shortId(value: string): string {
+  return value.length > 12 ? `${value.slice(0, 8)}…${value.slice(-3)}` : value;
 }
 
 function asRecord(value: unknown): Record<string, unknown> {

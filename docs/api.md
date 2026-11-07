@@ -304,8 +304,8 @@ sync re-sends every assignment and snapshot to the node.
 The web shell has no separate Jobs page. Job logs are part of the **Logs**
 journal; opening a job log, or an action log whose result contains a job id,
 shows the full job lifecycle as an interactive flow graph with per-step time,
-duration, status, a hover summary popover, a click-through detail modal,
-payload/result, and a Replay button.
+duration, status, node metrics, a hover summary popover, a click-through detail
+modal carrying payload/result/error, and a Replay button.
 The overview page still shows pending/failed counts.
 
 ### 4.5 Previews
@@ -483,7 +483,8 @@ built into `web/dist` and embedded in the Rust binary).
 14. shows a Logs page over the unified journal with source/level filters,
     search, counts, and a structured context modal;
 15. opens the related job lifecycle inline when a job log or a job-producing
-    action log is opened, including payload/result, logs, and Replay;
+    action log is opened, including node metrics, per-step payload/result/error
+    details, and Replay;
 16. offers Preview for manifest actions marked `previewable`, rendering the
     dry-run summary, description, changes, and warnings before execution;
 17. renders log contexts, job payloads/results, and subscription snapshots with
