@@ -118,7 +118,6 @@ export function ConfirmDialog(props: {
             <Icon name={danger() ? "alert" : "shield"} size={22} />
           </span>
           <div class="modal-bar-copy">
-            <div class="eyebrow">{t("confirm.eyebrow")}</div>
             <h2 id="confirm-modal-title">{props.confirm.title}</h2>
             <p>{props.confirm.body}</p>
           </div>

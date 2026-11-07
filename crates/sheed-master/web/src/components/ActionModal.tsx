@@ -19,6 +19,7 @@ export function ActionModal(props: {
   const [formState, setFormState] = createSignal({
     loading: false,
     pending: false,
+    previewing: false,
     hasResult: false,
   });
   const runLabel = () =>
@@ -27,7 +28,7 @@ export function ActionModal(props: {
           `actions.${props.action.id}.confirmLabel`,
           props.action.confirm.confirm_label || t("action.run"),
         )
-      : t("action.run");
+      : tOr(`actions.${props.action.id}.title`, props.action.title);
 
   onMount(() => {
     const unregister = registerModal(id);
@@ -53,17 +54,47 @@ export function ActionModal(props: {
         <header class="modal-bar">
           <span class="modal-bar-icon"><Icon name={actionIcon(props.action.id)} size={22} /></span>
           <div class="modal-bar-copy">
-            <div class="eyebrow">{t("action.eyebrow")}</div>
             <h2 id="action-modal-title">{tOr(`actions.${props.action.id}.title`, props.action.title)}</h2>
             <p>{tOr(`actions.${props.action.id}.description`, props.action.description)}</p>
           </div>
           <div class="modal-bar-actions">
             <Show when={!formState().hasResult}>
+              <Show when={props.action.previewable}>
+                <button
+                  type="submit"
+                  form={formId}
+                  name="intent"
+                  value="preview"
+                  class="secondary"
+                  disabled={
+                    formState().loading ||
+                    formState().pending ||
+                    formState().previewing
+                  }
+                >
+                  <Show
+                    when={formState().previewing}
+                    fallback={
+                      <>
+                        <Icon name="eye" size={16} /> {t("preview.button")}
+                      </>
+                    }
+                  >
+                    <span class="spinner" /> {t("preview.running")}
+                  </Show>
+                </button>
+              </Show>
               <button
                 type="submit"
                 form={formId}
+                name="intent"
+                value="run"
                 class={props.action.danger === "danger" ? "danger" : "primary"}
-                disabled={formState().loading || formState().pending}
+                disabled={
+                  formState().loading ||
+                  formState().pending ||
+                  formState().previewing
+                }
               >
                 <Show
                   when={formState().loading}

@@ -11,7 +11,9 @@ use sheed_api::{
 };
 use sheed_billing::{Amount, Package, Schedule, Subscription};
 use sheed_control::DrainReason;
-use sheed_store::{Job, JobLog, PersistedSubscription, RedeemOutcome, RedeemTarget, StoreError};
+use sheed_store::{
+    Job, JobLog, JournalEntry, PersistedSubscription, RedeemOutcome, RedeemTarget, StoreError,
+};
 
 use crate::api::ApiState;
 
@@ -128,7 +130,7 @@ fn build_package(input: &Map<String, Value>, amount: Amount) -> Result<Package, 
 }
 
 pub fn specs() -> Vec<ActionSpec> {
-    vec![
+    let mut specs = vec![
         ActionSpec::new(
             "server.status",
             "Server status",
@@ -190,6 +192,41 @@ pub fn specs() -> Vec<ActionSpec> {
             ],
         )
         .result("The replayed job."),
+        ActionSpec::new(
+            "journal.list",
+            "List journal",
+            "Read the unified action, job, schedule, backup, and system journal.",
+            "logs",
+            vec!["system.read".into()],
+            vec![
+                Field::new("source", "Source", FieldKind::Select)
+                    .choices([
+                        ("all", "All"),
+                        ("job", "Jobs"),
+                        ("action", "Actions"),
+                        ("schedule", "Schedules"),
+                        ("backup", "Backups"),
+                        ("system", "System"),
+                    ])
+                    .default_value("all"),
+                Field::new("level", "Level", FieldKind::Select)
+                    .choices([
+                        ("all", "All"),
+                        ("info", "Info"),
+                        ("warn", "Warn"),
+                        ("error", "Error"),
+                    ])
+                    .default_value("all"),
+                Field::new("query", "Search", FieldKind::String),
+                Field::new("limit", "Limit", FieldKind::Integer)
+                    .default_value(100)
+                    .min(1)
+                    .max(500),
+                Field::new("cursor", "Cursor", FieldKind::Integer).advanced(),
+            ],
+        )
+        .safe()
+        .result("Newest-first journal entries with source/error counts and a next cursor."),
         ActionSpec::new(
             "subscriptions.list",
             "List subscriptions",
@@ -728,7 +765,28 @@ pub fn specs() -> Vec<ActionSpec> {
             .confirm_label("Create token"),
         )
         .danger(DangerLevel::Warning),
-    ]
+    ];
+    for spec in &mut specs {
+        spec.previewable = matches!(
+            spec.id.as_str(),
+            "subscriptions.credit"
+                | "subscriptions.debit"
+                | "subscriptions.activate_quota"
+                | "subscriptions.activate_roaming"
+                | "subscriptions.burn"
+                | "subscriptions.void_package"
+                | "subscriptions.set_devices"
+                | "subscriptions.assign"
+                | "subscriptions.unassign"
+                | "subscriptions.set_assignments"
+                | "nodes.provision"
+                | "nodes.revoke"
+                | "nodes.sync"
+                | "jobs.replay"
+                | "access.token.create"
+        );
+    }
+    specs
 }
 
 pub fn find(action_id: &str) -> Option<ActionSpec> {
@@ -777,6 +835,13 @@ pub fn manifest(principal: &Principal, now: u64) -> Manifest {
             actions: Vec::new(),
         },
         NavItem {
+            id: "logs".into(),
+            label: "Logs".into(),
+            icon: "receipt".into(),
+            order: 38,
+            actions: Vec::new(),
+        },
+        NavItem {
             id: "access".into(),
             label: "Access".into(),
             icon: "key".into(),
@@ -814,6 +879,7 @@ pub async fn execute(
         "jobs.list" => list_jobs(state, input).await,
         "jobs.get" => get_job(state, input).await,
         "jobs.replay" => replay_job(state, principal, input, now).await,
+        "journal.list" => list_journal(state, input).await,
         "subscriptions.list" => list_subscriptions(state, input).await,
         "subscriptions.get" => get_subscription(state, input).await,
         "subscriptions.create" => create(state, now).await,
@@ -852,6 +918,521 @@ pub async fn execute(
             "unknown action `{action_id}`"
         ))),
     }
+}
+
+pub async fn preview(
+    state: &ApiState,
+    action_id: &str,
+    input: &Map<String, Value>,
+    now: u64,
+) -> Result<Value, ActionError> {
+    match action_id {
+        "subscriptions.credit" => preview_balance(state, input, true).await,
+        "subscriptions.debit" => preview_balance(state, input, false).await,
+        "subscriptions.activate_quota" => preview_activate(state, input, now, false).await,
+        "subscriptions.activate_roaming" => preview_activate(state, input, now, true).await,
+        "subscriptions.burn" => preview_burn(state, input, false).await,
+        "subscriptions.void_package" => preview_burn(state, input, true).await,
+        "subscriptions.set_devices" => preview_set_devices(state, input, now).await,
+        "subscriptions.assign" => preview_assign(state, input, true).await,
+        "subscriptions.unassign" => preview_assign(state, input, false).await,
+        "subscriptions.set_assignments" => preview_set_assignments(state, input).await,
+        "nodes.provision" => preview_node_provision(state, input).await,
+        "nodes.revoke" => preview_node_revoke(state, input).await,
+        "nodes.sync" => preview_node_sync(state, input).await,
+        "jobs.replay" => preview_job_replay(state, input).await,
+        "access.token.create" => Ok(preview_token(input)),
+        _ => Err(ActionError::bad_request(format!(
+            "action `{action_id}` does not support preview"
+        ))),
+    }
+}
+
+async fn preview_balance(
+    state: &ApiState,
+    input: &Map<String, Value>,
+    credit: bool,
+) -> Result<Value, ActionError> {
+    let id = get_u64(input, "subscription_id")?;
+    let centi = get_u64(input, "centi")?;
+    let persisted = load_preview_subscription(state, id).await?;
+    let before = persisted.subscription.balance_centi();
+    let mut warnings = Vec::new();
+    let after = if credit {
+        match before.checked_add(centi) {
+            Some(value) => value,
+            None => {
+                warnings.push("Balance overflow; the action will be rejected.".into());
+                before
+            }
+        }
+    } else {
+        match before.checked_sub(centi) {
+            Some(value) => value,
+            None => {
+                warnings.push("Balance is too low; the action will be rejected.".into());
+                before
+            }
+        }
+    };
+    let action_id = if credit {
+        "subscriptions.credit"
+    } else {
+        "subscriptions.debit"
+    };
+    let verb = if credit { "increase" } else { "decrease" };
+    Ok(preview_json(
+        action_id,
+        &format!(
+            "Balance will {verb} by {}; new balance {}.",
+            money(centi),
+            money(after)
+        ),
+        &format!(
+            "Subscription #{id} balance: {} → {}.",
+            money(before),
+            money(after)
+        ),
+        json!([{"field": "balance_centi", "before": before, "after": after}]),
+        warnings,
+        json!({
+            "subscription_id": id,
+            "amount_centi": centi,
+            "note": input.get("note").cloned().unwrap_or(Value::Null),
+        }),
+    ))
+}
+
+async fn preview_activate(
+    state: &ApiState,
+    input: &Map<String, Value>,
+    now: u64,
+    roaming: bool,
+) -> Result<Value, ActionError> {
+    let id = get_u64(input, "subscription_id")?;
+    let package = if roaming {
+        roaming_package(input)?
+    } else {
+        quota_package(input)?
+    };
+    package.validate().map_err(billing_action_error)?;
+    let persisted = load_preview_subscription(state, id).await?;
+    let snapshot = persisted.subscription.snapshot();
+    let next_id = snapshot.next_package_id;
+    let expires_at = now.saturating_add(u64::from(package.duration_h) * 3600);
+    let kind = if roaming {
+        "roaming pass"
+    } else {
+        "quota package"
+    };
+    let action_id = if roaming {
+        "subscriptions.activate_roaming"
+    } else {
+        "subscriptions.activate_quota"
+    };
+    Ok(preview_json(
+        action_id,
+        &format!("A new {kind} will be activated as package #{next_id}."),
+        &format!(
+            "Subscription #{id} will have {} package(s) after activation.",
+            snapshot.packages.len() + 1
+        ),
+        json!([{
+            "field": "packages",
+            "before": snapshot.packages.len(),
+            "after": snapshot.packages.len() + 1,
+        }]),
+        Vec::new(),
+        json!({
+            "subscription_id": id,
+            "package_id": next_id,
+            "terms": package,
+            "expires_at": expires_at,
+        }),
+    ))
+}
+
+async fn preview_burn(
+    state: &ApiState,
+    input: &Map<String, Value>,
+    void: bool,
+) -> Result<Value, ActionError> {
+    let id = get_u64(input, "subscription_id")?;
+    let package_id = get_u64(input, "package_id")?;
+    let persisted = load_preview_subscription(state, id).await?;
+    let package = persisted.subscription.package(package_id).ok_or_else(|| {
+        ActionError::not_found(format!(
+            "package {package_id} on subscription {id} does not exist"
+        ))
+    })?;
+    let mut warnings = Vec::new();
+    if package.burned() || package.exhausted() {
+        warnings.push("Package is already spent; the action will be rejected.".into());
+    }
+    if !void && !package.terms().burnable {
+        warnings.push("Package is not burnable; the action will be rejected.".into());
+    }
+    let action_id = if void {
+        "subscriptions.void_package"
+    } else {
+        "subscriptions.burn"
+    };
+    Ok(preview_json(
+        action_id,
+        &format!("Package #{package_id} will be marked spent."),
+        "Remaining quota or budget will be forfeited.",
+        json!([
+            {"field": "burned", "before": package.burned(), "after": true},
+            {"field": "remaining_bytes", "before": package.remaining_bytes(), "after": 0},
+        ]),
+        warnings,
+        json!({
+            "subscription_id": id,
+            "package_id": package_id,
+            "remaining_bytes": package.remaining_bytes(),
+            "burnable": package.terms().burnable,
+        }),
+    ))
+}
+
+async fn preview_set_devices(
+    state: &ApiState,
+    input: &Map<String, Value>,
+    now: u64,
+) -> Result<Value, ActionError> {
+    let id = get_u64(input, "subscription_id")?;
+    let devices = u32::try_from(get_u64(input, "devices")?)
+        .map_err(|_| ActionError::bad_request("devices is too large"))?;
+    let persisted = load_preview_subscription(state, id).await?;
+    let before = persisted.subscription.active_devices();
+    let balance = persisted.subscription.balance_centi();
+    let eligible = |value: u32| {
+        persisted
+            .subscription
+            .packages()
+            .iter()
+            .filter(|package| package.is_eligible(now, balance, value))
+            .count()
+    };
+    let before_eligible = eligible(before);
+    let after_eligible = eligible(devices);
+    let mut warnings = Vec::new();
+    if after_eligible < before_eligible {
+        warnings.push(format!(
+            "{} package(s) may become ineligible.",
+            before_eligible - after_eligible
+        ));
+    }
+    Ok(preview_json(
+        "subscriptions.set_devices",
+        &format!("Active devices will change from {before} to {devices}."),
+        &format!("{after_eligible} package(s) will be eligible with the new device count."),
+        json!([
+            {"field": "active_devices", "before": before, "after": devices},
+            {"field": "eligible_packages", "before": before_eligible, "after": after_eligible},
+        ]),
+        warnings,
+        json!({"subscription_id": id, "devices": devices}),
+    ))
+}
+
+async fn preview_assign(
+    state: &ApiState,
+    input: &Map<String, Value>,
+    assign: bool,
+) -> Result<Value, ActionError> {
+    let node_id = get_id(input, "node_id")?;
+    let subscription_id = get_u64(input, "subscription_id")?;
+    let _ = load_preview_subscription(state, subscription_id).await?;
+    if state
+        .store
+        .node_revoked(node_id)
+        .await
+        .map_err(store_error)?
+        .is_none()
+    {
+        return Err(ActionError::not_found(format!(
+            "node {node_id} does not exist"
+        )));
+    }
+    let current = state
+        .store
+        .nodes_for(subscription_id)
+        .await
+        .map_err(store_error)?;
+    let is_assigned = current.contains(&node_id);
+    let mut warnings = Vec::new();
+    if assign && is_assigned {
+        warnings.push("Already assigned to this node.".into());
+    }
+    if !assign && !is_assigned {
+        warnings.push("Not assigned to this node.".into());
+    }
+    let mut after: Vec<String> = current.iter().map(ToString::to_string).collect();
+    if assign && !is_assigned {
+        after.push(node_id.to_string());
+        after.sort();
+    }
+    if !assign && is_assigned {
+        let target = node_id.to_string();
+        after.retain(|id| id != &target);
+    }
+    let action_id = if assign {
+        "subscriptions.assign"
+    } else {
+        "subscriptions.unassign"
+    };
+    let verb = if assign {
+        "be assigned to"
+    } else {
+        "be unassigned from"
+    };
+    Ok(preview_json(
+        action_id,
+        &format!("Subscription #{subscription_id} will {verb} node {node_id}."),
+        &format!("Current assignments: {}.", current.len()),
+        json!([{
+            "field": "assignments",
+            "before": current.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            "after": after,
+        }]),
+        warnings,
+        json!({
+            "subscription_id": subscription_id,
+            "node_id": node_id.to_string(),
+            "current_assignments": current.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        }),
+    ))
+}
+
+async fn preview_set_assignments(
+    state: &ApiState,
+    input: &Map<String, Value>,
+) -> Result<Value, ActionError> {
+    let subscription_id = get_u64(input, "subscription_id")?;
+    let desired = get_node_ids(input)?;
+    let _ = load_preview_subscription(state, subscription_id).await?;
+    for node_id in &desired {
+        if state
+            .store
+            .node_revoked(*node_id)
+            .await
+            .map_err(store_error)?
+            .is_none()
+        {
+            return Err(ActionError::not_found(format!(
+                "node {node_id} does not exist"
+            )));
+        }
+    }
+    let current = state
+        .store
+        .nodes_for(subscription_id)
+        .await
+        .map_err(store_error)?;
+    let current_set: std::collections::BTreeSet<_> = current.iter().copied().collect();
+    let desired_set: std::collections::BTreeSet<_> = desired.iter().copied().collect();
+    let added: Vec<String> = desired_set
+        .difference(&current_set)
+        .map(ToString::to_string)
+        .collect();
+    let removed: Vec<String> = current_set
+        .difference(&desired_set)
+        .map(ToString::to_string)
+        .collect();
+    let mut warnings = Vec::new();
+    if added.is_empty() && removed.is_empty() {
+        warnings.push("The assignment set is unchanged; the job will be a no-op.".into());
+    }
+    Ok(preview_json(
+        "subscriptions.set_assignments",
+        &format!(
+            "An assignment job will add {} and remove {} node(s).",
+            added.len(),
+            removed.len()
+        ),
+        &format!("Desired node set: {} node(s).", desired.len()),
+        json!([{
+            "field": "assignments",
+            "before": current.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            "after": desired.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        }]),
+        warnings,
+        json!({
+            "subscription_id": subscription_id,
+            "node_ids": desired.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            "added": added,
+            "removed": removed,
+        }),
+    ))
+}
+
+async fn preview_node_provision(
+    state: &ApiState,
+    input: &Map<String, Value>,
+) -> Result<Value, ActionError> {
+    let node_id = get_id(input, "node_id")?;
+    let current = state
+        .store
+        .node_revoked(node_id)
+        .await
+        .map_err(store_error)?;
+    Ok(preview_json(
+        "nodes.provision",
+        &format!("Node {node_id} credentials will be rotated."),
+        "The node token and certificate fingerprint will be replaced; secrets are never shown in previews.",
+        json!([{
+            "field": "revoked",
+            "before": current.unwrap_or(true),
+            "after": false,
+        }]),
+        Vec::new(),
+        json!({"node_id": node_id.to_string(), "existing": current.is_some()}),
+    ))
+}
+
+async fn preview_node_revoke(
+    state: &ApiState,
+    input: &Map<String, Value>,
+) -> Result<Value, ActionError> {
+    let node_id = get_id(input, "node_id")?;
+    let revoked = input
+        .get("revoked")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let before = state
+        .store
+        .node_revoked(node_id)
+        .await
+        .map_err(store_error)?
+        .ok_or_else(|| ActionError::not_found(format!("node {node_id} does not exist")))?;
+    Ok(preview_json(
+        "nodes.revoke",
+        &format!(
+            "Node {node_id} will be {}.",
+            if revoked { "revoked" } else { "restored" }
+        ),
+        "A revoked node cannot establish a control session.",
+        json!([{"field": "revoked", "before": before, "after": revoked}]),
+        Vec::new(),
+        json!({"node_id": node_id.to_string(), "revoked": revoked}),
+    ))
+}
+
+async fn preview_node_sync(
+    state: &ApiState,
+    input: &Map<String, Value>,
+) -> Result<Value, ActionError> {
+    let node_id = get_id(input, "node_id")?;
+    if state
+        .store
+        .node_revoked(node_id)
+        .await
+        .map_err(store_error)?
+        .is_none()
+    {
+        return Err(ActionError::not_found(format!(
+            "node {node_id} does not exist"
+        )));
+    }
+    let assignments = state
+        .store
+        .assignments_for(node_id)
+        .await
+        .map_err(store_error)?;
+    Ok(preview_json(
+        "nodes.sync",
+        &format!(
+            "Node {node_id} will receive a full replay of {} assignment(s).",
+            assignments.len()
+        ),
+        "The master will resend Assign + Snapshot for each assignment and Unassign stale entries.",
+        json!([{
+            "field": "assignments",
+            "before": assignments.len(),
+            "after": assignments.len(),
+        }]),
+        Vec::new(),
+        json!({"node_id": node_id.to_string(), "assignment_count": assignments.len()}),
+    ))
+}
+
+async fn preview_job_replay(
+    state: &ApiState,
+    input: &Map<String, Value>,
+) -> Result<Value, ActionError> {
+    let job_id = get_u64(input, "job_id")?;
+    let job = state
+        .store
+        .get_job(job_id)
+        .await
+        .map_err(store_error)?
+        .ok_or_else(|| ActionError::not_found(format!("job {job_id} does not exist")))?;
+    let mut warnings = Vec::new();
+    if job.status != "applied" && job.status != "failed" {
+        warnings.push(format!(
+            "Job is {}; replay will be rejected until it is applied or failed.",
+            job.status
+        ));
+    }
+    Ok(preview_json(
+        "jobs.replay",
+        &format!("Job #{job_id} will be reset to pending and run again."),
+        &format!("Kind: {}; current status: {}.", job.kind, job.status),
+        json!([
+            {"field": "status", "before": job.status, "after": "pending"},
+            {"field": "replay_count", "before": job.replay_count, "after": job.replay_count + 1},
+        ]),
+        warnings,
+        json!({"job_id": job_id, "kind": job.kind, "payload": job.payload}),
+    ))
+}
+
+fn preview_token(input: &Map<String, Value>) -> Value {
+    let name = input.get("name").and_then(Value::as_str).unwrap_or("cli");
+    preview_json(
+        "access.token.create",
+        &format!("API token `{name}` will be created."),
+        "The raw token is shown once and cannot be retrieved later.",
+        json!([]),
+        vec!["Store the token securely; it will not be shown again.".into()],
+        json!({"name": name}),
+    )
+}
+
+async fn load_preview_subscription(
+    state: &ApiState,
+    id: u64,
+) -> Result<PersistedSubscription, ActionError> {
+    state
+        .store
+        .load_subscription(id)
+        .await
+        .map_err(store_error)?
+        .ok_or_else(|| ActionError::not_found(format!("subscription {id} does not exist")))
+}
+
+fn preview_json(
+    action_id: &str,
+    summary: &str,
+    description: &str,
+    changes: Value,
+    warnings: Vec<String>,
+    details: Value,
+) -> Value {
+    json!({
+        "dry_run": true,
+        "action_id": action_id,
+        "summary": summary,
+        "description": description,
+        "changes": changes,
+        "warnings": warnings,
+        "details": details,
+    })
+}
+
+fn money(centi: u64) -> String {
+    format!("{:.2}", centi as f64 / 100.0)
 }
 
 async fn server_status(state: &ApiState, now: u64) -> Result<Value, ActionError> {
@@ -1231,6 +1812,13 @@ async fn set_devices(
     let id = get_u64(input, "subscription_id")?;
     let devices = u32::try_from(get_u64(input, "devices")?)
         .map_err(|_| ActionError::bad_request("devices is too large"))?;
+    let previous = state
+        .store
+        .load_subscription(id)
+        .await
+        .map_err(store_error)?
+        .ok_or_else(|| ActionError::not_found(format!("subscription {id} does not exist")))?;
+    let previous_devices = previous.subscription.active_devices();
     let persisted = state
         .store
         .set_active_devices(id, devices, now)
@@ -1240,6 +1828,7 @@ async fn set_devices(
     Ok(json!({
         "subscription_id": id,
         "devices": devices,
+        "previous_devices": previous_devices,
         "control_version": persisted.control_version,
     }))
 }
@@ -1307,6 +1896,54 @@ async fn list_jobs(state: &ApiState, input: &Map<String, Value>) -> Result<Value
         },
         "next_cursor": next_cursor,
     }))
+}
+
+async fn list_journal(state: &ApiState, input: &Map<String, Value>) -> Result<Value, ActionError> {
+    let source = input
+        .get("source")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty() && *value != "all");
+    let level = input
+        .get("level")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty() && *value != "all");
+    let query = input
+        .get("query")
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty());
+    let limit = input.get("limit").and_then(Value::as_u64).unwrap_or(100) as usize;
+    let cursor = input.get("cursor").and_then(Value::as_u64);
+    let (entries, next_cursor) = state
+        .store
+        .list_journal(source, level, query, limit, cursor)
+        .await
+        .map_err(store_error)?;
+    let (counts, errors) = state.store.journal_counts().await.map_err(store_error)?;
+    Ok(json!({
+        "entries": entries.iter().map(journal_entry_json).collect::<Vec<_>>(),
+        "counts": {
+            "job": counts.get("job").copied().unwrap_or(0),
+            "action": counts.get("action").copied().unwrap_or(0),
+            "schedule": counts.get("schedule").copied().unwrap_or(0),
+            "backup": counts.get("backup").copied().unwrap_or(0),
+            "system": counts.get("system").copied().unwrap_or(0),
+            "errors": errors,
+        },
+        "next_cursor": next_cursor,
+    }))
+}
+
+fn journal_entry_json(entry: &JournalEntry) -> Value {
+    json!({
+        "log_id": entry.id,
+        "source": entry.source,
+        "source_id": entry.source_id,
+        "level": entry.level,
+        "message": entry.message,
+        "context": entry.context,
+        "actor": entry.actor,
+        "created_at": entry.created_at,
+    })
 }
 
 async fn get_job(state: &ApiState, input: &Map<String, Value>) -> Result<Value, ActionError> {
@@ -1418,6 +2055,11 @@ async fn set_assignments(
         }
     }
 
+    let previous_node_ids = state
+        .store
+        .nodes_for(subscription_id)
+        .await
+        .map_err(store_error)?;
     let job = state
         .store
         .enqueue_job(
@@ -1434,6 +2076,7 @@ async fn set_assignments(
     kick_jobs(state, now);
     Ok(json!({
         "subscription_id": subscription_id,
+        "previous_node_ids": previous_node_ids.iter().map(ToString::to_string).collect::<Vec<_>>(),
         "job": job_json(&job),
     }))
 }
@@ -1580,6 +2223,12 @@ async fn revoke_node(state: &ApiState, input: &Map<String, Value>) -> Result<Val
         .get("revoked")
         .and_then(Value::as_bool)
         .unwrap_or(true);
+    let previous_revoked = state
+        .store
+        .node_revoked(node_id)
+        .await
+        .map_err(store_error)?
+        .ok_or_else(|| ActionError::not_found(format!("node {node_id} does not exist")))?;
     let found = state
         .store
         .set_node_revoked(node_id, revoked)
@@ -1590,7 +2239,11 @@ async fn revoke_node(state: &ApiState, input: &Map<String, Value>) -> Result<Val
             "node {node_id} does not exist"
         )));
     }
-    Ok(json!({ "node_id": node_id, "revoked": revoked }))
+    Ok(json!({
+        "node_id": node_id,
+        "revoked": revoked,
+        "previous_revoked": previous_revoked,
+    }))
 }
 
 async fn drain(

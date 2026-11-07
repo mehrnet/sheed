@@ -509,6 +509,7 @@ mod tests {
             danger: DangerLevel::Normal,
             result: String::new(),
             safe: false,
+            previewable: false,
         }
     }
 

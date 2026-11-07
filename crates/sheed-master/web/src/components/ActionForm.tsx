@@ -1,7 +1,7 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
 import { createStore } from "solid-js/store";
-import { errorMessage, runAction } from "../api";
-import type { ActionSpec, Field } from "../types";
+import { errorMessage, previewAction, runAction } from "../api";
+import type { ActionSpec, Field, PreviewResult } from "../types";
 import { Icon } from "./Icon";
 import { ConfirmDialog } from "./ui";
 import { t, tOr } from "../i18n";
@@ -13,7 +13,12 @@ export function ActionForm(props: {
   hideFields?: string[];
   undo?: { label?: string; run: () => Promise<void> | void };
   formId?: string;
-  onStateChange?: (state: { loading: boolean; pending: boolean; hasResult: boolean }) => void;
+  onStateChange?: (state: {
+    loading: boolean;
+    pending: boolean;
+    previewing: boolean;
+    hasResult: boolean;
+  }) => void;
   onExecuted: () => void;
   onClose?: () => void;
 }) {
@@ -25,6 +30,9 @@ export function ActionForm(props: {
   const [error, setError] = createSignal<string | null>(null);
   const [result, setResult] = createSignal<unknown>(null);
   const [summary, setSummary] = createSignal("");
+  const [detail, setDetail] = createSignal("");
+  const [preview, setPreview] = createSignal<PreviewResult | null>(null);
+  const [previewing, setPreviewing] = createSignal(false);
   const [pending, setPending] = createSignal<Record<string, unknown> | null>(null);
   const tokenValue = () => {
     if (props.action.id !== "access.token.create") return null;
@@ -36,6 +44,7 @@ export function ActionForm(props: {
     props.onStateChange?.({
       loading: loading(),
       pending: pending() !== null,
+      previewing: previewing(),
       hasResult: result() !== null,
     });
   });
@@ -105,16 +114,32 @@ export function ActionForm(props: {
     return body;
   }
 
+  async function runPreview(body: Record<string, unknown>) {
+    setPreviewing(true);
+    setError(null);
+    setPreview(null);
+    try {
+      setPreview(await previewAction(props.action.id, body));
+    } catch (cause) {
+      setError(errorMessage(cause));
+    } finally {
+      setPreviewing(false);
+    }
+  }
+
   async function execute(body: Record<string, unknown>) {
     setLoading(true);
     setError(null);
     setResult(null);
     setSummary("");
+    setDetail("");
+    setPreview(null);
     try {
       const response = await runAction(props.action.id, body);
       setResult(response);
       const message = summarize(props.action.id, body, response);
       setSummary(message);
+      setDetail(describe(props.action.id, body, response));
       const undo =
         props.undo ??
         automaticUndo(props.action.id, body, response);
@@ -145,6 +170,12 @@ export function ActionForm(props: {
     try {
       const body = collect();
       setError(null);
+      const submitter = (event as SubmitEvent & { submitter?: HTMLButtonElement | null })
+        .submitter;
+      if (submitter?.value === "preview") {
+        void runPreview(body);
+        return;
+      }
       if (props.action.confirm) setPending(body);
       else void execute(body);
     } catch (cause) {
@@ -211,12 +242,56 @@ export function ActionForm(props: {
           )}
         </Show>
 
+        <Show when={preview()}>
+          {(current) => (
+            <div class="preview-panel">
+              <div class="preview-head">
+                <span class="pill preview"><Icon name="eye" size={13} /> {t("preview.title")}</span>
+                <strong>{current().summary}</strong>
+              </div>
+              <p class="muted">{current().description}</p>
+              <Show when={current().warnings.length > 0}>
+                <div class="preview-warnings">
+                  <For each={current().warnings}>
+                    {(warning) => (
+                      <div class="preview-warning">
+                        <Icon name="alert" size={14} /> {warning}
+                      </div>
+                    )}
+                  </For>
+                </div>
+              </Show>
+              <Show when={current().changes.length > 0}>
+                <div class="preview-changes">
+                  <For each={current().changes}>
+                    {(change) => (
+                      <div class="preview-change">
+                        <span class="mono">{change.field}</span>
+                        <span class="preview-before">{formatValue(change.before)}</span>
+                        <Icon name="arrow-right" size={13} />
+                        <span class="preview-after">{formatValue(change.after)}</span>
+                      </div>
+                    )}
+                  </For>
+                </div>
+              </Show>
+              <details class="result-details">
+                <summary>{t("common.details")}</summary>
+                <pre class="json-block">{JSON.stringify(current().details, null, 2)}</pre>
+              </details>
+            </div>
+          )}
+        </Show>
+
         <Show when={result() !== null}>
           <div class="action-result">
             <div class="action-success">
               <span class="success-icon"><Icon name="check" size={18} /></span>
               <div class="success-copy">
                 <strong>{summary()}</strong>
+                <Show when={detail()}>
+                  <p class="success-detail">{detail()}</p>
+                </Show>
                 <Show when={tokenValue()}>
                   {(token) => (
                     <>
@@ -272,6 +347,63 @@ function money(value: unknown): string {
 function shortId(value: unknown): string {
   const text = String(value ?? "");
   return text.length > 14 ? `${text.slice(0, 8)}…${text.slice(-3)}` : text;
+}
+
+function formatValue(value: unknown): string {
+  if (Array.isArray(value)) return value.length > 0 ? value.join(", ") : "—";
+  if (value === null || value === undefined) return "—";
+  if (typeof value === "object") return JSON.stringify(value);
+  return String(value);
+}
+
+function describe(actionId: string, body: Record<string, unknown>, result: unknown): string {
+  const data = asRecord(result);
+  const job = asRecord(data.job);
+  switch (actionId) {
+    case "subscriptions.credit":
+      return t("result.creditDetail", {
+        amount: money(body.centi),
+        balance: money(data.balance_centi),
+      });
+    case "subscriptions.debit":
+      return t("result.debitDetail", {
+        amount: money(body.centi),
+        balance: money(data.balance_centi),
+      });
+    case "subscriptions.activate_quota":
+    case "subscriptions.activate_roaming":
+      return t("result.packageDetail", { id: String(data.package_id ?? "") });
+    case "subscriptions.assign":
+      return t("result.assignDetail", { node: shortId(data.node_id ?? body.node_id) });
+    case "subscriptions.unassign":
+      return t("result.unassignDetail", { node: shortId(data.node_id ?? body.node_id) });
+    case "subscriptions.set_devices":
+      return t("result.devicesDetail", {
+        count: String(data.devices ?? body.devices ?? ""),
+      });
+    case "subscriptions.burn":
+      return t("result.burnDetail", {
+        id: String(data.package_id ?? body.package_id ?? ""),
+      });
+    case "nodes.provision":
+      return t("result.nodeProvisionDetail", {
+        node: shortId(data.node_id ?? body.node_id),
+      });
+    case "nodes.revoke":
+      return t("result.nodeRevokeDetail", {
+        node: shortId(data.node_id ?? body.node_id),
+      });
+    case "nodes.sync":
+      return t("result.nodeSyncDetail", { job: String(job.job_id ?? "") });
+    case "jobs.replay":
+      return t("result.jobReplayDetail", {
+        id: String(data.job_id ?? body.job_id ?? ""),
+      });
+    case "access.token.create":
+      return t("result.tokenDetail");
+    default:
+      return "";
+  }
 }
 
 function summarize(actionId: string, body: Record<string, unknown>, result: unknown): string {
@@ -397,6 +529,60 @@ function automaticUndo(
           });
         },
       };
+    case "subscriptions.batch_assign":
+      return {
+        run: async () => {
+          await runAction("subscriptions.batch_unassign", {
+            subscriptions: body.subscriptions,
+            node_id: body.node_id,
+          });
+        },
+      };
+    case "subscriptions.batch_unassign":
+      return {
+        run: async () => {
+          await runAction("subscriptions.batch_assign", {
+            subscriptions: body.subscriptions,
+            node_id: body.node_id,
+          });
+        },
+      };
+    case "subscriptions.set_devices": {
+      const previous = data.previous_devices;
+      if (typeof previous !== "number") return null;
+      return {
+        run: async () => {
+          await runAction("subscriptions.set_devices", {
+            subscription_id: subscriptionId,
+            devices: previous,
+          });
+        },
+      };
+    }
+    case "subscriptions.set_assignments": {
+      const previous = data.previous_node_ids;
+      if (!Array.isArray(previous)) return null;
+      return {
+        run: async () => {
+          await runAction("subscriptions.set_assignments", {
+            subscription_id: subscriptionId,
+            node_ids: previous,
+          });
+        },
+      };
+    }
+    case "nodes.revoke": {
+      const previous = data.previous_revoked;
+      if (typeof previous !== "boolean") return null;
+      return {
+        run: async () => {
+          await runAction("nodes.revoke", {
+            node_id: body.node_id,
+            revoked: previous,
+          });
+        },
+      };
+    }
     default:
       return null;
   }

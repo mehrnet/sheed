@@ -19,8 +19,8 @@ use axum::{
     routing::{get, post},
 };
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use sheed_api::{ApiErrorBody, Manifest, Principal};
+use serde_json::{Value, json};
+use sheed_api::{ActionSpec, ApiErrorBody, FieldKind, Manifest, Principal};
 use sheed_store::{PanelPrincipal, PgStore, StoreError};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
@@ -74,6 +74,7 @@ pub fn router(state: ApiState) -> Router {
         .route("/api/v1/me", get(me))
         .route("/api/v1/manifest", get(manifest))
         .route("/api/v1/actions/{id}", post(run_action))
+        .route("/api/v1/actions/{id}/preview", post(preview_action))
         .route("/api/v1/events/ticket", post(event_ticket))
         .route("/api/v1/events", get(events_socket))
         .route("/api/v1/events/poll", get(events_poll))
@@ -228,13 +229,162 @@ async fn run_action(
     let normalized = spec
         .validate_input(&input)
         .map_err(ApiFailure::bad_request)?;
-    let value = actions::execute(&state, &principal, &action_id, &normalized, now_secs())
+    let now = now_secs();
+    if !spec.safe {
+        journal_action(
+            &state,
+            &principal,
+            &action_id,
+            "info",
+            "Action started",
+            json!({"input": redacted_input(&spec, &normalized)}),
+        )
+        .await;
+    }
+    match actions::execute(&state, &principal, &action_id, &normalized, now).await {
+        Ok(value) => {
+            if !spec.safe {
+                journal_action(
+                    &state,
+                    &principal,
+                    &action_id,
+                    "info",
+                    "Action completed",
+                    json!({"result": redacted_value(&value)}),
+                )
+                .await;
+                state.events.publish("action", Some(&action_id));
+            }
+            Ok(Json(value))
+        }
+        Err(error) => {
+            if !spec.safe {
+                journal_action(
+                    &state,
+                    &principal,
+                    &action_id,
+                    "error",
+                    "Action failed",
+                    json!({"code": error.code, "message": error.message}),
+                )
+                .await;
+            }
+            Err(ApiFailure::from(error))
+        }
+    }
+}
+
+async fn preview_action(
+    State(state): State<ApiState>,
+    Path(action_id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<Value>, ApiFailure> {
+    let principal = authenticate(&state, &headers).await?;
+    let spec = actions::find(&action_id)
+        .ok_or_else(|| ApiFailure::not_found(format!("unknown action `{action_id}`")))?;
+    if !spec.can(&principal) {
+        return Err(ApiFailure::forbidden(
+            "your role cannot execute this action",
+        ));
+    }
+    if !spec.previewable {
+        return Err(ApiFailure::bad_request(format!(
+            "action `{action_id}` does not support preview"
+        )));
+    }
+    let input = if body.is_empty() {
+        Value::Object(serde_json::Map::new())
+    } else {
+        serde_json::from_slice(&body).map_err(|error| {
+            ApiFailure::bad_request(format!("request body is not valid JSON: {error}"))
+        })?
+    };
+    let normalized = spec
+        .validate_input(&input)
+        .map_err(ApiFailure::bad_request)?;
+    let value = actions::preview(&state, &action_id, &normalized, now_secs())
         .await
         .map_err(ApiFailure::from)?;
-    if !spec.safe {
-        state.events.publish("action", Some(&action_id));
-    }
+    journal_action(
+        &state,
+        &principal,
+        &action_id,
+        "info",
+        "Action previewed",
+        json!({
+            "input": redacted_input(&spec, &normalized),
+            "preview": redacted_value(&value),
+        }),
+    )
+    .await;
     Ok(Json(value))
+}
+
+async fn journal_action(
+    state: &ApiState,
+    principal: &Principal,
+    action_id: &str,
+    level: &str,
+    message: &str,
+    context: Value,
+) {
+    let _ = state
+        .store
+        .append_journal(
+            "action",
+            Some(action_id),
+            level,
+            message,
+            Some(context),
+            Some(&principal.username),
+            now_secs(),
+        )
+        .await;
+}
+
+fn redacted_input(spec: &ActionSpec, input: &serde_json::Map<String, Value>) -> Value {
+    let mut out = serde_json::Map::new();
+    for (name, value) in input {
+        let secret = spec
+            .fields
+            .iter()
+            .any(|field| field.name == *name && field.kind == FieldKind::Secret);
+        out.insert(
+            name.clone(),
+            if secret {
+                Value::String("[redacted]".into())
+            } else {
+                redacted_value(value)
+            },
+        );
+    }
+    Value::Object(out)
+}
+
+fn redacted_value(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(key, value)| {
+                    let lower = key.to_ascii_lowercase();
+                    let secret = lower.contains("token")
+                        || lower.contains("secret")
+                        || lower.contains("password");
+                    (
+                        key.clone(),
+                        if secret {
+                            Value::String("[redacted]".into())
+                        } else {
+                            redacted_value(value)
+                        },
+                    )
+                })
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(items.iter().map(redacted_value).collect()),
+        other => other.clone(),
+    }
 }
 
 async fn authenticate(state: &ApiState, headers: &HeaderMap) -> Result<Principal, ApiFailure> {

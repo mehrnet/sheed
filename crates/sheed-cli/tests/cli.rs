@@ -21,6 +21,7 @@ fn manifest() -> Manifest {
         danger: DangerLevel::Normal,
         result: "Echoed value.".into(),
         safe: false,
+        previewable: false,
     };
     Manifest {
         version: MANIFEST_VERSION,

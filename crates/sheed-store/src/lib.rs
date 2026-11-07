@@ -78,14 +78,18 @@ pub struct Job {
 }
 
 #[derive(Debug, Clone)]
-pub struct JobLog {
+pub struct JournalEntry {
     pub id: u64,
-    pub job_id: u64,
+    pub source: String,
+    pub source_id: Option<String>,
     pub level: String,
     pub message: String,
     pub context: Option<serde_json::Value>,
+    pub actor: Option<String>,
     pub created_at: u64,
 }
+
+pub type JobLog = JournalEntry;
 
 #[derive(Debug, Default)]
 pub struct PersistedMaster {
@@ -1069,13 +1073,104 @@ impl PgStore {
 
     pub async fn job_logs(&self, job_id: u64) -> Result<Vec<JobLog>, StoreError> {
         let rows = sqlx::query(
-            "SELECT id, job_id, level, message, context, created_at
-             FROM job_logs WHERE job_id = $1 ORDER BY id",
+            "SELECT id, source, source_id, level, message, context, actor, created_at
+             FROM journal WHERE source = 'job' AND source_id = $1 ORDER BY id",
         )
-        .bind(id_i64(job_id)?)
+        .bind(job_id.to_string())
         .fetch_all(&self.pool)
         .await?;
-        rows.iter().map(decode_job_log).collect()
+        rows.iter().map(decode_journal_entry).collect()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn append_journal(
+        &self,
+        source: &str,
+        source_id: Option<&str>,
+        level: &str,
+        message: &str,
+        context: Option<serde_json::Value>,
+        actor: Option<&str>,
+        now: u64,
+    ) -> Result<JournalEntry, StoreError> {
+        let row = sqlx::query(
+            "INSERT INTO journal (source, source_id, level, message, context, actor, created_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)
+             RETURNING id, source, source_id, level, message, context, actor, created_at",
+        )
+        .bind(source)
+        .bind(source_id)
+        .bind(level)
+        .bind(message)
+        .bind(context)
+        .bind(actor)
+        .bind(now_i64(now)?)
+        .fetch_one(&self.pool)
+        .await?;
+        decode_journal_entry(&row)
+    }
+
+    pub async fn list_journal(
+        &self,
+        source: Option<&str>,
+        level: Option<&str>,
+        query: Option<&str>,
+        limit: usize,
+        cursor: Option<u64>,
+    ) -> Result<(Vec<JournalEntry>, Option<u64>), StoreError> {
+        let limit = limit.clamp(1, 500);
+        let cursor = cursor.map(id_i64).transpose()?;
+        let rows = sqlx::query(
+            "SELECT id, source, source_id, level, message, context, actor, created_at
+             FROM journal
+             WHERE ($1::text IS NULL OR source = $1)
+               AND ($2::text IS NULL OR level = $2)
+               AND ($3::text IS NULL OR message ILIKE '%' || $3 || '%')
+               AND ($4::bigint IS NULL OR id < $4)
+             ORDER BY id DESC LIMIT $5",
+        )
+        .bind(source)
+        .bind(level)
+        .bind(query)
+        .bind(cursor)
+        .bind((limit + 1) as i64)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut entries = rows
+            .iter()
+            .map(decode_journal_entry)
+            .collect::<Result<Vec<_>, _>>()?;
+        let next_cursor = if entries.len() > limit {
+            entries.truncate(limit);
+            entries.last().map(|entry| entry.id)
+        } else {
+            None
+        };
+        Ok((entries, next_cursor))
+    }
+
+    pub async fn journal_counts(
+        &self,
+    ) -> Result<(std::collections::BTreeMap<String, u64>, u64), StoreError> {
+        let rows = sqlx::query("SELECT source, COUNT(*) AS count FROM journal GROUP BY source")
+            .fetch_all(&self.pool)
+            .await?;
+        let mut counts = std::collections::BTreeMap::new();
+        for row in rows {
+            let source: String = row.try_get("source")?;
+            let count: i64 = row.try_get("count")?;
+            counts.insert(
+                source,
+                u64::try_from(count).map_err(|_| StoreError::Corrupt("negative journal count"))?,
+            );
+        }
+        let errors: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM journal WHERE level = 'error'")
+            .fetch_one(&self.pool)
+            .await?;
+        Ok((
+            counts,
+            u64::try_from(errors).map_err(|_| StoreError::Corrupt("negative journal count"))?,
+        ))
     }
 
     pub async fn list_jobs(
@@ -1663,19 +1758,23 @@ fn decode_job(row: &PgRow) -> Result<Job, StoreError> {
     })
 }
 
-fn decode_job_log(row: &PgRow) -> Result<JobLog, StoreError> {
+fn decode_journal_entry(row: &PgRow) -> Result<JournalEntry, StoreError> {
     let id: i64 = row.try_get("id")?;
-    let job_id: i64 = row.try_get("job_id")?;
+    let source: String = row.try_get("source")?;
+    let source_id: Option<String> = row.try_get("source_id")?;
     let level: String = row.try_get("level")?;
     let message: String = row.try_get("message")?;
     let context: Option<serde_json::Value> = row.try_get("context")?;
+    let actor: Option<String> = row.try_get("actor")?;
     let created_at: i64 = row.try_get("created_at")?;
-    Ok(JobLog {
+    Ok(JournalEntry {
         id: u64_from_i64(id)?,
-        job_id: u64_from_i64(job_id)?,
+        source,
+        source_id,
         level,
         message,
         context,
+        actor,
         created_at: u64_from_i64(created_at)?,
     })
 }
@@ -1688,14 +1787,41 @@ async fn insert_job_log(
     context: Option<serde_json::Value>,
     now: u64,
 ) -> Result<(), StoreError> {
-    sqlx::query(
-        "INSERT INTO job_logs (job_id, level, message, context, created_at)
-         VALUES ($1, $2, $3, $4, $5)",
+    let source_id = job_id.to_string();
+    insert_journal_entry(
+        tx,
+        "job",
+        Some(&source_id),
+        level,
+        message,
+        context,
+        None,
+        now,
     )
-    .bind(id_i64(job_id)?)
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn insert_journal_entry(
+    tx: &mut Transaction<'_, Postgres>,
+    source: &str,
+    source_id: Option<&str>,
+    level: &str,
+    message: &str,
+    context: Option<serde_json::Value>,
+    actor: Option<&str>,
+    now: u64,
+) -> Result<(), StoreError> {
+    sqlx::query(
+        "INSERT INTO journal (source, source_id, level, message, context, actor, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+    )
+    .bind(source)
+    .bind(source_id)
     .bind(level)
     .bind(message)
     .bind(context)
+    .bind(actor)
     .bind(now_i64(now)?)
     .execute(&mut **tx)
     .await?;

@@ -149,7 +149,8 @@ The response is filtered to the caller's permissions.
       "confirm": null,
       "danger": "warning",
       "result": "JSON object",
-      "safe": false
+      "safe": false,
+      "previewable": true
     }
   ]
 }
@@ -208,6 +209,7 @@ Infrastructure identifiers (`node_id`) are machine-appointed ULIDs: 26-character
 | `jobs.list` | `system.read` | `status`, `limit` (default 50, 1–200), `cursor` | Newest-first jobs plus pending/applied/failed counts. Safe. |
 | `jobs.get` | `system.read` | `job_id` | Job payload, result, timestamps, and ordered log entries. Safe. |
 | `jobs.replay` | `system.write` | `job_id` | Resets an applied or failed job to pending and runs it again. |
+| `journal.list` | `system.read` | `source`, `level`, `query`, `limit` (default 100, 1–500), `cursor` | Unified action/job/schedule/backup/system journal with counts. Safe. |
 | `subscriptions.list` | `subscriptions.read` | `query`, `limit` (default 50, 1–1000), `cursor` | Search by id and keyset-paginate. Returns `subscriptions`, `total`, and `next_cursor`. Safe. |
 | `subscriptions.get` | `subscriptions.read` | `subscription_id` | Full persisted snapshot plus summary. Safe. |
 | `subscriptions.create` | `subscriptions.write` | — | Creates an empty subscription with the next machine-appointed id. |
@@ -301,6 +303,58 @@ sync re-sends every assignment and snapshot to the node.
 The web shell has a **Jobs** page with status counts, filters, job detail,
 payload/result disclosures, the structured log, and a Replay button. The
 overview page also shows pending/failed counts.
+
+### 4.5 Previews
+
+Actions with `previewable: true` accept a non-mutating preview request:
+
+```bash
+curl -sS http://127.0.0.1:54330/api/v1/actions/subscriptions.credit/preview \
+  -H "Authorization: Bearer $SHEED_TOKEN" \
+  -H "content-type: application/json" \
+  -d '{"subscription_id": 1, "centi": 500}'
+```
+
+The response is a preview document, not the action result:
+
+```json
+{
+  "dry_run": true,
+  "action_id": "subscriptions.credit",
+  "summary": "Balance will increase by 5.00; new balance 10.00.",
+  "description": "Subscription #1 balance: 5.00 → 10.00.",
+  "changes": [
+    { "field": "balance_centi", "before": 500, "after": 1000 }
+  ],
+  "warnings": [],
+  "details": { "subscription_id": 1, "amount_centi": 500 }
+}
+```
+
+Previews are available for balance changes, package activation, burn/void,
+device changes, assignment changes, node provision/revoke/sync, job replay,
+and API-token creation. A preview never writes the ledger, assignments, jobs,
+or tokens. The web action modal shows a **Preview** button for these actions
+and renders the summary, description, changes, warnings, and details before
+the operator runs the action.
+
+### 4.6 Journal
+
+`journal.list` is the observability feed. Entries have `source`, `source_id`,
+`level`, `message`, JSON `context`, `actor`, and `created_at`. Sources are
+`job`, `action`, `schedule`, `backup`, and `system`.
+
+- Job transitions write `Job queued`, `Job started`, `Job applied`/`Job failed`,
+  and `Job replayed`.
+- Mutating action executions write `Action started`, `Action completed`/`Action
+  failed`, and previews write `Action previewed`.
+- Secrets are redacted from action input and result context.
+- `source`, `level`, and `message` search filters are available; the response
+  includes per-source counts and the error count.
+
+The web **Logs** page exposes the journal with source/level filters, search,
+counts, and a detail modal. Schedules and backups can write to the same table
+as those systems are added.
 
 ---
 
@@ -397,7 +451,7 @@ built into `web/dist` and embedded in the Rust binary).
 3. fetches `/api/v1/manifest` and builds navigation and forms from it;
 4. renders a shared header plus one bottom-nav item per category;
 5. uses one History API route per category (`/`, `/subscriptions`, `/nodes`,
-   `/vouchers`, `/jobs`, `/access`) and serves the SPA shell for non-API GETs;
+   `/vouchers`, `/jobs`, `/logs`, `/access`) and serves the SPA shell for non-API GETs;
 6. keeps listings on the category page; subscription details open in one
    scrollable modal with balance, remaining, devices, assigned nodes, package
    cards, and collapsible details. Balance/devices/package `…` menus open a new
@@ -418,7 +472,11 @@ built into `web/dist` and embedded in the Rust binary).
     top modal, and the toast layer stays above every modal;
 12. shows a Jobs page with status counts, filters, job detail, payload/result
     disclosures, structured logs, and Replay;
-13. posts to each action's manifest-provided `path`.
+13. shows a Logs page over the unified journal with source/level filters,
+    search, counts, and a structured context modal;
+14. offers Preview for manifest actions marked `previewable`, rendering the
+    dry-run summary, description, changes, and warnings before execution;
+15. posts to each action's manifest-provided `path`.
 
 It never embeds a hardcoded action list. Data loads throw on failure and clear
 old data instead of showing mock or stale values. If the token expires, it
@@ -454,6 +512,14 @@ never appear in a URL.
 
 - **No idempotency keys.** Mutating actions have no replay cache. A retried
   `subscriptions.credit` can credit twice. `safe: true` actions are read-only.
+- **Undo is client-side compensation.** It runs the inverse action (credit↔debit,
+  assign↔unassign, restore devices, void a new package, restore revocation) and
+  can fail if state changed since the original action. It is not a server-side
+  transactional rollback.
+- **Previews cover the main fleet-facing actions.** Batch actions and voucher
+  redemption do not expose a dry-run preview yet.
+- **Schedules and backups are not implemented.** The journal schema and Logs
+  page already accept `schedule`, `backup`, and `system` sources.
 - **No token revocation action.** Revoke `api_tokens.revoked` in Postgres, or
   add an action when needed.
 - **No user or password management actions.** Only the single owner exists.
@@ -478,9 +544,9 @@ library for embedding the same API and control actor.
 - `crates/sheed-store/tests/store.rs`: owner setup, login, token auth/revocation,
   node and subscription summaries, subscription search/cursor pagination.
 - `crates/sheed-master/tests/api.rs`: CLI-seeded owner, manifest filtering,
-  action execution, bearer auth, empty/invalid bodies, missing resources,
-  subscription search/pagination, event ticket + long-poll backlog, readiness,
-  static shell.
+  action execution, preview dry-runs, journal filters, bearer auth,
+  empty/invalid bodies, missing resources, subscription search/pagination,
+  event ticket + long-poll backlog, readiness, static shell.
 - `crates/sheed-client`: typed field parsing, defaults, missing-field behavior.
 - `crates/sheed`: config/path resolution, init idempotence and key retention,
   API URL derivation, systemd unit rendering, URL redaction, and CLI instance

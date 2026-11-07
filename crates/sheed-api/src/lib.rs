@@ -66,6 +66,8 @@ pub struct ActionSpec {
     /// Read-only actions are safe to retry. Mutations should carry an
     /// idempotency key once the API supports replay caches.
     pub safe: bool,
+    /// The web shell may request a non-mutating preview for this action.
+    pub previewable: bool,
 }
 
 impl ActionSpec {
@@ -91,11 +93,17 @@ impl ActionSpec {
             danger: DangerLevel::Normal,
             result: "JSON object".into(),
             safe: false,
+            previewable: false,
         }
     }
 
     pub fn safe(mut self) -> Self {
         self.safe = true;
+        self
+    }
+
+    pub fn previewable(mut self) -> Self {
+        self.previewable = true;
         self
     }
 

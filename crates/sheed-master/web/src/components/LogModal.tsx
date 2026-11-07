@@ -1,0 +1,89 @@
+import { Show, onCleanup, onMount, type JSX } from "solid-js";
+import type { JournalEntry } from "../types";
+import { Icon } from "./Icon";
+import { dateTime, num, t, tOr } from "../i18n";
+import { isTopModal, modalDepth, newModalId, registerModal } from "../modalStack";
+
+export function LogModal(props: { entry: JournalEntry; onClose: () => void }) {
+  const id = newModalId("log");
+
+  onMount(() => {
+    const unregister = registerModal(id);
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && isTopModal(id)) props.onClose();
+    };
+    document.addEventListener("keydown", onKey);
+    onCleanup(() => {
+      document.removeEventListener("keydown", onKey);
+      unregister();
+    });
+  });
+
+  return (
+    <div
+      class="modal-backdrop action-backdrop"
+      style={{ "z-index": String(60 + modalDepth(id)) }}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) props.onClose();
+      }}
+    >
+      <div class="modal detail-modal" role="dialog" aria-modal="true" aria-labelledby="log-modal-title">
+        <header class="modal-bar">
+          <span class="modal-bar-icon"><Icon name="receipt" size={22} /></span>
+          <div class="modal-bar-copy">
+            <h2 id="log-modal-title">{t("logs.jobTitle", { id: num(props.entry.log_id) })}</h2>
+            <p>
+              {tOr(`logs.source.${props.entry.source}`, props.entry.source)} ·{" "}
+              {tOr(`logs.level.${props.entry.level}`, props.entry.level)}
+            </p>
+          </div>
+          <div class="modal-bar-actions">
+            <button class="icon-button" onClick={props.onClose} aria-label={t("common.close")}>
+              <Icon name="x" size={18} />
+            </button>
+          </div>
+        </header>
+
+        <div class="modal-body">
+          <div class="job-summary-grid">
+            <Summary
+              label={t("logs.source")}
+              value={tOr(`logs.source.${props.entry.source}`, props.entry.source)}
+            />
+            <Summary label={t("logs.sourceId")} value={props.entry.source_id ?? "—"} />
+            <Summary
+              label={t("logs.level")}
+              value={
+                <span class={`job-log-level ${props.entry.level}`}>
+                  {tOr(`logs.level.${props.entry.level}`, props.entry.level)}
+                </span>
+              }
+            />
+            <Summary label={t("logs.actor")} value={props.entry.actor ?? "—"} />
+            <Summary label={t("logs.created")} value={dateTime(props.entry.created_at)} />
+          </div>
+
+          <div class={`log-message ${props.entry.level}`}>{props.entry.message}</div>
+
+          <Show when={props.entry.context}>
+            {(context) => (
+              <details class="advanced" open>
+                <summary>{t("logs.context")}</summary>
+                <pre class="json-block">{JSON.stringify(context(), null, 2)}</pre>
+              </details>
+            )}
+          </Show>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function Summary(props: { label: string; value: JSX.Element | string }) {
+  return (
+    <div class="job-summary">
+      <span class="stat-label">{props.label}</span>
+      <div class="job-summary-value">{props.value}</div>
+    </div>
+  );
+}

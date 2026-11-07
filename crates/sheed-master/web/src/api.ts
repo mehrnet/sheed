@@ -92,6 +92,16 @@ export async function runAction<T = unknown>(id: string, input: Record<string, u
   });
 }
 
+export async function previewAction<T = import("./types").PreviewResult>(
+  id: string,
+  input: Record<string, unknown>,
+): Promise<T> {
+  return request(`/api/v1/actions/${encodeURIComponent(id)}/preview`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
 export async function eventTicket(): Promise<{ ticket: string; expires_in: number }> {
   return request("/api/v1/events/ticket", { method: "POST", body: "{}" });
 }

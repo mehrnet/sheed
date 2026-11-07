@@ -93,7 +93,6 @@ export function JobModal(props: {
         <header class="modal-bar">
           <span class="modal-bar-icon"><Icon name="activity" size={22} /></span>
           <div class="modal-bar-copy">
-            <div class="eyebrow">{t("jobs.eyebrow")}</div>
             <h2 id="job-modal-title">{t("jobs.jobTitle", { id: num(props.jobId) })}</h2>
             <p>{t("jobs.jobSubtitle")}</p>
           </div>

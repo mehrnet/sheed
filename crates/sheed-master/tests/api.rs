@@ -68,6 +68,27 @@ async fn action(
     (status, body(response).await)
 }
 
+async fn preview(
+    app: &axum::Router,
+    token: &str,
+    action_id: &str,
+    input: Value,
+) -> (StatusCode, Value) {
+    let response = app
+        .clone()
+        .oneshot(
+            request("POST", &format!("/api/v1/actions/{action_id}/preview"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::from(input.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    (status, body(response).await)
+}
+
 #[sqlx::test(migrations = "../sheed-store/migrations")]
 async fn setup_manifest_and_core_actions(pool: sqlx::PgPool) {
     let app = router(state(pool.clone()));
@@ -409,6 +430,141 @@ async fn jobs_list_logs_and_replay(pool: sqlx::PgPool) {
     .await;
     assert_eq!(status, StatusCode::OK, "{value}");
     assert!(value["jobs"].as_array().unwrap().len() >= 2);
+}
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn preview_is_dry_run_and_journal_lists_actions_and_jobs(pool: sqlx::PgPool) {
+    let app = router(state(pool.clone()));
+    let token = seed_owner(&pool).await;
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "subscriptions.create_empty",
+        json!({"subscription_id": 1}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "subscriptions.credit",
+        json!({"subscription_id": 1, "centi": 100}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+
+    let (status, value) = preview(
+        &app,
+        &token,
+        "subscriptions.credit",
+        json!({"subscription_id": 1, "centi": 500}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["dry_run"], true);
+    assert!(
+        value["summary"]
+            .as_str()
+            .unwrap()
+            .contains("Balance will increase")
+    );
+    assert_eq!(value["changes"][0]["before"], 100);
+    assert_eq!(value["changes"][0]["after"], 600);
+
+    // The preview must not mutate the ledger.
+    let (status, value) = action(
+        &app,
+        &token,
+        "subscriptions.get",
+        json!({"subscription_id": 1}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["summary"]["balance_centi"], 100);
+
+    let (status, value) = preview(&app, &token, "subscriptions.list", json!({"limit": 5})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "nodes.provision",
+        json!({
+            "node_id": NODE_ID,
+            "token": "node-secret",
+            "cert_fingerprint": "11".repeat(32)
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "subscriptions.set_assignments",
+        json!({"subscription_id": 1, "node_ids": [NODE_ID]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let job_id = value["job"]["job_id"].as_u64().unwrap();
+    let _ = wait_for_job(&app, &token, job_id).await;
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "journal.list",
+        json!({"source": "all", "level": "all", "limit": 100}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let messages: Vec<_> = value["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|entry| entry["message"].as_str())
+        .collect();
+    assert!(messages.contains(&"Action completed"), "{messages:?}");
+    assert!(messages.contains(&"Job applied"), "{messages:?}");
+    assert!(messages.contains(&"Action previewed"), "{messages:?}");
+    let action_entry = value["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["source"] == "action")
+        .unwrap();
+    assert_eq!(action_entry["actor"], "root");
+    assert!(
+        action_entry["context"]["input"]["token"].is_null()
+            || action_entry["context"]["input"]["token"] == "[redacted]"
+    );
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "journal.list",
+        json!({"source": "job", "level": "all", "limit": 100}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert!(
+        value["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry["source"] == "job")
+    );
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "journal.list",
+        json!({"source": "all", "level": "error", "limit": 100}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["entries"].as_array().unwrap().len(), 0);
 }
 
 #[sqlx::test(migrations = "../sheed-store/migrations")]

@@ -47,6 +47,43 @@ export interface ActionSpec {
   danger: DangerLevel;
   result: string;
   safe: boolean;
+  previewable: boolean;
+}
+
+export interface PreviewChange {
+  field: string;
+  before: unknown;
+  after: unknown;
+}
+
+export interface PreviewResult {
+  dry_run: true;
+  action_id: string;
+  summary: string;
+  description: string;
+  changes: PreviewChange[];
+  warnings: string[];
+  details: unknown;
+}
+
+export interface JournalEntry {
+  log_id: number;
+  source: string;
+  source_id: string | null;
+  level: string;
+  message: string;
+  context: unknown;
+  actor: string | null;
+  created_at: number;
+}
+
+export interface JournalCounts {
+  job: number;
+  action: number;
+  schedule: number;
+  backup: number;
+  system: number;
+  errors: number;
 }
 
 export interface NavItem {

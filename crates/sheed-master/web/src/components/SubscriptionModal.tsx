@@ -204,7 +204,6 @@ export function SubscriptionModal(props: {
         <header class="modal-bar">
           <span class="modal-bar-icon"><Icon name="package" size={22} /></span>
           <div class="modal-bar-copy">
-            <div class="eyebrow">{t("subscription.eyebrow")}</div>
             <h2>{t("subscription.title")} #{props.id}</h2>
             <p>{t("subscription.snapshotSubtitle")}</p>
           </div>
