@@ -78,6 +78,13 @@ export function Overview(props: { refresh: number }) {
                   <div><dt>{t("overview.lifecycle")}</dt><dd>{tOr(`lifecycle.${status().lifecycle.toLowerCase()}`, status().lifecycle)}</dd></div>
                   <div><dt>{t("overview.started")}</dt><dd>{dateTime(status().started_at)}</dd></div>
                   <div><dt>{t("overview.uptime")}</dt><dd>{relative(status().started_at)}</dd></div>
+                  <div>
+                    <dt>{t("nav.jobs")}</dt>
+                    <dd>
+                      {num(status().jobs.pending)} {t("jobs.pending").toLowerCase()} ·{" "}
+                      {num(status().jobs.failed)} {t("jobs.failed").toLowerCase()}
+                    </dd>
+                  </div>
                   <div><dt>{t("overview.serverTime")}</dt><dd>{dateTime(status().now)}</dd></div>
                 </dl>
               </div>

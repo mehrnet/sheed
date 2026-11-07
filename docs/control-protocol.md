@@ -242,6 +242,9 @@ interval.
 * The replay is bracketed by `Welcome` and `AssignmentsComplete`. A node that
   reconnects after an administrative unassignment removes the stale local
   subscription instead of reporting into `UnknownSubscription` forever.
+* `nodes.sync` queues a durable `node.sync` job. The master resends every
+  current `Assign` + `Snapshot` to that node and `Unassign`s stale session
+  entries, so a missed notification can be repaired without a reconnect.
 
 ---
 

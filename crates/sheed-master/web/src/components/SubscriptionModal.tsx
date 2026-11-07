@@ -2,7 +2,7 @@ import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Sh
 import { errorMessage, getSubscription, runAction } from "../api";
 import type {
   ActionSpec,
-  AssignmentJob,
+  Job,
   Manifest,
   NodeSummary,
   PackageSnapshot,
@@ -100,9 +100,9 @@ export function SubscriptionModal(props: {
     );
   }
 
-  async function waitForJob(jobId: number): Promise<AssignmentJob | null> {
+  async function waitForJob(jobId: number): Promise<Job | null> {
     for (let attempt = 0; attempt < 40; attempt += 1) {
-      const response = await runAction<{ job: AssignmentJob }>("jobs.get", { job_id: jobId });
+      const response = await runAction<{ job: Job }>("jobs.get", { job_id: jobId });
       if (response.job.status !== "pending") return response.job;
       await new Promise((resolve) => setTimeout(resolve, 250));
     }
@@ -113,7 +113,7 @@ export function SubscriptionModal(props: {
     setAssignmentBusy(true);
     setAssignmentError(null);
     try {
-      const response = await runAction<{ job: AssignmentJob }>(
+      const response = await runAction<{ job: Job }>(
         "subscriptions.set_assignments",
         {
           subscription_id: props.id,

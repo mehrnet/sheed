@@ -45,6 +45,7 @@ const icons: Record<string, string[]> = {
   fingerprint: ["M12 10a2 2 0 0 1 2 2c0 3-1 5-2 6", "M8.5 8.5A5 5 0 0 1 17 12c0 4-1.5 6.5-3 8", "M5 12a7 7 0 0 1 12-5", "M12 4a8 8 0 0 1 8 8c0 5-1 7-2 9", "M4 20c1-2 2-4 2-8a6 6 0 0 1 .5-2.5", "M8 20c.7-1.5 1-3 1-5a3 3 0 0 1 3-3"],
   receipt: ["M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1z", "M8 7h8", "M8 11h8", "M8 15h5"],
   more: ["M5 12h.01", "M12 12h.01", "M19 12h.01"],
+  filter: ["M22 3H2l8 9.46V19l4 2v-8.54L22 3z"],
 };
 
 export function actionIcon(id: string): string {
@@ -65,11 +66,16 @@ export function actionIcon(id: string): string {
     case "nodes.provision": return "server-plus";
     case "nodes.revoke": return "shield-off";
     case "nodes.drain": return "power";
+    case "nodes.sync": return "refresh";
+    case "jobs.list": return "list";
+    case "jobs.get": return "eye";
+    case "jobs.replay": return "refresh";
     case "access.token.create": return "key-plus";
     default:
       if (id.startsWith("nodes.")) return "server";
       if (id.startsWith("vouchers.")) return "ticket";
       if (id.startsWith("access.")) return "key";
+      if (id.startsWith("jobs.")) return "activity";
       if (id.startsWith("subscriptions.")) return "users";
       return "activity";
   }

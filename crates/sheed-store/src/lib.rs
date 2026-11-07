@@ -13,7 +13,7 @@
 //! Every master process listens and pushes fresh snapshots to its connected
 //! nodes, which gives cross-process broadcast during handoff.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use muv::MasterKey;
 use sheed_billing::{
@@ -26,6 +26,7 @@ use sqlx::{Row, Transaction};
 
 pub const SUBSCRIPTION_CHANNEL: &str = "sheed_subscription";
 pub const ASSIGNMENTS_CHANNEL: &str = "sheed_assignments";
+pub const NODE_SYNC_CHANNEL: &str = "sheed_node_sync";
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -60,14 +61,30 @@ pub struct PersistedSubscription {
 }
 
 #[derive(Debug, Clone)]
-pub struct AssignmentJob {
+pub struct Job {
     pub id: u64,
-    pub subscription_id: u64,
-    pub node_ids: Vec<Id>,
+    pub kind: String,
+    pub payload: serde_json::Value,
     pub status: String,
-    pub created_at: u64,
-    pub applied_at: Option<u64>,
+    pub attempts: u32,
+    pub replay_count: u32,
     pub error: Option<String>,
+    pub result: Option<serde_json::Value>,
+    pub requested_by: Option<String>,
+    pub created_at: u64,
+    pub started_at: Option<u64>,
+    pub finished_at: Option<u64>,
+    pub updated_at: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct JobLog {
+    pub id: u64,
+    pub job_id: u64,
+    pub level: String,
+    pub message: String,
+    pub context: Option<serde_json::Value>,
+    pub created_at: u64,
 }
 
 #[derive(Debug, Default)]
@@ -1000,53 +1017,160 @@ impl PgStore {
         Ok(removed)
     }
 
-    /// Queue an authoritative node assignment set for a subscription.
-    pub async fn enqueue_assignment_job(
+    /// Queue a durable job. The payload is kind-specific and stored as JSON.
+    pub async fn enqueue_job(
         &self,
-        subscription_id: u64,
-        node_ids: &[Id],
+        kind: &str,
+        payload: serde_json::Value,
+        requested_by: Option<&str>,
         now: u64,
-    ) -> Result<AssignmentJob, StoreError> {
-        let ids: Vec<String> = node_ids.iter().map(ToString::to_string).collect();
+    ) -> Result<Job, StoreError> {
+        let mut tx = self.pool.begin().await?;
         let row = sqlx::query(
-            "INSERT INTO assignment_jobs (subscription_id, node_ids, status, created_at)
-             VALUES ($1, $2, 'pending', $3)
-             RETURNING id, subscription_id, node_ids, status, created_at, applied_at, error",
+            "INSERT INTO jobs (kind, payload, status, requested_by, created_at, updated_at)
+             VALUES ($1, $2, 'pending', $3, $4, $4)
+             RETURNING id, kind, payload, status, attempts, replay_count, error, result,
+                       requested_by, created_at, started_at, finished_at, updated_at",
         )
-        .bind(id_i64(subscription_id)?)
-        .bind(&ids)
+        .bind(kind)
+        .bind(&payload)
+        .bind(requested_by)
         .bind(now_i64(now)?)
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *tx)
         .await?;
-        decode_assignment_job(&row)
+        let job = decode_job(&row)?;
+        insert_job_log(
+            &mut tx,
+            job.id,
+            "info",
+            "Job queued",
+            Some(serde_json::json!({
+                "kind": job.kind,
+                "requested_by": job.requested_by,
+            })),
+            now,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(job)
     }
 
-    pub async fn get_assignment_job(
-        &self,
-        job_id: u64,
-    ) -> Result<Option<AssignmentJob>, StoreError> {
+    pub async fn get_job(&self, job_id: u64) -> Result<Option<Job>, StoreError> {
         let row = sqlx::query(
-            "SELECT id, subscription_id, node_ids, status, created_at, applied_at, error
-             FROM assignment_jobs WHERE id = $1",
+            "SELECT id, kind, payload, status, attempts, replay_count, error, result,
+                    requested_by, created_at, started_at, finished_at, updated_at
+             FROM jobs WHERE id = $1",
         )
         .bind(id_i64(job_id)?)
         .fetch_optional(&self.pool)
         .await?;
-        row.as_ref().map(decode_assignment_job).transpose()
+        row.as_ref().map(decode_job).transpose()
     }
 
-    /// Apply pending assignment jobs in id order.
-    ///
-    /// The job row is locked with `SKIP LOCKED`, so multiple panels can drain
-    /// the queue without applying the same change twice. Assignment rows are
-    /// written in the same transaction as the job completion, and each changed
-    /// node is notified so connected nodes receive the diff.
-    pub async fn process_assignment_jobs(&self, now: u64) -> Result<usize, StoreError> {
+    pub async fn job_logs(&self, job_id: u64) -> Result<Vec<JobLog>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT id, job_id, level, message, context, created_at
+             FROM job_logs WHERE job_id = $1 ORDER BY id",
+        )
+        .bind(id_i64(job_id)?)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(decode_job_log).collect()
+    }
+
+    pub async fn list_jobs(
+        &self,
+        status: Option<&str>,
+        limit: usize,
+        cursor: Option<u64>,
+    ) -> Result<(Vec<Job>, Option<u64>), StoreError> {
+        let limit = limit.clamp(1, 200);
+        let cursor = cursor.map(id_i64).transpose()?;
+        let rows = sqlx::query(
+            "SELECT id, kind, payload, status, attempts, replay_count, error, result,
+                    requested_by, created_at, started_at, finished_at, updated_at
+             FROM jobs
+             WHERE ($1::text IS NULL OR status = $1)
+               AND ($2::bigint IS NULL OR id < $2)
+             ORDER BY id DESC LIMIT $3",
+        )
+        .bind(status)
+        .bind(cursor)
+        .bind((limit + 1) as i64)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut jobs = rows.iter().map(decode_job).collect::<Result<Vec<_>, _>>()?;
+        let next_cursor = if jobs.len() > limit {
+            jobs.truncate(limit);
+            jobs.last().map(|job| job.id)
+        } else {
+            None
+        };
+        Ok((jobs, next_cursor))
+    }
+
+    pub async fn job_counts(&self) -> Result<std::collections::BTreeMap<String, u64>, StoreError> {
+        let rows = sqlx::query("SELECT status, COUNT(*) AS count FROM jobs GROUP BY status")
+            .fetch_all(&self.pool)
+            .await?;
+        let mut counts = std::collections::BTreeMap::new();
+        for row in rows {
+            let status: String = row.try_get("status")?;
+            let count: i64 = row.try_get("count")?;
+            counts.insert(
+                status,
+                u64::try_from(count).map_err(|_| StoreError::Corrupt("negative job count"))?,
+            );
+        }
+        Ok(counts)
+    }
+
+    /// Reset a finished job to pending so the worker replays it.
+    pub async fn replay_job(
+        &self,
+        job_id: u64,
+        requested_by: &str,
+        now: u64,
+    ) -> Result<Option<Job>, StoreError> {
+        let mut tx = self.pool.begin().await?;
+        let row = sqlx::query(
+            "UPDATE jobs
+             SET status = 'pending', error = NULL, result = NULL,
+                 started_at = NULL, finished_at = NULL,
+                 replay_count = replay_count + 1, updated_at = $2
+             WHERE id = $1 AND status IN ('applied', 'failed')
+             RETURNING id, kind, payload, status, attempts, replay_count, error, result,
+                       requested_by, created_at, started_at, finished_at, updated_at",
+        )
+        .bind(id_i64(job_id)?)
+        .bind(now_i64(now)?)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(row) = row else {
+            tx.commit().await?;
+            return Ok(None);
+        };
+        let job = decode_job(&row)?;
+        insert_job_log(
+            &mut tx,
+            job.id,
+            "info",
+            "Job replayed",
+            Some(serde_json::json!({ "requested_by": requested_by })),
+            now,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(Some(job))
+    }
+
+    /// Drain pending jobs in id order. Each job kind is dispatched here.
+    pub async fn process_jobs(&self, now: u64) -> Result<usize, StoreError> {
         let mut processed = 0;
         while processed < 64 {
             let mut tx = self.pool.begin().await?;
             let row = sqlx::query(
-                "SELECT id, subscription_id, node_ids FROM assignment_jobs
+                "SELECT id, kind, payload FROM jobs
                  WHERE status = 'pending' ORDER BY id LIMIT 1
                  FOR UPDATE SKIP LOCKED",
             )
@@ -1056,55 +1180,63 @@ impl PgStore {
                 tx.commit().await?;
                 break;
             };
-
             let job_id: i64 = row.try_get("id")?;
-            let subscription_id: i64 = row.try_get("subscription_id")?;
-            let node_ids: Vec<String> = row.try_get("node_ids")?;
-            let desired = node_ids
-                .iter()
-                .map(|id| parse_id(id))
-                .collect::<Result<std::collections::BTreeSet<_>, _>>()?;
-
-            let current_rows =
-                sqlx::query("SELECT node_id FROM assignments WHERE subscription_id = $1")
-                    .bind(subscription_id)
-                    .fetch_all(&mut *tx)
-                    .await?;
-            let current = current_rows
-                .iter()
-                .map(|row| {
-                    let id: String = row.try_get("node_id")?;
-                    parse_id(&id)
-                })
-                .collect::<Result<std::collections::BTreeSet<_>, _>>()?;
-
-            for node_id in desired.difference(&current) {
-                sqlx::query(
-                    "INSERT INTO assignments (node_id, subscription_id) VALUES ($1, $2)
-                     ON CONFLICT (node_id, subscription_id) DO NOTHING",
-                )
-                .bind(node_id.to_string())
-                .bind(subscription_id)
-                .execute(&mut *tx)
-                .await?;
-                notify(&mut tx, ASSIGNMENTS_CHANNEL, &node_id.to_string()).await?;
-            }
-            for node_id in current.difference(&desired) {
-                sqlx::query("DELETE FROM assignments WHERE node_id = $1 AND subscription_id = $2")
-                    .bind(node_id.to_string())
-                    .bind(subscription_id)
-                    .execute(&mut *tx)
-                    .await?;
-                notify(&mut tx, ASSIGNMENTS_CHANNEL, &node_id.to_string()).await?;
-            }
+            let kind: String = row.try_get("kind")?;
+            let payload: serde_json::Value = row.try_get("payload")?;
 
             sqlx::query(
-                "UPDATE assignment_jobs SET status = 'applied', applied_at = $2 WHERE id = $1",
+                "UPDATE jobs SET attempts = attempts + 1, started_at = $2, updated_at = $2
+                 WHERE id = $1",
             )
             .bind(job_id)
             .bind(now_i64(now)?)
             .execute(&mut *tx)
             .await?;
+            insert_job_log(
+                &mut tx,
+                u64_from_i64(job_id)?,
+                "info",
+                "Job started",
+                None,
+                now,
+            )
+            .await?;
+
+            let outcome: Result<Option<serde_json::Value>, StoreError> = match kind.as_str() {
+                "assignment.set" => match parse_assignment_payload(&payload) {
+                    Ok((subscription_id, desired)) => {
+                        let result =
+                            apply_assignment_diff(&mut tx, subscription_id, &desired).await?;
+                        Ok(Some(result))
+                    }
+                    Err(error) => {
+                        finish_job_failed(&mut tx, job_id, &error, now).await?;
+                        Ok(None)
+                    }
+                },
+                "node.sync" => match parse_node_sync_payload(&payload) {
+                    Ok(node_id) => {
+                        notify(&mut tx, NODE_SYNC_CHANNEL, &node_id.to_string()).await?;
+                        Ok(Some(serde_json::json!({
+                            "node_id": node_id.to_string(),
+                            "notified": true,
+                        })))
+                    }
+                    Err(error) => {
+                        finish_job_failed(&mut tx, job_id, &error, now).await?;
+                        Ok(None)
+                    }
+                },
+                _ => {
+                    let error = format!("unsupported job kind `{kind}`");
+                    finish_job_failed(&mut tx, job_id, &error, now).await?;
+                    Ok(None)
+                }
+            };
+
+            if let Some(result) = outcome? {
+                finish_job_applied(&mut tx, job_id, &result, now).await?;
+            }
             tx.commit().await?;
             processed += 1;
         }
@@ -1499,26 +1631,208 @@ async fn notify(
     Ok(())
 }
 
-fn decode_assignment_job(row: &PgRow) -> Result<AssignmentJob, StoreError> {
+fn decode_job(row: &PgRow) -> Result<Job, StoreError> {
     let id: i64 = row.try_get("id")?;
-    let subscription_id: i64 = row.try_get("subscription_id")?;
-    let node_ids: Vec<String> = row.try_get("node_ids")?;
+    let kind: String = row.try_get("kind")?;
+    let payload: serde_json::Value = row.try_get("payload")?;
     let status: String = row.try_get("status")?;
-    let created_at: i64 = row.try_get("created_at")?;
-    let applied_at: Option<i64> = row.try_get("applied_at")?;
+    let attempts: i32 = row.try_get("attempts")?;
+    let replay_count: i32 = row.try_get("replay_count")?;
     let error: Option<String> = row.try_get("error")?;
-    Ok(AssignmentJob {
+    let result: Option<serde_json::Value> = row.try_get("result")?;
+    let requested_by: Option<String> = row.try_get("requested_by")?;
+    let created_at: i64 = row.try_get("created_at")?;
+    let started_at: Option<i64> = row.try_get("started_at")?;
+    let finished_at: Option<i64> = row.try_get("finished_at")?;
+    let updated_at: i64 = row.try_get("updated_at")?;
+    Ok(Job {
         id: u64_from_i64(id)?,
-        subscription_id: u64_from_i64(subscription_id)?,
-        node_ids: node_ids
-            .iter()
-            .map(|id| parse_id(id))
-            .collect::<Result<_, _>>()?,
+        kind,
+        payload,
         status,
-        created_at: u64_from_i64(created_at)?,
-        applied_at: applied_at.map(u64_from_i64).transpose()?,
+        attempts: u32::try_from(attempts).map_err(|_| StoreError::Corrupt("negative attempts"))?,
+        replay_count: u32::try_from(replay_count)
+            .map_err(|_| StoreError::Corrupt("negative replay count"))?,
         error,
+        result,
+        requested_by,
+        created_at: u64_from_i64(created_at)?,
+        started_at: started_at.map(u64_from_i64).transpose()?,
+        finished_at: finished_at.map(u64_from_i64).transpose()?,
+        updated_at: u64_from_i64(updated_at)?,
     })
+}
+
+fn decode_job_log(row: &PgRow) -> Result<JobLog, StoreError> {
+    let id: i64 = row.try_get("id")?;
+    let job_id: i64 = row.try_get("job_id")?;
+    let level: String = row.try_get("level")?;
+    let message: String = row.try_get("message")?;
+    let context: Option<serde_json::Value> = row.try_get("context")?;
+    let created_at: i64 = row.try_get("created_at")?;
+    Ok(JobLog {
+        id: u64_from_i64(id)?,
+        job_id: u64_from_i64(job_id)?,
+        level,
+        message,
+        context,
+        created_at: u64_from_i64(created_at)?,
+    })
+}
+
+async fn insert_job_log(
+    tx: &mut Transaction<'_, Postgres>,
+    job_id: u64,
+    level: &str,
+    message: &str,
+    context: Option<serde_json::Value>,
+    now: u64,
+) -> Result<(), StoreError> {
+    sqlx::query(
+        "INSERT INTO job_logs (job_id, level, message, context, created_at)
+         VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(id_i64(job_id)?)
+    .bind(level)
+    .bind(message)
+    .bind(context)
+    .bind(now_i64(now)?)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+async fn finish_job_failed(
+    tx: &mut Transaction<'_, Postgres>,
+    job_id: i64,
+    error: &str,
+    now: u64,
+) -> Result<(), StoreError> {
+    sqlx::query(
+        "UPDATE jobs SET status = 'failed', error = $2, finished_at = $3, updated_at = $3
+         WHERE id = $1",
+    )
+    .bind(job_id)
+    .bind(error)
+    .bind(now_i64(now)?)
+    .execute(&mut **tx)
+    .await?;
+    insert_job_log(
+        tx,
+        u64_from_i64(job_id)?,
+        "error",
+        "Job failed",
+        Some(serde_json::json!({ "error": error })),
+        now,
+    )
+    .await?;
+    Ok(())
+}
+
+async fn finish_job_applied(
+    tx: &mut Transaction<'_, Postgres>,
+    job_id: i64,
+    result: &serde_json::Value,
+    now: u64,
+) -> Result<(), StoreError> {
+    sqlx::query(
+        "UPDATE jobs SET status = 'applied', result = $2, finished_at = $3, updated_at = $3
+         WHERE id = $1",
+    )
+    .bind(job_id)
+    .bind(result)
+    .bind(now_i64(now)?)
+    .execute(&mut **tx)
+    .await?;
+    insert_job_log(
+        tx,
+        u64_from_i64(job_id)?,
+        "info",
+        "Job applied",
+        Some(result.clone()),
+        now,
+    )
+    .await?;
+    Ok(())
+}
+
+fn parse_assignment_payload(payload: &serde_json::Value) -> Result<(u64, BTreeSet<Id>), String> {
+    let subscription_id = payload
+        .get("subscription_id")
+        .and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| "assignment.set payload is missing `subscription_id`".to_owned())?;
+    let node_ids = payload
+        .get("node_ids")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| "assignment.set payload is missing `node_ids`".to_owned())?;
+    let mut desired = BTreeSet::new();
+    for value in node_ids {
+        let text = value
+            .as_str()
+            .ok_or_else(|| "assignment.set `node_ids` must contain strings".to_owned())?;
+        let id = sheed_id::parse(text)
+            .map_err(|_| "assignment.set `node_ids` contains an invalid id".to_owned())?;
+        desired.insert(id);
+    }
+    Ok((subscription_id, desired))
+}
+
+fn parse_node_sync_payload(payload: &serde_json::Value) -> Result<Id, String> {
+    let text = payload
+        .get("node_id")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| "node.sync payload is missing `node_id`".to_owned())?;
+    sheed_id::parse(text).map_err(|_| "node.sync `node_id` is invalid".to_owned())
+}
+
+async fn apply_assignment_diff(
+    tx: &mut Transaction<'_, Postgres>,
+    subscription_id: u64,
+    desired: &BTreeSet<Id>,
+) -> Result<serde_json::Value, StoreError> {
+    let subscription_id_i64 = id_i64(subscription_id)?;
+    let current_rows = sqlx::query("SELECT node_id FROM assignments WHERE subscription_id = $1")
+        .bind(subscription_id_i64)
+        .fetch_all(&mut **tx)
+        .await?;
+    let current = current_rows
+        .iter()
+        .map(|row| {
+            let id: String = row.try_get("node_id")?;
+            parse_id(&id)
+        })
+        .collect::<Result<BTreeSet<_>, _>>()?;
+
+    let mut added = Vec::new();
+    let mut removed = Vec::new();
+    for node_id in desired.difference(&current) {
+        sqlx::query(
+            "INSERT INTO assignments (node_id, subscription_id) VALUES ($1, $2)
+             ON CONFLICT (node_id, subscription_id) DO NOTHING",
+        )
+        .bind(node_id.to_string())
+        .bind(subscription_id_i64)
+        .execute(&mut **tx)
+        .await?;
+        notify(tx, ASSIGNMENTS_CHANNEL, &node_id.to_string()).await?;
+        added.push(node_id.to_string());
+    }
+    for node_id in current.difference(desired) {
+        sqlx::query("DELETE FROM assignments WHERE node_id = $1 AND subscription_id = $2")
+            .bind(node_id.to_string())
+            .bind(subscription_id_i64)
+            .execute(&mut **tx)
+            .await?;
+        notify(tx, ASSIGNMENTS_CHANNEL, &node_id.to_string()).await?;
+        removed.push(node_id.to_string());
+    }
+
+    Ok(serde_json::json!({
+        "subscription_id": subscription_id,
+        "node_ids": desired.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        "added": added,
+        "removed": removed,
+    }))
 }
 
 fn next_event_at(subscription: &Subscription) -> Result<Option<i64>, StoreError> {

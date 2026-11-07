@@ -26,8 +26,8 @@ use sheed_control::{
     SessionEpoch, Snapshot, SubscriptionId, Unassign, UnassignReason, Welcome,
 };
 use sheed_store::{
-    ASSIGNMENTS_CHANNEL, PersistedSubscription, PgStore, RedeemResult, RedeemTarget, ReportApply,
-    ReportUpdate, SUBSCRIPTION_CHANNEL, StoreError,
+    ASSIGNMENTS_CHANNEL, NODE_SYNC_CHANNEL, PersistedSubscription, PgStore, RedeemResult,
+    RedeemTarget, ReportApply, ReportUpdate, SUBSCRIPTION_CHANNEL, StoreError,
 };
 
 const TICK_BATCH: usize = 1024;
@@ -44,6 +44,7 @@ struct Session {
 pub enum ServiceEvent {
     SubscriptionChanged(SubscriptionId),
     AssignmentsChanged(NodeId),
+    NodeSync(NodeId),
 }
 
 impl ServiceEvent {
@@ -55,6 +56,7 @@ impl ServiceEvent {
                 Some(Self::SubscriptionChanged(id))
             }
             ASSIGNMENTS_CHANNEL => payload.parse().ok().map(Self::AssignmentsChanged),
+            NODE_SYNC_CHANNEL => payload.parse().ok().map(Self::NodeSync),
             _ => None,
         }
     }
@@ -217,6 +219,7 @@ impl MasterService {
                 self.snapshots_for(subscription_id).await
             }
             ServiceEvent::AssignmentsChanged(node_id) => self.on_assignments_changed(node_id).await,
+            ServiceEvent::NodeSync(node_id) => self.on_node_sync(node_id).await,
         }
     }
 
@@ -677,6 +680,59 @@ impl MasterService {
             }
         }
         for subscription_id in removed {
+            self.acks.remove(&(connection_id, subscription_id));
+            out.push((
+                connection_id,
+                Message::Unassign(Unassign {
+                    subscription_id,
+                    reason: UnassignReason::Other,
+                }),
+            ));
+        }
+        if let Some(session) = self.sessions.get_mut(&connection_id) {
+            session.assignments = latest;
+        }
+        Ok(out)
+    }
+
+    /// Replay the full assignment and snapshot set to one connected node.
+    ///
+    /// Unlike [`on_assignments_changed`], this does not diff against the
+    /// session's known set for additions; it resends every current assignment
+    /// so a node that missed a notification can recover.
+    async fn on_node_sync(
+        &mut self,
+        node_id: NodeId,
+    ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
+        let Some(connection_id) = self.node_connections.get(&node_id).copied() else {
+            return Ok(Vec::new());
+        };
+        let Some(session) = self.sessions.get(&connection_id).cloned() else {
+            return Ok(Vec::new());
+        };
+
+        let latest: BTreeSet<SubscriptionId> = self
+            .store
+            .assignments_for(node_id)
+            .await?
+            .into_iter()
+            .collect();
+        let ids: Vec<u64> = latest.iter().copied().collect();
+        let subscriptions = self.store.load_subscriptions(&ids).await?;
+        let mut out = Vec::new();
+        for item in subscriptions {
+            out.push((
+                connection_id,
+                Message::Assign(Assign {
+                    subscription_id: item.id,
+                }),
+            ));
+            out.push((
+                connection_id,
+                Message::Snapshot(self.snapshot_for(&item, connection_id)),
+            ));
+        }
+        for subscription_id in session.assignments.difference(&latest).copied() {
             self.acks.remove(&(connection_id, subscription_id));
             out.push((
                 connection_id,

@@ -11,7 +11,7 @@ use sheed_api::{
 };
 use sheed_billing::{Amount, Package, Schedule, Subscription};
 use sheed_control::DrainReason;
-use sheed_store::{AssignmentJob, PersistedSubscription, RedeemOutcome, RedeemTarget, StoreError};
+use sheed_store::{Job, JobLog, PersistedSubscription, RedeemOutcome, RedeemTarget, StoreError};
 
 use crate::api::ApiState;
 
@@ -140,11 +140,35 @@ pub fn specs() -> Vec<ActionSpec> {
         .safe()
         .result("Lifecycle, readiness, subscription/node counts, version."),
         ActionSpec::new(
+            "jobs.list",
+            "List jobs",
+            "List queued, applied, and failed fleet jobs.",
+            "jobs",
+            vec!["system.read".into()],
+            vec![
+                Field::new("status", "Status", FieldKind::Select)
+                    .choices([
+                        ("all", "All"),
+                        ("pending", "Pending"),
+                        ("applied", "Applied"),
+                        ("failed", "Failed"),
+                    ])
+                    .default_value("all"),
+                Field::new("limit", "Limit", FieldKind::Integer)
+                    .default_value(50)
+                    .min(1)
+                    .max(200),
+                Field::new("cursor", "Cursor", FieldKind::Integer).advanced(),
+            ],
+        )
+        .safe()
+        .result("Jobs with status counts and a next cursor."),
+        ActionSpec::new(
             "jobs.get",
             "Get job",
-            "Read the status of a queued fleet job.",
-            "system",
-            vec!["subscriptions.read".into()],
+            "Read a job, its payload/result, and its structured log.",
+            "jobs",
+            vec!["system.read".into()],
             vec![
                 Field::new("job_id", "Job ID", FieldKind::Integer)
                     .required()
@@ -152,7 +176,20 @@ pub fn specs() -> Vec<ActionSpec> {
             ],
         )
         .safe()
-        .result("Job status, target nodes, timestamps, and any error."),
+        .result("Job detail and ordered log entries."),
+        ActionSpec::new(
+            "jobs.replay",
+            "Replay job",
+            "Reset a finished job to pending and run it again.",
+            "jobs",
+            vec!["system.write".into()],
+            vec![
+                Field::new("job_id", "Job ID", FieldKind::Integer)
+                    .required()
+                    .min(1),
+            ],
+        )
+        .result("The replayed job."),
         ActionSpec::new(
             "subscriptions.list",
             "List subscriptions",
@@ -610,6 +647,19 @@ pub fn specs() -> Vec<ActionSpec> {
         )
         .danger(DangerLevel::Warning),
         ActionSpec::new(
+            "nodes.sync",
+            "Sync node",
+            "Queue a full assignment/snapshot replay for one node.",
+            "nodes",
+            vec!["nodes.write".into()],
+            vec![
+                Field::new("node_id", "Node ID", FieldKind::String)
+                    .required()
+                    .description("Machine-appointed 26-character node ULID."),
+            ],
+        )
+        .result("Queued node sync job."),
+        ActionSpec::new(
             "nodes.revoke",
             "Revoke node",
             "Reject a node at its next Hello.",
@@ -731,9 +781,17 @@ pub fn manifest(principal: &Principal, now: u64) -> Manifest {
             actions: vec![
                 "nodes.list".into(),
                 "nodes.provision".into(),
+                "nodes.sync".into(),
                 "nodes.revoke".into(),
                 "nodes.drain".into(),
             ],
+        },
+        NavItem {
+            id: "jobs".into(),
+            label: "Jobs".into(),
+            icon: "activity".into(),
+            order: 35,
+            actions: vec!["jobs.list".into(), "jobs.get".into(), "jobs.replay".into()],
         },
         NavItem {
             id: "access".into(),
@@ -768,7 +826,9 @@ pub async fn execute(
 ) -> Result<Value, ActionError> {
     match action_id {
         "server.status" => server_status(state, now).await,
+        "jobs.list" => list_jobs(state, input).await,
         "jobs.get" => get_job(state, input).await,
+        "jobs.replay" => replay_job(state, principal, input, now).await,
         "subscriptions.list" => list_subscriptions(state, input).await,
         "subscriptions.get" => get_subscription(state, input).await,
         "subscriptions.create" => create(state, now).await,
@@ -795,10 +855,11 @@ pub async fn execute(
         "subscriptions.set_devices" => set_devices(state, input, now).await,
         "subscriptions.assign" => assign(state, input).await,
         "subscriptions.unassign" => unassign(state, input).await,
-        "subscriptions.set_assignments" => set_assignments(state, input, now).await,
+        "subscriptions.set_assignments" => set_assignments(state, principal, input, now).await,
         "vouchers.redeem" => redeem(state, input, now).await,
         "nodes.list" => list_nodes(state).await,
         "nodes.provision" => provision_node(state, input, now).await,
+        "nodes.sync" => sync_node(state, principal, input, now).await,
         "nodes.revoke" => revoke_node(state, input).await,
         "nodes.drain" => drain(state, input, now).await,
         "access.token.create" => create_token(state, principal, input, now).await,
@@ -817,12 +878,18 @@ async fn server_status(state: &ApiState, now: u64) -> Result<Value, ActionError>
         .await
         .map_err(store_error)?;
     let nodes = state.store.count_nodes().await.map_err(store_error)?;
+    let jobs = state.store.job_counts().await.map_err(store_error)?;
     Ok(json!({
         "ready": lifecycle == crate::server::LifecycleState::Serving && db_ok,
         "lifecycle": format!("{lifecycle:?}"),
         "database": if db_ok { "ok" } else { "unreachable" },
         "subscriptions": subscriptions,
         "nodes": nodes,
+        "jobs": {
+            "pending": jobs.get("pending").copied().unwrap_or(0),
+            "applied": jobs.get("applied").copied().unwrap_or(0),
+            "failed": jobs.get("failed").copied().unwrap_or(0),
+        },
         "started_at": state.started_at,
         "now": now,
         "version": env!("CARGO_PKG_VERSION"),
@@ -1233,19 +1300,109 @@ async fn unassign(state: &ApiState, input: &Map<String, Value>) -> Result<Value,
     }))
 }
 
+async fn list_jobs(state: &ApiState, input: &Map<String, Value>) -> Result<Value, ActionError> {
+    let status = input
+        .get("status")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty() && *value != "all");
+    let limit = input.get("limit").and_then(Value::as_u64).unwrap_or(50) as usize;
+    let cursor = input.get("cursor").and_then(Value::as_u64);
+    let (jobs, next_cursor) = state
+        .store
+        .list_jobs(status, limit, cursor)
+        .await
+        .map_err(store_error)?;
+    let counts = state.store.job_counts().await.map_err(store_error)?;
+    Ok(json!({
+        "jobs": jobs.iter().map(job_json).collect::<Vec<_>>(),
+        "counts": {
+            "pending": counts.get("pending").copied().unwrap_or(0),
+            "applied": counts.get("applied").copied().unwrap_or(0),
+            "failed": counts.get("failed").copied().unwrap_or(0),
+        },
+        "next_cursor": next_cursor,
+    }))
+}
+
 async fn get_job(state: &ApiState, input: &Map<String, Value>) -> Result<Value, ActionError> {
     let job_id = get_u64(input, "job_id")?;
     let job = state
         .store
-        .get_assignment_job(job_id)
+        .get_job(job_id)
         .await
         .map_err(store_error)?
         .ok_or_else(|| ActionError::not_found(format!("job {job_id} does not exist")))?;
-    Ok(json!({ "job": assignment_job_json(&job) }))
+    let logs = state.store.job_logs(job_id).await.map_err(store_error)?;
+    Ok(json!({
+        "job": job_json(&job),
+        "logs": logs.iter().map(job_log_json).collect::<Vec<_>>(),
+    }))
+}
+
+async fn replay_job(
+    state: &ApiState,
+    principal: &Principal,
+    input: &Map<String, Value>,
+    now: u64,
+) -> Result<Value, ActionError> {
+    let job_id = get_u64(input, "job_id")?;
+    let job = state
+        .store
+        .replay_job(job_id, &principal.username, now)
+        .await
+        .map_err(store_error)?;
+    let Some(job) = job else {
+        return match state.store.get_job(job_id).await.map_err(store_error)? {
+            Some(_) => Err(ActionError::conflict(format!(
+                "job {job_id} is not finished and cannot be replayed"
+            ))),
+            None => Err(ActionError::not_found(format!(
+                "job {job_id} does not exist"
+            ))),
+        };
+    };
+    kick_jobs(state, now);
+    Ok(json!({ "job": job_json(&job) }))
+}
+
+async fn sync_node(
+    state: &ApiState,
+    principal: &Principal,
+    input: &Map<String, Value>,
+    now: u64,
+) -> Result<Value, ActionError> {
+    let node_id = get_id(input, "node_id")?;
+    if state
+        .store
+        .node_revoked(node_id)
+        .await
+        .map_err(store_error)?
+        .is_none()
+    {
+        return Err(ActionError::not_found(format!(
+            "node {node_id} does not exist"
+        )));
+    }
+    let job = state
+        .store
+        .enqueue_job(
+            "node.sync",
+            json!({ "node_id": node_id.to_string() }),
+            Some(&principal.username),
+            now,
+        )
+        .await
+        .map_err(store_error)?;
+    kick_jobs(state, now);
+    Ok(json!({
+        "node_id": node_id.to_string(),
+        "job": job_json(&job),
+    }))
 }
 
 async fn set_assignments(
     state: &ApiState,
+    principal: &Principal,
     input: &Map<String, Value>,
     now: u64,
 ) -> Result<Value, ActionError> {
@@ -1278,28 +1435,56 @@ async fn set_assignments(
 
     let job = state
         .store
-        .enqueue_assignment_job(subscription_id, &node_ids, now)
+        .enqueue_job(
+            "assignment.set",
+            json!({
+                "subscription_id": subscription_id,
+                "node_ids": node_ids.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            }),
+            Some(&principal.username),
+            now,
+        )
         .await
         .map_err(store_error)?;
-    let store = state.store.clone();
-    tokio::spawn(async move {
-        let _ = store.process_assignment_jobs(now).await;
-    });
+    kick_jobs(state, now);
     Ok(json!({
         "subscription_id": subscription_id,
-        "job": assignment_job_json(&job),
+        "job": job_json(&job),
     }))
 }
 
-fn assignment_job_json(job: &AssignmentJob) -> Value {
+fn kick_jobs(state: &ApiState, now: u64) {
+    let store = state.store.clone();
+    tokio::spawn(async move {
+        let _ = store.process_jobs(now).await;
+    });
+}
+
+fn job_json(job: &Job) -> Value {
     json!({
         "job_id": job.id,
-        "subscription_id": job.subscription_id,
-        "node_ids": job.node_ids.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        "kind": job.kind,
+        "payload": job.payload,
         "status": job.status,
-        "created_at": job.created_at,
-        "applied_at": job.applied_at,
+        "attempts": job.attempts,
+        "replay_count": job.replay_count,
         "error": job.error,
+        "result": job.result,
+        "requested_by": job.requested_by,
+        "created_at": job.created_at,
+        "started_at": job.started_at,
+        "finished_at": job.finished_at,
+        "updated_at": job.updated_at,
+    })
+}
+
+fn job_log_json(log: &JobLog) -> Value {
+    json!({
+        "log_id": log.id,
+        "level": log.level,
+        "message": log.message,
+        "context": log.context,
+        "created_at": log.created_at,
     })
 }
 

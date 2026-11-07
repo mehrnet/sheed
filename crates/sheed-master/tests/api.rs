@@ -300,6 +300,96 @@ async fn assignment_jobs_apply_and_remove_nodes(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn jobs_list_logs_and_replay(pool: sqlx::PgPool) {
+    let app = router(state(pool.clone()));
+    let token = seed_owner(&pool).await;
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "subscriptions.create_empty",
+        json!({"subscription_id": 1}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "nodes.provision",
+        json!({
+            "node_id": NODE_ID,
+            "token": "node-secret",
+            "cert_fingerprint": "11".repeat(32)
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "subscriptions.set_assignments",
+        json!({"subscription_id": 1, "node_ids": [NODE_ID]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let job_id = value["job"]["job_id"].as_u64().unwrap();
+    let job = wait_for_job(&app, &token, job_id).await;
+    assert_eq!(job["status"], "applied", "{job}");
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "jobs.list",
+        json!({"status": "all", "limit": 10}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert!(!value["jobs"].as_array().unwrap().is_empty());
+    assert!(value["counts"]["applied"].as_u64().unwrap() >= 1);
+
+    let (status, value) = action(&app, &token, "jobs.get", json!({"job_id": job_id})).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["job"]["kind"], "assignment.set");
+    let messages: Vec<_> = value["logs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|log| log["message"].as_str())
+        .collect();
+    assert!(messages.contains(&"Job queued"), "{messages:?}");
+    assert!(messages.contains(&"Job started"), "{messages:?}");
+    assert!(messages.contains(&"Job applied"), "{messages:?}");
+
+    let (status, value) = action(&app, &token, "jobs.replay", json!({"job_id": job_id})).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["job"]["status"], "pending");
+    assert_eq!(value["job"]["replay_count"], 1);
+    let job = wait_for_job(&app, &token, job_id).await;
+    assert_eq!(job["status"], "applied", "{job}");
+    assert_eq!(job["replay_count"], 1);
+
+    let (status, value) = action(&app, &token, "nodes.sync", json!({"node_id": NODE_ID})).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let sync_job_id = value["job"]["job_id"].as_u64().unwrap();
+    let job = wait_for_job(&app, &token, sync_job_id).await;
+    assert_eq!(job["status"], "applied", "{job}");
+    assert_eq!(job["kind"], "node.sync");
+    assert_eq!(job["result"]["notified"], true);
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "jobs.list",
+        json!({"status": "applied", "limit": 10}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert!(value["jobs"].as_array().unwrap().len() >= 2);
+}
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
 async fn login_bearer_and_auth_errors(pool: sqlx::PgPool) {
     let app = router(state(pool.clone()));
     let _ = seed_owner(&pool).await;

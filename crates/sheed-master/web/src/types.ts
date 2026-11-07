@@ -133,14 +133,34 @@ export interface NodeSummary {
 
 export type JobStatus = "pending" | "applied" | "failed";
 
-export interface AssignmentJob {
+export interface Job {
   job_id: number;
-  subscription_id: number;
-  node_ids: string[];
+  kind: string;
+  payload: unknown;
   status: JobStatus;
-  created_at: number;
-  applied_at: number | null;
+  attempts: number;
+  replay_count: number;
   error: string | null;
+  result: unknown;
+  requested_by: string | null;
+  created_at: number;
+  started_at: number | null;
+  finished_at: number | null;
+  updated_at: number;
+}
+
+export interface JobLog {
+  log_id: number;
+  level: string;
+  message: string;
+  context: unknown;
+  created_at: number;
+}
+
+export interface JobCounts {
+  pending: number;
+  applied: number;
+  failed: number;
 }
 
 export interface ServerStatus {
@@ -149,6 +169,7 @@ export interface ServerStatus {
   database: string;
   subscriptions: number;
   nodes: number;
+  jobs: JobCounts;
   started_at: number;
   now: number;
   version: string;

@@ -205,7 +205,9 @@ Infrastructure identifiers (`node_id`) are machine-appointed ULIDs: 26-character
 | Action | Permissions | Fields | Notes |
 |---|---|---|---|
 | `server.status` | `system.read` | — | Lifecycle, DB reachability, counts, version. Safe. |
-| `jobs.get` | `subscriptions.read` | `job_id` | Read a queued fleet job. Safe. |
+| `jobs.list` | `system.read` | `status`, `limit` (default 50, 1–200), `cursor` | Newest-first jobs plus pending/applied/failed counts. Safe. |
+| `jobs.get` | `system.read` | `job_id` | Job payload, result, timestamps, and ordered log entries. Safe. |
+| `jobs.replay` | `system.write` | `job_id` | Resets an applied or failed job to pending and runs it again. |
 | `subscriptions.list` | `subscriptions.read` | `query`, `limit` (default 50, 1–1000), `cursor` | Search by id and keyset-paginate. Returns `subscriptions`, `total`, and `next_cursor`. Safe. |
 | `subscriptions.get` | `subscriptions.read` | `subscription_id` | Full persisted snapshot plus summary. Safe. |
 | `subscriptions.create` | `subscriptions.write` | — | Creates an empty subscription with the next machine-appointed id. |
@@ -226,6 +228,7 @@ Infrastructure identifiers (`node_id`) are machine-appointed ULIDs: 26-character
 | `vouchers.redeem` | `vouchers.write` | `token` (secret), `target` (`bootstrap`/`topup`), `subscription_id` for top-up | Atomic and single-use. |
 | `nodes.list` | `nodes.read` | — | Safe. |
 | `nodes.provision` | `nodes.write` | `node_id` (ULID), `token` (secret), `cert_fingerprint` (64 hex) | Rotates token/cert and clears revocation. |
+| `nodes.sync` | `nodes.write` | `node_id` (ULID) | Queues a full assignment/snapshot replay for one node. |
 | `nodes.revoke` | `nodes.write` | `node_id` (ULID), `revoked` (default true) | Danger. Missing node is `404`. |
 | `nodes.drain` | `nodes.write`, `system.write` | `deadline_seconds` (default 30, 1–3600), `reason` (`upgrade`/`shutdown`/`maintenance`) | Danger. `503` if no control server is attached. |
 | `access.token.create` | `auth.write` | `name` (default `cli`) | Raw token is shown once. |
@@ -270,6 +273,34 @@ Every API error uses the same envelope:
 | `409` | `conflict` |
 | `500` | `internal` |
 | `503` | `unavailable` |
+
+### 4.4 Jobs
+
+Fleet-facing work is durable. `subscriptions.set_assignments` and
+`nodes.sync` enqueue jobs instead of relying on a best-effort push.
+
+A job records:
+
+- `kind` and JSON `payload`;
+- `status` (`pending`, `applied`, `failed`);
+- `attempts`, `replay_count`, `error`, and JSON `result`;
+- `requested_by` and created/started/finished/updated timestamps;
+- an ordered `job_logs` stream (`info`, `warn`, `error`) with JSON context.
+
+The worker claims one pending job at a time with
+`FOR UPDATE SKIP LOCKED`, applies the kind-specific effect, notifies the
+fleet, and commits the status change and log rows together. A crash rolls the
+whole transaction back, leaving the job pending for the next worker.
+
+Replay is explicit: `jobs.replay` resets an `applied` or `failed` job to
+`pending`, clears its result/error, increments `replay_count`, appends a
+`Job replayed` log, and wakes the worker. Pending jobs cannot be replayed.
+Replaying an assignment job re-applies the desired node set; replaying a node
+sync re-sends every assignment and snapshot to the node.
+
+The web shell has a **Jobs** page with status counts, filters, job detail,
+payload/result disclosures, the structured log, and a Replay button. The
+overview page also shows pending/failed counts.
 
 ---
 
@@ -366,7 +397,7 @@ built into `web/dist` and embedded in the Rust binary).
 3. fetches `/api/v1/manifest` and builds navigation and forms from it;
 4. renders a shared header plus one bottom-nav item per category;
 5. uses one History API route per category (`/`, `/subscriptions`, `/nodes`,
-   `/vouchers`, `/access`) and serves the SPA shell for non-API GETs;
+   `/vouchers`, `/jobs`, `/access`) and serves the SPA shell for non-API GETs;
 6. keeps listings on the category page; subscription details open in one
    scrollable modal with balance, remaining, devices, assigned nodes, package
    cards, and collapsible details. Balance/devices/package `…` menus open a new
@@ -385,7 +416,9 @@ built into `web/dist` and embedded in the Rust binary).
 11. opens confirmation-required actions as a separate stacked confirmation
     modal with a danger explanation; Escape and backdrop clicks only close the
     top modal, and the toast layer stays above every modal;
-12. posts to each action's manifest-provided `path`.
+12. shows a Jobs page with status counts, filters, job detail, payload/result
+    disclosures, structured logs, and Replay;
+13. posts to each action's manifest-provided `path`.
 
 It never embeds a hardcoded action list. Data loads throw on failure and clear
 old data instead of showing mock or stale values. If the token expires, it

@@ -92,7 +92,7 @@ where
     let store = state.store.clone();
     tokio::spawn(async move {
         loop {
-            match store.process_assignment_jobs(now_secs()).await {
+            match store.process_jobs(now_secs()).await {
                 Ok(0) => tokio::time::sleep(Duration::from_millis(300)).await,
                 Ok(_) => {}
                 Err(_) => tokio::time::sleep(Duration::from_secs(1)).await,

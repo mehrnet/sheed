@@ -1,11 +1,12 @@
 import { createEffect, createSignal, For, on, onMount, Show } from "solid-js";
 import { errorMessage, runAction } from "../api";
-import type { ActionSpec, Manifest, NodeSummary } from "../types";
+import type { ActionSpec, Job, Manifest, NodeSummary } from "../types";
 import { Icon } from "../components/Icon";
 import { Menu } from "../components/Menu";
 import { ActionModal } from "../components/ActionModal";
 import { ErrorPanel, Loading, relative } from "../components/ui";
 import { dateTime, num, t, tOr } from "../i18n";
+import { showToast } from "../toast";
 
 export function Nodes(props: { manifest: Manifest; refresh: number }) {
   const [nodes, setNodes] = createSignal<NodeSummary[]>([]);
@@ -17,6 +18,7 @@ export function Nodes(props: { manifest: Manifest; refresh: number }) {
   const provisionAction = () => props.manifest.actions.find((action) => action.id === "nodes.provision");
   const drainAction = () => props.manifest.actions.find((action) => action.id === "nodes.drain");
   const revokeAction = () => props.manifest.actions.find((action) => action.id === "nodes.revoke");
+  const syncAction = () => props.manifest.actions.find((action) => action.id === "nodes.sync");
 
   async function load() {
     setLoading(true);
@@ -40,6 +42,18 @@ export function Nodes(props: { manifest: Manifest; refresh: number }) {
       { defer: true },
     ),
   );
+
+  async function syncNode(node: NodeSummary) {
+    if (!syncAction()) return;
+    try {
+      const response = await runAction<{ job: Job }>("nodes.sync", { node_id: node.node_id });
+      showToast(t("result.nodeSyncQueued", { id: String(response.job.job_id) }), {
+        duration: 3_000,
+      });
+    } catch (cause) {
+      setError(errorMessage(cause));
+    }
+  }
 
   function openAction(action: ActionSpec, values?: Record<string, unknown>) {
     setInitial(values);
@@ -142,14 +156,26 @@ export function Nodes(props: { manifest: Manifest; refresh: number }) {
                           </span>
                         </td>
                         <td class="row-action">
-                          <button
-                            class={`icon-button ${node.revoked ? "" : "danger-hover"}`}
-                            onClick={() => toggleRevocation(node)}
-                            title={node.revoked ? t("nodes.restore") : t("nodes.revoke")}
-                            aria-label={node.revoked ? t("nodes.restore") : t("nodes.revoke")}
-                          >
-                            <Icon name={node.revoked ? "check" : "shield-off"} size={17} />
-                          </button>
+                          <div class="row-actions">
+                            <Show when={syncAction()}>
+                              <button
+                                class="icon-button"
+                                onClick={() => void syncNode(node)}
+                                title={t("nodes.sync")}
+                                aria-label={t("nodes.sync")}
+                              >
+                                <Icon name="refresh" size={17} />
+                              </button>
+                            </Show>
+                            <button
+                              class={`icon-button ${node.revoked ? "" : "danger-hover"}`}
+                              onClick={() => toggleRevocation(node)}
+                              title={node.revoked ? t("nodes.restore") : t("nodes.revoke")}
+                              aria-label={node.revoked ? t("nodes.restore") : t("nodes.revoke")}
+                            >
+                              <Icon name={node.revoked ? "check" : "shield-off"} size={17} />
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     )}
