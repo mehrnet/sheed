@@ -13,6 +13,7 @@ import { Icon, actionIcon } from "./Icon";
 import { ActionModal } from "./ActionModal";
 import { Menu } from "./Menu";
 import { ErrorPanel, Loading, bytes, centi } from "./ui";
+import { JsonView } from "./JsonView";
 import { dateTime, num, t, tOr } from "../i18n";
 import { showToast } from "../toast";
 import { isTopModal, modalDepth, newModalId, registerModal } from "../modalStack";
@@ -400,7 +401,7 @@ export function SubscriptionModal(props: {
 
               <details class="advanced">
                 <summary>{t("subscription.details")}</summary>
-                <pre class="json-block">{JSON.stringify(detail().snapshot, null, 2)}</pre>
+                <JsonView value={detail().snapshot} label={t("subscription.details")} />
               </details>
             </>
           )}

@@ -4,6 +4,7 @@ import { errorMessage, previewAction, runAction } from "../api";
 import type { ActionSpec, Field, PreviewResult } from "../types";
 import { Icon } from "./Icon";
 import { ConfirmDialog } from "./ui";
+import { JsonView } from "./JsonView";
 import { t, tOr } from "../i18n";
 import { showToast } from "../toast";
 
@@ -275,10 +276,7 @@ export function ActionForm(props: {
                   </For>
                 </div>
               </Show>
-              <details class="result-details">
-                <summary>{t("common.details")}</summary>
-                <pre class="json-block">{JSON.stringify(current().details, null, 2)}</pre>
-              </details>
+              <JsonView value={current().details} label={t("common.details")} />
             </div>
           )}
         </Show>
@@ -312,10 +310,7 @@ export function ActionForm(props: {
                 </button>
               </Show>
             </div>
-            <details class="result-details">
-              <summary>{t("common.details")}</summary>
-              <pre class="json-block">{JSON.stringify(result(), null, 2)}</pre>
-            </details>
+            <JsonView value={result()} label={t("common.details")} />
           </div>
         </Show>
 

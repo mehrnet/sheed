@@ -466,8 +466,9 @@ built into `web/dist` and embedded in the Rust binary).
    subscriptions;
 9. renders field types, choices, defaults, advanced sections, and confirmation
    modals from the manifest;
-10. reports success as a localized summary with raw JSON under `Details`, and
-    offers a five-second `Undo` toast for reversible mutations;
+10. reports success as a localized summary with a human-readable JSON viewer
+    and a raw-JSON toggle, and offers a five-second `Undo` toast for reversible
+    mutations;
 11. opens confirmation-required actions as a separate stacked confirmation
     modal with a danger explanation; Escape and backdrop clicks only close the
     top modal, and the toast layer stays above every modal;
@@ -477,7 +478,9 @@ built into `web/dist` and embedded in the Rust binary).
     action log is opened, including payload/result, logs, and Replay;
 14. offers Preview for manifest actions marked `previewable`, rendering the
     dry-run summary, description, changes, and warnings before execution;
-15. posts to each action's manifest-provided `path`.
+15. renders log contexts, job payloads/results, and subscription snapshots with
+    the same human-readable JSON viewer;
+16. posts to each action's manifest-provided `path`.
 
 It never embeds a hardcoded action list. Data loads throw on failure and clear
 old data instead of showing mock or stale values. If the token expires, it

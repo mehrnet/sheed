@@ -2,6 +2,7 @@ import { Show, onCleanup, onMount, type JSX } from "solid-js";
 import type { JournalEntry, Manifest } from "../types";
 import { Icon } from "./Icon";
 import { JobLifecycle } from "./JobLifecycle";
+import { JsonView } from "./JsonView";
 import { dateTime, num, t, tOr } from "../i18n";
 import { isTopModal, modalDepth, newModalId, registerModal } from "../modalStack";
 
@@ -86,12 +87,7 @@ export function LogModal(props: {
           <div class={`log-message ${props.entry.level}`}>{props.entry.message}</div>
 
           <Show when={props.entry.context}>
-            {(context) => (
-              <details class="advanced" open>
-                <summary>{t("logs.context")}</summary>
-                <pre class="json-block">{JSON.stringify(context(), null, 2)}</pre>
-              </details>
-            )}
+            {(context) => <JsonView value={context()} label={t("logs.context")} />}
           </Show>
 
           <Show when={jobId()}>

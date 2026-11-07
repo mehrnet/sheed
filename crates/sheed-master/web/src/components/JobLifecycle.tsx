@@ -3,6 +3,7 @@ import { errorMessage, runAction } from "../api";
 import type { Job, JobLog, Manifest } from "../types";
 import { Icon } from "./Icon";
 import { ErrorPanel, Loading } from "./ui";
+import { JsonView } from "./JsonView";
 import { dateTime, num, t, tOr } from "../i18n";
 import { showToast } from "../toast";
 
@@ -131,15 +132,9 @@ export function JobLifecycle(props: {
               {(message) => <div class="inline-error job-error">{message()}</div>}
             </Show>
 
-            <details class="advanced" open>
-              <summary>{t("jobs.payload")}</summary>
-              <pre class="json-block">{JSON.stringify(current().payload, null, 2)}</pre>
-            </details>
+            <JsonView value={current().payload} label={t("jobs.payload")} />
             <Show when={current().result !== null}>
-              <details class="advanced">
-                <summary>{t("jobs.result")}</summary>
-                <pre class="json-block">{JSON.stringify(current().result, null, 2)}</pre>
-              </details>
+              <JsonView value={current().result} label={t("jobs.result")} />
             </Show>
 
             <section class="job-log-section">
@@ -161,7 +156,7 @@ export function JobLifecycle(props: {
                           <Show when={entry.context}>
                             <details class="job-log-context">
                               <summary>{t("common.details")}</summary>
-                              <pre class="json-block">{JSON.stringify(entry.context, null, 2)}</pre>
+                              <JsonView value={entry.context} />
                             </details>
                           </Show>
                         </div>
