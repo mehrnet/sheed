@@ -1,11 +1,11 @@
-import { Show, createMemo, createSignal, onMount, type JSX } from "solid-js";
+import { Show, createMemo, createSignal, onMount } from "solid-js";
 import { errorMessage, runAction } from "../api";
 import type { Job, JobLog, Manifest } from "../types";
 import { Icon } from "./Icon";
 import { ErrorPanel, Loading } from "./ui";
 import { JsonView } from "./JsonView";
 import { FlowGraph, duration, type FlowEdge, type FlowNode, type FlowStatus } from "./FlowGraph";
-import { dateTime, num, t, tOr } from "../i18n";
+import { num, t, tOr } from "../i18n";
 import { showToast } from "../toast";
 
 export function JobLifecycle(props: {
@@ -116,11 +116,6 @@ export function JobLifecycle(props: {
         <div>
           <h3>{t("jobs.lifecycle")}</h3>
           <p class="muted">{t("jobs.lifecycleSubtitle")}</p>
-          <Show when={totalSeconds() !== null}>
-            <span class="muted">
-              {t("flow.duration")}: {duration(totalSeconds()!)}
-            </span>
-          </Show>
         </div>
         <Show when={canReplay()}>
           <button class="secondary compact" disabled={replaying()} onClick={() => void replay()}>
@@ -148,31 +143,21 @@ export function JobLifecycle(props: {
       <Show when={!loading() && job()}>
         {(current) => (
           <>
-            <div class="job-summary-grid">
-              <Summary
-                label={t("jobs.kind")}
-                value={
-                  <span class="job-kind">
-                    {tOr(`job.kind.${current().kind}`, current().kind)}
-                  </span>
-                }
-              />
-              <Summary
-                label={t("jobs.status")}
-                value={
-                  <span class={`pill job-status ${current().status}`}>
-                    {t(`jobs.${current().status}`)}
-                  </span>
-                }
-              />
-              <Summary label={t("jobs.attempts")} value={num(current().attempts)} />
-              <Summary label={t("jobs.replays")} value={num(current().replay_count)} />
-              <Summary label={t("jobs.created")} value={dateTime(current().created_at)} />
-              <Summary
-                label={t("jobs.finished")}
-                value={current().finished_at ? dateTime(current().finished_at!) : "—"}
-              />
-              <Summary label={t("jobs.requestedBy")} value={current().requested_by ?? "—"} />
+            <div class="job-lifecycle-meta">
+              <span class="job-kind">
+                {tOr(`job.kind.${current().kind}`, current().kind)}
+              </span>
+              <span class={`pill job-status ${current().status}`}>
+                {t(`jobs.${current().status}`)}
+              </span>
+              <span>{t("jobs.attempts")}: {num(current().attempts)}</span>
+              <span>{t("jobs.replays")}: {num(current().replay_count)}</span>
+              <Show when={current().requested_by}>
+                {(actor) => <span>{t("jobs.requestedBy")}: {actor()}</span>}
+              </Show>
+              <Show when={totalSeconds() !== null}>
+                <span>{t("flow.duration")}: {duration(totalSeconds()!)}</span>
+              </Show>
             </div>
 
             <Show when={current().error}>
@@ -242,13 +227,4 @@ function logFlowStatus(message: string, level: string): FlowStatus {
     default:
       return level === "error" ? "failed" : level === "warn" ? "warning" : "idle";
   }
-}
-
-function Summary(props: { label: string; value: JSX.Element | string }) {
-  return (
-    <div class="job-summary">
-      <span class="stat-label">{props.label}</span>
-      <div class="job-summary-value">{props.value}</div>
-    </div>
-  );
 }

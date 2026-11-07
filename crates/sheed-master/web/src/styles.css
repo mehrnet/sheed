@@ -1161,3 +1161,19 @@ body.modal-open .toast { bottom: auto; top: 16px; }
 .flow-popover-meta { display: flex; flex-wrap: wrap; gap: 8px; color: var(--muted); font-size: 10px; margin-top: 6px; }
 .flow-popover-metrics { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 7px; }
 .flow-popover-hint { margin-top: 7px; color: var(--faint); font-size: 9.5px; }
+
+/* compact log and lifecycle metadata */
+.log-meta {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+  padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--bg-soft);
+}
+.log-meta-id { color: var(--muted); font-size: 10.5px; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.log-meta-actor { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: 10.5px; }
+.log-meta-time { color: var(--faint); font-size: 10.5px; margin-inline-start: auto; }
+.job-lifecycle-meta {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+  padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--bg-soft); color: var(--muted); font-size: 10.5px;
+}
+.job-lifecycle-meta .job-kind { color: var(--text); font-size: 11px; }

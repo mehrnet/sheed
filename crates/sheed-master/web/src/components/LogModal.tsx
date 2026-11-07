@@ -1,4 +1,4 @@
-import { Show, onCleanup, onMount, type JSX } from "solid-js";
+import { Show, onCleanup, onMount } from "solid-js";
 import type { JournalEntry, Manifest } from "../types";
 import { Icon } from "./Icon";
 import { JobLifecycle } from "./JobLifecycle";
@@ -66,22 +66,20 @@ export function LogModal(props: {
         </header>
 
         <div class="modal-body">
-          <div class="job-summary-grid">
-            <Summary
-              label={t("logs.source")}
-              value={tOr(`logs.source.${props.entry.source}`, props.entry.source)}
-            />
-            <Summary label={t("logs.sourceId")} value={props.entry.source_id ?? "—"} />
-            <Summary
-              label={t("logs.level")}
-              value={
-                <span class={`job-log-level ${props.entry.level}`}>
-                  {tOr(`logs.level.${props.entry.level}`, props.entry.level)}
-                </span>
-              }
-            />
-            <Summary label={t("logs.actor")} value={props.entry.actor ?? "—"} />
-            <Summary label={t("logs.created")} value={dateTime(props.entry.created_at)} />
+          <div class="log-meta">
+            <span class="log-source">
+              {tOr(`logs.source.${props.entry.source}`, props.entry.source)}
+            </span>
+            <span class="mono log-meta-id" title={props.entry.source_id ?? ""}>
+              {props.entry.source_id ?? "—"}
+            </span>
+            <span class={`job-log-level ${props.entry.level}`}>
+              {tOr(`logs.level.${props.entry.level}`, props.entry.level)}
+            </span>
+            <span class="log-meta-actor">
+              <Icon name="user" size={12} /> {props.entry.actor ?? "—"}
+            </span>
+            <span class="log-meta-time">{dateTime(props.entry.created_at)}</span>
           </div>
 
           <div class={`log-message ${props.entry.level}`}>{props.entry.message}</div>
@@ -96,13 +94,8 @@ export function LogModal(props: {
             )}
           </Show>
 
-          <Show when={props.entry.context}>
-            {(context) => (
-              <details class="advanced" open={!jobId()}>
-                <summary>{t("logs.context")}</summary>
-                <JsonView value={context()} label={t("logs.context")} />
-              </details>
-            )}
+          <Show when={!jobId() && props.entry.context}>
+            {(context) => <JsonView value={context()} label={t("logs.context")} />}
           </Show>
         </div>
       </div>
@@ -112,13 +105,4 @@ export function LogModal(props: {
 
 function asRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" ? (value as Record<string, unknown>) : {};
-}
-
-function Summary(props: { label: string; value: JSX.Element | string }) {
-  return (
-    <div class="job-summary">
-      <span class="stat-label">{props.label}</span>
-      <div class="job-summary-value">{props.value}</div>
-    </div>
-  );
 }
