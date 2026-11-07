@@ -32,6 +32,33 @@ export function LogFlow(props: { entry: JournalEntry; manifest: Manifest }) {
     const hasResult = Object.keys(result()).length > 0;
     const hasError = typeof error() === "string";
     let column = 0;
+    items.push({
+      id: "trigger",
+      title: props.entry.actor ?? t("flow.system"),
+      subtitle: t("flow.trigger"),
+      status: "idle",
+      at: props.entry.created_at,
+      metrics: [
+        {
+          label: t("logs.source"),
+          value: tOr(`logs.source.${props.entry.source}`, props.entry.source),
+        },
+        {
+          label: t("logs.level"),
+          value: tOr(`logs.level.${props.entry.level}`, props.entry.level),
+        },
+      ],
+      details: {
+        actor: props.entry.actor,
+        source: props.entry.source,
+        source_id: props.entry.source_id,
+        level: props.entry.level,
+        message: props.entry.message,
+      },
+      column: column++,
+      row: 0,
+      icon: "user",
+    });
 
     if (hasInput) {
       items.push({
@@ -65,9 +92,9 @@ export function LogFlow(props: { entry: JournalEntry; manifest: Manifest }) {
     if (hasPreview) {
       items.push({
         id: "outcome",
-        title: t("flow.preview"),
+        title: t("flow.proposedResult"),
         subtitle: String(preview().summary ?? ""),
-        status: "preview",
+        status: "proposed",
         metrics: previewMetrics(preview()),
         details: preview(),
         column: column++,
@@ -113,35 +140,6 @@ export function LogFlow(props: { entry: JournalEntry; manifest: Manifest }) {
 
   return (
     <section class="log-flow">
-      <div class="flow-summary">
-        <div class="flow-summary-main">
-          <div class="flow-summary-meta">
-            <span class="log-source">
-              {tOr(`logs.source.${props.entry.source}`, props.entry.source)}
-            </span>
-            <span class="mono flow-summary-id" title={props.entry.source_id ?? ""}>
-              {props.entry.source_id ?? "—"}
-            </span>
-            <span class={`job-log-level ${props.entry.level}`}>
-              {tOr(`logs.level.${props.entry.level}`, props.entry.level)}
-            </span>
-            <Show when={props.entry.actor}>
-              <span class="flow-summary-actor">
-                <Icon name="user" size={12} /> {props.entry.actor}
-              </span>
-            </Show>
-            <span class="flow-summary-time">{dateTime(props.entry.created_at)}</span>
-          </div>
-          <div class="flow-summary-job">
-            <span class="job-kind">{actionTitle()}</span>
-            <span class={`pill job-status ${status()}`}>
-              {t(`flow.status.${status()}`)}
-            </span>
-            <span>{props.entry.message}</span>
-          </div>
-        </div>
-      </div>
-
       <FlowGraph
         nodes={nodes()}
         edges={edges()}

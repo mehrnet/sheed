@@ -1058,6 +1058,7 @@ body.modal-open .toast { bottom: auto; top: 1rem; }
   display: flex; align-items: center; justify-content: space-between; gap: 0.5rem;
 }
 .flow-gesture-hint { color: var(--faint); font-size: 0.5938rem; }
+.flow-toolbar-actions { display: flex; align-items: center; gap: 0.5rem; }
 .flow-controls {
   display: flex; align-items: center; gap: 0.125rem; padding: 0.125rem;
   border: 0.0625rem solid var(--line); border-radius: 0.5rem;
@@ -1210,15 +1211,6 @@ body.modal-open .toast { bottom: auto; top: 1rem; }
 .flow-popover-metrics { display: flex; flex-wrap: wrap; gap: 0.25rem; margin-top: 0.4375rem; }
 .flow-popover-hint { margin-top: 0.4375rem; color: var(--faint); font-size: 0.5938rem; }
 
-/* compact log and lifecycle metadata */
-.log-meta {
-  display: flex; align-items: center; flex-wrap: wrap; gap: 0.5rem;
-  padding: 0.5rem 0.625rem; border: 0.0625rem solid var(--line); border-radius: 0.625rem;
-  background: var(--bg-soft);
-}
-.log-meta-id { color: var(--muted); font-size: 0.6562rem; max-width: 16.25rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.log-meta-actor { display: inline-flex; align-items: center; gap: 0.25rem; color: var(--muted); font-size: 0.6562rem; }
-.log-meta-time { color: var(--faint); font-size: 0.6562rem; margin-inline-start: auto; }
 /* lifecycle failure banner */
 .flow-failure {
   display: flex; align-items: flex-start; gap: 0.5625rem; padding: 0.625rem;
@@ -1231,22 +1223,6 @@ body.modal-open .toast { bottom: auto; top: 1rem; }
 }
 .flow-failure strong { display: block; color: var(--danger); font-size: 0.75rem; }
 .flow-failure p { color: var(--muted); font-size: 0.6875rem; margin-top: 0.125rem; }
-
-/* unified flow summary */
-.flow-summary {
-  display: flex; align-items: flex-start; justify-content: space-between; gap: 0.75rem;
-  padding: 0.625rem; border: 0.0625rem solid var(--line); border-radius: 0.625rem; background: var(--bg-soft);
-}
-.flow-summary-main { display: flex; flex-direction: column; gap: 0.375rem; min-width: 0; flex: 1; }
-.flow-summary-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 0.5rem; }
-.flow-summary-id {
-  color: var(--muted); font-size: 0.6562rem; max-width: 16.25rem; overflow: hidden;
-  text-overflow: ellipsis; white-space: nowrap;
-}
-.flow-summary-actor { display: inline-flex; align-items: center; gap: 0.25rem; color: var(--muted); font-size: 0.6562rem; }
-.flow-summary-time { color: var(--faint); font-size: 0.6562rem; margin-inline-start: auto; }
-.flow-summary-job { display: flex; align-items: center; flex-wrap: wrap; gap: 0.5rem; color: var(--muted); font-size: 0.6562rem; }
-.flow-summary-job .job-kind { color: var(--text); font-size: 0.6875rem; }
 
 /* class-only modal depth and skeleton delays */
 .modal-depth-0 { z-index: 60; }
@@ -1272,3 +1248,8 @@ body.modal-open .toast { bottom: auto; top: 1rem; }
 .flow-status.preview { color: var(--accent); border-color: rgba(90,167,255,.3); background: var(--accent-soft); }
 .flow-edge.preview { color: var(--accent); }
 .flow-edge-label-text.preview { fill: var(--accent); }
+.flow-node.proposed { border-inline-start: 0.1875rem solid var(--warn); }
+.flow-node-icon.proposed { color: var(--warn); background: var(--warn-soft); }
+.flow-status.proposed { color: var(--warn); border-color: rgba(245,185,66,.3); background: var(--warn-soft); }
+.flow-edge.proposed { color: var(--warn); }
+.flow-edge-label-text.proposed { fill: var(--warn); }

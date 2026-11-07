@@ -477,11 +477,13 @@ built into `web/dist` and embedded in the Rust binary).
     top modal, and the toast layer stays above every modal;
 12. shows a Routing page with the subscription→node assignment topology as an
     interactive flow graph with pan/zoom, fit, and live billing/node counters;
-13. renders job lifecycles as an interactive flow graph with pan/zoom, fit,
+13. renders job lifecycles as an interactive flow graph from the requester
+    trigger/request through queued/started/applied/failed, with pan/zoom, fit,
     per-step time/duration/status, the selected log step highlighted, a hover
     summary popover, and a click-through detail modal;
-14. renders non-job action logs as Input → Action → Preview/Result/Error flows,
-    including dry-run preview changes and action metrics;
+14. renders non-job action logs as Trigger/request → Input → Action →
+    Proposed result/Result/Error flows, including dry-run preview changes and
+    action metrics;
 15. shows a Logs page over the unified journal with source/level filters,
     search, counts, and a structured context modal;
 16. opens the related job lifecycle inline when a job log or a job-producing

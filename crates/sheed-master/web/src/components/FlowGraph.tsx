@@ -6,6 +6,7 @@ import {
   createSignal,
   onCleanup,
   onMount,
+  type JSX,
 } from "solid-js";
 import { Icon } from "./Icon";
 import { FlowNodeModal } from "./FlowNodeModal";
@@ -18,6 +19,7 @@ export type FlowStatus =
   | "failed"
   | "warning"
   | "preview"
+  | "proposed"
   | "idle";
 
 export interface FlowMetric {
@@ -63,6 +65,7 @@ export function FlowGraph(props: {
   edges: FlowEdge[];
   emptyLabel?: string;
   highlight?: string;
+  actions?: JSX.Element;
 }) {
   const [hovered, setHovered] = createSignal<FlowNode | null>(null);
   const [activeNode, setActiveNode] = createSignal<FlowNode | null>(null);
@@ -308,7 +311,9 @@ export function FlowGraph(props: {
     <div class="flow-graph">
       <div class="flow-toolbar">
         <span class="flow-gesture-hint">{t("flow.gestureHint")}</span>
-        <div class="flow-controls">
+        <div class="flow-toolbar-actions">
+          {props.actions}
+          <div class="flow-controls">
           <button
             type="button"
             class="flow-control-button"
@@ -337,6 +342,7 @@ export function FlowGraph(props: {
           >
             <Icon name="refresh" size={13} />
           </button>
+          </div>
         </div>
       </div>
 
@@ -483,14 +489,6 @@ export function FlowGraph(props: {
                 {t(`flow.status.${node().status}`)}
               </span>
             </div>
-            <div class="flow-popover-meta">
-              <Show when={node().at}>
-                <span>{dateTime(node().at!)}</span>
-              </Show>
-              <Show when={node().duration_secs !== null && node().duration_secs !== undefined}>
-                <span>{t("flow.duration")}: {duration(node().duration_secs!)}</span>
-              </Show>
-            </div>
             <Show when={(node().metrics?.length ?? 0) > 0}>
               <div class="flow-popover-metrics">
                 <For each={node().metrics ?? []}>
@@ -527,6 +525,8 @@ export function flowStatusIcon(status: FlowStatus): string {
     case "warning":
       return "alert";
     case "preview":
+      return "eye";
+    case "proposed":
       return "eye";
     default:
       return "info";

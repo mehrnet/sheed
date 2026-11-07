@@ -30,7 +30,39 @@ export function JobLifecycle(props: {
   const lifecycleNodes = createMemo<FlowNode[]>(() => {
     const entries = logs();
     const currentJob = job();
-    return entries.map((entry, index) => {
+    const items: FlowNode[] = [];
+    if (currentJob) {
+      const total =
+        currentJob.finished_at !== null
+          ? Math.max(0, currentJob.finished_at - currentJob.created_at)
+          : null;
+      items.push({
+        id: "trigger",
+        title: currentJob.requested_by ?? t("flow.system"),
+        subtitle: `${t("flow.trigger")} · ${tOr(`job.kind.${currentJob.kind}`, currentJob.kind)}`,
+        status: "idle",
+        at: currentJob.created_at,
+        metrics: [
+          { label: t("jobs.attempts"), value: num(currentJob.attempts) },
+          { label: t("jobs.replays"), value: num(currentJob.replay_count) },
+          ...(total !== null
+            ? [{ label: t("flow.duration"), value: duration(total) }]
+            : []),
+        ],
+        details: {
+          kind: currentJob.kind,
+          status: currentJob.status,
+          attempts: currentJob.attempts,
+          replay_count: currentJob.replay_count,
+          requested_by: currentJob.requested_by,
+        },
+        column: 0,
+        row: 0,
+        icon: "user",
+      });
+    }
+    const offset = currentJob ? 1 : 0;
+    for (const [index, entry] of entries.entries()) {
       const previous = index > 0 ? entries[index - 1] : null;
       const key = logFlowKey(entry.message);
       const details: Record<string, unknown> = {};
@@ -48,7 +80,7 @@ export function JobLifecycle(props: {
       } else if (entry.context) {
         details.context = entry.context;
       }
-      return {
+      items.push({
         id: `log-${entry.log_id}`,
         title: key ? tOr(key, entry.message) : entry.message,
         subtitle: tOr(`jobs.level.${entry.level}`, entry.level),
@@ -59,10 +91,11 @@ export function JobLifecycle(props: {
           : null,
         details: Object.keys(details).length > 0 ? details : undefined,
         metrics,
-        column: index,
+        column: index + offset,
         row: 0,
-      };
-    });
+      });
+    }
+    return items;
   });
   const lifecycleEdges = createMemo<FlowEdge[]>(() => {
     const nodes = lifecycleNodes();
@@ -73,18 +106,6 @@ export function JobLifecycle(props: {
       status: node.status,
     }));
   });
-  const totalSeconds = () => {
-    const current = job();
-    if (!current) return null;
-    if (current.finished_at !== null) {
-      return Math.max(0, current.finished_at - current.created_at);
-    }
-    const nodes = lifecycleNodes();
-    if (nodes.length > 1 && nodes[0].at && nodes[nodes.length - 1].at) {
-      return Math.max(0, nodes[nodes.length - 1].at! - nodes[0].at!);
-    }
-    return null;
-  };
   const canReplay = () => {
     const current = job();
     return (
@@ -147,65 +168,6 @@ export function JobLifecycle(props: {
       <Show when={!loading() && job()}>
         {(current) => (
           <>
-            <div class="flow-summary">
-              <div class="flow-summary-main">
-                <div class="flow-summary-meta">
-                  <span class="log-source">
-                    {tOr(`logs.source.${props.entry.source}`, props.entry.source)}
-                  </span>
-                  <span class="mono flow-summary-id" title={props.entry.source_id ?? ""}>
-                    {props.entry.source_id ?? "—"}
-                  </span>
-                  <span class={`job-log-level ${props.entry.level}`}>
-                    {tOr(`logs.level.${props.entry.level}`, props.entry.level)}
-                  </span>
-                  <Show when={props.entry.actor}>
-                    <span class="flow-summary-actor">
-                      <Icon name="user" size={12} /> {props.entry.actor}
-                    </span>
-                  </Show>
-                  <span class="flow-summary-time">
-                    {dateTime(props.entry.created_at)}
-                  </span>
-                </div>
-                <div class="flow-summary-job">
-                  <span class="job-kind">
-                    {tOr(`job.kind.${current().kind}`, current().kind)}
-                  </span>
-                  <span class={`pill job-status ${current().status}`}>
-                    {t(`jobs.${current().status}`)}
-                  </span>
-                  <span>{t("jobs.attempts")}: {num(current().attempts)}</span>
-                  <span>{t("jobs.replays")}: {num(current().replay_count)}</span>
-                  <Show
-                    when={
-                      current().requested_by &&
-                      current().requested_by !== props.entry.actor
-                    }
-                  >
-                    {(actor) => <span>{t("jobs.requestedBy")}: {actor()}</span>}
-                  </Show>
-                  <Show when={totalSeconds() !== null}>
-                    <span>{t("flow.duration")}: {duration(totalSeconds()!)}</span>
-                  </Show>
-                </div>
-              </div>
-              <Show when={canReplay()}>
-                <button class="secondary compact" disabled={replaying()} onClick={() => void replay()}>
-                  <Show
-                    when={replaying()}
-                    fallback={
-                      <>
-                        <Icon name="refresh" size={15} /> {t("jobs.replay")}
-                      </>
-                    }
-                  >
-                    <span class="spinner" /> {t("jobs.replaying")}
-                  </Show>
-                </button>
-              </Show>
-            </div>
-
             <Show when={current().error}>
               {(message) => (
                 <div class="flow-failure" role="alert">
@@ -228,6 +190,26 @@ export function JobLifecycle(props: {
                 emptyLabel={t("jobs.noLogs")}
                 highlight={
                   props.highlightLogId ? `log-${props.highlightLogId}` : undefined
+                }
+                actions={
+                  <Show when={canReplay()}>
+                    <button
+                      class="secondary compact"
+                      disabled={replaying()}
+                      onClick={() => void replay()}
+                    >
+                      <Show
+                        when={replaying()}
+                        fallback={
+                          <>
+                            <Icon name="refresh" size={15} /> {t("jobs.replay")}
+                          </>
+                        }
+                      >
+                        <span class="spinner" /> {t("jobs.replaying")}
+                      </Show>
+                    </button>
+                  </Show>
                 }
               />
             </Show>
