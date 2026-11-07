@@ -1,6 +1,6 @@
 import { For, Show, createMemo, createSignal } from "solid-js";
 import { Icon } from "./Icon";
-import { JsonView } from "./JsonView";
+import { FlowNodeModal } from "./FlowNodeModal";
 import { dateTime, t } from "../i18n";
 
 export type FlowStatus = "pending" | "running" | "success" | "failed" | "warning" | "idle";
@@ -45,11 +45,11 @@ let nextGraph = 1;
 export function FlowGraph(props: {
   nodes: FlowNode[];
   edges: FlowEdge[];
-  defaultSelected?: string;
   emptyLabel?: string;
 }) {
   const [hovered, setHovered] = createSignal<FlowNode | null>(null);
-  const [pinned, setPinned] = createSignal<FlowNode | null>(null);
+  const [pointer, setPointer] = createSignal({ x: 0, y: 0 });
+  const [activeNode, setActiveNode] = createSignal<FlowNode | null>(null);
   const markerId = `flow-arrow-${nextGraph++}`;
 
   const layout = createMemo(() => {
@@ -102,17 +102,23 @@ export function FlowGraph(props: {
     }),
   );
 
-  const defaultNode = () => {
-    if (props.defaultSelected) {
-      const found = props.nodes.find((node) => node.id === props.defaultSelected);
-      if (found) return found;
-    }
-    return props.nodes[props.nodes.length - 1] ?? null;
-  };
-  const selected = () => pinned() ?? hovered() ?? defaultNode();
+  const popoverX = () => Math.min(pointer().x + 14, window.innerWidth - 300);
+  const popoverY = () => Math.min(pointer().y + 14, window.innerHeight - 240);
 
-  function choose(node: FlowNode) {
-    setPinned((current) => (current?.id === node.id ? null : node));
+  function showSummary(node: FlowNode, event: MouseEvent) {
+    setHovered(node);
+    setPointer({ x: event.clientX, y: event.clientY });
+  }
+
+  function focusSummary(node: FlowNode, element: HTMLElement) {
+    const rect = element.getBoundingClientRect();
+    setHovered(node);
+    setPointer({ x: rect.right, y: rect.top + rect.height / 2 });
+  }
+
+  function openDetails(node: FlowNode) {
+    setHovered(null);
+    setActiveNode(node);
   }
 
   if (props.nodes.length === 0) {
@@ -180,24 +186,22 @@ export function FlowGraph(props: {
             {(position) => (
               <button
                 type="button"
-                class={`flow-node ${position.node.status} ${
-                  selected()?.id === position.node.id ? "selected" : ""
-                }`}
+                class={`flow-node ${position.node.status}`}
                 style={{
                   left: `${position.x}px`,
                   top: `${position.y}px`,
                   width: `${NODE_W}px`,
                 }}
-                onMouseEnter={() => setHovered(position.node)}
+                onMouseEnter={(event) => showSummary(position.node, event)}
+                onMouseMove={(event) => showSummary(position.node, event)}
                 onMouseLeave={() => setHovered(null)}
-                onFocus={() => setHovered(position.node)}
+                onFocus={(event) => focusSummary(position.node, event.currentTarget)}
                 onBlur={() => setHovered(null)}
-                onClick={() => choose(position.node)}
-                aria-pressed={pinned()?.id === position.node.id}
+                onClick={() => openDetails(position.node)}
               >
                 <span class="flow-node-top">
                   <span class={`flow-node-icon ${position.node.status}`}>
-                    <Icon name={position.node.icon ?? statusIcon(position.node.status)} size={15} />
+                    <Icon name={position.node.icon ?? flowStatusIcon(position.node.status)} size={15} />
                   </span>
                   <span class="flow-node-copy">
                     <strong>{position.node.title}</strong>
@@ -234,71 +238,59 @@ export function FlowGraph(props: {
         </div>
       </div>
 
-      <div class="flow-detail">
-        <Show
-          when={selected()}
-          fallback={<div class="flow-hint">{t("flow.hint")}</div>}
-        >
-          {(node) => (
-            <>
-              <div class="flow-detail-head">
-                <div class="flow-detail-title">
-                  <span class={`flow-node-icon ${node().status}`}>
-                    <Icon name={node().icon ?? statusIcon(node().status)} size={16} />
-                  </span>
-                  <div>
-                    <strong>{node().title}</strong>
-                    <Show when={node().subtitle}>
-                      <span>{node().subtitle}</span>
-                    </Show>
-                  </div>
-                  <span class={`flow-status ${node().status}`}>
-                    {t(`flow.status.${node().status}`)}
-                  </span>
-                </div>
-                <button
-                  class="icon-button"
-                  onClick={() => {
-                    setPinned(null);
-                    setHovered(null);
-                  }}
-                  aria-label={t("common.close")}
-                >
-                  <Icon name="x" size={15} />
-                </button>
-              </div>
-              <div class="flow-detail-meta">
-                <Show when={node().at}>
-                  <span>{dateTime(node().at!)}</span>
-                </Show>
-                <Show when={node().duration_secs !== null && node().duration_secs !== undefined}>
-                  <span>{t("flow.duration")}: {duration(node().duration_secs!)}</span>
+      <Show when={hovered()}>
+        {(node) => (
+          <div
+            class="flow-popover"
+            style={{ left: `${popoverX()}px`, top: `${popoverY()}px` }}
+            role="tooltip"
+          >
+            <div class="flow-popover-head">
+              <span class={`flow-node-icon ${node().status}`}>
+                <Icon name={node().icon ?? flowStatusIcon(node().status)} size={15} />
+              </span>
+              <div>
+                <strong>{node().title}</strong>
+                <Show when={node().subtitle}>
+                  <span>{node().subtitle}</span>
                 </Show>
               </div>
-              <Show when={(node().metrics?.length ?? 0) > 0}>
-                <div class="flow-detail-metrics">
-                  <For each={node().metrics ?? []}>
-                    {(metric) => (
-                      <div class={`flow-detail-metric ${metric.tone ?? ""}`}>
-                        <span>{metric.label}</span>
-                        <b>{metric.value}</b>
-                      </div>
-                    )}
-                  </For>
-                </div>
+              <span class={`flow-status ${node().status}`}>
+                {t(`flow.status.${node().status}`)}
+              </span>
+            </div>
+            <div class="flow-popover-meta">
+              <Show when={node().at}>
+                <span>{dateTime(node().at!)}</span>
               </Show>
-              <Show when={node().details !== undefined && node().details !== null}>
-                <JsonView value={node().details} label={t("flow.details")} />
+              <Show when={node().duration_secs !== null && node().duration_secs !== undefined}>
+                <span>{t("flow.duration")}: {duration(node().duration_secs!)}</span>
               </Show>
-            </>
-          )}
-        </Show>
-      </div>
+            </div>
+            <Show when={(node().metrics?.length ?? 0) > 0}>
+              <div class="flow-popover-metrics">
+                <For each={node().metrics ?? []}>
+                  {(metric) => (
+                    <span class={`flow-metric ${metric.tone ?? ""}`}>
+                      {metric.label}: <b>{metric.value}</b>
+                    </span>
+                  )}
+                </For>
+              </div>
+            </Show>
+            <div class="flow-popover-hint">{t("flow.summaryHint")}</div>
+          </div>
+        )}
+      </Show>
+
+      <Show when={activeNode()}>
+        {(node) => <FlowNodeModal node={node()} onClose={() => setActiveNode(null)} />}
+      </Show>
     </div>
   );
 }
 
-function statusIcon(status: FlowStatus): string {
+export function flowStatusIcon(status: FlowStatus): string {
   switch (status) {
     case "success":
       return "check";

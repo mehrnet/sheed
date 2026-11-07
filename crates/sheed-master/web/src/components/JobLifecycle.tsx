@@ -48,10 +48,6 @@ export function JobLifecycle(props: {
       status: node.status,
     }));
   });
-  const selectedLogId = () => {
-    const nodes = lifecycleNodes();
-    return nodes.length > 0 ? nodes[nodes.length - 1].id : undefined;
-  };
   const totalSeconds = () => {
     const current = job();
     if (!current) return null;
@@ -195,7 +191,6 @@ export function JobLifecycle(props: {
                 <FlowGraph
                   nodes={lifecycleNodes()}
                   edges={lifecycleEdges()}
-                  defaultSelected={selectedLogId()}
                   emptyLabel={t("jobs.noLogs")}
                 />
               </Show>
