@@ -129,6 +129,8 @@ export function FlowGraph(props: {
     }),
   );
 
+  const viewportHeight = () => Math.min(Math.max(layout().height + 64, 360), 520);
+
   const popoverX = () => Math.min(pointer().x + 14, window.innerWidth - 300);
   const popoverY = () => Math.min(pointer().y + 14, window.innerHeight - 240);
 
@@ -137,7 +139,7 @@ export function FlowGraph(props: {
     const graph = layout();
     if (viewport.width <= 0 || viewport.height <= 0) return;
     const next = clamp(
-      Math.min((viewport.width - 24) / graph.width, (viewport.height - 24) / graph.height),
+      Math.min((viewport.width - 32) / graph.width, (viewport.height - 32) / graph.height),
       MIN_SCALE,
       1,
     );
@@ -336,7 +338,7 @@ export function FlowGraph(props: {
       <div
         class={`flow-viewport ${dragging() ? "dragging" : ""}`}
         ref={viewportRef}
-        style={{ height: `${Math.min(layout().height, 460)}px` }}
+        style={{ height: `${viewportHeight()}px` }}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
