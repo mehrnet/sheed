@@ -53,12 +53,13 @@ export interface FlowEdge {
   details?: unknown;
 }
 
-const NODE_W = 12.5;
+const NODE_W = 13;
 const NODE_H = 7;
 const GAP_X = 2.75;
 const GAP_Y = 1.125;
 const PAD = 1;
 const ZOOM_LEVELS = [0.35, 0.5, 0.67, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5];
+const MIN_READABLE_ZOOM = 0.8;
 let nextGraph = 1;
 
 export function FlowGraph(props: {
@@ -169,6 +170,10 @@ export function FlowGraph(props: {
     let index = 0;
     for (let candidate = 0; candidate < ZOOM_LEVELS.length; candidate += 1) {
       if (ZOOM_LEVELS[candidate] <= maxScale) index = candidate;
+    }
+    if (ZOOM_LEVELS[index] < MIN_READABLE_ZOOM) {
+      const readable = ZOOM_LEVELS.findIndex((level) => level >= MIN_READABLE_ZOOM);
+      index = readable >= 0 ? readable : ZOOM_LEVELS.length - 1;
     }
     setZoomIndex(index);
     fitted = true;

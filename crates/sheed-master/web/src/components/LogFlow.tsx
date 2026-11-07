@@ -202,6 +202,34 @@ function previewMetrics(preview: Record<string, unknown>): FlowMetric[] | undefi
 
 function resultMetrics(result: Record<string, unknown>): FlowMetric[] | undefined {
   const metrics: FlowMetric[] = [];
+  if (typeof result.credited_centi === "number") {
+    metrics.push({ label: t("flow.credited"), value: money(result.credited_centi), tone: "ok" });
+  }
+  if (typeof result.debited_centi === "number") {
+    metrics.push({ label: t("flow.debited"), value: money(result.debited_centi) });
+  }
+  if (typeof result.balance_centi === "number") {
+    metrics.push({ label: t("flow.balance"), value: money(result.balance_centi) });
+  }
+  if (typeof result.devices === "number") {
+    metrics.push({ label: t("subscription.activeDevices"), value: num(result.devices) });
+  }
+  if (typeof result.package_id === "number") {
+    metrics.push({ label: t("flow.package"), value: `#${result.package_id}` });
+  }
+  if (typeof result.node_id === "string") {
+    metrics.push({ label: t("nodes.colNode"), value: shortId(result.node_id) });
+  }
+  if (typeof result.revoked === "boolean") {
+    metrics.push({
+      label: t("nodes.colStatus"),
+      value: result.revoked ? t("nodes.revoked") : t("nodes.active"),
+      tone: result.revoked ? "danger" : "ok",
+    });
+  }
+  if (typeof result.outcome === "string") {
+    metrics.push({ label: t("flow.outcome"), value: result.outcome });
+  }
   if (Array.isArray(result.added)) {
     metrics.push({ label: t("routing.added"), value: String(result.added.length), tone: "ok" });
   }
@@ -218,7 +246,7 @@ function resultMetrics(result: Record<string, unknown>): FlowMetric[] | undefine
   if (typeof result.job_id === "number") {
     metrics.push({ label: t("flow.job"), value: `#${result.job_id}` });
   }
-  return metrics.length > 0 ? metrics : undefined;
+  return metrics.length > 0 ? metrics.slice(0, 3) : undefined;
 }
 
 function formatValue(field: string, value: unknown): string {

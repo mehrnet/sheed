@@ -634,6 +634,7 @@ body.modal-open { overflow: hidden; }
   display: flex; flex-direction: column;
 }
 .confirm-modal { width: min(35rem, 100%); }
+.log-modal { width: min(72rem, 100%); }
 .modal-bar {
   display: flex; align-items: center; gap: 0.75rem;
   padding: 0.8125rem 1.125rem; border-bottom: 0.0625rem solid var(--line);
@@ -1040,7 +1041,7 @@ body.modal-open .toast { bottom: auto; top: 1rem; }
 }
 .flow-column {
   display: flex; flex-direction: column; gap: 1.125rem; flex: none;
-  width: 12.5rem; position: relative; z-index: 1;
+  width: 13rem; position: relative; z-index: 1;
 }
 .flow-zoom-0 { zoom: 0.35; }
 .flow-zoom-1 { zoom: 0.5; }
@@ -1057,7 +1058,7 @@ body.modal-open .toast { bottom: auto; top: 1rem; }
 .flow-toolbar {
   display: flex; align-items: center; justify-content: space-between; gap: 0.5rem;
 }
-.flow-gesture-hint { color: var(--faint); font-size: 0.5938rem; }
+.flow-gesture-hint { color: var(--faint); font-size: 0.6562rem; }
 .flow-toolbar-actions { display: flex; align-items: center; gap: 0.5rem; }
 .flow-controls {
   display: flex; align-items: center; gap: 0.125rem; padding: 0.125rem;
@@ -1098,7 +1099,7 @@ body.modal-open .toast { bottom: auto; top: 1rem; }
 .flow-edge-label-metric { fill: var(--faint); }
 .flow-node {
   position: relative; z-index: 3; display: flex; flex-direction: column; gap: 0.4375rem;
-  width: 12.5rem; height: 7rem; flex: none; padding: 0.625rem; text-align: start;
+  width: 13rem; height: 7rem; flex: none; padding: 0.625rem; text-align: start;
   border: 0.0625rem solid var(--line); border-radius: 0.75rem; background: var(--panel-solid);
   box-shadow: 0 0.25rem 1rem rgba(0,0,0,.16); color: var(--text); cursor: pointer;
   transition: border-color .12s ease, transform .12s ease, box-shadow .12s ease;
@@ -1123,26 +1124,26 @@ body.modal-open .toast { bottom: auto; top: 1rem; }
 .flow-node-icon.running { color: var(--accent); background: var(--accent-soft); }
 .flow-node-copy { display: flex; flex-direction: column; gap: 0.0625rem; min-width: 0; flex: 1; }
 .flow-node-copy strong {
-  font-size: 0.75rem; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 0.8125rem; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .flow-node-copy span {
-  color: var(--muted); font-size: 0.625rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--muted); font-size: 0.6875rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .flow-status {
   flex: none; padding: 0.125rem 0.375rem; border-radius: 62.4375rem; border: 0.0625rem solid var(--line);
-  color: var(--muted); background: var(--panel-2); font-size: 0.5625rem; font-weight: 750;
+  color: var(--muted); background: var(--panel-2); font-size: 0.625rem; font-weight: 750;
   text-transform: uppercase; letter-spacing: .03em;
 }
 .flow-status.success { color: var(--ok); border-color: rgba(74,222,128,.3); background: var(--ok-soft); }
 .flow-status.failed { color: var(--danger); border-color: rgba(255,107,107,.3); background: var(--danger-soft); }
 .flow-status.pending, .flow-status.warning { color: var(--warn); border-color: rgba(245,185,66,.3); background: var(--warn-soft); }
 .flow-status.running { color: var(--accent); border-color: rgba(90,167,255,.3); background: var(--accent-soft); }
-.flow-node-meta { display: flex; gap: 0.5rem; color: var(--faint); font-size: 0.5938rem; }
+.flow-node-meta { display: flex; gap: 0.5rem; color: var(--faint); font-size: 0.6562rem; }
 .flow-node-metrics { display: flex; flex-wrap: wrap; gap: 0.25rem; margin-top: auto; }
 .flow-metric {
   display: inline-flex; gap: 0.1875rem; padding: 0.0625rem 0.3125rem; border-radius: 0.3125rem;
   border: 0.0625rem solid var(--line-soft); background: var(--bg-soft);
-  color: var(--muted); font-size: 0.5625rem; white-space: nowrap;
+  color: var(--muted); font-size: 0.625rem; white-space: nowrap;
 }
 .flow-metric b { color: var(--text); font-weight: 700; }
 .flow-metric.ok b { color: var(--ok); }
@@ -1203,13 +1204,13 @@ body.modal-open .toast { bottom: auto; top: 1rem; }
 }
 .flow-popover-head { display: flex; align-items: baseline; gap: 0.375rem; }
 .flow-popover-label { color: var(--muted); font-size: 0.5938rem; font-weight: 650; }
-.flow-popover-head strong { font-size: 0.75rem; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.flow-popover-head strong { font-size: 0.8125rem; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .flow-popover-fields { display: flex; flex-direction: column; gap: 0.25rem; margin-top: 0.5rem; }
 .flow-popover-field { display: grid; grid-template-columns: minmax(0, 42%) 1fr; gap: 0.5rem; font-size: 0.625rem; }
 .flow-popover-field span { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .flow-popover-field b { color: var(--text); font-weight: 650; overflow-wrap: anywhere; }
 .flow-popover-empty { color: var(--muted); font-size: 0.625rem; margin-top: 0.5rem; }
-.flow-popover-hint { margin-top: 0.5rem; color: var(--faint); font-size: 0.5938rem; }
+.flow-popover-hint { margin-top: 0.5rem; color: var(--faint); font-size: 0.6562rem; }
 
 /* lifecycle failure banner */
 .flow-failure {

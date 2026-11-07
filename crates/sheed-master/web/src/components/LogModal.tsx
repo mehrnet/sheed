@@ -47,7 +47,7 @@ export function LogModal(props: {
         if (event.target === event.currentTarget) props.onClose();
       }}
     >
-      <div class="modal detail-modal" role="dialog" aria-modal="true" aria-labelledby="log-modal-title">
+      <div class="modal detail-modal log-modal" role="dialog" aria-modal="true" aria-labelledby="log-modal-title">
         <header class="modal-bar">
           <span class="modal-bar-icon"><Icon name="receipt" size={22} /></span>
           <div class="modal-bar-copy">
