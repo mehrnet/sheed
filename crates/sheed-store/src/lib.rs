@@ -39,6 +39,10 @@ pub const NODE_SYNC_CHANNEL: &str = "sheed_node_sync";
 pub struct RequestContext {
     pub request_id: Option<String>,
     pub actor: Option<String>,
+    pub actor_ip: Option<String>,
+    pub user_agent: Option<String>,
+    pub client_type: Option<String>,
+    pub client_version: Option<String>,
 }
 
 tokio::task_local! {
@@ -101,6 +105,10 @@ pub struct Job {
     pub result: Option<serde_json::Value>,
     pub requested_by: Option<String>,
     pub request_id: Option<String>,
+    pub actor_ip: Option<String>,
+    pub user_agent: Option<String>,
+    pub client_type: Option<String>,
+    pub client_version: Option<String>,
     pub created_at: u64,
     pub started_at: Option<u64>,
     pub finished_at: Option<u64>,
@@ -120,6 +128,8 @@ pub struct JournalEntry {
     pub actor_ip: Option<String>,
     pub user_agent: Option<String>,
     pub auth_method: Option<String>,
+    pub client_type: Option<String>,
+    pub client_version: Option<String>,
     pub status: Option<String>,
     pub duration_ms: Option<u64>,
     pub error_code: Option<String>,
@@ -142,6 +152,8 @@ pub struct JournalAppend {
     pub actor_ip: Option<String>,
     pub user_agent: Option<String>,
     pub auth_method: Option<String>,
+    pub client_type: Option<String>,
+    pub client_version: Option<String>,
     pub status: Option<String>,
     pub duration_ms: Option<u64>,
     pub error_code: Option<String>,
@@ -166,6 +178,8 @@ impl JournalAppend {
             actor_ip: None,
             user_agent: None,
             auth_method: None,
+            client_type: None,
+            client_version: None,
             status: None,
             duration_ms: None,
             error_code: None,
@@ -1175,16 +1189,26 @@ impl PgStore {
         now: u64,
     ) -> Result<Job, StoreError> {
         let mut tx = self.pool.begin().await?;
+        let context = current_request_context();
         let row = sqlx::query(
-            "INSERT INTO jobs (kind, payload, status, requested_by, request_id, created_at, updated_at)
-             VALUES ($1, $2, 'pending', $3, $4, $5, $5)
+            "INSERT INTO jobs (
+                 kind, payload, status, requested_by, request_id,
+                 actor_ip, user_agent, client_type, client_version,
+                 created_at, updated_at
+             )
+             VALUES ($1, $2, 'pending', $3, $4, $5, $6, $7, $8, $9, $9)
              RETURNING id, kind, payload, status, attempts, replay_count, error, result,
-                       requested_by, request_id, created_at, started_at, finished_at, updated_at",
+                       requested_by, request_id, actor_ip, user_agent, client_type,
+                       client_version, created_at, started_at, finished_at, updated_at",
         )
         .bind(kind)
         .bind(&payload)
         .bind(requested_by)
         .bind(request_id)
+        .bind(&context.actor_ip)
+        .bind(&context.user_agent)
+        .bind(&context.client_type)
+        .bind(&context.client_version)
         .bind(now_i64(now)?)
         .fetch_one(&mut *tx)
         .await?;
@@ -1199,8 +1223,14 @@ impl PgStore {
                 "requested_by": job.requested_by,
                 "request_id": job.request_id,
             })),
-            job.requested_by.as_deref(),
-            job.request_id.as_deref(),
+            &RequestContext {
+                request_id: job.request_id.clone(),
+                actor: job.requested_by.clone(),
+                actor_ip: job.actor_ip.clone(),
+                user_agent: job.user_agent.clone(),
+                client_type: job.client_type.clone(),
+                client_version: job.client_version.clone(),
+            },
             now,
         )
         .await?;
@@ -1211,7 +1241,8 @@ impl PgStore {
     pub async fn get_job(&self, job_id: u64) -> Result<Option<Job>, StoreError> {
         let row = sqlx::query(
             "SELECT id, kind, payload, status, attempts, replay_count, error, result,
-                    requested_by, request_id, created_at, started_at, finished_at, updated_at
+                    requested_by, request_id, actor_ip, user_agent, client_type, client_version,
+                    created_at, started_at, finished_at, updated_at
              FROM jobs WHERE id = $1",
         )
         .bind(id_i64(job_id)?)
@@ -1223,8 +1254,9 @@ impl PgStore {
     pub async fn job_logs(&self, job_id: u64) -> Result<Vec<JobLog>, StoreError> {
         let rows = sqlx::query(
             "SELECT id, source, source_id, level, message, context, actor,
-                    request_id, actor_ip, user_agent, auth_method, status,
-                    duration_ms, error_code, prev_hash, entry_hash, created_at
+                    request_id, actor_ip, user_agent, auth_method, client_type,
+                    client_version, status, duration_ms, error_code, prev_hash,
+                    entry_hash, created_at
              FROM journal WHERE source = 'job' AND source_id = $1 ORDER BY id",
         )
         .bind(job_id.to_string())
@@ -1259,8 +1291,9 @@ impl PgStore {
         let until = until.map(now_i64).transpose()?;
         let rows = sqlx::query(
             "SELECT id, source, source_id, level, message, context, actor,
-                    request_id, actor_ip, user_agent, auth_method, status,
-                    duration_ms, error_code, prev_hash, entry_hash, created_at
+                    request_id, actor_ip, user_agent, auth_method, client_type,
+                    client_version, status, duration_ms, error_code, prev_hash,
+                    entry_hash, created_at
              FROM journal
              WHERE ($1::text IS NULL OR source = $1)
                AND ($2::text IS NULL OR level = $2)
@@ -1343,8 +1376,9 @@ impl PgStore {
         let until = until.map(now_i64).transpose()?;
         let rows = sqlx::query(
             "SELECT id, source, source_id, level, message, context, actor,
-                    request_id, actor_ip, user_agent, auth_method, status,
-                    duration_ms, error_code, prev_hash, entry_hash, created_at
+                    request_id, actor_ip, user_agent, auth_method, client_type,
+                    client_version, status, duration_ms, error_code, prev_hash,
+                    entry_hash, created_at
              FROM journal
              WHERE ($1::text IS NULL OR source = $1)
                AND ($2::text IS NULL OR level = $2)
@@ -1380,12 +1414,14 @@ impl PgStore {
         sqlx::query(
             "INSERT INTO journal_archive (
                  id, source, source_id, level, message, context, actor, request_id,
-                 actor_ip, user_agent, auth_method, status, duration_ms, error_code,
-                 prev_hash, entry_hash, created_at, archived_at
+                 actor_ip, user_agent, auth_method, client_type, client_version,
+                 status, duration_ms, error_code, prev_hash, entry_hash,
+                 created_at, archived_at
              )
              SELECT id, source, source_id, level, message, context, actor, request_id,
-                    actor_ip, user_agent, auth_method, status, duration_ms, error_code,
-                    prev_hash, entry_hash, created_at, $2
+                    actor_ip, user_agent, auth_method, client_type, client_version,
+                    status, duration_ms, error_code, prev_hash, entry_hash,
+                    created_at, $2
              FROM journal WHERE created_at < $1",
         )
         .bind(now_i64(cutoff)?)
@@ -1400,6 +1436,10 @@ impl PgStore {
             .bind(now_i64(cutoff)?)
             .execute(&mut *tx)
             .await?;
+        sqlx::query("DELETE FROM request_contexts WHERE created_at < $1")
+            .bind(now_i64(cutoff)?)
+            .execute(&mut *tx)
+            .await?;
         tx.commit().await?;
         Ok(deleted.rows_affected())
     }
@@ -1408,8 +1448,9 @@ impl PgStore {
     pub async fn verify_journal_chain(&self) -> Result<(u64, Option<u64>), StoreError> {
         let rows = sqlx::query(
             "SELECT id, source, source_id, level, message, context, actor,
-                    request_id, actor_ip, user_agent, auth_method, status,
-                    duration_ms, error_code, prev_hash, entry_hash, created_at
+                    request_id, actor_ip, user_agent, auth_method, client_type,
+                    client_version, status, duration_ms, error_code, prev_hash,
+                    entry_hash, created_at
              FROM journal WHERE entry_hash IS NOT NULL ORDER BY id",
         )
         .fetch_all(&self.pool)
@@ -1443,6 +1484,8 @@ impl PgStore {
                 actor_ip: entry.actor_ip.clone(),
                 user_agent: entry.user_agent.clone(),
                 auth_method: entry.auth_method.clone(),
+                client_type: entry.client_type.clone(),
+                client_version: entry.client_version.clone(),
                 status: entry.status.clone(),
                 duration_ms: entry.duration_ms,
                 error_code: entry.error_code.clone(),
@@ -1570,6 +1613,63 @@ impl PgStore {
         Ok(out)
     }
 
+    /// Persist the HTTP attribution for a request id.
+    pub async fn record_request_context(
+        &self,
+        context: &RequestContext,
+        now: u64,
+    ) -> Result<(), StoreError> {
+        let Some(request_id) = context.request_id.as_deref() else {
+            return Ok(());
+        };
+        sqlx::query(
+            "INSERT INTO request_contexts
+                 (request_id, actor, actor_ip, user_agent, client_type, client_version, created_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)
+             ON CONFLICT (request_id) DO UPDATE SET
+                actor = EXCLUDED.actor,
+                actor_ip = EXCLUDED.actor_ip,
+                user_agent = EXCLUDED.user_agent,
+                client_type = EXCLUDED.client_type,
+                client_version = EXCLUDED.client_version",
+        )
+        .bind(request_id)
+        .bind(&context.actor)
+        .bind(&context.actor_ip)
+        .bind(&context.user_agent)
+        .bind(&context.client_type)
+        .bind(&context.client_version)
+        .bind(now_i64(now)?)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Load the HTTP attribution recorded for a request id.
+    pub async fn request_context(
+        &self,
+        request_id: &str,
+    ) -> Result<Option<RequestContext>, StoreError> {
+        let row = sqlx::query(
+            "SELECT actor, actor_ip, user_agent, client_type, client_version
+             FROM request_contexts WHERE request_id = $1",
+        )
+        .bind(request_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        Ok(Some(RequestContext {
+            request_id: Some(request_id.to_owned()),
+            actor: row.try_get("actor")?,
+            actor_ip: row.try_get("actor_ip")?,
+            user_agent: row.try_get("user_agent")?,
+            client_type: row.try_get("client_type")?,
+            client_version: row.try_get("client_version")?,
+        }))
+    }
+
     /// Latest request id for a node-level control operation (for example sync).
     pub async fn latest_control_request(
         &self,
@@ -1598,7 +1698,8 @@ impl PgStore {
         let cursor = cursor.map(id_i64).transpose()?;
         let rows = sqlx::query(
             "SELECT id, kind, payload, status, attempts, replay_count, error, result,
-                    requested_by, request_id, created_at, started_at, finished_at, updated_at
+                    requested_by, request_id, actor_ip, user_agent, client_type, client_version,
+                    created_at, started_at, finished_at, updated_at
              FROM jobs
              WHERE ($1::text IS NULL OR status = $1)
                AND ($2::bigint IS NULL OR id < $2)
@@ -1650,7 +1751,8 @@ impl PgStore {
                  replay_count = replay_count + 1, updated_at = $2
              WHERE id = $1 AND status IN ('applied', 'failed')
              RETURNING id, kind, payload, status, attempts, replay_count, error, result,
-                       requested_by, request_id, created_at, started_at, finished_at, updated_at",
+                       requested_by, request_id, actor_ip, user_agent, client_type, client_version,
+                    created_at, started_at, finished_at, updated_at",
         )
         .bind(id_i64(job_id)?)
         .bind(now_i64(now)?)
@@ -1667,8 +1769,14 @@ impl PgStore {
             "info",
             "Job replayed",
             Some(serde_json::json!({ "requested_by": requested_by })),
-            Some(requested_by),
-            job.request_id.as_deref(),
+            &{
+                let mut attribution = current_request_context();
+                attribution.actor = Some(requested_by.to_owned());
+                if attribution.request_id.is_none() {
+                    attribution.request_id = job.request_id.clone();
+                }
+                attribution
+            },
             now,
         )
         .await?;
@@ -1682,7 +1790,8 @@ impl PgStore {
         while processed < 64 {
             let mut tx = self.pool.begin().await?;
             let row = sqlx::query(
-                "SELECT id, kind, payload, requested_by, request_id FROM jobs
+                "SELECT id, kind, payload, requested_by, request_id, actor_ip,
+                        user_agent, client_type, client_version FROM jobs
                  WHERE status = 'pending' ORDER BY id LIMIT 1
                  FOR UPDATE SKIP LOCKED",
             )
@@ -1697,6 +1806,18 @@ impl PgStore {
             let payload: serde_json::Value = row.try_get("payload")?;
             let requested_by: Option<String> = row.try_get("requested_by")?;
             let request_id: Option<String> = row.try_get("request_id")?;
+            let actor_ip: Option<String> = row.try_get("actor_ip")?;
+            let user_agent: Option<String> = row.try_get("user_agent")?;
+            let client_type: Option<String> = row.try_get("client_type")?;
+            let client_version: Option<String> = row.try_get("client_version")?;
+            let attribution = RequestContext {
+                request_id: request_id.clone(),
+                actor: requested_by.clone(),
+                actor_ip,
+                user_agent,
+                client_type,
+                client_version,
+            };
 
             sqlx::query(
                 "UPDATE jobs SET attempts = attempts + 1, started_at = $2, updated_at = $2
@@ -1712,8 +1833,7 @@ impl PgStore {
                 "info",
                 "Job started",
                 None,
-                requested_by.as_deref(),
-                request_id.as_deref(),
+                &attribution,
                 now,
             )
             .await?;
@@ -2203,6 +2323,10 @@ fn decode_job(row: &PgRow) -> Result<Job, StoreError> {
     let result: Option<serde_json::Value> = row.try_get("result")?;
     let requested_by: Option<String> = row.try_get("requested_by")?;
     let request_id: Option<String> = row.try_get("request_id")?;
+    let actor_ip: Option<String> = row.try_get("actor_ip")?;
+    let user_agent: Option<String> = row.try_get("user_agent")?;
+    let client_type: Option<String> = row.try_get("client_type")?;
+    let client_version: Option<String> = row.try_get("client_version")?;
     let created_at: i64 = row.try_get("created_at")?;
     let started_at: Option<i64> = row.try_get("started_at")?;
     let finished_at: Option<i64> = row.try_get("finished_at")?;
@@ -2219,6 +2343,10 @@ fn decode_job(row: &PgRow) -> Result<Job, StoreError> {
         result,
         requested_by,
         request_id,
+        actor_ip,
+        user_agent,
+        client_type,
+        client_version,
         created_at: u64_from_i64(created_at)?,
         started_at: started_at.map(u64_from_i64).transpose()?,
         finished_at: finished_at.map(u64_from_i64).transpose()?,
@@ -2238,6 +2366,8 @@ fn decode_journal_entry(row: &PgRow) -> Result<JournalEntry, StoreError> {
     let actor_ip: Option<String> = row.try_get("actor_ip")?;
     let user_agent: Option<String> = row.try_get("user_agent")?;
     let auth_method: Option<String> = row.try_get("auth_method")?;
+    let client_type: Option<String> = row.try_get("client_type")?;
+    let client_version: Option<String> = row.try_get("client_version")?;
     let status: Option<String> = row.try_get("status")?;
     let duration_ms: Option<i64> = row.try_get("duration_ms")?;
     let error_code: Option<String> = row.try_get("error_code")?;
@@ -2256,6 +2386,8 @@ fn decode_journal_entry(row: &PgRow) -> Result<JournalEntry, StoreError> {
         actor_ip,
         user_agent,
         auth_method,
+        client_type,
+        client_version,
         status,
         duration_ms: duration_ms.map(u64_from_i64).transpose()?,
         error_code,
@@ -2272,16 +2404,19 @@ async fn insert_job_log(
     level: &str,
     message: &str,
     context: Option<serde_json::Value>,
-    actor: Option<&str>,
-    request_id: Option<&str>,
+    attribution: &RequestContext,
     now: u64,
 ) -> Result<(), StoreError> {
     let source_id = job_id.to_string();
     let mut entry = JournalAppend::new("job", level, message, now);
     entry.source_id = Some(source_id);
     entry.context = context;
-    entry.actor = actor.map(str::to_owned);
-    entry.request_id = request_id.map(str::to_owned);
+    entry.actor = attribution.actor.clone();
+    entry.request_id = attribution.request_id.clone();
+    entry.actor_ip = attribution.actor_ip.clone();
+    entry.user_agent = attribution.user_agent.clone();
+    entry.client_type = attribution.client_type.clone();
+    entry.client_version = attribution.client_version.clone();
     insert_journal_entry(tx, &entry).await?;
     Ok(())
 }
@@ -2317,6 +2452,8 @@ fn journal_hash(prev: Option<&str>, entry: &JournalAppend) -> String {
         entry.actor_ip,
         entry.user_agent,
         entry.auth_method,
+        entry.client_type,
+        entry.client_version,
         entry.status,
         entry.duration_ms,
         entry.error_code,
@@ -2344,12 +2481,13 @@ async fn insert_journal_entry(
     let row = sqlx::query(
         "INSERT INTO journal (
              source, source_id, level, message, context, actor, request_id,
-             actor_ip, user_agent, auth_method, status, duration_ms, error_code,
-             prev_hash, entry_hash, created_at
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+             actor_ip, user_agent, auth_method, client_type, client_version,
+             status, duration_ms, error_code, prev_hash, entry_hash, created_at
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
          RETURNING id, source, source_id, level, message, context, actor,
-                   request_id, actor_ip, user_agent, auth_method, status,
-                   duration_ms, error_code, prev_hash, entry_hash, created_at",
+                   request_id, actor_ip, user_agent, auth_method, client_type,
+                   client_version, status, duration_ms, error_code, prev_hash,
+                   entry_hash, created_at",
     )
     .bind(&entry.source)
     .bind(&entry.source_id)
@@ -2361,6 +2499,8 @@ async fn insert_journal_entry(
     .bind(&entry.actor_ip)
     .bind(&entry.user_agent)
     .bind(&entry.auth_method)
+    .bind(&entry.client_type)
+    .bind(&entry.client_version)
     .bind(&entry.status)
     .bind(
         entry
@@ -2386,23 +2526,29 @@ async fn finish_job_failed(
 ) -> Result<(), StoreError> {
     let row = sqlx::query(
         "UPDATE jobs SET status = 'failed', error = $2, finished_at = $3, updated_at = $3
-         WHERE id = $1 RETURNING requested_by, request_id",
+         WHERE id = $1 RETURNING requested_by, request_id, actor_ip, user_agent,
+               client_type, client_version",
     )
     .bind(job_id)
     .bind(error)
     .bind(now_i64(now)?)
     .fetch_one(&mut **tx)
     .await?;
-    let actor: Option<String> = row.try_get("requested_by")?;
-    let request_id: Option<String> = row.try_get("request_id")?;
+    let attribution = RequestContext {
+        actor: row.try_get("requested_by")?,
+        request_id: row.try_get("request_id")?,
+        actor_ip: row.try_get("actor_ip")?,
+        user_agent: row.try_get("user_agent")?,
+        client_type: row.try_get("client_type")?,
+        client_version: row.try_get("client_version")?,
+    };
     insert_job_log(
         tx,
         u64_from_i64(job_id)?,
         "error",
         "Job failed",
         Some(serde_json::json!({ "error": error })),
-        actor.as_deref(),
-        request_id.as_deref(),
+        &attribution,
         now,
     )
     .await?;
@@ -2417,23 +2563,29 @@ async fn finish_job_applied(
 ) -> Result<(), StoreError> {
     let row = sqlx::query(
         "UPDATE jobs SET status = 'applied', result = $2, finished_at = $3, updated_at = $3
-         WHERE id = $1 RETURNING requested_by, request_id",
+         WHERE id = $1 RETURNING requested_by, request_id, actor_ip, user_agent,
+               client_type, client_version",
     )
     .bind(job_id)
     .bind(result)
     .bind(now_i64(now)?)
     .fetch_one(&mut **tx)
     .await?;
-    let actor: Option<String> = row.try_get("requested_by")?;
-    let request_id: Option<String> = row.try_get("request_id")?;
+    let attribution = RequestContext {
+        actor: row.try_get("requested_by")?,
+        request_id: row.try_get("request_id")?,
+        actor_ip: row.try_get("actor_ip")?,
+        user_agent: row.try_get("user_agent")?,
+        client_type: row.try_get("client_type")?,
+        client_version: row.try_get("client_version")?,
+    };
     insert_job_log(
         tx,
         u64_from_i64(job_id)?,
         "info",
         "Job applied",
         Some(result.clone()),
-        actor.as_deref(),
-        request_id.as_deref(),
+        &attribution,
         now,
     )
     .await?;

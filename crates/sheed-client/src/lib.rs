@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use reqwest::Client as HttpClient;
+use reqwest::header::{HeaderMap, HeaderValue};
 use serde_json::{Map, Value, json};
 use sheed_api::{ActionSpec, ApiErrorBody, Field, FieldKind, Manifest};
 
@@ -131,9 +132,16 @@ impl ApiClient {
         if base.is_empty() {
             bail!("no API URL; pass --api-url or set SHEED_API_URL");
         }
+        let mut headers = HeaderMap::new();
+        headers.insert("x-sheed-client", HeaderValue::from_static("cli"));
+        headers.insert(
+            "x-sheed-client-version",
+            HeaderValue::from_static(env!("CARGO_PKG_VERSION")),
+        );
         Ok(Self {
             http: HttpClient::builder()
                 .timeout(Duration::from_secs(30))
+                .default_headers(headers)
                 .build()?,
             base,
             token,

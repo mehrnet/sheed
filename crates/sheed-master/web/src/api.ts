@@ -30,6 +30,8 @@ async function request<T>(
 ): Promise<T> {
   const headers = new Headers(options.headers ?? {});
   headers.set("Content-Type", "application/json");
+  headers.set("X-Sheed-Client", "web");
+  headers.set("X-Sheed-Client-Version", "0.1.0");
   const token = getToken();
   if (authenticated && token) headers.set("Authorization", `Bearer ${token}`);
 

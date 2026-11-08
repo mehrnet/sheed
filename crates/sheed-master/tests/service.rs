@@ -9,7 +9,7 @@ use sheed_control::{
     Report, ReportEntry, Snapshot,
 };
 use sheed_master::{MasterService, PeerIdentity, ServiceEvent};
-use sheed_store::{PgStore, RedeemOutcome, RedeemTarget};
+use sheed_store::{PgStore, RedeemOutcome, RedeemTarget, RequestContext};
 
 const T0: u64 = 1_800_000_000;
 fn node_a() -> NodeId {
@@ -567,6 +567,21 @@ async fn subscription_change_carries_request_id_to_snapshot_and_journal(pool: sq
     service
         .store()
         .save_assignment(node_a(), SUB)
+        .await
+        .unwrap();
+    service
+        .store()
+        .record_request_context(
+            &RequestContext {
+                request_id: Some("req-credit-1".into()),
+                actor: Some("root".into()),
+                actor_ip: Some("203.0.113.9".into()),
+                user_agent: Some("sheed-cli/0.1".into()),
+                client_type: Some("cli".into()),
+                client_version: Some("0.1.0".into()),
+            },
+            T0,
+        )
         .await
         .unwrap();
 

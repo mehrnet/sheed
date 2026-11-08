@@ -1181,3 +1181,63 @@ async fn direct_assignment_records_the_action_request_id(pool: sqlx::PgPool) {
         Some("assign-trace-1")
     );
 }
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn action_journal_records_client_ip_user_agent_and_type(pool: sqlx::PgPool) {
+    let app = router(state(pool.clone()));
+    let token = seed_owner(&pool).await;
+    let store = PgStore::from_pool(pool.clone());
+
+    let (status, value) = action(&app, &token, "subscriptions.create", json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    let subscription_id = value["subscription_id"].as_u64().unwrap();
+
+    let response = app
+        .clone()
+        .oneshot(
+            request("POST", "/api/v1/actions/subscriptions.credit")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header("x-request-id", "client-attr-1")
+                .header("x-sheed-client", "cli")
+                .header("x-sheed-client-version", "9.9.9")
+                .header("user-agent", "sheed-cli/9.9.9")
+                .header("x-forwarded-for", "203.0.113.9, 10.0.0.1")
+                .body(Body::from(
+                    json!({ "subscription_id": subscription_id, "centi": 1 }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "journal.list",
+        json!({ "source": "action", "request_id": "client-attr-1", "limit": 10 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let entry = value["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["message"] == "Action completed")
+        .expect("completed action entry");
+    assert_eq!(entry["client_type"], "cli");
+    assert_eq!(entry["client_version"], "9.9.9");
+    assert_eq!(entry["actor_ip"], "203.0.113.9");
+    assert_eq!(entry["user_agent"], "sheed-cli/9.9.9");
+
+    let context = store
+        .request_context("client-attr-1")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(context.client_type.as_deref(), Some("cli"));
+    assert_eq!(context.client_version.as_deref(), Some("9.9.9"));
+    assert_eq!(context.actor_ip.as_deref(), Some("203.0.113.9"));
+    assert_eq!(context.user_agent.as_deref(), Some("sheed-cli/9.9.9"));
+}

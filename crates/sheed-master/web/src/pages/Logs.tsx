@@ -306,6 +306,7 @@ export function Logs(props: { manifest: Manifest; refresh: number }) {
                     <th>{t("logs.colLevel")}</th>
                     <th>{t("logs.colMessage")}</th>
                     <th>{t("logs.colActor")}</th>
+                    <th>{t("logs.client")}</th>
                     <th>{t("logs.requestId")}</th>
                     <th>{t("logs.colStatus")}</th>
                   </tr>
@@ -336,6 +337,12 @@ export function Logs(props: { manifest: Manifest; refresh: number }) {
                           </span>
                         </td>
                         <td>{entry.actor ?? "—"}</td>
+                        <td>
+                          <span class="log-client" title={entry.user_agent ?? ""}>
+                            {entry.client_type ?? "—"}
+                            {entry.client_version ? ` · ${entry.client_version}` : ""}
+                          </span>
+                        </td>
                         <td>
                           <span class="mono log-request-id" title={entry.request_id ?? ""}>
                             {entry.request_id ? entry.request_id.slice(0, 12) : "—"}

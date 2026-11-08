@@ -78,6 +78,8 @@ export interface JournalEntry {
   actor_ip: string | null;
   user_agent: string | null;
   auth_method: string | null;
+  client_type: string | null;
+  client_version: string | null;
   status: string | null;
   duration_ms: number | null;
   error_code: string | null;
@@ -193,6 +195,10 @@ export interface Job {
   result: unknown;
   requested_by: string | null;
   request_id: string | null;
+  actor_ip: string | null;
+  user_agent: string | null;
+  client_type: string | null;
+  client_version: string | null;
   created_at: number;
   started_at: number | null;
   finished_at: number | null;

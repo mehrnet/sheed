@@ -774,6 +774,7 @@ async fn billing_notifications_carry_request_ids(pool: sqlx::PgPool) {
         RequestContext {
             request_id: Some("req-credit-1".into()),
             actor: Some("root".into()),
+            ..RequestContext::default()
         },
         store.credit(1, 100, NOW + 1),
     )
@@ -790,4 +791,41 @@ async fn billing_notifications_carry_request_ids(pool: sqlx::PgPool) {
         "1:2:req-credit-1",
         "notification must carry id, version, and request id"
     );
+}
+
+#[sqlx::test]
+async fn request_context_and_job_attribution_roundtrip(pool: sqlx::PgPool) {
+    let store = PgStore::from_pool(pool);
+    let context = RequestContext {
+        request_id: Some("req-ctx-1".into()),
+        actor: Some("root".into()),
+        actor_ip: Some("203.0.113.9".into()),
+        user_agent: Some("sheed-cli/0.1".into()),
+        client_type: Some("cli".into()),
+        client_version: Some("0.1.0".into()),
+    };
+    store.record_request_context(&context, NOW).await.unwrap();
+    let loaded = store.request_context("req-ctx-1").await.unwrap().unwrap();
+    assert_eq!(loaded.client_type.as_deref(), Some("cli"));
+    assert_eq!(loaded.actor_ip.as_deref(), Some("203.0.113.9"));
+
+    let job = with_request_context(
+        context,
+        store.enqueue_job(
+            "node.sync",
+            serde_json::json!({ "node_id": nid(7).to_string() }),
+            Some("root"),
+            Some("req-ctx-1"),
+            NOW,
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(job.client_type.as_deref(), Some("cli"));
+    assert_eq!(job.client_version.as_deref(), Some("0.1.0"));
+    assert_eq!(job.actor_ip.as_deref(), Some("203.0.113.9"));
+    let logs = store.job_logs(job.id).await.unwrap();
+    assert_eq!(logs[0].client_type.as_deref(), Some("cli"));
+    assert_eq!(logs[0].actor_ip.as_deref(), Some("203.0.113.9"));
+    assert_eq!(logs[0].user_agent.as_deref(), Some("sheed-cli/0.1"));
 }

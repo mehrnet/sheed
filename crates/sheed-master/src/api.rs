@@ -73,6 +73,8 @@ pub struct RequestMeta {
     pub request_id: String,
     pub actor_ip: Option<String>,
     pub user_agent: Option<String>,
+    pub client_type: String,
+    pub client_version: Option<String>,
 }
 
 impl RequestMeta {
@@ -107,16 +109,57 @@ async fn request_context(mut request: Request, next: Next) -> Response {
         .get(header::USER_AGENT)
         .and_then(|value| value.to_str().ok())
         .map(|value| value.chars().take(256).collect::<String>());
+    let client_type = detect_client_type(headers, user_agent.as_deref());
+    let client_version = headers
+        .get("x-sheed-client-version")
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.chars().take(64).collect::<String>());
     request.extensions_mut().insert(RequestMeta {
         request_id: request_id.clone(),
         actor_ip,
         user_agent,
+        client_type,
+        client_version,
     });
     let mut response = next.run(request).await;
     if let Ok(value) = HeaderValue::from_str(&request_id) {
         response.headers_mut().insert("x-request-id", value);
     }
     response
+}
+
+fn detect_client_type(headers: &HeaderMap, user_agent: Option<&str>) -> String {
+    if let Some(value) = headers
+        .get("x-sheed-client")
+        .and_then(|value| value.to_str().ok())
+    {
+        let normalized = value
+            .trim()
+            .to_ascii_lowercase()
+            .chars()
+            .take(32)
+            .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' })
+            .collect::<String>();
+        return match normalized.as_str() {
+            "web" | "browser" => "browser".into(),
+            "cli" | "sheed" | "sheedctl" => "cli".into(),
+            "api" | "automation" => "api".into(),
+            "" => "unknown".into(),
+            other => other.into(),
+        };
+    }
+    match user_agent {
+        Some(agent) if agent.contains("Mozilla/") || agent.contains("AppleWebKit/") => {
+            "browser".into()
+        }
+        Some(agent) if agent.to_ascii_lowercase().contains("sheed") || agent.contains("curl") => {
+            "cli".into()
+        }
+        Some(_) => "api".into(),
+        None => "unknown".into(),
+    }
 }
 
 fn generate_request_id() -> String {
@@ -426,7 +469,14 @@ async fn run_action(
     let context = sheed_store::RequestContext {
         request_id: Some(meta.request_id.clone()),
         actor: Some(principal.username.clone()),
+        actor_ip: meta.actor_ip.clone(),
+        user_agent: meta.user_agent.clone(),
+        client_type: Some(meta.client_type.clone()),
+        client_version: meta.client_version.clone(),
     };
+    if !spec.safe {
+        let _ = state.store.record_request_context(&context, now).await;
+    }
     match sheed_store::with_request_context(
         context,
         actions::execute(
@@ -553,6 +603,18 @@ async fn preview_action(
         .map_err(ApiFailure::bad_request)?;
     let started = Instant::now();
     Metrics::inc(&state.metrics.previews);
+    let context = sheed_store::RequestContext {
+        request_id: Some(meta.request_id.clone()),
+        actor: Some(principal.username.clone()),
+        actor_ip: meta.actor_ip.clone(),
+        user_agent: meta.user_agent.clone(),
+        client_type: Some(meta.client_type.clone()),
+        client_version: meta.client_version.clone(),
+    };
+    let _ = state
+        .store
+        .record_request_context(&context, now_secs())
+        .await;
     let value = actions::preview(&state, &action_id, &normalized, now_secs())
         .await
         .map_err(ApiFailure::from)?;
@@ -596,6 +658,8 @@ async fn journal_action(
     entry.actor_ip = meta.actor_ip.clone();
     entry.user_agent = meta.user_agent.clone();
     entry.auth_method = Some("bearer".into());
+    entry.client_type = Some(meta.client_type.clone());
+    entry.client_version = meta.client_version.clone();
     entry.status = status.map(str::to_owned);
     entry.duration_ms = duration_ms;
     entry.error_code = error_code.map(str::to_owned);
@@ -623,6 +687,8 @@ async fn journal_security(
     entry.actor_ip = meta.actor_ip.clone();
     entry.user_agent = meta.user_agent.clone();
     entry.auth_method = auth_method.map(str::to_owned);
+    entry.client_type = Some(meta.client_type.clone());
+    entry.client_version = meta.client_version.clone();
     entry.status = Some(status.to_owned());
     entry.error_code = error_code.map(str::to_owned);
     let _ = state.store.append_journal(entry).await;

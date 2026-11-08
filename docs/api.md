@@ -351,8 +351,8 @@ the operator runs the action.
 
 `journal.list` is the observability feed. Entries have `source`, `source_id`,
 `level`, `message`, JSON `context`, `actor`, `request_id`, `actor_ip`,
-`user_agent`, `auth_method`, `status`, `duration_ms`, `error_code`, and a
-tamper-evident `prev_hash`/`entry_hash` pair.
+`user_agent`, `auth_method`, `client_type`, `client_version`, `status`,
+`duration_ms`, `error_code`, and a tamper-evident `prev_hash`/`entry_hash` pair.
 
 Sources:
 
@@ -370,11 +370,17 @@ Sources:
 - `alert` — rule firings from the background alert evaluator.
 
 Every HTTP request gets an `x-request-id` (honoring an inbound header) and the
-response echoes it. Actions, previews, security rows, jobs, subscription
-notifications, assignment notifications, `Assign`/`Unassign`/`Snapshot` control
-messages, and node logs share the request id, so an operator can correlate one
-request through the journal, the job lifecycle, the control dispatch, and the
-node-side effect.
+response echoes it. Requests also carry `x-forwarded-for`/`x-real-ip`,
+`user-agent`, and `x-sheed-client`/`x-sheed-client-version`. The browser sends
+`x-sheed-client: web`; the CLI sends `cli`; automation can send `api`. When the
+header is absent the server classifies the user agent (`browser`, `cli`, or
+`api`).
+
+The API persists this attribution in `request_contexts`, keyed by request id.
+Actions, previews, security rows, jobs, subscription notifications, assignment
+notifications, `Assign`/`Unassign`/`Snapshot` control messages, and node logs
+share the request id, so an operator can correlate one request through the
+journal, the job lifecycle, the control dispatch, and the node-side effect.
 
 Billing mutations run inside a scoped store request context. The subscription
 notification carries `id:version:request_id`, and the control actor attaches
@@ -413,8 +419,9 @@ Each firing writes an `alert` journal entry and, when
 
 The web **Logs** page exposes source/level/actor/time filters, search, per-source
 counts, cursor pagination with **Load older**, live refresh, JSONL/CSV export,
-and a detail modal that shows request, actor, IP, status, duration, and chain
-hash before the lifecycle graph.
+and a detail modal that shows request, actor, IP, user agent, client
+type/version, status, duration, and chain hash before the lifecycle graph. The
+log table also shows the client type/version per entry.
 
 Node diagnostics are written as JSON Lines to `<instance>/logs/node.jsonl` and
 forwarded to the master as `NodeLog` control messages, which the master writes

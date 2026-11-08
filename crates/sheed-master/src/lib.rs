@@ -30,7 +30,8 @@ use sheed_control::{
 };
 use sheed_store::{
     ASSIGNMENTS_CHANNEL, JournalAppend, NODE_SYNC_CHANNEL, PersistedSubscription, PgStore,
-    RedeemResult, RedeemTarget, ReportApply, ReportUpdate, SUBSCRIPTION_CHANNEL, StoreError,
+    RedeemResult, RedeemTarget, ReportApply, ReportUpdate, RequestContext, SUBSCRIPTION_CHANNEL,
+    StoreError,
 };
 
 const TICK_BATCH: usize = 1024;
@@ -747,6 +748,34 @@ impl MasterService {
         let _ = self.store.append_journal(entry).await;
     }
 
+    #[allow(clippy::too_many_arguments)]
+    async fn audit_attributed(
+        &self,
+        source: &str,
+        level: &str,
+        message: &str,
+        source_id: Option<String>,
+        request_id: Option<&str>,
+        status: &str,
+        context: serde_json::Value,
+        attribution: &RequestContext,
+        now: u64,
+    ) {
+        let mut entry = JournalAppend::new(source, level, message, now);
+        entry.source_id = source_id;
+        entry.actor = attribution.actor.clone();
+        entry.request_id = request_id
+            .map(str::to_owned)
+            .or_else(|| attribution.request_id.clone());
+        entry.actor_ip = attribution.actor_ip.clone();
+        entry.user_agent = attribution.user_agent.clone();
+        entry.client_type = attribution.client_type.clone();
+        entry.client_version = attribution.client_version.clone();
+        entry.status = Some(status.to_owned());
+        entry.context = Some(context);
+        let _ = self.store.append_journal(entry).await;
+    }
+
     async fn snapshots_for(
         &self,
         subscription_id: SubscriptionId,
@@ -769,14 +798,18 @@ impl MasterService {
                 continue;
             };
             if self.sessions.contains_key(&connection_id) {
-                if request_id.is_some() {
-                    self.audit(
+                if let Some(request_id) = request_id {
+                    let attribution = self
+                        .store
+                        .request_context(request_id)
+                        .await?
+                        .unwrap_or_default();
+                    self.audit_attributed(
                         "system",
                         "info",
                         "Snapshot dispatch",
                         Some(node_id.to_string()),
-                        None,
-                        request_id,
+                        Some(request_id),
                         "success",
                         serde_json::json!({
                             "kind": "snapshot",
@@ -785,6 +818,7 @@ impl MasterService {
                             "request_id": request_id,
                             "control_version": item.control_version,
                         }),
+                        &attribution,
                         self.last_now,
                     )
                     .await;
@@ -881,12 +915,15 @@ impl MasterService {
             let subscriptions = self.store.load_subscriptions(&added).await?;
             for item in subscriptions {
                 let request_id = requests.get(&item.id).cloned().flatten();
-                self.audit(
+                let attribution = match request_id.as_deref() {
+                    Some(id) => self.store.request_context(id).await?.unwrap_or_default(),
+                    None => RequestContext::default(),
+                };
+                self.audit_attributed(
                     "system",
                     "info",
                     "Control dispatch",
                     Some(node_id.to_string()),
-                    None,
                     request_id.as_deref(),
                     "success",
                     serde_json::json!({
@@ -895,6 +932,7 @@ impl MasterService {
                         "subscription_id": item.id,
                         "request_id": request_id,
                     }),
+                    &attribution,
                     self.last_now,
                 )
                 .await;
@@ -917,12 +955,15 @@ impl MasterService {
         }
         for subscription_id in removed {
             let request_id = requests.get(&subscription_id).cloned().flatten();
-            self.audit(
+            let attribution = match request_id.as_deref() {
+                Some(id) => self.store.request_context(id).await?.unwrap_or_default(),
+                None => RequestContext::default(),
+            };
+            self.audit_attributed(
                 "system",
                 "info",
                 "Control dispatch",
                 Some(node_id.to_string()),
-                None,
                 request_id.as_deref(),
                 "success",
                 serde_json::json!({
@@ -931,6 +972,7 @@ impl MasterService {
                     "subscription_id": subscription_id,
                     "request_id": request_id,
                 }),
+                &attribution,
                 self.last_now,
             )
             .await;
@@ -975,12 +1017,15 @@ impl MasterService {
         let ids: Vec<u64> = latest.iter().copied().collect();
         let subscriptions = self.store.load_subscriptions(&ids).await?;
         let request_id = self.store.latest_control_request(node_id, "sync").await?;
-        self.audit(
+        let attribution = match request_id.as_deref() {
+            Some(id) => self.store.request_context(id).await?.unwrap_or_default(),
+            None => RequestContext::default(),
+        };
+        self.audit_attributed(
             "system",
             "info",
             "Node sync replayed",
             Some(node_id.to_string()),
-            None,
             request_id.as_deref(),
             "success",
             serde_json::json!({
@@ -988,6 +1033,7 @@ impl MasterService {
                 "node_id": node_id.to_string(),
                 "request_id": request_id,
             }),
+            &attribution,
             self.last_now,
         )
         .await;

@@ -101,6 +101,21 @@ export function LogModal(props: {
                 <code>{props.entry.actor_ip}</code>
               </span>
             </Show>
+            <Show when={props.entry.client_type}>
+              <span class="log-audit-item">
+                <b>{t("logs.client")}</b>
+                <span>
+                  {props.entry.client_type}
+                  {props.entry.client_version ? ` · ${props.entry.client_version}` : ""}
+                </span>
+              </span>
+            </Show>
+            <Show when={props.entry.user_agent}>
+              <span class="log-audit-item log-audit-ua">
+                <b>{t("logs.userAgent")}</b>
+                <code title={props.entry.user_agent!}>{props.entry.user_agent}</code>
+              </span>
+            </Show>
             <Show when={props.entry.status}>
               <span class="log-audit-item">
                 <b>{t("logs.colStatus")}</b>
