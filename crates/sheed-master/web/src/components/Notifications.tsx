@@ -57,7 +57,7 @@ export function NotificationBell(props: { manifest: Manifest; refresh: number })
         scope: "all",
         limit: BELL_LIMIT,
       });
-      setItems(response.notifications);
+      setItems(sortNotifications(response.notifications));
       setUnread(response.unread);
       setError(null);
     } catch (cause) {
@@ -71,10 +71,12 @@ export function NotificationBell(props: { manifest: Manifest; refresh: number })
   function applyRead(notification: Notification) {
     if (notification.read_at) return;
     setItems((current) =>
-      current.map((item) =>
-        item.notification_id === notification.notification_id
-          ? { ...item, read_at: Math.floor(Date.now() / 1000) }
-          : item,
+      sortNotifications(
+        current.map((item) =>
+          item.notification_id === notification.notification_id
+            ? { ...item, read_at: Math.floor(Date.now() / 1000) }
+            : item,
+        ),
       ),
     );
     setUnread((value) => Math.max(0, value - 1));
@@ -122,8 +124,10 @@ export function NotificationBell(props: { manifest: Manifest; refresh: number })
     try {
       await runAction("notifications.read_all", {});
       setItems((current) =>
-        current.map((item) =>
-          item.read_at ? item : { ...item, read_at: Math.floor(Date.now() / 1000) },
+        sortNotifications(
+          current.map((item) =>
+            item.read_at ? item : { ...item, read_at: Math.floor(Date.now() / 1000) },
+          ),
         ),
       );
       setUnread(0);
@@ -186,7 +190,6 @@ export function NotificationBell(props: { manifest: Manifest; refresh: number })
                 <NotificationRow
                   notification={notification}
                   onOpen={() => openNotification(notification)}
-                  onView={() => openNotification(notification)}
                 />
               )}
             </For>
@@ -230,10 +233,19 @@ export function NotificationBell(props: { manifest: Manifest; refresh: number })
   );
 }
 
+function sortNotifications(items: Notification[]): Notification[] {
+  return [...items].sort((a, b) => {
+    const aUnread = a.read_at ? 0 : 1;
+    const bUnread = b.read_at ? 0 : 1;
+    if (aUnread !== bUnread) return bUnread - aUnread;
+    if (a.created_at !== b.created_at) return b.created_at - a.created_at;
+    return b.notification_id - a.notification_id;
+  });
+}
+
 function NotificationRow(props: {
   notification: Notification;
   onOpen: () => void;
-  onView: () => void;
 }) {
   return (
     <div
@@ -255,17 +267,6 @@ function NotificationRow(props: {
           </Show>
         </div>
       </div>
-      <button
-        class="icon-button notification-eye"
-        onClick={(event) => {
-          event.stopPropagation();
-          props.onView();
-        }}
-        aria-label={t("notifications.view")}
-        title={t("notifications.view")}
-      >
-        <Icon name="eye" size={15} />
-      </button>
     </div>
   );
 }
@@ -444,7 +445,7 @@ function NotificationsModal(props: {
   const [severity, setSeverity] = createSignal("all");
   const [loading, setLoading] = createSignal(true);
   const [error, setError] = createSignal<string | null>(null);
-  const [history, setHistory] = createSignal<(number | null)[]>([null]);
+  const [history, setHistory] = createSignal<(string | null)[]>([null]);
   const [page, setPage] = createSignal(0);
   const [hasMore, setHasMore] = createSignal(false);
   const [detail, setDetail] = createSignal<Notification | null>(null);
@@ -465,7 +466,7 @@ function NotificationsModal(props: {
         limit: PAGE_SIZE,
         ...(cursor ? { cursor } : {}),
       });
-      setItems(response.notifications);
+      setItems(sortNotifications(response.notifications));
       setUnread(response.unread);
       setHasMore(Boolean(response.next_cursor));
       if (response.next_cursor) {
@@ -511,10 +512,12 @@ function NotificationsModal(props: {
   function applyRead(notification: Notification) {
     if (notification.read_at) return;
     setItems((current) =>
-      current.map((item) =>
-        item.notification_id === notification.notification_id
-          ? { ...item, read_at: Math.floor(Date.now() / 1000) }
-          : item,
+      sortNotifications(
+        current.map((item) =>
+          item.notification_id === notification.notification_id
+            ? { ...item, read_at: Math.floor(Date.now() / 1000) }
+            : item,
+        ),
       ),
     );
     setUnread((value) => Math.max(0, value - 1));
@@ -530,14 +533,16 @@ function NotificationsModal(props: {
       });
       applyRead(notification);
       setItems((current) =>
-        current.map((item) =>
-          item.notification_id === notification.notification_id
-            ? {
-                ...item,
-                read_at: item.read_at ?? Math.floor(Date.now() / 1000),
-                acknowledged_at: Math.floor(Date.now() / 1000),
-              }
-            : item,
+        sortNotifications(
+          current.map((item) =>
+            item.notification_id === notification.notification_id
+              ? {
+                  ...item,
+                  read_at: item.read_at ?? Math.floor(Date.now() / 1000),
+                  acknowledged_at: Math.floor(Date.now() / 1000),
+                }
+              : item,
+          ),
         ),
       );
       props.onChanged();
@@ -696,21 +701,16 @@ function NotificationsModal(props: {
                     <Show when={!notification.acknowledged_at}>
                       <button
                         class="icon-button"
-                        onClick={() => void acknowledge(notification)}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          void acknowledge(notification);
+                        }}
                         aria-label={t("notifications.ack")}
                         title={t("notifications.ack")}
                       >
                         <Icon name="check" size={16} />
                       </button>
                     </Show>
-                    <button
-                      class="icon-button"
-                      onClick={() => openDetail(notification)}
-                      aria-label={t("notifications.view")}
-                      title={t("notifications.view")}
-                    >
-                      <Icon name="eye" size={16} />
-                    </button>
                   </div>
                 </div>
               )}

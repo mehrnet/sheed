@@ -359,6 +359,12 @@ pub struct NotificationInput {
     pub created_at: u64,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct NotificationCursor {
+    pub unread: bool,
+    pub id: u64,
+}
+
 #[derive(Debug, Clone)]
 pub struct NotificationFilter {
     pub scope: Option<String>,
@@ -366,7 +372,7 @@ pub struct NotificationFilter {
     pub severity: Option<String>,
     pub unread: bool,
     pub limit: usize,
-    pub cursor: Option<u64>,
+    pub cursor: Option<NotificationCursor>,
 }
 
 #[derive(Debug, Clone)]
@@ -2294,9 +2300,10 @@ impl PgStore {
         &self,
         user_id: u64,
         filter: &NotificationFilter,
-    ) -> Result<(Vec<Notification>, Option<u64>, u64), StoreError> {
+    ) -> Result<(Vec<Notification>, Option<NotificationCursor>, u64), StoreError> {
         let limit = filter.limit.clamp(1, 200);
-        let cursor = filter.cursor.map(id_i64).transpose()?;
+        let cursor_unread = filter.cursor.map(|cursor| cursor.unread);
+        let cursor_id = filter.cursor.map(|cursor| id_i64(cursor.id)).transpose()?;
         let scope = filter
             .scope
             .as_deref()
@@ -2334,15 +2341,20 @@ impl PgStore {
              WHERE ($3::text IS NULL OR kind = $3)
                AND ($4::text IS NULL OR severity = $4)
                AND (NOT $5::bool OR read_at IS NULL)
-               AND ($6::bigint IS NULL OR id < $6)
-             ORDER BY id DESC LIMIT $7",
+               AND (
+                   $6::boolean IS NULL
+                   OR ($6::boolean AND ((read_at IS NULL AND id < $7) OR read_at IS NOT NULL))
+                   OR (NOT $6::boolean AND read_at IS NOT NULL AND id < $7)
+               )
+             ORDER BY (read_at IS NULL) DESC, id DESC LIMIT $8",
         )
         .bind(user_id.to_string())
         .bind(scope)
         .bind(filter.kind.as_deref())
         .bind(filter.severity.as_deref())
         .bind(filter.unread)
-        .bind(cursor)
+        .bind(cursor_unread)
+        .bind(cursor_id)
         .bind((limit + 1) as i64)
         .fetch_all(&self.pool)
         .await?;
@@ -2352,7 +2364,10 @@ impl PgStore {
             .collect::<Result<Vec<_>, _>>()?;
         let next_cursor = if notifications.len() > limit {
             notifications.truncate(limit);
-            notifications.last().map(|notification| notification.id)
+            notifications.last().map(|notification| NotificationCursor {
+                unread: notification.read_at.is_none(),
+                id: notification.id,
+            })
         } else {
             None
         };

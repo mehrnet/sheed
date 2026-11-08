@@ -381,7 +381,6 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
                   <th class="numeric">{t("subscriptions.colRemaining")}</th>
                   <th class="numeric">{t("subscriptions.colPackages")}</th>
                   <th>{t("subscriptions.colLastEvent")}</th>
-                  <th />
                 </tr>
               </thead>
               <tbody>
@@ -436,7 +435,6 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
                         <td class="numeric">{bytes(item.remaining_bytes)}</td>
                         <td class="numeric">{num(item.packages)}</td>
                         <td>{relative(item.last_event_at)}</td>
-                        <td class="row-action"><Icon name="eye" size={16} /></td>
                       </tr>
                     )}
                   </For>

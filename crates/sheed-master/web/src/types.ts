@@ -264,7 +264,7 @@ export interface Notification {
 export interface NotificationPage {
   notifications: Notification[];
   unread: number;
-  next_cursor: number | null;
+  next_cursor: string | null;
 }
 
 export interface NotificationHook {

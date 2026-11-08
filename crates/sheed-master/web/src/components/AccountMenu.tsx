@@ -99,7 +99,6 @@ export function AccountMenu(props: {
                     role="menuitemradio"
                     aria-checked={theme() === item}
                   >
-                    <span class={`swatch swatch-${item}`} />
                     <Icon name={themeIcon(item)} size={14} />
                     <span>{themeLabel(item)}</span>
                     <Show when={theme() === item}>

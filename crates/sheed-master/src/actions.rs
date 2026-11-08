@@ -12,8 +12,9 @@ use sheed_api::{
 use sheed_billing::{Amount, Package, Schedule, Subscription};
 use sheed_control::DrainReason;
 use sheed_store::{
-    Job, JobLog, JournalAppend, JournalEntry, JournalFilter, NotificationFilter, NotificationInput,
-    PersistedSubscription, RedeemOutcome, RedeemTarget, StoreError,
+    Job, JobLog, JournalAppend, JournalEntry, JournalFilter, NotificationCursor,
+    NotificationFilter, NotificationInput, PersistedSubscription, RedeemOutcome, RedeemTarget,
+    StoreError,
 };
 
 use crate::api::{ApiState, redacted_value};
@@ -442,7 +443,9 @@ pub fn specs() -> Vec<ActionSpec> {
                     .default_value(100)
                     .min(1)
                     .max(200),
-                Field::new("cursor", "Cursor", FieldKind::Integer).advanced(),
+                Field::new("cursor", "Cursor", FieldKind::String)
+                    .description("Opaque page cursor from a previous response.")
+                    .advanced(),
             ],
         )
         .safe()
@@ -3112,7 +3115,21 @@ async fn list_notifications(
             .and_then(Value::as_bool)
             .unwrap_or(false),
         limit: input.get("limit").and_then(Value::as_u64).unwrap_or(100) as usize,
-        cursor: input.get("cursor").and_then(Value::as_u64),
+        cursor: input
+            .get("cursor")
+            .and_then(Value::as_str)
+            .and_then(|value| {
+                let (flag, id) = value.split_once(':')?;
+                let unread = match flag {
+                    "1" => true,
+                    "0" => false,
+                    _ => return None,
+                };
+                Some(NotificationCursor {
+                    unread,
+                    id: id.parse().ok()?,
+                })
+            }),
     };
     let (notifications, next_cursor, unread) = state
         .store
@@ -3122,7 +3139,9 @@ async fn list_notifications(
     Ok(json!({
         "notifications": notifications.iter().map(notification_json).collect::<Vec<_>>(),
         "unread": unread,
-        "next_cursor": next_cursor,
+        "next_cursor": next_cursor.map(|cursor| {
+            format!("{}:{}", if cursor.unread { 1 } else { 0 }, cursor.id)
+        }),
     }))
 }
 

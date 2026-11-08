@@ -10,9 +10,9 @@ fn nid(n: u128) -> sheed_id::Id {
 
 use sheed_billing::{Amount, BillingError, GB, Package, Subscription};
 use sheed_store::{
-    JournalAppend, NotificationFilter, NotificationInput, PgStore, RedeemOutcome, RedeemTarget,
-    ReportApply, ReportUpdate, RequestContext, SUBSCRIPTION_CHANNEL, StoreError,
-    with_request_context,
+    JournalAppend, NotificationCursor, NotificationFilter, NotificationInput, PgStore,
+    RedeemOutcome, RedeemTarget, ReportApply, ReportUpdate, RequestContext, SUBSCRIPTION_CHANNEL,
+    StoreError, with_request_context,
 };
 
 const NOW: u64 = muv::FIXED_EPOCH + 1_000_000;
@@ -1077,5 +1077,92 @@ async fn alert_state_reminds_once_until_acknowledged_or_resolved(pool: sqlx::PgP
             .claim_alert("nodes_offline", now + 20_002, 3_600)
             .await
             .unwrap()
+    );
+}
+
+#[sqlx::test]
+async fn notifications_sort_unread_first_then_newest_with_stable_pagination(pool: sqlx::PgPool) {
+    sqlx::query(
+        "INSERT INTO panel_users (id, username, password_hash, role, created_at)
+         VALUES (1, 'alice', 'hash', 'owner', $1)",
+    )
+    .bind(NOW as i64)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let store = PgStore::from_pool(pool);
+    let make = |title: &str, created_at: u64| NotificationInput {
+        scope: "panel".into(),
+        kind: "alert.test".into(),
+        severity: "warn".into(),
+        title: title.into(),
+        body: None,
+        context: None,
+        source: None,
+        source_id: None,
+        subscription_id: None,
+        created_at,
+    };
+    let oldest = store
+        .create_notification(&make("oldest unread", NOW), &[1], &[])
+        .await
+        .unwrap();
+    let middle = store
+        .create_notification(&make("middle read", NOW + 1), &[1], &[])
+        .await
+        .unwrap();
+    let newest = store
+        .create_notification(&make("newest unread", NOW + 2), &[1], &[])
+        .await
+        .unwrap();
+    store
+        .mark_notification_read(middle.id, 1, NOW + 3)
+        .await
+        .unwrap();
+
+    let (first_page, next_cursor, unread) = store
+        .list_notifications(
+            1,
+            &NotificationFilter {
+                scope: None,
+                kind: None,
+                severity: None,
+                unread: false,
+                limit: 2,
+                cursor: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(unread, 2);
+    assert_eq!(
+        first_page.iter().map(|item| item.id).collect::<Vec<_>>(),
+        vec![newest.id, oldest.id]
+    );
+    let cursor = next_cursor.expect("first page should have a cursor");
+    assert!(cursor.unread);
+    assert_eq!(cursor.id, oldest.id);
+
+    let (second_page, next_cursor, _) = store
+        .list_notifications(
+            1,
+            &NotificationFilter {
+                scope: None,
+                kind: None,
+                severity: None,
+                unread: false,
+                limit: 10,
+                cursor: Some(NotificationCursor {
+                    unread: true,
+                    id: oldest.id,
+                }),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(next_cursor.is_none());
+    assert_eq!(
+        second_page.iter().map(|item| item.id).collect::<Vec<_>>(),
+        vec![middle.id]
     );
 }
