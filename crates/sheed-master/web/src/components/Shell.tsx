@@ -40,6 +40,7 @@ export function Shell(props: {
   let header: HTMLElement | undefined;
   let brand: HTMLButtonElement | undefined;
   let actions: HTMLDivElement | undefined;
+  let page: HTMLDivElement | undefined;
   let headerFrame = 0;
 
   // Keep the nav centered in the viewport by reserving equal space for the
@@ -90,6 +91,22 @@ export function Shell(props: {
     document.title = `${props.title} · sheed`;
   });
 
+  // The page wrapper stays mounted across routes, so restart its enter
+  // animation on every path change. Removing the class, forcing a reflow,
+  // then adding it back retriggers the CSS animation without remounting.
+  createEffect(
+    on(
+      path,
+      () => {
+        if (!page) return;
+        page.classList.remove("page-enter");
+        void page.offsetWidth;
+        page.classList.add("page-enter");
+      },
+      { defer: true },
+    ),
+  );
+
   return (
     <div class="app-shell">
       <header class="app-header" ref={header}>
@@ -112,7 +129,7 @@ export function Shell(props: {
       </header>
 
       <main class="app-main">
-        <div class="page">{props.children}</div>
+        <div class="page" ref={page}>{props.children}</div>
       </main>
 
       <nav class="bottom-nav" aria-label={t("common.primaryNav")}>
