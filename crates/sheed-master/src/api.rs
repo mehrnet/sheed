@@ -38,6 +38,7 @@ use crate::{MasterKey, ServerError};
 const INDEX_HTML: &str = include_str!("../web/dist/index.html");
 const APP_JS: &str = include_str!("../web/dist/app.js");
 const STYLE_CSS: &str = include_str!("../web/dist/style.css");
+const FAVICON_SVG: &str = include_str!("../web/public/favicon.svg");
 
 #[derive(Clone)]
 pub struct ApiState {
@@ -240,6 +241,7 @@ pub fn router(state: ApiState) -> Router {
         .route("/", get(index))
         .route("/app.js", get(app_js))
         .route("/style.css", get(style_css))
+        .route("/favicon.svg", get(favicon))
         .route("/api/v1/setup", get(setup_status))
         .route("/api/v1/auth/login", post(login))
         .route("/api/v1/me", get(me))
@@ -386,6 +388,10 @@ async fn style_css() -> impl IntoResponse {
         [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
         STYLE_CSS,
     )
+}
+
+async fn favicon() -> impl IntoResponse {
+    ([(header::CONTENT_TYPE, "image/svg+xml")], FAVICON_SVG)
 }
 
 #[derive(Debug, Serialize)]

@@ -1,7 +1,7 @@
 import { createSignal } from "solid-js";
 
 export type Direction = "ltr" | "rtl";
-export const THEME_CODES = ["dark", "light", "midnight"] as const;
+export const THEME_CODES = ["dark", "black", "light"] as const;
 export type Theme = (typeof THEME_CODES)[number];
 export const LOCALE_CODES = ["en", "fa"] as const;
 export type LocaleCode = (typeof LOCALE_CODES)[number];
@@ -134,8 +134,8 @@ const en: Record<string, string> = {
   "danger.danger": "Danger",
 
   "theme.dark": "Dark",
+  "theme.black": "Black",
   "theme.light": "Light",
-  "theme.midnight": "Midnight",
 
   "role.owner": "Owner",
   "role.admin": "Admin",
@@ -674,8 +674,8 @@ const fa: Record<string, string> = {
   "danger.danger": "خطر",
 
   "theme.dark": "تیره",
+  "theme.black": "سیاه",
   "theme.light": "روشن",
-  "theme.midnight": "نیمه‌شب",
 
   "role.owner": "مالک",
   "role.admin": "مدیر",
@@ -1272,7 +1272,8 @@ const BY_CODE = new Map(LOCALES.map((definition) => [definition.code, definition
 
 function readTheme(): Theme {
   const value = localStorage.getItem(THEME_KEY);
-  return value === "light" || value === "midnight" || value === "dark" ? value : "dark";
+  if (value === "midnight") return "black";
+  return value === "light" || value === "black" || value === "dark" ? value : "dark";
 }
 
 function readLocale(): LocaleCode {

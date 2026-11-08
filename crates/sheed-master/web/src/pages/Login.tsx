@@ -1,6 +1,7 @@
 import { createSignal, Show } from "solid-js";
 import { errorMessage, login } from "../api";
 import { Icon } from "../components/Icon";
+import { BrandMark } from "../components/BrandMark";
 import { t } from "../i18n";
 
 export function Login(props: { onAuthenticated: () => Promise<void> }) {
@@ -32,7 +33,7 @@ export function Login(props: { onAuthenticated: () => Promise<void> }) {
       </div>
       <div class="auth-card">
         <div class="brand large">
-          <span class="brand-mark"><Icon name="shield" size={24} /></span>
+          <BrandMark size={24} class="brand-mark" />
           <span class="brand-name">sheed</span>
         </div>
         <h1>{t("auth.welcomeBack")}</h1>

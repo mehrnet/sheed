@@ -12,6 +12,12 @@ import {
 import type { Principal } from "../types";
 import { Icon } from "./Icon";
 
+function themeIcon(value: string): string {
+  if (value === "light") return "sun";
+  if (value === "black") return "contrast";
+  return "moon";
+}
+
 export function AccountMenu(props: { principal: Principal; onLogout: () => void }) {
   const [open, setOpen] = createSignal(false);
   let root: HTMLDivElement | undefined;
@@ -76,6 +82,7 @@ export function AccountMenu(props: { principal: Principal; onLogout: () => void 
                     aria-checked={theme() === item}
                   >
                     <span class={`swatch swatch-${item}`} />
+                    <Icon name={themeIcon(item)} size={14} />
                     <span>{themeLabel(item)}</span>
                     <Show when={theme() === item}>
                       <Icon name="check" size={14} />

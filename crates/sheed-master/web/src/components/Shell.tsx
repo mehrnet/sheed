@@ -13,6 +13,7 @@ import type { RealtimeMode } from "../realtime";
 import { path, navigate } from "../router";
 import { ConnectionBadge } from "./ui";
 import { Icon } from "./Icon";
+import { BrandMark } from "./BrandMark";
 import { AccountMenu } from "./AccountMenu";
 import { NotificationBell } from "./Notifications";
 import { Menu } from "./Menu";
@@ -27,9 +28,11 @@ export function Shell(props: {
   children: JSX.Element;
 }) {
   const navItems = () => [...props.manifest.navigation].sort((a, b) => a.order - b.order);
+  const navPath = (item: NavItem) =>
+    item.id === "overview" ? "/" : `/${item.id}`;
   const isActive = (item: NavItem) => {
     const current = path();
-    if (item.id === "overview") return current === "/";
+    if (item.id === "overview") return current === "/" || current === "/overview";
     if (item.id === "subscriptions") return current.startsWith("/subscriptions");
     return current === `/${item.id}` || current.startsWith(`/${item.id}/`);
   };
@@ -91,14 +94,14 @@ export function Shell(props: {
     <div class="app-shell">
       <header class="app-header" ref={header}>
         <button class="brand" ref={brand} onClick={() => navigate("/")} aria-label="sheed home">
-          <span class="brand-mark"><Icon name="shield" size={20} /></span>
+          <BrandMark size={20} class="brand-mark" />
           <span class="brand-name">sheed</span>
         </button>
 
         <HeaderNav
           items={navItems()}
           isActive={isActive}
-          onNavigate={(item) => navigate(`/${item.id}`)}
+          onNavigate={(item) => navigate(navPath(item))}
         />
 
         <div class="header-actions" ref={actions}>
@@ -118,7 +121,7 @@ export function Shell(props: {
             {(item) => (
               <button
                 class={`bottom-nav-item ${isActive(item) ? "active" : ""}`}
-                onClick={() => navigate(`/${item.id}`)}
+                onClick={() => navigate(navPath(item))}
                 aria-current={isActive(item) ? "page" : undefined}
               >
                 <Icon name={item.icon} size={20} />

@@ -53,6 +53,55 @@ const icons: Record<string, string[]> = {
   route: ["M4 19h4a2 2 0 0 0 2-2v-4a2 2 0 0 1 2-2h4a2 2 0 0 0 2-2V5", "M4 19a2 2 0 1 0 0-4 2 2 0 0 0 0 4", "M20 5a2 2 0 1 0 0-4 2 2 0 0 0 0 4"],
 };
 
+// The visual language follows the old control app: most icons come from its
+// Lucide-style sprite (see IconSprite), with a few app-specific fallbacks.
+const OLD_ICON_IDS: Record<string, string> = {
+  dashboard: "overview",
+  users: "groups",
+  ticket: "tag",
+  server: "server",
+  key: "key",
+  search: "search",
+  refresh: "refresh",
+  logout: "logout",
+  "chevron-left": "chevron-left",
+  "chevron-right": "chevron-right",
+  "chevron-down": "chevron-down",
+  alert: "alert-circle",
+  check: "check",
+  activity: "activity",
+  plus: "plus",
+  minus: "minus",
+  x: "x",
+  "arrow-right": "arrow-right",
+  shield: "shield",
+  database: "server",
+  clock: "clock",
+  sun: "sun",
+  moon: "moon",
+  contrast: "contrast",
+  globe: "globe",
+  palette: "settings",
+  user: "user",
+  package: "invoice",
+  list: "book",
+  "user-plus": "groups",
+  wallet: "wallet",
+  flame: "spark",
+  devices: "groups",
+  link: "link",
+  eye: "eye",
+  "eye-off": "eye-off",
+  info: "info",
+  download: "download",
+  play: "play",
+  receipt: "invoice",
+  more: "more-horizontal",
+  filter: "sliders",
+  route: "route",
+  bell: "inbox",
+};
+
 export function actionIcon(id: string): string {
   switch (id) {
     case "server.status": return "activity";
@@ -89,6 +138,7 @@ export function actionIcon(id: string): string {
 }
 
 export function Icon(props: { name: string; size?: number; class?: string }) {
+  const spriteId = () => OLD_ICON_IDS[props.name];
   const paths = () => icons[props.name] ?? icons.activity;
   return (
     <svg
@@ -98,14 +148,16 @@ export function Icon(props: { name: string; size?: number; class?: string }) {
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      stroke-width="1.8"
+      stroke-width="2"
       stroke-linecap="round"
       stroke-linejoin="round"
       aria-hidden="true"
     >
-      {paths().map((d) => (
-        <path d={d} />
-      ))}
+      {spriteId() ? (
+        <use href={`#sheed-icon-${spriteId()}`} />
+      ) : (
+        paths().map((d) => <path d={d} />)
+      )}
     </svg>
   );
 }

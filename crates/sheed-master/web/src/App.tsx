@@ -5,6 +5,8 @@ import { RealtimeClient, type RealtimeMode } from "./realtime";
 import type { Manifest } from "./types";
 import { Shell } from "./components/Shell";
 import { Icon } from "./components/Icon";
+import { IconSprite } from "./components/IconSprite";
+import { BrandMark } from "./components/BrandMark";
 import { Overview } from "./pages/Overview";
 import { Subscriptions } from "./pages/Subscriptions";
 import { Nodes } from "./pages/Nodes";
@@ -99,11 +101,12 @@ export default function App() {
 
   return (
     <>
+      <IconSprite />
       <Switch>
         <Match when={view() === "boot"}>
           <div class="boot-screen">
             <div class="brand large">
-              <span class="brand-mark"><Icon name="shield" size={24} /></span>
+              <BrandMark size={24} class="brand-mark" />
               <span class="brand-name">sheed</span>
             </div>
             <div class="spinner large" />
@@ -122,7 +125,7 @@ export default function App() {
           <div class="auth-wrap">
             <div class="auth-card">
               <div class="brand large">
-                <span class="brand-mark"><Icon name="shield" size={24} /></span>
+                <BrandMark size={24} class="brand-mark" />
                 <span class="brand-name">sheed</span>
               </div>
               <h1>{t("auth.cannotReach")}</h1>

@@ -1,4 +1,5 @@
 import { Icon } from "../components/Icon";
+import { BrandMark } from "../components/BrandMark";
 import { t } from "../i18n";
 
 export function NoOwner() {
@@ -6,7 +7,7 @@ export function NoOwner() {
     <div class="auth-wrap">
       <div class="auth-card">
         <div class="brand large">
-          <span class="brand-mark"><Icon name="shield" size={24} /></span>
+          <BrandMark size={24} class="brand-mark" />
           <span class="brand-name">sheed</span>
         </div>
         <h1>{t("auth.noOwner")}</h1>
