@@ -34,14 +34,63 @@ export function Shell(props: {
     return current === `/${item.id}` || current.startsWith(`/${item.id}/`);
   };
 
+  let header: HTMLElement | undefined;
+  let brand: HTMLButtonElement | undefined;
+  let actions: HTMLDivElement | undefined;
+  let headerFrame = 0;
+
+  // Keep the nav centered in the viewport by reserving equal space for the
+  // widest side (brand or actions). The nav then centers its items inside that
+  // measured width.
+  function layoutHeader() {
+    if (!header || !brand || !actions) return;
+    const style = getComputedStyle(header);
+    const padLeft = Number.parseFloat(style.paddingLeft) || 0;
+    const padRight = Number.parseFloat(style.paddingRight) || 0;
+    const side = Math.max(
+      brand.getBoundingClientRect().width,
+      actions.getBoundingClientRect().width,
+    );
+    const available = Math.max(
+      0,
+      header.clientWidth - padLeft - padRight - 2 * (side + 16),
+    );
+    const rootSize =
+      Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+    header.style.setProperty("--header-nav-width", `${available / rootSize}rem`);
+  }
+
+  function scheduleHeader() {
+    if (headerFrame) cancelAnimationFrame(headerFrame);
+    headerFrame = requestAnimationFrame(() => {
+      headerFrame = 0;
+      layoutHeader();
+    });
+  }
+
+  onMount(() => {
+    const observer = new ResizeObserver(scheduleHeader);
+    if (header) observer.observe(header);
+    if (brand) observer.observe(brand);
+    if (actions) observer.observe(actions);
+    window.addEventListener("resize", scheduleHeader);
+    if (document.fonts?.ready) void document.fonts.ready.then(scheduleHeader);
+    scheduleHeader();
+    onCleanup(() => {
+      observer.disconnect();
+      window.removeEventListener("resize", scheduleHeader);
+      if (headerFrame) cancelAnimationFrame(headerFrame);
+    });
+  });
+
   createEffect(() => {
     document.title = `${props.title} · sheed`;
   });
 
   return (
     <div class="app-shell">
-      <header class="app-header">
-        <button class="brand" onClick={() => navigate("/")} aria-label="sheed home">
+      <header class="app-header" ref={header}>
+        <button class="brand" ref={brand} onClick={() => navigate("/")} aria-label="sheed home">
           <span class="brand-mark"><Icon name="shield" size={20} /></span>
           <span class="brand-name">sheed</span>
         </button>
@@ -52,7 +101,7 @@ export function Shell(props: {
           onNavigate={(item) => navigate(`/${item.id}`)}
         />
 
-        <div class="header-actions">
+        <div class="header-actions" ref={actions}>
           <ConnectionBadge mode={props.mode} />
           <NotificationBell manifest={props.manifest} refresh={props.refresh} />
           <AccountMenu principal={props.manifest.principal} onLogout={props.onLogout} />
