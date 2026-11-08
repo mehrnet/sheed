@@ -1,10 +1,10 @@
 //! Background alert rules.
 //!
-//! Rules are evaluated every `SHEED_ALERT_INTERVAL_SECS` (default 30) and fire
-//! at most once per cooldown window. Every firing is written to the journal as
-//! an `alert` entry and optionally POSTed to `SHEED_ALERT_WEBHOOK`.
+//! Rules are evaluated every `SHEED_ALERT_INTERVAL_SECS` (default 30). Firing
+//! is claimed atomically in Postgres, so overlapping blue/green masters do not
+//! duplicate alerts. Every firing is written to the journal as an `alert` entry
+//! and optionally POSTed to `SHEED_ALERT_WEBHOOK`.
 
-use std::collections::HashMap;
 use std::time::Duration;
 
 use sheed_store::{JournalAppend, PgStore};
@@ -20,21 +20,15 @@ pub fn spawn(store: PgStore, events: EventHub) {
             .and_then(|value| value.parse::<u64>().ok())
             .filter(|value| *value >= 5)
             .unwrap_or(30);
-        let mut last_fired: HashMap<&'static str, u64> = HashMap::new();
         loop {
             tokio::time::sleep(Duration::from_secs(interval)).await;
             let now = now_secs();
-            evaluate(&store, &events, now, &mut last_fired).await;
+            evaluate(&store, &events, now).await;
         }
     });
 }
 
-async fn evaluate(
-    store: &PgStore,
-    events: &EventHub,
-    now: u64,
-    last_fired: &mut HashMap<&'static str, u64>,
-) {
+async fn evaluate(store: &PgStore, events: &EventHub, now: u64) {
     if let Ok(count) = store
         .journal_failures_since("security", now.saturating_sub(300))
         .await
@@ -44,7 +38,6 @@ async fn evaluate(
             store,
             events,
             now,
-            last_fired,
             "auth_failures",
             "warn",
             "Repeated authentication failures",
@@ -60,7 +53,6 @@ async fn evaluate(
             store,
             events,
             now,
-            last_fired,
             "failed_jobs",
             "error",
             "Jobs failed recently",
@@ -76,7 +68,6 @@ async fn evaluate(
             store,
             events,
             now,
-            last_fired,
             "stuck_jobs",
             "warn",
             "Jobs are stuck in pending",
@@ -93,7 +84,6 @@ async fn evaluate(
             store,
             events,
             now,
-            last_fired,
             "nodes_offline",
             "warn",
             "Nodes are offline",
@@ -118,7 +108,6 @@ async fn evaluate(
             store,
             events,
             now,
-            last_fired,
             "low_balance",
             "warn",
             "Subscriptions have low balance",
@@ -134,20 +123,17 @@ async fn fire(
     store: &PgStore,
     events: &EventHub,
     now: u64,
-    last_fired: &mut HashMap<&'static str, u64>,
     rule: &'static str,
     level: &str,
     message: &str,
     value: u64,
     context: serde_json::Value,
 ) {
-    if last_fired
-        .get(rule)
-        .is_some_and(|at| now.saturating_sub(*at) < COOLDOWN_SECS)
-    {
-        return;
+    match store.claim_alert(rule, now, COOLDOWN_SECS).await {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(_) => return,
     }
-    last_fired.insert(rule, now);
     tracing::warn!(rule, value, "alert fired");
     let mut entry = JournalAppend::new("alert", level, message, now);
     entry.source_id = Some(rule.to_owned());

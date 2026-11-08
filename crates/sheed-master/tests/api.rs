@@ -1314,3 +1314,68 @@ async fn audit_reads_and_unknown_routes_are_journaled(pool: sqlx::PgPool) {
             && entry["status"] == "success"
     }));
 }
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn idempotency_key_replays_success_and_rejects_reuse(pool: sqlx::PgPool) {
+    let app = router(state(pool.clone()));
+    let token = seed_owner(&pool).await;
+
+    let (status, value) = action(&app, &token, "subscriptions.create", json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    let subscription_id = value["subscription_id"].as_u64().unwrap();
+
+    let credit = |key: &'static str| {
+        let app = app.clone();
+        let token = token.clone();
+        async move {
+            let response = app
+                .oneshot(
+                    request("POST", "/api/v1/actions/subscriptions.credit")
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                        .header("idempotency-key", key)
+                        .body(Body::from(
+                            json!({ "subscription_id": subscription_id, "centi": 10 }).to_string(),
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = response.status();
+            (status, body(response).await)
+        }
+    };
+
+    let (first_status, first) = credit("idem-credit-1").await;
+    assert_eq!(first_status, StatusCode::OK);
+    assert_eq!(first["credited_centi"], 10);
+
+    let (second_status, second) = credit("idem-credit-1").await;
+    assert_eq!(second_status, StatusCode::OK);
+    assert_eq!(second, first);
+
+    let (_, subscription) = action(
+        &app,
+        &token,
+        "subscriptions.get",
+        json!({ "subscription_id": subscription_id }),
+    )
+    .await;
+    assert_eq!(subscription["summary"]["balance_centi"], 10);
+
+    let response = app
+        .clone()
+        .oneshot(
+            request("POST", "/api/v1/actions/subscriptions.debit")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header("idempotency-key", "idem-credit-1")
+                .body(Body::from(
+                    json!({ "subscription_id": subscription_id, "centi": 1 }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+}

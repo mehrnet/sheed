@@ -12,6 +12,7 @@ import {
   type FlowStatus,
 } from "./FlowGraph";
 import { dateTime, num, t, tOr } from "../i18n";
+import { traceNodes } from "./trace";
 import { showToast } from "../toast";
 
 export function JobLifecycle(props: {
@@ -107,44 +108,7 @@ export function JobLifecycle(props: {
         row: 0,
       });
     }
-    const traceEntries = [...trace()]
-      .sort((left, right) => left.log_id - right.log_id)
-      .slice(0, 20);
-    for (const [index, entry] of traceEntries.entries()) {
-      const context = asRecord(entry.context);
-      const kind = typeof context.kind === "string" ? context.kind : null;
-      const subscriptionId =
-        typeof context.subscription_id === "number" ? context.subscription_id : null;
-      const requestId = typeof context.request_id === "string" ? context.request_id : null;
-      const nodeId = typeof context.node_id === "string" ? context.node_id : null;
-      const metrics: FlowMetric[] = [];
-      if (kind) metrics.push({ label: t("flow.kind"), value: kind });
-      if (subscriptionId !== null) {
-        metrics.push({ label: t("subscription.title"), value: `#${subscriptionId}` });
-      }
-      if (requestId) {
-        metrics.push({ label: t("logs.requestId"), value: shortId(requestId) });
-      }
-      items.push({
-        id: `trace-${entry.log_id}`,
-        title: entry.message,
-        subtitle: nodeId
-          ? shortId(nodeId)
-          : tOr(`logs.source.${entry.source}`, entry.source),
-        status:
-          entry.status === "failure" || entry.level === "error"
-            ? "failed"
-            : entry.level === "warn"
-              ? "warning"
-              : "success",
-        at: entry.created_at,
-        details: context,
-        metrics: metrics.length > 0 ? metrics : undefined,
-        column: offset + entries.length + index,
-        row: 0,
-        icon: entry.source === "node" ? "server" : "route",
-      });
-    }
+    items.push(...traceNodes(trace(), offset + entries.length));
     return items;
   });
   const lifecycleEdges = createMemo<FlowEdge[]>(() => {

@@ -4,9 +4,20 @@
 //! Request-scoped counters are intentionally process-local: in a blue/green
 //! pair each process exposes its own scrape target.
 
+use std::collections::BTreeMap;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::ApiState;
+
+const DURATION_BUCKETS: [u64; 10] = [5, 10, 25, 50, 100, 250, 500, 1_000, 2_500, 5_000];
+
+#[derive(Debug, Default)]
+struct ActionStats {
+    count: u64,
+    sum_ms: u64,
+    buckets: [u64; DURATION_BUCKETS.len()],
+}
 
 #[derive(Debug, Default)]
 pub struct Metrics {
@@ -19,6 +30,7 @@ pub struct Metrics {
     pub journal_events: AtomicU64,
     pub request_ms_sum: AtomicU64,
     pub request_ms_count: AtomicU64,
+    action_stats: Mutex<BTreeMap<String, ActionStats>>,
 }
 
 impl Metrics {
@@ -37,6 +49,20 @@ impl Metrics {
     pub fn observe_request(&self, duration_ms: u64) {
         Self::add(&self.request_ms_sum, duration_ms);
         Self::inc(&self.request_ms_count);
+    }
+
+    pub fn observe_action(&self, action: &str, duration_ms: u64) {
+        self.observe_request(duration_ms);
+        if let Ok(mut stats) = self.action_stats.lock() {
+            let entry = stats.entry(action.to_owned()).or_default();
+            entry.count += 1;
+            entry.sum_ms = entry.sum_ms.saturating_add(duration_ms);
+            for (index, bound) in DURATION_BUCKETS.iter().enumerate() {
+                if duration_ms <= *bound {
+                    entry.buckets[index] += 1;
+                }
+            }
+        }
     }
 
     pub fn load(counter: &AtomicU64) -> u64 {
@@ -91,6 +117,36 @@ pub async fn render(state: &ApiState, now: u64) -> String {
     out.push_str(&format!(
         "sheed_request_duration_ms_count {request_count}\n"
     ));
+
+    if let Ok(stats) = state.metrics.action_stats.lock() {
+        out.push_str("# HELP sheed_action_duration_ms Action duration by action and bucket.\n");
+        out.push_str("# TYPE sheed_action_duration_ms histogram\n");
+        for (action, values) in stats.iter() {
+            for (index, bound) in DURATION_BUCKETS.iter().enumerate() {
+                out.push_str(&format!(
+                    "sheed_action_duration_ms_bucket{{action=\"{action}\",le=\"{bound}\"}} {}\n",
+                    values.buckets[index]
+                ));
+            }
+            out.push_str(&format!(
+                "sheed_action_duration_ms_bucket{{action=\"{action}\",le=\"+Inf\"}} {}\n",
+                values.count
+            ));
+            out.push_str(&format!(
+                "sheed_action_duration_ms_sum{{action=\"{action}\"}} {}\n",
+                values.sum_ms
+            ));
+            out.push_str(&format!(
+                "sheed_action_duration_ms_count{{action=\"{action}\"}} {}\n",
+                values.count
+            ));
+        }
+    }
+    if let Ok(Some(age)) = state.store.oldest_pending_job_age(now).await {
+        out.push_str("# HELP sheed_job_queue_oldest_age_seconds Age of the oldest pending job.\n");
+        out.push_str("# TYPE sheed_job_queue_oldest_age_seconds gauge\n");
+        out.push_str(&format!("sheed_job_queue_oldest_age_seconds {age}\n"));
+    }
 
     if let Ok(counts) = state.store.journal_counts().await {
         out.push_str("# HELP sheed_journal_entries Journal rows by source.\n");

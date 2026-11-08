@@ -12,11 +12,11 @@ use sheed_api::{
 use sheed_billing::{Amount, Package, Schedule, Subscription};
 use sheed_control::DrainReason;
 use sheed_store::{
-    Job, JobLog, JournalAppend, JournalEntry, PersistedSubscription, RedeemOutcome, RedeemTarget,
-    StoreError,
+    Job, JobLog, JournalAppend, JournalEntry, JournalFilter, PersistedSubscription, RedeemOutcome,
+    RedeemTarget, StoreError,
 };
 
-use crate::api::ApiState;
+use crate::api::{ApiState, redacted_value};
 
 #[derive(Debug, Clone)]
 pub struct ActionError {
@@ -227,6 +227,16 @@ pub fn specs() -> Vec<ActionSpec> {
                 Field::new("query", "Search", FieldKind::String)
                     .description("Match the message or structured context."),
                 Field::new("actor", "Actor", FieldKind::String),
+                Field::new("sources", "Sources (comma-separated)", FieldKind::String).advanced(),
+                Field::new("levels", "Levels (comma-separated)", FieldKind::String).advanced(),
+                Field::new("source_id", "Exact source ID", FieldKind::String).advanced(),
+                Field::new("actor_ip", "Actor IP", FieldKind::String).advanced(),
+                Field::new("context", "Context contains (JSON)", FieldKind::Json).advanced(),
+                Field::new("full_text", "Full-text search", FieldKind::Boolean)
+                    .default_value(false),
+                Field::new("sort", "Sort", FieldKind::Select)
+                    .choices([("desc", "Newest first"), ("asc", "Oldest first")])
+                    .default_value("desc"),
                 Field::new("request_id", "Request ID", FieldKind::String).advanced(),
                 Field::new("since", "Since (Unix seconds)", FieldKind::Integer).advanced(),
                 Field::new("until", "Until (Unix seconds)", FieldKind::Integer).advanced(),
@@ -249,10 +259,24 @@ pub fn specs() -> Vec<ActionSpec> {
                 Field::new("format", "Format", FieldKind::Select)
                     .choices([("jsonl", "JSON Lines"), ("csv", "CSV")])
                     .default_value("jsonl"),
+                Field::new("scope", "Scope", FieldKind::Select)
+                    .choices([("hot", "Hot"), ("archive", "Archive"), ("all", "All")])
+                    .default_value("hot"),
+                Field::new("ids", "Selected entry IDs", FieldKind::Json).advanced(),
                 Field::new("source", "Source", FieldKind::String).advanced(),
                 Field::new("level", "Level", FieldKind::String).advanced(),
                 Field::new("query", "Search", FieldKind::String).advanced(),
                 Field::new("actor", "Actor", FieldKind::String).advanced(),
+                Field::new("sources", "Sources (comma-separated)", FieldKind::String).advanced(),
+                Field::new("levels", "Levels (comma-separated)", FieldKind::String).advanced(),
+                Field::new("source_id", "Exact source ID", FieldKind::String).advanced(),
+                Field::new("actor_ip", "Actor IP", FieldKind::String).advanced(),
+                Field::new("context", "Context contains (JSON)", FieldKind::Json).advanced(),
+                Field::new("full_text", "Full-text search", FieldKind::Boolean)
+                    .default_value(false),
+                Field::new("sort", "Sort", FieldKind::Select)
+                    .choices([("desc", "Newest first"), ("asc", "Oldest first")])
+                    .default_value("desc"),
                 Field::new("request_id", "Request ID", FieldKind::String).advanced(),
                 Field::new("since", "Since (Unix seconds)", FieldKind::Integer).advanced(),
                 Field::new("until", "Until (Unix seconds)", FieldKind::Integer).advanced(),
@@ -266,16 +290,84 @@ pub fn specs() -> Vec<ActionSpec> {
         .audit_read()
         .result("A downloadable journal export."),
         ActionSpec::new(
+            "journal.archive",
+            "Browse archive",
+            "Read archived journal entries older than the hot retention window.",
+            "logs",
+            vec!["audit.read".into()],
+            vec![
+                Field::new("source", "Source", FieldKind::String),
+                Field::new("level", "Level", FieldKind::String),
+                Field::new("query", "Search", FieldKind::String),
+                Field::new("actor", "Actor", FieldKind::String),
+                Field::new("sources", "Sources (comma-separated)", FieldKind::String).advanced(),
+                Field::new("levels", "Levels (comma-separated)", FieldKind::String).advanced(),
+                Field::new("source_id", "Exact source ID", FieldKind::String).advanced(),
+                Field::new("actor_ip", "Actor IP", FieldKind::String).advanced(),
+                Field::new("context", "Context contains (JSON)", FieldKind::Json).advanced(),
+                Field::new("full_text", "Full-text search", FieldKind::Boolean)
+                    .default_value(false),
+                Field::new("sort", "Sort", FieldKind::Select)
+                    .choices([("desc", "Newest first"), ("asc", "Oldest first")])
+                    .default_value("desc"),
+                Field::new("request_id", "Request ID", FieldKind::String).advanced(),
+                Field::new("since", "Since (Unix seconds)", FieldKind::Integer).advanced(),
+                Field::new("until", "Until (Unix seconds)", FieldKind::Integer).advanced(),
+                Field::new("limit", "Limit", FieldKind::Integer)
+                    .default_value(100)
+                    .min(1)
+                    .max(500),
+                Field::new("cursor", "Cursor", FieldKind::Integer).advanced(),
+            ],
+        )
+        .safe()
+        .audit_read()
+        .result("Archived entries, archive counts, and a next cursor."),
+        ActionSpec::new(
             "journal.verify",
             "Verify journal chain",
             "Recompute the tamper-evident hash chain and report the first broken entry.",
             "logs",
             vec!["audit.read".into()],
-            Vec::new(),
+            vec![
+                Field::new("include_archive", "Include archive", FieldKind::Boolean)
+                    .default_value(false),
+                Field::new("limit", "Batch size", FieldKind::Integer)
+                    .default_value(1000)
+                    .min(1)
+                    .max(10000),
+                Field::new("cursor", "Cursor", FieldKind::Integer).advanced(),
+                Field::new("after_hash", "After hash", FieldKind::String).advanced(),
+            ],
         )
         .safe()
         .audit_read()
         .result("Chain length, validity, and first broken entry id."),
+        ActionSpec::new(
+            "journal.checkpoint",
+            "Create checkpoint",
+            "Sign the current journal chain head for external anchoring.",
+            "logs",
+            vec!["system.write".into()],
+            Vec::new(),
+        )
+        .result("A signed journal checkpoint."),
+        ActionSpec::new(
+            "journal.checkpoints",
+            "List checkpoints",
+            "List signed journal checkpoints.",
+            "logs",
+            vec!["audit.read".into()],
+            vec![
+                Field::new("limit", "Limit", FieldKind::Integer)
+                    .default_value(50)
+                    .min(1)
+                    .max(500),
+            ],
+        )
+        .safe()
+        .audit_read()
+        .result("Recent signed checkpoints."),
         ActionSpec::new(
             "journal.prune",
             "Prune journal",
@@ -287,6 +379,10 @@ pub fn specs() -> Vec<ActionSpec> {
                     .default_value(30)
                     .min(1)
                     .max(3650),
+                Field::new("max_rows", "Maximum hot rows", FieldKind::Integer)
+                    .default_value(0)
+                    .min(0)
+                    .max(100000000),
             ],
         )
         .confirm(
@@ -300,8 +396,8 @@ pub fn specs() -> Vec<ActionSpec> {
         ActionSpec::new(
             "alerts.list",
             "List alerts",
-            "Read recent alert journal entries.",
-            "logs",
+            "Read alert state and recent alert journal entries.",
+            "alerts",
             vec!["audit.read".into()],
             vec![
                 Field::new("limit", "Limit", FieldKind::Integer)
@@ -311,7 +407,18 @@ pub fn specs() -> Vec<ActionSpec> {
             ],
         )
         .safe()
-        .result("Recent alert entries."),
+        .result("Alert states and recent alert entries."),
+        ActionSpec::new(
+            "alerts.ack",
+            "Acknowledge alert",
+            "Mark an alert rule as acknowledged.",
+            "alerts",
+            vec!["system.write".into()],
+            vec![
+                Field::new("rule", "Rule", FieldKind::String).required(),
+            ],
+        )
+        .result("The acknowledged alert rule."),
         ActionSpec::new(
             "system.backup",
             "Back up database",
@@ -958,6 +1065,13 @@ pub fn manifest(principal: &Principal, now: u64) -> Manifest {
             actions: Vec::new(),
         },
         NavItem {
+            id: "alerts".into(),
+            label: "Alerts".into(),
+            icon: "alert".into(),
+            order: 39,
+            actions: Vec::new(),
+        },
+        NavItem {
             id: "access".into(),
             label: "Access".into(),
             icon: "key".into(),
@@ -998,10 +1112,14 @@ pub async fn execute(
         "jobs.replay" => replay_job(state, principal, input, now).await,
         "journal.list" => list_journal(state, input).await,
         "journal.export" => export_journal(state, input).await,
-        "journal.verify" => verify_journal(state).await,
+        "journal.archive" => archive_journal(state, input).await,
+        "journal.verify" => verify_journal(state, input).await,
+        "journal.checkpoint" => create_checkpoint(state, now).await,
+        "journal.checkpoints" => list_checkpoints(state, input).await,
         "journal.prune" => prune_journal(state, input, now).await,
         "system.backup" => backup_database(state, input, now).await,
         "alerts.list" => list_alerts(state, input).await,
+        "alerts.ack" => acknowledge_alert(state, principal, input, now).await,
         "subscriptions.list" => list_subscriptions(state, input).await,
         "subscriptions.get" => get_subscription(state, input).await,
         "subscriptions.create" => create(state, now).await,
@@ -2180,20 +2298,10 @@ async fn list_jobs(state: &ApiState, input: &Map<String, Value>) -> Result<Value
 }
 
 async fn list_journal(state: &ApiState, input: &Map<String, Value>) -> Result<Value, ActionError> {
-    let source = filter_str(input, "source");
-    let level = filter_str(input, "level");
-    let query = filter_str(input, "query");
-    let actor = filter_str(input, "actor");
-    let request_id = filter_str(input, "request_id");
-    let since = input.get("since").and_then(Value::as_u64);
-    let until = input.get("until").and_then(Value::as_u64);
-    let limit = input.get("limit").and_then(Value::as_u64).unwrap_or(100) as usize;
-    let cursor = input.get("cursor").and_then(Value::as_u64);
+    let filter = journal_filter(input, 100);
     let (entries, next_cursor) = state
         .store
-        .list_journal(
-            source, level, query, actor, request_id, since, until, limit, cursor,
-        )
+        .query_journal(&filter, false)
         .await
         .map_err(store_error)?;
     let (counts, errors) = state.store.journal_counts().await.map_err(store_error)?;
@@ -2221,6 +2329,61 @@ fn filter_str<'a>(input: &'a Map<String, Value>, name: &str) -> Option<&'a str> 
         .filter(|value| !value.is_empty() && *value != "all")
 }
 
+fn csv_list(input: &Map<String, Value>, name: &str) -> Vec<String> {
+    input
+        .get(name)
+        .and_then(Value::as_str)
+        .map(|value| {
+            value
+                .split(',')
+                .map(str::trim)
+                .filter(|value| !value.is_empty() && *value != "all")
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn journal_filter(input: &Map<String, Value>, default_limit: usize) -> JournalFilter {
+    let mut sources = csv_list(input, "sources");
+    if sources.is_empty()
+        && let Some(source) = filter_str(input, "source")
+    {
+        sources.push(source.to_owned());
+    }
+    let mut levels = csv_list(input, "levels");
+    if levels.is_empty()
+        && let Some(level) = filter_str(input, "level")
+    {
+        levels.push(level.to_owned());
+    }
+    JournalFilter {
+        sources,
+        levels,
+        query: filter_str(input, "query").map(str::to_owned),
+        full_text: input
+            .get("full_text")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        actor: filter_str(input, "actor").map(str::to_owned),
+        actor_ip: filter_str(input, "actor_ip").map(str::to_owned),
+        source_id: filter_str(input, "source_id").map(str::to_owned),
+        request_id: filter_str(input, "request_id").map(str::to_owned),
+        context: input
+            .get("context")
+            .filter(|value| value.is_object())
+            .cloned(),
+        since: input.get("since").and_then(Value::as_u64),
+        until: input.get("until").and_then(Value::as_u64),
+        sort_asc: input.get("sort").and_then(Value::as_str) == Some("asc"),
+        limit: input
+            .get("limit")
+            .and_then(Value::as_u64)
+            .unwrap_or(default_limit as u64) as usize,
+        cursor: input.get("cursor").and_then(Value::as_u64),
+    }
+}
+
 async fn export_journal(
     state: &ApiState,
     input: &Map<String, Value>,
@@ -2234,21 +2397,64 @@ async fn export_journal(
             "`format` must be `jsonl` or `csv`",
         ));
     }
-    let limit = input.get("limit").and_then(Value::as_u64).unwrap_or(1000) as usize;
-    let entries = state
-        .store
-        .export_journal(
-            filter_str(input, "source"),
-            filter_str(input, "level"),
-            filter_str(input, "query"),
-            filter_str(input, "actor"),
-            filter_str(input, "request_id"),
-            input.get("since").and_then(Value::as_u64),
-            input.get("until").and_then(Value::as_u64),
-            limit,
-        )
-        .await
-        .map_err(store_error)?;
+    let scope = input.get("scope").and_then(Value::as_str).unwrap_or("hot");
+    let filter = journal_filter(input, 1000);
+    let selected = input
+        .get("ids")
+        .and_then(Value::as_array)
+        .map(|values| values.iter().filter_map(Value::as_u64).collect::<Vec<_>>())
+        .unwrap_or_default();
+    let mut entries = if !selected.is_empty() {
+        state
+            .store
+            .journal_by_ids(&selected, filter.limit.max(selected.len()))
+            .await
+            .map_err(store_error)?
+    } else {
+        match scope {
+            "hot" => state
+                .store
+                .export_journal_filtered(&filter, false)
+                .await
+                .map_err(store_error)?,
+            "archive" => state
+                .store
+                .export_journal_filtered(&filter, true)
+                .await
+                .map_err(store_error)?,
+            "all" => {
+                let mut entries = state
+                    .store
+                    .export_journal_filtered(&filter, false)
+                    .await
+                    .map_err(store_error)?;
+                entries.extend(
+                    state
+                        .store
+                        .export_journal_filtered(&filter, true)
+                        .await
+                        .map_err(store_error)?,
+                );
+                entries.sort_by_key(|entry| std::cmp::Reverse(entry.id));
+                entries.truncate(filter.limit);
+                entries
+            }
+            _ => {
+                return Err(ActionError::bad_request(
+                    "`scope` must be `hot`, `archive`, or `all`",
+                ));
+            }
+        }
+    };
+    if selected.is_empty() {
+        entries.sort_by_key(|entry| {
+            if filter.sort_asc {
+                entry.id
+            } else {
+                u64::MAX - entry.id
+            }
+        });
+    }
     let content = if format == "csv" {
         let mut out = String::from(
             "id,created_at,source,source_id,level,actor,request_id,status,error_code,duration_ms,message\n",
@@ -2268,6 +2474,7 @@ async fn export_journal(
     };
     Ok(json!({
         "format": format,
+        "scope": if selected.is_empty() { scope } else { "selected" },
         "count": entries.len(),
         "content": content,
     }))
@@ -2303,16 +2510,95 @@ fn csv_row(entry: &JournalEntry) -> String {
         .join(",")
 }
 
-async fn verify_journal(state: &ApiState) -> Result<Value, ActionError> {
-    let (checked, broken_at) = state
+async fn archive_journal(
+    state: &ApiState,
+    input: &Map<String, Value>,
+) -> Result<Value, ActionError> {
+    let filter = journal_filter(input, 100);
+    let (entries, next_cursor) = state
         .store
-        .verify_journal_chain()
+        .query_journal(&filter, true)
+        .await
+        .map_err(store_error)?;
+    let (counts, errors) = state
+        .store
+        .journal_archive_counts()
         .await
         .map_err(store_error)?;
     Ok(json!({
-        "checked": checked,
-        "valid": broken_at.is_none(),
-        "first_broken_id": broken_at,
+        "entries": entries.iter().map(journal_entry_json).collect::<Vec<_>>(),
+        "counts": {
+            "job": counts.get("job").copied().unwrap_or(0),
+            "action": counts.get("action").copied().unwrap_or(0),
+            "schedule": counts.get("schedule").copied().unwrap_or(0),
+            "backup": counts.get("backup").copied().unwrap_or(0),
+            "system": counts.get("system").copied().unwrap_or(0),
+            "security": counts.get("security").copied().unwrap_or(0),
+            "node": counts.get("node").copied().unwrap_or(0),
+            "alert": counts.get("alert").copied().unwrap_or(0),
+            "errors": errors,
+        },
+        "next_cursor": next_cursor,
+    }))
+}
+
+async fn verify_journal(
+    state: &ApiState,
+    input: &Map<String, Value>,
+) -> Result<Value, ActionError> {
+    let include_archive = input
+        .get("include_archive")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let limit = input.get("limit").and_then(Value::as_u64).unwrap_or(1000) as usize;
+    let cursor = input.get("cursor").and_then(Value::as_u64);
+    let after_hash = filter_str(input, "after_hash");
+    let batch = state
+        .store
+        .verify_journal_batch(include_archive, cursor, after_hash, limit)
+        .await
+        .map_err(store_error)?;
+    Ok(json!({
+        "checked": batch.checked,
+        "valid": batch.first_broken_id.is_none(),
+        "complete": batch.next_cursor.is_none(),
+        "first_broken_id": batch.first_broken_id,
+        "next_cursor": batch.next_cursor,
+        "last_hash": batch.last_hash,
+    }))
+}
+
+async fn create_checkpoint(state: &ApiState, now: u64) -> Result<Value, ActionError> {
+    let checkpoint = crate::checkpoints::create(&state.store, now)
+        .await
+        .map_err(store_error)?;
+    Ok(json!({
+        "checkpoint_id": checkpoint.id,
+        "last_id": checkpoint.last_id,
+        "last_hash": checkpoint.last_hash,
+        "signature": checkpoint.signature,
+        "created_at": checkpoint.created_at,
+    }))
+}
+
+async fn list_checkpoints(
+    state: &ApiState,
+    input: &Map<String, Value>,
+) -> Result<Value, ActionError> {
+    let limit = input.get("limit").and_then(Value::as_u64).unwrap_or(50) as usize;
+    let checkpoints = state
+        .store
+        .list_journal_checkpoints(limit)
+        .await
+        .map_err(store_error)?;
+    Ok(json!({
+        "checkpoints": checkpoints.iter().map(|checkpoint| json!({
+            "checkpoint_id": checkpoint.id,
+            "last_id": checkpoint.last_id,
+            "last_hash": checkpoint.last_hash,
+            "signature": checkpoint.signature,
+            "created_at": checkpoint.created_at,
+        })).collect::<Vec<_>>(),
     }))
 }
 
@@ -2328,12 +2614,17 @@ async fn prune_journal(
     if days == 0 {
         return Err(ActionError::bad_request("retention_days must be positive"));
     }
+    let max_rows = input.get("max_rows").and_then(Value::as_u64).unwrap_or(0);
     let deleted = state
         .store
-        .prune_journal(days, now)
+        .prune_journal_with_limit(days, max_rows, now)
         .await
         .map_err(store_error)?;
-    Ok(json!({ "retention_days": days, "archived": deleted }))
+    Ok(json!({
+        "retention_days": days,
+        "max_rows": max_rows,
+        "archived": deleted,
+    }))
 }
 
 async fn backup_database(
@@ -2435,10 +2726,43 @@ async fn list_alerts(state: &ApiState, input: &Map<String, Value>) -> Result<Val
         )
         .await
         .map_err(store_error)?;
+    let states = state.store.list_alert_states().await.map_err(store_error)?;
     Ok(json!({
         "alerts": entries.iter().map(journal_entry_json).collect::<Vec<_>>(),
+        "states": states.iter().map(|state| json!({
+            "rule": state.rule,
+            "last_fired_at": state.last_fired_at,
+            "status": state.status,
+            "acknowledged_at": state.acknowledged_at,
+            "acknowledged_by": state.acknowledged_by,
+        })).collect::<Vec<_>>(),
         "next_cursor": next_cursor,
     }))
+}
+
+async fn acknowledge_alert(
+    state: &ApiState,
+    principal: &Principal,
+    input: &Map<String, Value>,
+    now: u64,
+) -> Result<Value, ActionError> {
+    let rule = get_str(input, "rule")?;
+    let found = state
+        .store
+        .acknowledge_alert(rule, &principal.username, now)
+        .await
+        .map_err(store_error)?;
+    if !found {
+        return Err(ActionError::not_found(format!(
+            "alert rule `{rule}` has not fired"
+        )));
+    }
+    let mut entry = JournalAppend::new("alert", "info", "Alert acknowledged", now);
+    entry.source_id = Some(rule.to_owned());
+    entry.actor = Some(principal.username.clone());
+    entry.status = Some("acknowledged".into());
+    let _ = state.store.append_journal(entry).await;
+    Ok(json!({ "rule": rule, "acknowledged": true }))
 }
 
 fn journal_entry_json(entry: &JournalEntry) -> Value {
@@ -2448,7 +2772,7 @@ fn journal_entry_json(entry: &JournalEntry) -> Value {
         "source_id": entry.source_id,
         "level": entry.level,
         "message": entry.message,
-        "context": entry.context,
+        "context": entry.context.as_ref().map(redacted_value),
         "actor": entry.actor,
         "request_id": entry.request_id,
         "actor_ip": entry.actor_ip,
@@ -2461,6 +2785,7 @@ fn journal_entry_json(entry: &JournalEntry) -> Value {
         "error_code": entry.error_code,
         "prev_hash": entry.prev_hash,
         "entry_hash": entry.entry_hash,
+        "hash_version": entry.hash_version,
         "created_at": entry.created_at,
     })
 }
@@ -2639,12 +2964,12 @@ fn job_json(job: &Job) -> Value {
     json!({
         "job_id": job.id,
         "kind": job.kind,
-        "payload": job.payload,
+        "payload": redacted_value(&job.payload),
         "status": job.status,
         "attempts": job.attempts,
         "replay_count": job.replay_count,
         "error": job.error,
-        "result": job.result,
+        "result": job.result.as_ref().map(redacted_value),
         "requested_by": job.requested_by,
         "request_id": job.request_id,
         "actor_ip": job.actor_ip,
@@ -2663,7 +2988,7 @@ fn job_log_json(log: &JobLog) -> Value {
         "log_id": log.id,
         "level": log.level,
         "message": log.message,
-        "context": log.context,
+        "context": log.context.as_ref().map(redacted_value),
         "actor": log.actor,
         "request_id": log.request_id,
         "actor_ip": log.actor_ip,

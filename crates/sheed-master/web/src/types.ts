@@ -235,3 +235,11 @@ export interface ServerStatus {
   now: number;
   version: string;
 }
+
+export interface AlertState {
+  rule: string;
+  last_fired_at: number;
+  status: string;
+  acknowledged_at: number | null;
+  acknowledged_by: string | null;
+}

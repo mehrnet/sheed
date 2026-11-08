@@ -14,9 +14,12 @@
 pub mod actions;
 pub mod alerts;
 pub mod api;
+pub mod checkpoints;
 pub mod events;
 pub mod metrics;
+pub mod otlp;
 pub mod server;
+pub mod sinks;
 pub mod telemetry;
 
 use std::collections::{BTreeMap, BTreeSet};

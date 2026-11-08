@@ -12,6 +12,7 @@ import { Routing } from "./pages/Routing";
 import { Vouchers } from "./pages/Vouchers";
 import { Access } from "./pages/Access";
 import { Logs } from "./pages/Logs";
+import { Alerts } from "./pages/Alerts";
 import { Category, NotFound } from "./pages/Category";
 import { Login } from "./pages/Login";
 import { NoOwner } from "./pages/NoOwner";
@@ -164,6 +165,9 @@ export default function App() {
                 </Match>
                 <Match when={route().name === "category" && route().params.category === "logs"}>
                   <Logs manifest={loaded()} refresh={refreshTick()} />
+                </Match>
+                <Match when={route().name === "category" && route().params.category === "alerts"}>
+                  <Alerts manifest={loaded()} refresh={refreshTick()} />
                 </Match>
                 <Match when={route().name === "category"}>
                   <Category category={route().params.category} manifest={loaded()} />

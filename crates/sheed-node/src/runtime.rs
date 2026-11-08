@@ -6,7 +6,7 @@
 //! Xray/WireGuard adapters; the transport and session logic are already real.
 
 use std::collections::BTreeMap;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -98,16 +98,35 @@ struct LogBuffer {
 }
 
 struct LogBufferInner {
-    path: PathBuf,
+    log_path: PathBuf,
+    pending_path: PathBuf,
     entries: Vec<NodeLogEntry>,
+    log_bytes: u64,
+    pending_bytes: u64,
+    max_log_bytes: u64,
+    max_pending_bytes: u64,
+    warned_full: bool,
 }
 
 impl LogBuffer {
     fn new(path: PathBuf) -> Self {
+        let pending_path = path.with_file_name("node-pending.jsonl");
+        let log_bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        let pending_bytes = std::fs::metadata(&pending_path)
+            .map(|m| m.len())
+            .unwrap_or(0);
+        let max_log_bytes = env_bytes("SHEED_NODE_LOG_MAX_BYTES", 10 * 1024 * 1024);
+        let max_pending_bytes = env_bytes("SHEED_NODE_LOG_PENDING_MAX_BYTES", 50 * 1024 * 1024);
         Self {
             inner: Arc::new(Mutex::new(LogBufferInner {
-                path,
+                log_path: path,
+                pending_path,
                 entries: Vec::new(),
+                log_bytes,
+                pending_bytes,
+                max_log_bytes,
+                max_pending_bytes,
+                warned_full: false,
             })),
         }
     }
@@ -124,7 +143,18 @@ impl LogBuffer {
 impl LogSink for LogBuffer {
     fn drain(&mut self) -> Vec<NodeLogEntry> {
         let mut inner = self.inner.lock().expect("node log buffer poisoned");
-        std::mem::take(&mut inner.entries)
+        let mut entries = std::mem::take(&mut inner.entries);
+        if let Ok(file) = std::fs::File::open(&inner.pending_path) {
+            for line in BufReader::new(file).lines().map_while(Result::ok) {
+                if let Ok(entry) = serde_json::from_str::<NodeLogEntry>(&line) {
+                    entries.push(entry);
+                }
+            }
+        }
+        let _ = std::fs::File::create(&inner.pending_path);
+        inner.pending_bytes = 0;
+        inner.warned_full = false;
+        entries
     }
 
     fn record(&mut self, entry: NodeLogEntry) {
@@ -139,18 +169,76 @@ impl LogSink for LogBuffer {
             "context": context,
         });
         let mut inner = self.inner.lock().expect("node log buffer poisoned");
-        inner.entries.push(entry);
-        if inner.entries.len() > 128 {
-            inner.entries.remove(0);
+        let line = format!("{record}\n");
+        if inner.log_bytes + line.len() as u64 > inner.max_log_bytes {
+            rotate_log(&inner.log_path);
+            inner.log_bytes = 0;
         }
         if let Ok(mut file) = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(&inner.path)
+            .open(&inner.log_path)
+            && file.write_all(line.as_bytes()).is_ok()
         {
-            let _ = writeln!(file, "{record}");
+            inner.log_bytes += line.len() as u64;
+        }
+
+        let pending_line = serde_json::to_string(&entry)
+            .map(|line| format!("{line}\n"))
+            .ok();
+        let stored = pending_line.as_ref().is_some_and(|line| {
+            if inner.pending_bytes + line.len() as u64 > inner.max_pending_bytes {
+                if !inner.warned_full {
+                    eprintln!("node log pending queue is full; dropping oldest entries");
+                    inner.warned_full = true;
+                }
+                return false;
+            }
+            match std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&inner.pending_path)
+            {
+                Ok(mut file) => {
+                    if file.write_all(line.as_bytes()).is_ok() {
+                        inner.pending_bytes += line.len() as u64;
+                        true
+                    } else {
+                        false
+                    }
+                }
+                Err(_) => false,
+            }
+        });
+        if !stored {
+            inner.entries.push(entry);
+            if inner.entries.len() > 128 {
+                inner.entries.remove(0);
+            }
         }
     }
+}
+
+fn env_bytes(name: &str, default: u64) -> u64 {
+    std::env::var(name)
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(default)
+}
+
+fn rotate_log(path: &std::path::Path) {
+    let base = path.to_path_buf();
+    let _ = std::fs::remove_file(suffixed(&base, ".3"));
+    let _ = std::fs::rename(suffixed(&base, ".2"), suffixed(&base, ".3"));
+    let _ = std::fs::rename(suffixed(&base, ".1"), suffixed(&base, ".2"));
+    let _ = std::fs::rename(&base, suffixed(&base, ".1"));
+}
+
+fn suffixed(path: &std::path::Path, suffix: &str) -> PathBuf {
+    let mut value = path.as_os_str().to_os_string();
+    value.push(suffix);
+    PathBuf::from(value)
 }
 
 struct LoggingSink {

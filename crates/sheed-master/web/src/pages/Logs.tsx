@@ -22,9 +22,18 @@ export function Logs(props: { manifest: Manifest; refresh: number }) {
     alert: 0,
     errors: 0,
   });
+  const [scope, setScope] = createSignal("hot");
   const [source, setSource] = createSignal("all");
   const [level, setLevel] = createSignal("all");
   const [query, setQuery] = createSignal("");
+  const [fullText, setFullText] = createSignal(false);
+  const [sort, setSort] = createSignal("desc");
+  const [saved, setSaved] = createSignal<SavedFilter[]>([]);
+  const [savedName, setSavedName] = createSignal("");
+  const [paused, setPaused] = createSignal(false);
+  const [newIds, setNewIds] = createSignal<Set<number>>(new Set<number>());
+  const [selectedIds, setSelectedIds] = createSignal<Set<number>>(new Set<number>());
+  const [verifyArchive, setVerifyArchive] = createSignal(false);
   const [actor, setActor] = createSignal("");
   const [since, setSince] = createSignal("");
   const [until, setUntil] = createSignal("");
@@ -42,6 +51,8 @@ export function Logs(props: { manifest: Manifest; refresh: number }) {
       source: source(),
       level: level(),
       query: query().trim() || undefined,
+      full_text: fullText() || undefined,
+      sort: sort(),
       actor: actor().trim() || undefined,
       since: Number.isFinite(sinceSeconds) ? sinceSeconds : undefined,
       until: Number.isFinite(untilSeconds) ? untilSeconds : undefined,
@@ -50,7 +61,7 @@ export function Logs(props: { manifest: Manifest; refresh: number }) {
     };
   }
 
-  async function fetchPage(pageCursor: number | null, append: boolean) {
+  async function fetchPage(pageCursor: number | null, append: boolean, markNew = false) {
     if (append) setLoadingMore(true);
     else setLoading(true);
     setError(null);
@@ -59,7 +70,21 @@ export function Logs(props: { manifest: Manifest; refresh: number }) {
         entries: JournalEntry[];
         counts: JournalCounts;
         next_cursor: number | null;
-      }>("journal.list", inputFor(pageCursor));
+      }>(scope() === "archive" ? "journal.archive" : "journal.list", inputFor(pageCursor));
+      if (markNew && !append) {
+        const previous = new Set(entries().map((entry) => entry.log_id));
+        if (previous.size > 0) {
+          const fresh = response.entries
+            .filter((entry) => !previous.has(entry.log_id))
+            .map((entry) => entry.log_id);
+          if (fresh.length > 0) {
+            setNewIds(new Set(fresh));
+            window.setTimeout(() => setNewIds(new Set<number>()), 8_000);
+          }
+        }
+      } else if (!append) {
+        setNewIds(new Set<number>());
+      }
       setEntries((current) => (append ? [...current, ...response.entries] : response.entries));
       setCounts(response.counts);
       setCursor(response.next_cursor);
@@ -84,44 +109,108 @@ export function Logs(props: { manifest: Manifest; refresh: number }) {
 
   async function verifyChain() {
     try {
-      const result = await runAction<{ checked: number; valid: boolean; first_broken_id: number | null }>(
-        "journal.verify",
-        {},
-      );
-      setVerifyResult({
-        valid: result.valid,
-        checked: result.checked,
-        first: result.first_broken_id,
-      });
+      let cursor: number | undefined;
+      let afterHash: string | undefined;
+      let checked = 0;
+      for (;;) {
+        const result = await runAction<{
+          checked: number;
+          valid: boolean;
+          complete: boolean;
+          first_broken_id: number | null;
+          next_cursor: number | null;
+          last_hash: string | null;
+        }>("journal.verify", {
+          include_archive: verifyArchive(),
+          limit: 1000,
+          ...(cursor ? { cursor } : {}),
+          ...(afterHash ? { after_hash: afterHash } : {}),
+        });
+        checked += result.checked;
+        if (!result.valid) {
+          setVerifyResult({ valid: false, checked, first: result.first_broken_id });
+          return;
+        }
+        if (result.complete || !result.next_cursor) {
+          setVerifyResult({ valid: true, checked, first: null });
+          return;
+        }
+        cursor = result.next_cursor;
+        afterHash = result.last_hash ?? undefined;
+      }
     } catch (cause) {
       setError(errorMessage(cause));
     }
+  }
+
+  function download(content: string, format: string) {
+    const extension = format === "csv" ? "csv" : "jsonl";
+    const type = format === "csv" ? "text/csv" : "application/x-ndjson";
+    const blob = new Blob([content], { type });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `sheed-journal-${new Date().toISOString().slice(0, 19)}.${extension}`;
+    link.click();
+    URL.revokeObjectURL(url);
   }
 
   async function exportJournal() {
     try {
       const response = await runAction<{ format: string; content: string; count: number }>(
         "journal.export",
-        { ...inputFor(null), limit: 1000 },
+        { ...inputFor(null), scope: scope(), limit: 1000 },
       );
-      const extension = response.format === "csv" ? "csv" : "jsonl";
-      const type = response.format === "csv" ? "text/csv" : "application/x-ndjson";
-      const blob = new Blob([response.content], { type });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = `sheed-journal-${new Date().toISOString().slice(0, 19)}.${extension}`;
-      link.click();
-      URL.revokeObjectURL(url);
+      download(response.content, response.format);
     } catch (cause) {
       setError(errorMessage(cause));
     }
   }
 
+  async function exportSelected() {
+    const ids = [...selectedIds()];
+    if (ids.length === 0) return;
+    try {
+      const response = await runAction<{ format: string; content: string; count: number }>(
+        "journal.export",
+        { ids, format: "jsonl", limit: ids.length },
+      );
+      download(response.content, "jsonl");
+    } catch (cause) {
+      setError(errorMessage(cause));
+    }
+  }
+
+  function toggleSelected(id: number) {
+    setSelectedIds((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function toggleAll() {
+    const ids = entries().map((entry) => entry.log_id);
+    if (ids.every((id) => selectedIds().has(id))) {
+      setSelectedIds(new Set<number>());
+    } else {
+      setSelectedIds(new Set(ids));
+    }
+  }
+
   onMount(() => {
+    try {
+      const stored = localStorage.getItem(SAVED_FILTERS_KEY);
+      if (stored) setSaved(JSON.parse(stored) as SavedFilter[]);
+    } catch {
+      setSaved([]);
+    }
     void load();
     const timer = window.setInterval(() => {
-      if (!selected()) void load();
+      if (!paused() && !selected() && scope() === "hot") {
+        void fetchPage(null, false, true);
+      }
     }, LIVE_REFRESH_MS);
     return () => window.clearInterval(timer);
   });
@@ -135,11 +224,48 @@ export function Logs(props: { manifest: Manifest; refresh: number }) {
   );
   createEffect(
     on(
-      () => [source(), level()],
+      () => [scope(), source(), level()],
       () => void load(),
       { defer: true },
     ),
   );
+
+  function saveFilter() {
+    const name = window.prompt(t("logs.filterName"));
+    if (!name) return;
+    const entry: SavedFilter = {
+      name,
+      scope: scope(),
+      source: source(),
+      level: level(),
+      query: query(),
+      actor: actor(),
+      since: since(),
+      until: until(),
+      fullText: fullText(),
+      sort: sort(),
+    };
+    const next = [...saved().filter((item) => item.name !== name), entry];
+    setSaved(next);
+    localStorage.setItem(SAVED_FILTERS_KEY, JSON.stringify(next));
+    setSavedName(name);
+  }
+
+  function applySavedFilter(name: string) {
+    const entry = saved().find((item) => item.name === name);
+    if (!entry) return;
+    setScope(entry.scope);
+    setSource(entry.source);
+    setLevel(entry.level);
+    setQuery(entry.query);
+    setActor(entry.actor);
+    setSince(entry.since);
+    setUntil(entry.until);
+    setFullText(entry.fullText);
+    setSort(entry.sort);
+    setSavedName(name);
+    void load();
+  }
 
   const otherCount = () =>
     counts().schedule +
@@ -158,6 +284,22 @@ export function Logs(props: { manifest: Manifest; refresh: number }) {
           <p class="muted">{t("logs.subtitle")}</p>
         </div>
         <div class="page-actions">
+          <Show when={selectedIds().size > 0}>
+            <button class="secondary compact" onClick={() => void exportSelected()}>
+              <Icon name="download" size={15} /> {t("logs.exportSelected", { count: String(selectedIds().size) })}
+            </button>
+          </Show>
+          <button class="secondary compact" onClick={() => setPaused(!paused())}>
+            <Icon name={paused() ? "play" : "pause"} size={15} /> {paused() ? t("logs.resume") : t("logs.pause")}
+          </button>
+          <label class="page-size log-verify-toggle">
+            <input
+              type="checkbox"
+              checked={verifyArchive()}
+              onChange={(event) => setVerifyArchive(event.currentTarget.checked)}
+            />
+            {t("logs.includeArchive")}
+          </label>
           <button class="secondary compact" onClick={() => void verifyChain()}>
             <Icon name="shield" size={15} /> {t("logs.verify")}
           </button>
@@ -176,6 +318,14 @@ export function Logs(props: { manifest: Manifest; refresh: number }) {
       </section>
 
       <section class="log-filter-bar">
+        <label class="page-size">
+          <Icon name="database" size={14} />
+          {t("logs.scope")}
+          <select value={scope()} onChange={(event) => setScope(event.currentTarget.value)}>
+            <option value="hot">{t("logs.hot")}</option>
+            <option value="archive">{t("logs.archive")}</option>
+          </select>
+        </label>
         <label class="page-size">
           <Icon name="database" size={14} />
           {t("logs.filterSource")}
@@ -236,6 +386,37 @@ export function Logs(props: { manifest: Manifest; refresh: number }) {
             onInput={(event) => setUntil(event.currentTarget.value)}
           />
         </label>
+        <label class="page-size">
+          <Icon name="search" size={14} />
+          {t("logs.fullText")}
+          <input
+            type="checkbox"
+            checked={fullText()}
+            onChange={(event) => setFullText(event.currentTarget.checked)}
+          />
+        </label>
+        <label class="page-size">
+          <Icon name="list" size={14} />
+          {t("logs.sort")}
+          <select value={sort()} onChange={(event) => setSort(event.currentTarget.value)}>
+            <option value="desc">{t("logs.newest")}</option>
+            <option value="asc">{t("logs.oldest")}</option>
+          </select>
+        </label>
+        <label class="page-size">
+          <Icon name="filter" size={14} />
+          {t("logs.savedFilters")}
+          <select
+            value={savedName()}
+            onChange={(event) => applySavedFilter(event.currentTarget.value)}
+          >
+            <option value="">{t("logs.noSavedFilter")}</option>
+            <For each={saved()}>{(item) => <option value={item.name}>{item.name}</option>}</For>
+          </select>
+        </label>
+        <button class="secondary compact" onClick={saveFilter}>
+          <Icon name="download" size={14} /> {t("logs.saveFilter")}
+        </button>
         <div class="log-search">
           <Icon name="search" size={15} />
           <input
@@ -251,6 +432,10 @@ export function Logs(props: { manifest: Manifest; refresh: number }) {
           </button>
         </div>
       </section>
+
+      <p class="muted log-scope-hint">
+        {scope() === "hot" ? t("logs.hotHint") : t("logs.archiveHint")}
+      </p>
 
       <section class="log-count-grid">
         <CountCard icon="activity" label={t("logs.countJobs")} value={counts().job} />
@@ -300,6 +485,14 @@ export function Logs(props: { manifest: Manifest; refresh: number }) {
               <table>
                 <thead>
                   <tr>
+                    <th class="log-select-col">
+                      <input
+                        type="checkbox"
+                        checked={entries().length > 0 && entries().every((entry) => selectedIds().has(entry.log_id))}
+                        onChange={toggleAll}
+                        aria-label={t("logs.selectAll")}
+                      />
+                    </th>
                     <th>{t("logs.colTime")}</th>
                     <th>{t("logs.colSource")}</th>
                     <th>{t("logs.sourceId")}</th>
@@ -314,7 +507,19 @@ export function Logs(props: { manifest: Manifest; refresh: number }) {
                 <tbody>
                   <For each={entries()}>
                     {(entry) => (
-                      <tr class="job-row" onClick={() => setSelected(entry)}>
+                      <tr
+                        class={`job-row ${newIds().has(entry.log_id) ? "log-row-new" : ""}`}
+                        onClick={() => setSelected(entry)}
+                      >
+                        <td class="log-select-col">
+                          <input
+                            type="checkbox"
+                            checked={selectedIds().has(entry.log_id)}
+                            onClick={(event) => event.stopPropagation()}
+                            onChange={() => toggleSelected(entry.log_id)}
+                            aria-label={t("logs.selectRow")}
+                          />
+                        </td>
                         <td>{dateTime(entry.created_at)}</td>
                         <td>
                           <span class="log-source">
@@ -402,4 +607,19 @@ function CountCard(props: {
       </div>
     </div>
   );
+}
+
+const SAVED_FILTERS_KEY = "sheed_log_filters";
+
+interface SavedFilter {
+  name: string;
+  scope: string;
+  source: string;
+  level: string;
+  query: string;
+  actor: string;
+  since: string;
+  until: string;
+  fullText: boolean;
+  sort: string;
 }

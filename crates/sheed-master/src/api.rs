@@ -5,6 +5,7 @@
 //! API mutations reach connected nodes without an RPC hop.
 
 use std::future::Future;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -12,7 +13,7 @@ use axum::{
     Extension, Json, Router,
     body::Bytes,
     extract::{
-        OriginalUri, Path, Query, Request, State, WebSocketUpgrade,
+        ConnectInfo, OriginalUri, Path, Query, Request, State, WebSocketUpgrade,
         ws::{Message as WsMessage, WebSocket},
     },
     http::{HeaderMap, HeaderValue, Method, StatusCode, header},
@@ -22,8 +23,9 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use sheed_api::{ActionSpec, ApiErrorBody, FieldKind, Manifest, Principal};
-use sheed_store::{JournalAppend, PanelPrincipal, PgStore, StoreError};
+use sheed_store::{IdempotencyState, JournalAppend, PanelPrincipal, PgStore, StoreError};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 
@@ -87,7 +89,12 @@ impl RequestMeta {
 
 async fn request_context(mut request: Request, next: Next) -> Response {
     let headers = request.headers();
-    let inbound_request_id = if trust_inbound_request_id() {
+    let direct_ip = request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ConnectInfo(address)| address.ip().to_string());
+    let has_peer = direct_ip.is_some();
+    let inbound_request_id = if trust_inbound_request_id() || !has_peer {
         headers
             .get("x-request-id")
             .and_then(|value| value.to_str().ok())
@@ -100,7 +107,7 @@ async fn request_context(mut request: Request, next: Next) -> Response {
     let request_id = inbound_request_id.unwrap_or_else(generate_request_id);
     let method = request.method().as_str().to_owned();
     let path = request.uri().path().to_owned();
-    let actor_ip = headers
+    let forwarded_ip = headers
         .get("x-forwarded-for")
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.split(',').next())
@@ -113,6 +120,20 @@ async fn request_context(mut request: Request, next: Next) -> Response {
                 .and_then(|value| value.to_str().ok())
                 .map(str::to_owned)
         });
+    let actor_ip = if trust_proxy_headers() {
+        forwarded_ip.or(direct_ip)
+    } else {
+        direct_ip.or(forwarded_ip)
+    }
+    .map(|ip| {
+        if hash_actor_ip() {
+            let mut hasher = Sha256::new();
+            hasher.update(ip.as_bytes());
+            format!("sha256:{}", hex::encode(hasher.finalize()))
+        } else {
+            ip
+        }
+    });
     let user_agent = headers
         .get(header::USER_AGENT)
         .and_then(|value| value.to_str().ok())
@@ -138,6 +159,28 @@ async fn request_context(mut request: Request, next: Next) -> Response {
         response.headers_mut().insert("x-request-id", value);
     }
     response
+}
+
+fn trust_proxy_headers() -> bool {
+    std::env::var("SHEED_TRUST_PROXY_HEADERS")
+        .map(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes"
+            )
+        })
+        .unwrap_or(false)
+}
+
+fn hash_actor_ip() -> bool {
+    std::env::var("SHEED_HASH_ACTOR_IP")
+        .map(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes"
+            )
+        })
+        .unwrap_or(false)
 }
 
 fn trust_inbound_request_id() -> bool {
@@ -237,6 +280,8 @@ where
     }));
     let _ = state.store.append_journal(entry).await;
     crate::alerts::spawn(state.store.clone(), state.events.clone());
+    crate::sinks::spawn(state.store.clone());
+    crate::checkpoints::spawn(state.store.clone());
     let retention_store = state.store.clone();
     tokio::spawn(async move {
         let days = std::env::var("SHEED_JOURNAL_RETENTION_DAYS")
@@ -246,14 +291,38 @@ where
         if days == 0 {
             return;
         }
+        let max_rows = std::env::var("SHEED_JOURNAL_MAX_ROWS")
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(0);
+        let source_retention = std::env::var("SHEED_JOURNAL_SOURCE_RETENTION")
+            .ok()
+            .and_then(|value| {
+                serde_json::from_str::<std::collections::BTreeMap<String, u64>>(&value).ok()
+            })
+            .unwrap_or_default();
+        tokio::time::sleep(Duration::from_secs(60)).await;
         loop {
+            let now = now_secs();
+            let _ = retention_store.ensure_journal_partitions(now).await;
+            let _ = retention_store
+                .prune_journal_with_limit(days, max_rows, now)
+                .await;
+            for (source, source_days) in &source_retention {
+                let _ = retention_store
+                    .prune_journal_source(source, *source_days, now)
+                    .await;
+            }
             tokio::time::sleep(Duration::from_secs(6 * 60 * 60)).await;
-            let _ = retention_store.prune_journal(days, now_secs()).await;
         }
     });
-    axum::serve(listener, router(state))
-        .with_graceful_shutdown(shutdown)
-        .await?;
+    let _ = state.store.ensure_journal_partitions(now_secs()).await;
+    axum::serve(
+        listener,
+        router(state).into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown)
+    .await?;
     Ok(())
 }
 
@@ -353,7 +422,7 @@ async fn login(
             Some(&username),
             "Login rejected",
             "failure",
-            Some(error.code),
+            Some(error.code.as_str()),
             Some("password"),
             &meta,
             json!({ "reason": error.message }),
@@ -477,6 +546,60 @@ async fn run_action(
     let normalized = spec
         .validate_input(&input)
         .map_err(ApiFailure::bad_request)?;
+    let idempotency_key = if spec.safe {
+        None
+    } else {
+        headers
+            .get("idempotency-key")
+            .and_then(|value| value.to_str().ok())
+            .map(str::trim)
+            .filter(|value| !value.is_empty() && value.len() <= 128)
+            .map(str::to_owned)
+    };
+    if let Some(key) = idempotency_key.as_deref() {
+        match state
+            .store
+            .begin_idempotent(
+                key,
+                &action_id,
+                Some(&principal.username),
+                meta.request_id(),
+                now_secs(),
+            )
+            .await
+        {
+            Ok(IdempotencyState::Started) => {}
+            Ok(IdempotencyState::InProgress) => {
+                return Err(ApiFailure::conflict(
+                    "an identical request is already in progress",
+                ));
+            }
+            Ok(IdempotencyState::Conflict { action_id }) => {
+                return Err(ApiFailure::conflict(format!(
+                    "idempotency key was used for action `{action_id}`"
+                )));
+            }
+            Ok(IdempotencyState::Completed {
+                response_status,
+                response_body,
+                error_code,
+                error_message,
+                ..
+            }) => {
+                if let Some(body) = response_body {
+                    return Ok(Json(body));
+                }
+                return Err(ApiFailure::stored(
+                    u16::try_from(response_status).unwrap_or(500),
+                    error_code.unwrap_or_else(|| "idempotent_replay".into()),
+                    error_message.unwrap_or_else(|| "replayed failure".into()),
+                ));
+            }
+            Err(error) => {
+                tracing::warn!(%error, "idempotency lookup failed; proceeding");
+            }
+        }
+    }
     let now = now_secs();
     let started = Instant::now();
     Metrics::inc(&state.metrics.actions_started);
@@ -527,7 +650,18 @@ async fn run_action(
     {
         Ok(value) => {
             Metrics::inc(&state.metrics.actions_completed);
-            state.metrics.observe_request(elapsed_ms(started));
+            state
+                .metrics
+                .observe_action(&action_id, elapsed_ms(started));
+            crate::otlp::export_action(
+                &meta.request_id,
+                &action_id,
+                &principal.username,
+                &meta.client_type,
+                "success",
+                elapsed_ms(started),
+                None,
+            );
             tracing::info!(
                 request_id = %meta.request_id,
                 action = %action_id,
@@ -579,11 +713,36 @@ async fn run_action(
                 }
                 state.events.publish("action", Some(&action_id));
             }
+            if let Some(key) = idempotency_key.as_deref() {
+                let _ = state
+                    .store
+                    .complete_idempotent(
+                        key,
+                        "completed",
+                        200,
+                        Some(&value),
+                        None,
+                        None,
+                        now_secs(),
+                    )
+                    .await;
+            }
             Ok(Json(value))
         }
         Err(error) => {
             Metrics::inc(&state.metrics.actions_failed);
-            state.metrics.observe_request(elapsed_ms(started));
+            state
+                .metrics
+                .observe_action(&action_id, elapsed_ms(started));
+            crate::otlp::export_action(
+                &meta.request_id,
+                &action_id,
+                &principal.username,
+                &meta.client_type,
+                "failure",
+                elapsed_ms(started),
+                Some(error.code),
+            );
             tracing::warn!(
                 request_id = %meta.request_id,
                 action = %action_id,
@@ -619,6 +778,22 @@ async fn run_action(
                     json!({"code": error.code, "message": error.message}),
                 )
                 .await;
+            }
+            if let Some(key) = idempotency_key.as_deref() {
+                let code = error.code.to_owned();
+                let message = error.message.clone();
+                let _ = state
+                    .store
+                    .complete_idempotent(
+                        key,
+                        "failed",
+                        i32::from(error.status),
+                        None,
+                        Some(&code),
+                        Some(&message),
+                        now_secs(),
+                    )
+                    .await;
             }
             Err(ApiFailure::from(error))
         }
@@ -794,7 +969,7 @@ fn redacted_input(spec: &ActionSpec, input: &serde_json::Map<String, Value>) -> 
     Value::Object(out)
 }
 
-fn redacted_value(value: &Value) -> Value {
+pub(crate) fn redacted_value(value: &Value) -> Value {
     match value {
         Value::Object(map) => Value::Object(
             map.iter()
@@ -1025,17 +1200,29 @@ async fn events_poll(
 #[derive(Debug)]
 pub struct ApiFailure {
     status: StatusCode,
-    code: &'static str,
+    code: String,
     message: String,
 }
 
 impl ApiFailure {
-    fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
+    fn new(status: StatusCode, code: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
             status,
-            code,
+            code: code.into(),
             message: message.into(),
         }
+    }
+
+    fn stored(status: u16, code: String, message: String) -> Self {
+        Self {
+            status: StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+            code,
+            message,
+        }
+    }
+
+    fn conflict(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::CONFLICT, "conflict", message)
     }
 
     fn bad_request(message: impl Into<String>) -> Self {

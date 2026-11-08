@@ -135,6 +135,7 @@ pub struct JournalEntry {
     pub error_code: Option<String>,
     pub prev_hash: Option<String>,
     pub entry_hash: Option<String>,
+    pub hash_version: i32,
     pub created_at: u64,
 }
 
@@ -157,6 +158,7 @@ pub struct JournalAppend {
     pub status: Option<String>,
     pub duration_ms: Option<u64>,
     pub error_code: Option<String>,
+    pub hash_version: i32,
     pub created_at: u64,
 }
 
@@ -183,6 +185,7 @@ impl JournalAppend {
             status: None,
             duration_ms: None,
             error_code: None,
+            hash_version: 2,
             created_at: now,
         }
     }
@@ -272,10 +275,74 @@ pub struct SubscriptionSummary {
     pub last_event_at: u64,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct JournalFilter {
+    pub sources: Vec<String>,
+    pub levels: Vec<String>,
+    pub query: Option<String>,
+    pub full_text: bool,
+    pub actor: Option<String>,
+    pub actor_ip: Option<String>,
+    pub source_id: Option<String>,
+    pub request_id: Option<String>,
+    pub context: Option<serde_json::Value>,
+    pub since: Option<u64>,
+    pub until: Option<u64>,
+    pub sort_asc: bool,
+    pub limit: usize,
+    pub cursor: Option<u64>,
+}
+
+#[derive(Debug, Clone)]
+pub enum IdempotencyState {
+    Started,
+    InProgress,
+    Completed {
+        action_id: String,
+        response_status: i32,
+        response_body: Option<serde_json::Value>,
+        error_code: Option<String>,
+        error_message: Option<String>,
+    },
+    Conflict {
+        action_id: String,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct Checkpoint {
+    pub id: u64,
+    pub last_id: u64,
+    pub last_hash: Option<String>,
+    pub signature: String,
+    pub created_at: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct AlertState {
+    pub rule: String,
+    pub last_fired_at: u64,
+    pub status: String,
+    pub acknowledged_at: Option<u64>,
+    pub acknowledged_by: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct JournalVerification {
+    pub checked: u64,
+    pub first_broken_id: Option<u64>,
+    pub next_cursor: Option<u64>,
+    pub last_hash: Option<String>,
+}
+
+type CountsCache =
+    std::sync::Arc<std::sync::Mutex<Option<(std::time::Instant, BTreeMap<String, u64>, u64)>>>;
+
 #[derive(Clone)]
 pub struct PgStore {
     pool: PgPool,
     database_url: Option<String>,
+    counts_cache: CountsCache,
 }
 
 impl PgStore {
@@ -288,6 +355,7 @@ impl PgStore {
         Ok(Self {
             pool,
             database_url: Some(url.to_owned()),
+            counts_cache: std::sync::Arc::new(std::sync::Mutex::new(None)),
         })
     }
 
@@ -296,6 +364,7 @@ impl PgStore {
         Self {
             pool,
             database_url: None,
+            counts_cache: std::sync::Arc::new(std::sync::Mutex::new(None)),
         }
     }
 
@@ -1256,7 +1325,7 @@ impl PgStore {
             "SELECT id, source, source_id, level, message, context, actor,
                     request_id, actor_ip, user_agent, auth_method, client_type,
                     client_version, status, duration_ms, error_code, prev_hash,
-                    entry_hash, created_at
+                    entry_hash, hash_version, created_at
              FROM journal WHERE source = 'job' AND source_id = $1 ORDER BY id",
         )
         .bind(job_id.to_string())
@@ -1293,7 +1362,7 @@ impl PgStore {
             "SELECT id, source, source_id, level, message, context, actor,
                     request_id, actor_ip, user_agent, auth_method, client_type,
                     client_version, status, duration_ms, error_code, prev_hash,
-                    entry_hash, created_at
+                    entry_hash, hash_version, created_at
              FROM journal
              WHERE ($1::text IS NULL OR source = $1)
                AND ($2::text IS NULL OR level = $2)
@@ -1333,6 +1402,12 @@ impl PgStore {
     pub async fn journal_counts(
         &self,
     ) -> Result<(std::collections::BTreeMap<String, u64>, u64), StoreError> {
+        if let Ok(cache) = self.counts_cache.lock()
+            && let Some((at, counts, errors)) = cache.as_ref()
+            && at.elapsed() < std::time::Duration::from_secs(15)
+        {
+            return Ok((counts.clone(), *errors));
+        }
         let rows = sqlx::query("SELECT source, COUNT(*) AS count FROM journal GROUP BY source")
             .fetch_all(&self.pool)
             .await?;
@@ -1353,10 +1428,12 @@ impl PgStore {
         let errors: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM journal WHERE level = 'error'")
             .fetch_one(&self.pool)
             .await?;
-        Ok((
-            counts,
-            u64::try_from(errors).map_err(|_| StoreError::Corrupt("negative journal count"))?,
-        ))
+        let errors =
+            u64::try_from(errors).map_err(|_| StoreError::Corrupt("negative journal count"))?;
+        if let Ok(mut cache) = self.counts_cache.lock() {
+            *cache = Some((std::time::Instant::now(), counts.clone(), errors));
+        }
+        Ok((counts, errors))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1378,7 +1455,7 @@ impl PgStore {
             "SELECT id, source, source_id, level, message, context, actor,
                     request_id, actor_ip, user_agent, auth_method, client_type,
                     client_version, status, duration_ms, error_code, prev_hash,
-                    entry_hash, created_at
+                    entry_hash, hash_version, created_at
              FROM journal
              WHERE ($1::text IS NULL OR source = $1)
                AND ($2::text IS NULL OR level = $2)
@@ -1403,9 +1480,604 @@ impl PgStore {
         rows.iter().map(decode_journal_entry).collect()
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub async fn list_journal_archive(
+        &self,
+        source: Option<&str>,
+        level: Option<&str>,
+        query: Option<&str>,
+        actor: Option<&str>,
+        request_id: Option<&str>,
+        since: Option<u64>,
+        until: Option<u64>,
+        limit: usize,
+        cursor: Option<u64>,
+    ) -> Result<(Vec<JournalEntry>, Option<u64>), StoreError> {
+        let limit = limit.clamp(1, 500);
+        let cursor = cursor.map(id_i64).transpose()?;
+        let since = since.map(now_i64).transpose()?;
+        let until = until.map(now_i64).transpose()?;
+        let rows = sqlx::query(
+            "SELECT id, source, source_id, level, message, context, actor,
+                    request_id, actor_ip, user_agent, auth_method, client_type,
+                    client_version, status, duration_ms, error_code, prev_hash,
+                    entry_hash, hash_version, created_at
+             FROM journal_archive
+             WHERE ($1::text IS NULL OR source = $1)
+               AND ($2::text IS NULL OR level = $2)
+               AND ($3::text IS NULL OR message ILIKE '%' || $3 || '%'
+                    OR context::text ILIKE '%' || $3 || '%')
+               AND ($4::text IS NULL OR actor = $4)
+               AND ($5::text IS NULL OR request_id = $5)
+               AND ($6::bigint IS NULL OR created_at >= $6)
+               AND ($7::bigint IS NULL OR created_at <= $7)
+               AND ($8::bigint IS NULL OR id < $8)
+             ORDER BY id DESC LIMIT $9",
+        )
+        .bind(source)
+        .bind(level)
+        .bind(query)
+        .bind(actor)
+        .bind(request_id)
+        .bind(since)
+        .bind(until)
+        .bind(cursor)
+        .bind((limit + 1) as i64)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut entries = rows
+            .iter()
+            .map(decode_journal_entry)
+            .collect::<Result<Vec<_>, _>>()?;
+        let next_cursor = if entries.len() > limit {
+            entries.truncate(limit);
+            entries.last().map(|entry| entry.id)
+        } else {
+            None
+        };
+        Ok((entries, next_cursor))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn export_journal_archive(
+        &self,
+        source: Option<&str>,
+        level: Option<&str>,
+        query: Option<&str>,
+        actor: Option<&str>,
+        request_id: Option<&str>,
+        since: Option<u64>,
+        until: Option<u64>,
+        limit: usize,
+    ) -> Result<Vec<JournalEntry>, StoreError> {
+        let limit = limit.clamp(1, 10_000);
+        let since = since.map(now_i64).transpose()?;
+        let until = until.map(now_i64).transpose()?;
+        let rows = sqlx::query(
+            "SELECT id, source, source_id, level, message, context, actor,
+                    request_id, actor_ip, user_agent, auth_method, client_type,
+                    client_version, status, duration_ms, error_code, prev_hash,
+                    entry_hash, hash_version, created_at
+             FROM journal_archive
+             WHERE ($1::text IS NULL OR source = $1)
+               AND ($2::text IS NULL OR level = $2)
+               AND ($3::text IS NULL OR message ILIKE '%' || $3 || '%'
+                    OR context::text ILIKE '%' || $3 || '%')
+               AND ($4::text IS NULL OR actor = $4)
+               AND ($5::text IS NULL OR request_id = $5)
+               AND ($6::bigint IS NULL OR created_at >= $6)
+               AND ($7::bigint IS NULL OR created_at <= $7)
+             ORDER BY id DESC LIMIT $8",
+        )
+        .bind(source)
+        .bind(level)
+        .bind(query)
+        .bind(actor)
+        .bind(request_id)
+        .bind(since)
+        .bind(until)
+        .bind(limit as i64)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(decode_journal_entry).collect()
+    }
+
+    pub async fn latest_journal_id(&self) -> Result<u64, StoreError> {
+        let id: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(id), 0) FROM journal")
+            .fetch_one(&self.pool)
+            .await?;
+        u64_from_i64(id)
+    }
+
+    pub async fn journal_by_ids(
+        &self,
+        ids: &[u64],
+        limit: usize,
+    ) -> Result<Vec<JournalEntry>, StoreError> {
+        let ids = ids
+            .iter()
+            .map(|id| id_i64(*id))
+            .collect::<Result<Vec<_>, _>>()?;
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rows = sqlx::query(
+            "SELECT id, source, source_id, level, message, context, actor,
+                    request_id, actor_ip, user_agent, auth_method, client_type,
+                    client_version, status, duration_ms, error_code, prev_hash,
+                    entry_hash, hash_version, created_at
+             FROM (
+                 SELECT id, source, source_id, level, message, context, actor,
+                        request_id, actor_ip, user_agent, auth_method, client_type,
+                        client_version, status, duration_ms, error_code, prev_hash,
+                        entry_hash, hash_version, created_at
+                 FROM journal WHERE id = ANY($1)
+                 UNION ALL
+                 SELECT id, source, source_id, level, message, context, actor,
+                        request_id, actor_ip, user_agent, auth_method, client_type,
+                        client_version, status, duration_ms, error_code, prev_hash,
+                        entry_hash, hash_version, created_at
+                 FROM journal_archive WHERE id = ANY($1)
+             ) AS entries
+             ORDER BY id DESC LIMIT $2",
+        )
+        .bind(&ids)
+        .bind(limit.clamp(1, 10_000) as i64)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(decode_journal_entry).collect()
+    }
+
+    pub async fn journal_after(
+        &self,
+        cursor: u64,
+        limit: usize,
+    ) -> Result<Vec<JournalEntry>, StoreError> {
+        let limit = limit.clamp(1, 1000);
+        let rows = sqlx::query(
+            "SELECT id, source, source_id, level, message, context, actor,
+                    request_id, actor_ip, user_agent, auth_method, client_type,
+                    client_version, status, duration_ms, error_code, prev_hash,
+                    entry_hash, hash_version, created_at
+             FROM (
+                 SELECT id, source, source_id, level, message, context, actor,
+                        request_id, actor_ip, user_agent, auth_method, client_type,
+                        client_version, status, duration_ms, error_code, prev_hash,
+                        entry_hash, hash_version, created_at
+                 FROM journal WHERE id > $1
+                 UNION ALL
+                 SELECT id, source, source_id, level, message, context, actor,
+                        request_id, actor_ip, user_agent, auth_method, client_type,
+                        client_version, status, duration_ms, error_code, prev_hash,
+                        entry_hash, hash_version, created_at
+                 FROM journal_archive WHERE id > $1
+             ) AS entries
+             ORDER BY id LIMIT $2",
+        )
+        .bind(id_i64(cursor)?)
+        .bind(limit as i64)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(decode_journal_entry).collect()
+    }
+
+    pub async fn begin_idempotent(
+        &self,
+        key: &str,
+        action_id: &str,
+        actor: Option<&str>,
+        request_id: Option<&str>,
+        now: u64,
+    ) -> Result<IdempotencyState, StoreError> {
+        let inserted = sqlx::query(
+            "INSERT INTO idempotency_keys
+                 (key, action_id, actor, request_id, status, created_at, updated_at)
+             VALUES ($1, $2, $3, $4, 'in_progress', $5, $5)
+             ON CONFLICT (key) DO NOTHING
+             RETURNING key",
+        )
+        .bind(key)
+        .bind(action_id)
+        .bind(actor)
+        .bind(request_id)
+        .bind(now_i64(now)?)
+        .fetch_optional(&self.pool)
+        .await?;
+        if inserted.is_some() {
+            return Ok(IdempotencyState::Started);
+        }
+        let row = sqlx::query(
+            "SELECT action_id, status, response_status, response_body, error_code, error_message
+             FROM idempotency_keys WHERE key = $1",
+        )
+        .bind(key)
+        .fetch_one(&self.pool)
+        .await?;
+        let existing_action: String = row.try_get("action_id")?;
+        if existing_action != action_id {
+            return Ok(IdempotencyState::Conflict {
+                action_id: existing_action,
+            });
+        }
+        let status: String = row.try_get("status")?;
+        if status == "in_progress" {
+            return Ok(IdempotencyState::InProgress);
+        }
+        Ok(IdempotencyState::Completed {
+            action_id: existing_action,
+            response_status: row.try_get("response_status")?,
+            response_body: row.try_get("response_body")?,
+            error_code: row.try_get("error_code")?,
+            error_message: row.try_get("error_message")?,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn complete_idempotent(
+        &self,
+        key: &str,
+        status: &str,
+        response_status: i32,
+        response_body: Option<&serde_json::Value>,
+        error_code: Option<&str>,
+        error_message: Option<&str>,
+        now: u64,
+    ) -> Result<(), StoreError> {
+        sqlx::query(
+            "UPDATE idempotency_keys
+             SET status = $2, response_status = $3, response_body = $4,
+                 error_code = $5, error_message = $6, updated_at = $7
+             WHERE key = $1",
+        )
+        .bind(key)
+        .bind(status)
+        .bind(response_status)
+        .bind(response_body)
+        .bind(error_code)
+        .bind(error_message)
+        .bind(now_i64(now)?)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn ensure_journal_partitions(&self, now: u64) -> Result<(), StoreError> {
+        sqlx::query(
+            "SELECT sheed_ensure_journal_partition(
+                 extract(epoch FROM date_trunc('month', to_timestamp($1)) + (i || ' month')::interval)::bigint
+             ) FROM generate_series(0, 3) AS i",
+        )
+        .bind(now_i64(now)?)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn journal_head(&self) -> Result<Option<(u64, Option<String>)>, StoreError> {
+        let row = sqlx::query(
+            "SELECT id, entry_hash FROM (
+                 SELECT id, entry_hash FROM journal WHERE entry_hash IS NOT NULL
+                 UNION ALL
+                 SELECT id, entry_hash FROM journal_archive WHERE entry_hash IS NOT NULL
+             ) AS entries ORDER BY id DESC LIMIT 1",
+        )
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let id: i64 = row.try_get("id")?;
+        Ok(Some((u64_from_i64(id)?, row.try_get("entry_hash")?)))
+    }
+
+    pub async fn insert_journal_checkpoint(
+        &self,
+        last_id: u64,
+        last_hash: Option<&str>,
+        signature: &str,
+        now: u64,
+    ) -> Result<Checkpoint, StoreError> {
+        let row = sqlx::query(
+            "INSERT INTO journal_checkpoints (last_id, last_hash, signature, created_at)
+             VALUES ($1, $2, $3, $4)
+             RETURNING id, last_id, last_hash, signature, created_at",
+        )
+        .bind(id_i64(last_id)?)
+        .bind(last_hash)
+        .bind(signature)
+        .bind(now_i64(now)?)
+        .fetch_one(&self.pool)
+        .await?;
+        let id: i64 = row.try_get("id")?;
+        let last_id: i64 = row.try_get("last_id")?;
+        let created_at: i64 = row.try_get("created_at")?;
+        Ok(Checkpoint {
+            id: u64_from_i64(id)?,
+            last_id: u64_from_i64(last_id)?,
+            last_hash: row.try_get("last_hash")?,
+            signature: row.try_get("signature")?,
+            created_at: u64_from_i64(created_at)?,
+        })
+    }
+
+    pub async fn list_journal_checkpoints(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<Checkpoint>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT id, last_id, last_hash, signature, created_at
+             FROM journal_checkpoints ORDER BY id DESC LIMIT $1",
+        )
+        .bind(limit.clamp(1, 500) as i64)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                let id: i64 = row.try_get("id")?;
+                let last_id: i64 = row.try_get("last_id")?;
+                let created_at: i64 = row.try_get("created_at")?;
+                Ok(Checkpoint {
+                    id: u64_from_i64(id)?,
+                    last_id: u64_from_i64(last_id)?,
+                    last_hash: row.try_get("last_hash")?,
+                    signature: row.try_get("signature")?,
+                    created_at: u64_from_i64(created_at)?,
+                })
+            })
+            .collect()
+    }
+
+    pub async fn sink_cursor(&self, name: &str) -> Result<Option<u64>, StoreError> {
+        let value: Option<i64> =
+            sqlx::query_scalar("SELECT cursor FROM journal_sink_state WHERE name = $1")
+                .bind(name)
+                .fetch_optional(&self.pool)
+                .await?;
+        value.map(u64_from_i64).transpose()
+    }
+
+    pub async fn set_sink_cursor(&self, name: &str, cursor: u64) -> Result<(), StoreError> {
+        sqlx::query(
+            "INSERT INTO journal_sink_state (name, cursor) VALUES ($1, $2)
+             ON CONFLICT (name) DO UPDATE SET cursor = EXCLUDED.cursor",
+        )
+        .bind(name)
+        .bind(id_i64(cursor)?)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn query_journal(
+        &self,
+        filter: &JournalFilter,
+        archive: bool,
+    ) -> Result<(Vec<JournalEntry>, Option<u64>), StoreError> {
+        let table = if archive {
+            "journal_archive"
+        } else {
+            "journal"
+        };
+        let order = if filter.sort_asc { "ASC" } else { "DESC" };
+        let cursor_op = if filter.sort_asc { ">" } else { "<" };
+        let limit = filter.limit.clamp(1, 500);
+        let cursor = filter.cursor.map(id_i64).transpose()?;
+        let since = filter.since.map(now_i64).transpose()?;
+        let until = filter.until.map(now_i64).transpose()?;
+        let sql = format!(
+            "SELECT id, source, source_id, level, message, context, actor,
+                    request_id, actor_ip, user_agent, auth_method, client_type,
+                    client_version, status, duration_ms, error_code, prev_hash,
+                    entry_hash, hash_version, created_at
+             FROM {table}
+             WHERE (cardinality($1::text[]) = 0 OR source = ANY($1))
+               AND (cardinality($2::text[]) = 0 OR level = ANY($2))
+               AND ($3::text IS NULL OR (
+                    ($4::bool AND to_tsvector('simple'::regconfig,
+                        message || ' ' || coalesce(context::text, ''))
+                        @@ plainto_tsquery('simple'::regconfig, $3))
+                    OR (NOT $4 AND (message ILIKE '%' || $3 || '%'
+                        OR context::text ILIKE '%' || $3 || '%'))
+               ))
+               AND ($5::text IS NULL OR actor = $5)
+               AND ($6::text IS NULL OR actor_ip = $6)
+               AND ($7::text IS NULL OR source_id = $7)
+               AND ($8::text IS NULL OR request_id = $8)
+               AND ($9::jsonb IS NULL OR context @> $9)
+               AND ($10::bigint IS NULL OR created_at >= $10)
+               AND ($11::bigint IS NULL OR created_at <= $11)
+               AND ($12::bigint IS NULL OR id {cursor_op} $12)
+             ORDER BY id {order} LIMIT $13"
+        );
+        let rows = sqlx::query(&sql)
+            .bind(&filter.sources)
+            .bind(&filter.levels)
+            .bind(&filter.query)
+            .bind(filter.full_text)
+            .bind(&filter.actor)
+            .bind(&filter.actor_ip)
+            .bind(&filter.source_id)
+            .bind(&filter.request_id)
+            .bind(&filter.context)
+            .bind(since)
+            .bind(until)
+            .bind(cursor)
+            .bind((limit + 1) as i64)
+            .fetch_all(&self.pool)
+            .await?;
+        let mut entries = rows
+            .iter()
+            .map(decode_journal_entry)
+            .collect::<Result<Vec<_>, _>>()?;
+        let next_cursor = if entries.len() > limit {
+            entries.truncate(limit);
+            entries.last().map(|entry| entry.id)
+        } else {
+            None
+        };
+        Ok((entries, next_cursor))
+    }
+
+    pub async fn export_journal_filtered(
+        &self,
+        filter: &JournalFilter,
+        archive: bool,
+    ) -> Result<Vec<JournalEntry>, StoreError> {
+        let table = if archive {
+            "journal_archive"
+        } else {
+            "journal"
+        };
+        let order = if filter.sort_asc { "ASC" } else { "DESC" };
+        let limit = filter.limit.clamp(1, 10_000);
+        let since = filter.since.map(now_i64).transpose()?;
+        let until = filter.until.map(now_i64).transpose()?;
+        let sql = format!(
+            "SELECT id, source, source_id, level, message, context, actor,
+                    request_id, actor_ip, user_agent, auth_method, client_type,
+                    client_version, status, duration_ms, error_code, prev_hash,
+                    entry_hash, hash_version, created_at
+             FROM {table}
+             WHERE (cardinality($1::text[]) = 0 OR source = ANY($1))
+               AND (cardinality($2::text[]) = 0 OR level = ANY($2))
+               AND ($3::text IS NULL OR (
+                    ($4::bool AND to_tsvector('simple'::regconfig,
+                        message || ' ' || coalesce(context::text, ''))
+                        @@ plainto_tsquery('simple'::regconfig, $3))
+                    OR (NOT $4 AND (message ILIKE '%' || $3 || '%'
+                        OR context::text ILIKE '%' || $3 || '%'))
+               ))
+               AND ($5::text IS NULL OR actor = $5)
+               AND ($6::text IS NULL OR actor_ip = $6)
+               AND ($7::text IS NULL OR source_id = $7)
+               AND ($8::text IS NULL OR request_id = $8)
+               AND ($9::jsonb IS NULL OR context @> $9)
+               AND ($10::bigint IS NULL OR created_at >= $10)
+               AND ($11::bigint IS NULL OR created_at <= $11)
+             ORDER BY id {order} LIMIT $12"
+        );
+        let rows = sqlx::query(&sql)
+            .bind(&filter.sources)
+            .bind(&filter.levels)
+            .bind(&filter.query)
+            .bind(filter.full_text)
+            .bind(&filter.actor)
+            .bind(&filter.actor_ip)
+            .bind(&filter.source_id)
+            .bind(&filter.request_id)
+            .bind(&filter.context)
+            .bind(since)
+            .bind(until)
+            .bind(limit as i64)
+            .fetch_all(&self.pool)
+            .await?;
+        rows.iter().map(decode_journal_entry).collect()
+    }
+
+    pub async fn journal_archive_counts(
+        &self,
+    ) -> Result<(std::collections::BTreeMap<String, u64>, u64), StoreError> {
+        let rows =
+            sqlx::query("SELECT source, COUNT(*) AS count FROM journal_archive GROUP BY source")
+                .fetch_all(&self.pool)
+                .await?;
+        let mut counts = std::collections::BTreeMap::new();
+        for row in rows {
+            let source: String = row.try_get("source")?;
+            let count: i64 = row.try_get("count")?;
+            counts.insert(
+                source,
+                u64::try_from(count).map_err(|_| StoreError::Corrupt("negative archive count"))?,
+            );
+        }
+        let errors: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM journal_archive WHERE level = 'error'")
+                .fetch_one(&self.pool)
+                .await?;
+        Ok((
+            counts,
+            u64::try_from(errors).map_err(|_| StoreError::Corrupt("negative archive count"))?,
+        ))
+    }
+
+    pub async fn claim_alert(
+        &self,
+        rule: &str,
+        now: u64,
+        cooldown_secs: u64,
+    ) -> Result<bool, StoreError> {
+        let cooldown = i64::try_from(cooldown_secs)
+            .map_err(|_| StoreError::Corrupt("alert cooldown overflow"))?;
+        let row = sqlx::query(
+            "INSERT INTO alert_state (rule, last_fired_at, status)
+             VALUES ($1, $2, 'firing')
+             ON CONFLICT (rule) DO UPDATE SET
+                last_fired_at = EXCLUDED.last_fired_at,
+                status = 'firing'
+             WHERE alert_state.last_fired_at <= $2 - $3
+             RETURNING rule",
+        )
+        .bind(rule)
+        .bind(now_i64(now)?)
+        .bind(cooldown)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.is_some())
+    }
+
+    pub async fn acknowledge_alert(
+        &self,
+        rule: &str,
+        actor: &str,
+        now: u64,
+    ) -> Result<bool, StoreError> {
+        let result = sqlx::query(
+            "UPDATE alert_state
+             SET status = 'acknowledged', acknowledged_at = $2, acknowledged_by = $3
+             WHERE rule = $1",
+        )
+        .bind(rule)
+        .bind(now_i64(now)?)
+        .bind(actor)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    pub async fn list_alert_states(&self) -> Result<Vec<AlertState>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT rule, last_fired_at, status, acknowledged_at, acknowledged_by
+             FROM alert_state ORDER BY last_fired_at DESC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                let last_fired_at: i64 = row.try_get("last_fired_at")?;
+                let acknowledged_at: Option<i64> = row.try_get("acknowledged_at")?;
+                Ok(AlertState {
+                    rule: row.try_get("rule")?,
+                    last_fired_at: u64_from_i64(last_fired_at)?,
+                    status: row.try_get("status")?,
+                    acknowledged_at: acknowledged_at.map(u64_from_i64).transpose()?,
+                    acknowledged_by: row.try_get("acknowledged_by")?,
+                })
+            })
+            .collect()
+    }
+
     /// Move rows older than `retention_days` to `journal_archive`, then delete
     /// them from the hot table. Returns the number of archived rows.
     pub async fn prune_journal(&self, retention_days: u64, now: u64) -> Result<u64, StoreError> {
+        self.prune_journal_with_limit(retention_days, 0, now).await
+    }
+
+    pub async fn prune_journal_with_limit(
+        &self,
+        retention_days: u64,
+        max_rows: u64,
+        now: u64,
+    ) -> Result<u64, StoreError> {
         let cutoff = now.saturating_sub(retention_days.saturating_mul(86_400));
         let mut tx = self.pool.begin().await?;
         sqlx::query("SELECT set_config('sheed.journal_maintenance', 'on', true)")
@@ -1440,39 +2112,166 @@ impl PgStore {
             .bind(now_i64(cutoff)?)
             .execute(&mut *tx)
             .await?;
+        sqlx::query("DELETE FROM idempotency_keys WHERE created_at < $1")
+            .bind(now_i64(cutoff)?)
+            .execute(&mut *tx)
+            .await?;
+        let mut archived = deleted.rows_affected();
+        if max_rows > 0 {
+            let cutoff_id: Option<i64> =
+                sqlx::query_scalar("SELECT id FROM journal ORDER BY id DESC OFFSET $1 LIMIT 1")
+                    .bind(i64::try_from(max_rows).unwrap_or(i64::MAX))
+                    .fetch_optional(&mut *tx)
+                    .await?;
+            if let Some(cutoff_id) = cutoff_id {
+                sqlx::query(
+                    "INSERT INTO journal_archive (
+                         id, source, source_id, level, message, context, actor, request_id,
+                         actor_ip, user_agent, auth_method, client_type, client_version,
+                         status, duration_ms, error_code, prev_hash, entry_hash,
+                         created_at, archived_at
+                     )
+                     SELECT id, source, source_id, level, message, context, actor, request_id,
+                            actor_ip, user_agent, auth_method, client_type, client_version,
+                            status, duration_ms, error_code, prev_hash, entry_hash,
+                            created_at, $2
+                     FROM journal WHERE id <= $1",
+                )
+                .bind(cutoff_id)
+                .bind(now_i64(now)?)
+                .execute(&mut *tx)
+                .await?;
+                let removed = sqlx::query("DELETE FROM journal WHERE id <= $1")
+                    .bind(cutoff_id)
+                    .execute(&mut *tx)
+                    .await?;
+                archived += removed.rows_affected();
+            }
+        }
+        tx.commit().await?;
+        Ok(archived)
+    }
+
+    pub async fn prune_journal_source(
+        &self,
+        source: &str,
+        retention_days: u64,
+        now: u64,
+    ) -> Result<u64, StoreError> {
+        let cutoff = now.saturating_sub(retention_days.saturating_mul(86_400));
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SELECT set_config('sheed.journal_maintenance', 'on', true)")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            "INSERT INTO journal_archive (
+                 id, source, source_id, level, message, context, actor, request_id,
+                 actor_ip, user_agent, auth_method, client_type, client_version,
+                 status, duration_ms, error_code, prev_hash, entry_hash,
+                 created_at, archived_at
+             )
+             SELECT id, source, source_id, level, message, context, actor, request_id,
+                    actor_ip, user_agent, auth_method, client_type, client_version,
+                    status, duration_ms, error_code, prev_hash, entry_hash,
+                    created_at, $3
+             FROM journal WHERE source = $1 AND created_at < $2",
+        )
+        .bind(source)
+        .bind(now_i64(cutoff)?)
+        .bind(now_i64(now)?)
+        .execute(&mut *tx)
+        .await?;
+        let deleted = sqlx::query("DELETE FROM journal WHERE source = $1 AND created_at < $2")
+            .bind(source)
+            .bind(now_i64(cutoff)?)
+            .execute(&mut *tx)
+            .await?;
         tx.commit().await?;
         Ok(deleted.rows_affected())
     }
 
     /// Recompute the hash chain and return `(checked, first_broken_id)`.
     pub async fn verify_journal_chain(&self) -> Result<(u64, Option<u64>), StoreError> {
-        let rows = sqlx::query(
+        let mut checked = 0u64;
+        let mut cursor = None;
+        let mut after_hash: Option<String> = None;
+        loop {
+            let batch = self
+                .verify_journal_batch(false, cursor, after_hash.as_deref(), 1000)
+                .await?;
+            checked += batch.checked;
+            if let Some(broken) = batch.first_broken_id {
+                return Ok((checked, Some(broken)));
+            }
+            match batch.next_cursor {
+                Some(next) => {
+                    cursor = Some(next);
+                    after_hash = batch.last_hash;
+                }
+                None => break,
+            }
+        }
+        Ok((checked, None))
+    }
+
+    pub async fn verify_journal_batch(
+        &self,
+        include_archive: bool,
+        cursor: Option<u64>,
+        after_hash: Option<&str>,
+        limit: usize,
+    ) -> Result<JournalVerification, StoreError> {
+        let limit = limit.clamp(1, 10_000);
+        let cursor_i64 = cursor.map(id_i64).transpose()?;
+        let mut entries = sqlx::query(
             "SELECT id, source, source_id, level, message, context, actor,
                     request_id, actor_ip, user_agent, auth_method, client_type,
                     client_version, status, duration_ms, error_code, prev_hash,
-                    entry_hash, created_at
-             FROM journal WHERE entry_hash IS NOT NULL ORDER BY id",
+                    entry_hash, hash_version, created_at
+             FROM journal
+             WHERE entry_hash IS NOT NULL
+               AND ($1::bigint IS NULL OR id > $1)
+             ORDER BY id LIMIT $2",
         )
+        .bind(cursor_i64)
+        .bind((limit + 1) as i64)
         .fetch_all(&self.pool)
-        .await?;
-        let mut checked = 0u64;
-        let mut previous: Option<String> = None;
-        if let Some(first) = rows.first() {
-            let first_entry = decode_journal_entry(first)?;
-            if let Some(prev) = first_entry.prev_hash {
-                let archived: bool = sqlx::query_scalar(
-                    "SELECT EXISTS(SELECT 1 FROM journal_archive WHERE entry_hash = $1)",
-                )
-                .bind(&prev)
-                .fetch_one(&self.pool)
-                .await?;
-                if archived {
-                    previous = Some(prev);
-                }
-            }
+        .await?
+        .iter()
+        .map(decode_journal_entry)
+        .collect::<Result<Vec<_>, _>>()?;
+        if include_archive {
+            let archive = sqlx::query(
+                "SELECT id, source, source_id, level, message, context, actor,
+                        request_id, actor_ip, user_agent, auth_method, client_type,
+                        client_version, status, duration_ms, error_code, prev_hash,
+                        entry_hash, hash_version, created_at
+                 FROM journal_archive
+                 WHERE entry_hash IS NOT NULL
+                   AND ($1::bigint IS NULL OR id > $1)
+                 ORDER BY id LIMIT $2",
+            )
+            .bind(cursor_i64)
+            .bind((limit + 1) as i64)
+            .fetch_all(&self.pool)
+            .await?
+            .iter()
+            .map(decode_journal_entry)
+            .collect::<Result<Vec<_>, _>>()?;
+            entries.extend(archive);
         }
-        for row in &rows {
-            let entry = decode_journal_entry(row)?;
+        entries.sort_by_key(|entry| entry.id);
+        entries.dedup_by_key(|entry| entry.id);
+        let next_cursor = if entries.len() > limit {
+            entries.truncate(limit);
+            entries.last().map(|entry| entry.id)
+        } else {
+            None
+        };
+
+        let mut checked = 0u64;
+        let mut previous = after_hash.map(str::to_owned);
+        for (index, entry) in entries.iter().enumerate() {
             let append = JournalAppend {
                 source: entry.source.clone(),
                 source_id: entry.source_id.clone(),
@@ -1489,17 +2288,36 @@ impl PgStore {
                 status: entry.status.clone(),
                 duration_ms: entry.duration_ms,
                 error_code: entry.error_code.clone(),
+                hash_version: entry.hash_version,
                 created_at: entry.created_at,
             };
-            let expected = journal_hash(previous.as_deref(), &append);
-            if entry.prev_hash != previous || entry.entry_hash.as_deref() != Some(expected.as_str())
-            {
-                return Ok((checked, Some(entry.id)));
+            let expected = journal_hash(entry.prev_hash.as_deref(), &append, entry.hash_version);
+            let alternate = journal_hash(
+                entry.prev_hash.as_deref(),
+                &append,
+                if entry.hash_version == 1 { 2 } else { 1 },
+            );
+            let link_ok = index == 0 && previous.is_none()
+                || entry.prev_hash.as_deref() == previous.as_deref();
+            let hash_ok = entry.entry_hash.as_deref() == Some(expected.as_str())
+                || entry.entry_hash.as_deref() == Some(alternate.as_str());
+            if !link_ok || !hash_ok {
+                return Ok(JournalVerification {
+                    checked,
+                    first_broken_id: Some(entry.id),
+                    next_cursor: None,
+                    last_hash: previous,
+                });
             }
             previous = entry.entry_hash.clone();
             checked += 1;
         }
-        Ok((checked, None))
+        Ok(JournalVerification {
+            checked,
+            first_broken_id: None,
+            next_cursor,
+            last_hash: previous,
+        })
     }
 
     pub async fn journal_failures_since(
@@ -1516,6 +2334,16 @@ impl PgStore {
         .fetch_one(&self.pool)
         .await?;
         u64::try_from(count).map_err(|_| StoreError::Corrupt("negative journal count"))
+    }
+
+    pub async fn oldest_pending_job_age(&self, now: u64) -> Result<Option<u64>, StoreError> {
+        let oldest: Option<i64> =
+            sqlx::query_scalar("SELECT MIN(created_at) FROM jobs WHERE status = 'pending'")
+                .fetch_one(&self.pool)
+                .await?;
+        Ok(oldest
+            .and_then(|value| u64::try_from(value).ok())
+            .map(|value| now.saturating_sub(value)))
     }
 
     pub async fn failed_jobs_since(&self, since: u64) -> Result<u64, StoreError> {
@@ -2368,6 +3196,7 @@ fn decode_journal_entry(row: &PgRow) -> Result<JournalEntry, StoreError> {
     let error_code: Option<String> = row.try_get("error_code")?;
     let prev_hash: Option<String> = row.try_get("prev_hash")?;
     let entry_hash: Option<String> = row.try_get("entry_hash")?;
+    let hash_version: i32 = row.try_get("hash_version")?;
     let created_at: i64 = row.try_get("created_at")?;
     Ok(JournalEntry {
         id: u64_from_i64(id)?,
@@ -2388,6 +3217,7 @@ fn decode_journal_entry(row: &PgRow) -> Result<JournalEntry, StoreError> {
         error_code,
         prev_hash,
         entry_hash,
+        hash_version,
         created_at: u64_from_i64(created_at)?,
     })
 }
@@ -2434,26 +3264,46 @@ fn canonical_value(value: &serde_json::Value) -> serde_json::Value {
     }
 }
 
-fn journal_hash(prev: Option<&str>, entry: &JournalAppend) -> String {
-    let payload = serde_json::json!([
-        prev,
-        entry.source,
-        entry.source_id,
-        entry.level,
-        entry.message,
-        entry.context.as_ref().map(canonical_value),
-        entry.actor,
-        entry.request_id,
-        entry.actor_ip,
-        entry.user_agent,
-        entry.auth_method,
-        entry.client_type,
-        entry.client_version,
-        entry.status,
-        entry.duration_ms,
-        entry.error_code,
-        entry.created_at,
-    ]);
+fn journal_hash(prev: Option<&str>, entry: &JournalAppend, version: i32) -> String {
+    let payload = if version <= 1 {
+        serde_json::json!([
+            prev,
+            entry.source,
+            entry.source_id,
+            entry.level,
+            entry.message,
+            entry.context.as_ref().map(canonical_value),
+            entry.actor,
+            entry.request_id,
+            entry.actor_ip,
+            entry.user_agent,
+            entry.auth_method,
+            entry.status,
+            entry.duration_ms,
+            entry.error_code,
+            entry.created_at,
+        ])
+    } else {
+        serde_json::json!([
+            prev,
+            entry.source,
+            entry.source_id,
+            entry.level,
+            entry.message,
+            entry.context.as_ref().map(canonical_value),
+            entry.actor,
+            entry.request_id,
+            entry.actor_ip,
+            entry.user_agent,
+            entry.auth_method,
+            entry.client_type,
+            entry.client_version,
+            entry.status,
+            entry.duration_ms,
+            entry.error_code,
+            entry.created_at,
+        ])
+    };
     let mut hasher = Sha256::new();
     hasher.update(payload.to_string().as_bytes());
     hex::encode(hasher.finalize())
@@ -2472,17 +3322,18 @@ async fn insert_journal_entry(
     .fetch_optional(&mut **tx)
     .await?
     .flatten();
-    let entry_hash = journal_hash(prev.as_deref(), entry);
+    let entry_hash = journal_hash(prev.as_deref(), entry, 2);
     let row = sqlx::query(
         "INSERT INTO journal (
              source, source_id, level, message, context, actor, request_id,
              actor_ip, user_agent, auth_method, client_type, client_version,
-             status, duration_ms, error_code, prev_hash, entry_hash, created_at
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
+             status, duration_ms, error_code, prev_hash, entry_hash,
+             hash_version, created_at
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
          RETURNING id, source, source_id, level, message, context, actor,
                    request_id, actor_ip, user_agent, auth_method, client_type,
                    client_version, status, duration_ms, error_code, prev_hash,
-                   entry_hash, created_at",
+                   entry_hash, hash_version, created_at",
     )
     .bind(&entry.source)
     .bind(&entry.source_id)
@@ -2507,6 +3358,7 @@ async fn insert_journal_entry(
     .bind(&entry.error_code)
     .bind(&prev)
     .bind(&entry_hash)
+    .bind(2i32)
     .bind(now_i64(entry.created_at)?)
     .fetch_one(&mut **tx)
     .await?;

@@ -209,11 +209,15 @@ Infrastructure identifiers (`node_id`) are machine-appointed ULIDs: 26-character
 | `jobs.list` | `system.read` | `status`, `limit` (default 50, 1–200), `cursor` | Newest-first jobs plus pending/applied/failed counts. Safe. |
 | `jobs.get` | `system.read` | `job_id` | Job payload, result, timestamps, ordered log entries, and the request trace (`system`/`node` journal rows sharing the job request id). Safe. |
 | `jobs.replay` | `system.write` | `job_id` | Resets an applied or failed job to pending and runs it again. |
-| `journal.list` | `audit.read` | `source`, `level`, `query`, `actor`, `request_id`, `since`, `until`, `limit` (default 100, 1–500), `cursor` | Unified action/job/schedule/backup/system/security/node/alert journal with counts. Safe. |
-| `journal.export` | `audit.read` | `format` (`jsonl`/`csv`), filters, `limit` (default 1000, 1–10000) | Downloadable journal export. Safe. |
-| `journal.verify` | `audit.read` | — | Recompute the tamper-evident hash chain. Safe. |
-| `journal.prune` | `system.write` | `retention_days` (default 30) | Archive and delete old entries. |
-| `alerts.list` | `audit.read` | `limit` | Recent alert entries. Safe. |
+| `journal.list` | `audit.read` | `source`/`sources`, `level`/`levels`, `query`, `full_text`, `actor`, `actor_ip`, `source_id`, `request_id`, `context`, `since`, `until`, `sort`, `limit` (default 100, 1–500), `cursor` | Unified journal with structured filters, full-text search, counts, and a next cursor. Safe, and audited when `audit_read` is set. |
+| `journal.archive` | `audit.read` | Same filters as `journal.list` | Browse archived entries and archive counts. Safe. |
+| `journal.export` | `audit.read` | `format` (`jsonl`/`csv`), `scope` (`hot`/`archive`/`all`), filters, `ids`, `limit` | Downloadable journal export, including selected entries. Safe. |
+| `journal.verify` | `audit.read` | `include_archive`, `limit` (batch), `cursor`, `after_hash` | Verify the hash chain incrementally and report progress. Safe. |
+| `journal.checkpoint` | `system.write` | — | Sign the current chain head (HMAC-SHA256). |
+| `journal.checkpoints` | `audit.read` | `limit` | List signed checkpoints. Safe. |
+| `journal.prune` | `system.write` | `retention_days`, `max_rows` | Archive and delete old entries. |
+| `alerts.list` | `audit.read` | `limit` | Alert state and recent alert entries. Safe. |
+| `alerts.ack` | `system.write` | `rule` | Acknowledge an alert rule. |
 | `system.backup` | `system.write` | `label` | Run `pg_dump` into `SHEED_BACKUP_DIR` and journal the result. |
 | `subscriptions.list` | `subscriptions.read` | `query`, `limit` (default 50, 1–1000), `cursor` | Search by id and keyset-paginate. Returns `subscriptions`, `total`, and `next_cursor`. Safe. |
 | `subscriptions.get` | `subscriptions.read` | `subscription_id` | Full persisted snapshot plus summary. Safe. |
@@ -426,6 +430,13 @@ log table also shows the client type/version per entry.
 Node diagnostics are written as JSON Lines to `<instance>/logs/node.jsonl` and
 forwarded to the master as `NodeLog` control messages, which the master writes
 with `source = 'node'`.
+
+### 4.7 Idempotency
+
+Mutating actions accept an `Idempotency-Key` header (up to 128 characters).
+The first request executes and caches its response or error. A retry with the
+same key returns the cached result. Reusing a key for a different action returns
+`409`. Keys are pruned with the journal retention window.
 
 ---
 
