@@ -103,12 +103,18 @@ fn arb_message() -> impl Strategy<Value = Message> {
                     })
                 }
             ),
-        any::<u64>().prop_map(|subscription_id| { Message::Assign(Assign { subscription_id }) }),
+        any::<u64>().prop_map(|subscription_id| {
+            Message::Assign(Assign {
+                subscription_id,
+                request_id: None,
+            })
+        }),
         Just(Message::AssignmentsComplete),
         (any::<u64>(), arb_reason()).prop_map(|(subscription_id, reason)| {
             Message::Unassign(Unassign {
                 subscription_id,
                 reason,
+                request_id: None,
             })
         }),
         (
@@ -128,6 +134,7 @@ fn arb_message() -> impl Strategy<Value = Message> {
                         remaining_bytes,
                         acked_report_seq,
                         enabled,
+                        request_id: None,
                     })
                 }
             ),

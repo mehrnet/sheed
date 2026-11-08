@@ -19,7 +19,7 @@ WireGuard/VLESS credentials or user traffic.
   the connection to a `node_id`. That layer is not part of this crate yet.
 * `NodeId` is a machine-appointed ULID (26 Crockford Base32 characters), not a
   human-chosen integer. Node and panel ids are never numeric.
-* Messages are versioned by `Hello`/`Welcome` (`PROTOCOL_VERSION = 5`). An
+* Messages are versioned by `Hello`/`Welcome` (`PROTOCOL_VERSION = 6`). An
   incompatible schema change bumps the version.
 
 ---
@@ -49,11 +49,11 @@ cancel a partially-read frame.
 |---|---|---|
 | `Hello` | node → master | Protocol version, node id, connection epoch, software version, and the per-node auth token. |
 | `Welcome` | master → node | Accepts the session, echoes the epoch, sets report/heartbeat intervals and master time. |
-| `Assign` | master → node | The node now meters this subscription. Followed by a `Snapshot`. |
+| `Assign` | master → node | The node now meters this subscription. Followed by a `Snapshot`. Carries the originating `request_id` when the assignment came from an admin action. |
 | `AssignmentsComplete` | master → node | End of the initial assignment replay; remove any local subscription that was not re-assigned. |
-| `Unassign` | master → node | Stop metering; the data-plane adapter should tear down. |
+| `Unassign` | master → node | Stop metering; the data-plane adapter should tear down. Carries the originating `request_id` when known. |
 | `Drain` | master → node | The process is being replaced. Flush usage, keep the data plane, reconnect with jitter. |
-| `Snapshot` | master → node | Authoritative remaining bytes, version, per-node ack, enabled flag. |
+| `Snapshot` | master → node | Authoritative remaining bytes, version, per-node ack, enabled flag, and the originating `request_id` when known. |
 | `Report` | node → master | Batched `(subscription, seq, bytes)` usage. |
 | `Heartbeat` | node → master | Liveness + epoch. |
 | `HeartbeatAck` | master → node | Echoes the nonce and master time. |

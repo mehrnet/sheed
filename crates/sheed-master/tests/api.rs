@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use sheed_api::Manifest;
 use sheed_master::api::router;
 use sheed_master::{ApiState, server::LifecycleState};
-use sheed_store::PgStore;
+use sheed_store::{JournalAppend, PgStore};
 use tokio::sync::watch;
 use tower::ServiceExt;
 
@@ -1055,4 +1055,68 @@ async fn journal_audit_attribution_chain_export_and_metrics(pool: sqlx::PgPool) 
     assert!(text.contains("sheed_up 1"));
     assert!(text.contains("sheed_journal_entries{source=\"security\"}"));
     assert!(text.contains("sheed_actions_total{outcome=\"completed\"}"));
+}
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn jobs_get_returns_the_request_trace(pool: sqlx::PgPool) {
+    let app = router(state(pool.clone()));
+    let token = seed_owner(&pool).await;
+    let store = PgStore::from_pool(pool.clone());
+
+    let response = app
+        .clone()
+        .oneshot(
+            request("POST", "/api/v1/actions/nodes.provision")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::from(
+                    json!({
+                        "node_id": NODE_ID,
+                        "token": "node-secret",
+                        "cert_fingerprint": "00".repeat(32),
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let response = app
+        .clone()
+        .oneshot(
+            request("POST", "/api/v1/actions/nodes.sync")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header("x-request-id", "trace-request-1")
+                .body(Body::from(json!({ "node_id": NODE_ID }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let value = body(response).await;
+    let job_id = value["job"]["job_id"].as_u64().unwrap();
+    assert_eq!(value["job"]["request_id"], "trace-request-1");
+
+    let mut entry = JournalAppend::new("system", "info", "Control dispatch", 1_800_000_001);
+    entry.source_id = Some(NODE_ID.to_owned());
+    entry.request_id = Some("trace-request-1".into());
+    entry.status = Some("success".into());
+    entry.context = Some(json!({
+        "kind": "sync",
+        "node_id": NODE_ID,
+        "request_id": "trace-request-1",
+    }));
+    store.append_journal(entry).await.unwrap();
+
+    let (status, value) = action(&app, &token, "jobs.get", json!({ "job_id": job_id })).await;
+    assert_eq!(status, StatusCode::OK);
+    let trace = value["trace"].as_array().unwrap();
+    assert!(trace.iter().any(|entry| {
+        entry["message"] == "Control dispatch"
+            && entry["request_id"] == "trace-request-1"
+            && entry["source"] == "system"
+    }));
 }

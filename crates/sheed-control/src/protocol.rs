@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 /// Current protocol version. Bump this whenever the message schema changes
 /// incompatibly.
-pub const PROTOCOL_VERSION: u16 = 5;
+pub const PROTOCOL_VERSION: u16 = 6;
 
 /// Hard upper bound on one encoded frame.
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
@@ -121,12 +121,15 @@ pub struct Welcome {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Assign {
     pub subscription_id: SubscriptionId,
+    /// Originating request id when this assignment came from an admin action.
+    pub request_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Unassign {
     pub subscription_id: SubscriptionId,
     pub reason: UnassignReason,
+    pub request_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -154,6 +157,8 @@ pub struct Snapshot {
     /// Whether a package is currently eligible. `remaining_bytes == 0`
     /// already blocks traffic; this is for UI/diagnostics.
     pub enabled: bool,
+    /// Originating request id when this snapshot came from an admin action.
+    pub request_id: Option<String>,
 }
 
 /// A batch of usage reports. One entry per subscription (or several strictly
@@ -248,6 +253,34 @@ impl Message {
             Message::NodeLog(batch) if batch.entries.len() > MAX_LOG_ENTRIES_PER_MESSAGE => {
                 Err(ProtocolError::InvalidMessage("too many node log entries"))
             }
+            Message::Assign(assign)
+                if assign
+                    .request_id
+                    .as_ref()
+                    .is_some_and(|id| id.len() > MAX_STRING_BYTES) =>
+            {
+                Err(ProtocolError::InvalidMessage("assign request id too long"))
+            }
+            Message::Unassign(unassign)
+                if unassign
+                    .request_id
+                    .as_ref()
+                    .is_some_and(|id| id.len() > MAX_STRING_BYTES) =>
+            {
+                Err(ProtocolError::InvalidMessage(
+                    "unassign request id too long",
+                ))
+            }
+            Message::Snapshot(snapshot)
+                if snapshot
+                    .request_id
+                    .as_ref()
+                    .is_some_and(|id| id.len() > MAX_STRING_BYTES) =>
+            {
+                Err(ProtocolError::InvalidMessage(
+                    "snapshot request id too long",
+                ))
+            }
             Message::NodeLog(batch)
                 if batch.entries.iter().any(|entry| {
                     entry.level.len() > MAX_STRING_BYTES
@@ -332,6 +365,7 @@ mod tests {
             remaining_bytes: 1 << 30,
             acked_report_seq: 9,
             enabled: true,
+            request_id: None,
         })
     }
 
@@ -350,11 +384,13 @@ mod tests {
             }),
             Message::Assign(Assign {
                 subscription_id: 42,
+                request_id: None,
             }),
             Message::AssignmentsComplete,
             Message::Unassign(Unassign {
                 subscription_id: 42,
                 reason: UnassignReason::Expired,
+                request_id: None,
             }),
             Message::Report(Report {
                 epoch: 11,

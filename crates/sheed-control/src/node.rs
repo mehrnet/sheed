@@ -58,6 +58,9 @@ impl ThrottleSink for NoopSink {
 pub trait LogSink {
     /// Drain buffered entries. The runtime sends them as one `NodeLog` message.
     fn drain(&mut self) -> Vec<NodeLogEntry>;
+
+    /// Record one entry. The default implementation drops it.
+    fn record(&mut self, _entry: NodeLogEntry) {}
 }
 
 #[derive(Debug, Default)]
@@ -147,6 +150,8 @@ struct SubscriptionRuntime {
     applied_rate_bps: u64,
     /// Confirmed by the current assignment-sync generation.
     confirmed: bool,
+    /// Request id from the most recent Assign or Snapshot for this subscription.
+    request_id: Option<String>,
 }
 
 /// One node's control session and local soft-accounting state.
@@ -482,6 +487,13 @@ impl NodeSession {
         Ok(())
     }
 
+    /// Request id attached to the latest Assign/Snapshot for a subscription.
+    pub fn request_id_for(&self, subscription_id: SubscriptionId) -> Option<&str> {
+        self.subscriptions
+            .get(&subscription_id)
+            .and_then(|runtime| runtime.request_id.as_deref())
+    }
+
     fn on_assign<M: Meter, S: ThrottleSink>(
         &mut self,
         assign: Assign,
@@ -490,6 +502,7 @@ impl NodeSession {
     ) {
         if let Some(runtime) = self.subscriptions.get_mut(&assign.subscription_id) {
             runtime.confirmed = true;
+            runtime.request_id = assign.request_id;
             return;
         }
         let baseline = meter.sample(assign.subscription_id);
@@ -505,6 +518,7 @@ impl NodeSession {
                 enabled: false,
                 applied_rate_bps: 0,
                 confirmed: true,
+                request_id: assign.request_id,
             },
         );
         sink.apply(assign.subscription_id, 0, false);
@@ -562,6 +576,7 @@ impl NodeSession {
             return Ok(());
         }
         runtime.enabled = snapshot.enabled;
+        runtime.request_id = snapshot.request_id;
         let rate = if runtime.enabled {
             self.config
                 .throttle_policy
@@ -767,7 +782,10 @@ mod tests_support {
     }
 
     pub(super) fn assign(subscription_id: SubscriptionId) -> Message {
-        Message::Assign(Assign { subscription_id })
+        Message::Assign(Assign {
+            subscription_id,
+            request_id: None,
+        })
     }
 
     pub(super) fn snapshot(
@@ -785,6 +803,7 @@ mod tests_support {
             remaining_bytes,
             acked_report_seq,
             enabled,
+            request_id: None,
         })
     }
 
@@ -952,6 +971,7 @@ mod tests {
                 Message::Unassign(Unassign {
                     subscription_id: SUB,
                     reason: UnassignReason::Expired,
+                    request_id: None,
                 }),
                 0,
                 &mut meter,
@@ -1243,5 +1263,50 @@ mod assignment_sync_tests {
             .unwrap();
         assert_eq!(session.assignment_count(), before);
         assert!(session.registered());
+    }
+}
+
+#[cfg(test)]
+mod request_trace_tests {
+    use super::tests_support::*;
+    use super::*;
+
+    #[test]
+    fn tracks_request_ids_from_assign_and_snapshot() {
+        let mut session = NodeSession::new(config(), 1).unwrap();
+        let mut meter = FakeMeter::default();
+        let mut sink = FakeSink::default();
+        session
+            .on_message(welcome(1), 0, &mut meter, &mut sink)
+            .unwrap();
+        session
+            .on_message(
+                Message::Assign(Assign {
+                    subscription_id: SUB,
+                    request_id: Some("req-assign".into()),
+                }),
+                0,
+                &mut meter,
+                &mut sink,
+            )
+            .unwrap();
+        assert_eq!(session.request_id_for(SUB), Some("req-assign"));
+        session
+            .on_message(
+                Message::Snapshot(Snapshot {
+                    subscription_id: SUB,
+                    epoch: 1,
+                    version: 1,
+                    remaining_bytes: 100,
+                    acked_report_seq: 0,
+                    enabled: true,
+                    request_id: Some("req-snapshot".into()),
+                }),
+                0,
+                &mut meter,
+                &mut sink,
+            )
+            .unwrap();
+        assert_eq!(session.request_id_for(SUB), Some("req-snapshot"));
     }
 }

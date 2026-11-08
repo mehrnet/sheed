@@ -170,6 +170,7 @@ mod tests {
             remaining_bytes: 123,
             acked_report_seq: 0,
             enabled: true,
+            request_id: None,
         });
         let (mut a, mut b) = tokio::io::duplex(4096);
         write_message(&mut a, &snapshot, 4096).await.unwrap();

@@ -684,3 +684,74 @@ async fn journal_chain_attribution_and_retention(pool: sqlx::PgPool) {
         .unwrap();
     assert!(archived >= 3);
 }
+
+#[sqlx::test]
+async fn assignment_and_sync_jobs_record_control_request_ids(pool: sqlx::PgPool) {
+    let store = PgStore::from_pool(pool);
+    let subscription = Subscription::new(1);
+    store
+        .save_subscription(&subscription, 1, NOW)
+        .await
+        .unwrap();
+    let node = nid(7);
+
+    store
+        .enqueue_job(
+            "assignment.set",
+            serde_json::json!({
+                "subscription_id": 1,
+                "node_ids": [node.to_string()],
+            }),
+            Some("root"),
+            Some("req-assign-1"),
+            NOW,
+        )
+        .await
+        .unwrap();
+    assert_eq!(store.process_jobs(NOW + 1).await.unwrap(), 1);
+    let requests = store.latest_assignment_requests(node, &[1]).await.unwrap();
+    assert_eq!(
+        requests.get(&1).cloned().flatten().as_deref(),
+        Some("req-assign-1")
+    );
+
+    store
+        .enqueue_job(
+            "assignment.set",
+            serde_json::json!({
+                "subscription_id": 1,
+                "node_ids": [],
+            }),
+            Some("root"),
+            Some("req-assign-2"),
+            NOW + 2,
+        )
+        .await
+        .unwrap();
+    assert_eq!(store.process_jobs(NOW + 3).await.unwrap(), 1);
+    let requests = store.latest_assignment_requests(node, &[1]).await.unwrap();
+    assert_eq!(
+        requests.get(&1).cloned().flatten().as_deref(),
+        Some("req-assign-2")
+    );
+
+    store
+        .enqueue_job(
+            "node.sync",
+            serde_json::json!({ "node_id": node.to_string() }),
+            Some("root"),
+            Some("req-sync-1"),
+            NOW + 4,
+        )
+        .await
+        .unwrap();
+    assert_eq!(store.process_jobs(NOW + 5).await.unwrap(), 1);
+    assert_eq!(
+        store
+            .latest_control_request(node, "sync")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("req-sync-1")
+    );
+}

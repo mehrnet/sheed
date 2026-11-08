@@ -207,7 +207,7 @@ Infrastructure identifiers (`node_id`) are machine-appointed ULIDs: 26-character
 |---|---|---|---|
 | `server.status` | `system.read` | — | Lifecycle, DB reachability, counts, version. Safe. |
 | `jobs.list` | `system.read` | `status`, `limit` (default 50, 1–200), `cursor` | Newest-first jobs plus pending/applied/failed counts. Safe. |
-| `jobs.get` | `system.read` | `job_id` | Job payload, result, timestamps, and ordered log entries. Safe. |
+| `jobs.get` | `system.read` | `job_id` | Job payload, result, timestamps, ordered log entries, and the request trace (`system`/`node` journal rows sharing the job request id). Safe. |
 | `jobs.replay` | `system.write` | `job_id` | Resets an applied or failed job to pending and runs it again. |
 | `journal.list` | `audit.read` | `source`, `level`, `query`, `actor`, `request_id`, `since`, `until`, `limit` (default 100, 1–500), `cursor` | Unified action/job/schedule/backup/system/security/node/alert journal with counts. Safe. |
 | `journal.export` | `audit.read` | `format` (`jsonl`/`csv`), filters, `limit` (default 1000, 1–10000) | Downloadable journal export. Safe. |
@@ -370,8 +370,12 @@ Sources:
 - `alert` — rule firings from the background alert evaluator.
 
 Every HTTP request gets an `x-request-id` (honoring an inbound header) and the
-response echoes it. Actions, previews, and security rows share the request id,
-so an operator can correlate one request through its journal entries and jobs.
+response echoes it. Actions, previews, security rows, jobs, assignment
+notifications, `Assign`/`Unassign`/`Snapshot` control messages, and node logs
+share the request id, so an operator can correlate one request through the
+journal, the job lifecycle, the control dispatch, and the node-side effect.
+`jobs.get` returns that trace as `trace`, and the lifecycle graph renders the
+control dispatch and node steps after the job steps.
 
 Journal rows are append-only at the database level: `UPDATE`/`DELETE` raise an
 exception unless the retention worker sets the transaction-local maintenance

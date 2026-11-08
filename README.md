@@ -70,8 +70,9 @@ the next decision boundary.
   pid/status file, and emits structured JSONL diagnostics that are forwarded to
   the master journal. Xray/WireGuard config projection and native usage meters
   are the next node layer.
-* The unified journal is the audit and observability plane: request IDs,
-  actor/IP/user-agent attribution, security/auth events, fleet/control events,
+* The unified journal is the audit and observability plane: request IDs that
+  follow an action through its job, `Assign`/`Snapshot` control messages, and
+  node logs; actor/IP/user-agent attribution; security/auth events; fleet/control events;
   schedule/backup/system producers, node log forwarding, alert rule firings, a
   tamper-evident hash chain with `journal.verify`, JSONL/CSV export, retention
   with archival, and a Prometheus `/metrics` endpoint.

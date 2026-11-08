@@ -377,6 +377,7 @@ impl MasterService {
                 "Node handshake rejected",
                 Some(hello.node_id.to_string()),
                 Some("protocol"),
+                None,
                 "denied",
                 serde_json::json!({
                     "reason": "unsupported protocol version",
@@ -423,6 +424,7 @@ impl MasterService {
                     "Node authentication failed",
                     Some(hello.node_id.to_string()),
                     Some("node-token"),
+                    None,
                     "failure",
                     serde_json::json!({
                         "reason": "token or certificate mismatch",
@@ -459,6 +461,7 @@ impl MasterService {
                     "warn",
                     "Node session replaced",
                     Some(hello.node_id.to_string()),
+                    None,
                     None,
                     "success",
                     serde_json::json!({ "old_connection": old_connection }),
@@ -500,6 +503,7 @@ impl MasterService {
             } else {
                 "insecure"
             }),
+            None,
             "success",
             serde_json::json!({
                 "epoch": hello.epoch,
@@ -530,11 +534,12 @@ impl MasterService {
                 connection_id,
                 Message::Assign(Assign {
                     subscription_id: item.id,
+                    request_id: None,
                 }),
             ));
             out.push((
                 connection_id,
-                Message::Snapshot(self.snapshot_for(&item, connection_id)),
+                Message::Snapshot(self.snapshot_for(&item, connection_id, None)),
             ));
         }
         out.push((connection_id, Message::AssignmentsComplete));
@@ -712,6 +717,7 @@ impl MasterService {
         message: &str,
         source_id: Option<String>,
         auth_method: Option<&str>,
+        request_id: Option<&str>,
         status: &str,
         context: serde_json::Value,
         now: u64,
@@ -719,6 +725,7 @@ impl MasterService {
         let mut entry = JournalAppend::new(source, level, message, now);
         entry.source_id = source_id;
         entry.auth_method = auth_method.map(str::to_owned);
+        entry.request_id = request_id.map(str::to_owned);
         entry.status = Some(status.to_owned());
         entry.context = Some(context);
         let _ = self.store.append_journal(entry).await;
@@ -746,14 +753,19 @@ impl MasterService {
             if self.sessions.contains_key(&connection_id) {
                 out.push((
                     connection_id,
-                    Message::Snapshot(self.snapshot_for(item, connection_id)),
+                    Message::Snapshot(self.snapshot_for(item, connection_id, None)),
                 ));
             }
         }
         Ok(out)
     }
 
-    fn snapshot_for(&self, item: &PersistedSubscription, connection_id: ConnectionId) -> Snapshot {
+    fn snapshot_for(
+        &self,
+        item: &PersistedSubscription,
+        connection_id: ConnectionId,
+        request_id: Option<&str>,
+    ) -> Snapshot {
         let session = self
             .sessions
             .get(&connection_id)
@@ -774,6 +786,7 @@ impl MasterService {
                 .copied()
                 .unwrap_or(0),
             enabled,
+            request_id: request_id.map(str::to_owned),
         }
     }
 
@@ -797,47 +810,99 @@ impl MasterService {
         let added: Vec<_> = latest.difference(&session.assignments).copied().collect();
         let removed: Vec<_> = session.assignments.difference(&latest).copied().collect();
 
-        if !added.is_empty() || !removed.is_empty() {
-            self.audit(
-                "system",
-                "info",
-                "Node assignments changed",
-                Some(node_id.to_string()),
-                None,
-                "success",
-                serde_json::json!({
-                    "added": added,
-                    "removed": removed,
-                    "total": latest.len(),
-                }),
-                self.last_now,
-            )
-            .await;
+        if added.is_empty() && removed.is_empty() {
+            return Ok(Vec::new());
         }
+
+        let mut changed = added.clone();
+        changed.extend(removed.iter().copied());
+        let requests = self
+            .store
+            .latest_assignment_requests(node_id, &changed)
+            .await?;
+
+        self.audit(
+            "system",
+            "info",
+            "Node assignments changed",
+            Some(node_id.to_string()),
+            None,
+            None,
+            "success",
+            serde_json::json!({
+                "added": added,
+                "removed": removed,
+                "total": latest.len(),
+            }),
+            self.last_now,
+        )
+        .await;
 
         let mut out = Vec::new();
         if !added.is_empty() {
             let subscriptions = self.store.load_subscriptions(&added).await?;
             for item in subscriptions {
+                let request_id = requests.get(&item.id).cloned().flatten();
+                self.audit(
+                    "system",
+                    "info",
+                    "Control dispatch",
+                    Some(node_id.to_string()),
+                    None,
+                    request_id.as_deref(),
+                    "success",
+                    serde_json::json!({
+                        "kind": "assign",
+                        "node_id": node_id.to_string(),
+                        "subscription_id": item.id,
+                        "request_id": request_id,
+                    }),
+                    self.last_now,
+                )
+                .await;
                 out.push((
                     connection_id,
                     Message::Assign(Assign {
                         subscription_id: item.id,
+                        request_id: request_id.clone(),
                     }),
                 ));
                 out.push((
                     connection_id,
-                    Message::Snapshot(self.snapshot_for(&item, connection_id)),
+                    Message::Snapshot(self.snapshot_for(
+                        &item,
+                        connection_id,
+                        request_id.as_deref(),
+                    )),
                 ));
             }
         }
         for subscription_id in removed {
+            let request_id = requests.get(&subscription_id).cloned().flatten();
+            self.audit(
+                "system",
+                "info",
+                "Control dispatch",
+                Some(node_id.to_string()),
+                None,
+                request_id.as_deref(),
+                "success",
+                serde_json::json!({
+                    "kind": "unassign",
+                    "node_id": node_id.to_string(),
+                    "subscription_id": subscription_id,
+                    "request_id": request_id,
+                }),
+                self.last_now,
+            )
+            .await;
             self.acks.remove(&(connection_id, subscription_id));
             out.push((
                 connection_id,
                 Message::Unassign(Unassign {
                     subscription_id,
                     reason: UnassignReason::Other,
+                    request_id,
                 }),
             ));
         }
@@ -871,14 +936,20 @@ impl MasterService {
             .collect();
         let ids: Vec<u64> = latest.iter().copied().collect();
         let subscriptions = self.store.load_subscriptions(&ids).await?;
+        let request_id = self.store.latest_control_request(node_id, "sync").await?;
         self.audit(
             "system",
             "info",
             "Node sync replayed",
             Some(node_id.to_string()),
             None,
+            request_id.as_deref(),
             "success",
-            serde_json::json!({ "assignments": latest.len() }),
+            serde_json::json!({
+                "assignments": latest.len(),
+                "node_id": node_id.to_string(),
+                "request_id": request_id,
+            }),
             self.last_now,
         )
         .await;
@@ -888,11 +959,12 @@ impl MasterService {
                 connection_id,
                 Message::Assign(Assign {
                     subscription_id: item.id,
+                    request_id: request_id.clone(),
                 }),
             ));
             out.push((
                 connection_id,
-                Message::Snapshot(self.snapshot_for(&item, connection_id)),
+                Message::Snapshot(self.snapshot_for(&item, connection_id, request_id.as_deref())),
             ));
         }
         for subscription_id in session.assignments.difference(&latest).copied() {
@@ -902,6 +974,7 @@ impl MasterService {
                 Message::Unassign(Unassign {
                     subscription_id,
                     reason: UnassignReason::Other,
+                    request_id: request_id.clone(),
                 }),
             ));
         }

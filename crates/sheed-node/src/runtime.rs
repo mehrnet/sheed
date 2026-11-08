@@ -113,19 +113,33 @@ impl LogBuffer {
     }
 
     fn log(&mut self, level: &str, message: impl Into<String>, context: serde_json::Value) {
-        let message = message.into();
+        self.record(NodeLogEntry {
+            level: level.to_owned(),
+            message: message.into(),
+            context: Some(context.to_string()),
+        });
+    }
+}
+
+impl LogSink for LogBuffer {
+    fn drain(&mut self) -> Vec<NodeLogEntry> {
+        let mut inner = self.inner.lock().expect("node log buffer poisoned");
+        std::mem::take(&mut inner.entries)
+    }
+
+    fn record(&mut self, entry: NodeLogEntry) {
+        let context = entry
+            .context
+            .as_ref()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok());
         let record = json!({
             "at": unix_time_ms(),
-            "level": level,
-            "message": message,
+            "level": &entry.level,
+            "message": &entry.message,
             "context": context,
         });
         let mut inner = self.inner.lock().expect("node log buffer poisoned");
-        inner.entries.push(NodeLogEntry {
-            level: level.to_owned(),
-            message: message.clone(),
-            context: Some(context.to_string()),
-        });
+        inner.entries.push(entry);
         if inner.entries.len() > 128 {
             inner.entries.remove(0);
         }
@@ -136,13 +150,6 @@ impl LogBuffer {
         {
             let _ = writeln!(file, "{record}");
         }
-    }
-}
-
-impl LogSink for LogBuffer {
-    fn drain(&mut self) -> Vec<NodeLogEntry> {
-        let mut inner = self.inner.lock().expect("node log buffer poisoned");
-        std::mem::take(&mut inner.entries)
     }
 }
 

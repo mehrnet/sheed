@@ -147,7 +147,7 @@ async fn a_report_is_durable_across_service_restart(pool: sqlx::PgPool) {
         .unwrap();
     assert!(out.iter().any(|(_, message)| matches!(
         message,
-        Message::Assign(Assign { subscription_id }) if *subscription_id == SUB
+        Message::Assign(Assign { subscription_id, .. }) if *subscription_id == SUB
     )));
 
     let out = service
@@ -462,4 +462,77 @@ async fn node_authentication_binds_certificate_and_token(pool: sqlx::PgPool) {
         message,
         Message::Error(error) if error.code == ErrorCode::Unauthorized
     )));
+}
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn assignments_carry_request_ids_to_control_messages_and_journal(pool: sqlx::PgPool) {
+    let mut service = make_service(pool.clone(), key());
+    service.insert_empty_subscription(SUB, T0).await.unwrap();
+
+    let conn = service.connect();
+    let out = service
+        .handle(conn, hello(node_a(), EPOCH_A), T0)
+        .await
+        .unwrap();
+    assert!(
+        out.iter()
+            .any(|(_, message)| matches!(message, Message::Welcome(_)))
+    );
+
+    let store = service.store().clone();
+    store
+        .enqueue_job(
+            "assignment.set",
+            serde_json::json!({
+                "subscription_id": SUB,
+                "node_ids": [node_a().to_string()],
+            }),
+            Some("root"),
+            Some("req-trace-1"),
+            T0 + 1,
+        )
+        .await
+        .unwrap();
+    assert_eq!(store.process_jobs(T0 + 2).await.unwrap(), 1);
+
+    let out = service
+        .handle_event(ServiceEvent::AssignmentsChanged(node_a()), T0 + 3)
+        .await
+        .unwrap();
+    let assign = out
+        .iter()
+        .find_map(|(_, message)| match message {
+            Message::Assign(assign) => Some(assign),
+            _ => None,
+        })
+        .expect("assign message");
+    assert_eq!(assign.request_id.as_deref(), Some("req-trace-1"));
+    let snapshot = out
+        .iter()
+        .find_map(|(_, message)| match message {
+            Message::Snapshot(snapshot) => Some(snapshot),
+            _ => None,
+        })
+        .expect("snapshot message");
+    assert_eq!(snapshot.request_id.as_deref(), Some("req-trace-1"));
+
+    let (entries, _) = store
+        .list_journal(
+            Some("system"),
+            None,
+            Some("Control dispatch"),
+            None,
+            Some("req-trace-1"),
+            None,
+            None,
+            20,
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(entries.iter().any(|entry| {
+        entry.message == "Control dispatch"
+            && entry.request_id.as_deref() == Some("req-trace-1")
+            && entry.source_id.as_deref() == Some(&node_a().to_string())
+    }));
 }

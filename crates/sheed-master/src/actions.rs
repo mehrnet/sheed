@@ -2467,9 +2467,33 @@ async fn get_job(state: &ApiState, input: &Map<String, Value>) -> Result<Value, 
         .map_err(store_error)?
         .ok_or_else(|| ActionError::not_found(format!("job {job_id} does not exist")))?;
     let logs = state.store.job_logs(job_id).await.map_err(store_error)?;
+    let trace = if let Some(request_id) = job.request_id.as_deref() {
+        let (entries, _) = state
+            .store
+            .list_journal(
+                None,
+                None,
+                None,
+                None,
+                Some(request_id),
+                None,
+                None,
+                200,
+                None,
+            )
+            .await
+            .map_err(store_error)?;
+        entries
+            .into_iter()
+            .filter(|entry| entry.source == "system" || entry.source == "node")
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
     Ok(json!({
         "job": job_json(&job),
         "logs": logs.iter().map(job_log_json).collect::<Vec<_>>(),
+        "trace": trace.iter().map(journal_entry_json).collect::<Vec<_>>(),
     }))
 }
 

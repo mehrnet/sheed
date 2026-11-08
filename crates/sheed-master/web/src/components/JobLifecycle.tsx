@@ -23,6 +23,7 @@ export function JobLifecycle(props: {
 }) {
   const [job, setJob] = createSignal<Job | null>(null);
   const [logs, setLogs] = createSignal<JobLog[]>([]);
+  const [trace, setTrace] = createSignal<JournalEntry[]>([]);
   const [error, setError] = createSignal<string | null>(null);
   const [loading, setLoading] = createSignal(true);
   const [replaying, setReplaying] = createSignal(false);
@@ -36,19 +37,25 @@ export function JobLifecycle(props: {
         currentJob.finished_at !== null
           ? Math.max(0, currentJob.finished_at - currentJob.created_at)
           : null;
+      const triggerMetrics: FlowMetric[] = [
+        { label: t("jobs.attempts"), value: num(currentJob.attempts) },
+        { label: t("jobs.replays"), value: num(currentJob.replay_count) },
+      ];
+      if (currentJob.request_id) {
+        triggerMetrics.push({
+          label: t("logs.requestId"),
+          value: shortId(currentJob.request_id),
+        });
+      } else if (total !== null) {
+        triggerMetrics.push({ label: t("flow.duration"), value: duration(total) });
+      }
       items.push({
         id: "trigger",
         title: currentJob.requested_by ?? t("flow.system"),
         subtitle: `${t("flow.trigger")} · ${tOr(`job.kind.${currentJob.kind}`, currentJob.kind)}`,
         status: "idle",
         at: currentJob.created_at,
-        metrics: [
-          { label: t("jobs.attempts"), value: num(currentJob.attempts) },
-          { label: t("jobs.replays"), value: num(currentJob.replay_count) },
-          ...(total !== null
-            ? [{ label: t("flow.duration"), value: duration(total) }]
-            : []),
-        ],
+        metrics: triggerMetrics,
         details: {
           kind: currentJob.kind,
           status: currentJob.status,
@@ -96,6 +103,42 @@ export function JobLifecycle(props: {
         row: 0,
       });
     }
+    const traceEntries = trace().slice(0, 20);
+    for (const [index, entry] of traceEntries.entries()) {
+      const context = asRecord(entry.context);
+      const kind = typeof context.kind === "string" ? context.kind : null;
+      const subscriptionId =
+        typeof context.subscription_id === "number" ? context.subscription_id : null;
+      const requestId = typeof context.request_id === "string" ? context.request_id : null;
+      const nodeId = typeof context.node_id === "string" ? context.node_id : null;
+      const metrics: FlowMetric[] = [];
+      if (kind) metrics.push({ label: t("flow.kind"), value: kind });
+      if (subscriptionId !== null) {
+        metrics.push({ label: t("subscription.title"), value: `#${subscriptionId}` });
+      }
+      if (requestId) {
+        metrics.push({ label: t("logs.requestId"), value: shortId(requestId) });
+      }
+      items.push({
+        id: `trace-${entry.log_id}`,
+        title: entry.message,
+        subtitle: nodeId
+          ? shortId(nodeId)
+          : tOr(`logs.source.${entry.source}`, entry.source),
+        status:
+          entry.status === "failure" || entry.level === "error"
+            ? "failed"
+            : entry.level === "warn"
+              ? "warning"
+              : "success",
+        at: entry.created_at,
+        details: context,
+        metrics: metrics.length > 0 ? metrics : undefined,
+        column: offset + entries.length + index,
+        row: 0,
+        icon: entry.source === "node" ? "server" : "route",
+      });
+    }
     return items;
   });
   const lifecycleEdges = createMemo<FlowEdge[]>(() => {
@@ -120,11 +163,13 @@ export function JobLifecycle(props: {
     setLoading(true);
     setError(null);
     try {
-      const response = await runAction<{ job: Job; logs: JobLog[] }>("jobs.get", {
-        job_id: props.jobId,
-      });
+      const response = await runAction<{ job: Job; logs: JobLog[]; trace?: JournalEntry[] }>(
+        "jobs.get",
+        { job_id: props.jobId },
+      );
       setJob(response.job);
       setLogs(response.logs);
+      setTrace(response.trace ?? []);
     } catch (cause) {
       setError(errorMessage(cause));
     } finally {
@@ -140,11 +185,14 @@ export function JobLifecycle(props: {
       showToast(t("jobs.replayed"), { duration: 2_500 });
       for (let attempt = 0; attempt < 20; attempt += 1) {
         await new Promise((resolve) => setTimeout(resolve, 250));
-        const response = await runAction<{ job: Job; logs: JobLog[] }>("jobs.get", {
-          job_id: props.jobId,
-        });
+        const response = await runAction<{
+          job: Job;
+          logs: JobLog[];
+          trace?: JournalEntry[];
+        }>("jobs.get", { job_id: props.jobId });
         setJob(response.job);
         setLogs(response.logs);
+        setTrace(response.trace ?? []);
         if (response.job.status !== "pending") break;
       }
       props.onReplayed();

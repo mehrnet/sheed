@@ -2533,6 +2533,7 @@ dependencies = [
  "postcard",
  "proptest",
  "serde",
+ "serde_json",
  "sheed-billing",
  "sheed-id",
  "thiserror",

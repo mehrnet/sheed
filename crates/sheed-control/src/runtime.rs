@@ -14,7 +14,9 @@ use tokio::time::MissedTickBehavior;
 
 use crate::frame::{read_message, write_message};
 use crate::node::{LogSink, Meter, NodeError, NodeSession, NoopLogSink, ThrottleSink};
-use crate::protocol::{MAX_LOG_ENTRIES_PER_MESSAGE, Message, NodeLogBatch, ProtocolError};
+use crate::protocol::{
+    MAX_LOG_ENTRIES_PER_MESSAGE, Message, NodeLogBatch, NodeLogEntry, ProtocolError,
+};
 
 /// Current Unix time in milliseconds.
 pub fn unix_time_ms() -> u64 {
@@ -95,6 +97,9 @@ where
             tokio::select! {
                 incoming = incoming_rx.recv() => match incoming {
                     Some(Ok(message)) => {
+                        if let Some(entry) = control_log_entry(&message) {
+                            logs.record(entry);
+                        }
                         let now_ms = unix_time_ms();
                         match session.on_message(message, now_ms, meter, sink) {
                             Ok(out) => {
@@ -131,6 +136,45 @@ where
 
     reader_task.abort();
     result
+}
+
+fn control_log_entry(message: &Message) -> Option<NodeLogEntry> {
+    let (level, text, context) = match message {
+        Message::Assign(assign) => (
+            "info",
+            "assignment received",
+            serde_json::json!({
+                "subscription_id": assign.subscription_id,
+                "request_id": assign.request_id,
+            }),
+        ),
+        Message::Unassign(unassign) => (
+            "info",
+            "unassignment received",
+            serde_json::json!({
+                "subscription_id": unassign.subscription_id,
+                "request_id": unassign.request_id,
+                "reason": format!("{:?}", unassign.reason),
+            }),
+        ),
+        Message::Snapshot(snapshot) => (
+            "debug",
+            "snapshot received",
+            serde_json::json!({
+                "subscription_id": snapshot.subscription_id,
+                "request_id": snapshot.request_id,
+                "version": snapshot.version,
+                "remaining_bytes": snapshot.remaining_bytes,
+                "enabled": snapshot.enabled,
+            }),
+        ),
+        _ => return None,
+    };
+    Some(NodeLogEntry {
+        level: level.to_owned(),
+        message: text.to_owned(),
+        context: Some(context.to_string()),
+    })
 }
 
 async fn flush_logs<W, L>(
@@ -329,6 +373,7 @@ mod tests {
             &mut master_side,
             &Message::Assign(Assign {
                 subscription_id: 42,
+                request_id: None,
             }),
             1 << 20,
         )
@@ -343,6 +388,7 @@ mod tests {
                 remaining_bytes: 1_000,
                 acked_report_seq: 0,
                 enabled: true,
+                request_id: None,
             }),
             1 << 20,
         )
@@ -388,6 +434,7 @@ mod tests {
                 remaining_bytes: 900,
                 acked_report_seq: 1,
                 enabled: true,
+                request_id: None,
             }),
             1 << 20,
         )

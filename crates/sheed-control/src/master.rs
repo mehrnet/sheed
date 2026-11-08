@@ -383,6 +383,7 @@ impl Registry {
             remaining_bytes,
             acked_report_seq: self.acked(node_id, subscription_id),
             enabled,
+            request_id: None,
         })
     }
 
@@ -574,6 +575,7 @@ impl MasterHub {
                 Message::Unassign(Unassign {
                     subscription_id,
                     reason,
+                    request_id: None,
                 }),
             )],
             _ => Vec::new(),
@@ -751,7 +753,13 @@ impl MasterHub {
         ));
 
         for subscription_id in self.registry.assigned_to(hello.node_id) {
-            out.push((connection_id, Message::Assign(Assign { subscription_id })));
+            out.push((
+                connection_id,
+                Message::Assign(Assign {
+                    subscription_id,
+                    request_id: None,
+                }),
+            ));
             if let Some(snapshot) =
                 self.registry
                     .snapshot(hello.node_id, subscription_id, hello.epoch)
@@ -896,7 +904,13 @@ impl MasterHub {
         let Some(session) = self.sessions.get(&connection_id) else {
             return Vec::new();
         };
-        let mut out = vec![(connection_id, Message::Assign(Assign { subscription_id }))];
+        let mut out = vec![(
+            connection_id,
+            Message::Assign(Assign {
+                subscription_id,
+                request_id: None,
+            }),
+        )];
         if let Some(snapshot) = self
             .registry
             .snapshot(node_id, subscription_id, session.epoch)

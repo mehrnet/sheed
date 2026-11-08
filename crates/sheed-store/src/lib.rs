@@ -1320,6 +1320,10 @@ impl PgStore {
             .bind(now_i64(cutoff)?)
             .execute(&mut *tx)
             .await?;
+        sqlx::query("DELETE FROM control_requests WHERE created_at < $1")
+            .bind(now_i64(cutoff)?)
+            .execute(&mut *tx)
+            .await?;
         tx.commit().await?;
         Ok(deleted.rows_affected())
     }
@@ -1458,6 +1462,56 @@ impl PgStore {
         u64::try_from(count).map_err(|_| StoreError::Corrupt("negative node count"))
     }
 
+    /// Latest request id for each subscription's assignment on a node.
+    pub async fn latest_assignment_requests(
+        &self,
+        node_id: Id,
+        subscription_ids: &[u64],
+    ) -> Result<BTreeMap<u64, Option<String>>, StoreError> {
+        if subscription_ids.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let ids = subscription_ids
+            .iter()
+            .map(|id| id_i64(*id))
+            .collect::<Result<Vec<_>, _>>()?;
+        let rows = sqlx::query(
+            "SELECT DISTINCT ON (subscription_id) subscription_id, request_id
+             FROM control_requests
+             WHERE node_id = $1 AND subscription_id = ANY($2)
+             ORDER BY subscription_id, id DESC",
+        )
+        .bind(node_id.to_string())
+        .bind(&ids)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut out = BTreeMap::new();
+        for row in &rows {
+            let subscription_id: i64 = row.try_get("subscription_id")?;
+            let request_id: Option<String> = row.try_get("request_id")?;
+            out.insert(u64_from_i64(subscription_id)?, request_id);
+        }
+        Ok(out)
+    }
+
+    /// Latest request id for a node-level control operation (for example sync).
+    pub async fn latest_control_request(
+        &self,
+        node_id: Id,
+        kind: &str,
+    ) -> Result<Option<String>, StoreError> {
+        let value: Option<Option<String>> = sqlx::query_scalar(
+            "SELECT request_id FROM control_requests
+             WHERE node_id = $1 AND kind = $2
+             ORDER BY id DESC LIMIT 1",
+        )
+        .bind(node_id.to_string())
+        .bind(kind)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(value.flatten())
+    }
+
     pub async fn list_jobs(
         &self,
         status: Option<&str>,
@@ -1591,8 +1645,15 @@ impl PgStore {
             let outcome: Result<Option<serde_json::Value>, StoreError> = match kind.as_str() {
                 "assignment.set" => match parse_assignment_payload(&payload) {
                     Ok((subscription_id, desired)) => {
-                        let result =
-                            apply_assignment_diff(&mut tx, subscription_id, &desired).await?;
+                        let result = apply_assignment_diff(
+                            &mut tx,
+                            subscription_id,
+                            &desired,
+                            requested_by.as_deref(),
+                            request_id.as_deref(),
+                            now,
+                        )
+                        .await?;
                         Ok(Some(result))
                     }
                     Err(error) => {
@@ -1602,6 +1663,16 @@ impl PgStore {
                 },
                 "node.sync" => match parse_node_sync_payload(&payload) {
                     Ok(node_id) => {
+                        record_control_request(
+                            &mut tx,
+                            node_id,
+                            None,
+                            "sync",
+                            requested_by.as_deref(),
+                            request_id.as_deref(),
+                            now,
+                        )
+                        .await?;
                         notify(&mut tx, NODE_SYNC_CHANNEL, &node_id.to_string()).await?;
                         Ok(Some(serde_json::json!({
                             "node_id": node_id.to_string(),
@@ -2004,6 +2075,32 @@ async fn upsert_subscription(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
+async fn record_control_request(
+    tx: &mut Transaction<'_, Postgres>,
+    node_id: Id,
+    subscription_id: Option<u64>,
+    kind: &str,
+    actor: Option<&str>,
+    request_id: Option<&str>,
+    now: u64,
+) -> Result<(), StoreError> {
+    sqlx::query(
+        "INSERT INTO control_requests
+             (node_id, subscription_id, kind, request_id, actor, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6)",
+    )
+    .bind(node_id.to_string())
+    .bind(subscription_id.map(id_i64).transpose()?)
+    .bind(kind)
+    .bind(request_id)
+    .bind(actor)
+    .bind(now_i64(now)?)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
 async fn notify(
     tx: &mut Transaction<'_, Postgres>,
     channel: &str,
@@ -2294,10 +2391,14 @@ fn parse_node_sync_payload(payload: &serde_json::Value) -> Result<Id, String> {
     sheed_id::parse(text).map_err(|_| "node.sync `node_id` is invalid".to_owned())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn apply_assignment_diff(
     tx: &mut Transaction<'_, Postgres>,
     subscription_id: u64,
     desired: &BTreeSet<Id>,
+    actor: Option<&str>,
+    request_id: Option<&str>,
+    now: u64,
 ) -> Result<serde_json::Value, StoreError> {
     let subscription_id_i64 = id_i64(subscription_id)?;
     let current_rows = sqlx::query("SELECT node_id FROM assignments WHERE subscription_id = $1")
@@ -2323,6 +2424,16 @@ async fn apply_assignment_diff(
         .bind(subscription_id_i64)
         .execute(&mut **tx)
         .await?;
+        record_control_request(
+            tx,
+            *node_id,
+            Some(subscription_id),
+            "assign",
+            actor,
+            request_id,
+            now,
+        )
+        .await?;
         notify(tx, ASSIGNMENTS_CHANNEL, &node_id.to_string()).await?;
         added.push(node_id.to_string());
     }
@@ -2332,6 +2443,16 @@ async fn apply_assignment_diff(
             .bind(subscription_id_i64)
             .execute(&mut **tx)
             .await?;
+        record_control_request(
+            tx,
+            *node_id,
+            Some(subscription_id),
+            "unassign",
+            actor,
+            request_id,
+            now,
+        )
+        .await?;
         notify(tx, ASSIGNMENTS_CHANNEL, &node_id.to_string()).await?;
         removed.push(node_id.to_string());
     }
