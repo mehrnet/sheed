@@ -213,11 +213,15 @@ with `source = 'node'`; security/auth events use `source = 'security'`; and the
 alert evaluator uses `source = 'alert'`.
 
 Assignment and sync jobs write `control_requests` rows in the same transaction
-as the assignment change. The control actor reads the latest request id per
-subscription, attaches it to `Assign`/`Unassign`/`Snapshot`, and writes a
-`Control dispatch` journal row. The node records the request id from the
-message and includes it in forwarded `NodeLog` context. `jobs.get` returns all
-`system`/`node` journal rows sharing the job request id as `trace`.
+as the assignment change. Direct assignment actions do the same through the
+store request context. Billing mutations run inside the same scoped context;
+their `sheed_subscription` notification carries `id:version:request_id`, so the
+control actor can attach the id to every resulting `Snapshot` without a race.
+The actor writes `Control dispatch`/`Snapshot dispatch` journal rows, and the
+node records the request id from the message and includes it in forwarded
+`NodeLog` context. `jobs.get` returns all `system`/`node` journal rows sharing
+the job request id as `trace`; the action log modal fetches the same trace by
+request id.
 
 Journal rows are append-only: a database trigger rejects `UPDATE`/`DELETE`
 unless the retention transaction sets `sheed.journal_maintenance`. Every new row

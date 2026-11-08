@@ -11,7 +11,7 @@ import { Icon } from "./Icon";
 import type { JournalEntry, Manifest } from "../types";
 import { dateTime, num, t, tOr } from "../i18n";
 
-export function LogFlow(props: { entry: JournalEntry; manifest: Manifest }) {
+export function LogFlow(props: { entry: JournalEntry; manifest: Manifest; trace?: JournalEntry[] }) {
   const context = () => asRecord(props.entry.context);
   const input = () => asRecord(context().input);
   const preview = () => asRecord(context().preview);
@@ -120,6 +120,45 @@ export function LogFlow(props: { entry: JournalEntry; manifest: Manifest }) {
         column: column++,
         row: 0,
         icon: "check",
+      });
+    }
+    const traceEntries = (props.trace ?? []).slice(0, 20);
+    for (const [index, entry] of traceEntries.entries()) {
+      const traceContext = asRecord(entry.context);
+      const kind = typeof traceContext.kind === "string" ? traceContext.kind : null;
+      const subscriptionId =
+        typeof traceContext.subscription_id === "number"
+          ? traceContext.subscription_id
+          : null;
+      const nodeId = typeof traceContext.node_id === "string" ? traceContext.node_id : null;
+      const requestId =
+        typeof traceContext.request_id === "string" ? traceContext.request_id : null;
+      const metrics: FlowMetric[] = [];
+      if (kind) metrics.push({ label: t("flow.kind"), value: kind });
+      if (subscriptionId !== null) {
+        metrics.push({ label: t("subscription.title"), value: `#${subscriptionId}` });
+      }
+      if (requestId) {
+        metrics.push({ label: t("logs.requestId"), value: shortId(requestId) });
+      }
+      items.push({
+        id: `trace-${entry.log_id}`,
+        title: entry.message,
+        subtitle: nodeId
+          ? shortId(nodeId)
+          : tOr(`logs.source.${entry.source}`, entry.source),
+        status:
+          entry.status === "failure" || entry.level === "error"
+            ? "failed"
+            : entry.level === "warn"
+              ? "warning"
+              : "success",
+        at: entry.created_at,
+        details: traceContext,
+        metrics: metrics.length > 0 ? metrics : undefined,
+        column: column + index,
+        row: 0,
+        icon: entry.source === "node" ? "server" : "route",
       });
     }
     return items;

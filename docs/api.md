@@ -370,12 +370,19 @@ Sources:
 - `alert` — rule firings from the background alert evaluator.
 
 Every HTTP request gets an `x-request-id` (honoring an inbound header) and the
-response echoes it. Actions, previews, security rows, jobs, assignment
-notifications, `Assign`/`Unassign`/`Snapshot` control messages, and node logs
-share the request id, so an operator can correlate one request through the
-journal, the job lifecycle, the control dispatch, and the node-side effect.
-`jobs.get` returns that trace as `trace`, and the lifecycle graph renders the
-control dispatch and node steps after the job steps.
+response echoes it. Actions, previews, security rows, jobs, subscription
+notifications, assignment notifications, `Assign`/`Unassign`/`Snapshot` control
+messages, and node logs share the request id, so an operator can correlate one
+request through the journal, the job lifecycle, the control dispatch, and the
+node-side effect.
+
+Billing mutations run inside a scoped store request context. The subscription
+notification carries `id:version:request_id`, and the control actor attaches
+that id to every resulting `Snapshot`. Direct assignment actions record their
+request id in `control_requests` in the same transaction. `jobs.get` returns the
+system/node trace as `trace`, and both the job lifecycle graph and the action
+log modal render `Control dispatch`/`Snapshot dispatch` and node steps after the
+action or job steps.
 
 Journal rows are append-only at the database level: `UPDATE`/`DELETE` raise an
 exception unless the retention worker sets the transaction-local maintenance

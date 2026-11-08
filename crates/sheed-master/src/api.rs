@@ -423,13 +423,20 @@ async fn run_action(
         )
         .await;
     }
-    match actions::execute(
-        &state,
-        &principal,
-        &action_id,
-        &normalized,
-        meta.request_id(),
-        now,
+    let context = sheed_store::RequestContext {
+        request_id: Some(meta.request_id.clone()),
+        actor: Some(principal.username.clone()),
+    };
+    match sheed_store::with_request_context(
+        context,
+        actions::execute(
+            &state,
+            &principal,
+            &action_id,
+            &normalized,
+            meta.request_id(),
+            now,
+        ),
     )
     .await
     {

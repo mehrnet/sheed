@@ -1120,3 +1120,64 @@ async fn jobs_get_returns_the_request_trace(pool: sqlx::PgPool) {
             && entry["source"] == "system"
     }));
 }
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn direct_assignment_records_the_action_request_id(pool: sqlx::PgPool) {
+    let app = router(state(pool.clone()));
+    let token = seed_owner(&pool).await;
+    let store = PgStore::from_pool(pool.clone());
+
+    let (status, value) = action(&app, &token, "subscriptions.create", json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    let subscription_id = value["subscription_id"].as_u64().unwrap();
+
+    let response = app
+        .clone()
+        .oneshot(
+            request("POST", "/api/v1/actions/nodes.provision")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::from(
+                    json!({
+                        "node_id": NODE_ID,
+                        "token": "node-secret",
+                        "cert_fingerprint": "00".repeat(32),
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let response = app
+        .clone()
+        .oneshot(
+            request("POST", "/api/v1/actions/subscriptions.assign")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header("x-request-id", "assign-trace-1")
+                .body(Body::from(
+                    json!({
+                        "node_id": NODE_ID,
+                        "subscription_id": subscription_id,
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let node = sheed_id::parse(NODE_ID).unwrap();
+    let requests = store
+        .latest_assignment_requests(node, &[subscription_id])
+        .await
+        .unwrap();
+    assert_eq!(
+        requests.get(&subscription_id).cloned().flatten().as_deref(),
+        Some("assign-trace-1")
+    );
+}

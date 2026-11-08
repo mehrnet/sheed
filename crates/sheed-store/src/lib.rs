@@ -14,6 +14,7 @@
 //! nodes, which gives cross-process broadcast during handoff.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
 
 use muv::MasterKey;
 use sha2::{Digest, Sha256};
@@ -28,6 +29,33 @@ use sqlx::{Row, Transaction};
 pub const SUBSCRIPTION_CHANNEL: &str = "sheed_subscription";
 pub const ASSIGNMENTS_CHANNEL: &str = "sheed_assignments";
 pub const NODE_SYNC_CHANNEL: &str = "sheed_node_sync";
+
+/// Scoped request attribution for store mutations.
+///
+/// The API wraps action execution in [`with_request_context`]. Store methods
+/// then record the request id on subscription/assignment changes without every
+/// call site having to pass it explicitly. Code outside a scope gets `None`.
+#[derive(Debug, Clone, Default)]
+pub struct RequestContext {
+    pub request_id: Option<String>,
+    pub actor: Option<String>,
+}
+
+tokio::task_local! {
+    static REQUEST_CONTEXT: RequestContext;
+}
+
+/// Run `future` with `context` available to store mutations.
+pub async fn with_request_context<F, T>(context: RequestContext, future: F) -> T
+where
+    F: Future<Output = T>,
+{
+    REQUEST_CONTEXT.scope(context, future).await
+}
+
+fn current_request_context() -> RequestContext {
+    REQUEST_CONTEXT.try_with(Clone::clone).unwrap_or_default()
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -1006,6 +1034,17 @@ impl PgStore {
         .execute(&mut *tx)
         .await?;
         if inserted.rows_affected() > 0 {
+            let context = current_request_context();
+            record_control_request(
+                &mut tx,
+                node_id,
+                Some(subscription_id),
+                "assign",
+                context.actor.as_deref(),
+                context.request_id.as_deref(),
+                unix_now(),
+            )
+            .await?;
             notify(&mut tx, ASSIGNMENTS_CHANNEL, &node_id.to_string()).await?;
         }
         tx.commit().await?;
@@ -1033,7 +1072,20 @@ impl PgStore {
             .bind(id_i64(subscription_id)?)
             .execute(&mut *tx)
             .await?;
-            applied += result.rows_affected() as usize;
+            if result.rows_affected() > 0 {
+                applied += 1;
+                let context = current_request_context();
+                record_control_request(
+                    &mut tx,
+                    node_id,
+                    Some(subscription_id),
+                    "assign",
+                    context.actor.as_deref(),
+                    context.request_id.as_deref(),
+                    unix_now(),
+                )
+                .await?;
+            }
         }
         if applied > 0 {
             notify(&mut tx, ASSIGNMENTS_CHANNEL, &node_id.to_string()).await?;
@@ -1060,7 +1112,20 @@ impl PgStore {
                     .bind(id_i64(subscription_id)?)
                     .execute(&mut *tx)
                     .await?;
-            removed += result.rows_affected() as usize;
+            if result.rows_affected() > 0 {
+                removed += 1;
+                let context = current_request_context();
+                record_control_request(
+                    &mut tx,
+                    node_id,
+                    Some(subscription_id),
+                    "unassign",
+                    context.actor.as_deref(),
+                    context.request_id.as_deref(),
+                    unix_now(),
+                )
+                .await?;
+            }
         }
         if removed > 0 {
             notify(&mut tx, ASSIGNMENTS_CHANNEL, &node_id.to_string()).await?;
@@ -1083,6 +1148,17 @@ impl PgStore {
                 .await?;
         let removed = removed.rows_affected() > 0;
         if removed {
+            let context = current_request_context();
+            record_control_request(
+                &mut tx,
+                node_id,
+                Some(subscription_id),
+                "unassign",
+                context.actor.as_deref(),
+                context.request_id.as_deref(),
+                unix_now(),
+            )
+            .await?;
             notify(&mut tx, ASSIGNMENTS_CHANNEL, &node_id.to_string()).await?;
         }
         tx.commit().await?;
@@ -2065,12 +2141,14 @@ async fn upsert_subscription(
     .execute(&mut **tx)
     .await?;
     if notify_change {
-        notify(
-            tx,
-            SUBSCRIPTION_CHANNEL,
-            &format!("{}:{}", item.id, item.control_version),
-        )
-        .await?;
+        let context = current_request_context();
+        let payload = match context.request_id.as_deref() {
+            Some(request_id) if !request_id.is_empty() => {
+                format!("{}:{}:{}", item.id, item.control_version, request_id)
+            }
+            _ => format!("{}:{}", item.id, item.control_version),
+        };
+        notify(tx, SUBSCRIPTION_CHANNEL, &payload).await?;
     }
     Ok(())
 }

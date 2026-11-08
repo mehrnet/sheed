@@ -77,6 +77,8 @@ export function FlowGraph(props: {
   const markerId = `flow-arrow-${nextGraph++}`;
   let viewportRef: HTMLDivElement | undefined;
   let fitted = false;
+  let userAdjusted = false;
+  let lastNodeCount = -1;
 
   const layout = createMemo(() => {
     const byColumn = new Map<number, FlowNode[]>();
@@ -177,6 +179,7 @@ export function FlowGraph(props: {
     }
     setZoomIndex(index);
     fitted = true;
+    userAdjusted = false;
     centerScroll();
   }
 
@@ -192,6 +195,7 @@ export function FlowGraph(props: {
     const ratioY = (viewport.scrollTop + localY) / Math.max(1, viewport.scrollHeight);
     setZoomIndex(next);
     fitted = true;
+    userAdjusted = true;
     requestAnimationFrame(() => {
       viewport.scrollLeft = ratioX * viewport.scrollWidth - localX;
       viewport.scrollTop = ratioY * viewport.scrollHeight - localY;
@@ -209,6 +213,7 @@ export function FlowGraph(props: {
   function onPointerDown(event: PointerEvent) {
     const target = event.target as HTMLElement;
     if (target.closest(".flow-node, .flow-controls")) return;
+    userAdjusted = true;
     (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
     pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
     if (pointers.size === 1) {
@@ -304,9 +309,13 @@ export function FlowGraph(props: {
   });
 
   createEffect(() => {
+    const count = props.nodes.length;
     const viewport = viewportSize();
     layout();
-    if (!fitted && viewport.width > 0) fit();
+    if (viewport.width > 0 && (!fitted || (count !== lastNodeCount && !userAdjusted))) {
+      fit();
+    }
+    lastNodeCount = count;
   });
 
   if (props.nodes.length === 0) {

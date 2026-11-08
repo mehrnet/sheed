@@ -103,7 +103,9 @@ export function JobLifecycle(props: {
         row: 0,
       });
     }
-    const traceEntries = trace().slice(0, 20);
+    const traceEntries = [...trace()]
+      .sort((left, right) => left.log_id - right.log_id)
+      .slice(0, 20);
     for (const [index, entry] of traceEntries.entries()) {
       const context = asRecord(entry.context);
       const kind = typeof context.kind === "string" ? context.kind : null;

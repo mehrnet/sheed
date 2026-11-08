@@ -45,7 +45,10 @@ struct Session {
 /// Asynchronous change notification delivered by the Postgres listener.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ServiceEvent {
-    SubscriptionChanged(SubscriptionId),
+    SubscriptionChanged {
+        subscription_id: SubscriptionId,
+        request_id: Option<String>,
+    },
     AssignmentsChanged(NodeId),
     NodeSync(NodeId),
 }
@@ -55,8 +58,17 @@ impl ServiceEvent {
     pub fn from_notification(channel: &str, payload: &str) -> Option<Self> {
         match channel {
             SUBSCRIPTION_CHANNEL => {
-                let id = payload.split(':').next()?.parse().ok()?;
-                Some(Self::SubscriptionChanged(id))
+                let mut parts = payload.splitn(3, ':');
+                let subscription_id = parts.next()?.parse().ok()?;
+                let _version = parts.next();
+                let request_id = parts
+                    .next()
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_owned);
+                Some(Self::SubscriptionChanged {
+                    subscription_id,
+                    request_id,
+                })
             }
             ASSIGNMENTS_CHANNEL => payload.parse().ok().map(Self::AssignmentsChanged),
             NODE_SYNC_CHANNEL => payload.parse().ok().map(Self::NodeSync),
@@ -226,7 +238,7 @@ impl MasterService {
                 "next_event_at": item.next_event_at,
             }));
             let _ = self.store.append_journal(entry).await;
-            out.extend(self.snapshots_for_item(&item).await?);
+            out.extend(self.snapshots_for_item(&item, None).await?);
         }
         Ok(out)
     }
@@ -239,8 +251,12 @@ impl MasterService {
     ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
         let _now = self.clamp_now(now);
         match event {
-            ServiceEvent::SubscriptionChanged(subscription_id) => {
-                self.snapshots_for(subscription_id).await
+            ServiceEvent::SubscriptionChanged {
+                subscription_id,
+                request_id,
+            } => {
+                self.snapshots_for(subscription_id, request_id.as_deref())
+                    .await
             }
             ServiceEvent::AssignmentsChanged(node_id) => self.on_assignments_changed(node_id).await,
             ServiceEvent::NodeSync(node_id) => self.on_node_sync(node_id).await,
@@ -261,7 +277,7 @@ impl MasterService {
             control_version: result.control_version,
             next_event_at: None,
         };
-        let messages = self.snapshots_for_item(&item).await?;
+        let messages = self.snapshots_for_item(&item, None).await?;
         Ok((result, messages))
     }
 
@@ -321,7 +337,7 @@ impl MasterService {
             .activate(subscription_id, package, now)
             .await?
             .ok_or(ServiceError::UnknownSubscription(subscription_id))?;
-        self.snapshots_for_item(&item).await
+        self.snapshots_for_item(&item, None).await
     }
 
     pub async fn credit(
@@ -335,7 +351,7 @@ impl MasterService {
             .credit(subscription_id, centi, now)
             .await?
             .ok_or(ServiceError::UnknownSubscription(subscription_id))?;
-        self.snapshots_for_item(&item).await
+        self.snapshots_for_item(&item, None).await
     }
 
     pub async fn burn(
@@ -345,7 +361,7 @@ impl MasterService {
         now: u64,
     ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
         match self.store.burn(subscription_id, package_id, now).await? {
-            Some(item) => self.snapshots_for_item(&item).await,
+            Some(item) => self.snapshots_for_item(&item, None).await,
             None => Ok(Vec::new()),
         }
     }
@@ -361,7 +377,7 @@ impl MasterService {
             .set_active_devices(subscription_id, devices, now)
             .await?
             .ok_or(ServiceError::UnknownSubscription(subscription_id))?;
-        self.snapshots_for_item(&item).await
+        self.snapshots_for_item(&item, None).await
     }
 
     async fn on_hello(
@@ -644,7 +660,7 @@ impl MasterService {
         }
 
         for subscription_id in affected {
-            out.extend(self.snapshots_for(subscription_id).await?);
+            out.extend(self.snapshots_for(subscription_id, None).await?);
         }
         Ok(out)
     }
@@ -734,16 +750,18 @@ impl MasterService {
     async fn snapshots_for(
         &self,
         subscription_id: SubscriptionId,
+        request_id: Option<&str>,
     ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
         let Some(item) = self.store.load_subscription(subscription_id).await? else {
             return Ok(Vec::new());
         };
-        self.snapshots_for_item(&item).await
+        self.snapshots_for_item(&item, request_id).await
     }
 
     async fn snapshots_for_item(
         &self,
         item: &PersistedSubscription,
+        request_id: Option<&str>,
     ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
         let mut out = Vec::new();
         for node_id in self.store.nodes_for(item.id).await? {
@@ -751,9 +769,29 @@ impl MasterService {
                 continue;
             };
             if self.sessions.contains_key(&connection_id) {
+                if request_id.is_some() {
+                    self.audit(
+                        "system",
+                        "info",
+                        "Snapshot dispatch",
+                        Some(node_id.to_string()),
+                        None,
+                        request_id,
+                        "success",
+                        serde_json::json!({
+                            "kind": "snapshot",
+                            "node_id": node_id.to_string(),
+                            "subscription_id": item.id,
+                            "request_id": request_id,
+                            "control_version": item.control_version,
+                        }),
+                        self.last_now,
+                    )
+                    .await;
+                }
                 out.push((
                     connection_id,
-                    Message::Snapshot(self.snapshot_for(item, connection_id, None)),
+                    Message::Snapshot(self.snapshot_for(item, connection_id, request_id)),
                 ));
             }
         }

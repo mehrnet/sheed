@@ -10,8 +10,8 @@ fn nid(n: u128) -> sheed_id::Id {
 
 use sheed_billing::{Amount, BillingError, GB, Package, Subscription};
 use sheed_store::{
-    JournalAppend, PgStore, RedeemOutcome, RedeemTarget, ReportApply, ReportUpdate,
-    SUBSCRIPTION_CHANNEL, StoreError,
+    JournalAppend, PgStore, RedeemOutcome, RedeemTarget, ReportApply, ReportUpdate, RequestContext,
+    SUBSCRIPTION_CHANNEL, StoreError, with_request_context,
 };
 
 const NOW: u64 = muv::FIXED_EPOCH + 1_000_000;
@@ -753,5 +753,41 @@ async fn assignment_and_sync_jobs_record_control_request_ids(pool: sqlx::PgPool)
             .unwrap()
             .as_deref(),
         Some("req-sync-1")
+    );
+}
+
+#[sqlx::test]
+async fn billing_notifications_carry_request_ids(pool: sqlx::PgPool) {
+    let store = PgStore::from_pool(pool);
+    let mut listener = store.listener().await.unwrap();
+    let subscription = Subscription::new(1);
+    store
+        .save_subscription(&subscription, 1, NOW)
+        .await
+        .unwrap();
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(3), listener.recv())
+        .await
+        .expect("save notification timed out")
+        .unwrap();
+
+    with_request_context(
+        RequestContext {
+            request_id: Some("req-credit-1".into()),
+            actor: Some("root".into()),
+        },
+        store.credit(1, 100, NOW + 1),
+    )
+    .await
+    .unwrap();
+
+    let notification = tokio::time::timeout(std::time::Duration::from_secs(3), listener.recv())
+        .await
+        .expect("credit notification timed out")
+        .unwrap();
+    assert_eq!(notification.channel(), SUBSCRIPTION_CHANNEL);
+    assert_eq!(
+        notification.payload(),
+        "1:2:req-credit-1",
+        "notification must carry id, version, and request id"
     );
 }

@@ -1,4 +1,5 @@
-import { Show, onCleanup, onMount } from "solid-js";
+import { Show, createSignal, onCleanup, onMount } from "solid-js";
+import { runAction } from "../api";
 import type { JournalEntry, Manifest } from "../types";
 import { Icon } from "./Icon";
 import { JobLifecycle } from "./JobLifecycle";
@@ -13,6 +14,7 @@ export function LogModal(props: {
   onReplayed: () => void;
 }) {
   const id = newModalId("log");
+  const [trace, setTrace] = createSignal<JournalEntry[]>([]);
   const jobId = () => {
     if (props.entry.source === "job") {
       const value = Number(props.entry.source_id);
@@ -34,6 +36,24 @@ export function LogModal(props: {
       if (event.key === "Escape" && isTopModal(id)) props.onClose();
     };
     document.addEventListener("keydown", onKey);
+    if (props.entry.request_id) {
+      void runAction<{ entries: JournalEntry[] }>("journal.list", {
+        request_id: props.entry.request_id,
+        limit: 50,
+      })
+        .then((response) =>
+          setTrace(
+            response.entries
+              .filter(
+                (entry) =>
+                  (entry.source === "system" || entry.source === "node") &&
+                  entry.log_id !== props.entry.log_id,
+              )
+              .sort((left, right) => left.log_id - right.log_id),
+          ),
+        )
+        .catch(() => setTrace([]));
+    }
     onCleanup(() => {
       document.removeEventListener("keydown", onKey);
       unregister();
@@ -104,7 +124,13 @@ export function LogModal(props: {
           </div>
           <Show
             when={jobId()}
-            fallback={<LogFlow entry={props.entry} manifest={props.manifest} />}
+            fallback={
+              <LogFlow
+                entry={props.entry}
+                manifest={props.manifest}
+                trace={trace()}
+              />
+            }
           >
             {(value) => (
               <JobLifecycle

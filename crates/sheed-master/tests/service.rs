@@ -536,3 +536,81 @@ async fn assignments_carry_request_ids_to_control_messages_and_journal(pool: sql
             && entry.source_id.as_deref() == Some(&node_a().to_string())
     }));
 }
+
+#[test]
+fn subscription_notification_carries_request_id() {
+    assert_eq!(
+        ServiceEvent::from_notification("sheed_subscription", "42:5:req-credit-1"),
+        Some(ServiceEvent::SubscriptionChanged {
+            subscription_id: 42,
+            request_id: Some("req-credit-1".into()),
+        })
+    );
+    assert_eq!(
+        ServiceEvent::from_notification("sheed_subscription", "42:5"),
+        Some(ServiceEvent::SubscriptionChanged {
+            subscription_id: 42,
+            request_id: None,
+        })
+    );
+}
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn subscription_change_carries_request_id_to_snapshot_and_journal(pool: sqlx::PgPool) {
+    let mut service = make_service(pool, key());
+    service.insert_empty_subscription(SUB, T0).await.unwrap();
+    let conn = service.connect();
+    service
+        .handle(conn, hello(node_a(), EPOCH_A), T0)
+        .await
+        .unwrap();
+    service
+        .store()
+        .save_assignment(node_a(), SUB)
+        .await
+        .unwrap();
+
+    let out = service
+        .handle_event(
+            ServiceEvent::SubscriptionChanged {
+                subscription_id: SUB,
+                request_id: Some("req-credit-1".into()),
+            },
+            T0 + 1,
+        )
+        .await
+        .unwrap();
+    let snapshot = out
+        .iter()
+        .find_map(|(_, message)| match message {
+            Message::Snapshot(snapshot) => Some(snapshot),
+            _ => None,
+        })
+        .expect("snapshot message");
+    assert_eq!(snapshot.request_id.as_deref(), Some("req-credit-1"));
+
+    let (entries, _) = service
+        .store()
+        .list_journal(
+            Some("system"),
+            None,
+            Some("Snapshot dispatch"),
+            None,
+            Some("req-credit-1"),
+            None,
+            None,
+            20,
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(entries.iter().any(|entry| {
+        entry.message == "Snapshot dispatch"
+            && entry.request_id.as_deref() == Some("req-credit-1")
+            && entry
+                .context
+                .as_ref()
+                .and_then(|value| value.get("subscription_id"))
+                == Some(&serde_json::json!(SUB))
+    }));
+}
