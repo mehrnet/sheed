@@ -125,6 +125,7 @@ export interface ApiEvent {
 
 export interface SubscriptionSummary {
   subscription_id: number;
+  name: string | null;
   control_version: number;
   balance_centi: number;
   active_package_id: number | null;

@@ -134,6 +134,7 @@ export async function listSubscriptions(
 
 export async function getSubscription(id: number): Promise<{
   subscription_id: number;
+  name: string | null;
   control_version: number;
   snapshot: import("./types").SubscriptionSnapshot;
   summary: SubscriptionSummary;

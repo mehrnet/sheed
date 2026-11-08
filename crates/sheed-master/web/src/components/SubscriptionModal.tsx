@@ -20,6 +20,7 @@ import { isTopModal, modalDepth, newModalId, registerModal } from "../modalStack
 
 interface Detail {
   subscription_id: number;
+  name: string | null;
   control_version: number;
   snapshot: SubscriptionSnapshot;
   summary: SubscriptionSummary;
@@ -204,7 +205,7 @@ export function SubscriptionModal(props: {
         <header class="modal-bar">
           <span class="modal-bar-icon"><Icon name="package" size={22} /></span>
           <div class="modal-bar-copy">
-            <h2>{t("subscription.title")} #{props.id}</h2>
+            <h2>{t("subscription.title")} #{props.id}{data()?.name ? ` · ${data()!.name}` : ""}</h2>
             <p>{t("subscription.snapshotSubtitle")}</p>
           </div>
           <div class="modal-bar-actions">

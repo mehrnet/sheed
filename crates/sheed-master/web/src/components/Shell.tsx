@@ -124,7 +124,7 @@ export function Shell(props: {
         <div class="header-actions" ref={actions}>
           <ConnectionBadge mode={props.mode} />
           <NotificationBell manifest={props.manifest} refresh={props.refresh} />
-          <AccountMenu principal={props.manifest.principal} onLogout={props.onLogout} />
+          <AccountMenu principal={props.manifest.principal} manifest={props.manifest} onLogout={props.onLogout} />
         </div>
       </header>
 

@@ -667,6 +667,20 @@ tr.row-leave { animation: row-leave 0.18s ease-in forwards; pointer-events: none
   box-shadow: var(--shadow); backdrop-filter: blur(1.25rem);
 }
 .account-head { display: flex; align-items: center; gap: 0.625rem; padding: 0.5rem 0.5rem 0.75rem; }
+.account-head-copy { flex: 1; min-width: 0; }
+.account-settings-trigger { flex: none; }
+.account-settings-modal { width: min(46rem, 100vw - 1.5rem); }
+.settings-profile {
+  display: flex; align-items: center; gap: 0.75rem;
+  padding-bottom: 0.75rem; margin-bottom: 0.5rem;
+  border-bottom: 0.0625rem solid var(--line-soft);
+}
+.settings-section { display: flex; flex-direction: column; gap: 0.875rem; padding-top: 0.5rem; }
+.settings-section-head h3 { margin: 0 0 0.125rem; font-size: 0.9375rem; }
+.settings-section-head p { margin: 0; font-size: 0.7188rem; }
+.settings-section .primary { align-self: flex-start; }
+.settings-section .info-grid { margin: 0; }
+.account-settings-modal .tab-bar { margin-top: 0; }
 .avatar.large { width: 2.375rem; height: 2.375rem; font-size: 0.875rem; }
 .account-name { font-weight: 700; font-size: 0.8125rem; }
 .account-role { color: var(--muted); font-size: 0.6875rem; }
@@ -726,6 +740,8 @@ tr.row-leave { animation: row-leave 0.18s ease-in forwards; pointer-events: none
 .launcher-tile > svg { color: var(--faint); }
 .cell-with-icon { display: inline-flex; align-items: center; gap: 0.4375rem; }
 .cell-icon { width: 1.5625rem; height: 1.5625rem; display: inline-grid; place-items: center; border-radius: 0.5rem; background: var(--accent-soft); color: var(--accent); }
+.user-cell-copy { display: flex; flex-direction: column; gap: 0.0625rem; min-width: 0; }
+.user-cell-name { color: var(--muted); font-size: 0.6875rem; max-width: 12rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .node-status { display: inline-flex; align-items: center; gap: 0.375rem; padding: 0.1875rem 0.5rem; border-radius: 62.4375rem; font-size: 0.6875rem; font-weight: 650; border: 0.0625rem solid var(--line); }
 .node-status .status-dot { width: 0.375rem; height: 0.375rem; box-shadow: none; }
 .node-status.ok { color: var(--ok); border-color: rgba(74,222,128,.28); background: var(--ok-soft); }

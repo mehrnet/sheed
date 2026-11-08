@@ -165,6 +165,11 @@ async fn setup_manifest_and_core_actions(pool: sqlx::PgPool) {
         assert_eq!(item.actions, expected, "navigation `{}` drifted", item.id);
     }
     for action in &manifest.actions {
+        // Account settings actions are surfaced by the account menu instead of
+        // a top-level navigation category.
+        if action.category == "account" {
+            continue;
+        }
         assert!(
             manifest
                 .navigation
@@ -935,6 +940,113 @@ async fn create_subscription_allocates_machine_ids(pool: sqlx::PgPool) {
     let (status, list) = action(&app, &token, "subscriptions.list", json!({ "limit": 10 })).await;
     assert_eq!(status, StatusCode::OK, "{list}");
     assert_eq!(list["total"], 2);
+}
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn create_subscription_accepts_name_balance_and_starter_package(pool: sqlx::PgPool) {
+    let app = router(state(pool.clone()));
+    let token = seed_owner(&pool).await;
+
+    let (status, created) = action(
+        &app,
+        &token,
+        "subscriptions.create",
+        json!({
+            "name": "alice",
+            "balance_centi": 500,
+            "gb": 5,
+            "duration_h": 24,
+            "device_limit": 2,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let id = created["subscription_id"].as_u64().unwrap();
+    assert_eq!(created["name"], "alice");
+    assert_eq!(created["balance_centi"], 500);
+    assert!(created["package_id"].as_u64().is_some());
+
+    let (status, detail) = action(
+        &app,
+        &token,
+        "subscriptions.get",
+        json!({ "subscription_id": id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    assert_eq!(detail["name"], "alice");
+    assert_eq!(detail["summary"]["balance_centi"], 500);
+    assert_eq!(detail["summary"]["packages"], 1);
+
+    let (status, list) = action(
+        &app,
+        &token,
+        "subscriptions.list",
+        json!({ "query": "alice" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    assert_eq!(list["total"], 1);
+    assert_eq!(list["subscriptions"][0]["name"], "alice");
+}
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn change_password_requires_the_current_password(pool: sqlx::PgPool) {
+    let app = router(state(pool.clone()));
+    let token = seed_owner(&pool).await;
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "account.password.change",
+        json!({
+            "current_password": "wrong password",
+            "new_password": "a brand new password",
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "account.password.change",
+        json!({
+            "current_password": PASSWORD,
+            "new_password": "a brand new password",
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+
+    let store = PgStore::from_pool(pool);
+    assert!(
+        store
+            .verify_login("root", "a brand new password")
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn listing_subscriptions_includes_names(pool: sqlx::PgPool) {
+    let store = PgStore::from_pool(pool);
+    store
+        .insert_subscription_named(&sheed_billing::Subscription::new(1), Some("alice"), 1, 10)
+        .await
+        .unwrap();
+    store
+        .insert_subscription_named(&sheed_billing::Subscription::new(2), None, 1, 10)
+        .await
+        .unwrap();
+
+    let page = store
+        .list_subscriptions_page(Some("alice"), None, 10)
+        .await
+        .unwrap();
+    assert_eq!(page.total, 1);
+    assert_eq!(page.items[0].name.as_deref(), Some("alice"));
 }
 
 #[sqlx::test(migrations = "../sheed-store/migrations")]

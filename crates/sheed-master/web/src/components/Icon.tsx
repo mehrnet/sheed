@@ -82,6 +82,7 @@ const OLD_ICON_IDS: Record<string, string> = {
   contrast: "contrast",
   globe: "globe",
   palette: "settings",
+  settings: "settings",
   user: "user",
   package: "invoice",
   list: "book",

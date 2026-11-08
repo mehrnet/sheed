@@ -1,4 +1,5 @@
 import { For, Show, createSignal, onCleanup, onMount } from "solid-js";
+import { Portal } from "solid-js/web";
 import {
   LOCALES,
   locale,
@@ -9,8 +10,9 @@ import {
   themeLabel,
   themes,
 } from "../i18n";
-import type { Principal } from "../types";
+import type { Manifest, Principal } from "../types";
 import { Icon } from "./Icon";
+import { AccountSettings } from "./AccountSettings";
 
 function themeIcon(value: string): string {
   if (value === "light") return "sun";
@@ -18,8 +20,13 @@ function themeIcon(value: string): string {
   return "moon";
 }
 
-export function AccountMenu(props: { principal: Principal; onLogout: () => void }) {
+export function AccountMenu(props: {
+  principal: Principal;
+  manifest: Manifest;
+  onLogout: () => void;
+}) {
   const [open, setOpen] = createSignal(false);
+  const [settingsOpen, setSettingsOpen] = createSignal(false);
   let root: HTMLDivElement | undefined;
 
   const onDocumentClick = (event: MouseEvent) => {
@@ -58,7 +65,7 @@ export function AccountMenu(props: { principal: Principal; onLogout: () => void 
         <div class="account-dropdown" role="menu">
           <div class="account-head">
             <span class="avatar large">{props.principal.username.slice(0, 1).toUpperCase()}</span>
-            <div>
+            <div class="account-head-copy">
               <div class="account-name">{props.principal.username}</div>
               <div class="account-role">
                 {t(`role.${props.principal.role}`)}
@@ -66,6 +73,17 @@ export function AccountMenu(props: { principal: Principal; onLogout: () => void 
                 {t("common.account")}
               </div>
             </div>
+            <button
+              class="icon-button account-settings-trigger"
+              onClick={() => {
+                setOpen(false);
+                setSettingsOpen(true);
+              }}
+              aria-label={t("settings.open")}
+              title={t("settings.open")}
+            >
+              <Icon name="settings" size={17} />
+            </button>
           </div>
 
           <div class="account-section">
@@ -123,6 +141,16 @@ export function AccountMenu(props: { principal: Principal; onLogout: () => void 
             {t("common.signOut")}
           </button>
         </div>
+      </Show>
+
+      <Show when={settingsOpen()}>
+        <Portal>
+          <AccountSettings
+            principal={props.principal}
+            manifest={props.manifest}
+            onClose={() => setSettingsOpen(false)}
+          />
+        </Portal>
       </Show>
     </div>
   );

@@ -267,6 +267,7 @@ pub struct SubscriptionPage {
 #[derive(Debug, Clone)]
 pub struct SubscriptionSummary {
     pub id: u64,
+    pub name: Option<String>,
     pub control_version: i64,
     pub balance_centi: u64,
     pub active_package_id: Option<u64>,
@@ -592,6 +593,34 @@ impl PgStore {
         )))
     }
 
+    /// Change a panel user's password after verifying the current one.
+    pub async fn change_password(
+        &self,
+        user_id: u64,
+        current_password: &str,
+        new_password: &str,
+    ) -> Result<(), StoreError> {
+        let row =
+            sqlx::query("SELECT password_hash FROM panel_users WHERE id = $1 AND NOT disabled")
+                .bind(id_i64(user_id)?)
+                .fetch_optional(&self.pool)
+                .await?;
+        let Some(row) = row else {
+            return Err(StoreError::Auth("account is not available".into()));
+        };
+        let password_hash: String = row.try_get("password_hash")?;
+        if !verify_password(current_password, &password_hash)? {
+            return Err(StoreError::Auth("current password is incorrect".into()));
+        }
+        let new_hash = hash_password(new_password)?;
+        sqlx::query("UPDATE panel_users SET password_hash = $1 WHERE id = $2")
+            .bind(new_hash)
+            .bind(id_i64(user_id)?)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     /// Create a bearer token. The raw value is returned once; only its hash is
     /// stored.
     pub async fn create_api_token(
@@ -714,9 +743,9 @@ impl PgStore {
             .filter(|value| !value.is_empty())
             .map(|value| format!("%{}%", escape_like(value)));
         let rows = sqlx::query(
-            "SELECT id, control_version, state, next_event_at
+            "SELECT id, name, control_version, state, next_event_at
              FROM subscriptions
-             WHERE ($1::text IS NULL OR id::text ILIKE $1 ESCAPE '\\')
+             WHERE ($1::text IS NULL OR id::text ILIKE $1 ESCAPE '\\' OR name ILIKE $1 ESCAPE '\\')
                AND ($2::bigint IS NULL OR id > $2)
              ORDER BY id
              LIMIT $3",
@@ -731,8 +760,10 @@ impl PgStore {
             .iter()
             .map(|row| {
                 let item = decode_subscription(row)?;
+                let name: Option<String> = row.try_get("name")?;
                 Ok(SubscriptionSummary {
                     id: item.id,
+                    name,
                     control_version: item.control_version,
                     balance_centi: item.subscription.balance_centi(),
                     active_package_id: item.subscription.active().map(|package| package.id()),
@@ -753,7 +784,7 @@ impl PgStore {
         };
         let total: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM subscriptions
-             WHERE ($1::text IS NULL OR id::text ILIKE $1 ESCAPE '\\')",
+             WHERE ($1::text IS NULL OR id::text ILIKE $1 ESCAPE '\\' OR name ILIKE $1 ESCAPE '\\')",
         )
         .bind(pattern.as_deref())
         .fetch_one(&self.pool)
@@ -780,12 +811,25 @@ impl PgStore {
         control_version: i64,
         now: u64,
     ) -> Result<(), StoreError> {
+        self.insert_subscription_named(subscription, None, control_version, now)
+            .await
+    }
+
+    /// Insert a new subscription with an optional display name.
+    pub async fn insert_subscription_named(
+        &self,
+        subscription: &Subscription,
+        name: Option<&str>,
+        control_version: i64,
+        now: u64,
+    ) -> Result<(), StoreError> {
         let blob = postcard::to_stdvec(&subscription.snapshot())?;
         sqlx::query(
-            "INSERT INTO subscriptions (id, control_version, state, next_event_at, updated_at)
-             VALUES ($1, $2, $3, $4, $5)",
+            "INSERT INTO subscriptions (id, name, control_version, state, next_event_at, updated_at)
+             VALUES ($1, $2, $3, $4, $5, $6)",
         )
         .bind(id_i64(subscription.id())?)
+        .bind(name)
         .bind(control_version)
         .bind(blob)
         .bind(next_event_at(subscription)?)
@@ -794,6 +838,18 @@ impl PgStore {
         .await
         .map_err(map_conflict("subscription already exists"))?;
         Ok(())
+    }
+
+    /// Read the display name for an existing subscription.
+    pub async fn subscription_name(&self, id: u64) -> Result<Option<String>, StoreError> {
+        let row = sqlx::query("SELECT name FROM subscriptions WHERE id = $1")
+            .bind(id_i64(id)?)
+            .fetch_optional(&self.pool)
+            .await?;
+        match row {
+            Some(row) => Ok(row.try_get("name")?),
+            None => Ok(None),
+        }
     }
 
     /// Readiness probe: verifies that the pool can execute a trivial query.

@@ -628,12 +628,36 @@ pub fn specs() -> Vec<ActionSpec> {
         ActionSpec::new(
             "subscriptions.create",
             "Create user",
-            "Create an empty user with a machine-appointed id.",
+            "Create a user with optional name, balance, and starter package.",
             "subscriptions",
             vec!["subscriptions.write".into()],
-            vec![],
+            vec![
+                Field::new("name", "Name", FieldKind::String)
+                    .description("Optional display name."),
+                Field::new("balance_centi", "Starting balance (centi)", FieldKind::Integer)
+                    .default_value(0)
+                    .min(0)
+                    .description("In centi units; 100 = 1.00 credit."),
+                Field::new("gb", "Starter data (GiB)", FieldKind::Integer)
+                    .min(0)
+                    .description("Optional starter quota package. Leave empty for no package."),
+                Field::new("duration_h", "Starter validity (hours)", FieldKind::Integer)
+                    .default_value(720)
+                    .min(1)
+                    .max(8760),
+                Field::new(
+                    "device_limit",
+                    "Starter device limit (0 unlimited)",
+                    FieldKind::Integer,
+                )
+                .default_value(0)
+                .min(0)
+                .max(255),
+                Field::new("burnable", "Starter package may be burned", FieldKind::Boolean)
+                    .default_value(false),
+            ],
         )
-        .result("The created user id."),
+        .result("The created user id, name, balance, and starter package."),
         ActionSpec::new(
             "subscriptions.activate_quota",
             "Activate quota package",
@@ -1123,7 +1147,7 @@ pub fn specs() -> Vec<ActionSpec> {
             "access.token.create",
             "Create API token",
             "Create a bearer token for the CLI or automation. It is shown once.",
-            "access",
+            "account",
             vec!["auth.write".into()],
             vec![
                 Field::new("name", "Token name", FieldKind::String).default_value("cli"),
@@ -1137,6 +1161,18 @@ pub fn specs() -> Vec<ActionSpec> {
             .confirm_label("Create token"),
         )
         .danger(DangerLevel::Warning),
+        ActionSpec::new(
+            "account.password.change",
+            "Change password",
+            "Update the password for the signed-in panel account.",
+            "account",
+            vec![],
+            vec![
+                Field::new("current_password", "Current password", FieldKind::Secret).required(),
+                Field::new("new_password", "New password", FieldKind::Secret).required(),
+            ],
+        )
+        .result("Password updated."),
     ];
     for spec in &mut specs {
         spec.previewable = matches!(
@@ -1213,13 +1249,6 @@ pub fn manifest(principal: &Principal, now: u64) -> Manifest {
             order: 38,
             actions: Vec::new(),
         },
-        NavItem {
-            id: "access".into(),
-            label: "Access".into(),
-            icon: "key".into(),
-            order: 40,
-            actions: Vec::new(),
-        },
     ];
     for item in &mut navigation {
         item.actions = actions
@@ -1273,7 +1302,7 @@ pub async fn execute(
         "journal.get" => get_journal_entry(state, input).await,
         "subscriptions.list" => list_subscriptions(state, input).await,
         "subscriptions.get" => get_subscription(state, input).await,
-        "subscriptions.create" => create(state, now).await,
+        "subscriptions.create" => create(state, input, now).await,
         "subscriptions.create_empty" => create_empty(state, input, now).await,
         "subscriptions.activate_quota" => activate(state, input, now, quota_package(input)?).await,
         "subscriptions.activate_roaming" => {
@@ -1308,6 +1337,7 @@ pub async fn execute(
         "nodes.drain" => drain(state, input, now).await,
         "routing.graph" => routing_graph(state, now).await,
         "access.token.create" => create_token(state, principal, input, now).await,
+        "account.password.change" => change_password(state, principal, input).await,
         _ => Err(ActionError::not_found(format!(
             "unknown action `{action_id}`"
         ))),
@@ -2033,6 +2063,7 @@ async fn list_subscriptions(
     Ok(json!({
         "subscriptions": page.items.into_iter().map(|item| json!({
             "subscription_id": item.id,
+            "name": item.name,
             "control_version": item.control_version,
             "balance_centi": item.balance_centi,
             "active_package_id": item.active_package_id,
@@ -2058,8 +2089,14 @@ async fn get_subscription(
         .map_err(store_error)?
         .ok_or_else(|| ActionError::not_found(format!("user {id} does not exist")))?;
     let assignments = state.store.nodes_for(id).await.map_err(store_error)?;
+    let name = state
+        .store
+        .subscription_name(id)
+        .await
+        .map_err(store_error)?;
     Ok(json!({
         "subscription_id": id,
+        "name": name,
         "control_version": persisted.control_version,
         "snapshot": persisted.subscription.snapshot(),
         "summary": subscription_json(&persisted.subscription, persisted.control_version),
@@ -2067,15 +2104,51 @@ async fn get_subscription(
     }))
 }
 
-async fn create(state: &ApiState, now: u64) -> Result<Value, ActionError> {
+async fn create(
+    state: &ApiState,
+    input: &Map<String, Value>,
+    now: u64,
+) -> Result<Value, ActionError> {
+    let name = get_optional_string(input, "name")?;
+    let balance = match input.get("balance_centi") {
+        None | Some(Value::Null) => 0,
+        Some(_) => get_u64(input, "balance_centi")?,
+    };
+    let starter_gb = match input.get("gb") {
+        None | Some(Value::Null) => None,
+        Some(_) => Some(get_u64(input, "gb")?),
+    };
+    let starter_gb = starter_gb.filter(|gb| *gb > 0);
+
+    let mut package_input = input.clone();
+    package_input
+        .entry("duration_h".to_owned())
+        .or_insert_with(|| json!(720));
+    package_input
+        .entry("priority".to_owned())
+        .or_insert_with(|| json!(10));
+    package_input
+        .entry("device_limit".to_owned())
+        .or_insert_with(|| json!(0));
+
     let id = state
         .store
         .next_subscription_id()
         .await
         .map_err(store_error)?;
+    let mut subscription = Subscription::with_balance(id, balance);
+    let package_id = match starter_gb {
+        Some(_) => Some(
+            subscription
+                .activate(quota_package(&package_input)?, now)
+                .map_err(billing_action_error)?,
+        ),
+        None => None,
+    };
+
     state
         .store
-        .insert_subscription(&Subscription::new(id), 1, now)
+        .insert_subscription_named(&subscription, name.as_deref(), 1, now)
         .await
         .map_err(store_error)?;
     notify_subscription(
@@ -2085,11 +2158,22 @@ async fn create(state: &ApiState, now: u64) -> Result<Value, ActionError> {
         "info",
         format!("User #{id} created"),
         None,
-        json!({ "subscription_id": id }),
+        json!({
+            "subscription_id": id,
+            "name": name,
+            "balance_centi": balance,
+            "package_id": package_id,
+        }),
         now,
     )
     .await;
-    Ok(json!({ "subscription_id": id, "created": true }))
+    Ok(json!({
+        "subscription_id": id,
+        "name": name,
+        "balance_centi": balance,
+        "package_id": package_id,
+        "created": true,
+    }))
 }
 
 async fn create_empty(
@@ -3661,6 +3745,29 @@ async fn create_token(
     Ok(json!({ "token": token, "name": name, "shown_once": true }))
 }
 
+async fn change_password(
+    state: &ApiState,
+    principal: &Principal,
+    input: &Map<String, Value>,
+) -> Result<Value, ActionError> {
+    let current = get_str(input, "current_password")?;
+    let new = get_str(input, "new_password")?;
+    if new.len() < 8 || new.len() > 256 {
+        return Err(ActionError::bad_request(
+            "new password must be between 8 and 256 characters",
+        ));
+    }
+    state
+        .store
+        .change_password(principal.user_id, current, new)
+        .await
+        .map_err(|error| match error {
+            StoreError::Auth(message) => ActionError::bad_request(message),
+            other => store_error(other),
+        })?;
+    Ok(json!({ "changed": true }))
+}
+
 fn subscription_json(subscription: &Subscription, control_version: i64) -> Value {
     json!({
         "subscription_id": subscription.id(),
@@ -3678,6 +3785,30 @@ fn get_str<'a>(input: &'a Map<String, Value>, name: &str) -> Result<&'a str, Act
         .get(name)
         .and_then(Value::as_str)
         .ok_or_else(|| ActionError::bad_request(format!("`{name}` is required")))
+}
+
+fn get_optional_string(
+    input: &Map<String, Value>,
+    name: &str,
+) -> Result<Option<String>, ActionError> {
+    match input.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(value)) => {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else if trimmed.chars().count() > 200 {
+                Err(ActionError::bad_request(format!(
+                    "`{name}` must be at most 200 characters"
+                )))
+            } else {
+                Ok(Some(trimmed.to_owned()))
+            }
+        }
+        Some(_) => Err(ActionError::bad_request(format!(
+            "`{name}` must be a string"
+        ))),
+    }
 }
 
 fn get_id(input: &Map<String, Value>, name: &str) -> Result<sheed_id::Id, ActionError> {

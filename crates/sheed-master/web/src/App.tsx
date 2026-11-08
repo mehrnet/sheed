@@ -12,7 +12,6 @@ import { Subscriptions } from "./pages/Subscriptions";
 import { Nodes } from "./pages/Nodes";
 import { Routing } from "./pages/Routing";
 import { Vouchers } from "./pages/Vouchers";
-import { Access } from "./pages/Access";
 import { Logs } from "./pages/Logs";
 import { Category, NotFound } from "./pages/Category";
 import { Login } from "./pages/Login";
@@ -158,9 +157,6 @@ export default function App() {
                 </Match>
                 <Match when={route().name === "category" && route().params.category === "vouchers"}>
                   <Vouchers manifest={loaded()} />
-                </Match>
-                <Match when={route().name === "category" && route().params.category === "access"}>
-                  <Access manifest={loaded()} />
                 </Match>
                 <Match when={route().name === "category" && route().params.category === "routing"}>
                   <Routing refresh={refreshTick()} />

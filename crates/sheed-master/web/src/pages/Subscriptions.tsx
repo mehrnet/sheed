@@ -412,9 +412,14 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
                           />
                         </td>
                         <td>
-                          <span class="cell-with-icon">
+                          <span class="cell-with-icon user-cell">
                             <span class="cell-icon"><Icon name="users" size={15} /></span>
-                            <span class="mono strong">#{item.subscription_id}</span>
+                            <span class="user-cell-copy">
+                              <span class="mono strong">#{item.subscription_id}</span>
+                              <Show when={item.name}>
+                                <span class="user-cell-name">{item.name}</span>
+                              </Show>
+                            </span>
                           </span>
                         </td>
                         <td class="numeric">{centi(item.balance_centi)}</td>
