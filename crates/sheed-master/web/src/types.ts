@@ -74,6 +74,15 @@ export interface JournalEntry {
   message: string;
   context: unknown;
   actor: string | null;
+  request_id: string | null;
+  actor_ip: string | null;
+  user_agent: string | null;
+  auth_method: string | null;
+  status: string | null;
+  duration_ms: number | null;
+  error_code: string | null;
+  prev_hash: string | null;
+  entry_hash: string | null;
   created_at: number;
 }
 
@@ -83,6 +92,9 @@ export interface JournalCounts {
   schedule: number;
   backup: number;
   system: number;
+  security: number;
+  node: number;
+  alert: number;
   errors: number;
 }
 
@@ -180,6 +192,7 @@ export interface Job {
   error: string | null;
   result: unknown;
   requested_by: string | null;
+  request_id: string | null;
   created_at: number;
   started_at: number | null;
   finished_at: number | null;
@@ -191,6 +204,11 @@ export interface JobLog {
   level: string;
   message: string;
   context: unknown;
+  actor: string | null;
+  request_id: string | null;
+  status: string | null;
+  duration_ms: number | null;
+  error_code: string | null;
   created_at: number;
 }
 

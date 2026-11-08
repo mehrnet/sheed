@@ -148,6 +148,24 @@ export function LogFlow(props: { entry: JournalEntry; manifest: Manifest }) {
 }
 
 function actionStatus(entry: JournalEntry): FlowStatus {
+  switch (entry.status) {
+    case "success":
+      return "success";
+    case "failure":
+    case "denied":
+      return "failed";
+    case "preview":
+      return "preview";
+    case "running":
+      return "running";
+    case "draining":
+    case "stopped":
+      return "warning";
+    case "firing":
+      return "warning";
+    default:
+      break;
+  }
   switch (entry.message) {
     case "Action previewed":
       return "preview";

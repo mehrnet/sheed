@@ -66,11 +66,17 @@ the next decision boundary.
 * `sheed-node`: the separate data-plane node binary. It has no panel API,
   login, user database, or Postgres dependency. It enrolls with a panel over
   mTLS using a pinned certificate and token, runs the sequenced
-  assignment/snapshot/report loop, reconnects after panel restarts, and writes
-  a pid/status file. Xray/WireGuard config projection and native usage meters
+  assignment/snapshot/report loop, reconnects after panel restarts, writes a
+  pid/status file, and emits structured JSONL diagnostics that are forwarded to
+  the master journal. Xray/WireGuard config projection and native usage meters
   are the next node layer.
-* Certificate-enrollment UI, metrics, panel-to-panel grants, and data-plane
-  protocol workers (simple-vless/WireGuard) are **not** in this repository yet.
+* The unified journal is the audit and observability plane: request IDs,
+  actor/IP/user-agent attribution, security/auth events, fleet/control events,
+  schedule/backup/system producers, node log forwarding, alert rule firings, a
+  tamper-evident hash chain with `journal.verify`, JSONL/CSV export, retention
+  with archival, and a Prometheus `/metrics` endpoint.
+* Certificate-enrollment UI, panel-to-panel grants, and data-plane protocol
+  workers (simple-vless/WireGuard) are **not** in this repository yet.
 
 The frozen semantics — token layout, `order_opts` v1, priority order, schedule
 rules, roaming rounding, and soft-accounting rules — are in

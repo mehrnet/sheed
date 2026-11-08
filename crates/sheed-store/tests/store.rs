@@ -10,8 +10,8 @@ fn nid(n: u128) -> sheed_id::Id {
 
 use sheed_billing::{Amount, BillingError, GB, Package, Subscription};
 use sheed_store::{
-    PgStore, RedeemOutcome, RedeemTarget, ReportApply, ReportUpdate, SUBSCRIPTION_CHANNEL,
-    StoreError,
+    JournalAppend, PgStore, RedeemOutcome, RedeemTarget, ReportApply, ReportUpdate,
+    SUBSCRIPTION_CHANNEL, StoreError,
 };
 
 const NOW: u64 = muv::FIXED_EPOCH + 1_000_000;
@@ -634,4 +634,53 @@ async fn batch_credit_debit_is_atomic(pool: sqlx::PgPool) {
         store.batch_credit(&[1, 99], 1, NOW).await,
         Err(StoreError::UnknownSubscription(99))
     ));
+}
+
+#[sqlx::test]
+async fn journal_chain_attribution_and_retention(pool: sqlx::PgPool) {
+    let store = PgStore::from_pool(pool);
+    let now = NOW;
+
+    let mut first = JournalAppend::new("system", "info", "first", now);
+    first.context = Some(serde_json::json!({"b": 2, "a": 1}));
+    let first = store.append_journal(first).await.unwrap();
+    assert!(first.entry_hash.is_some());
+    assert!(first.prev_hash.is_none());
+
+    let mut second = JournalAppend::new("system", "info", "second", now + 1);
+    second.context = Some(serde_json::json!({"z": true, "nested": {"y": 1, "x": 2}}));
+    let second = store.append_journal(second).await.unwrap();
+    assert_eq!(second.prev_hash, first.entry_hash);
+
+    let (checked, broken) = store.verify_journal_chain().await.unwrap();
+    assert_eq!(checked, 2);
+    assert!(broken.is_none());
+
+    let job = store
+        .enqueue_job(
+            "node.sync",
+            serde_json::json!({"node_id": nid(1).to_string()}),
+            Some("root"),
+            Some("request-42"),
+            now,
+        )
+        .await
+        .unwrap();
+    assert_eq!(job.request_id.as_deref(), Some("request-42"));
+    let logs = store.job_logs(job.id).await.unwrap();
+    assert_eq!(logs[0].actor.as_deref(), Some("root"));
+    assert_eq!(logs[0].request_id.as_deref(), Some("request-42"));
+
+    let pruned = store.prune_journal(1, now + 10 * 86_400).await.unwrap();
+    assert!(pruned >= 3);
+    let (entries, _) = store
+        .list_journal(None, None, None, None, None, None, None, 10, None)
+        .await
+        .unwrap();
+    assert!(entries.is_empty());
+    let archived: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM journal_archive")
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert!(archived >= 3);
 }

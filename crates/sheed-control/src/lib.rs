@@ -12,11 +12,18 @@ pub mod runtime;
 
 pub use frame::{read_frame, read_message, write_frame, write_message};
 pub use master::{MasterConfig, MasterError, MasterHub, Registry, ReportOutcome};
-pub use node::{Meter, NodeConfig, NodeError, NodeSession, NoopMeter, NoopSink, ThrottleSink};
+pub use node::{
+    LogSink, Meter, NodeConfig, NodeError, NodeSession, NoopLogSink, NoopMeter, NoopSink,
+    ThrottleSink,
+};
 pub use protocol::{
     Assign, ConnectionId, Drain, DrainReason, ErrorCode, ErrorMessage, Heartbeat, HeartbeatAck,
-    Hello, MAX_FRAME_BYTES, MAX_REPORTS_PER_MESSAGE, MAX_STRING_BYTES, Message, NodeId,
+    Hello, MAX_FRAME_BYTES, MAX_LOG_ENTRIES_PER_MESSAGE, MAX_LOG_MESSAGE_BYTES,
+    MAX_REPORTS_PER_MESSAGE, MAX_STRING_BYTES, Message, NodeId, NodeLogBatch, NodeLogEntry,
     PROTOCOL_VERSION, Report, ReportEntry, Resync, SessionEpoch, Snapshot, SubscriptionId,
     Unassign, UnassignReason, Welcome,
 };
-pub use runtime::{run_node_connection, run_node_forever, unix_time_ms};
+pub use runtime::{
+    run_node_connection, run_node_connection_with_logs, run_node_forever,
+    run_node_forever_with_logs, unix_time_ms,
+};

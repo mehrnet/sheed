@@ -205,6 +205,7 @@ enum ServiceCommand {
 
 #[tokio::main]
 async fn main() {
+    sheed_master::telemetry::init();
     if let Err(error) = run().await {
         eprintln!("error: {error:#}");
         std::process::exit(1);

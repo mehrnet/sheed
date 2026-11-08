@@ -209,7 +209,12 @@ Infrastructure identifiers (`node_id`) are machine-appointed ULIDs: 26-character
 | `jobs.list` | `system.read` | `status`, `limit` (default 50, 1–200), `cursor` | Newest-first jobs plus pending/applied/failed counts. Safe. |
 | `jobs.get` | `system.read` | `job_id` | Job payload, result, timestamps, and ordered log entries. Safe. |
 | `jobs.replay` | `system.write` | `job_id` | Resets an applied or failed job to pending and runs it again. |
-| `journal.list` | `system.read` | `source`, `level`, `query`, `limit` (default 100, 1–500), `cursor` | Unified action/job/schedule/backup/system journal with counts. Safe. |
+| `journal.list` | `audit.read` | `source`, `level`, `query`, `actor`, `request_id`, `since`, `until`, `limit` (default 100, 1–500), `cursor` | Unified action/job/schedule/backup/system/security/node/alert journal with counts. Safe. |
+| `journal.export` | `audit.read` | `format` (`jsonl`/`csv`), filters, `limit` (default 1000, 1–10000) | Downloadable journal export. Safe. |
+| `journal.verify` | `audit.read` | — | Recompute the tamper-evident hash chain. Safe. |
+| `journal.prune` | `system.write` | `retention_days` (default 30) | Archive and delete old entries. |
+| `alerts.list` | `audit.read` | `limit` | Recent alert entries. Safe. |
+| `system.backup` | `system.write` | `label` | Run `pg_dump` into `SHEED_BACKUP_DIR` and journal the result. |
 | `subscriptions.list` | `subscriptions.read` | `query`, `limit` (default 50, 1–1000), `cursor` | Search by id and keyset-paginate. Returns `subscriptions`, `total`, and `next_cursor`. Safe. |
 | `subscriptions.get` | `subscriptions.read` | `subscription_id` | Full persisted snapshot plus summary. Safe. |
 | `subscriptions.create` | `subscriptions.write` | — | Creates an empty subscription with the next machine-appointed id. |
@@ -304,7 +309,7 @@ sync re-sends every assignment and snapshot to the node.
 The web shell has no separate Jobs page. Job logs are part of the **Logs**
 journal; opening a job log, or an action log whose result contains a job id,
 shows the full job lifecycle as an interactive flow graph with per-step time,
-duration, status, node metrics, a hover summary popover, a click-through detail
+duration, status, node metrics, a hover data-preview popover, a click-through detail
 modal carrying payload/result/error, and a Replay button.
 The overview page still shows pending/failed counts.
 
@@ -342,23 +347,67 @@ or tokens. The web action modal shows a **Preview** button for these actions
 and renders the summary, description, changes, warnings, and details before
 the operator runs the action.
 
-### 4.6 Journal
+### 4.6 Journal and observability
 
 `journal.list` is the observability feed. Entries have `source`, `source_id`,
-`level`, `message`, JSON `context`, `actor`, and `created_at`. Sources are
-`job`, `action`, `schedule`, `backup`, and `system`.
+`level`, `message`, JSON `context`, `actor`, `request_id`, `actor_ip`,
+`user_agent`, `auth_method`, `status`, `duration_ms`, `error_code`, and a
+tamper-evident `prev_hash`/`entry_hash` pair.
 
-- Job transitions write `Job queued`, `Job started`, `Job applied`/`Job failed`,
-  and `Job replayed`.
-- Mutating action executions write `Action started`, `Action completed`/`Action
-  failed`, and previews write `Action previewed`.
-- Secrets are redacted from action input and result context.
-- `source`, `level`, and `message` search filters are available; the response
-  includes per-source counts and the error count.
+Sources:
 
-The web **Logs** page exposes the journal with source/level filters, search,
-counts, and a detail modal. Schedules and backups can write to the same table
-as those systems are added.
+- `job` — `Job queued`, `Job started`, `Job applied`/`Job failed`, `Job replayed`.
+  Job rows carry the requester as `actor` and the originating request id.
+- `action` — `Action started`, `Action completed`/`Action failed`, and
+  `Action previewed`, including duration, status, and error code.
+- `security` — login success/failure, missing/invalid bearer tokens, permission
+  denials, API-token creation, and node authentication failures.
+- `system` — API start, node connect/disconnect/session replacement, assignment
+  changes, node sync replay, drain start, actor failure/stop.
+- `schedule` — subscription time events applied by the control ticker.
+- `backup` — `system.backup` start/completion/failure.
+- `node` — structured diagnostics forwarded by `sheed-node`.
+- `alert` — rule firings from the background alert evaluator.
+
+Every HTTP request gets an `x-request-id` (honoring an inbound header) and the
+response echoes it. Actions, previews, and security rows share the request id,
+so an operator can correlate one request through its journal entries and jobs.
+
+Journal rows are append-only at the database level: `UPDATE`/`DELETE` raise an
+exception unless the retention worker sets the transaction-local maintenance
+flag. Each row hashes its canonical fields plus the previous row hash. Existing
+pre-migration rows keep `NULL` hashes and form a legacy prefix.
+`journal.verify` recomputes the chain and reports the first broken id.
+
+Retention runs every six hours (`SHEED_JOURNAL_RETENTION_DAYS`, default 30;
+`0` disables). Rows older than the window are copied to `journal_archive` and
+then removed from the hot table. `journal.prune` runs the same path on demand.
+
+`GET /metrics` exposes Prometheus text: process uptime, action outcomes,
+auth failures/logins, request-duration sum/count, journal rows by source,
+journal errors, jobs by status, and online/offline node gauges. Set
+`SHEED_METRICS_TOKEN` to require a bearer token.
+
+The alert evaluator runs every `SHEED_ALERT_INTERVAL_SECS` (default 30) and
+fires at most once per five minutes per rule:
+
+- repeated security failures in five minutes,
+- failed jobs in ten minutes,
+- jobs stuck pending for ten minutes,
+- nodes not seen for two minutes,
+- low-balance subscriptions when `SHEED_ALERT_LOW_BALANCE_CENTI` is set.
+
+Each firing writes an `alert` journal entry and, when
+`SHEED_ALERT_WEBHOOK` is set, POSTs a JSON payload to that URL.
+
+The web **Logs** page exposes source/level/actor/time filters, search, per-source
+counts, cursor pagination with **Load older**, live refresh, JSONL/CSV export,
+and a detail modal that shows request, actor, IP, status, duration, and chain
+hash before the lifecycle graph.
+
+Node diagnostics are written as JSON Lines to `<instance>/logs/node.jsonl` and
+forwarded to the master as `NodeLog` control messages, which the master writes
+with `source = 'node'`.
 
 ---
 
@@ -536,8 +585,12 @@ never appear in a URL.
   transactional rollback.
 - **Previews cover the main fleet-facing actions.** Batch actions and voucher
   redemption do not expose a dry-run preview yet.
-- **Schedules and backups are not implemented.** The journal schema and Logs
-  page already accept `schedule`, `backup`, and `system` sources.
+- **Backups require `pg_dump` on the master host.** `system.backup` records a
+  clear failure in the journal when the binary is missing or the dump fails.
+- **Journal retention archives but does not natively partition.** The hot table
+  is trimmed on a schedule and old rows are kept in `journal_archive`; a
+  partition-by-month deployment remains an operational option for very large
+  installations.
 - **The routing graph is the current assignment topology.** Kernel firewall
   rules, multi-hop relays, and packet-level counters are not modeled yet; the
   `FlowGraph` component is ready to render them when nodes report that data.

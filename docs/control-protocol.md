@@ -19,7 +19,7 @@ WireGuard/VLESS credentials or user traffic.
   the connection to a `node_id`. That layer is not part of this crate yet.
 * `NodeId` is a machine-appointed ULID (26 Crockford Base32 characters), not a
   human-chosen integer. Node and panel ids are never numeric.
-* Messages are versioned by `Hello`/`Welcome` (`PROTOCOL_VERSION = 4`). An
+* Messages are versioned by `Hello`/`Welcome` (`PROTOCOL_VERSION = 5`). An
   incompatible schema change bumps the version.
 
 ---
@@ -59,6 +59,7 @@ cancel a partially-read frame.
 | `HeartbeatAck` | master → node | Echoes the nonce and master time. |
 | `Resync` | master → node | The report sequence has a gap; drop acknowledged reports and resend the rest. |
 | `Error` | both | Code + diagnostic; the transport may close the connection. |
+| `NodeLog` | node → master | Batched structured diagnostics (`level`, `message`, pre-serialized JSON `context`). The master writes them to the journal with `source = 'node'`. |
 
 `ConnectionId` is a server-local routing handle; it never appears on the wire.
 

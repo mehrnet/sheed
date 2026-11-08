@@ -13,8 +13,8 @@ use tokio::sync::mpsc;
 use tokio::time::MissedTickBehavior;
 
 use crate::frame::{read_message, write_message};
-use crate::node::{Meter, NodeError, NodeSession, ThrottleSink};
-use crate::protocol::{Message, ProtocolError};
+use crate::node::{LogSink, Meter, NodeError, NodeSession, NoopLogSink, ThrottleSink};
+use crate::protocol::{MAX_LOG_ENTRIES_PER_MESSAGE, Message, NodeLogBatch, ProtocolError};
 
 /// Current Unix time in milliseconds.
 pub fn unix_time_ms() -> u64 {
@@ -44,6 +44,24 @@ where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     M: Meter + Send + 'static,
     T: ThrottleSink + Send + 'static,
+{
+    let mut logs = NoopLogSink;
+    run_node_connection_with_logs(stream, session, meter, sink, &mut logs).await
+}
+
+/// Run one node control connection and forward buffered diagnostics.
+pub async fn run_node_connection_with_logs<S, M, T, L>(
+    stream: S,
+    session: &mut NodeSession,
+    meter: &mut M,
+    sink: &mut T,
+    logs: &mut L,
+) -> Result<(), NodeError>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    M: Meter + Send + 'static,
+    T: ThrottleSink + Send + 'static,
+    L: LogSink + Send + 'static,
 {
     let (mut reader, mut writer) = tokio::io::split(stream);
     let max_frame_bytes = session.max_frame_bytes();
@@ -89,6 +107,7 @@ where
                                 for message in out {
                                     write_message(&mut writer, &message, max_frame_bytes).await?;
                                 }
+                                flush_logs(&mut writer, logs, max_frame_bytes).await?;
                                 return Err(NodeError::Drain(drain));
                             }
                             Err(error) => return Err(error),
@@ -105,12 +124,32 @@ where
                     }
                 }
             }
+            flush_logs(&mut writer, logs, max_frame_bytes).await?;
         }
     }
     .await;
 
     reader_task.abort();
     result
+}
+
+async fn flush_logs<W, L>(
+    writer: &mut W,
+    logs: &mut L,
+    max_frame_bytes: usize,
+) -> Result<(), NodeError>
+where
+    W: AsyncWrite + Unpin,
+    L: LogSink,
+{
+    let entries = logs.drain();
+    for chunk in entries.chunks(MAX_LOG_ENTRIES_PER_MESSAGE) {
+        let message = Message::NodeLog(NodeLogBatch {
+            entries: chunk.to_vec(),
+        });
+        write_message(writer, &message, max_frame_bytes).await?;
+    }
+    Ok(())
 }
 
 /// Reconnect supervisor for a node.
@@ -121,7 +160,7 @@ where
 /// data plane keeps its last throttle throughout; only the control plane
 /// reconnects.
 pub async fn run_node_forever<C, F, S, M, T>(
-    mut connect: C,
+    connect: C,
     session: &mut NodeSession,
     meter: &mut M,
     sink: &mut T,
@@ -133,31 +172,53 @@ where
     M: Meter + Send + 'static,
     T: ThrottleSink + Send + 'static,
 {
+    let mut logs = NoopLogSink;
+    run_node_forever_with_logs(connect, session, meter, sink, &mut logs).await
+}
+
+/// Reconnect supervisor that also forwards structured node diagnostics.
+pub async fn run_node_forever_with_logs<C, F, S, M, T, L>(
+    mut connect: C,
+    session: &mut NodeSession,
+    meter: &mut M,
+    sink: &mut T,
+    logs: &mut L,
+) -> Result<(), NodeError>
+where
+    C: FnMut() -> F,
+    F: Future<Output = Result<S, NodeError>>,
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    M: Meter + Send + 'static,
+    T: ThrottleSink + Send + 'static,
+    L: LogSink + Send + 'static,
+{
     let mut backoff_ms = 1_000u64;
     loop {
         let epoch = session.epoch().wrapping_add(1);
         session.begin_session(epoch, unix_time_ms());
 
         match connect().await {
-            Ok(stream) => match run_node_connection(stream, session, meter, sink).await {
-                Ok(()) | Err(NodeError::Remote(_)) => {
-                    backoff_ms = 1_000;
-                    tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+            Ok(stream) => {
+                match run_node_connection_with_logs(stream, session, meter, sink, logs).await {
+                    Ok(()) | Err(NodeError::Remote(_)) => {
+                        backoff_ms = 1_000;
+                        tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                    }
+                    Err(NodeError::Drain(drain)) => {
+                        let jitter_ms = if drain.jitter_ms == 0 {
+                            0
+                        } else {
+                            unix_time_ms() % u64::from(drain.jitter_ms)
+                        };
+                        backoff_ms = 1_000;
+                        tokio::time::sleep(Duration::from_millis(jitter_ms)).await;
+                    }
+                    Err(_) => {
+                        tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                        backoff_ms = (backoff_ms * 2).min(30_000);
+                    }
                 }
-                Err(NodeError::Drain(drain)) => {
-                    let jitter_ms = if drain.jitter_ms == 0 {
-                        0
-                    } else {
-                        unix_time_ms() % u64::from(drain.jitter_ms)
-                    };
-                    backoff_ms = 1_000;
-                    tokio::time::sleep(Duration::from_millis(jitter_ms)).await;
-                }
-                Err(_) => {
-                    tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
-                    backoff_ms = (backoff_ms * 2).min(30_000);
-                }
-            },
+            }
             Err(_) => {
                 tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
                 backoff_ms = (backoff_ms * 2).min(30_000);

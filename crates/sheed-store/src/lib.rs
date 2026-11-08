@@ -16,6 +16,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use muv::MasterKey;
+use sha2::{Digest, Sha256};
 use sheed_billing::{
     BillingError, ChargeReport, ProviderOrder, RedemptionRecord, Subscription,
     SubscriptionSnapshot, verify_claim,
@@ -71,6 +72,7 @@ pub struct Job {
     pub error: Option<String>,
     pub result: Option<serde_json::Value>,
     pub requested_by: Option<String>,
+    pub request_id: Option<String>,
     pub created_at: u64,
     pub started_at: Option<u64>,
     pub finished_at: Option<u64>,
@@ -86,7 +88,62 @@ pub struct JournalEntry {
     pub message: String,
     pub context: Option<serde_json::Value>,
     pub actor: Option<String>,
+    pub request_id: Option<String>,
+    pub actor_ip: Option<String>,
+    pub user_agent: Option<String>,
+    pub auth_method: Option<String>,
+    pub status: Option<String>,
+    pub duration_ms: Option<u64>,
+    pub error_code: Option<String>,
+    pub prev_hash: Option<String>,
+    pub entry_hash: Option<String>,
     pub created_at: u64,
+}
+
+/// A journal row to append. All attribution fields are optional so callers can
+/// provide as much context as they have.
+#[derive(Debug, Clone)]
+pub struct JournalAppend {
+    pub source: String,
+    pub source_id: Option<String>,
+    pub level: String,
+    pub message: String,
+    pub context: Option<serde_json::Value>,
+    pub actor: Option<String>,
+    pub request_id: Option<String>,
+    pub actor_ip: Option<String>,
+    pub user_agent: Option<String>,
+    pub auth_method: Option<String>,
+    pub status: Option<String>,
+    pub duration_ms: Option<u64>,
+    pub error_code: Option<String>,
+    pub created_at: u64,
+}
+
+impl JournalAppend {
+    pub fn new(
+        source: impl Into<String>,
+        level: impl Into<String>,
+        message: impl Into<String>,
+        now: u64,
+    ) -> Self {
+        Self {
+            source: source.into(),
+            source_id: None,
+            level: level.into(),
+            message: message.into(),
+            context: None,
+            actor: None,
+            request_id: None,
+            actor_ip: None,
+            user_agent: None,
+            auth_method: None,
+            status: None,
+            duration_ms: None,
+            error_code: None,
+            created_at: now,
+        }
+    }
 }
 
 pub type JobLog = JournalEntry;
@@ -176,6 +233,7 @@ pub struct SubscriptionSummary {
 #[derive(Clone)]
 pub struct PgStore {
     pool: PgPool,
+    database_url: Option<String>,
 }
 
 impl PgStore {
@@ -185,16 +243,26 @@ impl PgStore {
             .connect(url)
             .await?;
         sqlx::migrate!("./migrations").run(&pool).await?;
-        Ok(Self { pool })
+        Ok(Self {
+            pool,
+            database_url: Some(url.to_owned()),
+        })
     }
 
     /// Use an already-migrated pool (tests, embedded master).
     pub fn from_pool(pool: PgPool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            database_url: None,
+        }
     }
 
     pub fn pool(&self) -> &PgPool {
         &self.pool
+    }
+
+    pub fn database_url(&self) -> Option<&str> {
+        self.database_url.as_deref()
     }
 
     /// Create a listener for cross-process change notifications.
@@ -1027,18 +1095,20 @@ impl PgStore {
         kind: &str,
         payload: serde_json::Value,
         requested_by: Option<&str>,
+        request_id: Option<&str>,
         now: u64,
     ) -> Result<Job, StoreError> {
         let mut tx = self.pool.begin().await?;
         let row = sqlx::query(
-            "INSERT INTO jobs (kind, payload, status, requested_by, created_at, updated_at)
-             VALUES ($1, $2, 'pending', $3, $4, $4)
+            "INSERT INTO jobs (kind, payload, status, requested_by, request_id, created_at, updated_at)
+             VALUES ($1, $2, 'pending', $3, $4, $5, $5)
              RETURNING id, kind, payload, status, attempts, replay_count, error, result,
-                       requested_by, created_at, started_at, finished_at, updated_at",
+                       requested_by, request_id, created_at, started_at, finished_at, updated_at",
         )
         .bind(kind)
         .bind(&payload)
         .bind(requested_by)
+        .bind(request_id)
         .bind(now_i64(now)?)
         .fetch_one(&mut *tx)
         .await?;
@@ -1051,7 +1121,10 @@ impl PgStore {
             Some(serde_json::json!({
                 "kind": job.kind,
                 "requested_by": job.requested_by,
+                "request_id": job.request_id,
             })),
+            job.requested_by.as_deref(),
+            job.request_id.as_deref(),
             now,
         )
         .await?;
@@ -1062,7 +1135,7 @@ impl PgStore {
     pub async fn get_job(&self, job_id: u64) -> Result<Option<Job>, StoreError> {
         let row = sqlx::query(
             "SELECT id, kind, payload, status, attempts, replay_count, error, result,
-                    requested_by, created_at, started_at, finished_at, updated_at
+                    requested_by, request_id, created_at, started_at, finished_at, updated_at
              FROM jobs WHERE id = $1",
         )
         .bind(id_i64(job_id)?)
@@ -1073,7 +1146,9 @@ impl PgStore {
 
     pub async fn job_logs(&self, job_id: u64) -> Result<Vec<JobLog>, StoreError> {
         let rows = sqlx::query(
-            "SELECT id, source, source_id, level, message, context, actor, created_at
+            "SELECT id, source, source_id, level, message, context, actor,
+                    request_id, actor_ip, user_agent, auth_method, status,
+                    duration_ms, error_code, prev_hash, entry_hash, created_at
              FROM journal WHERE source = 'job' AND source_id = $1 ORDER BY id",
         )
         .bind(job_id.to_string())
@@ -1082,56 +1157,53 @@ impl PgStore {
         rows.iter().map(decode_journal_entry).collect()
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub async fn append_journal(
-        &self,
-        source: &str,
-        source_id: Option<&str>,
-        level: &str,
-        message: &str,
-        context: Option<serde_json::Value>,
-        actor: Option<&str>,
-        now: u64,
-    ) -> Result<JournalEntry, StoreError> {
-        let row = sqlx::query(
-            "INSERT INTO journal (source, source_id, level, message, context, actor, created_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7)
-             RETURNING id, source, source_id, level, message, context, actor, created_at",
-        )
-        .bind(source)
-        .bind(source_id)
-        .bind(level)
-        .bind(message)
-        .bind(context)
-        .bind(actor)
-        .bind(now_i64(now)?)
-        .fetch_one(&self.pool)
-        .await?;
-        decode_journal_entry(&row)
+    pub async fn append_journal(&self, entry: JournalAppend) -> Result<JournalEntry, StoreError> {
+        let mut tx = self.pool.begin().await?;
+        let entry = insert_journal_entry(&mut tx, &entry).await?;
+        tx.commit().await?;
+        Ok(entry)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn list_journal(
         &self,
         source: Option<&str>,
         level: Option<&str>,
         query: Option<&str>,
+        actor: Option<&str>,
+        request_id: Option<&str>,
+        since: Option<u64>,
+        until: Option<u64>,
         limit: usize,
         cursor: Option<u64>,
     ) -> Result<(Vec<JournalEntry>, Option<u64>), StoreError> {
         let limit = limit.clamp(1, 500);
         let cursor = cursor.map(id_i64).transpose()?;
+        let since = since.map(now_i64).transpose()?;
+        let until = until.map(now_i64).transpose()?;
         let rows = sqlx::query(
-            "SELECT id, source, source_id, level, message, context, actor, created_at
+            "SELECT id, source, source_id, level, message, context, actor,
+                    request_id, actor_ip, user_agent, auth_method, status,
+                    duration_ms, error_code, prev_hash, entry_hash, created_at
              FROM journal
              WHERE ($1::text IS NULL OR source = $1)
                AND ($2::text IS NULL OR level = $2)
-               AND ($3::text IS NULL OR message ILIKE '%' || $3 || '%')
-               AND ($4::bigint IS NULL OR id < $4)
-             ORDER BY id DESC LIMIT $5",
+               AND ($3::text IS NULL OR message ILIKE '%' || $3 || '%'
+                    OR context::text ILIKE '%' || $3 || '%')
+               AND ($4::text IS NULL OR actor = $4)
+               AND ($5::text IS NULL OR request_id = $5)
+               AND ($6::bigint IS NULL OR created_at >= $6)
+               AND ($7::bigint IS NULL OR created_at <= $7)
+               AND ($8::bigint IS NULL OR id < $8)
+             ORDER BY id DESC LIMIT $9",
         )
         .bind(source)
         .bind(level)
         .bind(query)
+        .bind(actor)
+        .bind(request_id)
+        .bind(since)
+        .bind(until)
         .bind(cursor)
         .bind((limit + 1) as i64)
         .fetch_all(&self.pool)
@@ -1156,6 +1228,11 @@ impl PgStore {
             .fetch_all(&self.pool)
             .await?;
         let mut counts = std::collections::BTreeMap::new();
+        for source in [
+            "job", "action", "schedule", "backup", "system", "security", "node", "alert",
+        ] {
+            counts.insert(source.to_owned(), 0);
+        }
         for row in rows {
             let source: String = row.try_get("source")?;
             let count: i64 = row.try_get("count")?;
@@ -1173,6 +1250,214 @@ impl PgStore {
         ))
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub async fn export_journal(
+        &self,
+        source: Option<&str>,
+        level: Option<&str>,
+        query: Option<&str>,
+        actor: Option<&str>,
+        request_id: Option<&str>,
+        since: Option<u64>,
+        until: Option<u64>,
+        limit: usize,
+    ) -> Result<Vec<JournalEntry>, StoreError> {
+        let limit = limit.clamp(1, 10_000);
+        let since = since.map(now_i64).transpose()?;
+        let until = until.map(now_i64).transpose()?;
+        let rows = sqlx::query(
+            "SELECT id, source, source_id, level, message, context, actor,
+                    request_id, actor_ip, user_agent, auth_method, status,
+                    duration_ms, error_code, prev_hash, entry_hash, created_at
+             FROM journal
+             WHERE ($1::text IS NULL OR source = $1)
+               AND ($2::text IS NULL OR level = $2)
+               AND ($3::text IS NULL OR message ILIKE '%' || $3 || '%'
+                    OR context::text ILIKE '%' || $3 || '%')
+               AND ($4::text IS NULL OR actor = $4)
+               AND ($5::text IS NULL OR request_id = $5)
+               AND ($6::bigint IS NULL OR created_at >= $6)
+               AND ($7::bigint IS NULL OR created_at <= $7)
+             ORDER BY id DESC LIMIT $8",
+        )
+        .bind(source)
+        .bind(level)
+        .bind(query)
+        .bind(actor)
+        .bind(request_id)
+        .bind(since)
+        .bind(until)
+        .bind(limit as i64)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(decode_journal_entry).collect()
+    }
+
+    /// Move rows older than `retention_days` to `journal_archive`, then delete
+    /// them from the hot table. Returns the number of archived rows.
+    pub async fn prune_journal(&self, retention_days: u64, now: u64) -> Result<u64, StoreError> {
+        let cutoff = now.saturating_sub(retention_days.saturating_mul(86_400));
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SELECT set_config('sheed.journal_maintenance', 'on', true)")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            "INSERT INTO journal_archive (
+                 id, source, source_id, level, message, context, actor, request_id,
+                 actor_ip, user_agent, auth_method, status, duration_ms, error_code,
+                 prev_hash, entry_hash, created_at, archived_at
+             )
+             SELECT id, source, source_id, level, message, context, actor, request_id,
+                    actor_ip, user_agent, auth_method, status, duration_ms, error_code,
+                    prev_hash, entry_hash, created_at, $2
+             FROM journal WHERE created_at < $1",
+        )
+        .bind(now_i64(cutoff)?)
+        .bind(now_i64(now)?)
+        .execute(&mut *tx)
+        .await?;
+        let deleted = sqlx::query("DELETE FROM journal WHERE created_at < $1")
+            .bind(now_i64(cutoff)?)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(deleted.rows_affected())
+    }
+
+    /// Recompute the hash chain and return `(checked, first_broken_id)`.
+    pub async fn verify_journal_chain(&self) -> Result<(u64, Option<u64>), StoreError> {
+        let rows = sqlx::query(
+            "SELECT id, source, source_id, level, message, context, actor,
+                    request_id, actor_ip, user_agent, auth_method, status,
+                    duration_ms, error_code, prev_hash, entry_hash, created_at
+             FROM journal WHERE entry_hash IS NOT NULL ORDER BY id",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let mut checked = 0u64;
+        let mut previous: Option<String> = None;
+        if let Some(first) = rows.first() {
+            let first_entry = decode_journal_entry(first)?;
+            if let Some(prev) = first_entry.prev_hash {
+                let archived: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM journal_archive WHERE entry_hash = $1)",
+                )
+                .bind(&prev)
+                .fetch_one(&self.pool)
+                .await?;
+                if archived {
+                    previous = Some(prev);
+                }
+            }
+        }
+        for row in &rows {
+            let entry = decode_journal_entry(row)?;
+            let append = JournalAppend {
+                source: entry.source.clone(),
+                source_id: entry.source_id.clone(),
+                level: entry.level.clone(),
+                message: entry.message.clone(),
+                context: entry.context.clone(),
+                actor: entry.actor.clone(),
+                request_id: entry.request_id.clone(),
+                actor_ip: entry.actor_ip.clone(),
+                user_agent: entry.user_agent.clone(),
+                auth_method: entry.auth_method.clone(),
+                status: entry.status.clone(),
+                duration_ms: entry.duration_ms,
+                error_code: entry.error_code.clone(),
+                created_at: entry.created_at,
+            };
+            let expected = journal_hash(previous.as_deref(), &append);
+            if entry.prev_hash != previous || entry.entry_hash.as_deref() != Some(expected.as_str())
+            {
+                return Ok((checked, Some(entry.id)));
+            }
+            previous = entry.entry_hash.clone();
+            checked += 1;
+        }
+        Ok((checked, None))
+    }
+
+    pub async fn journal_failures_since(
+        &self,
+        source: &str,
+        since: u64,
+    ) -> Result<u64, StoreError> {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM journal
+             WHERE source = $1 AND (status = 'failure' OR level = 'error') AND created_at >= $2",
+        )
+        .bind(source)
+        .bind(now_i64(since)?)
+        .fetch_one(&self.pool)
+        .await?;
+        u64::try_from(count).map_err(|_| StoreError::Corrupt("negative journal count"))
+    }
+
+    pub async fn failed_jobs_since(&self, since: u64) -> Result<u64, StoreError> {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM jobs WHERE status = 'failed' AND updated_at >= $1",
+        )
+        .bind(now_i64(since)?)
+        .fetch_one(&self.pool)
+        .await?;
+        u64::try_from(count).map_err(|_| StoreError::Corrupt("negative job count"))
+    }
+
+    pub async fn stuck_jobs_since(&self, since: u64) -> Result<u64, StoreError> {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM jobs WHERE status = 'pending' AND created_at < $1",
+        )
+        .bind(now_i64(since)?)
+        .fetch_one(&self.pool)
+        .await?;
+        u64::try_from(count).map_err(|_| StoreError::Corrupt("negative job count"))
+    }
+
+    pub async fn offline_nodes(&self, since: u64) -> Result<Vec<Id>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT id FROM nodes
+             WHERE NOT revoked AND (last_seen_at IS NULL OR last_seen_at < $1)
+             ORDER BY id",
+        )
+        .bind(now_i64(since)?)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                let id: String = row.try_get("id")?;
+                parse_id(&id)
+            })
+            .collect()
+    }
+
+    pub async fn low_balance_count(&self, threshold_centi: u64) -> Result<u64, StoreError> {
+        let rows =
+            sqlx::query("SELECT id, control_version, state, next_event_at FROM subscriptions")
+                .fetch_all(&self.pool)
+                .await?;
+        let mut count = 0u64;
+        for row in &rows {
+            let item = decode_subscription(row)?;
+            if item.subscription.balance_centi() < threshold_centi {
+                count += 1;
+            }
+        }
+        Ok(count)
+    }
+
+    pub async fn node_online_count(&self, since: u64) -> Result<u64, StoreError> {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM nodes
+             WHERE NOT revoked AND last_seen_at IS NOT NULL AND last_seen_at >= $1",
+        )
+        .bind(now_i64(since)?)
+        .fetch_one(&self.pool)
+        .await?;
+        u64::try_from(count).map_err(|_| StoreError::Corrupt("negative node count"))
+    }
+
     pub async fn list_jobs(
         &self,
         status: Option<&str>,
@@ -1183,7 +1468,7 @@ impl PgStore {
         let cursor = cursor.map(id_i64).transpose()?;
         let rows = sqlx::query(
             "SELECT id, kind, payload, status, attempts, replay_count, error, result,
-                    requested_by, created_at, started_at, finished_at, updated_at
+                    requested_by, request_id, created_at, started_at, finished_at, updated_at
              FROM jobs
              WHERE ($1::text IS NULL OR status = $1)
                AND ($2::bigint IS NULL OR id < $2)
@@ -1235,7 +1520,7 @@ impl PgStore {
                  replay_count = replay_count + 1, updated_at = $2
              WHERE id = $1 AND status IN ('applied', 'failed')
              RETURNING id, kind, payload, status, attempts, replay_count, error, result,
-                       requested_by, created_at, started_at, finished_at, updated_at",
+                       requested_by, request_id, created_at, started_at, finished_at, updated_at",
         )
         .bind(id_i64(job_id)?)
         .bind(now_i64(now)?)
@@ -1252,6 +1537,8 @@ impl PgStore {
             "info",
             "Job replayed",
             Some(serde_json::json!({ "requested_by": requested_by })),
+            Some(requested_by),
+            job.request_id.as_deref(),
             now,
         )
         .await?;
@@ -1265,7 +1552,7 @@ impl PgStore {
         while processed < 64 {
             let mut tx = self.pool.begin().await?;
             let row = sqlx::query(
-                "SELECT id, kind, payload FROM jobs
+                "SELECT id, kind, payload, requested_by, request_id FROM jobs
                  WHERE status = 'pending' ORDER BY id LIMIT 1
                  FOR UPDATE SKIP LOCKED",
             )
@@ -1278,6 +1565,8 @@ impl PgStore {
             let job_id: i64 = row.try_get("id")?;
             let kind: String = row.try_get("kind")?;
             let payload: serde_json::Value = row.try_get("payload")?;
+            let requested_by: Option<String> = row.try_get("requested_by")?;
+            let request_id: Option<String> = row.try_get("request_id")?;
 
             sqlx::query(
                 "UPDATE jobs SET attempts = attempts + 1, started_at = $2, updated_at = $2
@@ -1293,6 +1582,8 @@ impl PgStore {
                 "info",
                 "Job started",
                 None,
+                requested_by.as_deref(),
+                request_id.as_deref(),
                 now,
             )
             .await?;
@@ -1736,6 +2027,7 @@ fn decode_job(row: &PgRow) -> Result<Job, StoreError> {
     let error: Option<String> = row.try_get("error")?;
     let result: Option<serde_json::Value> = row.try_get("result")?;
     let requested_by: Option<String> = row.try_get("requested_by")?;
+    let request_id: Option<String> = row.try_get("request_id")?;
     let created_at: i64 = row.try_get("created_at")?;
     let started_at: Option<i64> = row.try_get("started_at")?;
     let finished_at: Option<i64> = row.try_get("finished_at")?;
@@ -1751,6 +2043,7 @@ fn decode_job(row: &PgRow) -> Result<Job, StoreError> {
         error,
         result,
         requested_by,
+        request_id,
         created_at: u64_from_i64(created_at)?,
         started_at: started_at.map(u64_from_i64).transpose()?,
         finished_at: finished_at.map(u64_from_i64).transpose()?,
@@ -1766,6 +2059,15 @@ fn decode_journal_entry(row: &PgRow) -> Result<JournalEntry, StoreError> {
     let message: String = row.try_get("message")?;
     let context: Option<serde_json::Value> = row.try_get("context")?;
     let actor: Option<String> = row.try_get("actor")?;
+    let request_id: Option<String> = row.try_get("request_id")?;
+    let actor_ip: Option<String> = row.try_get("actor_ip")?;
+    let user_agent: Option<String> = row.try_get("user_agent")?;
+    let auth_method: Option<String> = row.try_get("auth_method")?;
+    let status: Option<String> = row.try_get("status")?;
+    let duration_ms: Option<i64> = row.try_get("duration_ms")?;
+    let error_code: Option<String> = row.try_get("error_code")?;
+    let prev_hash: Option<String> = row.try_get("prev_hash")?;
+    let entry_hash: Option<String> = row.try_get("entry_hash")?;
     let created_at: i64 = row.try_get("created_at")?;
     Ok(JournalEntry {
         id: u64_from_i64(id)?,
@@ -1775,57 +2077,130 @@ fn decode_journal_entry(row: &PgRow) -> Result<JournalEntry, StoreError> {
         message,
         context,
         actor,
+        request_id,
+        actor_ip,
+        user_agent,
+        auth_method,
+        status,
+        duration_ms: duration_ms.map(u64_from_i64).transpose()?,
+        error_code,
+        prev_hash,
+        entry_hash,
         created_at: u64_from_i64(created_at)?,
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn insert_job_log(
     tx: &mut Transaction<'_, Postgres>,
     job_id: u64,
     level: &str,
     message: &str,
     context: Option<serde_json::Value>,
+    actor: Option<&str>,
+    request_id: Option<&str>,
     now: u64,
 ) -> Result<(), StoreError> {
     let source_id = job_id.to_string();
-    insert_journal_entry(
-        tx,
-        "job",
-        Some(&source_id),
-        level,
-        message,
-        context,
-        None,
-        now,
-    )
-    .await
+    let mut entry = JournalAppend::new("job", level, message, now);
+    entry.source_id = Some(source_id);
+    entry.context = context;
+    entry.actor = actor.map(str::to_owned);
+    entry.request_id = request_id.map(str::to_owned);
+    insert_journal_entry(tx, &entry).await?;
+    Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+fn canonical_value(value: &serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Object(map) => {
+            let mut keys: Vec<_> = map.keys().collect();
+            keys.sort();
+            let mut out = serde_json::Map::new();
+            for key in keys {
+                out.insert(key.clone(), canonical_value(&map[key]));
+            }
+            serde_json::Value::Object(out)
+        }
+        serde_json::Value::Array(items) => {
+            serde_json::Value::Array(items.iter().map(canonical_value).collect())
+        }
+        other => other.clone(),
+    }
+}
+
+fn journal_hash(prev: Option<&str>, entry: &JournalAppend) -> String {
+    let payload = serde_json::json!([
+        prev,
+        entry.source,
+        entry.source_id,
+        entry.level,
+        entry.message,
+        entry.context.as_ref().map(canonical_value),
+        entry.actor,
+        entry.request_id,
+        entry.actor_ip,
+        entry.user_agent,
+        entry.auth_method,
+        entry.status,
+        entry.duration_ms,
+        entry.error_code,
+        entry.created_at,
+    ]);
+    let mut hasher = Sha256::new();
+    hasher.update(payload.to_string().as_bytes());
+    hex::encode(hasher.finalize())
+}
+
 async fn insert_journal_entry(
     tx: &mut Transaction<'_, Postgres>,
-    source: &str,
-    source_id: Option<&str>,
-    level: &str,
-    message: &str,
-    context: Option<serde_json::Value>,
-    actor: Option<&str>,
-    now: u64,
-) -> Result<(), StoreError> {
-    sqlx::query(
-        "INSERT INTO journal (source, source_id, level, message, context, actor, created_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+    entry: &JournalAppend,
+) -> Result<JournalEntry, StoreError> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('sheed_journal_chain')::bigint)")
+        .execute(&mut **tx)
+        .await?;
+    let prev: Option<String> = sqlx::query_scalar(
+        "SELECT entry_hash FROM journal WHERE entry_hash IS NOT NULL ORDER BY id DESC LIMIT 1",
     )
-    .bind(source)
-    .bind(source_id)
-    .bind(level)
-    .bind(message)
-    .bind(context)
-    .bind(actor)
-    .bind(now_i64(now)?)
-    .execute(&mut **tx)
+    .fetch_optional(&mut **tx)
+    .await?
+    .flatten();
+    let entry_hash = journal_hash(prev.as_deref(), entry);
+    let row = sqlx::query(
+        "INSERT INTO journal (
+             source, source_id, level, message, context, actor, request_id,
+             actor_ip, user_agent, auth_method, status, duration_ms, error_code,
+             prev_hash, entry_hash, created_at
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+         RETURNING id, source, source_id, level, message, context, actor,
+                   request_id, actor_ip, user_agent, auth_method, status,
+                   duration_ms, error_code, prev_hash, entry_hash, created_at",
+    )
+    .bind(&entry.source)
+    .bind(&entry.source_id)
+    .bind(&entry.level)
+    .bind(&entry.message)
+    .bind(&entry.context)
+    .bind(&entry.actor)
+    .bind(&entry.request_id)
+    .bind(&entry.actor_ip)
+    .bind(&entry.user_agent)
+    .bind(&entry.auth_method)
+    .bind(&entry.status)
+    .bind(
+        entry
+            .duration_ms
+            .map(i64::try_from)
+            .transpose()
+            .map_err(|_| StoreError::Corrupt("duration overflow"))?,
+    )
+    .bind(&entry.error_code)
+    .bind(&prev)
+    .bind(&entry_hash)
+    .bind(now_i64(entry.created_at)?)
+    .fetch_one(&mut **tx)
     .await?;
-    Ok(())
+    decode_journal_entry(&row)
 }
 
 async fn finish_job_failed(
@@ -1834,21 +2209,25 @@ async fn finish_job_failed(
     error: &str,
     now: u64,
 ) -> Result<(), StoreError> {
-    sqlx::query(
+    let row = sqlx::query(
         "UPDATE jobs SET status = 'failed', error = $2, finished_at = $3, updated_at = $3
-         WHERE id = $1",
+         WHERE id = $1 RETURNING requested_by, request_id",
     )
     .bind(job_id)
     .bind(error)
     .bind(now_i64(now)?)
-    .execute(&mut **tx)
+    .fetch_one(&mut **tx)
     .await?;
+    let actor: Option<String> = row.try_get("requested_by")?;
+    let request_id: Option<String> = row.try_get("request_id")?;
     insert_job_log(
         tx,
         u64_from_i64(job_id)?,
         "error",
         "Job failed",
         Some(serde_json::json!({ "error": error })),
+        actor.as_deref(),
+        request_id.as_deref(),
         now,
     )
     .await?;
@@ -1861,21 +2240,25 @@ async fn finish_job_applied(
     result: &serde_json::Value,
     now: u64,
 ) -> Result<(), StoreError> {
-    sqlx::query(
+    let row = sqlx::query(
         "UPDATE jobs SET status = 'applied', result = $2, finished_at = $3, updated_at = $3
-         WHERE id = $1",
+         WHERE id = $1 RETURNING requested_by, request_id",
     )
     .bind(job_id)
     .bind(result)
     .bind(now_i64(now)?)
-    .execute(&mut **tx)
+    .fetch_one(&mut **tx)
     .await?;
+    let actor: Option<String> = row.try_get("requested_by")?;
+    let request_id: Option<String> = row.try_get("request_id")?;
     insert_job_log(
         tx,
         u64_from_i64(job_id)?,
         "info",
         "Job applied",
         Some(result.clone()),
+        actor.as_deref(),
+        request_id.as_deref(),
         now,
     )
     .await?;
@@ -2005,8 +2388,14 @@ fn permissions_for_role(role: &str) -> Vec<String> {
             "nodes.read",
             "nodes.write",
             "system.read",
+            "audit.read",
         ],
-        "viewer" => &["subscriptions.read", "nodes.read", "system.read"],
+        "viewer" => &[
+            "subscriptions.read",
+            "nodes.read",
+            "system.read",
+            "audit.read",
+        ],
         _ => &[],
     };
     permissions

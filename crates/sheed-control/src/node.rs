@@ -11,8 +11,8 @@ use sheed_billing::{NodeEstimate, SoftSnapshot, ThrottlePolicy};
 
 use crate::protocol::{
     Assign, Drain, ErrorCode, ErrorMessage, Heartbeat, HeartbeatAck, Hello, MAX_FRAME_BYTES,
-    MAX_STRING_BYTES, Message, NodeId, PROTOCOL_VERSION, Report, ReportEntry, Resync, SessionEpoch,
-    Snapshot, SubscriptionId, Unassign, Welcome,
+    MAX_STRING_BYTES, Message, NodeId, NodeLogEntry, PROTOCOL_VERSION, Report, ReportEntry, Resync,
+    SessionEpoch, Snapshot, SubscriptionId, Unassign, Welcome,
 };
 
 pub const MIN_REPORT_INTERVAL_MS: u32 = 100;
@@ -52,6 +52,21 @@ pub struct NoopSink;
 
 impl ThrottleSink for NoopSink {
     fn apply(&mut self, _subscription_id: SubscriptionId, _rate_bps: u64, _enabled: bool) {}
+}
+
+/// Source of structured node diagnostics to forward to the master.
+pub trait LogSink {
+    /// Drain buffered entries. The runtime sends them as one `NodeLog` message.
+    fn drain(&mut self) -> Vec<NodeLogEntry>;
+}
+
+#[derive(Debug, Default)]
+pub struct NoopLogSink;
+
+impl LogSink for NoopLogSink {
+    fn drain(&mut self) -> Vec<NodeLogEntry> {
+        Vec::new()
+    }
 }
 
 /// Per-node bearer token with a redacted `Debug` implementation.
@@ -622,6 +637,7 @@ fn kind(message: &Message) -> &'static str {
         Message::Resync(_) => "Resync",
         Message::Error(_) => "Error",
         Message::Drain(_) => "Drain",
+        Message::NodeLog(_) => "NodeLog",
     }
 }
 

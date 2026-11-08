@@ -55,6 +55,7 @@ export function JobLifecycle(props: {
           attempts: currentJob.attempts,
           replay_count: currentJob.replay_count,
           requested_by: currentJob.requested_by,
+          request_id: currentJob.request_id,
         },
         column: 0,
         row: 0,

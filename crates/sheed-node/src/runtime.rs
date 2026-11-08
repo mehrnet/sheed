@@ -6,12 +6,16 @@
 //! Xray/WireGuard adapters; the transport and session logic are already real.
 
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
+use serde_json::json;
 use sheed_control::node::NodeToken;
 use sheed_control::{
-    NodeConfig, NodeError, NodeSession, NoopMeter, ThrottleSink, run_node_forever,
+    LogSink, NodeConfig, NodeError, NodeLogEntry, NodeSession, NoopMeter, ThrottleSink,
+    run_node_forever_with_logs, unix_time_ms,
 };
 use sheed_transport::{client_config, connect_tls};
 
@@ -47,7 +51,18 @@ pub async fn run(instance: NodeInstance) -> Result<()> {
     // The Xray/WireGuard meter and throttle adapter replace these two values.
     // For now the node proves the control link and logs assignment changes.
     let mut meter = NoopMeter;
-    let mut sink = LoggingSink::default();
+    let log_path = instance.root.join("logs").join("node.jsonl");
+    if let Some(parent) = log_path.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("creating {}", parent.display()))?;
+    }
+    let mut logs = LogBuffer::new(log_path);
+    let mut sink = LoggingSink::new(logs.clone());
+    logs.log(
+        "info",
+        format!("node runtime starting for {}", node.name),
+        json!({ "node_id": node_id.to_string(), "control": address }),
+    );
     let _pid = PidGuard::create(&instance)?;
 
     eprintln!(
@@ -66,25 +81,98 @@ pub async fn run(instance: NodeInstance) -> Result<()> {
     };
 
     tokio::select! {
-        result = run_node_forever(connect, &mut session, &mut meter, &mut sink) => {
+        result = run_node_forever_with_logs(connect, &mut session, &mut meter, &mut sink, &mut logs) => {
             result.context("node control loop")?;
         }
         _ = shutdown_signal() => {
+            logs.log("info", "node runtime shutting down", json!({}));
             eprintln!("sheed-node shutting down");
         }
     }
     Ok(())
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone)]
+struct LogBuffer {
+    inner: Arc<Mutex<LogBufferInner>>,
+}
+
+struct LogBufferInner {
+    path: PathBuf,
+    entries: Vec<NodeLogEntry>,
+}
+
+impl LogBuffer {
+    fn new(path: PathBuf) -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(LogBufferInner {
+                path,
+                entries: Vec::new(),
+            })),
+        }
+    }
+
+    fn log(&mut self, level: &str, message: impl Into<String>, context: serde_json::Value) {
+        let message = message.into();
+        let record = json!({
+            "at": unix_time_ms(),
+            "level": level,
+            "message": message,
+            "context": context,
+        });
+        let mut inner = self.inner.lock().expect("node log buffer poisoned");
+        inner.entries.push(NodeLogEntry {
+            level: level.to_owned(),
+            message: message.clone(),
+            context: Some(context.to_string()),
+        });
+        if inner.entries.len() > 128 {
+            inner.entries.remove(0);
+        }
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&inner.path)
+        {
+            let _ = writeln!(file, "{record}");
+        }
+    }
+}
+
+impl LogSink for LogBuffer {
+    fn drain(&mut self) -> Vec<NodeLogEntry> {
+        let mut inner = self.inner.lock().expect("node log buffer poisoned");
+        std::mem::take(&mut inner.entries)
+    }
+}
+
 struct LoggingSink {
     last: BTreeMap<u64, (u64, bool)>,
+    logs: LogBuffer,
+}
+
+impl LoggingSink {
+    fn new(logs: LogBuffer) -> Self {
+        Self {
+            last: BTreeMap::new(),
+            logs,
+        }
+    }
 }
 
 impl ThrottleSink for LoggingSink {
     fn apply(&mut self, subscription_id: u64, rate_bps: u64, enabled: bool) {
         let next = (rate_bps, enabled);
         if self.last.get(&subscription_id) != Some(&next) {
+            self.logs.log(
+                "info",
+                format!("node assignment {subscription_id}: rate={rate_bps} enabled={enabled}"),
+                json!({
+                    "subscription_id": subscription_id,
+                    "rate_bps": rate_bps,
+                    "enabled": enabled,
+                }),
+            );
             eprintln!("node assignment {subscription_id}: rate={rate_bps} enabled={enabled}");
             self.last.insert(subscription_id, next);
         }

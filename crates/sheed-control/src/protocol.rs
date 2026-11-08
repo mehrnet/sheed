@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 /// Current protocol version. Bump this whenever the message schema changes
 /// incompatibly.
-pub const PROTOCOL_VERSION: u16 = 4;
+pub const PROTOCOL_VERSION: u16 = 5;
 
 /// Hard upper bound on one encoded frame.
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
@@ -27,6 +27,12 @@ pub const MAX_REPORTS_PER_MESSAGE: usize = 4096;
 
 /// Hard upper bound on diagnostic strings.
 pub const MAX_STRING_BYTES: usize = 256;
+
+/// Hard upper bound on node log entries in one message.
+pub const MAX_LOG_ENTRIES_PER_MESSAGE: usize = 64;
+
+/// Hard upper bound on one node log message.
+pub const MAX_LOG_MESSAGE_BYTES: usize = 1024;
 
 pub type NodeId = sheed_id::Id;
 pub type SubscriptionId = u64;
@@ -53,6 +59,21 @@ pub enum Message {
     /// The master is draining this process; reconnect (with jitter) to the
     /// replacement instance. The data plane keeps its last throttle state.
     Drain(Drain),
+    /// Structured node diagnostics forwarded to the master journal.
+    NodeLog(NodeLogBatch),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeLogBatch {
+    pub entries: Vec<NodeLogEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeLogEntry {
+    pub level: String,
+    pub message: String,
+    /// Pre-serialized JSON context. The master parses it when possible.
+    pub context: Option<String>,
 }
 
 /// First message on every connection.
@@ -223,6 +244,21 @@ impl Message {
             }
             Message::Error(error) if error.detail.len() > MAX_STRING_BYTES => {
                 Err(ProtocolError::InvalidMessage("error detail too long"))
+            }
+            Message::NodeLog(batch) if batch.entries.len() > MAX_LOG_ENTRIES_PER_MESSAGE => {
+                Err(ProtocolError::InvalidMessage("too many node log entries"))
+            }
+            Message::NodeLog(batch)
+                if batch.entries.iter().any(|entry| {
+                    entry.level.len() > MAX_STRING_BYTES
+                        || entry.message.len() > MAX_LOG_MESSAGE_BYTES
+                        || entry
+                            .context
+                            .as_ref()
+                            .is_some_and(|context| context.len() > MAX_LOG_MESSAGE_BYTES)
+                }) =>
+            {
+                Err(ProtocolError::InvalidMessage("node log entry too long"))
             }
             _ => Ok(()),
         }

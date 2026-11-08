@@ -957,6 +957,39 @@ body.modal-open .toast { bottom: auto; top: 1rem; }
   .log-search { min-width: 100%; }
 }
 
+.filter-input {
+  min-width: 7rem; padding: 0.25rem 0.5rem; border: 0.0625rem solid var(--line);
+  border-radius: 0.375rem; background: var(--bg-soft); color: var(--text); font-size: 0.6875rem;
+}
+.log-request-id { color: var(--muted); font-size: 0.625rem; }
+.log-status {
+  display: inline-flex; padding: 0.0625rem 0.375rem; border-radius: 62.4375rem;
+  border: 0.0625rem solid var(--line); color: var(--muted); font-size: 0.5938rem;
+  font-weight: 700; text-transform: uppercase;
+}
+.log-status.success { color: var(--ok); border-color: rgba(76,201,140,.35); background: rgba(76,201,140,.1); }
+.log-status.failure, .log-status.denied { color: var(--danger); border-color: rgba(255,107,107,.35); background: var(--danger-soft); }
+.log-status.preview { color: var(--accent); border-color: rgba(90,167,255,.3); background: var(--accent-soft); }
+.log-status.running { color: var(--warn); border-color: rgba(245,185,66,.3); background: var(--warn-soft); }
+.log-audit-bar {
+  display: flex; flex-wrap: wrap; gap: 0.5rem 0.875rem; align-items: center;
+  padding: 0.5rem 0.625rem; border: 0.0625rem solid var(--line); border-radius: 0.625rem;
+  background: var(--bg-soft);
+}
+.log-audit-item { display: inline-flex; align-items: center; gap: 0.3125rem; font-size: 0.6562rem; }
+.log-audit-item b { color: var(--muted); font-weight: 650; }
+.log-audit-item code { color: var(--text); font-size: 0.625rem; }
+.log-audit-hash code { color: var(--faint); }
+.log-verify {
+  display: flex; align-items: center; gap: 0.4375rem; padding: 0.5rem 0.625rem;
+  border: 0.0625rem solid var(--line); border-radius: 0.625rem; font-size: 0.6875rem;
+  background: var(--bg-soft);
+}
+.log-verify.ok { color: var(--ok); border-color: rgba(76,201,140,.35); background: rgba(76,201,140,.08); }
+.log-verify.bad { color: var(--danger); border-color: rgba(255,107,107,.35); background: var(--danger-soft); }
+.log-verify span { flex: 1; }
+.log-load-more { display: flex; justify-content: center; padding: 0.5rem 0 1rem; }
+
 /* job lifecycle inside a journal entry */
 .job-lifecycle { display: flex; flex-direction: column; gap: 0.75rem; }
 .log-source-id {

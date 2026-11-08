@@ -936,3 +936,123 @@ async fn create_subscription_allocates_machine_ids(pool: sqlx::PgPool) {
     assert_eq!(status, StatusCode::OK, "{list}");
     assert_eq!(list["total"], 2);
 }
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn journal_audit_attribution_chain_export_and_metrics(pool: sqlx::PgPool) {
+    let app = router(state(pool.clone()));
+    let token = seed_owner(&pool).await;
+
+    // Failed login is audited with actor, status, and request attribution.
+    let response = app
+        .clone()
+        .oneshot(
+            request("POST", "/api/v1/auth/login")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("x-request-id", "login-failure-1")
+                .body(Body::from(
+                    json!({"username":"root","password":"wrong password"}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+    // A mutating action carries the request id into its journal entry.
+    let response = app
+        .clone()
+        .oneshot(
+            request("POST", "/api/v1/actions/subscriptions.create")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header("x-request-id", "action-request-1")
+                .body(Body::from("{}"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers().get("x-request-id").unwrap(),
+        "action-request-1"
+    );
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "journal.list",
+        json!({"source": "security", "limit": 10}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let security = value["entries"].as_array().unwrap();
+    assert!(security.iter().any(|entry| {
+        entry["message"] == "Login failed"
+            && entry["status"] == "failure"
+            && entry["request_id"] == "login-failure-1"
+            && entry["entry_hash"].is_string()
+    }));
+    assert!(value["counts"]["security"].as_u64().unwrap() >= 1);
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "journal.list",
+        json!({"source": "action", "request_id": "action-request-1", "limit": 10}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let actions = value["entries"].as_array().unwrap();
+    assert!(actions.iter().any(|entry| {
+        entry["message"] == "Action completed"
+            && entry["request_id"] == "action-request-1"
+            && entry["status"] == "success"
+            && entry["duration_ms"].is_number()
+    }));
+
+    let (status, value) = action(&app, &token, "journal.verify", json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(value["valid"], true);
+    assert!(value["checked"].as_u64().unwrap() >= 2);
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "journal.export",
+        json!({"format": "csv", "limit": 10}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        value["content"]
+            .as_str()
+            .unwrap()
+            .starts_with("id,created_at")
+    );
+
+    // The journal is append-only even for a database-level caller.
+    let update = sqlx::query("UPDATE journal SET message = 'tampered'")
+        .execute(&pool)
+        .await;
+    assert!(update.is_err());
+
+    let response = app
+        .clone()
+        .oneshot(request("GET", "/metrics").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let text = String::from_utf8(
+        response
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(text.contains("sheed_up 1"));
+    assert!(text.contains("sheed_journal_entries{source=\"security\"}"));
+    assert!(text.contains("sheed_actions_total{outcome=\"completed\"}"));
+}

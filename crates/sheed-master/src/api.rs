@@ -5,28 +5,31 @@
 //! API mutations reach connected nodes without an RPC hop.
 
 use std::future::Future;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     body::Bytes,
     extract::{
-        OriginalUri, Path, Query, State, WebSocketUpgrade,
+        OriginalUri, Path, Query, Request, State, WebSocketUpgrade,
         ws::{Message as WsMessage, WebSocket},
     },
-    http::{HeaderMap, Method, StatusCode, header},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
+    middleware::{self, Next},
     response::{Html, IntoResponse, Response},
     routing::{get, post},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sheed_api::{ActionSpec, ApiErrorBody, FieldKind, Manifest, Principal};
-use sheed_store::{PanelPrincipal, PgStore, StoreError};
+use sheed_store::{JournalAppend, PanelPrincipal, PgStore, StoreError};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 
 use crate::actions::{self, ActionError};
 use crate::events::{ApiEvent, EventHub};
+use crate::metrics::Metrics;
 use crate::server::{LifecycleState, ServerHandle};
 use crate::{MasterKey, ServerError};
 
@@ -42,6 +45,7 @@ pub struct ApiState {
     pub server: Option<ServerHandle>,
     pub started_at: u64,
     pub events: EventHub,
+    pub metrics: Arc<Metrics>,
 }
 
 impl ApiState {
@@ -58,14 +62,74 @@ impl ApiState {
             server,
             started_at: now_secs(),
             events: EventHub::new(),
+            metrics: Arc::new(Metrics::new()),
         }
     }
+}
+
+/// Per-request attribution copied into journal rows and job records.
+#[derive(Debug, Clone)]
+pub struct RequestMeta {
+    pub request_id: String,
+    pub actor_ip: Option<String>,
+    pub user_agent: Option<String>,
+}
+
+impl RequestMeta {
+    fn request_id(&self) -> Option<&str> {
+        Some(self.request_id.as_str())
+    }
+}
+
+async fn request_context(mut request: Request, next: Next) -> Response {
+    let headers = request.headers();
+    let request_id = headers
+        .get("x-request-id")
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && value.len() <= 128)
+        .map(str::to_owned)
+        .unwrap_or_else(generate_request_id);
+    let actor_ip = headers
+        .get("x-forwarded-for")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(',').next())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            headers
+                .get("x-real-ip")
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned)
+        });
+    let user_agent = headers
+        .get(header::USER_AGENT)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.chars().take(256).collect::<String>());
+    request.extensions_mut().insert(RequestMeta {
+        request_id: request_id.clone(),
+        actor_ip,
+        user_agent,
+    });
+    let mut response = next.run(request).await;
+    if let Ok(value) = HeaderValue::from_str(&request_id) {
+        response.headers_mut().insert("x-request-id", value);
+    }
+    response
+}
+
+fn generate_request_id() -> String {
+    let mut bytes = [0u8; 16];
+    rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut bytes);
+    hex::encode(bytes)
 }
 
 pub fn router(state: ApiState) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
+        .route("/metrics", get(metrics))
         .route("/", get(index))
         .route("/app.js", get(app_js))
         .route("/style.css", get(style_css))
@@ -79,6 +143,7 @@ pub fn router(state: ApiState) -> Router {
         .route("/api/v1/events", get(events_socket))
         .route("/api/v1/events/poll", get(events_poll))
         .fallback(spa_fallback)
+        .layer(middleware::from_fn(request_context))
         .with_state(state)
 }
 
@@ -100,6 +165,28 @@ where
             }
         }
     });
+    let mut entry = JournalAppend::new("system", "info", "API started", now_secs());
+    entry.status = Some("serving".into());
+    entry.context = Some(json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "pid": std::process::id(),
+    }));
+    let _ = state.store.append_journal(entry).await;
+    crate::alerts::spawn(state.store.clone(), state.events.clone());
+    let retention_store = state.store.clone();
+    tokio::spawn(async move {
+        let days = std::env::var("SHEED_JOURNAL_RETENTION_DAYS")
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(30);
+        if days == 0 {
+            return;
+        }
+        loop {
+            tokio::time::sleep(Duration::from_secs(6 * 60 * 60)).await;
+            let _ = retention_store.prune_journal(days, now_secs()).await;
+        }
+    });
     axum::serve(listener, router(state))
         .with_graceful_shutdown(shutdown)
         .await?;
@@ -108,6 +195,29 @@ where
 
 async fn healthz() -> &'static str {
     "ok"
+}
+
+async fn metrics(State(state): State<ApiState>, headers: HeaderMap) -> Response {
+    if let Ok(expected) = std::env::var("SHEED_METRICS_TOKEN")
+        && !expected.trim().is_empty()
+    {
+        let supplied = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("Bearer "));
+        if supplied != Some(expected.as_str()) {
+            return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
+        }
+    }
+    let body = crate::metrics::render(&state, now_secs()).await;
+    (
+        [(
+            header::CONTENT_TYPE,
+            "text/plain; version=0.0.4; charset=utf-8",
+        )],
+        body,
+    )
+        .into_response()
 }
 
 async fn readyz(State(state): State<ApiState>) -> Response {
@@ -169,20 +279,66 @@ async fn setup_status(State(state): State<ApiState>) -> Result<Json<SetupStatus>
 
 async fn login(
     State(state): State<ApiState>,
+    Extension(meta): Extension<RequestMeta>,
     Json(body): Json<Credentials>,
 ) -> Result<Json<AuthResponse>, ApiFailure> {
-    validate_credentials(&body)?;
-    let owner = state
+    let username = body.username.trim().to_owned();
+    if let Err(error) = validate_credentials(&body) {
+        journal_security(
+            &state,
+            Some(&username),
+            "Login rejected",
+            "failure",
+            Some(error.code),
+            Some("password"),
+            &meta,
+            json!({ "reason": error.message }),
+        )
+        .await;
+        return Err(error);
+    }
+    let owner = match state
         .store
-        .verify_login(body.username.trim(), &body.password)
+        .verify_login(&username, &body.password)
         .await
         .map_err(store_failure)?
-        .ok_or_else(ApiFailure::unauthorized)?;
+    {
+        Some(owner) => owner,
+        None => {
+            Metrics::inc(&state.metrics.auth_failures);
+            tracing::warn!(user = %username, request_id = %meta.request_id, "login failed");
+            journal_security(
+                &state,
+                Some(&username),
+                "Login failed",
+                "failure",
+                Some("unauthorized"),
+                Some("password"),
+                &meta,
+                json!({ "reason": "invalid credentials" }),
+            )
+            .await;
+            return Err(ApiFailure::unauthorized());
+        }
+    };
     let token = state
         .store
         .create_api_token(owner.user_id, "login", now_secs())
         .await
         .map_err(store_failure)?;
+    Metrics::inc(&state.metrics.logins);
+    tracing::info!(user = %owner.username, request_id = %meta.request_id, "login succeeded");
+    journal_security(
+        &state,
+        Some(&owner.username),
+        "Login succeeded",
+        "success",
+        None,
+        Some("password"),
+        &meta,
+        json!({ "user_id": owner.user_id, "role": owner.role }),
+    )
+    .await;
     Ok(Json(AuthResponse {
         token,
         principal: to_principal(owner),
@@ -191,30 +347,44 @@ async fn login(
 
 async fn me(
     State(state): State<ApiState>,
+    Extension(meta): Extension<RequestMeta>,
     headers: HeaderMap,
 ) -> Result<Json<Principal>, ApiFailure> {
-    let principal = authenticate(&state, &headers).await?;
+    let principal = authenticate(&state, &headers, &meta).await?;
     Ok(Json(principal))
 }
 
 async fn manifest(
     State(state): State<ApiState>,
+    Extension(meta): Extension<RequestMeta>,
     headers: HeaderMap,
 ) -> Result<Json<Manifest>, ApiFailure> {
-    let principal = authenticate(&state, &headers).await?;
+    let principal = authenticate(&state, &headers, &meta).await?;
     Ok(Json(actions::manifest(&principal, now_secs())))
 }
 
 async fn run_action(
     State(state): State<ApiState>,
     Path(action_id): Path<String>,
+    Extension(meta): Extension<RequestMeta>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<Value>, ApiFailure> {
-    let principal = authenticate(&state, &headers).await?;
+    let principal = authenticate(&state, &headers, &meta).await?;
     let spec = actions::find(&action_id)
         .ok_or_else(|| ApiFailure::not_found(format!("unknown action `{action_id}`")))?;
     if !spec.can(&principal) {
+        journal_security(
+            &state,
+            Some(&principal.username),
+            "Permission denied",
+            "denied",
+            Some("forbidden"),
+            Some("bearer"),
+            &meta,
+            json!({ "action": action_id, "role": principal.role }),
+        )
+        .await;
         return Err(ApiFailure::forbidden(
             "your role cannot execute this action",
         ));
@@ -230,41 +400,100 @@ async fn run_action(
         .validate_input(&input)
         .map_err(ApiFailure::bad_request)?;
     let now = now_secs();
+    let started = Instant::now();
+    Metrics::inc(&state.metrics.actions_started);
+    tracing::info!(
+        request_id = %meta.request_id,
+        action = %action_id,
+        actor = %principal.username,
+        "action started"
+    );
     if !spec.safe {
         journal_action(
             &state,
             &principal,
+            &meta,
             &action_id,
             "info",
             "Action started",
+            Some("running"),
+            None,
+            Some(0),
             json!({"input": redacted_input(&spec, &normalized)}),
         )
         .await;
     }
-    match actions::execute(&state, &principal, &action_id, &normalized, now).await {
+    match actions::execute(
+        &state,
+        &principal,
+        &action_id,
+        &normalized,
+        meta.request_id(),
+        now,
+    )
+    .await
+    {
         Ok(value) => {
+            Metrics::inc(&state.metrics.actions_completed);
+            state.metrics.observe_request(elapsed_ms(started));
+            tracing::info!(
+                request_id = %meta.request_id,
+                action = %action_id,
+                duration_ms = elapsed_ms(started),
+                "action completed"
+            );
             if !spec.safe {
+                let duration_ms = elapsed_ms(started);
                 journal_action(
                     &state,
                     &principal,
+                    &meta,
                     &action_id,
                     "info",
                     "Action completed",
+                    Some("success"),
+                    None,
+                    Some(duration_ms),
                     json!({"result": redacted_value(&value)}),
                 )
                 .await;
+                if action_id == "access.token.create" {
+                    journal_security(
+                        &state,
+                        Some(&principal.username),
+                        "API token created",
+                        "success",
+                        None,
+                        Some("bearer"),
+                        &meta,
+                        json!({ "name": value.get("name") }),
+                    )
+                    .await;
+                }
                 state.events.publish("action", Some(&action_id));
             }
             Ok(Json(value))
         }
         Err(error) => {
+            Metrics::inc(&state.metrics.actions_failed);
+            state.metrics.observe_request(elapsed_ms(started));
+            tracing::warn!(
+                request_id = %meta.request_id,
+                action = %action_id,
+                code = %error.code,
+                "action failed"
+            );
             if !spec.safe {
                 journal_action(
                     &state,
                     &principal,
+                    &meta,
                     &action_id,
                     "error",
                     "Action failed",
+                    Some("failure"),
+                    Some(error.code),
+                    Some(elapsed_ms(started)),
                     json!({"code": error.code, "message": error.message}),
                 )
                 .await;
@@ -277,13 +506,25 @@ async fn run_action(
 async fn preview_action(
     State(state): State<ApiState>,
     Path(action_id): Path<String>,
+    Extension(meta): Extension<RequestMeta>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<Value>, ApiFailure> {
-    let principal = authenticate(&state, &headers).await?;
+    let principal = authenticate(&state, &headers, &meta).await?;
     let spec = actions::find(&action_id)
         .ok_or_else(|| ApiFailure::not_found(format!("unknown action `{action_id}`")))?;
     if !spec.can(&principal) {
+        journal_security(
+            &state,
+            Some(&principal.username),
+            "Permission denied",
+            "denied",
+            Some("forbidden"),
+            Some("bearer"),
+            &meta,
+            json!({ "action": action_id, "role": principal.role }),
+        )
+        .await;
         return Err(ApiFailure::forbidden(
             "your role cannot execute this action",
         ));
@@ -303,15 +544,21 @@ async fn preview_action(
     let normalized = spec
         .validate_input(&input)
         .map_err(ApiFailure::bad_request)?;
+    let started = Instant::now();
+    Metrics::inc(&state.metrics.previews);
     let value = actions::preview(&state, &action_id, &normalized, now_secs())
         .await
         .map_err(ApiFailure::from)?;
     journal_action(
         &state,
         &principal,
+        &meta,
         &action_id,
         "info",
         "Action previewed",
+        Some("preview"),
+        None,
+        Some(elapsed_ms(started)),
         json!({
             "input": redacted_input(&spec, &normalized),
             "preview": redacted_value(&value),
@@ -321,26 +568,62 @@ async fn preview_action(
     Ok(Json(value))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn journal_action(
     state: &ApiState,
     principal: &Principal,
+    meta: &RequestMeta,
     action_id: &str,
     level: &str,
     message: &str,
+    status: Option<&str>,
+    error_code: Option<&str>,
+    duration_ms: Option<u64>,
     context: Value,
 ) {
-    let _ = state
-        .store
-        .append_journal(
-            "action",
-            Some(action_id),
-            level,
-            message,
-            Some(context),
-            Some(&principal.username),
-            now_secs(),
-        )
-        .await;
+    let mut entry = JournalAppend::new("action", level, message, now_secs());
+    entry.source_id = Some(action_id.to_owned());
+    entry.context = Some(context);
+    entry.actor = Some(principal.username.clone());
+    entry.request_id = meta.request_id().map(str::to_owned);
+    entry.actor_ip = meta.actor_ip.clone();
+    entry.user_agent = meta.user_agent.clone();
+    entry.auth_method = Some("bearer".into());
+    entry.status = status.map(str::to_owned);
+    entry.duration_ms = duration_ms;
+    entry.error_code = error_code.map(str::to_owned);
+    let _ = state.store.append_journal(entry).await;
+    Metrics::inc(&state.metrics.journal_events);
+    state.events.publish("journal", Some(action_id));
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn journal_security(
+    state: &ApiState,
+    actor: Option<&str>,
+    message: &str,
+    status: &str,
+    error_code: Option<&str>,
+    auth_method: Option<&str>,
+    meta: &RequestMeta,
+    context: Value,
+) {
+    let level = if status == "success" { "info" } else { "warn" };
+    let mut entry = JournalAppend::new("security", level, message, now_secs());
+    entry.context = Some(context);
+    entry.actor = actor.map(str::to_owned);
+    entry.request_id = meta.request_id().map(str::to_owned);
+    entry.actor_ip = meta.actor_ip.clone();
+    entry.user_agent = meta.user_agent.clone();
+    entry.auth_method = auth_method.map(str::to_owned);
+    entry.status = Some(status.to_owned());
+    entry.error_code = error_code.map(str::to_owned);
+    let _ = state.store.append_journal(entry).await;
+    state.events.publish("journal", None);
+}
+
+fn elapsed_ms(started: Instant) -> u64 {
+    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
 fn redacted_input(spec: &ActionSpec, input: &serde_json::Map<String, Value>) -> Value {
@@ -387,19 +670,56 @@ fn redacted_value(value: &Value) -> Value {
     }
 }
 
-async fn authenticate(state: &ApiState, headers: &HeaderMap) -> Result<Principal, ApiFailure> {
-    let token = headers
+async fn authenticate(
+    state: &ApiState,
+    headers: &HeaderMap,
+    meta: &RequestMeta,
+) -> Result<Principal, ApiFailure> {
+    let token = match headers
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "))
-        .ok_or_else(ApiFailure::unauthorized)?;
-    state
+    {
+        Some(token) => token,
+        None => {
+            Metrics::inc(&state.metrics.auth_failures);
+            journal_security(
+                state,
+                None,
+                "Authentication failed",
+                "failure",
+                Some("unauthorized"),
+                Some("bearer"),
+                meta,
+                json!({ "reason": "missing bearer token" }),
+            )
+            .await;
+            return Err(ApiFailure::unauthorized());
+        }
+    };
+    match state
         .store
         .authenticate_api_token(token)
         .await
         .map_err(store_failure)?
-        .map(to_principal)
-        .ok_or_else(ApiFailure::unauthorized)
+    {
+        Some(principal) => Ok(to_principal(principal)),
+        None => {
+            Metrics::inc(&state.metrics.auth_failures);
+            journal_security(
+                state,
+                None,
+                "Authentication failed",
+                "failure",
+                Some("unauthorized"),
+                Some("bearer"),
+                meta,
+                json!({ "reason": "invalid or revoked token" }),
+            )
+            .await;
+            Err(ApiFailure::unauthorized())
+        }
+    }
 }
 
 fn validate_credentials(credentials: &Credentials) -> Result<(), ApiFailure> {
@@ -442,9 +762,10 @@ struct EventTicket {
 
 async fn event_ticket(
     State(state): State<ApiState>,
+    Extension(meta): Extension<RequestMeta>,
     headers: HeaderMap,
 ) -> Result<Json<EventTicket>, ApiFailure> {
-    let _ = authenticate(&state, &headers).await?;
+    let _ = authenticate(&state, &headers, &meta).await?;
     Ok(Json(EventTicket {
         ticket: state.events.ticket(),
         expires_in: 60,

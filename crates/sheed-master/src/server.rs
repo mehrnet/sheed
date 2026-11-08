@@ -17,7 +17,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sheed_control::protocol::{ConnectionId, DrainReason, MAX_FRAME_BYTES, Message, ProtocolError};
 use sheed_control::{Drain, read_message, write_message};
-use sheed_store::PgStore;
+use sheed_store::{JournalAppend, PgStore};
 use sheed_transport::{ServerConfig, TlsAcceptor};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -238,8 +238,9 @@ async fn run_actor(
                         }
                         Err(error) => {
                             let message = error.to_string();
-                            let _ = reply.send(Err(message));
+                            let _ = reply.send(Err(message.clone()));
                             let _ = state.send(LifecycleState::Failed);
+                            journal_actor_failure(&service, &message).await;
                             break Err(ServerError::Service(error));
                         }
                     }
@@ -255,6 +256,18 @@ async fn run_actor(
                     if !draining {
                         draining = true;
                         drain_deadline = deadline.max(unix_time_secs());
+                        let mut entry = JournalAppend::new(
+                            "system",
+                            "warn",
+                            "Drain started",
+                            unix_time_secs(),
+                        );
+                        entry.status = Some("draining".into());
+                        entry.context = Some(serde_json::json!({
+                            "deadline": drain_deadline,
+                            "reason": format!("{reason:?}"),
+                        }));
+                        let _ = service.store().append_journal(entry).await;
                         let _ = state.send(LifecycleState::Draining);
                         let now = unix_time_secs();
                         let ids: Vec<_> = outbound.keys().copied().collect();
@@ -296,6 +309,7 @@ async fn run_actor(
                         Ok(output) => route(&mut outbound, output),
                         Err(error) => {
                             let _ = state.send(LifecycleState::Failed);
+                            journal_actor_failure(&service, &error.to_string()).await;
                             break Err(ServerError::Service(error));
                         }
                     }
@@ -304,6 +318,7 @@ async fn run_actor(
                     // Cross-process fan-out is degraded. Readiness must fail so
                     // the load balancer stops sending new connections here.
                     let _ = state.send(LifecycleState::Failed);
+                    journal_actor_failure(&service, "event listener stopped").await;
                     events_open = false;
                 }
             },
@@ -313,6 +328,7 @@ async fn run_actor(
                     Ok(output) => route(&mut outbound, output),
                     Err(error) => {
                         let _ = state.send(LifecycleState::Failed);
+                        journal_actor_failure(&service, &error.to_string()).await;
                         break Err(ServerError::Service(error));
                     }
                 }
@@ -326,9 +342,25 @@ async fn run_actor(
     if result.is_err() {
         let _ = state.send(LifecycleState::Failed);
     }
+    let mut entry = JournalAppend::new(
+        "system",
+        if result.is_ok() { "info" } else { "error" },
+        "Control actor stopped",
+        unix_time_secs(),
+    );
+    entry.status = Some(if result.is_ok() { "stopped" } else { "failed" }.into());
+    let _ = service.store().append_journal(entry).await;
     outbound.clear();
     listener_task.abort();
     result
+}
+
+async fn journal_actor_failure(service: &MasterService, detail: &str) {
+    let mut entry = JournalAppend::new("system", "error", "Control actor failed", unix_time_secs());
+    entry.status = Some("failed".into());
+    entry.error_code = Some("actor_failure".into());
+    entry.context = Some(serde_json::json!({ "detail": detail }));
+    let _ = service.store().append_journal(entry).await;
 }
 
 fn route(

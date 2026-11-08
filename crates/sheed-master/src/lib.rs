@@ -12,9 +12,12 @@
 //! The server actor feeds decoded notifications into [`MasterService::handle_event`].
 
 pub mod actions;
+pub mod alerts;
 pub mod api;
 pub mod events;
+pub mod metrics;
 pub mod server;
+pub mod telemetry;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -26,8 +29,8 @@ use sheed_control::{
     SessionEpoch, Snapshot, SubscriptionId, Unassign, UnassignReason, Welcome,
 };
 use sheed_store::{
-    ASSIGNMENTS_CHANNEL, NODE_SYNC_CHANNEL, PersistedSubscription, PgStore, RedeemResult,
-    RedeemTarget, ReportApply, ReportUpdate, SUBSCRIPTION_CHANNEL, StoreError,
+    ASSIGNMENTS_CHANNEL, JournalAppend, NODE_SYNC_CHANNEL, PersistedSubscription, PgStore,
+    RedeemResult, RedeemTarget, ReportApply, ReportUpdate, SUBSCRIPTION_CHANNEL, StoreError,
 };
 
 const TICK_BATCH: usize = 1024;
@@ -157,6 +160,17 @@ impl MasterService {
         if self.node_connections.get(&session.node_id) == Some(&connection_id) {
             self.node_connections.remove(&session.node_id);
         }
+        let store = self.store.clone();
+        let node_id = session.node_id;
+        tokio::spawn(async move {
+            let mut entry = JournalAppend::new("system", "info", "Node disconnected", unix_now());
+            entry.source_id = Some(node_id.to_string());
+            entry.context = Some(serde_json::json!({
+                "node_id": node_id.to_string(),
+                "epoch": session.epoch,
+            }));
+            let _ = store.append_journal(entry).await;
+        });
     }
 
     pub fn session_count(&self) -> usize {
@@ -184,6 +198,7 @@ impl MasterService {
             Message::Hello(hello) => self.on_hello(connection_id, hello, now).await,
             Message::Report(report) => self.on_report(connection_id, report, now).await,
             Message::Heartbeat(heartbeat) => self.on_heartbeat(connection_id, heartbeat, now),
+            Message::NodeLog(batch) => self.on_node_log(connection_id, batch, now).await,
             Message::Error(_) => Ok(Vec::new()),
             other => Ok(vec![(
                 connection_id,
@@ -202,6 +217,15 @@ impl MasterService {
         let changed = self.store.tick_due(now, TICK_BATCH).await?;
         let mut out = Vec::new();
         for item in changed {
+            let mut entry =
+                JournalAppend::new("schedule", "info", "Subscription event applied", now);
+            entry.source_id = Some(item.id.to_string());
+            entry.context = Some(serde_json::json!({
+                "subscription_id": item.id,
+                "control_version": item.control_version,
+                "next_event_at": item.next_event_at,
+            }));
+            let _ = self.store.append_journal(entry).await;
             out.extend(self.snapshots_for_item(&item).await?);
         }
         Ok(out)
@@ -347,6 +371,21 @@ impl MasterService {
         now: u64,
     ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
         if hello.protocol_version != self.config.protocol_version {
+            self.audit(
+                "security",
+                "warn",
+                "Node handshake rejected",
+                Some(hello.node_id.to_string()),
+                Some("protocol"),
+                "denied",
+                serde_json::json!({
+                    "reason": "unsupported protocol version",
+                    "protocol_version": hello.protocol_version,
+                    "expected": self.config.protocol_version,
+                }),
+                now,
+            )
+            .await;
             return Ok(vec![(
                 connection_id,
                 protocol_error(
@@ -378,6 +417,20 @@ impl MasterService {
                 .authenticate_node(hello.node_id, &hello.auth_token, &fingerprint)
                 .await?;
             if !authenticated {
+                self.audit(
+                    "security",
+                    "warn",
+                    "Node authentication failed",
+                    Some(hello.node_id.to_string()),
+                    Some("node-token"),
+                    "failure",
+                    serde_json::json!({
+                        "reason": "token or certificate mismatch",
+                        "fingerprint": peer.fingerprint().map(hex::encode),
+                    }),
+                    now,
+                )
+                .await;
                 return Ok(vec![(
                     connection_id,
                     protocol_error(ErrorCode::Unauthorized, "node authentication failed"),
@@ -401,6 +454,17 @@ impl MasterService {
             self.acks
                 .retain(|(connection, _), _| *connection != old_connection);
             if old_connection != connection_id {
+                self.audit(
+                    "system",
+                    "warn",
+                    "Node session replaced",
+                    Some(hello.node_id.to_string()),
+                    None,
+                    "success",
+                    serde_json::json!({ "old_connection": old_connection }),
+                    now,
+                )
+                .await;
                 out.push((
                     old_connection,
                     protocol_error(ErrorCode::Internal, "replaced by a new session"),
@@ -426,6 +490,26 @@ impl MasterService {
             },
         );
         self.node_connections.insert(hello.node_id, connection_id);
+        self.audit(
+            "system",
+            "info",
+            "Node connected",
+            Some(hello.node_id.to_string()),
+            Some(if self.config.require_node_auth {
+                "node-token"
+            } else {
+                "insecure"
+            }),
+            "success",
+            serde_json::json!({
+                "epoch": hello.epoch,
+                "software_version": hello.software_version,
+                "connection_id": connection_id,
+                "assignments": assignments.len(),
+            }),
+            now,
+        )
+        .await;
 
         out.push((
             connection_id,
@@ -560,6 +644,36 @@ impl MasterService {
         Ok(out)
     }
 
+    async fn on_node_log(
+        &mut self,
+        connection_id: ConnectionId,
+        batch: sheed_control::NodeLogBatch,
+        now: u64,
+    ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
+        let Some(session) = self.sessions.get(&connection_id).cloned() else {
+            return Ok(vec![(
+                connection_id,
+                protocol_error(ErrorCode::NotRegistered, "send Hello first"),
+            )]);
+        };
+        for entry in batch.entries {
+            let level = match entry.level.as_str() {
+                "debug" | "warn" | "error" => entry.level,
+                _ => "info".to_owned(),
+            };
+            let context = entry.context.map(|raw| {
+                serde_json::from_str::<serde_json::Value>(&raw)
+                    .unwrap_or(serde_json::Value::String(raw))
+            });
+            let mut journal = JournalAppend::new("node", &level, entry.message, now);
+            journal.source_id = Some(session.node_id.to_string());
+            journal.context = context;
+            journal.status = Some("info".into());
+            let _ = self.store.append_journal(journal).await;
+        }
+        Ok(Vec::new())
+    }
+
     fn on_heartbeat(
         &mut self,
         connection_id: ConnectionId,
@@ -588,6 +702,26 @@ impl MasterService {
                 master_time: now,
             }),
         )])
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn audit(
+        &self,
+        source: &str,
+        level: &str,
+        message: &str,
+        source_id: Option<String>,
+        auth_method: Option<&str>,
+        status: &str,
+        context: serde_json::Value,
+        now: u64,
+    ) {
+        let mut entry = JournalAppend::new(source, level, message, now);
+        entry.source_id = source_id;
+        entry.auth_method = auth_method.map(str::to_owned);
+        entry.status = Some(status.to_owned());
+        entry.context = Some(context);
+        let _ = self.store.append_journal(entry).await;
     }
 
     async fn snapshots_for(
@@ -663,6 +797,24 @@ impl MasterService {
         let added: Vec<_> = latest.difference(&session.assignments).copied().collect();
         let removed: Vec<_> = session.assignments.difference(&latest).copied().collect();
 
+        if !added.is_empty() || !removed.is_empty() {
+            self.audit(
+                "system",
+                "info",
+                "Node assignments changed",
+                Some(node_id.to_string()),
+                None,
+                "success",
+                serde_json::json!({
+                    "added": added,
+                    "removed": removed,
+                    "total": latest.len(),
+                }),
+                self.last_now,
+            )
+            .await;
+        }
+
         let mut out = Vec::new();
         if !added.is_empty() {
             let subscriptions = self.store.load_subscriptions(&added).await?;
@@ -719,6 +871,17 @@ impl MasterService {
             .collect();
         let ids: Vec<u64> = latest.iter().copied().collect();
         let subscriptions = self.store.load_subscriptions(&ids).await?;
+        self.audit(
+            "system",
+            "info",
+            "Node sync replayed",
+            Some(node_id.to_string()),
+            None,
+            "success",
+            serde_json::json!({ "assignments": latest.len() }),
+            self.last_now,
+        )
+        .await;
         let mut out = Vec::new();
         for item in subscriptions {
             out.push((
@@ -769,6 +932,13 @@ pub enum ServiceError {
     Corrupt(&'static str),
 }
 
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
 fn protocol_error(code: ErrorCode, detail: impl Into<String>) -> Message {
     Message::Error(ErrorMessage {
         code,
@@ -790,5 +960,6 @@ fn message_kind(message: &Message) -> &'static str {
         Message::Resync(_) => "Resync",
         Message::Error(_) => "Error",
         Message::Drain(_) => "Drain",
+        Message::NodeLog(_) => "NodeLog",
     }
 }

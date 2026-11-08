@@ -12,7 +12,8 @@ use sheed_api::{
 use sheed_billing::{Amount, Package, Schedule, Subscription};
 use sheed_control::DrainReason;
 use sheed_store::{
-    Job, JobLog, JournalEntry, PersistedSubscription, RedeemOutcome, RedeemTarget, StoreError,
+    Job, JobLog, JournalAppend, JournalEntry, PersistedSubscription, RedeemOutcome, RedeemTarget,
+    StoreError,
 };
 
 use crate::api::ApiState;
@@ -197,7 +198,7 @@ pub fn specs() -> Vec<ActionSpec> {
             "List journal",
             "Read the unified action, job, schedule, backup, and system journal.",
             "logs",
-            vec!["system.read".into()],
+            vec!["audit.read".into()],
             vec![
                 Field::new("source", "Source", FieldKind::Select)
                     .choices([
@@ -207,17 +208,27 @@ pub fn specs() -> Vec<ActionSpec> {
                         ("schedule", "Schedules"),
                         ("backup", "Backups"),
                         ("system", "System"),
+                        ("security", "Security"),
+                        ("node", "Nodes"),
+                        ("alert", "Alerts"),
                     ])
                     .default_value("all"),
                 Field::new("level", "Level", FieldKind::Select)
                     .choices([
                         ("all", "All"),
+                        ("trace", "Trace"),
+                        ("debug", "Debug"),
                         ("info", "Info"),
                         ("warn", "Warn"),
                         ("error", "Error"),
                     ])
                     .default_value("all"),
-                Field::new("query", "Search", FieldKind::String),
+                Field::new("query", "Search", FieldKind::String)
+                    .description("Match the message or structured context."),
+                Field::new("actor", "Actor", FieldKind::String),
+                Field::new("request_id", "Request ID", FieldKind::String).advanced(),
+                Field::new("since", "Since (Unix seconds)", FieldKind::Integer).advanced(),
+                Field::new("until", "Until (Unix seconds)", FieldKind::Integer).advanced(),
                 Field::new("limit", "Limit", FieldKind::Integer)
                     .default_value(100)
                     .min(1)
@@ -227,6 +238,96 @@ pub fn specs() -> Vec<ActionSpec> {
         )
         .safe()
         .result("Newest-first journal entries with source/error counts and a next cursor."),
+        ActionSpec::new(
+            "journal.export",
+            "Export journal",
+            "Export filtered journal entries as JSON Lines or CSV.",
+            "logs",
+            vec!["audit.read".into()],
+            vec![
+                Field::new("format", "Format", FieldKind::Select)
+                    .choices([("jsonl", "JSON Lines"), ("csv", "CSV")])
+                    .default_value("jsonl"),
+                Field::new("source", "Source", FieldKind::String).advanced(),
+                Field::new("level", "Level", FieldKind::String).advanced(),
+                Field::new("query", "Search", FieldKind::String).advanced(),
+                Field::new("actor", "Actor", FieldKind::String).advanced(),
+                Field::new("request_id", "Request ID", FieldKind::String).advanced(),
+                Field::new("since", "Since (Unix seconds)", FieldKind::Integer).advanced(),
+                Field::new("until", "Until (Unix seconds)", FieldKind::Integer).advanced(),
+                Field::new("limit", "Limit", FieldKind::Integer)
+                    .default_value(1000)
+                    .min(1)
+                    .max(10000),
+            ],
+        )
+        .safe()
+        .result("A downloadable journal export."),
+        ActionSpec::new(
+            "journal.verify",
+            "Verify journal chain",
+            "Recompute the tamper-evident hash chain and report the first broken entry.",
+            "logs",
+            vec!["audit.read".into()],
+            Vec::new(),
+        )
+        .safe()
+        .result("Chain length, validity, and first broken entry id."),
+        ActionSpec::new(
+            "journal.prune",
+            "Prune journal",
+            "Archive and delete journal entries older than the retention window.",
+            "logs",
+            vec!["system.write".into()],
+            vec![
+                Field::new("retention_days", "Retention (days)", FieldKind::Integer)
+                    .default_value(30)
+                    .min(1)
+                    .max(3650),
+            ],
+        )
+        .confirm(
+            Confirm::new(
+                "Prune the journal?",
+                "Rows older than the retention window are copied to the archive and removed from the hot table.",
+            )
+            .confirm_label("Prune journal"),
+        )
+        .danger(DangerLevel::Warning),
+        ActionSpec::new(
+            "alerts.list",
+            "List alerts",
+            "Read recent alert journal entries.",
+            "logs",
+            vec!["audit.read".into()],
+            vec![
+                Field::new("limit", "Limit", FieldKind::Integer)
+                    .default_value(100)
+                    .min(1)
+                    .max(500),
+            ],
+        )
+        .safe()
+        .result("Recent alert entries."),
+        ActionSpec::new(
+            "system.backup",
+            "Back up database",
+            "Run pg_dump and record the backup in the journal.",
+            "logs",
+            vec!["system.write".into()],
+            vec![
+                Field::new("label", "Label", FieldKind::String)
+                    .description("Optional label included in the journal entry."),
+            ],
+        )
+        .confirm(
+            Confirm::new(
+                "Run a database backup?",
+                "pg_dump writes a custom-format dump to the configured backup directory.",
+            )
+            .confirm_label("Run backup"),
+        )
+        .danger(DangerLevel::Warning),
         ActionSpec::new(
             "subscriptions.list",
             "List subscriptions",
@@ -882,6 +983,7 @@ pub async fn execute(
     principal: &Principal,
     action_id: &str,
     input: &Map<String, Value>,
+    request_id: Option<&str>,
     now: u64,
 ) -> Result<Value, ActionError> {
     match action_id {
@@ -890,6 +992,11 @@ pub async fn execute(
         "jobs.get" => get_job(state, input).await,
         "jobs.replay" => replay_job(state, principal, input, now).await,
         "journal.list" => list_journal(state, input).await,
+        "journal.export" => export_journal(state, input).await,
+        "journal.verify" => verify_journal(state).await,
+        "journal.prune" => prune_journal(state, input, now).await,
+        "system.backup" => backup_database(state, input, now).await,
+        "alerts.list" => list_alerts(state, input).await,
         "subscriptions.list" => list_subscriptions(state, input).await,
         "subscriptions.get" => get_subscription(state, input).await,
         "subscriptions.create" => create(state, now).await,
@@ -916,11 +1023,13 @@ pub async fn execute(
         "subscriptions.set_devices" => set_devices(state, input, now).await,
         "subscriptions.assign" => assign(state, input).await,
         "subscriptions.unassign" => unassign(state, input).await,
-        "subscriptions.set_assignments" => set_assignments(state, principal, input, now).await,
+        "subscriptions.set_assignments" => {
+            set_assignments(state, principal, input, request_id, now).await
+        }
         "vouchers.redeem" => redeem(state, input, now).await,
         "nodes.list" => list_nodes(state).await,
         "nodes.provision" => provision_node(state, input, now).await,
-        "nodes.sync" => sync_node(state, principal, input, now).await,
+        "nodes.sync" => sync_node(state, principal, input, request_id, now).await,
         "nodes.revoke" => revoke_node(state, input).await,
         "nodes.drain" => drain(state, input, now).await,
         "routing.graph" => routing_graph(state, now).await,
@@ -2066,23 +2175,20 @@ async fn list_jobs(state: &ApiState, input: &Map<String, Value>) -> Result<Value
 }
 
 async fn list_journal(state: &ApiState, input: &Map<String, Value>) -> Result<Value, ActionError> {
-    let source = input
-        .get("source")
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty() && *value != "all");
-    let level = input
-        .get("level")
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty() && *value != "all");
-    let query = input
-        .get("query")
-        .and_then(Value::as_str)
-        .filter(|value| !value.trim().is_empty());
+    let source = filter_str(input, "source");
+    let level = filter_str(input, "level");
+    let query = filter_str(input, "query");
+    let actor = filter_str(input, "actor");
+    let request_id = filter_str(input, "request_id");
+    let since = input.get("since").and_then(Value::as_u64);
+    let until = input.get("until").and_then(Value::as_u64);
     let limit = input.get("limit").and_then(Value::as_u64).unwrap_or(100) as usize;
     let cursor = input.get("cursor").and_then(Value::as_u64);
     let (entries, next_cursor) = state
         .store
-        .list_journal(source, level, query, limit, cursor)
+        .list_journal(
+            source, level, query, actor, request_id, since, until, limit, cursor,
+        )
         .await
         .map_err(store_error)?;
     let (counts, errors) = state.store.journal_counts().await.map_err(store_error)?;
@@ -2094,8 +2200,238 @@ async fn list_journal(state: &ApiState, input: &Map<String, Value>) -> Result<Va
             "schedule": counts.get("schedule").copied().unwrap_or(0),
             "backup": counts.get("backup").copied().unwrap_or(0),
             "system": counts.get("system").copied().unwrap_or(0),
+            "security": counts.get("security").copied().unwrap_or(0),
+            "node": counts.get("node").copied().unwrap_or(0),
+            "alert": counts.get("alert").copied().unwrap_or(0),
             "errors": errors,
         },
+        "next_cursor": next_cursor,
+    }))
+}
+
+fn filter_str<'a>(input: &'a Map<String, Value>, name: &str) -> Option<&'a str> {
+    input
+        .get(name)
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty() && *value != "all")
+}
+
+async fn export_journal(
+    state: &ApiState,
+    input: &Map<String, Value>,
+) -> Result<Value, ActionError> {
+    let format = input
+        .get("format")
+        .and_then(Value::as_str)
+        .unwrap_or("jsonl");
+    if !matches!(format, "jsonl" | "csv") {
+        return Err(ActionError::bad_request(
+            "`format` must be `jsonl` or `csv`",
+        ));
+    }
+    let limit = input.get("limit").and_then(Value::as_u64).unwrap_or(1000) as usize;
+    let entries = state
+        .store
+        .export_journal(
+            filter_str(input, "source"),
+            filter_str(input, "level"),
+            filter_str(input, "query"),
+            filter_str(input, "actor"),
+            filter_str(input, "request_id"),
+            input.get("since").and_then(Value::as_u64),
+            input.get("until").and_then(Value::as_u64),
+            limit,
+        )
+        .await
+        .map_err(store_error)?;
+    let content = if format == "csv" {
+        let mut out = String::from(
+            "id,created_at,source,source_id,level,actor,request_id,status,error_code,duration_ms,message\n",
+        );
+        for entry in &entries {
+            out.push_str(&csv_row(entry));
+            out.push('\n');
+        }
+        out
+    } else {
+        let mut out = String::new();
+        for entry in &entries {
+            out.push_str(&journal_entry_json(entry).to_string());
+            out.push('\n');
+        }
+        out
+    };
+    Ok(json!({
+        "format": format,
+        "count": entries.len(),
+        "content": content,
+    }))
+}
+
+fn csv_row(entry: &JournalEntry) -> String {
+    let fields = [
+        entry.id.to_string(),
+        entry.created_at.to_string(),
+        entry.source.clone(),
+        entry.source_id.clone().unwrap_or_default(),
+        entry.level.clone(),
+        entry.actor.clone().unwrap_or_default(),
+        entry.request_id.clone().unwrap_or_default(),
+        entry.status.clone().unwrap_or_default(),
+        entry.error_code.clone().unwrap_or_default(),
+        entry
+            .duration_ms
+            .map(|value| value.to_string())
+            .unwrap_or_default(),
+        entry.message.clone(),
+    ];
+    fields
+        .iter()
+        .map(|value| {
+            if value.contains([',', '"', '\n']) {
+                format!("\"{}\"", value.replace('"', "\"\""))
+            } else {
+                value.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+async fn verify_journal(state: &ApiState) -> Result<Value, ActionError> {
+    let (checked, broken_at) = state
+        .store
+        .verify_journal_chain()
+        .await
+        .map_err(store_error)?;
+    Ok(json!({
+        "checked": checked,
+        "valid": broken_at.is_none(),
+        "first_broken_id": broken_at,
+    }))
+}
+
+async fn prune_journal(
+    state: &ApiState,
+    input: &Map<String, Value>,
+    now: u64,
+) -> Result<Value, ActionError> {
+    let days = input
+        .get("retention_days")
+        .and_then(Value::as_u64)
+        .unwrap_or(30);
+    if days == 0 {
+        return Err(ActionError::bad_request("retention_days must be positive"));
+    }
+    let deleted = state
+        .store
+        .prune_journal(days, now)
+        .await
+        .map_err(store_error)?;
+    Ok(json!({ "retention_days": days, "archived": deleted }))
+}
+
+async fn backup_database(
+    state: &ApiState,
+    input: &Map<String, Value>,
+    now: u64,
+) -> Result<Value, ActionError> {
+    let url = state.store.database_url().ok_or_else(|| {
+        ActionError::unavailable("this process does not have a database URL for backups")
+    })?;
+    let label = input
+        .get("label")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.chars().take(64).collect::<String>());
+    let directory = std::env::var("SHEED_BACKUP_DIR").unwrap_or_else(|_| "backups".into());
+    tokio::fs::create_dir_all(&directory)
+        .await
+        .map_err(|error| ActionError::internal(format!("creating backup directory: {error}")))?;
+    let filename = format!("sheed-{now}.dump");
+    let path = std::path::Path::new(&directory).join(&filename);
+    let mut started = JournalAppend::new("backup", "info", "Backup started", now);
+    started.source_id = Some(filename.clone());
+    started.status = Some("running".into());
+    started.context = Some(json!({ "path": path.display().to_string(), "label": label }));
+    let _ = state.store.append_journal(started).await;
+
+    let output = tokio::process::Command::new("pg_dump")
+        .arg("--dbname")
+        .arg(url)
+        .arg("--format=custom")
+        .arg("--file")
+        .arg(&path)
+        .output()
+        .await;
+    let mut entry = JournalAppend::new("backup", "info", "Backup completed", now);
+    entry.source_id = Some(filename.clone());
+    match output {
+        Ok(output) if output.status.success() => {
+            let size = tokio::fs::metadata(&path)
+                .await
+                .map(|metadata| metadata.len())
+                .unwrap_or(0);
+            entry.status = Some("success".into());
+            entry.context = Some(json!({
+                "path": path.display().to_string(),
+                "size_bytes": size,
+                "label": label,
+            }));
+            let _ = state.store.append_journal(entry).await;
+            Ok(json!({
+                "path": path.display().to_string(),
+                "size_bytes": size,
+                "label": label,
+            }))
+        }
+        Ok(output) => {
+            let detail = String::from_utf8_lossy(&output.stderr)
+                .chars()
+                .take(512)
+                .collect::<String>();
+            entry.level = "error".into();
+            entry.message = "Backup failed".into();
+            entry.status = Some("failure".into());
+            entry.error_code = Some("pg_dump_failed".into());
+            entry.context = Some(json!({ "path": path.display().to_string(), "detail": detail }));
+            let _ = state.store.append_journal(entry).await;
+            Err(ActionError::internal(format!("pg_dump failed: {detail}")))
+        }
+        Err(error) => {
+            entry.level = "error".into();
+            entry.message = "Backup failed".into();
+            entry.status = Some("failure".into());
+            entry.error_code = Some("pg_dump_unavailable".into());
+            entry.context = Some(json!({ "detail": error.to_string() }));
+            let _ = state.store.append_journal(entry).await;
+            Err(ActionError::internal(format!(
+                "could not run pg_dump: {error}"
+            )))
+        }
+    }
+}
+
+async fn list_alerts(state: &ApiState, input: &Map<String, Value>) -> Result<Value, ActionError> {
+    let limit = input.get("limit").and_then(Value::as_u64).unwrap_or(100) as usize;
+    let (entries, next_cursor) = state
+        .store
+        .list_journal(
+            Some("alert"),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            limit,
+            None,
+        )
+        .await
+        .map_err(store_error)?;
+    Ok(json!({
+        "alerts": entries.iter().map(journal_entry_json).collect::<Vec<_>>(),
         "next_cursor": next_cursor,
     }))
 }
@@ -2109,6 +2445,15 @@ fn journal_entry_json(entry: &JournalEntry) -> Value {
         "message": entry.message,
         "context": entry.context,
         "actor": entry.actor,
+        "request_id": entry.request_id,
+        "actor_ip": entry.actor_ip,
+        "user_agent": entry.user_agent,
+        "auth_method": entry.auth_method,
+        "status": entry.status,
+        "duration_ms": entry.duration_ms,
+        "error_code": entry.error_code,
+        "prev_hash": entry.prev_hash,
+        "entry_hash": entry.entry_hash,
         "created_at": entry.created_at,
     })
 }
@@ -2158,6 +2503,7 @@ async fn sync_node(
     state: &ApiState,
     principal: &Principal,
     input: &Map<String, Value>,
+    request_id: Option<&str>,
     now: u64,
 ) -> Result<Value, ActionError> {
     let node_id = get_id(input, "node_id")?;
@@ -2178,6 +2524,7 @@ async fn sync_node(
             "node.sync",
             json!({ "node_id": node_id.to_string() }),
             Some(&principal.username),
+            request_id,
             now,
         )
         .await
@@ -2193,6 +2540,7 @@ async fn set_assignments(
     state: &ApiState,
     principal: &Principal,
     input: &Map<String, Value>,
+    request_id: Option<&str>,
     now: u64,
 ) -> Result<Value, ActionError> {
     let subscription_id = get_u64(input, "subscription_id")?;
@@ -2236,6 +2584,7 @@ async fn set_assignments(
                 "node_ids": node_ids.iter().map(ToString::to_string).collect::<Vec<_>>(),
             }),
             Some(&principal.username),
+            request_id,
             now,
         )
         .await
@@ -2266,6 +2615,7 @@ fn job_json(job: &Job) -> Value {
         "error": job.error,
         "result": job.result,
         "requested_by": job.requested_by,
+        "request_id": job.request_id,
         "created_at": job.created_at,
         "started_at": job.started_at,
         "finished_at": job.finished_at,
@@ -2279,6 +2629,11 @@ fn job_log_json(log: &JobLog) -> Value {
         "level": log.level,
         "message": log.message,
         "context": log.context,
+        "actor": log.actor,
+        "request_id": log.request_id,
+        "status": log.status,
+        "duration_ms": log.duration_ms,
+        "error_code": log.error_code,
         "created_at": log.created_at,
     })
 }

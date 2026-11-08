@@ -62,6 +62,46 @@ export function LogModal(props: {
         </header>
 
         <div class="modal-body">
+          <div class="log-audit-bar">
+            <Show when={props.entry.request_id}>
+              <span class="log-audit-item">
+                <b>{t("logs.requestId")}</b>
+                <code>{props.entry.request_id}</code>
+              </span>
+            </Show>
+            <Show when={props.entry.actor}>
+              <span class="log-audit-item">
+                <b>{t("logs.actor")}</b>
+                <span>{props.entry.actor}</span>
+              </span>
+            </Show>
+            <Show when={props.entry.actor_ip}>
+              <span class="log-audit-item">
+                <b>{t("logs.actorIp")}</b>
+                <code>{props.entry.actor_ip}</code>
+              </span>
+            </Show>
+            <Show when={props.entry.status}>
+              <span class="log-audit-item">
+                <b>{t("logs.colStatus")}</b>
+                <span class={`log-status ${props.entry.status}`}>{props.entry.status}</span>
+              </span>
+            </Show>
+            <Show when={props.entry.duration_ms !== null}>
+              <span class="log-audit-item">
+                <b>{t("logs.duration")}</b>
+                <span>{num(props.entry.duration_ms!)} ms</span>
+              </span>
+            </Show>
+            <Show when={props.entry.entry_hash}>
+              <span class="log-audit-item log-audit-hash">
+                <b>{t("logs.hash")}</b>
+                <code title={props.entry.entry_hash!}>
+                  {props.entry.entry_hash!.slice(0, 16)}…
+                </code>
+              </span>
+            </Show>
+          </div>
           <Show
             when={jobId()}
             fallback={<LogFlow entry={props.entry} manifest={props.manifest} />}
