@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use sheed_api::Manifest;
 use sheed_master::api::router;
 use sheed_master::{ApiState, server::LifecycleState};
-use sheed_store::{JournalAppend, PgStore};
+use sheed_store::{JournalAppend, NotificationInput, PgStore};
 use tokio::sync::watch;
 use tower::ServiceExt;
 
@@ -1047,6 +1047,58 @@ async fn listing_subscriptions_includes_names(pool: sqlx::PgPool) {
         .unwrap();
     assert_eq!(page.total, 1);
     assert_eq!(page.items[0].name.as_deref(), Some("alice"));
+}
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn acknowledging_an_alert_notification_silences_the_rule(pool: sqlx::PgPool) {
+    let app = router(state(pool.clone()));
+    let token = seed_owner(&pool).await;
+    let store = PgStore::from_pool(pool.clone());
+    let now = 1_800_000_000u64;
+    assert!(
+        store
+            .claim_alert("nodes_offline", now, 3_600)
+            .await
+            .unwrap()
+    );
+    let users = store.panel_user_ids().await.unwrap();
+    let notification = store
+        .create_notification(
+            &NotificationInput {
+                scope: "panel".into(),
+                kind: "alert.nodes_offline".into(),
+                severity: "warn".into(),
+                title: "Nodes are offline".into(),
+                body: None,
+                context: None,
+                source: None,
+                source_id: None,
+                subscription_id: None,
+                created_at: now,
+            },
+            &users,
+            &[],
+        )
+        .await
+        .unwrap();
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "notifications.ack",
+        json!({ "notification_id": notification.id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+
+    let states = store.list_alert_states().await.unwrap();
+    assert_eq!(states[0].status, "acknowledged");
+    assert!(
+        !store
+            .claim_alert("nodes_offline", now + 7_200, 3_600)
+            .await
+            .unwrap()
+    );
 }
 
 #[sqlx::test(migrations = "../sheed-store/migrations")]

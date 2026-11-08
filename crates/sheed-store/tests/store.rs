@@ -1025,3 +1025,57 @@ async fn subscription_notifications_and_hooks(pool: sqlx::PgPool) {
             .is_empty()
     );
 }
+
+#[sqlx::test]
+async fn alert_state_reminds_once_until_acknowledged_or_resolved(pool: sqlx::PgPool) {
+    let store = PgStore::from_pool(pool);
+    let now = NOW;
+
+    // A new condition fires immediately, then waits for the reminder window.
+    assert!(
+        store
+            .claim_alert("nodes_offline", now, 3_600)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .claim_alert("nodes_offline", now + 10, 3_600)
+            .await
+            .unwrap()
+    );
+    assert!(
+        store
+            .claim_alert("nodes_offline", now + 3_600, 3_600)
+            .await
+            .unwrap()
+    );
+
+    // Acknowledging suppresses reminders even after the reminder window.
+    assert!(
+        store
+            .acknowledge_alert("nodes_offline", "root", now + 3_601)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .claim_alert("nodes_offline", now + 20_000, 3_600)
+            .await
+            .unwrap()
+    );
+
+    // Once the condition clears, a fresh occurrence fires immediately.
+    assert!(
+        store
+            .resolve_alert("nodes_offline", now + 20_001)
+            .await
+            .unwrap()
+    );
+    assert!(
+        store
+            .claim_alert("nodes_offline", now + 20_002, 3_600)
+            .await
+            .unwrap()
+    );
+}

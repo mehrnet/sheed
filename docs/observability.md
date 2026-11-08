@@ -78,10 +78,13 @@ storage.
 
 Alerts are notifications. Every alert firing fans out one notification per
 enabled panel user, and each user has independent read/ack state in
-`notification_recipients`; acknowledging one copy does not touch anyone else's.
-User events (`created`, `activated`, `credited`, `debited`) create
-user-scoped notifications. Firings still land in the unified journal
-under the `alert` source.
+`notification_recipients`. A new condition fires immediately; while it stays
+active the rule reminds at most once per reminder window. Acknowledging an
+alert notification also acknowledges the shared alert rule, so reminders stop
+until the condition clears; a later recurrence fires again. User events
+(`created`, `activated`, `credited`, `debited`) create user-scoped
+notifications. Firings still land in the unified journal under the `alert`
+source.
 
 The bell in the app header shows the current user's last 100 notifications with
 a fixed header/footer. **View all** opens a modal with scope, severity, kind,
@@ -97,6 +100,7 @@ payloads are POSTed as JSON. When a `secret` is set the body is signed with
 Notifications modal (**Hooks**) or the API.
 
 - `SHEED_ALERT_INTERVAL_SECS` (default 30)
+- `SHEED_ALERT_REMINDER_SECS` (default 3600; minimum 60)
 - `SHEED_ALERT_WEBHOOK`
 - `SHEED_ALERT_LOW_BALANCE_CENTI` (0 disables the low-balance rule)
 

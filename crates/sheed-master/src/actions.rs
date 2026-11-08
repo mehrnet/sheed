@@ -3163,6 +3163,20 @@ async fn acknowledge_notification(
             "notification {id} is not visible to this user"
         )));
     }
+    // Acknowledging an alert notification also silences the shared alert rule
+    // so reminders stop until the underlying condition clears.
+    if let Some(kind) = state
+        .store
+        .notification_kind(id)
+        .await
+        .map_err(store_error)?
+        && let Some(rule) = kind.strip_prefix("alert.")
+    {
+        let _ = state
+            .store
+            .acknowledge_alert(rule, &principal.username, now)
+            .await;
+    }
     Ok(json!({ "notification_id": id, "acknowledged": true }))
 }
 

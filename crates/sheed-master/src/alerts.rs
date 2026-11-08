@@ -11,7 +11,7 @@ use sheed_store::{JournalAppend, NotificationInput, PgStore};
 
 use crate::events::EventHub;
 
-const COOLDOWN_SECS: u64 = 300;
+const REMINDER_SECS_DEFAULT: u64 = 3_600;
 
 pub fn spawn(store: PgStore, events: EventHub) {
     tokio::spawn(async move {
@@ -29,93 +29,115 @@ pub fn spawn(store: PgStore, events: EventHub) {
 }
 
 async fn evaluate(store: &PgStore, events: &EventHub, now: u64) {
-    if let Ok(count) = store
+    match store
         .journal_failures_since("security", now.saturating_sub(300))
         .await
-        && count > 5
     {
-        fire(
-            store,
-            events,
-            now,
-            "auth_failures",
-            "warn",
-            "Repeated authentication failures",
-            count,
-            serde_json::json!({ "window_seconds": 300, "count": count }),
-        )
-        .await;
+        Ok(count) if count > 5 => {
+            fire(
+                store,
+                events,
+                now,
+                "auth_failures",
+                "warn",
+                "Repeated authentication failures",
+                count,
+                serde_json::json!({ "window_seconds": 300, "count": count }),
+            )
+            .await;
+        }
+        Ok(_) => resolve(store, "auth_failures").await,
+        Err(_) => {}
     }
-    if let Ok(count) = store.failed_jobs_since(now.saturating_sub(600)).await
-        && count > 0
-    {
-        fire(
-            store,
-            events,
-            now,
-            "failed_jobs",
-            "error",
-            "Jobs failed recently",
-            count,
-            serde_json::json!({ "window_seconds": 600, "count": count }),
-        )
-        .await;
+
+    match store.failed_jobs_since(now.saturating_sub(600)).await {
+        Ok(count) if count > 0 => {
+            fire(
+                store,
+                events,
+                now,
+                "failed_jobs",
+                "error",
+                "Jobs failed recently",
+                count,
+                serde_json::json!({ "window_seconds": 600, "count": count }),
+            )
+            .await;
+        }
+        Ok(_) => resolve(store, "failed_jobs").await,
+        Err(_) => {}
     }
-    if let Ok(count) = store.stuck_jobs_since(now.saturating_sub(600)).await
-        && count > 0
-    {
-        fire(
-            store,
-            events,
-            now,
-            "stuck_jobs",
-            "warn",
-            "Jobs are stuck in pending",
-            count,
-            serde_json::json!({ "older_than_seconds": 600, "count": count }),
-        )
-        .await;
+
+    match store.stuck_jobs_since(now.saturating_sub(600)).await {
+        Ok(count) if count > 0 => {
+            fire(
+                store,
+                events,
+                now,
+                "stuck_jobs",
+                "warn",
+                "Jobs are stuck in pending",
+                count,
+                serde_json::json!({ "older_than_seconds": 600, "count": count }),
+            )
+            .await;
+        }
+        Ok(_) => resolve(store, "stuck_jobs").await,
+        Err(_) => {}
     }
-    if let Ok(nodes) = store.offline_nodes(now.saturating_sub(120)).await
-        && !nodes.is_empty()
-    {
-        let value = nodes.len() as u64;
-        fire(
-            store,
-            events,
-            now,
-            "nodes_offline",
-            "warn",
-            "Nodes are offline",
-            value,
-            serde_json::json!({
-                "window_seconds": 120,
-                "count": value,
-                "node_ids": nodes.iter().map(ToString::to_string).collect::<Vec<_>>(),
-            }),
-        )
-        .await;
+
+    match store.offline_nodes(now.saturating_sub(120)).await {
+        Ok(nodes) if !nodes.is_empty() => {
+            let value = nodes.len() as u64;
+            fire(
+                store,
+                events,
+                now,
+                "nodes_offline",
+                "warn",
+                "Nodes are offline",
+                value,
+                serde_json::json!({
+                    "window_seconds": 120,
+                    "count": value,
+                    "node_ids": nodes.iter().map(ToString::to_string).collect::<Vec<_>>(),
+                }),
+            )
+            .await;
+        }
+        Ok(_) => resolve(store, "nodes_offline").await,
+        Err(_) => {}
     }
+
     let threshold = std::env::var("SHEED_ALERT_LOW_BALANCE_CENTI")
         .ok()
         .and_then(|value| value.parse::<u64>().ok())
         .unwrap_or(0);
-    if threshold > 0
-        && let Ok(count) = store.low_balance_count(threshold).await
-        && count > 0
-    {
-        fire(
-            store,
-            events,
-            now,
-            "low_balance",
-            "warn",
-            "Subscriptions have low balance",
-            count,
-            serde_json::json!({ "threshold_centi": threshold, "count": count }),
-        )
-        .await;
+    if threshold == 0 {
+        resolve(store, "low_balance").await;
+    } else {
+        match store.low_balance_count(threshold).await {
+            Ok(count) if count > 0 => {
+                fire(
+                    store,
+                    events,
+                    now,
+                    "low_balance",
+                    "warn",
+                    "Users have low balance",
+                    count,
+                    serde_json::json!({ "threshold_centi": threshold, "count": count }),
+                )
+                .await;
+            }
+            Ok(_) => resolve(store, "low_balance").await,
+            Err(_) => {}
+        }
     }
+}
+
+async fn resolve(store: &PgStore, rule: &'static str) {
+    let _ = store.resolve_alert(rule, now_secs()).await;
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -129,7 +151,7 @@ async fn fire(
     value: u64,
     context: serde_json::Value,
 ) {
-    match store.claim_alert(rule, now, COOLDOWN_SECS).await {
+    match store.claim_alert(rule, now, reminder_secs()).await {
         Ok(true) => {}
         Ok(false) => return,
         Err(_) => return,
@@ -153,7 +175,9 @@ async fn fire(
         kind: format!("alert.{rule}"),
         severity: level.into(),
         title: message.into(),
-        body: Some(format!("Rule `{rule}` fired with value {value}.")),
+        body: Some(format!(
+            "Rule `{rule}` fired with value {value}. Acknowledge to stop reminders until it clears."
+        )),
         context: Some(details),
         source: Some("journal".into()),
         source_id: journal_id.map(|id| id.to_string()),
@@ -194,6 +218,14 @@ async fn post_webhook(
         Err(_) => return,
     };
     let _ = client.post(url).json(&payload).send().await;
+}
+
+fn reminder_secs() -> u64 {
+    std::env::var("SHEED_ALERT_REMINDER_SECS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|value| *value >= 60)
+        .unwrap_or(REMINDER_SECS_DEFAULT)
 }
 
 fn now_secs() -> u64 {

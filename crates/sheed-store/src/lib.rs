@@ -2112,25 +2112,41 @@ impl PgStore {
         &self,
         rule: &str,
         now: u64,
-        cooldown_secs: u64,
+        reminder_secs: u64,
     ) -> Result<bool, StoreError> {
-        let cooldown = i64::try_from(cooldown_secs)
-            .map_err(|_| StoreError::Corrupt("alert cooldown overflow"))?;
+        let reminder = i64::try_from(reminder_secs)
+            .map_err(|_| StoreError::Corrupt("alert reminder overflow"))?;
         let row = sqlx::query(
             "INSERT INTO alert_state (rule, last_fired_at, status)
              VALUES ($1, $2, 'firing')
              ON CONFLICT (rule) DO UPDATE SET
                 last_fired_at = EXCLUDED.last_fired_at,
-                status = 'firing'
-             WHERE alert_state.last_fired_at <= $2 - $3
+                status = 'firing',
+                acknowledged_at = NULL,
+                acknowledged_by = NULL
+             WHERE alert_state.status = 'resolved'
+                OR (alert_state.status = 'firing'
+                    AND alert_state.last_fired_at <= $2 - $3)
              RETURNING rule",
         )
         .bind(rule)
         .bind(now_i64(now)?)
-        .bind(cooldown)
+        .bind(reminder)
         .fetch_optional(&self.pool)
         .await?;
         Ok(row.is_some())
+    }
+
+    /// Mark a firing alert as resolved after its condition clears.
+    pub async fn resolve_alert(&self, rule: &str, _now: u64) -> Result<bool, StoreError> {
+        let result = sqlx::query(
+            "UPDATE alert_state SET status = 'resolved'
+             WHERE rule = $1 AND status <> 'resolved'",
+        )
+        .bind(rule)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() > 0)
     }
 
     pub async fn acknowledge_alert(
@@ -2431,6 +2447,21 @@ impl PgStore {
         .execute(&self.pool)
         .await?;
         Ok(result.rows_affected() > 0)
+    }
+
+    /// Read one notification's kind for alert acknowledgement routing.
+    pub async fn notification_kind(
+        &self,
+        notification_id: u64,
+    ) -> Result<Option<String>, StoreError> {
+        let row = sqlx::query("SELECT kind FROM notifications WHERE id = $1")
+            .bind(id_i64(notification_id)?)
+            .fetch_optional(&self.pool)
+            .await?;
+        match row {
+            Some(row) => Ok(Some(row.try_get("kind")?)),
+            None => Ok(None),
+        }
     }
 
     pub async fn mark_all_notifications_read(
