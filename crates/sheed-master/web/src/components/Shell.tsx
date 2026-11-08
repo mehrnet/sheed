@@ -144,6 +144,7 @@ function HeaderNav(props: {
 
   const visible = () => props.items.slice(0, visibleCount());
   const overflow = () => props.items.slice(visibleCount());
+  const moreActive = () => overflow().some((item) => props.isActive(item));
 
   function measureNow() {
     if (!container || !measure) return;
@@ -239,7 +240,12 @@ function HeaderNav(props: {
           )}
         </For>
         <Show when={overflow().length >= 2}>
-          <Menu label={t("common.more")} icon="more" title={t("common.more")}>
+          <Menu
+            label={t("common.more")}
+            icon="more"
+            title={t("common.more")}
+            active={moreActive()}
+          >
             <For each={overflow()}>
               {(item) => (
                 <button

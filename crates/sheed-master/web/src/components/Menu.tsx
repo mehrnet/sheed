@@ -7,6 +7,7 @@ export function Menu(props: {
   title?: string;
   label?: string;
   icon?: string;
+  active?: boolean;
   children: JSX.Element;
 }) {
   const [open, setOpen] = createSignal(false);
@@ -31,7 +32,7 @@ export function Menu(props: {
   return (
     <div class="menu-root" ref={root}>
       <button
-        class={`icon-button menu-trigger ${props.label ? "with-label" : ""}`}
+        class={`icon-button menu-trigger ${props.label ? "with-label" : ""} ${props.active ? "active" : ""}`}
         onClick={() => setOpen((value) => !value)}
         aria-haspopup="menu"
         aria-expanded={open()}
