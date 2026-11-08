@@ -79,8 +79,8 @@ storage.
 Alerts are notifications. Every alert firing fans out one notification per
 enabled panel user, and each user has independent read/ack state in
 `notification_recipients`; acknowledging one copy does not touch anyone else's.
-Subscription events (`created`, `activated`, `credited`, `debited`) create
-subscription-scoped notifications. Firings still land in the unified journal
+User events (`created`, `activated`, `credited`, `debited`) create
+user-scoped notifications. Firings still land in the unified journal
 under the `alert` source.
 
 The bell in the app header shows the current user's last 100 notifications with

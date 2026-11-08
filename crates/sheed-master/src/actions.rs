@@ -68,16 +68,16 @@ impl ActionError {
 }
 
 fn sub_id() -> Field {
-    Field::new("subscription_id", "Subscription ID", FieldKind::Integer)
+    Field::new("subscription_id", "User ID", FieldKind::Integer)
         .required()
         .min(0)
 }
 
 fn multi_sub_id() -> Field {
-    Field::new("subscriptions", "Subscriptions", FieldKind::Json)
+    Field::new("subscriptions", "Users", FieldKind::Json)
         .required()
         .advanced()
-        .description("JSON array of subscription ids (1–1000).")
+        .description("JSON array of user ids (1–1000).")
 }
 
 fn schedule_field() -> Field {
@@ -141,7 +141,7 @@ pub fn specs() -> Vec<ActionSpec> {
             vec![],
         )
         .safe()
-        .result("Lifecycle, readiness, subscription/node counts, version."),
+        .result("Lifecycle, readiness, user/node counts, version."),
         ActionSpec::new(
             "jobs.list",
             "List jobs",
@@ -422,7 +422,7 @@ pub fn specs() -> Vec<ActionSpec> {
         ActionSpec::new(
             "notifications.list",
             "List notifications",
-            "Read the current user's notifications and subscription notifications.",
+            "Read panel and user notifications for the current user.",
             "overview",
             Vec::new(),
             vec![
@@ -430,7 +430,7 @@ pub fn specs() -> Vec<ActionSpec> {
                     .choices([
                         ("all", "All"),
                         ("panel", "Panel"),
-                        ("subscription", "Subscriptions"),
+                        ("subscription", "Users"),
                     ])
                     .default_value("all"),
                 Field::new("kind", "Kind", FieldKind::String),
@@ -503,14 +503,14 @@ pub fn specs() -> Vec<ActionSpec> {
         ActionSpec::new(
             "notifications.hook.create",
             "Create notification hook",
-            "Add an outbound webhook for panel or subscription notifications.",
+            "Add an outbound webhook for panel or user notifications.",
             "overview",
             vec!["system.write".into()],
             vec![
                 Field::new("scope", "Scope", FieldKind::Select)
                     .choices([
                         ("panel", "Panel"),
-                        ("subscription", "Subscriptions"),
+                        ("subscription", "Users"),
                         ("all", "All"),
                     ])
                     .default_value("all"),
@@ -536,14 +536,14 @@ pub fn specs() -> Vec<ActionSpec> {
         ActionSpec::new(
             "notifications.send",
             "Send notification",
-            "Create a notification for panel users or one subscription.",
+            "Create a notification for panel users or one user.",
             "overview",
             vec!["system.write".into()],
             vec![
                 Field::new("scope", "Scope", FieldKind::Select)
-                    .choices([("panel", "Panel"), ("subscription", "Subscription")])
+                    .choices([("panel", "Panel"), ("subscription", "User")])
                     .default_value("panel"),
-                Field::new("subscription_id", "Subscription ID", FieldKind::Integer).advanced(),
+                Field::new("subscription_id", "User ID", FieldKind::Integer).advanced(),
                 Field::new("kind", "Kind", FieldKind::String).default_value("custom"),
                 Field::new("severity", "Severity", FieldKind::Select)
                     .choices([("info", "Info"), ("warn", "Warn"), ("error", "Error")])
@@ -589,13 +589,13 @@ pub fn specs() -> Vec<ActionSpec> {
         .danger(DangerLevel::Warning),
         ActionSpec::new(
             "subscriptions.list",
-            "List subscriptions",
-            "Return a compact list of subscriptions, ordered by id.",
+            "List users",
+            "Return a compact list of users, ordered by id.",
             "subscriptions",
             vec!["subscriptions.read".into()],
             vec![
                 Field::new("query", "Search", FieldKind::String)
-                    .description("Match subscription ids."),
+                    .description("Match user ids."),
                 Field::new("limit", "Limit", FieldKind::Integer)
                     .default_value(50)
                     .min(1)
@@ -608,7 +608,7 @@ pub fn specs() -> Vec<ActionSpec> {
         .safe(),
         ActionSpec::new(
             "subscriptions.get",
-            "Inspect subscription",
+            "Inspect user",
             "Return the exact persisted billing snapshot and a summary.",
             "subscriptions",
             vec!["subscriptions.read".into()],
@@ -618,22 +618,22 @@ pub fn specs() -> Vec<ActionSpec> {
         .audit_read(),
         ActionSpec::new(
             "subscriptions.create_empty",
-            "Create empty subscription",
-            "Create a subscription with no packages and zero balance.",
+            "Create empty user",
+            "Create a user with no packages and zero balance.",
             "subscriptions",
             vec!["subscriptions.write".into()],
             vec![sub_id()],
         )
-        .result("The created subscription id."),
+        .result("The created user id."),
         ActionSpec::new(
             "subscriptions.create",
-            "Create subscription",
-            "Create an empty subscription with a machine-appointed id.",
+            "Create user",
+            "Create an empty user with a machine-appointed id.",
             "subscriptions",
             vec!["subscriptions.write".into()],
             vec![],
         )
-        .result("The created subscription id."),
+        .result("The created user id."),
         ActionSpec::new(
             "subscriptions.activate_quota",
             "Activate quota package",
@@ -666,7 +666,7 @@ pub fn specs() -> Vec<ActionSpec> {
         ActionSpec::new(
             "subscriptions.activate_roaming",
             "Activate roaming pass",
-            "Activate a per-GiB pass that drains the shared subscription balance.",
+            "Activate a per-GiB pass that drains the shared user balance.",
             "subscriptions",
             vec!["subscriptions.write".into()],
             vec![
@@ -695,7 +695,7 @@ pub fn specs() -> Vec<ActionSpec> {
         ActionSpec::new(
             "subscriptions.credit",
             "Credit balance",
-            "Add centi-units to the subscription balance.",
+            "Add centi-units to the user balance.",
             "subscriptions",
             vec!["subscriptions.write".into()],
             vec![
@@ -710,7 +710,7 @@ pub fn specs() -> Vec<ActionSpec> {
         ActionSpec::new(
             "subscriptions.debit",
             "Debit balance",
-            "Remove centi-units from the subscription balance.",
+            "Remove centi-units from the user balance.",
             "subscriptions",
             vec!["subscriptions.write".into()],
             vec![
@@ -775,7 +775,7 @@ pub fn specs() -> Vec<ActionSpec> {
         ActionSpec::new(
             "subscriptions.assign",
             "Assign to node",
-            "Assign a subscription to a node for metering.",
+            "Assign a user to a node for metering.",
             "subscriptions",
             vec!["subscriptions.write".into()],
             vec![
@@ -788,7 +788,7 @@ pub fn specs() -> Vec<ActionSpec> {
         ActionSpec::new(
             "subscriptions.unassign",
             "Unassign from node",
-            "Remove a subscription assignment from a node.",
+            "Remove a user assignment from a node.",
             "subscriptions",
             vec!["subscriptions.write".into()],
             vec![
@@ -802,7 +802,7 @@ pub fn specs() -> Vec<ActionSpec> {
         ActionSpec::new(
             "subscriptions.set_assignments",
             "Set node assignments",
-            "Queue the authoritative node set for a subscription. The fleet applies it as a job.",
+            "Queue the authoritative node set for a user. The fleet applies it as a job.",
             "subscriptions",
             vec!["subscriptions.write".into()],
             vec![
@@ -815,8 +815,8 @@ pub fn specs() -> Vec<ActionSpec> {
         .result("Queued job id, target nodes, and pending status."),
         ActionSpec::new(
             "subscriptions.batch_credit",
-            "Credit selected subscriptions",
-            "Add centi-units to every selected subscription in one transaction.",
+            "Credit selected users",
+            "Add centi-units to every selected user in one transaction.",
             "subscriptions",
             vec!["subscriptions.write".into()],
             vec![
@@ -829,7 +829,7 @@ pub fn specs() -> Vec<ActionSpec> {
         )
         .confirm(
             Confirm::new(
-                "Credit the selected subscriptions?",
+                "Credit the selected users?",
                 "Every selected balance changes immediately and atomically.",
             )
             .confirm_label("Credit all"),
@@ -837,8 +837,8 @@ pub fn specs() -> Vec<ActionSpec> {
         .danger(DangerLevel::Warning),
         ActionSpec::new(
             "subscriptions.batch_debit",
-            "Debit selected subscriptions",
-            "Remove centi-units from every selected subscription in one transaction.",
+            "Debit selected users",
+            "Remove centi-units from every selected user in one transaction.",
             "subscriptions",
             vec!["subscriptions.write".into()],
             vec![
@@ -851,7 +851,7 @@ pub fn specs() -> Vec<ActionSpec> {
         )
         .confirm(
             Confirm::new(
-                "Debit the selected subscriptions?",
+                "Debit the selected users?",
                 "The whole batch is rejected if any balance would go below zero.",
             )
             .confirm_label("Debit all"),
@@ -860,7 +860,7 @@ pub fn specs() -> Vec<ActionSpec> {
         ActionSpec::new(
             "subscriptions.batch_activate_quota",
             "Activate quota package on selected",
-            "Grant the same quota package to every selected subscription.",
+            "Grant the same quota package to every selected user.",
             "subscriptions",
             vec!["subscriptions.write".into()],
             vec![
@@ -887,14 +887,14 @@ pub fn specs() -> Vec<ActionSpec> {
             ],
         )
         .confirm(Confirm::new(
-            "Activate a quota package on the selected subscriptions?",
-            "This grants a new package on every selected subscription.",
+            "Activate a quota package on the selected users?",
+            "This grants a new package on every selected user.",
         ))
         .danger(DangerLevel::Warning),
         ActionSpec::new(
             "subscriptions.batch_activate_roaming",
             "Activate roaming pass on selected",
-            "Grant the same roaming pass to every selected subscription.",
+            "Grant the same roaming pass to every selected user.",
             "subscriptions",
             vec!["subscriptions.write".into()],
             vec![
@@ -921,14 +921,14 @@ pub fn specs() -> Vec<ActionSpec> {
             ],
         )
         .confirm(Confirm::new(
-            "Activate a roaming pass on the selected subscriptions?",
-            "This grants a new balance-funded package on every selected subscription.",
+            "Activate a roaming pass on the selected users?",
+            "This grants a new balance-funded package on every selected user.",
         ))
         .danger(DangerLevel::Warning),
         ActionSpec::new(
             "subscriptions.batch_set_devices",
             "Set devices on selected",
-            "Set the same active device count on every selected subscription.",
+            "Set the same active device count on every selected user.",
             "subscriptions",
             vec!["subscriptions.write".into()],
             vec![
@@ -940,14 +940,14 @@ pub fn specs() -> Vec<ActionSpec> {
             ],
         )
         .confirm(Confirm::new(
-            "Set the device count on the selected subscriptions?",
-            "Package eligibility is re-evaluated for every selected subscription.",
+            "Set the device count on the selected users?",
+            "Package eligibility is re-evaluated for every selected user.",
         ))
         .danger(DangerLevel::Warning),
         ActionSpec::new(
             "subscriptions.batch_assign",
             "Assign selected to node",
-            "Assign every selected subscription to one node.",
+            "Assign every selected user to one node.",
             "subscriptions",
             vec!["subscriptions.write".into()],
             vec![
@@ -958,14 +958,14 @@ pub fn specs() -> Vec<ActionSpec> {
             ],
         )
         .confirm(Confirm::new(
-            "Assign the selected subscriptions?",
-            "All selected subscriptions are assigned to the chosen node.",
+            "Assign the selected users?",
+            "All selected users are assigned to the chosen node.",
         ))
         .danger(DangerLevel::Warning),
         ActionSpec::new(
             "subscriptions.batch_unassign",
             "Unassign selected from node",
-            "Remove every selected subscription from one node.",
+            "Remove every selected user from one node.",
             "subscriptions",
             vec!["subscriptions.write".into()],
             vec![
@@ -976,8 +976,8 @@ pub fn specs() -> Vec<ActionSpec> {
             ],
         )
         .confirm(Confirm::new(
-            "Unassign the selected subscriptions?",
-            "All selected subscriptions are removed from the chosen node.",
+            "Unassign the selected users?",
+            "All selected users are removed from the chosen node.",
         ))
         .danger(DangerLevel::Warning),
         ActionSpec::new(
@@ -993,7 +993,7 @@ pub fn specs() -> Vec<ActionSpec> {
                     .default_value("bootstrap"),
                 Field::new(
                     "subscription_id",
-                    "Subscription ID (top-up only)",
+                    "User ID (top-up only)",
                     FieldKind::Integer,
                 )
                 .min(0),
@@ -1112,7 +1112,7 @@ pub fn specs() -> Vec<ActionSpec> {
         ActionSpec::new(
             "routing.graph",
             "Routing graph",
-            "Assignment topology with live subscription and node counters.",
+            "Assignment topology with live user and node counters.",
             "routing",
             vec!["system.read".into()],
             vec![],
@@ -1180,7 +1180,7 @@ pub fn manifest(principal: &Principal, now: u64) -> Manifest {
         },
         NavItem {
             id: "subscriptions".into(),
-            label: "Subscriptions".into(),
+            label: "Users".into(),
             icon: "users".into(),
             order: 10,
             actions: Vec::new(),
@@ -1382,11 +1382,7 @@ async fn preview_balance(
             money(centi),
             money(after)
         ),
-        &format!(
-            "Subscription #{id} balance: {} → {}.",
-            money(before),
-            money(after)
-        ),
+        &format!("User #{id} balance: {} → {}.", money(before), money(after)),
         json!([{"field": "balance_centi", "before": before, "after": after}]),
         warnings,
         json!({
@@ -1428,7 +1424,7 @@ async fn preview_activate(
         action_id,
         &format!("A new {kind} will be activated as package #{next_id}."),
         &format!(
-            "Subscription #{id} will have {} package(s) after activation.",
+            "User #{id} will have {} package(s) after activation.",
             snapshot.packages.len() + 1
         ),
         json!([{
@@ -1455,9 +1451,7 @@ async fn preview_burn(
     let package_id = get_u64(input, "package_id")?;
     let persisted = load_preview_subscription(state, id).await?;
     let package = persisted.subscription.package(package_id).ok_or_else(|| {
-        ActionError::not_found(format!(
-            "package {package_id} on subscription {id} does not exist"
-        ))
+        ActionError::not_found(format!("package {package_id} on user {id} does not exist"))
     })?;
     let mut warnings = Vec::new();
     if package.burned() || package.exhausted() {
@@ -1583,7 +1577,7 @@ async fn preview_assign(
     };
     Ok(preview_json(
         action_id,
-        &format!("Subscription #{subscription_id} will {verb} node {node_id}."),
+        &format!("User #{subscription_id} will {verb} node {node_id}."),
         &format!("Current assignments: {}.", current.len()),
         json!([{
             "field": "assignments",
@@ -1803,7 +1797,7 @@ async fn load_preview_subscription(
         .load_subscription(id)
         .await
         .map_err(store_error)?
-        .ok_or_else(|| ActionError::not_found(format!("subscription {id} does not exist")))
+        .ok_or_else(|| ActionError::not_found(format!("user {id} does not exist")))
 }
 
 fn preview_json(
@@ -1900,7 +1894,7 @@ async fn routing_graph(state: &ApiState, now: u64) -> Result<Value, ActionError>
         };
         graph_nodes.push(json!({
             "id": format!("subscription-{}", subscription.id),
-            "title": format!("Subscription #{}", subscription.id),
+            "title": format!("User #{}", subscription.id),
             "subtitle": if assigned.is_empty() {
                 "Unassigned".to_owned()
             } else {
@@ -2026,9 +2020,9 @@ async fn list_subscriptions(
         .and_then(Value::as_str)
         .filter(|value| !value.is_empty())
         .map(|value| {
-            value.parse::<u64>().map_err(|_| {
-                ActionError::bad_request("`cursor` is not a valid subscription cursor")
-            })
+            value
+                .parse::<u64>()
+                .map_err(|_| ActionError::bad_request("`cursor` is not a valid user cursor"))
         })
         .transpose()?;
     let page = state
@@ -2062,7 +2056,7 @@ async fn get_subscription(
         .load_subscription(id)
         .await
         .map_err(store_error)?
-        .ok_or_else(|| ActionError::not_found(format!("subscription {id} does not exist")))?;
+        .ok_or_else(|| ActionError::not_found(format!("user {id} does not exist")))?;
     let assignments = state.store.nodes_for(id).await.map_err(store_error)?;
     Ok(json!({
         "subscription_id": id,
@@ -2089,7 +2083,7 @@ async fn create(state: &ApiState, now: u64) -> Result<Value, ActionError> {
         id,
         "subscription.created",
         "info",
-        format!("Subscription #{id} created"),
+        format!("User #{id} created"),
         None,
         json!({ "subscription_id": id }),
         now,
@@ -2110,9 +2104,7 @@ async fn create_empty(
         .insert_subscription(&subscription, 1, now)
         .await
         .map_err(|error| match error {
-            StoreError::Conflict(_) => {
-                ActionError::conflict(format!("subscription {id} already exists"))
-            }
+            StoreError::Conflict(_) => ActionError::conflict(format!("user {id} already exists")),
             other => store_error(other),
         })?;
     notify_subscription(
@@ -2120,7 +2112,7 @@ async fn create_empty(
         id,
         "subscription.created",
         "info",
-        format!("Subscription #{id} created"),
+        format!("User #{id} created"),
         None,
         json!({ "subscription_id": id }),
         now,
@@ -2141,7 +2133,7 @@ async fn activate(
         .activate(id, package, now)
         .await
         .map_err(store_error)?
-        .ok_or_else(|| ActionError::not_found(format!("subscription {id} does not exist")))?;
+        .ok_or_else(|| ActionError::not_found(format!("user {id} does not exist")))?;
     let package_id = persisted
         .subscription
         .packages()
@@ -2152,7 +2144,7 @@ async fn activate(
         id,
         "subscription.activated",
         "info",
-        format!("Subscription #{id} package activated"),
+        format!("User #{id} package activated"),
         package_id.map(|package_id| format!("Package #{package_id} activated")),
         json!({ "subscription_id": id, "package_id": package_id }),
         now,
@@ -2178,13 +2170,13 @@ async fn credit(
         .credit(id, centi, now)
         .await
         .map_err(store_error)?
-        .ok_or_else(|| ActionError::not_found(format!("subscription {id} does not exist")))?;
+        .ok_or_else(|| ActionError::not_found(format!("user {id} does not exist")))?;
     notify_subscription(
         state,
         id,
         "subscription.credited",
         "info",
-        format!("Subscription #{id} credited"),
+        format!("User #{id} credited"),
         Some(format!("+{centi} centi")),
         json!({ "subscription_id": id, "centi": centi, "balance_centi": persisted.subscription.balance_centi() }),
         now,
@@ -2210,13 +2202,13 @@ async fn debit(
         .debit(id, centi, now)
         .await
         .map_err(store_error)?
-        .ok_or_else(|| ActionError::not_found(format!("subscription {id} does not exist")))?;
+        .ok_or_else(|| ActionError::not_found(format!("user {id} does not exist")))?;
     notify_subscription(
         state,
         id,
         "subscription.debited",
         "info",
-        format!("Subscription #{id} debited"),
+        format!("User #{id} debited"),
         Some(format!("-{centi} centi")),
         json!({ "subscription_id": id, "centi": centi, "balance_centi": persisted.subscription.balance_centi() }),
         now,
@@ -2248,7 +2240,7 @@ async fn batch_credit(
             item.id,
             "subscription.credited",
             "info",
-            format!("Subscription #{} credited", item.id),
+            format!("User #{} credited", item.id),
             Some(format!("+{centi} centi")),
             json!({ "subscription_id": item.id, "centi": centi }),
             now,
@@ -2276,7 +2268,7 @@ async fn batch_debit(
             item.id,
             "subscription.debited",
             "info",
-            format!("Subscription #{} debited", item.id),
+            format!("User #{} debited", item.id),
             Some(format!("-{centi} centi")),
             json!({ "subscription_id": item.id, "centi": centi }),
             now,
@@ -2392,19 +2384,17 @@ fn subscription_ids(input: &Map<String, Value>) -> Result<Vec<u64>, ActionError>
         .as_array()
         .ok_or_else(|| ActionError::bad_request("`subscriptions` must be an array of ids"))?;
     if array.is_empty() {
-        return Err(ActionError::bad_request("select at least one subscription"));
+        return Err(ActionError::bad_request("select at least one user"));
     }
     if array.len() > 1000 {
-        return Err(ActionError::bad_request(
-            "at most 1000 subscriptions per batch",
-        ));
+        return Err(ActionError::bad_request("at most 1000 users per batch"));
     }
     let mut ids = array
         .iter()
         .map(|value| {
             value
                 .as_u64()
-                .ok_or_else(|| ActionError::bad_request("subscription ids must be integers"))
+                .ok_or_else(|| ActionError::bad_request("user ids must be integers"))
         })
         .collect::<Result<Vec<_>, _>>()?;
     ids.sort_unstable();
@@ -2426,7 +2416,7 @@ async fn burn(
         .map_err(store_error)?
         .ok_or_else(|| {
             ActionError::conflict(format!(
-                "package {package_id} on subscription {id} is not burnable or is already spent"
+                "package {package_id} on user {id} is not burnable or is already spent"
             ))
         })?;
     Ok(json!({
@@ -2451,7 +2441,7 @@ async fn void_package(
         .map_err(store_error)?
         .ok_or_else(|| {
             ActionError::conflict(format!(
-                "package {package_id} on subscription {id} is already spent"
+                "package {package_id} on user {id} is already spent"
             ))
         })?;
     Ok(json!({
@@ -2475,14 +2465,14 @@ async fn set_devices(
         .load_subscription(id)
         .await
         .map_err(store_error)?
-        .ok_or_else(|| ActionError::not_found(format!("subscription {id} does not exist")))?;
+        .ok_or_else(|| ActionError::not_found(format!("user {id} does not exist")))?;
     let previous_devices = previous.subscription.active_devices();
     let persisted = state
         .store
         .set_active_devices(id, devices, now)
         .await
         .map_err(store_error)?
-        .ok_or_else(|| ActionError::not_found(format!("subscription {id} does not exist")))?;
+        .ok_or_else(|| ActionError::not_found(format!("user {id} does not exist")))?;
     Ok(json!({
         "subscription_id": id,
         "devices": devices,
@@ -2502,7 +2492,7 @@ async fn assign(state: &ApiState, input: &Map<String, Value>) -> Result<Value, A
         .is_none()
     {
         return Err(ActionError::not_found(format!(
-            "subscription {subscription_id} does not exist"
+            "user {subscription_id} does not exist"
         )));
     }
     state
@@ -3398,7 +3388,7 @@ async fn set_assignments(
         .is_none()
     {
         return Err(ActionError::not_found(format!(
-            "subscription {subscription_id} does not exist"
+            "user {subscription_id} does not exist"
         )));
     }
     for node_id in &node_ids {
@@ -3712,7 +3702,7 @@ fn get_u64(input: &Map<String, Value>, name: &str) -> Result<u64, ActionError> {
 fn store_error(error: StoreError) -> ActionError {
     match error {
         StoreError::UnknownSubscription(id) => {
-            ActionError::not_found(format!("subscription {id} does not exist"))
+            ActionError::not_found(format!("user {id} does not exist"))
         }
         StoreError::Billing(error) => billing_action_error(error),
         other => {
@@ -3739,7 +3729,7 @@ fn action_billing_error(error: sheed_billing::BillingError) -> ActionError {
         BillingError::Token(error) => ActionError::bad_request(format!("invalid voucher: {error}")),
         BillingError::TokenMismatch => ActionError::conflict("voucher order mismatch"),
         BillingError::RedeemedElsewhere => {
-            ActionError::conflict("voucher already belongs to another subscription")
+            ActionError::conflict("voucher already belongs to another user")
         }
         BillingError::ClaimWindowTooLong => {
             ActionError::bad_request("voucher claim window is too long")

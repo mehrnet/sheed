@@ -27,12 +27,21 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
   const [cursor, setCursor] = createSignal<string | null>(null);
   const [stack, setStack] = createSignal<(string | null)[]>([]);
   const [loading, setLoading] = createSignal(true);
+  const [refreshing, setRefreshing] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
+  const [entering, setEntering] = createSignal<Set<number>>(new Set());
+  const [leaving, setLeaving] = createSignal<Set<number>>(new Set());
   const [selectedAction, setSelectedAction] = createSignal<ActionSpec | null>(null);
   const [initial, setInitial] = createSignal<Record<string, unknown> | undefined>();
   const [selectedSubscription, setSelectedSubscription] = createSignal<number | null>(null);
   const [selected, setSelected] = createSignal<Set<number>>(new Set());
   let searchTimer: number | undefined;
+  let refreshTimer: number | undefined;
+  let leaveTimer: number | undefined;
+  let requestSeq = 0;
+  let lastRefreshAt = 0;
+  let latestRows: SubscriptionSummary[] = [];
+  const rowCache = new Map<number, SubscriptionSummary>();
 
   const createAction = () =>
     props.manifest.actions.find((action) => action.id === "subscriptions.create");
@@ -45,26 +54,133 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
     items().length > 0 && items().every((item) => selected().has(item.subscription_id));
   const selectedCount = () => selected().size;
 
-  async function load(at: string | null) {
-    setLoading(true);
+  function sameRow(a: SubscriptionSummary, b: SubscriptionSummary): boolean {
+    return (
+      a.control_version === b.control_version &&
+      a.balance_centi === b.balance_centi &&
+      a.active_package_id === b.active_package_id &&
+      a.remaining_bytes === b.remaining_bytes &&
+      a.packages === b.packages &&
+      a.last_event_at === b.last_event_at
+    );
+  }
+
+  function applyPage(
+    page: { subscriptions: SubscriptionSummary[]; next_cursor: string | null; total: number },
+    replace = false,
+  ) {
+    const previous = replace ? [] : items();
+    const previousById = new Map(previous.map((row) => [row.subscription_id, row]));
+    const next = page.subscriptions.map((row) => {
+      const cached = rowCache.get(row.subscription_id);
+      if (cached && sameRow(cached, row)) return cached;
+      rowCache.set(row.subscription_id, row);
+      return row;
+    });
+    const nextById = new Map(next.map((row) => [row.subscription_id, row]));
+    const nextIds = new Set(next.map((row) => row.subscription_id));
+    latestRows = next;
+
+    // Keep the identity cache bounded to the current page.
+    for (const id of rowCache.keys()) {
+      if (!nextIds.has(id)) rowCache.delete(id);
+    }
+
+    const enteringIds = new Set<number>();
+    for (const row of next) {
+      if (!previousById.has(row.subscription_id)) enteringIds.add(row.subscription_id);
+    }
+
+    const removed = previous.filter((row) => !nextIds.has(row.subscription_id));
+
+    setEntering(enteringIds);
+    setTotal(page.total);
+    setNextCursor(page.next_cursor);
+
+    // Drop selections for rows that no longer exist.
+    setSelected((current) => {
+      let changed = false;
+      const kept = new Set<number>();
+      for (const id of current) {
+        if (nextIds.has(id)) kept.add(id);
+        else changed = true;
+      }
+      return changed ? kept : current;
+    });
+
+    if (leaveTimer) {
+      window.clearTimeout(leaveTimer);
+      leaveTimer = undefined;
+    }
+
+    if (removed.length === 0) {
+      setLeaving(new Set<number>());
+      setItems(next);
+      return;
+    }
+
+    // Keep removed rows in place while they fade out, then swap in the
+    // authoritative order. New rows are appended until that swap.
+    const display: SubscriptionSummary[] = [];
+    const placed = new Set<number>();
+    for (const row of previous) {
+      const updated = nextById.get(row.subscription_id);
+      if (updated) {
+        display.push(updated);
+        placed.add(row.subscription_id);
+      } else {
+        display.push(row);
+      }
+    }
+    for (const row of next) {
+      if (!placed.has(row.subscription_id)) display.push(row);
+    }
+
+    setLeaving(new Set(removed.map((row) => row.subscription_id)));
+    setItems(display);
+    leaveTimer = window.setTimeout(() => {
+      leaveTimer = undefined;
+      setLeaving(new Set<number>());
+      setItems(latestRows);
+    }, 180);
+  }
+
+  async function load(
+    at: string | null,
+    options: { reset?: boolean; silent?: boolean } = {},
+  ) {
+    const seq = ++requestSeq;
+    if (options.reset) setSelected(new Set<number>());
+    if (!options.silent) setRefreshing(true);
+    if (items().length === 0 && !options.silent) setLoading(true);
     setError(null);
-    setItems([]);
-    setNextCursor(null);
-    setSelected(new Set<number>());
     setCursor(at);
     try {
       const page = await listSubscriptions(query(), at, limit());
-      setItems(page.subscriptions);
-      setTotal(page.total);
-      setNextCursor(page.next_cursor);
+      if (seq !== requestSeq) return;
+      applyPage(page, options.reset === true);
     } catch (cause) {
+      if (seq !== requestSeq) return;
       setError(errorMessage(cause));
     } finally {
-      setLoading(false);
+      if (seq === requestSeq) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }
 
-  onMount(() => void load(null));
+  function scheduleRefresh() {
+    if (refreshTimer) return;
+    const wait = Math.max(300, 2000 - (Date.now() - lastRefreshAt));
+    refreshTimer = window.setTimeout(() => {
+      refreshTimer = undefined;
+      lastRefreshAt = Date.now();
+      void load(cursor(), { silent: true });
+    }, wait);
+  }
+
+  onMount(() => void load(null, { reset: true }));
 
   createEffect(
     on(
@@ -73,7 +189,7 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
         if (searchTimer) window.clearTimeout(searchTimer);
         searchTimer = window.setTimeout(() => {
           setStack([]);
-          void load(null);
+          void load(null, { reset: true });
         }, 280);
       },
       { defer: true },
@@ -85,7 +201,7 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
       limit,
       () => {
         setStack([]);
-        void load(null);
+        void load(null, { reset: true });
       },
       { defer: true },
     ),
@@ -94,20 +210,22 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
   createEffect(
     on(
       () => props.refresh,
-      () => void load(cursor()),
+      () => scheduleRefresh(),
       { defer: true },
     ),
   );
 
   onCleanup(() => {
     if (searchTimer) window.clearTimeout(searchTimer);
+    if (refreshTimer) window.clearTimeout(refreshTimer);
+    if (leaveTimer) window.clearTimeout(leaveTimer);
   });
 
   function nextPage() {
     const next = nextCursor();
     if (!next) return;
     setStack((current) => [...current, cursor()]);
-    void load(next);
+    void load(next, { reset: true });
   }
 
   function previousPage() {
@@ -115,7 +233,7 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
     if (history.length === 0) return;
     const previous = history[history.length - 1];
     setStack(history.slice(0, -1));
-    void load(previous);
+    void load(previous, { reset: true });
   }
 
   function openAction(action: ActionSpec, values?: Record<string, unknown>) {
@@ -217,68 +335,74 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
               ? t("bulk.selected", { count: num(selectedCount()) })
               : `${num(total())} ${t("common.total")}`}
           </span>
-          <button class="icon-button" onClick={() => void load(cursor())} aria-label={t("common.refresh")} title={t("common.refresh")}>
+          <button
+            class="icon-button"
+            classList={{ refreshing: refreshing() }}
+            onClick={() => void load(cursor())}
+            aria-label={t("common.refresh")}
+            title={t("common.refresh")}
+          >
             <Icon name="refresh" size={17} />
           </button>
         </div>
       </section>
 
-      <Show when={error()}>
+      <Show when={error() && items().length === 0}>
         <ErrorPanel message={error()!} retry={() => void load(cursor())} />
       </Show>
 
-      <Show when={loading()}>
+      <Show when={loading() && items().length === 0}>
         <Loading label={t("subscriptions.loading")} rows={6} />
       </Show>
 
-      <Show when={!loading() && !error()}>
-        <Show
-          when={items().length > 0}
-          fallback={
-            <div class="empty-state">
-              <div class="empty-icon"><Icon name="users" size={28} /></div>
-              <h3>{query() ? t("subscriptions.emptySearchTitle") : t("subscriptions.emptyTitle")}</h3>
-              <p>{query() ? t("subscriptions.emptySearchBody") : t("subscriptions.emptyBody")}</p>
-            </div>
-          }
-        >
-          <section class="table-card">
-            <div class="table-scroll">
-              <table>
-                <thead>
-                  <tr>
-                    <th class="select-col">
-                      <input
-                        type="checkbox"
-                        checked={allSelected()}
-                        onChange={toggleAll}
-                        aria-label={t("common.selectAll")}
-                      />
-                    </th>
-                    <th>{t("subscriptions.colSubscription")}</th>
-                    <th class="numeric">{t("subscriptions.colBalance")}</th>
-                    <th>{t("subscriptions.colActivePackage")}</th>
-                    <th class="numeric">{t("subscriptions.colRemaining")}</th>
-                    <th class="numeric">{t("subscriptions.colPackages")}</th>
-                    <th>{t("subscriptions.colLastEvent")}</th>
-                    <th />
-                  </tr>
-                </thead>
-                <tbody>
-                  <For each={items()}>
-                    {(item) => (
-                      <tr
-                        class="clickable"
-                        classList={{ selected: selected().has(item.subscription_id) }}
-                        tabIndex={0}
-                        onClick={() => setSelectedSubscription(item.subscription_id)}
-                        onKeyDown={(event) => {
-                          if (event.key === "Enter" || event.key === " ") {
-                            event.preventDefault();
-                            setSelectedSubscription(item.subscription_id);
-                          }
-                        }}
-                      >
+      <Show when={error() && items().length > 0}>
+        <div class="inline-error" role="alert">
+          <Icon name="alert" size={16} /> {error()}
+        </div>
+      </Show>
+
+      <Show when={items().length > 0}>
+        <section class="table-card">
+          <div class="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th class="select-col">
+                    <input
+                      type="checkbox"
+                      checked={allSelected()}
+                      onChange={toggleAll}
+                      aria-label={t("common.selectAll")}
+                    />
+                  </th>
+                  <th>{t("subscriptions.colSubscription")}</th>
+                  <th class="numeric">{t("subscriptions.colBalance")}</th>
+                  <th>{t("subscriptions.colActivePackage")}</th>
+                  <th class="numeric">{t("subscriptions.colRemaining")}</th>
+                  <th class="numeric">{t("subscriptions.colPackages")}</th>
+                  <th>{t("subscriptions.colLastEvent")}</th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                <For each={items()}>
+                  {(item) => (
+                    <tr
+                      class="clickable"
+                      classList={{
+                        selected: selected().has(item.subscription_id),
+                        "row-enter": entering().has(item.subscription_id),
+                        "row-leave": leaving().has(item.subscription_id),
+                      }}
+                      tabIndex={0}
+                      onClick={() => setSelectedSubscription(item.subscription_id)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" || event.key === " ") {
+                          event.preventDefault();
+                          setSelectedSubscription(item.subscription_id);
+                        }
+                      }}
+                    >
                         <td class="select-col" onClick={(event) => event.stopPropagation()}>
                           <input
                             type="checkbox"
@@ -324,7 +448,14 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
               </button>
             </div>
           </section>
-        </Show>
+      </Show>
+
+      <Show when={!loading() && !error() && items().length === 0}>
+        <div class="empty-state">
+          <div class="empty-icon"><Icon name="users" size={28} /></div>
+          <h3>{query() ? t("subscriptions.emptySearchTitle") : t("subscriptions.emptyTitle")}</h3>
+          <p>{query() ? t("subscriptions.emptySearchBody") : t("subscriptions.emptyBody")}</p>
+        </div>
       </Show>
 
       <Show when={selectedAction()}>
@@ -339,9 +470,9 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
               if (action().id === "subscriptions.create") {
                 setStack([]);
                 setQuery("");
-                void load(null);
+                void load(null, { reset: true });
               } else {
-                void load(cursor());
+                void load(cursor(), { silent: true });
               }
             }}
           />
@@ -355,7 +486,7 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
             refresh={props.refresh}
             manifest={props.manifest}
             onClose={() => setSelectedSubscription(null)}
-            onExecuted={() => void load(cursor())}
+            onExecuted={() => void load(cursor(), { silent: true })}
           />
         )}
       </Show>

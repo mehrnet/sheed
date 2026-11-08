@@ -335,6 +335,17 @@ th { color: var(--muted); font-size: 0.625rem; text-transform: uppercase; letter
 tbody tr:last-child td { border-bottom: 0; }
 tr.clickable { cursor: pointer; }
 tr.clickable:hover td { background: rgba(var(--accent-rgb),.05); }
+tr.row-enter { animation: row-enter 0.22s ease-out; }
+tr.row-leave { animation: row-leave 0.18s ease-in forwards; pointer-events: none; }
+@keyframes row-enter {
+  from { opacity: 0; transform: translateY(-0.25rem); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes row-leave {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+.icon-button.refreshing svg { animation: spin 0.8s linear infinite; }
 .numeric { text-align: end; font-variant-numeric: tabular-nums; }
 .row-action { color: var(--faint); width: 1.875rem; }
 .pagination {

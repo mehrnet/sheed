@@ -116,7 +116,7 @@ The response is filtered to the caller's permissions.
   "navigation": [
     {
       "id": "subscriptions",
-      "label": "Subscriptions",
+      "label": "Users",
       "icon": "users",
       "order": 10,
       "actions": ["subscriptions.list", "subscriptions.get"]
@@ -126,7 +126,7 @@ The response is filtered to the caller's permissions.
     {
       "id": "subscriptions.credit",
       "title": "Credit balance",
-      "description": "Add centi-units to the subscription balance.",
+      "description": "Add centi-units to the user balance.",
       "category": "subscriptions",
       "method": "POST",
       "path": "/api/v1/actions/subscriptions.credit",
@@ -134,7 +134,7 @@ The response is filtered to the caller's permissions.
       "fields": [
         {
           "name": "subscription_id",
-          "label": "Subscription ID",
+          "label": "User ID",
           "description": "",
           "type": "integer",
           "required": true,
@@ -251,7 +251,7 @@ Infrastructure identifiers (`node_id`) are machine-appointed ULIDs: 26-character
 | `nodes.sync` | `nodes.write` | `node_id` (ULID) | Queues a full assignment/snapshot replay for one node. |
 | `nodes.revoke` | `nodes.write` | `node_id` (ULID), `revoked` (default true) | Danger. Missing node is `404`. |
 | `nodes.drain` | `nodes.write`, `system.write` | `deadline_seconds` (default 30, 1–3600), `reason` (`upgrade`/`shutdown`/`maintenance`) | Danger. `503` if no control server is attached. |
-| `routing.graph` | `system.read` | — | Subscription→node assignment topology with live billing/node counters. Safe. |
+| `routing.graph` | `system.read` | — | User→node assignment topology with live billing/node counters. Safe. |
 | `access.token.create` | `auth.write` | `name` (default `cli`) | Raw token is shown once. |
 
 ### 4.2 Example
@@ -344,7 +344,7 @@ The response is a preview document, not the action result:
   "dry_run": true,
   "action_id": "subscriptions.credit",
   "summary": "Balance will increase by 5.00; new balance 10.00.",
-  "description": "Subscription #1 balance: 5.00 → 10.00.",
+  "description": "User #1 balance: 5.00 → 10.00.",
   "changes": [
     { "field": "balance_centi", "before": 500, "after": 1000 }
   ],
