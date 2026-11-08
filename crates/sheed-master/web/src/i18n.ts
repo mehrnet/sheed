@@ -9,6 +9,13 @@ export type LocaleCode = (typeof LOCALE_CODES)[number];
 const THEME_KEY = "sheed_theme";
 const LOCALE_KEY = "sheed_locale";
 
+// Browser chrome follows the active theme, matching the old control app.
+const THEME_COLORS: Record<Theme, string> = {
+  dark: "#0f1417",
+  black: "#000000",
+  light: "#f7faf8",
+};
+
 export interface LocaleDefinition {
   code: LocaleCode;
   name: string;
@@ -1310,6 +1317,9 @@ export function applyAppearance() {
   root.dataset.theme = theme();
   root.lang = definition.code;
   root.dir = definition.dir;
+  const themeColor = THEME_COLORS[theme()];
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute("content", themeColor);
 }
 
 export function themeLabel(value: Theme): string {
