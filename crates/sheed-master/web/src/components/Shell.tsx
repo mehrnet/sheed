@@ -1,4 +1,13 @@
-import { For, Show, type JSX } from "solid-js";
+import {
+  createEffect,
+  createSignal,
+  For,
+  on,
+  onCleanup,
+  onMount,
+  Show,
+  type JSX,
+} from "solid-js";
 import type { Manifest, NavItem } from "../types";
 import type { RealtimeMode } from "../realtime";
 import { path, navigate } from "../router";
@@ -6,13 +15,13 @@ import { ConnectionBadge } from "./ui";
 import { Icon } from "./Icon";
 import { AccountMenu } from "./AccountMenu";
 import { NotificationBell } from "./Notifications";
+import { Menu } from "./Menu";
 import { t, tOr } from "../i18n";
 
 export function Shell(props: {
   manifest: Manifest;
   mode: RealtimeMode;
   title: string;
-  subtitle?: string;
   onLogout: () => void;
   refresh: number;
   children: JSX.Element;
@@ -25,6 +34,10 @@ export function Shell(props: {
     return current === `/${item.id}` || current.startsWith(`/${item.id}/`);
   };
 
+  createEffect(() => {
+    document.title = `${props.title} · sheed`;
+  });
+
   return (
     <div class="app-shell">
       <header class="app-header">
@@ -33,12 +46,11 @@ export function Shell(props: {
           <span class="brand-name">sheed</span>
         </button>
 
-        <div class="header-center">
-          <div class="header-title">{props.title}</div>
-          <Show when={props.subtitle}>
-            <div class="header-subtitle">{props.subtitle}</div>
-          </Show>
-        </div>
+        <HeaderNav
+          items={navItems()}
+          isActive={isActive}
+          onNavigate={(item) => navigate(`/${item.id}`)}
+        />
 
         <div class="header-actions">
           <ConnectionBadge mode={props.mode} />
@@ -67,6 +79,147 @@ export function Shell(props: {
           </For>
         </div>
       </nav>
+    </div>
+  );
+}
+
+function HeaderNav(props: {
+  items: NavItem[];
+  isActive: (item: NavItem) => boolean;
+  onNavigate: (item: NavItem) => void;
+}) {
+  const [visibleCount, setVisibleCount] = createSignal(props.items.length);
+  let container: HTMLDivElement | undefined;
+  let measure: HTMLDivElement | undefined;
+  let frame = 0;
+
+  const visible = () => props.items.slice(0, visibleCount());
+  const overflow = () => props.items.slice(visibleCount());
+
+  function measureNow() {
+    if (!container || !measure) return;
+    const total = props.items.length;
+    if (total === 0) {
+      setVisibleCount(0);
+      return;
+    }
+    const available = container.clientWidth;
+    if (available <= 0) {
+      // Hidden at this breakpoint (mobile bottom nav takes over).
+      setVisibleCount(total);
+      return;
+    }
+    const children = Array.from(measure.children) as HTMLElement[];
+    const widths = children.map((child) => child.getBoundingClientRect().width);
+    const itemWidths = widths.slice(0, total);
+    const moreWidth = widths[total] ?? 0;
+    const style = getComputedStyle(measure);
+    const gap = Number.parseFloat(style.columnGap || style.gap || "0") || 0;
+
+    const fit = (limit: number) => {
+      let count = 0;
+      let used = 0;
+      for (let index = 0; index < total; index += 1) {
+        const next = used + (index === 0 ? 0 : gap) + itemWidths[index];
+        if (next > limit) break;
+        used = next;
+        count = index + 1;
+      }
+      return count;
+    };
+
+    const withoutMore = fit(available);
+    if (withoutMore === total) {
+      setVisibleCount(total);
+      return;
+    }
+
+    let count = fit(Math.max(0, available - moreWidth - gap));
+    let remaining = total - count;
+    if (remaining === 1) {
+      // A "More" menu must never contain exactly one item.
+      count = total >= 2 ? total - 2 : total;
+      remaining = total - count;
+    }
+    setVisibleCount(remaining >= 2 ? count : total);
+  }
+
+  function schedule() {
+    if (frame) cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(() => {
+      frame = 0;
+      measureNow();
+    });
+  }
+
+  onMount(() => {
+    const observer = new ResizeObserver(schedule);
+    if (container) observer.observe(container);
+    if (measure) observer.observe(measure);
+    window.addEventListener("resize", schedule);
+    if (document.fonts?.ready) void document.fonts.ready.then(schedule);
+    schedule();
+    onCleanup(() => {
+      observer.disconnect();
+      window.removeEventListener("resize", schedule);
+      if (frame) cancelAnimationFrame(frame);
+    });
+  });
+
+  createEffect(
+    on(
+      () => props.items.map((item) => item.id).join("|"),
+      schedule,
+      { defer: true },
+    ),
+  );
+
+  return (
+    <div class="header-nav-wrap">
+      <nav class="header-nav" ref={container} aria-label={t("common.primaryNav")}>
+        <For each={visible()}>
+          {(item) => (
+            <button
+              class={`header-nav-item ${props.isActive(item) ? "active" : ""}`}
+              onClick={() => props.onNavigate(item)}
+              aria-current={props.isActive(item) ? "page" : undefined}
+            >
+              <Icon name={item.icon} size={17} />
+              <span>{tOr(`nav.${item.id}`, item.label)}</span>
+            </button>
+          )}
+        </For>
+        <Show when={overflow().length >= 2}>
+          <Menu label={t("common.more")} icon="more" title={t("common.more")}>
+            <For each={overflow()}>
+              {(item) => (
+                <button
+                  class={`menu-item header-nav-more-item ${props.isActive(item) ? "active" : ""}`}
+                  onClick={() => props.onNavigate(item)}
+                >
+                  <Icon name={item.icon} size={15} />
+                  <span>{tOr(`nav.${item.id}`, item.label)}</span>
+                </button>
+              )}
+            </For>
+          </Menu>
+        </Show>
+      </nav>
+      <div class="header-nav-measure" ref={measure} aria-hidden="true">
+        <For each={props.items}>
+          {(item) => (
+            <span class="header-nav-item">
+              <Icon name={item.icon} size={17} />
+              <span>{tOr(`nav.${item.id}`, item.label)}</span>
+            </span>
+          )}
+        </For>
+        <span class="header-nav-item">
+          <Icon name="more" size={17} />
+          <span>{t("common.more")}</span>
+          <Icon name="chevron-down" size={14} />
+        </span>
+      </div>
     </div>
   );
 }

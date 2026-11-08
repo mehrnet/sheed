@@ -460,6 +460,7 @@ const en: Record<string, string> = {
   "action.advanced": "Advanced fields",
 
   "common.close": "Close",
+  "common.more": "More",
   "common.delete": "Remove",
   "common.integer": "must be an integer",
   "common.invalidJson": "must be valid JSON",
@@ -999,6 +1000,7 @@ const fa: Record<string, string> = {
   "action.advanced": "فیلدهای پیشرفته",
 
   "common.close": "بستن",
+  "common.more": "بیشتر",
   "common.delete": "حذف",
   "common.integer": "باید عدد صحیح باشد",
   "common.invalidJson": "باید JSON معتبر باشد",

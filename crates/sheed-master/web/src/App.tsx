@@ -140,7 +140,6 @@ export default function App() {
               manifest={loaded()}
               mode={mode()}
               title={title()}
-              subtitle={t(`role.${loaded().principal.role}`)}
               onLogout={logout}
               refresh={refreshTick()}
             >
