@@ -8,6 +8,7 @@ import { dateTime, num, t, tOr } from "../i18n";
 
 const PAGE_SIZE = 100;
 const LIVE_REFRESH_MS = 5_000;
+const LIVE_MAX_ROWS = 500;
 
 export function Logs(props: { manifest: Manifest; refresh: number }) {
   const [entries, setEntries] = createSignal<JournalEntry[]>([]);
@@ -61,9 +62,62 @@ export function Logs(props: { manifest: Manifest; refresh: number }) {
     };
   }
 
+  /**
+   * Merge a fetched page into the current list while reusing the existing
+   * object for every row that is still present. Solid's `<For>` is keyed by
+   * reference, so reusing objects means unchanged rows are not torn down and
+   * re-created on every poll: only genuinely new rows mount.
+   */
+  function mergeEntries(
+    current: JournalEntry[],
+    incoming: JournalEntry[],
+    keepExisting: boolean,
+    cap?: number,
+  ): JournalEntry[] {
+    const byId = new Map(current.map((entry) => [entry.log_id, entry]));
+    const seen = new Set<number>();
+    const merged: JournalEntry[] = [];
+    for (const entry of incoming) {
+      if (seen.has(entry.log_id)) continue;
+      seen.add(entry.log_id);
+      merged.push(byId.get(entry.log_id) ?? entry);
+    }
+    if (keepExisting) {
+      for (const entry of current) {
+        if (seen.has(entry.log_id)) continue;
+        seen.add(entry.log_id);
+        merged.push(entry);
+      }
+    }
+    const ascending = sort() === "asc";
+    merged.sort((left, right) =>
+      ascending ? left.log_id - right.log_id : right.log_id - left.log_id,
+    );
+    if (cap && merged.length > cap) {
+      // Drop the oldest rows so a long-lived live tail stays bounded.
+      if (ascending) merged.splice(0, merged.length - cap);
+      else merged.length = cap;
+    }
+    return merged;
+  }
+
+  // Coalesce overlapping live refreshes: events and the poll timer can fire
+  // together, and a burst of identical queries is both slow and pointless.
+  let liveInFlight = false;
+  // Bumped by full loads so a live response from the previous filter cannot
+  // merge stale rows into the new result.
+  let loadEpoch = 0;
+
   async function fetchPage(pageCursor: number | null, append: boolean, markNew = false) {
+    // A live refresh merges new rows into the list instead of replacing it.
+    const live = markNew && !append;
+    if (live && liveInFlight) return;
+    const requestEpoch = live ? loadEpoch : ++loadEpoch;
+    if (live) liveInFlight = true;
+    // Only show the skeleton when there is nothing to keep on screen.
+    const showSkeleton = !append && !live && entries().length === 0;
     if (append) setLoadingMore(true);
-    else setLoading(true);
+    else if (showSkeleton) setLoading(true);
     setError(null);
     try {
       const response = await runAction<{
@@ -71,27 +125,34 @@ export function Logs(props: { manifest: Manifest; refresh: number }) {
         counts: JournalCounts;
         next_cursor: number | null;
       }>(scope() === "archive" ? "journal.archive" : "journal.list", inputFor(pageCursor));
-      if (markNew && !append) {
+      if (requestEpoch !== loadEpoch) return;
+      if (live) {
         const previous = new Set(entries().map((entry) => entry.log_id));
-        if (previous.size > 0) {
-          const fresh = response.entries
-            .filter((entry) => !previous.has(entry.log_id))
-            .map((entry) => entry.log_id);
-          if (fresh.length > 0) {
-            setNewIds(new Set(fresh));
-            window.setTimeout(() => setNewIds(new Set<number>()), 8_000);
-          }
+        const fresh = response.entries
+          .filter((entry) => !previous.has(entry.log_id))
+          .map((entry) => entry.log_id);
+        if (fresh.length > 0) {
+          setNewIds(new Set(fresh));
+          window.setTimeout(() => setNewIds(new Set<number>()), 8_000);
         }
-      } else if (!append) {
-        setNewIds(new Set<number>());
+        setEntries((current) =>
+          mergeEntries(current, response.entries, true, LIVE_MAX_ROWS),
+        );
+        // Keep the cursor the user has paged to; only advance it on the first
+        // page so "load older" still works after a live refresh.
+        if (cursor() === null) setCursor(response.next_cursor);
+      } else {
+        if (!append) setNewIds(new Set<number>());
+        setEntries((current) => mergeEntries(current, response.entries, append));
+        setCursor(response.next_cursor);
       }
-      setEntries((current) => (append ? [...current, ...response.entries] : response.entries));
       setCounts(response.counts);
-      setCursor(response.next_cursor);
     } catch (cause) {
       setError(errorMessage(cause));
-      if (!append) setEntries([]);
+      // Never blank the table because a background poll failed.
+      if (!append && !live && entries().length === 0) setEntries([]);
     } finally {
+      if (live) liveInFlight = false;
       setLoading(false);
       setLoadingMore(false);
     }
@@ -218,7 +279,13 @@ export function Logs(props: { manifest: Manifest; refresh: number }) {
   createEffect(
     on(
       () => props.refresh,
-      () => void load(),
+      () => {
+        // Server events (new journal rows) merge in place so the table is
+        // never torn down; only fall back to a full load when it is empty.
+        if (scope() !== "hot" || paused() || selected()) return;
+        if (entries().length > 0) void fetchPage(null, false, true);
+        else void load();
+      },
       { defer: true },
     ),
   );
