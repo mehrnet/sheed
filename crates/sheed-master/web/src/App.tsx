@@ -142,6 +142,7 @@ export default function App() {
               title={title()}
               subtitle={t(`role.${loaded().principal.role}`)}
               onLogout={logout}
+              refresh={refreshTick()}
             >
               <Switch fallback={<NotFound />}>
                 <Match when={route().name === "overview"}>

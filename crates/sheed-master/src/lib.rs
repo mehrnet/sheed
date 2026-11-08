@@ -17,6 +17,7 @@ pub mod api;
 pub mod checkpoints;
 pub mod events;
 pub mod metrics;
+pub mod notifications;
 pub mod otlp;
 pub mod server;
 pub mod sinks;

@@ -1379,3 +1379,82 @@ async fn idempotency_key_replays_success_and_rejects_reuse(pool: sqlx::PgPool) {
         .unwrap();
     assert_eq!(response.status(), StatusCode::CONFLICT);
 }
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn notifications_are_read_acknowledged_and_can_open_logs(pool: sqlx::PgPool) {
+    let app = router(state(pool.clone()));
+    let token = seed_owner(&pool).await;
+
+    let (status, sent) = action(
+        &app,
+        &token,
+        "notifications.send",
+        json!({
+            "scope": "panel",
+            "title": "Hello operator",
+            "body": "Something happened",
+            "severity": "warn",
+            "kind": "custom.test",
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let notification_id = sent["notification_id"].as_u64().unwrap();
+
+    let (_, list) = action(
+        &app,
+        &token,
+        "notifications.list",
+        json!({ "scope": "panel", "limit": 20 }),
+    )
+    .await;
+    let item = list["notifications"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["notification_id"] == notification_id)
+        .cloned()
+        .expect("notification is listed");
+    assert!(item["read_at"].is_null());
+    assert!(item["acknowledged_at"].is_null());
+
+    let (status, _) = action(
+        &app,
+        &token,
+        "notifications.read",
+        json!({ "notification_id": notification_id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = action(
+        &app,
+        &token,
+        "notifications.ack",
+        json!({ "notification_id": notification_id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (_, list) = action(
+        &app,
+        &token,
+        "notifications.list",
+        json!({ "scope": "panel", "limit": 20 }),
+    )
+    .await;
+    let item = list["notifications"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["notification_id"] == notification_id)
+        .cloned()
+        .expect("notification is listed");
+    assert!(!item["read_at"].is_null());
+    assert!(!item["acknowledged_at"].is_null());
+
+    let (_, journal) = action(&app, &token, "journal.list", json!({ "limit": 1 })).await;
+    let log_id = journal["entries"][0]["log_id"].as_u64().unwrap();
+    let (status, entry) = action(&app, &token, "journal.get", json!({ "id": log_id })).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(entry["entry"]["log_id"], log_id);
+}

@@ -74,13 +74,27 @@ Set `SHEED_JOURNAL_CHECKPOINT_KEY` to sign chain heads with HMAC-SHA256.
 checkpoint. Set `SHEED_CHECKPOINT_WEBHOOK` to ship checkpoints to external WORM
 storage.
 
-## Alerts
+## Notifications
 
-Rules fire at most once per five minutes per rule, claimed atomically in
-`alert_state` so overlapping masters do not duplicate. Firings land in the
-unified journal under the `alert` source, so they are browsable and filterable
-from the **Logs** page. Active rules appear in a strip above the log table,
-where operators can acknowledge them (`alerts.ack`).
+Alerts are notifications. Every alert firing fans out one notification per
+enabled panel user, and each user has independent read/ack state in
+`notification_recipients`; acknowledging one copy does not touch anyone else's.
+Subscription events (`created`, `activated`, `credited`, `debited`) create
+subscription-scoped notifications. Firings still land in the unified journal
+under the `alert` source.
+
+The bell in the app header shows the current user's last 100 notifications with
+a fixed header/footer. **View all** opens a modal with scope, severity, kind,
+and unread filters plus cursor pagination. Notifications whose `source` is
+`journal` expose **View log**, which opens the matching journal entry.
+
+### Notification hooks
+
+`notifications.hook.create` registers an outbound webhook with scope
+(`panel`, `subscription`, or `all`) and an optional `kind` filter. Matching
+payloads are POSTed as JSON. When a `secret` is set the body is signed with
+`X-Sheed-Signature: sha256=<hex>` (HMAC-SHA256). Hooks are managed from the
+Notifications modal (**Hooks**) or the API.
 
 - `SHEED_ALERT_INTERVAL_SECS` (default 30)
 - `SHEED_ALERT_WEBHOOK`

@@ -621,6 +621,7 @@ async fn run_action(
             None,
             Some(0),
             json!({"input": redacted_input(&spec, &normalized)}),
+            true,
         )
         .await;
     }
@@ -680,6 +681,7 @@ async fn run_action(
                     None,
                     Some(elapsed_ms(started)),
                     json!({"result": redacted_value(&value)}),
+                    false,
                 )
                 .await;
             }
@@ -696,6 +698,7 @@ async fn run_action(
                     None,
                     Some(duration_ms),
                     json!({"result": redacted_value(&value)}),
+                    true,
                 )
                 .await;
                 if action_id == "access.token.create" {
@@ -761,6 +764,7 @@ async fn run_action(
                     Some(error.code),
                     Some(elapsed_ms(started)),
                     json!({"code": error.code, "message": error.message}),
+                    false,
                 )
                 .await;
             }
@@ -776,6 +780,7 @@ async fn run_action(
                     Some(error.code),
                     Some(elapsed_ms(started)),
                     json!({"code": error.code, "message": error.message}),
+                    true,
                 )
                 .await;
             }
@@ -872,6 +877,7 @@ async fn preview_action(
             "input": redacted_input(&spec, &normalized),
             "preview": redacted_value(&value),
         }),
+        true,
     )
     .await;
     Ok(Json(value))
@@ -889,6 +895,7 @@ async fn journal_action(
     error_code: Option<&str>,
     duration_ms: Option<u64>,
     context: Value,
+    publish: bool,
 ) {
     let mut entry = JournalAppend::new("action", level, message, now_secs());
     entry.source_id = Some(action_id.to_owned());
@@ -905,7 +912,11 @@ async fn journal_action(
     entry.error_code = error_code.map(str::to_owned);
     let _ = state.store.append_journal(entry).await;
     Metrics::inc(&state.metrics.journal_events);
-    state.events.publish("journal", Some(action_id));
+    // Read audits must not wake realtime clients: a page that refreshes on
+    // events would otherwise audit its own read and loop forever.
+    if publish {
+        state.events.publish("journal", Some(action_id));
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

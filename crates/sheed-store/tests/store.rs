@@ -10,8 +10,9 @@ fn nid(n: u128) -> sheed_id::Id {
 
 use sheed_billing::{Amount, BillingError, GB, Package, Subscription};
 use sheed_store::{
-    JournalAppend, PgStore, RedeemOutcome, RedeemTarget, ReportApply, ReportUpdate, RequestContext,
-    SUBSCRIPTION_CHANNEL, StoreError, with_request_context,
+    JournalAppend, NotificationFilter, NotificationInput, PgStore, RedeemOutcome, RedeemTarget,
+    ReportApply, ReportUpdate, RequestContext, SUBSCRIPTION_CHANNEL, StoreError,
+    with_request_context,
 };
 
 const NOW: u64 = muv::FIXED_EPOCH + 1_000_000;
@@ -860,4 +861,167 @@ async fn request_context_ids_cannot_be_overwritten(pool: sqlx::PgPool) {
     assert_eq!(loaded.actor.as_deref(), Some("alice"));
     assert_eq!(loaded.actor_ip.as_deref(), Some("203.0.113.1"));
     assert_eq!(loaded.client_type.as_deref(), Some("browser"));
+}
+
+#[sqlx::test]
+async fn notifications_are_read_and_acknowledged_per_user(pool: sqlx::PgPool) {
+    for (id, name) in [(1i64, "alice"), (2, "bob")] {
+        sqlx::query(
+            "INSERT INTO panel_users (id, username, password_hash, role, created_at)
+             VALUES ($1, $2, 'hash', 'admin', $3)",
+        )
+        .bind(id)
+        .bind(name)
+        .bind(NOW as i64)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let store = PgStore::from_pool(pool);
+    let input = NotificationInput {
+        scope: "panel".into(),
+        kind: "alert.test".into(),
+        severity: "warn".into(),
+        title: "Repeated failures".into(),
+        body: Some("Something happened".into()),
+        context: None,
+        source: None,
+        source_id: None,
+        subscription_id: None,
+        created_at: NOW,
+    };
+    let notification = store
+        .create_notification(&input, &[1, 2], &[])
+        .await
+        .unwrap();
+
+    let filter = NotificationFilter {
+        scope: Some("panel".into()),
+        kind: None,
+        severity: None,
+        unread: false,
+        limit: 10,
+        cursor: None,
+    };
+    assert_eq!(
+        store
+            .notification_unread_count(1, Some("panel"))
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        store
+            .notification_unread_count(2, Some("panel"))
+            .await
+            .unwrap(),
+        1
+    );
+
+    assert!(
+        store
+            .mark_notification_read(notification.id, 1, NOW + 1)
+            .await
+            .unwrap()
+    );
+    assert!(
+        store
+            .acknowledge_notification(notification.id, 1, NOW + 2)
+            .await
+            .unwrap()
+    );
+
+    let (alice, _, _) = store.list_notifications(1, &filter).await.unwrap();
+    assert_eq!(alice.len(), 1);
+    assert!(alice[0].read_at.is_some());
+    assert!(alice[0].acknowledged_at.is_some());
+
+    // Bob's state is independent: Alice's acknowledgement must not touch it.
+    let (bob, _, _) = store.list_notifications(2, &filter).await.unwrap();
+    assert_eq!(bob.len(), 1);
+    assert!(bob[0].read_at.is_none());
+    assert!(bob[0].acknowledged_at.is_none());
+    assert_eq!(
+        store
+            .notification_unread_count(2, Some("panel"))
+            .await
+            .unwrap(),
+        1
+    );
+}
+
+#[sqlx::test]
+async fn subscription_notifications_and_hooks(pool: sqlx::PgPool) {
+    sqlx::query(
+        "INSERT INTO panel_users (id, username, password_hash, role, created_at)
+         VALUES (1, 'alice', 'hash', 'owner', $1)",
+    )
+    .bind(NOW as i64)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let store = PgStore::from_pool(pool);
+    let input = NotificationInput {
+        scope: "subscription".into(),
+        kind: "subscription.credited".into(),
+        severity: "info".into(),
+        title: "Subscription #7 credited".into(),
+        body: Some("+100 centi".into()),
+        context: None,
+        source: Some("subscription".into()),
+        source_id: Some("7".into()),
+        subscription_id: Some(7),
+        created_at: NOW,
+    };
+    let notification = store.create_notification(&input, &[], &[7]).await.unwrap();
+    let filter = NotificationFilter {
+        scope: Some("subscription".into()),
+        kind: None,
+        severity: None,
+        unread: false,
+        limit: 10,
+        cursor: None,
+    };
+    let (items, _, unread) = store.list_notifications(1, &filter).await.unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].subscription_id, Some(7));
+    assert_eq!(unread, 1);
+    assert!(
+        store
+            .mark_notification_read(notification.id, 1, NOW + 1)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        store
+            .notification_unread_count(1, Some("subscription"))
+            .await
+            .unwrap(),
+        0
+    );
+
+    let hook = store
+        .create_notification_hook(
+            "subscription",
+            Some("subscription.credited"),
+            "https://example.com/hook",
+            Some("secret"),
+            NOW,
+        )
+        .await
+        .unwrap();
+    assert!(hook.enabled);
+    let hooks = store
+        .enabled_notification_hooks("subscription", "subscription.credited")
+        .await
+        .unwrap();
+    assert_eq!(hooks.len(), 1);
+    assert!(hooks[0].secret.is_some());
+    assert!(
+        store
+            .enabled_notification_hooks("panel", "subscription.credited")
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }

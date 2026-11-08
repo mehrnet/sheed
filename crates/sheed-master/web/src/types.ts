@@ -243,3 +243,35 @@ export interface AlertState {
   acknowledged_at: number | null;
   acknowledged_by: string | null;
 }
+
+export interface Notification {
+  notification_id: number;
+  scope: "panel" | "subscription";
+  kind: string;
+  severity: "info" | "warn" | "error";
+  title: string;
+  body: string | null;
+  context: unknown;
+  source: string | null;
+  source_id: string | null;
+  subscription_id: number | null;
+  created_at: number;
+  read_at: number | null;
+  acknowledged_at: number | null;
+}
+
+export interface NotificationPage {
+  notifications: Notification[];
+  unread: number;
+  next_cursor: number | null;
+}
+
+export interface NotificationHook {
+  hook_id: number;
+  scope: "panel" | "subscription" | "all";
+  kind: string | null;
+  url: string;
+  has_secret: boolean;
+  enabled: boolean;
+  created_at: number;
+}

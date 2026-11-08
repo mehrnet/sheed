@@ -12,8 +12,8 @@ use sheed_api::{
 use sheed_billing::{Amount, Package, Schedule, Subscription};
 use sheed_control::DrainReason;
 use sheed_store::{
-    Job, JobLog, JournalAppend, JournalEntry, JournalFilter, PersistedSubscription, RedeemOutcome,
-    RedeemTarget, StoreError,
+    Job, JobLog, JournalAppend, JournalEntry, JournalFilter, NotificationFilter, NotificationInput,
+    PersistedSubscription, RedeemOutcome, RedeemTarget, StoreError,
 };
 
 use crate::api::{ApiState, redacted_value};
@@ -419,6 +419,155 @@ pub fn specs() -> Vec<ActionSpec> {
             ],
         )
         .result("The acknowledged alert rule."),
+        ActionSpec::new(
+            "notifications.list",
+            "List notifications",
+            "Read the current user's notifications and subscription notifications.",
+            "overview",
+            Vec::new(),
+            vec![
+                Field::new("scope", "Scope", FieldKind::Select)
+                    .choices([
+                        ("all", "All"),
+                        ("panel", "Panel"),
+                        ("subscription", "Subscriptions"),
+                    ])
+                    .default_value("all"),
+                Field::new("kind", "Kind", FieldKind::String),
+                Field::new("severity", "Severity", FieldKind::Select)
+                    .choices([("info", "Info"), ("warn", "Warn"), ("error", "Error")]),
+                Field::new("unread", "Unread only", FieldKind::Boolean)
+                    .default_value(false),
+                Field::new("limit", "Limit", FieldKind::Integer)
+                    .default_value(100)
+                    .min(1)
+                    .max(200),
+                Field::new("cursor", "Cursor", FieldKind::Integer).advanced(),
+            ],
+        )
+        .safe()
+        .result("Notifications, an unread count, and a next cursor."),
+        ActionSpec::new(
+            "notifications.read",
+            "Mark notification read",
+            "Mark one notification as read for the current user.",
+            "overview",
+            Vec::new(),
+            vec![
+                Field::new("notification_id", "Notification ID", FieldKind::Integer)
+                    .required()
+                    .min(1),
+            ],
+        )
+        .safe()
+        .result("The read notification id."),
+        ActionSpec::new(
+            "notifications.ack",
+            "Acknowledge notification",
+            "Acknowledge one notification for the current user.",
+            "overview",
+            Vec::new(),
+            vec![
+                Field::new("notification_id", "Notification ID", FieldKind::Integer)
+                    .required()
+                    .min(1),
+            ],
+        )
+        .safe()
+        .result("The acknowledged notification id."),
+        ActionSpec::new(
+            "notifications.read_all",
+            "Mark all read",
+            "Mark every panel notification as read for the current user.",
+            "overview",
+            Vec::new(),
+            Vec::new(),
+        )
+        .safe()
+        .result("The number of notifications marked read."),
+        ActionSpec::new(
+            "notifications.hooks",
+            "List notification hooks",
+            "List configured outbound notification webhooks.",
+            "overview",
+            vec!["audit.read".into()],
+            vec![
+                Field::new("limit", "Limit", FieldKind::Integer)
+                    .default_value(100)
+                    .min(1)
+                    .max(500),
+            ],
+        )
+        .safe()
+        .result("Configured notification hooks."),
+        ActionSpec::new(
+            "notifications.hook.create",
+            "Create notification hook",
+            "Add an outbound webhook for panel or subscription notifications.",
+            "overview",
+            vec!["system.write".into()],
+            vec![
+                Field::new("scope", "Scope", FieldKind::Select)
+                    .choices([
+                        ("panel", "Panel"),
+                        ("subscription", "Subscriptions"),
+                        ("all", "All"),
+                    ])
+                    .default_value("all"),
+                Field::new("kind", "Kind", FieldKind::String),
+                Field::new("url", "URL", FieldKind::String).required(),
+                Field::new("secret", "Signing secret", FieldKind::Secret),
+            ],
+        )
+        .result("The created notification hook."),
+        ActionSpec::new(
+            "notifications.hook.delete",
+            "Delete notification hook",
+            "Remove an outbound notification webhook.",
+            "overview",
+            vec!["system.write".into()],
+            vec![
+                Field::new("hook_id", "Hook ID", FieldKind::Integer)
+                    .required()
+                    .min(1),
+            ],
+        )
+        .result("The deleted notification hook id."),
+        ActionSpec::new(
+            "notifications.send",
+            "Send notification",
+            "Create a notification for panel users or one subscription.",
+            "overview",
+            vec!["system.write".into()],
+            vec![
+                Field::new("scope", "Scope", FieldKind::Select)
+                    .choices([("panel", "Panel"), ("subscription", "Subscription")])
+                    .default_value("panel"),
+                Field::new("subscription_id", "Subscription ID", FieldKind::Integer).advanced(),
+                Field::new("kind", "Kind", FieldKind::String).default_value("custom"),
+                Field::new("severity", "Severity", FieldKind::Select)
+                    .choices([("info", "Info"), ("warn", "Warn"), ("error", "Error")])
+                    .default_value("info"),
+                Field::new("title", "Title", FieldKind::String).required(),
+                Field::new("body", "Body", FieldKind::Text),
+                Field::new("context", "Context (JSON)", FieldKind::Json).advanced(),
+            ],
+        )
+        .result("The created notification."),
+        ActionSpec::new(
+            "journal.get",
+            "Get journal entry",
+            "Read one journal entry by id, including archived entries.",
+            "logs",
+            vec!["audit.read".into()],
+            vec![
+                Field::new("id", "Entry ID", FieldKind::Integer)
+                    .required()
+                    .min(1),
+            ],
+        )
+        .safe()
+        .result("A journal entry."),
         ActionSpec::new(
             "system.backup",
             "Back up database",
@@ -1113,6 +1262,15 @@ pub async fn execute(
         "system.backup" => backup_database(state, input, now).await,
         "alerts.list" => list_alerts(state, input).await,
         "alerts.ack" => acknowledge_alert(state, principal, input, now).await,
+        "notifications.list" => list_notifications(state, principal, input).await,
+        "notifications.read" => read_notification(state, principal, input, now).await,
+        "notifications.ack" => acknowledge_notification(state, principal, input, now).await,
+        "notifications.read_all" => read_all_notifications(state, principal, now).await,
+        "notifications.hooks" => list_notification_hooks(state, input).await,
+        "notifications.hook.create" => create_notification_hook(state, input, now).await,
+        "notifications.hook.delete" => delete_notification_hook(state, input).await,
+        "notifications.send" => send_notification(state, input, now).await,
+        "journal.get" => get_journal_entry(state, input).await,
         "subscriptions.list" => list_subscriptions(state, input).await,
         "subscriptions.get" => get_subscription(state, input).await,
         "subscriptions.create" => create(state, now).await,
@@ -1926,6 +2084,17 @@ async fn create(state: &ApiState, now: u64) -> Result<Value, ActionError> {
         .insert_subscription(&Subscription::new(id), 1, now)
         .await
         .map_err(store_error)?;
+    notify_subscription(
+        state,
+        id,
+        "subscription.created",
+        "info",
+        format!("Subscription #{id} created"),
+        None,
+        json!({ "subscription_id": id }),
+        now,
+    )
+    .await;
     Ok(json!({ "subscription_id": id, "created": true }))
 }
 
@@ -1946,6 +2115,17 @@ async fn create_empty(
             }
             other => store_error(other),
         })?;
+    notify_subscription(
+        state,
+        id,
+        "subscription.created",
+        "info",
+        format!("Subscription #{id} created"),
+        None,
+        json!({ "subscription_id": id }),
+        now,
+    )
+    .await;
     Ok(json!({ "subscription_id": id, "created": true }))
 }
 
@@ -1967,6 +2147,17 @@ async fn activate(
         .packages()
         .last()
         .map(|package| package.id());
+    notify_subscription(
+        state,
+        id,
+        "subscription.activated",
+        "info",
+        format!("Subscription #{id} package activated"),
+        package_id.map(|package_id| format!("Package #{package_id} activated")),
+        json!({ "subscription_id": id, "package_id": package_id }),
+        now,
+    )
+    .await;
     Ok(json!({
         "subscription_id": id,
         "package_id": package_id,
@@ -1988,6 +2179,17 @@ async fn credit(
         .await
         .map_err(store_error)?
         .ok_or_else(|| ActionError::not_found(format!("subscription {id} does not exist")))?;
+    notify_subscription(
+        state,
+        id,
+        "subscription.credited",
+        "info",
+        format!("Subscription #{id} credited"),
+        Some(format!("+{centi} centi")),
+        json!({ "subscription_id": id, "centi": centi, "balance_centi": persisted.subscription.balance_centi() }),
+        now,
+    )
+    .await;
     Ok(json!({
         "subscription_id": id,
         "credited_centi": centi,
@@ -2009,6 +2211,17 @@ async fn debit(
         .await
         .map_err(store_error)?
         .ok_or_else(|| ActionError::not_found(format!("subscription {id} does not exist")))?;
+    notify_subscription(
+        state,
+        id,
+        "subscription.debited",
+        "info",
+        format!("Subscription #{id} debited"),
+        Some(format!("-{centi} centi")),
+        json!({ "subscription_id": id, "centi": centi, "balance_centi": persisted.subscription.balance_centi() }),
+        now,
+    )
+    .await;
     Ok(json!({
         "subscription_id": id,
         "debited_centi": centi,
@@ -2029,6 +2242,19 @@ async fn batch_credit(
         .batch_credit(&ids, centi, now)
         .await
         .map_err(store_error)?;
+    for item in &changed {
+        notify_subscription(
+            state,
+            item.id,
+            "subscription.credited",
+            "info",
+            format!("Subscription #{} credited", item.id),
+            Some(format!("+{centi} centi")),
+            json!({ "subscription_id": item.id, "centi": centi }),
+            now,
+        )
+        .await;
+    }
     Ok(batch_json(&changed))
 }
 
@@ -2044,6 +2270,19 @@ async fn batch_debit(
         .batch_debit(&ids, centi, now)
         .await
         .map_err(store_error)?;
+    for item in &changed {
+        notify_subscription(
+            state,
+            item.id,
+            "subscription.debited",
+            "info",
+            format!("Subscription #{} debited", item.id),
+            Some(format!("-{centi} centi")),
+            json!({ "subscription_id": item.id, "centi": centi }),
+            now,
+        )
+        .await;
+    }
     Ok(batch_json(&changed))
 }
 
@@ -2109,6 +2348,33 @@ async fn batch_unassign(
         "node_id": node_id.to_string(),
         "subscription_ids": ids,
     }))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn notify_subscription(
+    state: &ApiState,
+    subscription_id: u64,
+    kind: &str,
+    severity: &str,
+    title: String,
+    body: Option<String>,
+    context: Value,
+    now: u64,
+) {
+    let notification = NotificationInput {
+        scope: "subscription".into(),
+        kind: kind.into(),
+        severity: severity.into(),
+        title,
+        body,
+        context: Some(context),
+        source: Some("subscription".into()),
+        source_id: Some(subscription_id.to_string()),
+        subscription_id: Some(subscription_id),
+        created_at: now,
+    };
+    let _ =
+        crate::notifications::create_subscription(&state.store, &state.events, notification).await;
 }
 
 fn batch_json(changed: &[PersistedSubscription]) -> Value {
@@ -2756,6 +3022,236 @@ async fn acknowledge_alert(
     entry.status = Some("acknowledged".into());
     let _ = state.store.append_journal(entry).await;
     Ok(json!({ "rule": rule, "acknowledged": true }))
+}
+
+async fn list_notifications(
+    state: &ApiState,
+    principal: &Principal,
+    input: &Map<String, Value>,
+) -> Result<Value, ActionError> {
+    let filter = NotificationFilter {
+        scope: filter_str(input, "scope").map(str::to_owned),
+        kind: filter_str(input, "kind").map(str::to_owned),
+        severity: filter_str(input, "severity").map(str::to_owned),
+        unread: input
+            .get("unread")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        limit: input.get("limit").and_then(Value::as_u64).unwrap_or(100) as usize,
+        cursor: input.get("cursor").and_then(Value::as_u64),
+    };
+    let (notifications, next_cursor, unread) = state
+        .store
+        .list_notifications(principal.user_id, &filter)
+        .await
+        .map_err(store_error)?;
+    Ok(json!({
+        "notifications": notifications.iter().map(notification_json).collect::<Vec<_>>(),
+        "unread": unread,
+        "next_cursor": next_cursor,
+    }))
+}
+
+async fn read_notification(
+    state: &ApiState,
+    principal: &Principal,
+    input: &Map<String, Value>,
+    now: u64,
+) -> Result<Value, ActionError> {
+    let id = get_u64(input, "notification_id")?;
+    let found = state
+        .store
+        .mark_notification_read(id, principal.user_id, now)
+        .await
+        .map_err(store_error)?;
+    if !found {
+        return Err(ActionError::not_found(format!(
+            "notification {id} is not visible to this user"
+        )));
+    }
+    Ok(json!({ "notification_id": id, "read": true }))
+}
+
+async fn acknowledge_notification(
+    state: &ApiState,
+    principal: &Principal,
+    input: &Map<String, Value>,
+    now: u64,
+) -> Result<Value, ActionError> {
+    let id = get_u64(input, "notification_id")?;
+    let found = state
+        .store
+        .acknowledge_notification(id, principal.user_id, now)
+        .await
+        .map_err(store_error)?;
+    if !found {
+        return Err(ActionError::not_found(format!(
+            "notification {id} is not visible to this user"
+        )));
+    }
+    Ok(json!({ "notification_id": id, "acknowledged": true }))
+}
+
+async fn read_all_notifications(
+    state: &ApiState,
+    principal: &Principal,
+    now: u64,
+) -> Result<Value, ActionError> {
+    let changed = state
+        .store
+        .mark_all_notifications_read(principal.user_id, now)
+        .await
+        .map_err(store_error)?;
+    Ok(json!({ "read": changed }))
+}
+
+async fn list_notification_hooks(
+    state: &ApiState,
+    input: &Map<String, Value>,
+) -> Result<Value, ActionError> {
+    let limit = input.get("limit").and_then(Value::as_u64).unwrap_or(100) as usize;
+    let mut hooks = state
+        .store
+        .list_notification_hooks()
+        .await
+        .map_err(store_error)?;
+    hooks.truncate(limit);
+    Ok(json!({
+        "hooks": hooks.iter().map(|hook| json!({
+            "hook_id": hook.id,
+            "scope": hook.scope,
+            "kind": hook.kind,
+            "url": hook.url,
+            "has_secret": hook.secret.as_deref().is_some_and(|value| !value.is_empty()),
+            "enabled": hook.enabled,
+            "created_at": hook.created_at,
+        })).collect::<Vec<_>>(),
+    }))
+}
+
+async fn create_notification_hook(
+    state: &ApiState,
+    input: &Map<String, Value>,
+    now: u64,
+) -> Result<Value, ActionError> {
+    let scope = get_str(input, "scope")?;
+    if !matches!(scope, "panel" | "subscription" | "all") {
+        return Err(ActionError::bad_request(
+            "`scope` must be `panel`, `subscription`, or `all`",
+        ));
+    }
+    let url = get_str(input, "url")?;
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return Err(ActionError::bad_request("`url` must be http(s)"));
+    }
+    let kind = filter_str(input, "kind");
+    let secret = filter_str(input, "secret");
+    let hook = state
+        .store
+        .create_notification_hook(scope, kind, url, secret, now)
+        .await
+        .map_err(store_error)?;
+    Ok(json!({
+        "hook_id": hook.id,
+        "scope": hook.scope,
+        "kind": hook.kind,
+        "url": hook.url,
+        "enabled": hook.enabled,
+        "created_at": hook.created_at,
+    }))
+}
+
+async fn delete_notification_hook(
+    state: &ApiState,
+    input: &Map<String, Value>,
+) -> Result<Value, ActionError> {
+    let id = get_u64(input, "hook_id")?;
+    let found = state
+        .store
+        .delete_notification_hook(id)
+        .await
+        .map_err(store_error)?;
+    if !found {
+        return Err(ActionError::not_found(format!("hook {id} does not exist")));
+    }
+    Ok(json!({ "hook_id": id, "deleted": true }))
+}
+
+async fn send_notification(
+    state: &ApiState,
+    input: &Map<String, Value>,
+    now: u64,
+) -> Result<Value, ActionError> {
+    let scope = get_str(input, "scope")?;
+    if !matches!(scope, "panel" | "subscription") {
+        return Err(ActionError::bad_request(
+            "`scope` must be `panel` or `subscription`",
+        ));
+    }
+    let subscription_id = if scope == "subscription" {
+        Some(get_u64(input, "subscription_id")?)
+    } else {
+        None
+    };
+    let notification = NotificationInput {
+        scope: scope.to_owned(),
+        kind: filter_str(input, "kind").unwrap_or("custom").to_owned(),
+        severity: filter_str(input, "severity").unwrap_or("info").to_owned(),
+        title: get_str(input, "title")?.to_owned(),
+        body: filter_str(input, "body").map(str::to_owned),
+        context: input
+            .get("context")
+            .filter(|value| value.is_object())
+            .cloned(),
+        source: Some("manual".into()),
+        source_id: None,
+        subscription_id,
+        created_at: now,
+    };
+    let created = if scope == "panel" {
+        crate::notifications::create_panel(&state.store, &state.events, notification).await
+    } else {
+        crate::notifications::create_subscription(&state.store, &state.events, notification).await
+    }
+    .map_err(store_error)?;
+    Ok(json!({
+        "notification_id": created.id,
+        "scope": created.scope,
+        "kind": created.kind,
+        "created_at": created.created_at,
+    }))
+}
+
+async fn get_journal_entry(
+    state: &ApiState,
+    input: &Map<String, Value>,
+) -> Result<Value, ActionError> {
+    let id = get_u64(input, "id")?;
+    let entry = state
+        .store
+        .journal_entry(id)
+        .await
+        .map_err(store_error)?
+        .ok_or_else(|| ActionError::not_found(format!("journal entry {id} does not exist")))?;
+    Ok(json!({ "entry": journal_entry_json(&entry) }))
+}
+
+fn notification_json(notification: &sheed_store::Notification) -> Value {
+    json!({
+        "notification_id": notification.id,
+        "scope": notification.scope,
+        "kind": notification.kind,
+        "severity": notification.severity,
+        "title": notification.title,
+        "body": notification.body,
+        "context": notification.context.as_ref().map(redacted_value),
+        "source": notification.source,
+        "source_id": notification.source_id,
+        "subscription_id": notification.subscription_id,
+        "created_at": notification.created_at,
+        "read_at": notification.read_at,
+        "acknowledged_at": notification.acknowledged_at,
+    })
 }
 
 fn journal_entry_json(entry: &JournalEntry) -> Value {

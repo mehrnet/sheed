@@ -1,6 +1,6 @@
 import { createEffect, createSignal, For, on, onMount, Show } from "solid-js";
 import { errorMessage, runAction } from "../api";
-import type { AlertState, JournalCounts, JournalEntry, Manifest } from "../types";
+import type { JournalCounts, JournalEntry, Manifest } from "../types";
 import { Icon } from "../components/Icon";
 import { LogModal } from "../components/LogModal";
 import { ErrorPanel, Loading } from "../components/ui";
@@ -27,7 +27,6 @@ export function Logs(props: { manifest: Manifest; refresh: number }) {
   const [scope, setScope] = createSignal("hot");
   const [source, setSource] = createSignal("all");
   const [levels, setLevels] = createSignal<string[]>([]);
-  const [alertStates, setAlertStates] = createSignal<AlertState[]>([]);
   const [query, setQuery] = createSignal("");
   const [fullText, setFullText] = createSignal(false);
   const [sort, setSort] = createSignal("desc");
@@ -178,28 +177,6 @@ export function Logs(props: { manifest: Manifest; refresh: number }) {
     );
   }
 
-  async function loadAlertStates() {
-    try {
-      const response = await runAction<{ states: AlertState[] }>("alerts.list", {
-        limit: 1,
-      });
-      setAlertStates(response.states);
-    } catch {
-      // Alerts are auxiliary to the journal; a failed read should not block it.
-    }
-  }
-
-  async function acknowledgeAlert(rule: string) {
-    try {
-      await runAction("alerts.ack", { rule });
-      await loadAlertStates();
-      // The acknowledgement is journaled, so pull it into the live list.
-      void fetchPage(null, false, true);
-    } catch (cause) {
-      setError(errorMessage(cause));
-    }
-  }
-
   async function verifyChain() {
     try {
       let cursor: number | undefined;
@@ -300,7 +277,6 @@ export function Logs(props: { manifest: Manifest; refresh: number }) {
       setSaved([]);
     }
     void load();
-    void loadAlertStates();
     const timer = window.setInterval(() => {
       if (!paused() && !selected() && scope() === "hot") {
         void fetchPage(null, false, true);
@@ -313,8 +289,6 @@ export function Logs(props: { manifest: Manifest; refresh: number }) {
     on(
       () => props.refresh,
       () => {
-        // Alert state is global; refresh it even while the journal is paused.
-        void loadAlertStates();
         // Server events (new journal rows) merge in place so the table is
         // never torn down; only fall back to a full load when it is empty.
         if (scope() !== "hot" || paused() || selected()) return;
@@ -371,9 +345,6 @@ export function Logs(props: { manifest: Manifest; refresh: number }) {
     setSavedName(name);
     void load();
   }
-
-  const activeAlerts = () =>
-    alertStates().filter((state) => state.status !== "acknowledged");
 
   const otherCount = () =>
     counts().schedule +
@@ -560,28 +531,6 @@ export function Logs(props: { manifest: Manifest; refresh: number }) {
       <p class="muted log-scope-hint">
         {scope() === "hot" ? t("logs.hotHint") : t("logs.archiveHint")}
       </p>
-
-      <Show when={activeAlerts().length > 0}>
-        <section class="log-alert-strip" aria-label={t("alerts.active")}>
-          <span class="log-alert-title">
-            <Icon name="alert" size={14} /> {t("alerts.active")}
-          </span>
-          <For each={activeAlerts()}>
-            {(state) => (
-              <div class={`log-alert-chip ${state.status}`}>
-                <span class="mono">{state.rule}</span>
-                <span class="muted">{dateTime(state.last_fired_at)}</span>
-                <button
-                  class="secondary compact"
-                  onClick={() => void acknowledgeAlert(state.rule)}
-                >
-                  {t("alerts.ack")}
-                </button>
-              </div>
-            )}
-          </For>
-        </section>
-      </Show>
 
       <section class="log-count-grid">
         <CountCard icon="activity" label={t("logs.countJobs")} value={counts().job} />

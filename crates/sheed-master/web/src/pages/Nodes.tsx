@@ -20,16 +20,29 @@ export function Nodes(props: { manifest: Manifest; refresh: number }) {
   const revokeAction = () => props.manifest.actions.find((action) => action.id === "nodes.revoke");
   const syncAction = () => props.manifest.actions.find((action) => action.id === "nodes.sync");
 
+  let inFlight = false;
+
   async function load() {
-    setLoading(true);
+    if (inFlight) return;
+    inFlight = true;
+    // Only show the skeleton when there is nothing to keep on screen, and
+    // never clear the table for a background refresh.
+    const showSkeleton = nodes().length === 0;
+    if (showSkeleton) setLoading(true);
     setError(null);
-    setNodes([]);
     try {
       const response = await runAction<{ nodes: NodeSummary[] }>("nodes.list", {});
-      setNodes(response.nodes);
+      setNodes((current) => {
+        // Reuse objects for nodes that are still present so Solid's keyed
+        // <For> does not tear down and rebuild unchanged rows.
+        const byId = new Map(current.map((node) => [node.node_id, node]));
+        return response.nodes.map((node) => byId.get(node.node_id) ?? node);
+      });
     } catch (cause) {
       setError(errorMessage(cause));
+      if (nodes().length === 0) setNodes([]);
     } finally {
+      inFlight = false;
       setLoading(false);
     }
   }

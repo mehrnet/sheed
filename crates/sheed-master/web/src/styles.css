@@ -1353,3 +1353,125 @@ body.modal-open .toast { bottom: auto; top: 1rem; }
 .flow-status.proposed { color: var(--warn); border-color: rgba(245,185,66,.3); background: var(--warn-soft); }
 .flow-edge.proposed { color: var(--warn); }
 .flow-edge-label-text.proposed { fill: var(--warn); }
+
+/* notifications */
+.notification-bell { position: relative; }
+.bell-trigger { position: relative; }
+.bell-trigger.active { background: var(--panel-2); color: var(--text); border-color: var(--line); }
+.bell-badge {
+  position: absolute; top: 0.125rem; inset-inline-end: 0.125rem;
+  min-width: 1rem; height: 1rem; padding: 0 0.25rem;
+  display: grid; place-items: center; border-radius: 62.4375rem;
+  background: var(--danger); color: #fff; font-size: 0.5625rem; font-weight: 700;
+  box-shadow: 0 0 0 0.125rem var(--panel-solid);
+}
+.notification-dropdown {
+  position: absolute; inset-inline-end: 0; top: calc(100% + 0.5625rem); z-index: 55;
+  display: flex; flex-direction: column;
+  width: min(26rem, calc(100vw - 1.5rem)); max-height: min(32rem, calc(100vh - 6rem));
+  border: 0.0625rem solid var(--line); border-radius: 0.9375rem;
+  background: var(--panel-solid); box-shadow: var(--shadow); backdrop-filter: blur(1.25rem);
+  overflow: hidden;
+}
+.notification-dropdown-head, .notification-dropdown-foot {
+  flex: none; display: flex; align-items: center; justify-content: space-between; gap: 0.5rem;
+  padding: 0.625rem 0.75rem;
+}
+.notification-dropdown-head { border-bottom: 0.0625rem solid var(--line-soft); }
+.notification-dropdown-foot { border-top: 0.0625rem solid var(--line-soft); justify-content: center; }
+.notification-dropdown-head strong { display: block; font-size: 0.8125rem; }
+.notification-dropdown-head .muted { font-size: 0.625rem; }
+.notification-head-actions { display: flex; align-items: center; gap: 0.5rem; flex: none; }
+.link-button {
+  border: 0; background: transparent; color: var(--accent); font-size: 0.6875rem;
+  font-weight: 650; padding: 0.25rem; white-space: nowrap;
+}
+.link-button:hover { text-decoration: underline; }
+.notification-list { flex: 1; min-height: 0; overflow-y: auto; padding: 0.25rem; }
+.notification-row {
+  display: flex; align-items: flex-start; gap: 0.5rem; width: 100%;
+  padding: 0.5rem; border-radius: 0.625rem; cursor: pointer; text-align: start;
+  border: 0.0625rem solid transparent;
+}
+.notification-row:hover { background: var(--panel-2); }
+.notification-row.unread { background: var(--accent-soft); }
+.notification-row.unread:hover { background: rgba(90,167,255,.18); }
+.notification-dot {
+  width: 0.4375rem; height: 0.4375rem; border-radius: 50%; margin-top: 0.375rem;
+  flex: none; background: var(--accent);
+}
+.notification-dot.info { background: var(--accent); }
+.notification-dot.warn { background: var(--warn); }
+.notification-dot.error { background: var(--danger); }
+.notification-copy { flex: 1; min-width: 0; }
+.notification-title {
+  font-size: 0.7188rem; font-weight: 650; line-height: 1.3;
+  overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+}
+.notification-meta {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 0.1875rem;
+  margin-top: 0.125rem; color: var(--muted); font-size: 0.625rem;
+}
+.notification-eye, .notification-row-actions .icon-button {
+  flex: none; width: 1.625rem; height: 1.625rem;
+}
+.notification-row-actions { display: flex; align-items: center; gap: 0.125rem; flex: none; }
+.notification-ack-tag {
+  display: inline-flex; align-items: center; gap: 0.1875rem;
+  color: var(--ok); font-size: 0.5938rem; font-weight: 650;
+}
+.notification-empty {
+  display: flex; flex-direction: column; align-items: center; gap: 0.375rem;
+  padding: 2rem 1rem; color: var(--faint); text-align: center;
+}
+.notification-empty p { font-size: 0.7188rem; }
+
+.notifications-modal {
+  width: min(52rem, calc(100vw - 1.5rem));
+  max-height: min(42rem, calc(100vh - 2rem));
+}
+.notifications-filters {
+  display: flex; flex-wrap: wrap; gap: 0.5rem 0.75rem; align-items: center;
+  padding: 0.625rem 1rem; border-bottom: 0.0625rem solid var(--line-soft); flex: none;
+}
+.notifications-modal-list {
+  flex: 1; min-height: 12rem; overflow-y: auto; padding: 0.375rem 0.75rem;
+}
+.notifications-modal-foot {
+  flex: none; display: flex; align-items: center; justify-content: space-between;
+  gap: 0.5rem; padding: 0.625rem 0.875rem; border-top: 0.0625rem solid var(--line-soft);
+}
+.notification-modal { width: min(42rem, calc(100vw - 1.5rem)); }
+.notification-detail-body {
+  padding: 0.875rem 1rem; overflow-y: auto; max-height: 60vh;
+  display: flex; flex-direction: column; gap: 0.625rem;
+}
+.notification-detail-meta {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; font-size: 0.6875rem;
+}
+.notification-detail-text { font-size: 0.7812rem; line-height: 1.5; }
+.notification-detail-foot {
+  display: flex; align-items: center; gap: 0.5rem;
+  padding: 0.625rem 1rem; border-top: 0.0625rem solid var(--line-soft);
+}
+.notification-detail-spacer { flex: 1; }
+.notification-severity.info { color: var(--accent); background: var(--accent-soft); }
+.notification-severity.warn { color: var(--warn); background: var(--warn-soft); }
+.notification-severity.error { color: var(--danger); background: var(--danger-soft); }
+.notification-hook-form {
+  display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.5rem;
+  padding: 0.75rem 1rem; border-bottom: 0.0625rem solid var(--line-soft); flex: none;
+}
+.notification-hook-form .filter-input { min-width: 8rem; }
+.notification-hook-url { flex: 1 1 14rem; }
+.notification-hook-row {
+  display: flex; align-items: center; gap: 0.5rem;
+  padding: 0.5rem; border-radius: 0.625rem;
+}
+.notification-hook-row:hover { background: var(--panel-2); }
+.notification-hook-row .notification-copy { flex: 1; min-width: 0; }
+.notification-hook-row .notification-title { word-break: break-all; }
+@media (max-width: 40rem) {
+  .notification-dropdown { position: fixed; inset-inline: 0.75rem; top: 4.25rem; width: auto; max-height: calc(100vh - 5rem); }
+  .notification-detail-foot { flex-wrap: wrap; }
+}

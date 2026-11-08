@@ -217,7 +217,16 @@ Infrastructure identifiers (`node_id`) are machine-appointed ULIDs: 26-character
 | `journal.checkpoints` | `audit.read` | `limit` | List signed checkpoints. Safe. |
 | `journal.prune` | `system.write` | `retention_days`, `max_rows` | Archive and delete old entries. |
 | `alerts.list` | `audit.read` | `limit` | Alert state and recent alert entries. Safe. |
-| `alerts.ack` | `system.write` | `rule` | Acknowledge an alert rule. |
+| `alerts.ack` | `system.write` | `rule` | Acknowledge an alert rule (panel-wide, legacy; prefer `notifications.ack`). |
+| `notifications.list` | — | `scope` (`all`/`panel`/`subscription`), `kind`, `severity`, `unread`, `limit` (default 100, 1–200), `cursor` | Current user's panel notifications plus subscription notifications, with an unread count. Safe. |
+| `notifications.read` | — | `notification_id` | Mark one notification read for the current user. Idempotent. |
+| `notifications.ack` | — | `notification_id` | Acknowledge one notification for the current user; other recipients are unaffected. Idempotent. |
+| `notifications.read_all` | — | — | Mark every panel notification read for the current user. Idempotent. |
+| `notifications.hooks` | `audit.read` | `limit` | List outbound notification webhooks. Safe. |
+| `notifications.hook.create` | `system.write` | `scope` (`panel`/`subscription`/`all`), `kind`, `url`, `secret` | Add a webhook. Payloads are HMAC-SHA256 signed when `secret` is set. |
+| `notifications.hook.delete` | `system.write` | `hook_id` | Remove a webhook. |
+| `notifications.send` | `system.write` | `scope`, `subscription_id`, `kind`, `severity`, `title`, `body`, `context` | Create a panel or subscription notification and deliver matching hooks. |
+| `journal.get` | `audit.read` | `id` | Read one journal entry (hot or archived). Safe. |
 | `system.backup` | `system.write` | `label` | Run `pg_dump` into `SHEED_BACKUP_DIR` and journal the result. |
 | `subscriptions.list` | `subscriptions.read` | `query`, `limit` (default 50, 1–1000), `cursor` | Search by id and keyset-paginate. Returns `subscriptions`, `total`, and `next_cursor`. Safe. |
 | `subscriptions.get` | `subscriptions.read` | `subscription_id` | Full persisted snapshot plus summary. Safe. |

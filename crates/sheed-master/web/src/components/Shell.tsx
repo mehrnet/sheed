@@ -5,6 +5,7 @@ import { path, navigate } from "../router";
 import { ConnectionBadge } from "./ui";
 import { Icon } from "./Icon";
 import { AccountMenu } from "./AccountMenu";
+import { NotificationBell } from "./Notifications";
 import { t, tOr } from "../i18n";
 
 export function Shell(props: {
@@ -13,6 +14,7 @@ export function Shell(props: {
   title: string;
   subtitle?: string;
   onLogout: () => void;
+  refresh: number;
   children: JSX.Element;
 }) {
   const navItems = () => [...props.manifest.navigation].sort((a, b) => a.order - b.order);
@@ -40,6 +42,7 @@ export function Shell(props: {
 
         <div class="header-actions">
           <ConnectionBadge mode={props.mode} />
+          <NotificationBell manifest={props.manifest} refresh={props.refresh} />
           <AccountMenu principal={props.manifest.principal} onLogout={props.onLogout} />
         </div>
       </header>

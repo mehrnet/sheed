@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use sheed_store::{JournalAppend, PgStore};
+use sheed_store::{JournalAppend, NotificationInput, PgStore};
 
 use crate::events::EventHub;
 
@@ -135,16 +135,32 @@ async fn fire(
         Err(_) => return,
     }
     tracing::warn!(rule, value, "alert fired");
-    let mut entry = JournalAppend::new("alert", level, message, now);
-    entry.source_id = Some(rule.to_owned());
-    entry.status = Some("firing".into());
-    entry.context = Some(serde_json::json!({
+    let details = serde_json::json!({
         "rule": rule,
         "value": value,
         "details": context,
-    }));
-    let _ = store.append_journal(entry).await;
+    });
+    let mut entry = JournalAppend::new("alert", level, message, now);
+    entry.source_id = Some(rule.to_owned());
+    entry.status = Some("firing".into());
+    entry.context = Some(details.clone());
+    let journal_id = store.append_journal(entry).await.ok().map(|entry| entry.id);
     events.publish("alert", None);
+    // Alerts are notifications too: fan out to every panel user so each one
+    // has an independent read/ack state.
+    let notification = NotificationInput {
+        scope: "panel".into(),
+        kind: format!("alert.{rule}"),
+        severity: level.into(),
+        title: message.into(),
+        body: Some(format!("Rule `{rule}` fired with value {value}.")),
+        context: Some(details),
+        source: Some("journal".into()),
+        source_id: journal_id.map(|id| id.to_string()),
+        subscription_id: None,
+        created_at: now,
+    };
+    let _ = crate::notifications::create_panel(store, events, notification).await;
     post_webhook(rule, level, message, value, &context).await;
 }
 
