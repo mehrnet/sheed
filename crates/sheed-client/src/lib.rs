@@ -518,6 +518,7 @@ mod tests {
             result: String::new(),
             safe: false,
             previewable: false,
+            audit_read: false,
         }
     }
 

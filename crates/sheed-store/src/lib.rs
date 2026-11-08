@@ -1626,12 +1626,7 @@ impl PgStore {
             "INSERT INTO request_contexts
                  (request_id, actor, actor_ip, user_agent, client_type, client_version, created_at)
              VALUES ($1, $2, $3, $4, $5, $6, $7)
-             ON CONFLICT (request_id) DO UPDATE SET
-                actor = EXCLUDED.actor,
-                actor_ip = EXCLUDED.actor_ip,
-                user_agent = EXCLUDED.user_agent,
-                client_type = EXCLUDED.client_type,
-                client_version = EXCLUDED.client_version",
+             ON CONFLICT (request_id) DO NOTHING",
         )
         .bind(request_id)
         .bind(&context.actor)

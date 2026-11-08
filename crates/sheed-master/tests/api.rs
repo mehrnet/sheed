@@ -1241,3 +1241,76 @@ async fn action_journal_records_client_ip_user_agent_and_type(pool: sqlx::PgPool
     assert_eq!(context.actor_ip.as_deref(), Some("203.0.113.9"));
     assert_eq!(context.user_agent.as_deref(), Some("sheed-cli/9.9.9"));
 }
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn audit_reads_and_unknown_routes_are_journaled(pool: sqlx::PgPool) {
+    let app = router(state(pool.clone()));
+    let token = seed_owner(&pool).await;
+
+    let response = app
+        .clone()
+        .oneshot(
+            request("POST", "/api/v1/actions/does.not.exist")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::from("{}"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    let response = app
+        .clone()
+        .oneshot(
+            request("GET", "/api/v1/does-not-exist")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    let (status, _) = action(
+        &app,
+        &token,
+        "journal.export",
+        json!({ "format": "jsonl", "limit": 1 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (_, value) = action(
+        &app,
+        &token,
+        "journal.list",
+        json!({ "source": "security", "limit": 20 }),
+    )
+    .await;
+    let security = value["entries"].as_array().unwrap();
+    assert!(
+        security
+            .iter()
+            .any(|entry| entry["message"] == "Unknown action")
+    );
+    assert!(
+        security
+            .iter()
+            .any(|entry| entry["message"] == "Unknown route")
+    );
+
+    let (_, value) = action(
+        &app,
+        &token,
+        "journal.list",
+        json!({ "source": "action", "query": "Action read", "limit": 20 }),
+    )
+    .await;
+    let reads = value["entries"].as_array().unwrap();
+    assert!(reads.iter().any(|entry| {
+        entry["message"] == "Action read"
+            && entry["source_id"] == "journal.export"
+            && entry["status"] == "success"
+    }));
+}

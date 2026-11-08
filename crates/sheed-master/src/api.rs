@@ -75,6 +75,8 @@ pub struct RequestMeta {
     pub user_agent: Option<String>,
     pub client_type: String,
     pub client_version: Option<String>,
+    pub method: String,
+    pub path: String,
 }
 
 impl RequestMeta {
@@ -85,13 +87,19 @@ impl RequestMeta {
 
 async fn request_context(mut request: Request, next: Next) -> Response {
     let headers = request.headers();
-    let request_id = headers
-        .get("x-request-id")
-        .and_then(|value| value.to_str().ok())
-        .map(str::trim)
-        .filter(|value| !value.is_empty() && value.len() <= 128)
-        .map(str::to_owned)
-        .unwrap_or_else(generate_request_id);
+    let inbound_request_id = if trust_inbound_request_id() {
+        headers
+            .get("x-request-id")
+            .and_then(|value| value.to_str().ok())
+            .map(str::trim)
+            .filter(|value| !value.is_empty() && value.len() <= 128)
+            .map(str::to_owned)
+    } else {
+        None
+    };
+    let request_id = inbound_request_id.unwrap_or_else(generate_request_id);
+    let method = request.method().as_str().to_owned();
+    let path = request.uri().path().to_owned();
     let actor_ip = headers
         .get("x-forwarded-for")
         .and_then(|value| value.to_str().ok())
@@ -122,12 +130,25 @@ async fn request_context(mut request: Request, next: Next) -> Response {
         user_agent,
         client_type,
         client_version,
+        method,
+        path,
     });
     let mut response = next.run(request).await;
     if let Ok(value) = HeaderValue::from_str(&request_id) {
         response.headers_mut().insert("x-request-id", value);
     }
     response
+}
+
+fn trust_inbound_request_id() -> bool {
+    std::env::var("SHEED_TRUST_INBOUND_REQUEST_ID")
+        .map(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes"
+            )
+        })
+        .unwrap_or(false)
 }
 
 fn detect_client_type(headers: &HeaderMap, user_agent: Option<&str>) -> String {
@@ -414,8 +435,22 @@ async fn run_action(
     body: Bytes,
 ) -> Result<Json<Value>, ApiFailure> {
     let principal = authenticate(&state, &headers, &meta).await?;
-    let spec = actions::find(&action_id)
-        .ok_or_else(|| ApiFailure::not_found(format!("unknown action `{action_id}`")))?;
+    let Some(spec) = actions::find(&action_id) else {
+        journal_security(
+            &state,
+            Some(&principal.username),
+            "Unknown action",
+            "denied",
+            Some("not_found"),
+            Some("bearer"),
+            &meta,
+            json!({ "action": action_id }),
+        )
+        .await;
+        return Err(ApiFailure::not_found(format!(
+            "unknown action `{action_id}`"
+        )));
+    };
     if !spec.can(&principal) {
         journal_security(
             &state,
@@ -499,6 +534,21 @@ async fn run_action(
                 duration_ms = elapsed_ms(started),
                 "action completed"
             );
+            if spec.safe && spec.audit_read {
+                journal_action(
+                    &state,
+                    &principal,
+                    &meta,
+                    &action_id,
+                    "info",
+                    "Action read",
+                    Some("success"),
+                    None,
+                    Some(elapsed_ms(started)),
+                    json!({"result": redacted_value(&value)}),
+                )
+                .await;
+            }
             if !spec.safe {
                 let duration_ms = elapsed_ms(started);
                 journal_action(
@@ -540,6 +590,21 @@ async fn run_action(
                 code = %error.code,
                 "action failed"
             );
+            if spec.safe && spec.audit_read {
+                journal_action(
+                    &state,
+                    &principal,
+                    &meta,
+                    &action_id,
+                    "warn",
+                    "Action read",
+                    Some("failure"),
+                    Some(error.code),
+                    Some(elapsed_ms(started)),
+                    json!({"code": error.code, "message": error.message}),
+                )
+                .await;
+            }
             if !spec.safe {
                 journal_action(
                     &state,
@@ -681,7 +746,6 @@ async fn journal_security(
 ) {
     let level = if status == "success" { "info" } else { "warn" };
     let mut entry = JournalAppend::new("security", level, message, now_secs());
-    entry.context = Some(context);
     entry.actor = actor.map(str::to_owned);
     entry.request_id = meta.request_id().map(str::to_owned);
     entry.actor_ip = meta.actor_ip.clone();
@@ -691,6 +755,18 @@ async fn journal_security(
     entry.client_version = meta.client_version.clone();
     entry.status = Some(status.to_owned());
     entry.error_code = error_code.map(str::to_owned);
+    let mut context = context;
+    if let Value::Object(ref mut map) = context {
+        map.insert("method".into(), Value::String(meta.method.clone()));
+        map.insert("path".into(), Value::String(meta.path.clone()));
+    } else {
+        context = json!({
+            "method": meta.method,
+            "path": meta.path,
+            "detail": context,
+        });
+    }
+    entry.context = Some(context);
     let _ = state.store.append_journal(entry).await;
     state.events.publish("journal", None);
 }
@@ -819,10 +895,26 @@ fn to_principal(principal: PanelPrincipal) -> Principal {
     }
 }
 
-async fn spa_fallback(OriginalUri(uri): OriginalUri, method: Method) -> Response {
+async fn spa_fallback(
+    State(state): State<ApiState>,
+    Extension(meta): Extension<RequestMeta>,
+    OriginalUri(uri): OriginalUri,
+    method: Method,
+) -> Response {
     if method == Method::GET && !uri.path().starts_with("/api/") {
         Html(INDEX_HTML).into_response()
     } else {
+        journal_security(
+            &state,
+            None,
+            "Unknown route",
+            "denied",
+            Some("not_found"),
+            Some("bearer"),
+            &meta,
+            json!({ "method": method.as_str(), "path": uri.path() }),
+        )
+        .await;
         ApiFailure::not_found("route not found").into_response()
     }
 }

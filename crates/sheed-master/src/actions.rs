@@ -179,6 +179,7 @@ pub fn specs() -> Vec<ActionSpec> {
             ],
         )
         .safe()
+        .audit_read()
         .result("Job detail and ordered log entries."),
         ActionSpec::new(
             "jobs.replay",
@@ -262,6 +263,7 @@ pub fn specs() -> Vec<ActionSpec> {
             ],
         )
         .safe()
+        .audit_read()
         .result("A downloadable journal export."),
         ActionSpec::new(
             "journal.verify",
@@ -272,6 +274,7 @@ pub fn specs() -> Vec<ActionSpec> {
             Vec::new(),
         )
         .safe()
+        .audit_read()
         .result("Chain length, validity, and first broken entry id."),
         ActionSpec::new(
             "journal.prune",
@@ -355,7 +358,8 @@ pub fn specs() -> Vec<ActionSpec> {
             vec!["subscriptions.read".into()],
             vec![sub_id()],
         )
-        .safe(),
+        .safe()
+        .audit_read(),
         ActionSpec::new(
             "subscriptions.create_empty",
             "Create empty subscription",
@@ -755,7 +759,8 @@ pub fn specs() -> Vec<ActionSpec> {
             vec!["nodes.read".into()],
             vec![],
         )
-        .safe(),
+        .safe()
+        .audit_read(),
         ActionSpec::new(
             "nodes.provision",
             "Provision node",

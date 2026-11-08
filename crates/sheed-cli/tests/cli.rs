@@ -22,6 +22,7 @@ fn manifest() -> Manifest {
         result: "Echoed value.".into(),
         safe: false,
         previewable: false,
+        audit_read: false,
     };
     Manifest {
         version: MANIFEST_VERSION,

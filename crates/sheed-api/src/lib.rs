@@ -68,6 +68,8 @@ pub struct ActionSpec {
     pub safe: bool,
     /// The web shell may request a non-mutating preview for this action.
     pub previewable: bool,
+    /// Journal a read even though the action is safe.
+    pub audit_read: bool,
 }
 
 impl ActionSpec {
@@ -94,6 +96,7 @@ impl ActionSpec {
             result: "JSON object".into(),
             safe: false,
             previewable: false,
+            audit_read: false,
         }
     }
 
@@ -104,6 +107,11 @@ impl ActionSpec {
 
     pub fn previewable(mut self) -> Self {
         self.previewable = true;
+        self
+    }
+
+    pub fn audit_read(mut self) -> Self {
+        self.audit_read = true;
         self
     }
 

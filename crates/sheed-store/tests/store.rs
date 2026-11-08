@@ -829,3 +829,35 @@ async fn request_context_and_job_attribution_roundtrip(pool: sqlx::PgPool) {
     assert_eq!(logs[0].actor_ip.as_deref(), Some("203.0.113.9"));
     assert_eq!(logs[0].user_agent.as_deref(), Some("sheed-cli/0.1"));
 }
+
+#[sqlx::test]
+async fn request_context_ids_cannot_be_overwritten(pool: sqlx::PgPool) {
+    let store = PgStore::from_pool(pool);
+    let first = RequestContext {
+        request_id: Some("req-shared-1".into()),
+        actor: Some("alice".into()),
+        actor_ip: Some("203.0.113.1".into()),
+        client_type: Some("browser".into()),
+        ..RequestContext::default()
+    };
+    let second = RequestContext {
+        request_id: Some("req-shared-1".into()),
+        actor: Some("mallory".into()),
+        actor_ip: Some("198.51.100.9".into()),
+        client_type: Some("cli".into()),
+        ..RequestContext::default()
+    };
+    store.record_request_context(&first, NOW).await.unwrap();
+    store
+        .record_request_context(&second, NOW + 1)
+        .await
+        .unwrap();
+    let loaded = store
+        .request_context("req-shared-1")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(loaded.actor.as_deref(), Some("alice"));
+    assert_eq!(loaded.actor_ip.as_deref(), Some("203.0.113.1"));
+    assert_eq!(loaded.client_type.as_deref(), Some("browser"));
+}
