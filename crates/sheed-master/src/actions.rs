@@ -397,7 +397,7 @@ pub fn specs() -> Vec<ActionSpec> {
             "alerts.list",
             "List alerts",
             "Read alert state and recent alert journal entries.",
-            "alerts",
+            "logs",
             vec!["audit.read".into()],
             vec![
                 Field::new("limit", "Limit", FieldKind::Integer)
@@ -412,7 +412,7 @@ pub fn specs() -> Vec<ActionSpec> {
             "alerts.ack",
             "Acknowledge alert",
             "Mark an alert rule as acknowledged.",
-            "alerts",
+            "logs",
             vec!["system.write".into()],
             vec![
                 Field::new("rule", "Rule", FieldKind::String).required(),
@@ -1062,13 +1062,6 @@ pub fn manifest(principal: &Principal, now: u64) -> Manifest {
             label: "Logs".into(),
             icon: "receipt".into(),
             order: 38,
-            actions: Vec::new(),
-        },
-        NavItem {
-            id: "alerts".into(),
-            label: "Alerts".into(),
-            icon: "alert".into(),
-            order: 39,
             actions: Vec::new(),
         },
         NavItem {

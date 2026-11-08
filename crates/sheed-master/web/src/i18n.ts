@@ -32,7 +32,6 @@ const en: Record<string, string> = {
   "nav.nodes": "Nodes",
   "nav.routing": "Routing",
   "nav.logs": "Logs",
-  "nav.alerts": "Alerts",
   "nav.access": "Access",
 
   "common.actions": "Actions",
@@ -332,6 +331,8 @@ const en: Record<string, string> = {
   "alerts.recentBody": "The latest firings from the unified journal.",
   "alerts.noRecent": "No alert entries yet.",
   "alerts.rule": "Rule",
+  "alerts.active": "Active alerts",
+  "alerts.acknowledged": "Acknowledged",
   "logs.actorIp": "IP",
   "logs.duration": "Duration",
   "logs.hash": "Chain hash",
@@ -533,7 +534,6 @@ const fa: Record<string, string> = {
   "nav.nodes": "نودها",
   "nav.routing": "مسیریابی",
   "nav.logs": "گزارش‌ها",
-  "nav.alerts": "هشدارها",
   "nav.access": "دسترسی",
 
   "common.actions": "عملیات",
@@ -835,6 +835,8 @@ const fa: Record<string, string> = {
   "alerts.recentBody": "آخرین فعال‌شدن‌ها از گزارش یکپارچه.",
   "alerts.noRecent": "هنوز ورودی هشداری وجود ندارد.",
   "alerts.rule": "قاعده",
+  "alerts.active": "هشدارهای فعال",
+  "alerts.acknowledged": "تأییدشده",
   "logs.actorIp": "IP",
   "logs.duration": "مدت",
   "logs.hash": "هش زنجیره",

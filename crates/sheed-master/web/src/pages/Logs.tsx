@@ -1,6 +1,6 @@
 import { createEffect, createSignal, For, on, onMount, Show } from "solid-js";
 import { errorMessage, runAction } from "../api";
-import type { JournalCounts, JournalEntry, Manifest } from "../types";
+import type { AlertState, JournalCounts, JournalEntry, Manifest } from "../types";
 import { Icon } from "../components/Icon";
 import { LogModal } from "../components/LogModal";
 import { ErrorPanel, Loading } from "../components/ui";
@@ -9,6 +9,7 @@ import { dateTime, num, t, tOr } from "../i18n";
 const PAGE_SIZE = 100;
 const LIVE_REFRESH_MS = 5_000;
 const LIVE_MAX_ROWS = 500;
+const LEVELS = ["trace", "debug", "info", "warn", "error"] as const;
 
 export function Logs(props: { manifest: Manifest; refresh: number }) {
   const [entries, setEntries] = createSignal<JournalEntry[]>([]);
@@ -25,7 +26,8 @@ export function Logs(props: { manifest: Manifest; refresh: number }) {
   });
   const [scope, setScope] = createSignal("hot");
   const [source, setSource] = createSignal("all");
-  const [level, setLevel] = createSignal("all");
+  const [levels, setLevels] = createSignal<string[]>([]);
+  const [alertStates, setAlertStates] = createSignal<AlertState[]>([]);
   const [query, setQuery] = createSignal("");
   const [fullText, setFullText] = createSignal(false);
   const [sort, setSort] = createSignal("desc");
@@ -50,7 +52,7 @@ export function Logs(props: { manifest: Manifest; refresh: number }) {
     const untilSeconds = until() ? Math.floor(new Date(until()).getTime() / 1000) : undefined;
     return {
       source: source(),
-      level: level(),
+      levels: levels().length > 0 ? levels().join(",") : undefined,
       query: query().trim() || undefined,
       full_text: fullText() || undefined,
       sort: sort(),
@@ -168,6 +170,36 @@ export function Logs(props: { manifest: Manifest; refresh: number }) {
     return Promise.resolve();
   }
 
+  function toggleLevel(value: string) {
+    setLevels((current) =>
+      current.includes(value)
+        ? current.filter((level) => level !== value)
+        : [...current, value],
+    );
+  }
+
+  async function loadAlertStates() {
+    try {
+      const response = await runAction<{ states: AlertState[] }>("alerts.list", {
+        limit: 1,
+      });
+      setAlertStates(response.states);
+    } catch {
+      // Alerts are auxiliary to the journal; a failed read should not block it.
+    }
+  }
+
+  async function acknowledgeAlert(rule: string) {
+    try {
+      await runAction("alerts.ack", { rule });
+      await loadAlertStates();
+      // The acknowledgement is journaled, so pull it into the live list.
+      void fetchPage(null, false, true);
+    } catch (cause) {
+      setError(errorMessage(cause));
+    }
+  }
+
   async function verifyChain() {
     try {
       let cursor: number | undefined;
@@ -268,6 +300,7 @@ export function Logs(props: { manifest: Manifest; refresh: number }) {
       setSaved([]);
     }
     void load();
+    void loadAlertStates();
     const timer = window.setInterval(() => {
       if (!paused() && !selected() && scope() === "hot") {
         void fetchPage(null, false, true);
@@ -280,6 +313,8 @@ export function Logs(props: { manifest: Manifest; refresh: number }) {
     on(
       () => props.refresh,
       () => {
+        // Alert state is global; refresh it even while the journal is paused.
+        void loadAlertStates();
         // Server events (new journal rows) merge in place so the table is
         // never torn down; only fall back to a full load when it is empty.
         if (scope() !== "hot" || paused() || selected()) return;
@@ -291,7 +326,7 @@ export function Logs(props: { manifest: Manifest; refresh: number }) {
   );
   createEffect(
     on(
-      () => [scope(), source(), level()],
+      () => [scope(), source(), levels()],
       () => void load(),
       { defer: true },
     ),
@@ -304,7 +339,7 @@ export function Logs(props: { manifest: Manifest; refresh: number }) {
       name,
       scope: scope(),
       source: source(),
-      level: level(),
+      levels: levels(),
       query: query(),
       actor: actor(),
       since: since(),
@@ -323,7 +358,10 @@ export function Logs(props: { manifest: Manifest; refresh: number }) {
     if (!entry) return;
     setScope(entry.scope);
     setSource(entry.source);
-    setLevel(entry.level);
+    // Older saved filters stored a single `level`; accept both shapes.
+    if (Array.isArray(entry.levels)) setLevels(entry.levels);
+    else if (entry.level && entry.level !== "all") setLevels([entry.level]);
+    else setLevels([]);
     setQuery(entry.query);
     setActor(entry.actor);
     setSince(entry.since);
@@ -333,6 +371,9 @@ export function Logs(props: { manifest: Manifest; refresh: number }) {
     setSavedName(name);
     void load();
   }
+
+  const activeAlerts = () =>
+    alertStates().filter((state) => state.status !== "acknowledged");
 
   const otherCount = () =>
     counts().schedule +
@@ -408,18 +449,34 @@ export function Logs(props: { manifest: Manifest; refresh: number }) {
             <option value="alert">{t("logs.source.alert")}</option>
           </select>
         </label>
-        <label class="page-size">
-          <Icon name="alert" size={14} />
-          {t("logs.filterLevel")}
-          <select value={level()} onChange={(event) => setLevel(event.currentTarget.value)}>
-            <option value="all">{t("logs.allLevels")}</option>
-            <option value="trace">{t("logs.level.trace")}</option>
-            <option value="debug">{t("logs.level.debug")}</option>
-            <option value="info">{t("logs.level.info")}</option>
-            <option value="warn">{t("logs.level.warn")}</option>
-            <option value="error">{t("logs.level.error")}</option>
-          </select>
-        </label>
+        <div class="log-level-filter">
+          <span class="page-size log-level-label">
+            <Icon name="alert" size={14} />
+            {t("logs.filterLevel")}
+          </span>
+          <div class="log-level-toggles" role="group" aria-label={t("logs.filterLevel")}>
+            <For each={LEVELS}>
+              {(value) => (
+                <button
+                  type="button"
+                  class={`log-level-toggle ${value} ${levels().includes(value) ? "active" : ""}`}
+                  aria-pressed={levels().includes(value)}
+                  onClick={() => toggleLevel(value)}
+                >
+                  {tOr(`logs.level.${value}`, value)}
+                </button>
+              )}
+            </For>
+            <button
+              type="button"
+              class={`log-level-toggle all ${levels().length === 0 ? "active" : ""}`}
+              aria-pressed={levels().length === 0}
+              onClick={() => setLevels([])}
+            >
+              {t("logs.allLevels")}
+            </button>
+          </div>
+        </div>
         <label class="page-size">
           <Icon name="user" size={14} />
           {t("logs.actor")}
@@ -503,6 +560,28 @@ export function Logs(props: { manifest: Manifest; refresh: number }) {
       <p class="muted log-scope-hint">
         {scope() === "hot" ? t("logs.hotHint") : t("logs.archiveHint")}
       </p>
+
+      <Show when={activeAlerts().length > 0}>
+        <section class="log-alert-strip" aria-label={t("alerts.active")}>
+          <span class="log-alert-title">
+            <Icon name="alert" size={14} /> {t("alerts.active")}
+          </span>
+          <For each={activeAlerts()}>
+            {(state) => (
+              <div class={`log-alert-chip ${state.status}`}>
+                <span class="mono">{state.rule}</span>
+                <span class="muted">{dateTime(state.last_fired_at)}</span>
+                <button
+                  class="secondary compact"
+                  onClick={() => void acknowledgeAlert(state.rule)}
+                >
+                  {t("alerts.ack")}
+                </button>
+              </div>
+            )}
+          </For>
+        </section>
+      </Show>
 
       <section class="log-count-grid">
         <CountCard icon="activity" label={t("logs.countJobs")} value={counts().job} />
@@ -682,7 +761,9 @@ interface SavedFilter {
   name: string;
   scope: string;
   source: string;
-  level: string;
+  levels: string[];
+  /** Legacy single-level shape, still read when loading old filters. */
+  level?: string;
   query: string;
   actor: string;
   since: string;

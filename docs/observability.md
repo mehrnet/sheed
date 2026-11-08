@@ -77,8 +77,10 @@ storage.
 ## Alerts
 
 Rules fire at most once per five minutes per rule, claimed atomically in
-`alert_state` so overlapping masters do not duplicate. Operators acknowledge
-from the **Alerts** page (`alerts.ack`).
+`alert_state` so overlapping masters do not duplicate. Firings land in the
+unified journal under the `alert` source, so they are browsable and filterable
+from the **Logs** page. Active rules appear in a strip above the log table,
+where operators can acknowledge them (`alerts.ack`).
 
 - `SHEED_ALERT_INTERVAL_SECS` (default 30)
 - `SHEED_ALERT_WEBHOOK`
