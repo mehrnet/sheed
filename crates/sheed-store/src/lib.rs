@@ -249,6 +249,15 @@ pub struct PanelPrincipal {
 }
 
 #[derive(Debug, Clone)]
+pub struct ApiTokenSummary {
+    pub id: u64,
+    pub name: String,
+    pub created_at: u64,
+    pub last_used_at: Option<u64>,
+    pub revoked: bool,
+}
+
+#[derive(Debug, Clone)]
 pub struct NodeSummary {
     pub id: Id,
     pub revoked: bool,
@@ -554,8 +563,8 @@ impl PgStore {
     ) -> Result<PanelPrincipal, StoreError> {
         let password_hash = hash_password(password)?;
         let id: i64 = sqlx::query_scalar(
-            "INSERT INTO panel_users (username, password_hash, role, created_at)
-             VALUES ($1, $2, 'owner', $3)
+            "INSERT INTO panel_users (username, password_hash, role, created_at, password_changed_at)
+             VALUES ($1, $2, 'owner', $3, $3)
              RETURNING id",
         )
         .bind(username)
@@ -605,6 +614,7 @@ impl PgStore {
         user_id: u64,
         current_password: &str,
         new_password: &str,
+        now: u64,
     ) -> Result<(), StoreError> {
         let row =
             sqlx::query("SELECT password_hash FROM panel_users WHERE id = $1 AND NOT disabled")
@@ -619,12 +629,81 @@ impl PgStore {
             return Err(StoreError::Auth("current password is incorrect".into()));
         }
         let new_hash = hash_password(new_password)?;
-        sqlx::query("UPDATE panel_users SET password_hash = $1 WHERE id = $2")
-            .bind(new_hash)
-            .bind(id_i64(user_id)?)
-            .execute(&self.pool)
-            .await?;
+        sqlx::query(
+            "UPDATE panel_users
+             SET password_hash = $1, password_changed_at = $2
+             WHERE id = $3",
+        )
+        .bind(new_hash)
+        .bind(now_i64(now)?)
+        .bind(id_i64(user_id)?)
+        .execute(&self.pool)
+        .await?;
         Ok(())
+    }
+
+    /// When the signed-in panel account last changed its password.
+    pub async fn password_changed_at(&self, user_id: u64) -> Result<Option<u64>, StoreError> {
+        let row = sqlx::query("SELECT password_changed_at FROM panel_users WHERE id = $1")
+            .bind(id_i64(user_id)?)
+            .fetch_optional(&self.pool)
+            .await?;
+        let Some(row) = row else {
+            return Err(StoreError::Auth("account is not available".into()));
+        };
+        let changed_at: Option<i64> = row.try_get("password_changed_at")?;
+        changed_at.map(u64_from_i64).transpose()
+    }
+
+    /// List the bearer tokens belonging to one panel account.
+    pub async fn list_api_tokens(&self, user_id: u64) -> Result<Vec<ApiTokenSummary>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT id, name, created_at, last_used_at, revoked
+             FROM api_tokens
+             WHERE user_id = $1
+             ORDER BY revoked, created_at DESC, id DESC",
+        )
+        .bind(id_i64(user_id)?)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                let id: i64 = row.try_get("id")?;
+                let name: String = row.try_get("name")?;
+                let created_at: i64 = row.try_get("created_at")?;
+                let last_used_at: Option<i64> = row.try_get("last_used_at")?;
+                let revoked: bool = row.try_get("revoked")?;
+                Ok(ApiTokenSummary {
+                    id: u64_from_i64(id)?,
+                    name,
+                    created_at: u64_from_i64(created_at)?,
+                    last_used_at: last_used_at.map(u64_from_i64).transpose()?,
+                    revoked,
+                })
+            })
+            .collect()
+    }
+
+    /// Revoke a set of bearer tokens owned by one panel account.
+    pub async fn revoke_api_tokens(
+        &self,
+        user_id: u64,
+        token_ids: &[u64],
+    ) -> Result<u64, StoreError> {
+        let ids = token_ids
+            .iter()
+            .map(|id| id_i64(*id))
+            .collect::<Result<Vec<_>, _>>()?;
+        let result = sqlx::query(
+            "UPDATE api_tokens
+             SET revoked = TRUE
+             WHERE user_id = $1 AND id = ANY($2) AND revoked = FALSE",
+        )
+        .bind(id_i64(user_id)?)
+        .bind(&ids)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected())
     }
 
     /// Create a bearer token. The raw value is returned once; only its hash is

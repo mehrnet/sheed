@@ -1030,6 +1030,56 @@ async fn change_password_requires_the_current_password(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn account_settings_lists_and_revokes_api_tokens(pool: sqlx::PgPool) {
+    let app = router(state(pool.clone()));
+    let token = seed_owner(&pool).await;
+    let store = PgStore::from_pool(pool.clone());
+    let owner = store.verify_login("root", PASSWORD).await.unwrap().unwrap();
+    // Keep one bearer token alive so revoking the "test" token does not
+    // invalidate the credential used to make the following requests.
+    let keeper = store
+        .create_api_token(owner.user_id, "automation", 1_800_000_001)
+        .await
+        .unwrap();
+
+    let (status, value) = action(&app, &keeper, "account.settings.get", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert!(value["password_changed_at"].as_u64().is_some());
+    let tokens = value["tokens"].as_array().unwrap();
+    assert_eq!(tokens.len(), 2);
+    let test_token = tokens
+        .iter()
+        .find(|item| item["name"] == "test")
+        .expect("seeded token should be listed");
+    let test_token_id = test_token["token_id"].as_u64().unwrap();
+    assert_eq!(test_token["revoked"], false);
+
+    let (status, value) = action(
+        &app,
+        &keeper,
+        "account.tokens.revoke",
+        json!({ "token_ids": [test_token_id] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["revoked"], 1);
+
+    let (status, value) = action(&app, &keeper, "account.settings.get", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let tokens = value["tokens"].as_array().unwrap();
+    let test_token = tokens.iter().find(|item| item["name"] == "test").unwrap();
+    let keeper_token = tokens
+        .iter()
+        .find(|item| item["name"] == "automation")
+        .unwrap();
+    assert_eq!(test_token["revoked"], true);
+    assert_eq!(keeper_token["revoked"], false);
+
+    let (status, _) = action(&app, &token, "account.settings.get", json!({})).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
 async fn listing_subscriptions_includes_names(pool: sqlx::PgPool) {
     let store = PgStore::from_pool(pool);
     store

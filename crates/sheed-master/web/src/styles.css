@@ -735,6 +735,58 @@ tr.row-leave { animation: row-leave 0.18s ease-in forwards; pointer-events: none
 .settings-section .primary { align-self: flex-start; }
 .settings-section .info-grid { margin: 0; }
 .account-settings-modal .tab-bar { margin-top: 0; }
+.settings-cards { display: flex; flex-direction: column; gap: 0.625rem; margin-top: 0.75rem; }
+.settings-card {
+  display: flex; align-items: center; gap: 0.75rem;
+  padding: 0.75rem 0.875rem; border: 0.0625rem solid var(--line);
+  border-radius: 0.875rem; background: var(--bg-soft);
+}
+.settings-card-icon {
+  width: 2.5rem; height: 2.5rem; display: grid; place-items: center; flex: none;
+  border-radius: 0.6875rem; color: var(--accent); background: var(--accent-soft);
+}
+.settings-card-copy { flex: 1; min-width: 0; }
+.settings-card-title { font-size: 0.8125rem; font-weight: 700; }
+.settings-card-desc { margin: 0.125rem 0 0; color: var(--muted); font-size: 0.7188rem; line-height: 1.4; }
+.settings-card-actions {
+  display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap;
+  gap: 0.375rem; flex: none;
+}
+.settings-modal-actions {
+  display: flex; align-items: center; justify-content: flex-end; gap: 0.5rem;
+  margin-top: 0.25rem;
+}
+.token-delete-modal .modal-body { display: flex; flex-direction: column; gap: 0.875rem; }
+.token-select-list {
+  display: flex; flex-direction: column; gap: 0.375rem;
+  max-height: 18rem; overflow-y: auto; padding-inline-end: 0.125rem;
+}
+.token-select {
+  display: flex; align-items: center; gap: 0.625rem; cursor: pointer;
+  padding: 0.5625rem 0.6875rem; border: 0.0625rem solid var(--line);
+  border-radius: 0.6875rem; background: var(--panel-2);
+}
+.token-select:hover { border-color: rgba(var(--accent-rgb), 0.45); }
+.token-select.selected { border-color: var(--accent); background: var(--accent-soft); }
+.token-select-copy { display: flex; flex-direction: column; gap: 0.125rem; min-width: 0; }
+.token-select-name { font-size: 0.7812rem; font-weight: 650; }
+.token-select-meta { color: var(--muted); font-size: 0.6562rem; }
+.token-select-count {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 1.125rem; height: 1.125rem; padding: 0 0.3125rem;
+  border-radius: 62.4375rem; background: rgba(0, 0, 0, 0.28);
+  font-size: 0.625rem; font-variant-numeric: tabular-nums;
+}
+.token-select-empty {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 0.5rem; padding: 1.75rem 1rem; color: var(--muted); text-align: center;
+}
+.token-select-empty p { margin: 0; font-size: 0.75rem; }
+@media (max-width: 34rem) {
+  .settings-card { flex-wrap: wrap; }
+  .settings-card-copy { flex-basis: calc(100% - 3.25rem); }
+  .settings-card-actions { width: 100%; justify-content: flex-start; padding-inline-start: 3.25rem; }
+}
 .avatar.large { width: 2.375rem; height: 2.375rem; font-size: 0.875rem; }
 .account-name { font-weight: 700; font-size: 0.8125rem; }
 .account-role { color: var(--muted); font-size: 0.6875rem; }

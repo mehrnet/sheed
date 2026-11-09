@@ -1176,6 +1176,30 @@ pub fn specs() -> Vec<ActionSpec> {
             ],
         )
         .result("Password updated."),
+        ActionSpec::new(
+            "account.settings.get",
+            "Read account settings",
+            "Read the signed-in panel account's password change time and API tokens.",
+            "account",
+            vec![],
+            vec![],
+        )
+        .safe()
+        .result("Password change time and API tokens."),
+        ActionSpec::new(
+            "account.tokens.revoke",
+            "Revoke API tokens",
+            "Revoke one or more API tokens belonging to the signed-in panel account.",
+            "account",
+            vec!["auth.write".into()],
+            vec![
+                Field::new("token_ids", "API tokens", FieldKind::Json)
+                    .required()
+                    .description("JSON array of API token ids."),
+            ],
+        )
+        .danger(DangerLevel::Warning)
+        .result("Number of tokens revoked."),
     ];
     for spec in &mut specs {
         spec.previewable = matches!(
@@ -1340,7 +1364,9 @@ pub async fn execute(
         "nodes.drain" => drain(state, input, now).await,
         "routing.graph" => routing_graph(state, now).await,
         "access.token.create" => create_token(state, principal, input, now).await,
-        "account.password.change" => change_password(state, principal, input).await,
+        "account.password.change" => change_password(state, principal, input, now).await,
+        "account.settings.get" => account_settings(state, principal).await,
+        "account.tokens.revoke" => revoke_tokens(state, principal, input).await,
         _ => Err(ActionError::not_found(format!(
             "unknown action `{action_id}`"
         ))),
@@ -3782,6 +3808,7 @@ async fn change_password(
     state: &ApiState,
     principal: &Principal,
     input: &Map<String, Value>,
+    now: u64,
 ) -> Result<Value, ActionError> {
     let current = get_str(input, "current_password")?;
     let new = get_str(input, "new_password")?;
@@ -3792,13 +3819,80 @@ async fn change_password(
     }
     state
         .store
-        .change_password(principal.user_id, current, new)
+        .change_password(principal.user_id, current, new, now)
         .await
         .map_err(|error| match error {
             StoreError::Auth(message) => ActionError::bad_request(message),
             other => store_error(other),
         })?;
     Ok(json!({ "changed": true }))
+}
+
+async fn account_settings(state: &ApiState, principal: &Principal) -> Result<Value, ActionError> {
+    let password_changed_at = state
+        .store
+        .password_changed_at(principal.user_id)
+        .await
+        .map_err(|error| match error {
+            StoreError::Auth(message) => ActionError::bad_request(message),
+            other => store_error(other),
+        })?;
+    let tokens = state
+        .store
+        .list_api_tokens(principal.user_id)
+        .await
+        .map_err(store_error)?;
+    Ok(json!({
+        "password_changed_at": password_changed_at,
+        "tokens": tokens
+            .iter()
+            .map(|token| json!({
+                "token_id": token.id,
+                "name": token.name,
+                "created_at": token.created_at,
+                "last_used_at": token.last_used_at,
+                "revoked": token.revoked,
+            }))
+            .collect::<Vec<_>>(),
+    }))
+}
+
+async fn revoke_tokens(
+    state: &ApiState,
+    principal: &Principal,
+    input: &Map<String, Value>,
+) -> Result<Value, ActionError> {
+    let ids = token_ids(input)?;
+    let revoked = state
+        .store
+        .revoke_api_tokens(principal.user_id, &ids)
+        .await
+        .map_err(store_error)?;
+    Ok(json!({ "revoked": revoked, "token_ids": ids }))
+}
+
+fn token_ids(input: &Map<String, Value>) -> Result<Vec<u64>, ActionError> {
+    let array = input
+        .get("token_ids")
+        .and_then(Value::as_array)
+        .ok_or_else(|| ActionError::bad_request("`token_ids` must be an array of ids"))?;
+    if array.is_empty() {
+        return Err(ActionError::bad_request("select at least one token"));
+    }
+    if array.len() > 100 {
+        return Err(ActionError::bad_request("at most 100 tokens per call"));
+    }
+    let mut ids = array
+        .iter()
+        .map(|value| {
+            value
+                .as_u64()
+                .ok_or_else(|| ActionError::bad_request("token ids must be integers"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    ids.sort_unstable();
+    ids.dedup();
+    Ok(ids)
 }
 
 fn subscription_json(subscription: &Subscription, control_version: i64) -> Value {

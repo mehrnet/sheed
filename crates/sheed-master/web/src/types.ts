@@ -5,6 +5,19 @@ export interface Principal {
   permissions: string[];
 }
 
+export interface ApiTokenSummary {
+  token_id: number;
+  name: string;
+  created_at: number;
+  last_used_at: number | null;
+  revoked: boolean;
+}
+
+export interface AccountSettingsData {
+  password_changed_at: number | null;
+  tokens: ApiTokenSummary[];
+}
+
 export type FieldKind = "string" | "text" | "secret" | "integer" | "boolean" | "select" | "json";
 export type DangerLevel = "normal" | "warning" | "danger";
 
