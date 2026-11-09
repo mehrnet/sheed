@@ -32,7 +32,7 @@ export function Overview(props: { refresh: number }) {
 
   return (
     <div class="stack">
-      <PageHeader title={t("overview.title")} info={t("overview.subtitle")} />
+      <PageHeader title={t("overview.title")} />
 
       <Show when={error()}>
         <ErrorPanel message={error()!} retry={() => void load()} />

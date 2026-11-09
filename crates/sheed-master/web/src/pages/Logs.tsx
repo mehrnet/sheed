@@ -371,7 +371,7 @@ export function Logs(props: { manifest: Manifest; refresh: number; active: boole
 
   return (
     <div class="stack">
-      <PageHeader title={t("nav.logs")} info={t("logs.subtitle")}>
+      <PageHeader title={t("nav.logs")}>
         <Show when={selectedIds().size > 0}>
           <button class="secondary compact" onClick={() => void exportSelected()}>
             <Icon name="download" size={15} /> {t("logs.exportSelected", { count: String(selectedIds().size) })}

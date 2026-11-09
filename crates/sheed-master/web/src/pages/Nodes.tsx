@@ -82,7 +82,7 @@ export function Nodes(props: { manifest: Manifest; refresh: number }) {
 
   return (
     <div class="stack">
-      <PageHeader title={t("nav.nodes")} info={t("nodes.subtitle")}>
+      <PageHeader title={t("nav.nodes")}>
         <Show when={provisionAction()}>
           {(action) => (
             <button class="primary" onClick={() => openAction(action())}>

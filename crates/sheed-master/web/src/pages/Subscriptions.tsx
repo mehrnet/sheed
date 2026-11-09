@@ -7,6 +7,7 @@ import { ActionModal } from "../components/ActionModal";
 import { SubscriptionModal } from "../components/SubscriptionModal";
 import { ErrorPanel, Loading, bytes, centi, relative } from "../components/ui";
 import { PageHeader } from "../components/PageHeader";
+import { InfoHint } from "../components/InfoHint";
 import { num, t, tOr } from "../i18n";
 
 const BATCH_BUTTONS: Array<{ id: string; icon: string; label: string }> = [
@@ -265,10 +266,7 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
 
   return (
     <div class="stack">
-      <PageHeader
-        title={t("subscriptions.title")}
-        info={t("subscriptions.subtitle")}
-      >
+      <PageHeader title={t("subscriptions.title")}>
         <Show when={createAction()}>
           {(action) => (
             <button class="primary" onClick={() => openAction(action())}>
@@ -376,7 +374,16 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
                   <th class="numeric">{t("subscriptions.colBalance")}</th>
                   <th>{t("subscriptions.colActivePackage")}</th>
                   <th class="numeric">{t("subscriptions.colRemaining")}</th>
-                  <th class="numeric">{t("subscriptions.colPackages")}</th>
+                  <th class="numeric">
+                    <span class="th-with-info">
+                      {t("subscriptions.colPackages")}
+                      <InfoHint
+                        title={t("packages.infoTitle")}
+                        info={t("packages.info")}
+                        class="table-info-button"
+                      />
+                    </span>
+                  </th>
                   <th>{t("subscriptions.colLastEvent")}</th>
                 </tr>
               </thead>

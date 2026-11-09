@@ -225,8 +225,12 @@ p { margin: 0; }
 }
 .page-title { display: flex; align-items: center; gap: 0.4375rem; min-width: 0; }
 .page-head h1 { margin: 0; }
-.page-info-button { width: 1.875rem; height: 1.875rem; color: var(--muted); flex: none; }
-.page-info-button:hover { color: var(--text); }
+.info-hint-button { width: 1.5rem; height: 1.5rem; color: var(--muted); flex: none; }
+.info-hint-button:hover { color: var(--text); }
+.page-info-button { width: 1.875rem; height: 1.875rem; }
+.table-info-button { width: 1.125rem; height: 1.125rem; }
+.table-info-button svg { width: 0.875rem; height: 0.875rem; }
+.th-with-info, .title-with-info { display: inline-flex; align-items: center; gap: 0.25rem; }
 .status-dot { width: 0.4375rem; height: 0.4375rem; border-radius: 50%; background: currentColor; box-shadow: 0 0 0 0.25rem rgba(74,222,128,.12); }
 
 /* cards */
@@ -1572,12 +1576,10 @@ body.modal-open .toast { bottom: auto; top: 1rem; }
 .notification-bell { position: relative; }
 .bell-trigger { position: relative; }
 .bell-trigger.active { background: var(--panel-2); color: var(--text); border-color: var(--line); }
-.bell-badge {
-  position: absolute; top: 0.125rem; inset-inline-end: 0.125rem;
-  min-width: 1rem; height: 1rem; padding: 0 0.25rem;
-  display: grid; place-items: center; border-radius: 62.4375rem;
-  background: var(--danger); color: #fff; font-size: 0.5625rem; font-weight: 700;
-  box-shadow: 0 0 0 0.125rem var(--panel-solid);
+.bell-dot {
+  position: absolute; top: 0.375rem; inset-inline-end: 0.375rem;
+  width: 0.4375rem; height: 0.4375rem; border-radius: 50%;
+  background: var(--danger); box-shadow: 0 0 0 0.125rem var(--panel-solid);
 }
 .notification-dropdown {
   position: absolute; inset-inline-end: 0; top: calc(100% + 0.5625rem); z-index: 55;

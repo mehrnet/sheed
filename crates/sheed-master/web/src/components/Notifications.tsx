@@ -148,7 +148,7 @@ export function NotificationBell(props: { manifest: Manifest; refresh: number })
       >
         <Icon name="bell" size={19} />
         <Show when={unread() > 0}>
-          <span class="bell-badge">{unread() > 99 ? "99+" : unread()}</span>
+          <span class="bell-dot" aria-hidden="true" />
         </Show>
       </button>
 

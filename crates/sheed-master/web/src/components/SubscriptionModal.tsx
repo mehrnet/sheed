@@ -12,6 +12,7 @@ import type {
 import { Icon, actionIcon } from "./Icon";
 import { ActionModal } from "./ActionModal";
 import { Menu } from "./Menu";
+import { InfoHint } from "./InfoHint";
 import { ErrorPanel, Loading, bytes, centi } from "./ui";
 import { JsonView } from "./JsonView";
 import { dateTime, num, t, tOr } from "../i18n";
@@ -375,7 +376,14 @@ export function SubscriptionModal(props: {
               <section class="packages-section">
                 <div class="packages-head">
                   <div>
-                    <h3>{t("subscription.packages")}</h3>
+                    <h3 class="title-with-info">
+                      {t("subscription.packages")}
+                      <InfoHint
+                        title={t("packages.infoTitle")}
+                        info={t("packages.info")}
+                        class="table-info-button"
+                      />
+                    </h3>
                     <p class="muted">{num(detail().snapshot.packages.length)} {t("common.packages")}</p>
                   </div>
                   <Menu label={t("subscription.addPackage")} icon="plus" title={t("subscription.addPackage")}>
