@@ -371,9 +371,36 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
                     />
                   </th>
                   <th>{t("subscriptions.colSubscription")}</th>
-                  <th class="numeric">{t("subscriptions.colBalance")}</th>
-                  <th>{t("subscriptions.colActivePackage")}</th>
-                  <th class="numeric">{t("subscriptions.colRemaining")}</th>
+                  <th class="numeric">
+                    <span class="th-with-info">
+                      {t("subscriptions.colBalance")}
+                      <InfoHint
+                        title={t("balance.infoTitle")}
+                        info={t("balance.info")}
+                        class="table-info-button"
+                      />
+                    </span>
+                  </th>
+                  <th>
+                    <span class="th-with-info">
+                      {t("subscriptions.colActivePackage")}
+                      <InfoHint
+                        title={t("activePackage.infoTitle")}
+                        info={t("activePackage.info")}
+                        class="table-info-button"
+                      />
+                    </span>
+                  </th>
+                  <th class="numeric">
+                    <span class="th-with-info">
+                      {t("subscriptions.colRemaining")}
+                      <InfoHint
+                        title={t("remaining.infoTitle")}
+                        info={t("remaining.info")}
+                        class="table-info-button"
+                      />
+                    </span>
+                  </th>
                   <th class="numeric">
                     <span class="th-with-info">
                       {t("subscriptions.colPackages")}

@@ -248,7 +248,14 @@ export function SubscriptionModal(props: {
                       </button>
                     </Menu>
                   </div>
-                  <div class="stat-label">{t("subscription.balance")}</div>
+                  <div class="stat-label title-with-info">
+                    {t("subscription.balance")}
+                    <InfoHint
+                      title={t("balance.infoTitle")}
+                      info={t("balance.info")}
+                      class="table-info-button"
+                    />
+                  </div>
                   <div class="detail-stat-value">
                     {centi(detail().summary.balance_centi)}
                     <span class="currency">{t("subscription.currency")}</span>
@@ -258,7 +265,14 @@ export function SubscriptionModal(props: {
 
                 <div class="detail-stat">
                   <span class="detail-stat-icon"><Icon name="activity" size={18} /></span>
-                  <div class="stat-label">{t("subscription.remaining")}</div>
+                  <div class="stat-label title-with-info">
+                    {t("subscription.remaining")}
+                    <InfoHint
+                      title={t("remaining.infoTitle")}
+                      info={t("remaining.info")}
+                      class="table-info-button"
+                    />
+                  </div>
                   <div class="detail-stat-value">{bytes(detail().summary.remaining_bytes)}</div>
                   <div class="stat-detail">{num(detail().summary.packages)} {t("subscription.remainingUnit")}</div>
                 </div>
@@ -290,7 +304,14 @@ export function SubscriptionModal(props: {
                       </button>
                     </Menu>
                   </div>
-                  <div class="stat-label">{t("subscription.activeDevices")}</div>
+                  <div class="stat-label title-with-info">
+                    {t("subscription.activeDevices")}
+                    <InfoHint
+                      title={t("devices.infoTitle")}
+                      info={t("devices.info")}
+                      class="table-info-button"
+                    />
+                  </div>
                   <div class="detail-stat-value">{num(detail().snapshot.active_devices)}</div>
                   <div class="stat-detail">{t("subscription.deviceLimit")}: {detail().snapshot.packages.find((pkg) => !pkg.burned && !pkg.exhausted)?.terms.device_limit || t("subscription.unlimited")}</div>
                 </div>
@@ -306,7 +327,14 @@ export function SubscriptionModal(props: {
               <section class="assignment-card">
                 <div class="assignment-head">
                   <div>
-                    <h3>{t("subscription.assignedNodes")}</h3>
+                    <h3 class="title-with-info">
+                      {t("subscription.assignedNodes")}
+                      <InfoHint
+                        title={t("assignment.infoTitle")}
+                        info={t("assignment.info")}
+                        class="table-info-button"
+                      />
+                    </h3>
                     <p class="muted">
                       <Show
                         when={pendingJob()}
