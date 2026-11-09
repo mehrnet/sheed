@@ -1,6 +1,5 @@
 import { Show, onCleanup, onMount } from "solid-js";
 import type { Confirm } from "../types";
-import type { RealtimeMode } from "../realtime";
 import { Icon } from "./Icon";
 import { num, t } from "../i18n";
 import { isTopModal, modalDepth, newModalId, registerModal } from "../modalStack";
@@ -54,24 +53,6 @@ export function EmptyState(props: { icon?: string; title: string; body: string; 
         <button class="primary" onClick={() => props.action?.()}>{props.actionLabel ?? t("empty.continue")}</button>
       </Show>
     </div>
-  );
-}
-
-export function ConnectionBadge(props: { mode: RealtimeMode }) {
-  const label = () => {
-    switch (props.mode) {
-      case "live": return t("connection.live");
-      case "polling": return t("connection.polling");
-      case "connecting": return t("connection.connecting");
-      default: return t("connection.offline");
-    }
-  };
-  const icon = () => (props.mode === "offline" ? "wifi-off" : "wifi");
-  return (
-    <span class={`connection-badge connection-${props.mode}`} title={`Realtime transport: ${props.mode}`}>
-      <Icon name={icon()} size={14} />
-      {label()}
-    </span>
   );
 }
 

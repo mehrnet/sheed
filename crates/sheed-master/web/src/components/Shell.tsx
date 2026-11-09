@@ -9,9 +9,7 @@ import {
   type JSX,
 } from "solid-js";
 import type { Manifest, NavItem } from "../types";
-import type { RealtimeMode } from "../realtime";
 import { path, navigate } from "../router";
-import { ConnectionBadge } from "./ui";
 import { Icon } from "./Icon";
 import { BrandMark } from "./BrandMark";
 import { AccountMenu } from "./AccountMenu";
@@ -21,7 +19,6 @@ import { t, tOr } from "../i18n";
 
 export function Shell(props: {
   manifest: Manifest;
-  mode: RealtimeMode;
   title: string;
   onLogout: () => void;
   refresh: number;
@@ -122,7 +119,6 @@ export function Shell(props: {
         />
 
         <div class="header-actions" ref={actions}>
-          <ConnectionBadge mode={props.mode} />
           <NotificationBell manifest={props.manifest} refresh={props.refresh} />
           <AccountMenu principal={props.manifest.principal} manifest={props.manifest} onLogout={props.onLogout} />
         </div>

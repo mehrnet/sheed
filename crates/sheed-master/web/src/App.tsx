@@ -1,9 +1,11 @@
 import { createEffect, createSignal, onCleanup, onMount, Show, Switch, Match } from "solid-js";
 import { ApiError, errorMessage, fetchManifest, getToken, setToken, setupStatus } from "./api";
 import { initRouter, matchRoute, path } from "./router";
-import { RealtimeClient, type RealtimeMode } from "./realtime";
+import { RealtimeClient } from "./realtime";
+import { connectionStatus, initNetworkMonitoring } from "./network";
 import type { Manifest } from "./types";
 import { Shell } from "./components/Shell";
+import { ConnectionStatus } from "./components/ConnectionStatus";
 import { Icon } from "./components/Icon";
 import { IconSprite } from "./components/IconSprite";
 import { BrandMark } from "./components/BrandMark";
@@ -25,7 +27,6 @@ export default function App() {
   const [view, setView] = createSignal<View>("boot");
   const [manifest, setManifest] = createSignal<Manifest | null>(null);
   const [bootError, setBootError] = createSignal<string | null>(null);
-  const [mode, setMode] = createSignal<RealtimeMode>("connecting");
   const [refreshTick, setRefreshTick] = createSignal(0);
 
   async function loadManifest() {
@@ -45,6 +46,7 @@ export default function App() {
   }
 
   onMount(() => {
+    initNetworkMonitoring();
     const stopRouter = initRouter();
     onCleanup(stopRouter);
     void (async () => {
@@ -80,7 +82,7 @@ export default function App() {
     if (view() !== "app" || !manifest()) return;
     const client = new RealtimeClient({
       onEvent: acceptEvent,
-      onStatus: setMode,
+      onStatus: () => {},
       onAuthError: logout,
     });
     client.start();
@@ -99,8 +101,12 @@ export default function App() {
   };
 
   return (
-    <>
+    <div
+      class="app-frame"
+      classList={{ "connection-line-open": connectionStatus() !== "online" }}
+    >
       <IconSprite />
+      <ConnectionStatus />
       <Switch>
         <Match when={view() === "boot"}>
           <div class="boot-screen">
@@ -140,7 +146,6 @@ export default function App() {
           {(loaded) => (
             <Shell
               manifest={loaded()}
-              mode={mode()}
               title={title()}
               onLogout={logout}
               refresh={refreshTick()}
@@ -174,7 +179,7 @@ export default function App() {
       </Switch>
 
       <ToastHost />
-    </>
+    </div>
   );
 }
 

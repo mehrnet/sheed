@@ -1,4 +1,5 @@
 import type { Manifest, SubscriptionPage, SubscriptionSummary } from "./types";
+import { beginRequest, endRequest } from "./network";
 
 const TOKEN_KEY = "sheed_token";
 
@@ -35,33 +36,41 @@ async function request<T>(
   const token = getToken();
   if (authenticated && token) headers.set("Authorization", `Bearer ${token}`);
 
-  let response: Response;
+  beginRequest();
+  let reachable: boolean | null = false;
   try {
-    response = await fetch(path, { ...options, headers });
-  } catch (error) {
-    throw new ApiError(
-      error instanceof Error && error.message ? `network error: ${error.message}` : "network error",
-      0,
-    );
-  }
-
-  let body: unknown = null;
-  const text = await response.text();
-  if (text) {
+    let response: Response;
     try {
-      body = JSON.parse(text);
-    } catch {
-      body = text;
+      response = await fetch(path, { ...options, headers });
+      reachable = true;
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "AbortError") reachable = null;
+      throw new ApiError(
+        error instanceof Error && error.message ? `network error: ${error.message}` : "network error",
+        0,
+      );
     }
-  }
 
-  if (!response.ok) {
-    const envelope = body as { error?: { code?: string; message?: string } } | null;
-    const message = envelope?.error?.message ?? `HTTP ${response.status}`;
-    if (response.status === 401 && authenticated) setToken(null);
-    throw new ApiError(message, response.status, envelope?.error?.code);
+    let body: unknown = null;
+    const text = await response.text();
+    if (text) {
+      try {
+        body = JSON.parse(text);
+      } catch {
+        body = text;
+      }
+    }
+
+    if (!response.ok) {
+      const envelope = body as { error?: { code?: string; message?: string } } | null;
+      const message = envelope?.error?.message ?? `HTTP ${response.status}`;
+      if (response.status === 401 && authenticated) setToken(null);
+      throw new ApiError(message, response.status, envelope?.error?.code);
+    }
+    return body as T;
+  } finally {
+    endRequest(reachable);
   }
-  return body as T;
 }
 
 export async function setupStatus(): Promise<{ needs_setup: boolean }> {
