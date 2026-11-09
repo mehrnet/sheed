@@ -480,6 +480,21 @@ async fn owner_login_and_api_tokens(pool: sqlx::PgPool) {
     assert_eq!(principal.user_id, owner.user_id);
     assert_eq!(principal.role, "owner");
 
+    let session = store
+        .create_panel_session(owner.user_id, "login", NOW)
+        .await
+        .unwrap();
+    assert!(
+        store
+            .authenticate_api_token(&session)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let listed = store.list_api_tokens(owner.user_id).await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].name, "cli");
+
     assert!(store.revoke_api_token(&token).await.unwrap());
     assert!(
         store

@@ -660,7 +660,7 @@ impl PgStore {
         let rows = sqlx::query(
             "SELECT id, name, created_at, last_used_at, revoked
              FROM api_tokens
-             WHERE user_id = $1
+             WHERE user_id = $1 AND kind = 'api'
              ORDER BY revoked, created_at DESC, id DESC",
         )
         .bind(id_i64(user_id)?)
@@ -697,7 +697,7 @@ impl PgStore {
         let result = sqlx::query(
             "UPDATE api_tokens
              SET revoked = TRUE
-             WHERE user_id = $1 AND id = ANY($2) AND revoked = FALSE",
+             WHERE user_id = $1 AND id = ANY($2) AND revoked = FALSE AND kind = 'api'",
         )
         .bind(id_i64(user_id)?)
         .bind(&ids)
@@ -707,12 +707,34 @@ impl PgStore {
     }
 
     /// Create a bearer token. The raw value is returned once; only its hash is
-    /// stored.
+    /// stored. These tokens are shown in account settings and are separate
+    /// from browser login sessions.
     pub async fn create_api_token(
         &self,
         user_id: u64,
         name: &str,
         now: u64,
+    ) -> Result<String, StoreError> {
+        self.insert_token(user_id, name, now, "api").await
+    }
+
+    /// Create a token for a browser login session. It authenticates exactly
+    /// like an API token, but is hidden from the API-token management UI.
+    pub async fn create_panel_session(
+        &self,
+        user_id: u64,
+        name: &str,
+        now: u64,
+    ) -> Result<String, StoreError> {
+        self.insert_token(user_id, name, now, "session").await
+    }
+
+    async fn insert_token(
+        &self,
+        user_id: u64,
+        name: &str,
+        now: u64,
+        kind: &str,
     ) -> Result<String, StoreError> {
         use rand::RngCore;
         let mut bytes = [0u8; 32];
@@ -720,12 +742,13 @@ impl PgStore {
         let token = hex::encode(bytes);
         let hash = sha256(token.as_bytes());
         sqlx::query(
-            "INSERT INTO api_tokens (user_id, token_hash, name, created_at)
-             VALUES ($1, $2, $3, $4)",
+            "INSERT INTO api_tokens (user_id, token_hash, name, kind, created_at)
+             VALUES ($1, $2, $3, $4, $5)",
         )
         .bind(id_i64(user_id)?)
         .bind(&hash[..])
         .bind(name)
+        .bind(kind)
         .bind(now_i64(now)?)
         .execute(&self.pool)
         .await?;

@@ -462,7 +462,7 @@ async fn login(
     };
     let token = state
         .store
-        .create_api_token(owner.user_id, "login", now_secs())
+        .create_panel_session(owner.user_id, "login", now_secs())
         .await
         .map_err(store_failure)?;
     Metrics::inc(&state.metrics.logins);

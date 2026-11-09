@@ -681,6 +681,13 @@ async fn login_bearer_and_auth_errors(pool: sqlx::PgPool) {
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(body(response).await["username"], "root");
 
+    // A browser login token authenticates, but it is a session rather than
+    // an API token and must not appear in the account settings list.
+    let (status, settings) = action(&app, &token, "account.settings.get", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{settings}");
+    let tokens = settings["tokens"].as_array().unwrap();
+    assert!(tokens.iter().all(|item| item["name"] != "login"));
+
     let (status, value) = action(
         &app,
         &token,
