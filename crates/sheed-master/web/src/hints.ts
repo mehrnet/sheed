@@ -256,3 +256,27 @@ export function packageActionsHintDetails(): HintDetails {
     note: t("packageActions.doc.note"),
   };
 }
+
+export function userTableHintDetails(): HintDetails {
+  return {
+    sections: [
+      {
+        title: t("balance.infoTitle"),
+        body: t("balance.info"),
+      },
+      {
+        title: t("activePackage.infoTitle"),
+        body: t("activePackage.info"),
+      },
+      {
+        title: t("remaining.infoTitle"),
+        body: t("remaining.info"),
+      },
+      {
+        title: t("packages.infoTitle"),
+        body: t("packages.info"),
+      },
+    ],
+    note: t("packages.doc.note"),
+  };
+}

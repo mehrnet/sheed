@@ -230,7 +230,7 @@ p { margin: 0; }
 .page-info-button { width: 1.875rem; height: 1.875rem; }
 .table-info-button { width: 1.125rem; height: 1.125rem; }
 .table-info-button svg { width: 0.875rem; height: 0.875rem; }
-.th-with-info, .title-with-info { display: inline-flex; align-items: center; gap: 0.25rem; }
+.title-with-info { display: inline-flex; align-items: center; gap: 0.25rem; }
 .status-dot { width: 0.4375rem; height: 0.4375rem; border-radius: 50%; background: currentColor; box-shadow: 0 0 0 0.25rem rgba(74,222,128,.12); }
 
 /* cards */

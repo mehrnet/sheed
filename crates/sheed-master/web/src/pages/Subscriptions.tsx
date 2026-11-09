@@ -7,8 +7,7 @@ import { ActionModal } from "../components/ActionModal";
 import { SubscriptionModal } from "../components/SubscriptionModal";
 import { ErrorPanel, Loading, bytes, centi, relative } from "../components/ui";
 import { PageHeader } from "../components/PageHeader";
-import { InfoHint } from "../components/InfoHint";
-import { balanceHintDetails, packageHintDetails, activePackageHintDetails, remainingHintDetails } from "../hints";
+import { userTableHintDetails } from "../hints";
 import { num, t, tOr } from "../i18n";
 
 const BATCH_BUTTONS: Array<{ id: string; icon: string; label: string }> = [
@@ -267,7 +266,11 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
 
   return (
     <div class="stack">
-      <PageHeader title={t("subscriptions.title")}>
+      <PageHeader
+        title={t("subscriptions.title")}
+        info={t("subscriptions.tableInfo")}
+        details={userTableHintDetails()}
+      >
         <Show when={createAction()}>
           {(action) => (
             <button class="primary" onClick={() => openAction(action())}>
@@ -372,50 +375,10 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
                     />
                   </th>
                   <th>{t("subscriptions.colSubscription")}</th>
-                  <th class="numeric">
-                    <span class="th-with-info">
-                      {t("subscriptions.colBalance")}
-                      <InfoHint
-                        title={t("balance.infoTitle")}
-                        info={t("balance.info")}
-                        details={balanceHintDetails()}
-                        class="table-info-button"
-                      />
-                    </span>
-                  </th>
-                  <th>
-                    <span class="th-with-info">
-                      {t("subscriptions.colActivePackage")}
-                      <InfoHint
-                        title={t("activePackage.infoTitle")}
-                        info={t("activePackage.info")}
-                        details={activePackageHintDetails()}
-                        class="table-info-button"
-                      />
-                    </span>
-                  </th>
-                  <th class="numeric">
-                    <span class="th-with-info">
-                      {t("subscriptions.colRemaining")}
-                      <InfoHint
-                        title={t("remaining.infoTitle")}
-                        info={t("remaining.info")}
-                        details={remainingHintDetails()}
-                        class="table-info-button"
-                      />
-                    </span>
-                  </th>
-                  <th class="numeric">
-                    <span class="th-with-info">
-                      {t("subscriptions.colPackages")}
-                      <InfoHint
-                        title={t("packages.infoTitle")}
-                        info={t("packages.info")}
-                        details={packageHintDetails()}
-                        class="table-info-button"
-                      />
-                    </span>
-                  </th>
+                  <th class="numeric">{t("subscriptions.colBalance")}</th>
+                  <th>{t("subscriptions.colActivePackage")}</th>
+                  <th class="numeric">{t("subscriptions.colRemaining")}</th>
+                  <th class="numeric">{t("subscriptions.colPackages")}</th>
                   <th>{t("subscriptions.colLastEvent")}</th>
                 </tr>
               </thead>
