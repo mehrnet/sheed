@@ -1,7 +1,6 @@
-import { For, Show, createSignal, onCleanup, onMount } from "solid-js";
+import { Show, createSignal, onCleanup, onMount } from "solid-js";
 import type { ActionSpec } from "../types";
 import { Icon, actionIcon } from "./Icon";
-import { DangerPill } from "./ui";
 import { ActionForm } from "./ActionForm";
 import { t, tOr } from "../i18n";
 import { isTopModal, modalDepth, newModalId, registerModal } from "../modalStack";
@@ -115,15 +114,6 @@ export function ActionModal(props: {
         </header>
 
         <div class="modal-body">
-          <div class="chips">
-            <span class="chip mono">{props.action.id}</span>
-            <span class="chip">{props.action.safe ? t("action.readOnly") : t("action.mutation")}</span>
-            <For each={props.action.permissions}>
-              {(permission) => <span class="chip">{permission}</span>}
-            </For>
-            <DangerPill level={props.action.danger} />
-          </div>
-
           <ActionForm
             action={props.action}
             initial={props.initial}

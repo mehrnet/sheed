@@ -6,6 +6,7 @@ import { Menu } from "../components/Menu";
 import { ActionModal } from "../components/ActionModal";
 import { SubscriptionModal } from "../components/SubscriptionModal";
 import { ErrorPanel, Loading, bytes, centi, relative } from "../components/ui";
+import { PageHeader } from "../components/PageHeader";
 import { num, t, tOr } from "../i18n";
 
 const BATCH_BUTTONS: Array<{ id: string; icon: string; label: string }> = [
@@ -264,47 +265,43 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
 
   return (
     <div class="stack">
-      <section class="page-head">
-        <div>
-          <div class="eyebrow"><Icon name="users" size={14} /> {t("subscriptions.eyebrow")}</div>
-          <h1>{t("subscriptions.title")}</h1>
-          <p class="muted">{t("subscriptions.subtitle")}</p>
-        </div>
-        <div class="page-actions">
-          <Show when={createAction()}>
-            {(action) => (
-              <button class="primary" onClick={() => openAction(action())}>
-                <Icon name="user-plus" size={16} />
-                {tOr(`actions.${action().id}.title`, action().title)}
-              </button>
-            )}
+      <PageHeader
+        title={t("subscriptions.title")}
+        info={t("subscriptions.subtitle")}
+      >
+        <Show when={createAction()}>
+          {(action) => (
+            <button class="primary" onClick={() => openAction(action())}>
+              <Icon name="user-plus" size={16} />
+              {tOr(`actions.${action().id}.title`, action().title)}
+            </button>
+          )}
+        </Show>
+        <Menu title={t("common.moreActions")}>
+          <Show when={selectedCount() > 0}>
+            <div class="menu-label">{t("bulk.title")} ({num(selectedCount())})</div>
+            <For each={batchActions()}>
+              {(button) => (
+                <button class="menu-item" onClick={() => openBatch(button.action)}>
+                  <Icon name={button.icon} size={15} />
+                  {t(button.label)}
+                </button>
+              )}
+            </For>
+            <div class="menu-separator" />
+            <button class="menu-item" onClick={() => setSelected(new Set<number>())}>
+              <Icon name="x" size={15} /> {t("bulk.clear")}
+            </button>
+            <div class="menu-separator" />
           </Show>
-          <Menu badge={selectedCount()} title={t("common.moreActions")}>
-            <Show when={selectedCount() > 0}>
-              <div class="menu-label">{t("bulk.title")} ({num(selectedCount())})</div>
-              <For each={batchActions()}>
-                {(button) => (
-                  <button class="menu-item" onClick={() => openBatch(button.action)}>
-                    <Icon name={button.icon} size={15} />
-                    {t(button.label)}
-                  </button>
-                )}
-              </For>
-              <div class="menu-separator" />
-              <button class="menu-item" onClick={() => setSelected(new Set<number>())}>
-                <Icon name="x" size={15} /> {t("bulk.clear")}
-              </button>
-              <div class="menu-separator" />
-            </Show>
-            <button class="menu-item" onClick={toggleAll}>
-              <Icon name="check" size={15} /> {t("common.selectAllPage")}
-            </button>
-            <button class="menu-item" onClick={() => void load(cursor())}>
-              <Icon name="refresh" size={15} /> {t("common.refresh")}
-            </button>
-          </Menu>
-        </div>
-      </section>
+          <button class="menu-item" onClick={toggleAll}>
+            <Icon name="check" size={15} /> {t("common.selectAllPage")}
+          </button>
+          <button class="menu-item" onClick={() => void load(cursor())}>
+            <Icon name="refresh" size={15} /> {t("common.refresh")}
+          </button>
+        </Menu>
+      </PageHeader>
 
       <section class="toolbar card">
         <label class="search-field">

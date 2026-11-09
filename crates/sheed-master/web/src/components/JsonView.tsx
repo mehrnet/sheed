@@ -244,7 +244,7 @@ function formatValue(key: string, value: unknown) {
       );
     }
     if (key === "status") {
-      return <span class={`pill ${statusClass(value)}`}>{tOr(`jobs.${value}`, value)}</span>;
+      return <span class={`json-status ${statusClass(value)}`}>{tOr(`jobs.${value}`, value)}</span>;
     }
     if (key === "source") {
       return <span class="log-source">{tOr(`logs.source.${value}`, value)}</span>;

@@ -5,6 +5,7 @@ import { Icon } from "../components/Icon";
 import { Menu } from "../components/Menu";
 import { ActionModal } from "../components/ActionModal";
 import { ErrorPanel, Loading, relative } from "../components/ui";
+import { PageHeader } from "../components/PageHeader";
 import { dateTime, num, t, tOr } from "../i18n";
 import { showToast } from "../toast";
 
@@ -81,37 +82,30 @@ export function Nodes(props: { manifest: Manifest; refresh: number }) {
 
   return (
     <div class="stack">
-      <section class="page-head">
-        <div>
-          <div class="eyebrow"><Icon name="server" size={14} /> {t("nodes.eyebrow")}</div>
-          <h1>{t("nav.nodes")}</h1>
-          <p class="muted">{t("nodes.subtitle")}</p>
-        </div>
-        <div class="page-actions">
-          <Show when={provisionAction()}>
+      <PageHeader title={t("nav.nodes")} info={t("nodes.subtitle")}>
+        <Show when={provisionAction()}>
+          {(action) => (
+            <button class="primary" onClick={() => openAction(action())}>
+              <Icon name="server-plus" size={16} />
+              {tOr(`actions.${action().id}.title`, action().title)}
+            </button>
+          )}
+        </Show>
+        <Menu title={t("common.moreActions")}>
+          <Show when={drainAction()}>
             {(action) => (
-              <button class="primary" onClick={() => openAction(action())}>
-                <Icon name="server-plus" size={16} />
+              <button class="menu-item danger" onClick={() => openAction(action())}>
+                <Icon name="power" size={15} />
                 {tOr(`actions.${action().id}.title`, action().title)}
               </button>
             )}
           </Show>
-          <Menu title={t("common.moreActions")}>
-            <Show when={drainAction()}>
-              {(action) => (
-                <button class="menu-item danger" onClick={() => openAction(action())}>
-                  <Icon name="power" size={15} />
-                  {tOr(`actions.${action().id}.title`, action().title)}
-                </button>
-              )}
-            </Show>
-            <div class="menu-separator" />
-            <button class="menu-item" onClick={() => void load()}>
-              <Icon name="refresh" size={15} /> {t("common.refresh")}
-            </button>
-          </Menu>
-        </div>
-      </section>
+          <div class="menu-separator" />
+          <button class="menu-item" onClick={() => void load()}>
+            <Icon name="refresh" size={15} /> {t("common.refresh")}
+          </button>
+        </Menu>
+      </PageHeader>
 
       <Show when={error()}>
         <ErrorPanel message={error()!} retry={() => void load()} />

@@ -3,7 +3,6 @@ import { Icon } from "./Icon";
 import { t } from "../i18n";
 
 export function Menu(props: {
-  badge?: number;
   title?: string;
   label?: string;
   icon?: string;
@@ -43,9 +42,6 @@ export function Menu(props: {
         <Show when={props.label}>
           <span class="menu-trigger-label">{props.label}</span>
           <Icon name="chevron-down" size={14} />
-        </Show>
-        <Show when={(props.badge ?? 0) > 0}>
-          <span class="menu-badge">{props.badge}</span>
         </Show>
       </button>
       <Show when={open()}>

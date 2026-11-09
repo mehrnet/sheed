@@ -2,6 +2,7 @@ import { createSignal, Show } from "solid-js";
 import type { ActionSpec, Manifest } from "../types";
 import { Icon } from "../components/Icon";
 import { ActionModal } from "../components/ActionModal";
+import { PageHeader } from "../components/PageHeader";
 import { t, tOr } from "../i18n";
 
 export function Vouchers(props: { manifest: Manifest }) {
@@ -10,23 +11,16 @@ export function Vouchers(props: { manifest: Manifest }) {
 
   return (
     <div class="stack">
-      <section class="page-head">
-        <div>
-          <div class="eyebrow"><Icon name="ticket" size={14} /> {t("vouchers.eyebrow")}</div>
-          <h1>{t("nav.vouchers")}</h1>
-          <p class="muted">{t("vouchers.subtitle")}</p>
-        </div>
-        <div class="page-actions">
-          <Show when={redeemAction()}>
-            {(action) => (
-              <button class="primary" onClick={() => setSelectedAction(action())}>
-                <Icon name="ticket" size={16} />
-                {tOr(`actions.${action().id}.title`, action().title)}
-              </button>
-            )}
-          </Show>
-        </div>
-      </section>
+      <PageHeader title={t("nav.vouchers")} info={t("vouchers.subtitle")}>
+        <Show when={redeemAction()}>
+          {(action) => (
+            <button class="primary" onClick={() => setSelectedAction(action())}>
+              <Icon name="ticket" size={16} />
+              {tOr(`actions.${action().id}.title`, action().title)}
+            </button>
+          )}
+        </Show>
+      </PageHeader>
 
       <section class="info-grid">
         <InfoCard icon="ticket" title={t("vouchers.infoTitle")} body={t("vouchers.infoBody")} />

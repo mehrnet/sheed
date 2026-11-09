@@ -320,7 +320,7 @@ export function SubscriptionModal(props: {
                         }
                       >
                         {(jobId) => (
-                          <span class="pill warning">
+                          <span class="muted">
                             {t("subscription.assignmentPending", { id: String(jobId()) })}
                           </span>
                         )}
@@ -452,8 +452,8 @@ function PackageCard(props: { pkg: PackageSnapshot; onBurn: () => void }) {
         </span>
       </div>
       <div class="package-state">
-        <Show when={props.pkg.burned}><span class="pill danger-danger">{t("subscription.burned")}</span></Show>
-        <Show when={props.pkg.exhausted}><span class="pill">{t("subscription.exhausted")}</span></Show>
+        <Show when={props.pkg.burned}><span class="package-state-text danger">{t("subscription.burned")}</span></Show>
+        <Show when={props.pkg.exhausted}><span class="package-state-text">{t("subscription.exhausted")}</span></Show>
         <Show when={props.pkg.terms.burnable && !props.pkg.burned && !props.pkg.exhausted}>
           <Menu title={t("subscription.burn")}>
             <button class="menu-item danger" onClick={props.onBurn}>

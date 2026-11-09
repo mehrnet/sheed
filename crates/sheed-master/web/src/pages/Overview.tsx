@@ -3,6 +3,7 @@ import { errorMessage, runAction } from "../api";
 import { navigate } from "../router";
 import type { ServerStatus } from "../types";
 import { Icon } from "../components/Icon";
+import { PageHeader } from "../components/PageHeader";
 import { ErrorPanel, Loading, relative } from "../components/ui";
 import { dateTime, num, t, tOr } from "../i18n";
 
@@ -31,21 +32,7 @@ export function Overview(props: { refresh: number }) {
 
   return (
     <div class="stack">
-      <section class="hero">
-        <div>
-          <div class="eyebrow"><Icon name="activity" size={14} /> {t("overview.eyebrow")}</div>
-          <h1>{t("overview.title")}</h1>
-          <p class="muted">{t("overview.subtitle")}</p>
-        </div>
-        <Show when={data()}>
-          {(status) => (
-            <div class={`hero-status ${status().ready ? "ok" : "bad"}`}>
-              <span class="status-dot" />
-              {status().ready ? t("overview.serving") : t("overview.notReady")}
-            </div>
-          )}
-        </Show>
-      </section>
+      <PageHeader title={t("overview.title")} info={t("overview.subtitle")} />
 
       <Show when={error()}>
         <ErrorPanel message={error()!} retry={() => void load()} />
@@ -72,7 +59,6 @@ export function Overview(props: { refresh: number }) {
                     <h2>{t("overview.runtime")}</h2>
                     <p class="muted">{t("overview.runtimeSubtitle")}</p>
                   </div>
-                  <span class="pill">v{status().version}</span>
                 </div>
                 <dl class="detail-list">
                   <div><dt>{t("overview.lifecycle")}</dt><dd>{tOr(`lifecycle.${status().lifecycle.toLowerCase()}`, status().lifecycle)}</dd></div>

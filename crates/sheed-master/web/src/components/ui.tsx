@@ -56,10 +56,6 @@ export function EmptyState(props: { icon?: string; title: string; body: string; 
   );
 }
 
-export function DangerPill(props: { level: "normal" | "warning" | "danger" }) {
-  return <span class={`pill danger-${props.level}`}>{t(`danger.${props.level}`)}</span>;
-}
-
 export function ConfirmDialog(props: {
   confirm: Confirm;
   onConfirm: () => void;

@@ -4,6 +4,7 @@ import type { JournalCounts, JournalEntry, Manifest } from "../types";
 import { Icon } from "../components/Icon";
 import { LogModal } from "../components/LogModal";
 import { ErrorPanel, Loading } from "../components/ui";
+import { PageHeader } from "../components/PageHeader";
 import { dateTime, num, t, tOr } from "../i18n";
 
 const PAGE_SIZE = 100;
@@ -370,45 +371,38 @@ export function Logs(props: { manifest: Manifest; refresh: number; active: boole
 
   return (
     <div class="stack">
-      <section class="page-head">
-        <div>
-          <div class="eyebrow"><Icon name="receipt" size={14} /> {t("logs.eyebrow")}</div>
-          <h1>{t("nav.logs")}</h1>
-          <p class="muted">{t("logs.subtitle")}</p>
-        </div>
-        <div class="page-actions">
-          <Show when={selectedIds().size > 0}>
-            <button class="secondary compact" onClick={() => void exportSelected()}>
-              <Icon name="download" size={15} /> {t("logs.exportSelected", { count: String(selectedIds().size) })}
-            </button>
-          </Show>
-          <button class="secondary compact" onClick={() => setPaused(!paused())}>
-            <Icon name={paused() ? "play" : "pause"} size={15} /> {paused() ? t("logs.resume") : t("logs.pause")}
+      <PageHeader title={t("nav.logs")} info={t("logs.subtitle")}>
+        <Show when={selectedIds().size > 0}>
+          <button class="secondary compact" onClick={() => void exportSelected()}>
+            <Icon name="download" size={15} /> {t("logs.exportSelected", { count: String(selectedIds().size) })}
           </button>
-          <label class="page-size log-verify-toggle">
-            <input
-              type="checkbox"
-              checked={verifyArchive()}
-              onChange={(event) => setVerifyArchive(event.currentTarget.checked)}
-            />
-            {t("logs.includeArchive")}
-          </label>
-          <button class="secondary compact" onClick={() => void verifyChain()}>
-            <Icon name="shield" size={15} /> {t("logs.verify")}
-          </button>
-          <button class="secondary compact" onClick={() => void exportJournal()}>
-            <Icon name="download" size={15} /> {t("logs.export")}
-          </button>
-          <button
-            class="icon-button"
-            onClick={() => void load()}
-            title={t("common.refresh")}
-            aria-label={t("common.refresh")}
-          >
-            <Icon name="refresh" size={17} />
-          </button>
-        </div>
-      </section>
+        </Show>
+        <button class="secondary compact" onClick={() => setPaused(!paused())}>
+          <Icon name={paused() ? "play" : "pause"} size={15} /> {paused() ? t("logs.resume") : t("logs.pause")}
+        </button>
+        <label class="page-size log-verify-toggle">
+          <input
+            type="checkbox"
+            checked={verifyArchive()}
+            onChange={(event) => setVerifyArchive(event.currentTarget.checked)}
+          />
+          {t("logs.includeArchive")}
+        </label>
+        <button class="secondary compact" onClick={() => void verifyChain()}>
+          <Icon name="shield" size={15} /> {t("logs.verify")}
+        </button>
+        <button class="secondary compact" onClick={() => void exportJournal()}>
+          <Icon name="download" size={15} /> {t("logs.export")}
+        </button>
+        <button
+          class="icon-button"
+          onClick={() => void load()}
+          title={t("common.refresh")}
+          aria-label={t("common.refresh")}
+        >
+          <Icon name="refresh" size={17} />
+        </button>
+      </PageHeader>
 
       <section class="log-filter-bar">
         <label class="page-size">

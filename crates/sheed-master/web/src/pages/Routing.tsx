@@ -3,6 +3,7 @@ import { errorMessage, runAction } from "../api";
 import { FlowGraph, type FlowEdge, type FlowNode } from "../components/FlowGraph";
 import { Icon } from "../components/Icon";
 import { ErrorPanel, Loading } from "../components/ui";
+import { PageHeader } from "../components/PageHeader";
 import { num, t } from "../i18n";
 
 interface RoutingGraph {
@@ -45,23 +46,16 @@ export function Routing(props: { refresh: number }) {
 
   return (
     <div class="stack">
-      <section class="page-head">
-        <div>
-          <div class="eyebrow"><Icon name="route" size={14} /> {t("routing.eyebrow")}</div>
-          <h1>{t("nav.routing")}</h1>
-          <p class="muted">{t("routing.subtitle")}</p>
-        </div>
-        <div class="page-actions">
-          <button
-            class="icon-button"
-            onClick={() => void load()}
-            title={t("common.refresh")}
-            aria-label={t("common.refresh")}
-          >
-            <Icon name="refresh" size={17} />
-          </button>
-        </div>
-      </section>
+      <PageHeader title={t("nav.routing")} info={t("routing.subtitle")}>
+        <button
+          class="icon-button"
+          onClick={() => void load()}
+          title={t("common.refresh")}
+          aria-label={t("common.refresh")}
+        >
+          <Icon name="refresh" size={17} />
+        </button>
+      </PageHeader>
 
       <Show when={error()}>
         <ErrorPanel message={error()!} retry={() => void load()} />

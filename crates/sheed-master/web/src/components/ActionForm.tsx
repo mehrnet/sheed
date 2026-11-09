@@ -247,7 +247,7 @@ export function ActionForm(props: {
           {(current) => (
             <div class="preview-panel">
               <div class="preview-head">
-                <span class="pill preview"><Icon name="eye" size={13} /> {t("preview.title")}</span>
+                <span class="preview-title"><Icon name="eye" size={13} /> {t("preview.title")}</span>
                 <strong>{current().summary}</strong>
               </div>
               <p class="muted">{current().description}</p>

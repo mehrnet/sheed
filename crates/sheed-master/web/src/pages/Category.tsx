@@ -4,6 +4,7 @@ import type { ActionSpec, Manifest } from "../types";
 import { Icon, actionIcon } from "../components/Icon";
 import { Menu } from "../components/Menu";
 import { ActionModal } from "../components/ActionModal";
+import { PageHeader } from "../components/PageHeader";
 import { t, tOr } from "../i18n";
 
 export function Category(props: { category: string; manifest: Manifest }) {
@@ -27,35 +28,31 @@ export function Category(props: { category: string; manifest: Manifest }) {
     >
       {(item) => (
         <div class="stack">
-          <section class="page-head">
-            <div>
-              <div class="eyebrow"><Icon name={item().icon} size={14} /> {t("category.eyebrow")}</div>
-              <h1>{tOr(`nav.${item().id}`, item().label)}</h1>
-              <p class="muted">{categoryBlurb(item().id)}</p>
-            </div>
-            <div class="page-actions">
-              <Show when={primary()}>
-                {(action) => (
-                  <button class="primary" onClick={() => setSelectedAction(action())}>
-                    <Icon name={actionIcon(action().id)} size={16} />
-                    {tOr(`actions.${action().id}.title`, action().title)}
-                  </button>
-                )}
-              </Show>
-              <Show when={rest().length > 0}>
-                <Menu title={t("common.moreActions")}>
-                  <For each={rest()}>
-                    {(action) => (
-                      <button class="menu-item" onClick={() => setSelectedAction(action)}>
-                        <Icon name={actionIcon(action.id)} size={15} />
-                        {tOr(`actions.${action.id}.title`, action.title)}
-                      </button>
-                    )}
-                  </For>
-                </Menu>
-              </Show>
-            </div>
-          </section>
+          <PageHeader
+            title={tOr(`nav.${item().id}`, item().label)}
+            info={categoryBlurb(item().id)}
+          >
+            <Show when={primary()}>
+              {(action) => (
+                <button class="primary" onClick={() => setSelectedAction(action())}>
+                  <Icon name={actionIcon(action().id)} size={16} />
+                  {tOr(`actions.${action().id}.title`, action().title)}
+                </button>
+              )}
+            </Show>
+            <Show when={rest().length > 0}>
+              <Menu title={t("common.moreActions")}>
+                <For each={rest()}>
+                  {(action) => (
+                    <button class="menu-item" onClick={() => setSelectedAction(action)}>
+                      <Icon name={actionIcon(action.id)} size={15} />
+                      {tOr(`actions.${action.id}.title`, action.title)}
+                    </button>
+                  )}
+                </For>
+              </Menu>
+            </Show>
+          </PageHeader>
 
           <Show
             when={actions().length > 0}
