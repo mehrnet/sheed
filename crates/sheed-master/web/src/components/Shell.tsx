@@ -89,17 +89,36 @@ export function Shell(props: {
   });
 
   // The page wrapper stays mounted across routes, so restart its enter
-  // animation on every path change. Removing the class, forcing a reflow,
-  // then adding it back retriggers the CSS animation without remounting.
+  // animation on path changes. Rapid tab switching must not keep resetting
+  // opacity to zero, though: while navigations keep arriving inside the
+  // cooldown window, leave the page alone instead of replaying from scratch.
+  // That makes a fast back-and-forth settle instantly rather than strobing.
+  const PAGE_ENTER_COOLDOWN_MS = 500;
+  let lastNavigationAt = 0;
+
+  function replayPageEnter() {
+    if (!page) return;
+    const now = performance.now();
+    const sinceLast = now - lastNavigationAt;
+    lastNavigationAt = now;
+    const animating = page.getAnimations().some((animation) => {
+      const effect = animation.effect as KeyframeEffect | null;
+      return (
+        animation.playState === "running" &&
+        effect !== null &&
+        effect.target === page
+      );
+    });
+    if (animating || sinceLast < PAGE_ENTER_COOLDOWN_MS) return;
+    page.classList.remove("page-enter");
+    void page.offsetWidth;
+    page.classList.add("page-enter");
+  }
+
   createEffect(
     on(
       path,
-      () => {
-        if (!page) return;
-        page.classList.remove("page-enter");
-        void page.offsetWidth;
-        page.classList.add("page-enter");
-      },
+      () => replayPageEnter(),
       { defer: true },
     ),
   );
