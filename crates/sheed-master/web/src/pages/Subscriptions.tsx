@@ -8,6 +8,7 @@ import { SubscriptionModal } from "../components/SubscriptionModal";
 import { ErrorPanel, Loading, bytes, centi, relative } from "../components/ui";
 import { PageHeader } from "../components/PageHeader";
 import { InfoHint } from "../components/InfoHint";
+import { balanceHintDetails, packageHintDetails } from "../hints";
 import { num, t, tOr } from "../i18n";
 
 const BATCH_BUTTONS: Array<{ id: string; icon: string; label: string }> = [
@@ -377,6 +378,7 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
                       <InfoHint
                         title={t("balance.infoTitle")}
                         info={t("balance.info")}
+                        details={balanceHintDetails()}
                         class="table-info-button"
                       />
                     </span>
@@ -407,6 +409,7 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
                       <InfoHint
                         title={t("packages.infoTitle")}
                         info={t("packages.info")}
+                        details={packageHintDetails()}
                         class="table-info-button"
                       />
                     </span>

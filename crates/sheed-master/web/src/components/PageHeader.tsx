@@ -1,9 +1,10 @@
 import { Show, type JSX } from "solid-js";
-import { InfoHint } from "./InfoHint";
+import { InfoHint, type HintDetails } from "./InfoHint";
 
 export function PageHeader(props: {
   title: string;
   info?: string;
+  details?: HintDetails;
   children?: JSX.Element;
 }) {
   return (
@@ -12,7 +13,12 @@ export function PageHeader(props: {
         <h1>{props.title}</h1>
         <Show when={props.info}>
           {(info) => (
-            <InfoHint title={props.title} info={info()} class="page-info-button" />
+            <InfoHint
+              title={props.title}
+              info={info()}
+              details={props.details}
+              class="page-info-button"
+            />
           )}
         </Show>
       </div>

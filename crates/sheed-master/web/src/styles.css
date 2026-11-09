@@ -867,6 +867,37 @@ body.modal-open { overflow: hidden; }
   from { opacity: 0; transform: translateY(-0.125rem); }
   to { opacity: 1; transform: none; }
 }
+.hint-learn-more {
+  display: inline-flex; align-items: center; gap: 0.25rem; margin-top: 0.5rem;
+  padding: 0; border: 0; background: transparent; color: var(--accent);
+  font-size: 0.7188rem; font-weight: 650;
+}
+.hint-learn-more:hover { color: var(--accent-2); }
+.hint-doc-modal { width: min(42rem, 100%); }
+.hint-doc-body { display: flex; flex-direction: column; gap: 0.25rem; }
+.hint-doc-summary { color: var(--text); font-size: 0.8125rem; line-height: 1.6; }
+.hint-doc-section h3 { margin: 0.875rem 0 0.25rem; font-size: 0.8125rem; }
+.hint-doc-section p { color: var(--muted); font-size: 0.75rem; line-height: 1.6; }
+.hint-doc-section ul { margin: 0.25rem 0 0; padding-inline-start: 1.125rem; color: var(--muted); font-size: 0.75rem; line-height: 1.6; }
+.hint-flow { display: flex; flex-wrap: wrap; align-items: center; gap: 0.375rem; margin-top: 0.5rem; }
+.hint-flow-step {
+  padding: 0.375rem 0.5625rem; border: 0.0625rem solid var(--line); border-radius: 0.5rem;
+  background: var(--panel-2); font-size: 0.6875rem; font-weight: 650;
+}
+.hint-flow-arrow { display: inline-flex; color: var(--faint); }
+.hint-example {
+  margin-top: 0.875rem; padding: 0.6875rem 0.75rem; border: 0.0625rem solid var(--line);
+  border-radius: 0.625rem; background: var(--bg-soft);
+}
+.hint-example h4 { margin: 0 0 0.25rem; font-size: 0.75rem; }
+.hint-example p { color: var(--muted); font-size: 0.75rem; line-height: 1.55; }
+.hint-example code { display: block; margin-top: 0.4375rem; color: var(--text); font: 0.6875rem/1.5 var(--mono); white-space: pre-wrap; }
+.hint-note {
+  display: flex; align-items: flex-start; gap: 0.5rem; margin-top: 0.875rem;
+  padding: 0.625rem 0.6875rem; border-radius: 0.625rem; background: var(--accent-soft);
+  color: var(--muted); font-size: 0.7188rem; line-height: 1.5;
+}
+.hint-note svg { color: var(--accent); flex: none; margin-top: 0.0625rem; }
 .log-modal { width: min(72rem, 100%); }
 .modal-bar {
   display: flex; align-items: center; gap: 0.75rem;

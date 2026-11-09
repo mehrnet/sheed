@@ -5,6 +5,7 @@ import { Icon } from "../components/Icon";
 import { LogModal } from "../components/LogModal";
 import { ErrorPanel, Loading } from "../components/ui";
 import { PageHeader } from "../components/PageHeader";
+import { logsHintDetails } from "../hints";
 import { dateTime, num, t, tOr } from "../i18n";
 
 const PAGE_SIZE = 100;
@@ -371,7 +372,11 @@ export function Logs(props: { manifest: Manifest; refresh: number; active: boole
 
   return (
     <div class="stack">
-      <PageHeader title={t("nav.logs")} info={t("logs.pageInfo")}>
+      <PageHeader
+        title={t("nav.logs")}
+        info={t("logs.pageInfo")}
+        details={logsHintDetails()}
+      >
         <Show when={selectedIds().size > 0}>
           <button class="secondary compact" onClick={() => void exportSelected()}>
             <Icon name="download" size={15} /> {t("logs.exportSelected", { count: String(selectedIds().size) })}

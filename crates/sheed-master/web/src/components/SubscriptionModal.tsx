@@ -13,6 +13,7 @@ import { Icon, actionIcon } from "./Icon";
 import { ActionModal } from "./ActionModal";
 import { Menu } from "./Menu";
 import { InfoHint } from "./InfoHint";
+import { balanceHintDetails, packageHintDetails } from "../hints";
 import { ErrorPanel, Loading, bytes, centi } from "./ui";
 import { JsonView } from "./JsonView";
 import { dateTime, num, t, tOr } from "../i18n";
@@ -253,6 +254,7 @@ export function SubscriptionModal(props: {
                     <InfoHint
                       title={t("balance.infoTitle")}
                       info={t("balance.info")}
+                      details={balanceHintDetails()}
                       class="table-info-button"
                     />
                   </div>
@@ -409,6 +411,7 @@ export function SubscriptionModal(props: {
                       <InfoHint
                         title={t("packages.infoTitle")}
                         info={t("packages.info")}
+                        details={packageHintDetails()}
                         class="table-info-button"
                       />
                     </h3>
