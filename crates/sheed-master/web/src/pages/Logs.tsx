@@ -11,7 +11,7 @@ const LIVE_REFRESH_MS = 5_000;
 const LIVE_MAX_ROWS = 500;
 const LEVELS = ["trace", "debug", "info", "warn", "error"] as const;
 
-export function Logs(props: { manifest: Manifest; refresh: number }) {
+export function Logs(props: { manifest: Manifest; refresh: number; active: boolean }) {
   const [entries, setEntries] = createSignal<JournalEntry[]>([]);
   const [counts, setCounts] = createSignal<JournalCounts>({
     job: 0,
@@ -278,6 +278,7 @@ export function Logs(props: { manifest: Manifest; refresh: number }) {
     }
     void load();
     const timer = window.setInterval(() => {
+      if (!props.active) return;
       if (!paused() && !selected() && scope() === "hot") {
         void fetchPage(null, false, true);
       }
@@ -291,6 +292,19 @@ export function Logs(props: { manifest: Manifest; refresh: number }) {
       () => {
         // Server events (new journal rows) merge in place so the table is
         // never torn down; only fall back to a full load when it is empty.
+        if (!props.active) return;
+        if (scope() !== "hot" || paused() || selected()) return;
+        if (entries().length > 0) void fetchPage(null, false, true);
+        else void load();
+      },
+      { defer: true },
+    ),
+  );
+  createEffect(
+    on(
+      () => props.active,
+      (active) => {
+        if (!active) return;
         if (scope() !== "hot" || paused() || selected()) return;
         if (entries().length > 0) void fetchPage(null, false, true);
         else void load();

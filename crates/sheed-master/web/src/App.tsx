@@ -1,4 +1,4 @@
-import { createEffect, createSignal, onCleanup, onMount, Show, Switch, Match } from "solid-js";
+import { createEffect, createSignal, For, on, onCleanup, onMount, Show, Switch, Match } from "solid-js";
 import { ApiError, errorMessage, fetchManifest, getToken, setToken, setupStatus } from "./api";
 import { initRouter, matchRoute, path } from "./router";
 import { RealtimeClient } from "./realtime";
@@ -90,6 +90,57 @@ export default function App() {
   });
 
   const route = () => matchRoute(path());
+  const routeKey = () => {
+    const current = route();
+    if (current.name === "not-found") return "__not-found";
+    return current.name === "category" ? current.params.category : current.name;
+  };
+  // Keep visited pages mounted and just hide them. Switching back then shows
+  // the already-loaded content immediately instead of remounting the page and
+  // flashing its skeleton again.
+  const [visited, setVisited] = createSignal<string[]>([routeKey()]);
+  createEffect(() => {
+    const key = routeKey();
+    setVisited((current) => (current.includes(key) ? current : [...current, key]));
+  });
+  createEffect(
+    on(
+      view,
+      (current) => {
+        // Drop the mounted page set on logout so the next login starts from a
+        // single page instead of reviving every previously visited tab.
+        if (current !== "app") setVisited([]);
+      },
+      { defer: true },
+    ),
+  );
+  const mountedKeys = () => {
+    const current = routeKey();
+    const list = visited();
+    return list.includes(current) ? list : [...list, current];
+  };
+
+  function renderRoutePage(key: string, current: Manifest) {
+    switch (key) {
+      case "overview":
+        return <Overview refresh={refreshTick()} />;
+      case "subscriptions":
+        return <Subscriptions refresh={refreshTick()} manifest={current} />;
+      case "nodes":
+        return <Nodes manifest={current} refresh={refreshTick()} />;
+      case "vouchers":
+        return <Vouchers manifest={current} />;
+      case "routing":
+        return <Routing refresh={refreshTick()} />;
+      case "logs":
+        return <Logs manifest={current} refresh={refreshTick()} active={key === routeKey()} />;
+      case "__not-found":
+        return <NotFound />;
+      default:
+        return <Category category={key} manifest={current} />;
+    }
+  }
+
   const title = () => {
     const current = route();
     if (current.name === "overview") return t("nav.overview");
@@ -150,29 +201,13 @@ export default function App() {
               onLogout={logout}
               refresh={refreshTick()}
             >
-              <Switch fallback={<NotFound />}>
-                <Match when={route().name === "overview"}>
-                  <Overview refresh={refreshTick()} />
-                </Match>
-                <Match when={route().name === "category" && route().params.category === "subscriptions"}>
-                  <Subscriptions refresh={refreshTick()} manifest={loaded()} />
-                </Match>
-                <Match when={route().name === "category" && route().params.category === "nodes"}>
-                  <Nodes manifest={loaded()} refresh={refreshTick()} />
-                </Match>
-                <Match when={route().name === "category" && route().params.category === "vouchers"}>
-                  <Vouchers manifest={loaded()} />
-                </Match>
-                <Match when={route().name === "category" && route().params.category === "routing"}>
-                  <Routing refresh={refreshTick()} />
-                </Match>
-                <Match when={route().name === "category" && route().params.category === "logs"}>
-                  <Logs manifest={loaded()} refresh={refreshTick()} />
-                </Match>
-                <Match when={route().name === "category"}>
-                  <Category category={route().params.category} manifest={loaded()} />
-                </Match>
-              </Switch>
+              <For each={mountedKeys()}>
+                {(key) => (
+                  <div class="route-page" hidden={key !== routeKey()}>
+                    {renderRoutePage(key, loaded())}
+                  </div>
+                )}
+              </For>
             </Shell>
           )}
         </Match>

@@ -37,7 +37,6 @@ export function Shell(props: {
   let header: HTMLElement | undefined;
   let brand: HTMLButtonElement | undefined;
   let actions: HTMLDivElement | undefined;
-  let page: HTMLDivElement | undefined;
   let headerFrame = 0;
 
   // Keep the nav centered in the viewport by reserving equal space for the
@@ -88,41 +87,6 @@ export function Shell(props: {
     document.title = `${props.title} · sheed`;
   });
 
-  // The page wrapper stays mounted across routes, so restart its enter
-  // animation on path changes. Rapid tab switching must not keep resetting
-  // opacity to zero, though: while navigations keep arriving inside the
-  // cooldown window, leave the page alone instead of replaying from scratch.
-  // That makes a fast back-and-forth settle instantly rather than strobing.
-  const PAGE_ENTER_COOLDOWN_MS = 500;
-  let lastNavigationAt = 0;
-
-  function replayPageEnter() {
-    if (!page) return;
-    const now = performance.now();
-    const sinceLast = now - lastNavigationAt;
-    lastNavigationAt = now;
-    const animating = page.getAnimations().some((animation) => {
-      const effect = animation.effect as KeyframeEffect | null;
-      return (
-        animation.playState === "running" &&
-        effect !== null &&
-        effect.target === page
-      );
-    });
-    if (animating || sinceLast < PAGE_ENTER_COOLDOWN_MS) return;
-    page.classList.remove("page-enter");
-    void page.offsetWidth;
-    page.classList.add("page-enter");
-  }
-
-  createEffect(
-    on(
-      path,
-      () => replayPageEnter(),
-      { defer: true },
-    ),
-  );
-
   return (
     <div class="app-shell">
       <header class="app-header" ref={header}>
@@ -144,7 +108,7 @@ export function Shell(props: {
       </header>
 
       <main class="app-main">
-        <div class="page" ref={page}>{props.children}</div>
+        <div class="page">{props.children}</div>
       </main>
 
       <nav class="bottom-nav" aria-label={t("common.primaryNav")}>
