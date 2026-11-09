@@ -4,6 +4,7 @@ import { FlowGraph, type FlowEdge, type FlowNode } from "../components/FlowGraph
 import { Icon } from "../components/Icon";
 import { ErrorPanel, Loading } from "../components/ui";
 import { PageHeader } from "../components/PageHeader";
+import { routingHintDetails } from "../hints";
 import { num, t } from "../i18n";
 
 interface RoutingGraph {
@@ -46,7 +47,11 @@ export function Routing(props: { refresh: number }) {
 
   return (
     <div class="stack">
-      <PageHeader title={t("nav.routing")} info={t("routing.subtitle")}>
+      <PageHeader
+        title={t("nav.routing")}
+        info={t("routing.subtitle")}
+        details={routingHintDetails()}
+      >
         <button
           class="icon-button"
           onClick={() => void load()}

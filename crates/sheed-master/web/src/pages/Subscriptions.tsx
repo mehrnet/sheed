@@ -8,7 +8,7 @@ import { SubscriptionModal } from "../components/SubscriptionModal";
 import { ErrorPanel, Loading, bytes, centi, relative } from "../components/ui";
 import { PageHeader } from "../components/PageHeader";
 import { InfoHint } from "../components/InfoHint";
-import { balanceHintDetails, packageHintDetails } from "../hints";
+import { balanceHintDetails, packageHintDetails, activePackageHintDetails, remainingHintDetails } from "../hints";
 import { num, t, tOr } from "../i18n";
 
 const BATCH_BUTTONS: Array<{ id: string; icon: string; label: string }> = [
@@ -389,6 +389,7 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
                       <InfoHint
                         title={t("activePackage.infoTitle")}
                         info={t("activePackage.info")}
+                        details={activePackageHintDetails()}
                         class="table-info-button"
                       />
                     </span>
@@ -399,6 +400,7 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
                       <InfoHint
                         title={t("remaining.infoTitle")}
                         info={t("remaining.info")}
+                        details={remainingHintDetails()}
                         class="table-info-button"
                       />
                     </span>

@@ -9,6 +9,8 @@ import type {
 } from "../types";
 import { Icon } from "./Icon";
 import { ActionModal } from "./ActionModal";
+import { InfoHint } from "./InfoHint";
+import { apiTokensHintDetails } from "../hints";
 import { relative } from "./ui";
 import { showToast } from "../toast";
 import { isTopModal, modalDepth, newModalId, registerModal } from "../modalStack";
@@ -138,7 +140,15 @@ export function AccountSettings(props: {
                 <article class="settings-card">
                   <span class="settings-card-icon"><Icon name="code" size={20} /></span>
                   <div class="settings-card-copy">
-                    <div class="settings-card-title">{t("settings.apiTokens")}</div>
+                    <div class="settings-card-title title-with-info">
+                      {t("settings.apiTokens")}
+                      <InfoHint
+                        title={t("settings.apiTokens")}
+                        info={t("apiTokens.info")}
+                        details={apiTokensHintDetails()}
+                        class="table-info-button"
+                      />
+                    </div>
                     <p class="settings-card-desc">{tokenDescription()}</p>
                   </div>
                   <div class="settings-card-actions">

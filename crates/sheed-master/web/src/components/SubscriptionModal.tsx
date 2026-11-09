@@ -13,7 +13,7 @@ import { Icon, actionIcon } from "./Icon";
 import { ActionModal } from "./ActionModal";
 import { Menu } from "./Menu";
 import { InfoHint } from "./InfoHint";
-import { balanceHintDetails, packageHintDetails } from "../hints";
+import { balanceHintDetails, packageHintDetails, remainingHintDetails, devicesHintDetails, assignmentHintDetails } from "../hints";
 import { ErrorPanel, Loading, bytes, centi } from "./ui";
 import { JsonView } from "./JsonView";
 import { dateTime, num, t, tOr } from "../i18n";
@@ -272,6 +272,7 @@ export function SubscriptionModal(props: {
                     <InfoHint
                       title={t("remaining.infoTitle")}
                       info={t("remaining.info")}
+                      details={remainingHintDetails()}
                       class="table-info-button"
                     />
                   </div>
@@ -311,6 +312,7 @@ export function SubscriptionModal(props: {
                     <InfoHint
                       title={t("devices.infoTitle")}
                       info={t("devices.info")}
+                      details={devicesHintDetails()}
                       class="table-info-button"
                     />
                   </div>
@@ -334,6 +336,7 @@ export function SubscriptionModal(props: {
                       <InfoHint
                         title={t("assignment.infoTitle")}
                         info={t("assignment.info")}
+                        details={assignmentHintDetails()}
                         class="table-info-button"
                       />
                     </h3>

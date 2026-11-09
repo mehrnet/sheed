@@ -2,6 +2,8 @@ import { Show, createSignal, onCleanup, onMount } from "solid-js";
 import type { ActionSpec } from "../types";
 import { Icon, actionIcon } from "./Icon";
 import { ActionForm } from "./ActionForm";
+import { InfoHint } from "./InfoHint";
+import { packageActionsHintDetails } from "../hints";
 import { t, tOr } from "../i18n";
 import { isTopModal, modalDepth, newModalId, registerModal } from "../modalStack";
 
@@ -28,6 +30,13 @@ export function ActionModal(props: {
           props.action.confirm.confirm_label || t("action.run"),
         )
       : tOr(`actions.${props.action.id}.title`, props.action.title);
+  const packageAction = () =>
+    [
+      "subscriptions.burn",
+      "subscriptions.void_package",
+      "subscriptions.activate_quota",
+      "subscriptions.activate_roaming",
+    ].includes(props.action.id);
 
   onMount(() => {
     const unregister = registerModal(id);
@@ -52,7 +61,17 @@ export function ActionModal(props: {
         <header class="modal-bar">
           <span class="modal-bar-icon"><Icon name={actionIcon(props.action.id)} size={22} /></span>
           <div class="modal-bar-copy">
-            <h2 id="action-modal-title">{tOr(`actions.${props.action.id}.title`, props.action.title)}</h2>
+            <h2 id="action-modal-title" class="title-with-info">
+              {tOr(`actions.${props.action.id}.title`, props.action.title)}
+              <Show when={packageAction()}>
+                <InfoHint
+                  title={t("packageActions.doc.title")}
+                  info={tOr(`actions.${props.action.id}.description`, props.action.description)}
+                  details={packageActionsHintDetails()}
+                  class="table-info-button"
+                />
+              </Show>
+            </h2>
             <p>{tOr(`actions.${props.action.id}.description`, props.action.description)}</p>
           </div>
           <div class="modal-bar-actions">

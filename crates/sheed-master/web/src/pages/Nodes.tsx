@@ -6,6 +6,7 @@ import { Menu } from "../components/Menu";
 import { ActionModal } from "../components/ActionModal";
 import { ErrorPanel, Loading, relative } from "../components/ui";
 import { PageHeader } from "../components/PageHeader";
+import { nodesHintDetails } from "../hints";
 import { dateTime, num, t, tOr } from "../i18n";
 import { showToast } from "../toast";
 
@@ -82,7 +83,11 @@ export function Nodes(props: { manifest: Manifest; refresh: number }) {
 
   return (
     <div class="stack">
-      <PageHeader title={t("nav.nodes")}>
+      <PageHeader
+        title={t("nav.nodes")}
+        info={t("nodes.subtitle")}
+        details={nodesHintDetails()}
+      >
         <Show when={provisionAction()}>
           {(action) => (
             <button class="primary" onClick={() => openAction(action())}>

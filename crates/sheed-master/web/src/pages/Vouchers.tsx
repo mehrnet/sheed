@@ -3,6 +3,7 @@ import type { ActionSpec, Manifest } from "../types";
 import { Icon } from "../components/Icon";
 import { ActionModal } from "../components/ActionModal";
 import { PageHeader } from "../components/PageHeader";
+import { vouchersHintDetails } from "../hints";
 import { t, tOr } from "../i18n";
 
 export function Vouchers(props: { manifest: Manifest }) {
@@ -11,7 +12,11 @@ export function Vouchers(props: { manifest: Manifest }) {
 
   return (
     <div class="stack">
-      <PageHeader title={t("nav.vouchers")} info={t("vouchers.subtitle")}>
+      <PageHeader
+        title={t("nav.vouchers")}
+        info={t("vouchers.subtitle")}
+        details={vouchersHintDetails()}
+      >
         <Show when={redeemAction()}>
           {(action) => (
             <button class="primary" onClick={() => setSelectedAction(action())}>

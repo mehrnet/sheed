@@ -86,3 +86,173 @@ export function logsHintDetails(): HintDetails {
     note: t("logs.doc.note"),
   };
 }
+
+export function activePackageHintDetails(): HintDetails {
+  return {
+    sections: [
+      {
+        title: t("activePackage.doc.title"),
+        body: t("activePackage.doc.body"),
+      },
+    ],
+    examples: [
+      {
+        title: t("activePackage.doc.exampleTitle"),
+        body: t("activePackage.doc.exampleBody"),
+      },
+    ],
+    note: t("activePackage.doc.note"),
+  };
+}
+
+export function remainingHintDetails(): HintDetails {
+  return {
+    sections: [
+      {
+        title: t("remaining.doc.title"),
+        body: t("remaining.doc.body"),
+        items: [t("remaining.doc.itemPackages"), t("remaining.doc.itemMetering")],
+      },
+    ],
+    note: t("remaining.doc.note"),
+  };
+}
+
+export function devicesHintDetails(): HintDetails {
+  return {
+    sections: [
+      {
+        title: t("devices.doc.title"),
+        body: t("devices.doc.body"),
+        items: [t("devices.doc.itemActive"), t("devices.doc.itemZero")],
+      },
+    ],
+    note: t("devices.doc.note"),
+  };
+}
+
+export function assignmentHintDetails(): HintDetails {
+  return {
+    sections: [
+      {
+        title: t("assignment.doc.title"),
+        body: t("assignment.doc.body"),
+      },
+    ],
+    flow: {
+      title: t("assignment.doc.flowTitle"),
+      steps: [
+        t("assignment.doc.flow1"),
+        t("assignment.doc.flow2"),
+        t("assignment.doc.flow3"),
+        t("assignment.doc.flow4"),
+      ],
+    },
+    note: t("assignment.doc.note"),
+  };
+}
+
+export function routingHintDetails(): HintDetails {
+  return {
+    sections: [
+      {
+        title: t("routing.doc.title"),
+        body: t("routing.doc.body"),
+        items: [t("routing.doc.itemUnassigned"), t("routing.doc.itemJobs")],
+      },
+    ],
+    note: t("routing.doc.note"),
+  };
+}
+
+export function vouchersHintDetails(): HintDetails {
+  return {
+    sections: [
+      {
+        title: t("vouchers.doc.title"),
+        body: t("vouchers.doc.body"),
+        items: [
+          t("vouchers.doc.itemVoucher"),
+          t("vouchers.doc.itemPackage"),
+          t("vouchers.doc.itemBalance"),
+        ],
+      },
+    ],
+    flow: {
+      title: t("vouchers.doc.flowTitle"),
+      steps: [
+        t("vouchers.doc.flow1"),
+        t("vouchers.doc.flow2"),
+        t("vouchers.doc.flow3"),
+      ],
+    },
+    note: t("vouchers.doc.note"),
+  };
+}
+
+export function nodesHintDetails(): HintDetails {
+  return {
+    sections: [
+      {
+        title: t("nodes.doc.title"),
+        body: t("nodes.doc.body"),
+        items: [
+          t("nodes.doc.itemState"),
+          t("nodes.doc.itemSync"),
+          t("nodes.doc.itemDrain"),
+        ],
+      },
+    ],
+    flow: {
+      title: t("nodes.doc.flowTitle"),
+      steps: [
+        t("nodes.doc.flow1"),
+        t("nodes.doc.flow2"),
+        t("nodes.doc.flow3"),
+        t("nodes.doc.flow4"),
+      ],
+    },
+    note: t("nodes.doc.note"),
+  };
+}
+
+export function apiTokensHintDetails(): HintDetails {
+  return {
+    sections: [
+      {
+        title: t("apiTokens.doc.title"),
+        body: t("apiTokens.doc.body"),
+        items: [
+          t("apiTokens.doc.itemSession"),
+          t("apiTokens.doc.itemOnce"),
+          t("apiTokens.doc.itemRevoke"),
+        ],
+      },
+    ],
+    note: t("apiTokens.doc.note"),
+  };
+}
+
+export function packageActionsHintDetails(): HintDetails {
+  return {
+    sections: [
+      {
+        title: t("packageActions.doc.burnTitle"),
+        body: t("packageActions.doc.burnBody"),
+      },
+      {
+        title: t("packageActions.doc.voidTitle"),
+        body: t("packageActions.doc.voidBody"),
+      },
+      {
+        title: t("packageActions.doc.quotaTitle"),
+        body: t("packageActions.doc.quotaBody"),
+      },
+      {
+        title: t("packageActions.doc.roamingTitle"),
+        body: t("packageActions.doc.roamingBody"),
+      },
+    ],
+    note: t("packageActions.doc.note"),
+  };
+}
