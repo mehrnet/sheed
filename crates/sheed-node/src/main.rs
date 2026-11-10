@@ -11,6 +11,7 @@ use clap::{Parser, Subcommand};
 use serde_json::json;
 
 use sheed_node::config::NodeInstance;
+use sheed_node::data_plane::read_last_good;
 use sheed_node::init::{self, InitOptions};
 use sheed_node::runtime;
 
@@ -154,6 +155,19 @@ async fn run() -> Result<()> {
             println!("id:    {id}");
             println!("panel: {}", instance.config.panel.control);
             println!("token: {}", instance.token_path().display());
+            println!("data plane: {}", instance.config.data_plane.kind.as_str());
+            if instance.config.data_plane.kind != sheed_node::config::DataPlaneKind::None {
+                println!("desired state: {}", instance.desired_state_path().display());
+                match read_last_good(&instance.desired_state_path()) {
+                    Ok(Some(state)) => println!(
+                        "last good: generation {} ({} assignments)",
+                        state.generation,
+                        state.assignments.len()
+                    ),
+                    Ok(None) => println!("last good: none"),
+                    Err(error) => println!("last good: unreadable ({error})"),
+                }
+            }
             match runtime::running_pid(&instance) {
                 Some(pid) => println!("state: running (pid {pid})"),
                 None => println!("state: not running"),
@@ -192,6 +206,10 @@ fn print_config(instance: &NodeInstance, json: bool) -> Result<()> {
         "state": instance.state_dir().display().to_string(),
         "data": instance.data_dir().display().to_string(),
         "logs": instance.log_dir().display().to_string(),
+        "data_plane": instance.config.data_plane.kind.as_str(),
+        "desired_state": instance.desired_state_path().display().to_string(),
+        "wireguard_peers": instance.wireguard_peers_path().display().to_string(),
+        "wireguard_config": instance.wireguard_config_path().display().to_string(),
     });
     if json {
         println!("{}", serde_json::to_string_pretty(&values)?);
@@ -210,6 +228,15 @@ fn print_config(instance: &NodeInstance, json: bool) -> Result<()> {
         println!("state:       {}", instance.state_dir().display());
         println!("data:        {}", instance.data_dir().display());
         println!("logs:        {}", instance.log_dir().display());
+        println!("data plane:  {}", instance.config.data_plane.kind.as_str());
+        println!("desired:     {}", instance.desired_state_path().display());
+        if instance.config.data_plane.kind != sheed_node::config::DataPlaneKind::None {
+            println!("wg peers:    {}", instance.wireguard_peers_path().display());
+            println!(
+                "wg config:   {}",
+                instance.wireguard_config_path().display()
+            );
+        }
     }
     Ok(())
 }

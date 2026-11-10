@@ -20,6 +20,7 @@ use sheed_control::{
 use sheed_transport::{client_config, connect_tls};
 
 use crate::config::{NodeInstance, control_address};
+use crate::data_plane::Projection;
 
 pub async fn run(instance: NodeInstance) -> Result<()> {
     let node = instance.config.node.clone();
@@ -57,7 +58,24 @@ pub async fn run(instance: NodeInstance) -> Result<()> {
             .with_context(|| format!("creating {}", parent.display()))?;
     }
     let mut logs = LogBuffer::new(log_path);
-    let mut sink = LoggingSink::new(logs.clone());
+    let projection = Projection::new(&instance, node_id)?;
+    if let Some(projection) = &projection
+        && let Some(state) = projection.last_good()
+    {
+        logs.log(
+            "info",
+            format!(
+                "loaded last-good data-plane state generation {} with {} assignment(s)",
+                state.generation,
+                state.assignments.len()
+            ),
+            json!({
+                "generation": state.generation,
+                "assignments": state.assignments.len(),
+            }),
+        );
+    }
+    let mut sink = LoggingSink::new(logs.clone(), projection);
     logs.log(
         "info",
         format!("node runtime starting for {}", node.name),
@@ -244,13 +262,15 @@ fn suffixed(path: &std::path::Path, suffix: &str) -> PathBuf {
 struct LoggingSink {
     last: BTreeMap<u64, (u64, bool)>,
     logs: LogBuffer,
+    projection: Option<Projection>,
 }
 
 impl LoggingSink {
-    fn new(logs: LogBuffer) -> Self {
+    fn new(logs: LogBuffer, projection: Option<Projection>) -> Self {
         Self {
             last: BTreeMap::new(),
             logs,
+            projection,
         }
     }
 }
@@ -270,6 +290,32 @@ impl ThrottleSink for LoggingSink {
             );
             eprintln!("node assignment {subscription_id}: rate={rate_bps} enabled={enabled}");
             self.last.insert(subscription_id, next);
+        }
+        if let Some(projection) = &mut self.projection {
+            projection.apply(subscription_id, rate_bps, enabled);
+        }
+    }
+
+    fn assigned(&mut self, subscription_id: u64) {
+        self.logs.log(
+            "info",
+            format!("node assignment {subscription_id}: added"),
+            json!({ "subscription_id": subscription_id }),
+        );
+        if let Some(projection) = &mut self.projection {
+            projection.assigned(subscription_id);
+        }
+    }
+
+    fn unassigned(&mut self, subscription_id: u64) {
+        self.logs.log(
+            "info",
+            format!("node assignment {subscription_id}: removed"),
+            json!({ "subscription_id": subscription_id }),
+        );
+        self.last.remove(&subscription_id);
+        if let Some(projection) = &mut self.projection {
+            projection.unassigned(subscription_id);
         }
     }
 }

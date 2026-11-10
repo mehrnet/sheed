@@ -36,6 +36,14 @@ pub trait ThrottleSink {
     /// Apply `rate_bps` to the subscription. `enabled == false` or
     /// `rate_bps == 0` both mean "block".
     fn apply(&mut self, subscription_id: SubscriptionId, rate_bps: u64, enabled: bool);
+
+    /// A subscription is now assigned to this node. Called before the initial
+    /// zero-rate [`Self::apply`], so projections can create the local entry.
+    fn assigned(&mut self, _subscription_id: SubscriptionId) {}
+
+    /// A subscription is no longer assigned to this node. Called after the
+    /// final zero-rate [`Self::apply`], so projections can remove it last.
+    fn unassigned(&mut self, _subscription_id: SubscriptionId) {}
 }
 
 #[derive(Debug, Default)]
@@ -506,6 +514,7 @@ impl NodeSession {
             return;
         }
         let baseline = meter.sample(assign.subscription_id);
+        sink.assigned(assign.subscription_id);
         self.subscriptions.insert(
             assign.subscription_id,
             SubscriptionRuntime {
@@ -538,6 +547,7 @@ impl NodeSession {
         for subscription_id in stale {
             self.subscriptions.remove(&subscription_id);
             sink.apply(subscription_id, 0, false);
+            sink.unassigned(subscription_id);
         }
     }
 
@@ -548,6 +558,7 @@ impl NodeSession {
             .is_some()
         {
             sink.apply(unassign.subscription_id, 0, false);
+            sink.unassigned(unassign.subscription_id);
         }
     }
 
@@ -711,7 +722,7 @@ impl NodeError {
 mod tests_support {
     use super::*;
     use sheed_billing::ThrottleTier;
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
 
     pub(super) const EPOCH: SessionEpoch = 7;
     pub(super) const SUB: SubscriptionId = 42;
@@ -736,11 +747,21 @@ mod tests_support {
     #[derive(Default)]
     pub(super) struct FakeSink {
         pub(super) applied: BTreeMap<SubscriptionId, (u64, bool)>,
+        pub(super) assigned: BTreeSet<SubscriptionId>,
+        pub(super) unassigned: BTreeSet<SubscriptionId>,
     }
 
     impl ThrottleSink for FakeSink {
         fn apply(&mut self, subscription_id: SubscriptionId, rate_bps: u64, enabled: bool) {
             self.applied.insert(subscription_id, (rate_bps, enabled));
+        }
+
+        fn assigned(&mut self, subscription_id: SubscriptionId) {
+            self.assigned.insert(subscription_id);
+        }
+
+        fn unassigned(&mut self, subscription_id: SubscriptionId) {
+            self.unassigned.insert(subscription_id);
         }
     }
 
@@ -838,6 +859,7 @@ mod tests {
         assert_eq!(session.estimated_remaining(SUB), Some(1000));
         assert_eq!(session.rate_bps(SUB), Some(1000));
         assert_eq!(sink.applied.get(&SUB), Some(&(1000, true)));
+        assert!(sink.assigned.contains(&SUB));
     }
 
     #[test]
@@ -980,6 +1002,7 @@ mod tests {
             .unwrap();
         assert_eq!(session.assignment_count(), 0);
         assert_eq!(sink.applied.get(&SUB), Some(&(0, false)));
+        assert!(sink.unassigned.contains(&SUB));
     }
 
     #[test]
@@ -1086,6 +1109,7 @@ mod tests {
             .unwrap();
         assert_eq!(session.assignment_count(), 0);
         assert_eq!(sink.applied.get(&SUB), Some(&(0, false)));
+        assert!(sink.unassigned.contains(&SUB));
     }
 
     #[test]

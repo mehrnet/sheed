@@ -22,6 +22,7 @@ pub struct Config {
     pub node: NodeSection,
     pub panel: PanelSection,
     pub paths: PathsSection,
+    pub data_plane: DataPlaneSection,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -88,6 +89,48 @@ impl Default for PathsSection {
             logs: "logs".to_owned(),
             secrets: "secrets".to_owned(),
             certs: "certs".to_owned(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DataPlaneKind {
+    #[default]
+    None,
+    Wireguard,
+}
+
+impl DataPlaneKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Wireguard => "wireguard",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DataPlaneSection {
+    /// `none` keeps the node control-only. `wireguard` writes a projected
+    /// interface config from the active assignments and a local peer map.
+    pub kind: DataPlaneKind,
+    /// Last-good desired state, generated from control assignments.
+    pub desired_state: String,
+    /// Local credential map for WireGuard subscriptions.
+    pub wireguard_peers: String,
+    /// Generated WireGuard config path.
+    pub wireguard_config: String,
+}
+
+impl Default for DataPlaneSection {
+    fn default() -> Self {
+        Self {
+            kind: DataPlaneKind::None,
+            desired_state: "state/desired-state.json".to_owned(),
+            wireguard_peers: "data-plane/wireguard-peers.toml".to_owned(),
+            wireguard_config: "state/wireguard.conf".to_owned(),
         }
     }
 }
@@ -198,6 +241,18 @@ impl NodeInstance {
 
     pub fn key_path(&self) -> PathBuf {
         self.path(&self.config.panel.key)
+    }
+
+    pub fn desired_state_path(&self) -> PathBuf {
+        self.path(&self.config.data_plane.desired_state)
+    }
+
+    pub fn wireguard_peers_path(&self) -> PathBuf {
+        self.path(&self.config.data_plane.wireguard_peers)
+    }
+
+    pub fn wireguard_config_path(&self) -> PathBuf {
+        self.path(&self.config.data_plane.wireguard_config)
     }
 
     /// SHA-256 fingerprint of the node's client certificate, if present.
@@ -375,8 +430,23 @@ mod tests {
         let id = sheed_id::new();
         config.node.id = Some(id);
         config.node.name = "node-7".into();
+        config.data_plane.kind = DataPlaneKind::Wireguard;
         let parsed: Config = toml::from_str(&config.to_toml().unwrap()).unwrap();
         assert_eq!(parsed.node.id, Some(id));
         assert_eq!(parsed.node.name, "node-7");
+        assert_eq!(parsed.data_plane.kind, DataPlaneKind::Wireguard);
+        assert_eq!(parsed.data_plane.desired_state, "state/desired-state.json");
+    }
+
+    #[test]
+    fn existing_config_without_data_plane_uses_control_only_default() {
+        let config: Config = toml::from_str(
+            r#"
+[node]
+name = "node-1"
+"#,
+        )
+        .unwrap();
+        assert_eq!(config.data_plane.kind, DataPlaneKind::None);
     }
 }

@@ -5,6 +5,7 @@
 //! receives assignments, reports usage, and applies data-plane state.
 
 pub mod config;
+pub mod data_plane;
 pub mod init;
 pub mod runtime;
 
