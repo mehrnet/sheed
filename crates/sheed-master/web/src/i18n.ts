@@ -189,6 +189,10 @@ const en: Record<string, string> = {
   "packageActions.doc.roamingTitle": "Roaming pass",
   "packageActions.doc.roamingBody": "Grants roaming access with its own validity and limits.",
   "packageActions.doc.note": "Burn and void both remove remaining value. Use void only for operator compensation.",
+  "time.seconds": "{count}s",
+  "time.minutes": "{count}m",
+  "time.hours": "{count}h",
+  "time.days": "{count}d",
   "time.secondsAgo": "{count}s ago",
   "time.minutesAgo": "{count}m ago",
   "time.hoursAgo": "{count}h ago",
@@ -299,7 +303,7 @@ const en: Record<string, string> = {
   "overview.jobs": "Job queue",
   "overview.serverTime": "Server time",
   "overview.jumpBack": "Jump back in",
-  "overview.jumpBackSubtitle": "Each category is a nav item.",
+  "overview.jumpBackSubtitle": "Shortcuts to the work you do most.",
   "overview.quickSubscriptionsBody": "Search, inspect, and credit users.",
   "overview.quickVouchersBody": "Redeem a muv token.",
   "overview.quickNodesBody": "Provision, revoke, and drain.",
@@ -554,7 +558,7 @@ const en: Record<string, string> = {
   "subscription.eyebrow": "User",
   "subscription.title": "User",
   "subscription.balance": "Balance",
-  "subscription.balanceUnit": "centi units",
+  "subscription.balanceUnit": "Wallet credit for purchases.",
   "subscription.remaining": "Remaining",
   "subscription.remainingUnit": "packages",
   "subscription.controlVersion": "Control version",
@@ -641,11 +645,11 @@ const en: Record<string, string> = {
   "settings.tokenCount": "You have {count} API tokens.",
   "settings.tokenCountOne": "You have 1 API token.",
   "settings.create": "Create",
-  "settings.delete": "Delete",
-  "settings.deleteTokensTitle": "Delete API tokens",
+  "settings.delete": "Manage",
+  "settings.deleteTokensTitle": "Manage API tokens",
   "settings.deleteTokensHint": "Select one or more tokens to revoke. Apps using them lose access immediately.",
   "settings.deleteTokensEmpty": "No active API tokens.",
-  "settings.deleteSelected": "Delete selected",
+  "settings.deleteSelected": "Revoke selected",
   "settings.tokensRevoked": "API tokens revoked.",
   "settings.tokenCreated": "Created {when}",
   "settings.tokenLastUsed": "Last used {when}",
@@ -693,6 +697,7 @@ const en: Record<string, string> = {
   "subscription.tabs.unassign": "Unassign",
   "common.pageSize": "Per page",
   "common.selectAll": "Select all",
+  "common.scrollTable": "Scroll horizontally to see all columns.",
   "common.selectRow": "Select user",
   "bulk.title": "Batch actions",
   "bulk.selected": "{count} selected",
@@ -878,6 +883,10 @@ const fa: Record<string, string> = {
   "packageActions.doc.roamingTitle": "پاس رومینگ",
   "packageActions.doc.roamingBody": "دسترسی رومینگ با اعتبار و محدودیت‌های مخصوص خود می‌دهد.",
   "packageActions.doc.note": "سوزاندن و باطل‌کردن هر دو ارزش باقی‌مانده را حذف می‌کنند. باطل‌کردن را فقط برای جبران اپراتور استفاده کنید.",
+  "time.seconds": "{count} ثانیه",
+  "time.minutes": "{count} دقیقه",
+  "time.hours": "{count} ساعت",
+  "time.days": "{count} روز",
   "time.secondsAgo": "{count} ثانیه پیش",
   "time.minutesAgo": "{count} دقیقه پیش",
   "time.hoursAgo": "{count} ساعت پیش",
@@ -990,7 +999,7 @@ const fa: Record<string, string> = {
   "overview.jobs": "صف کارها",
   "overview.serverTime": "زمان سرور",
   "overview.jumpBack": "برگرد به کار",
-  "overview.jumpBackSubtitle": "هر دسته یک آیتم ناوبری است.",
+  "overview.jumpBackSubtitle": "میان‌برهایی برای کارهای پرتکرار.",
   "overview.quickSubscriptionsBody": "جستجو، بررسی و شارژ کاربران.",
   "overview.quickVouchersBody": "یک توکن muv را مصرف کنید.",
   "overview.quickNodesBody": "ثبت، لغو و تخلیه نودها.",
@@ -1245,7 +1254,7 @@ const fa: Record<string, string> = {
   "subscription.eyebrow": "کاربر",
   "subscription.title": "کاربر",
   "subscription.balance": "موجودی",
-  "subscription.balanceUnit": "واحد سنتی",
+  "subscription.balanceUnit": "اعتبار کیف پول برای خرید.",
   "subscription.remaining": "باقیمانده",
   "subscription.remainingUnit": "بسته‌ها",
   "subscription.controlVersion": "نسخه کنترل",
@@ -1332,11 +1341,11 @@ const fa: Record<string, string> = {
   "settings.tokenCount": "شما {count} توکن API دارید.",
   "settings.tokenCountOne": "شما ۱ توکن API دارید.",
   "settings.create": "ایجاد",
-  "settings.delete": "حذف",
-  "settings.deleteTokensTitle": "حذف توکن‌های API",
+  "settings.delete": "مدیریت",
+  "settings.deleteTokensTitle": "مدیریت توکن‌های API",
   "settings.deleteTokensHint": "یک یا چند توکن را برای لغو انتخاب کنید. برنامه‌هایی که از آن‌ها استفاده می‌کنند فوراً دسترسی خود را از دست می‌دهند.",
   "settings.deleteTokensEmpty": "هیچ توکن API فعالی وجود ندارد.",
-  "settings.deleteSelected": "حذف انتخاب‌شده‌ها",
+  "settings.deleteSelected": "لغو انتخاب‌شده‌ها",
   "settings.tokensRevoked": "توکن‌های API لغو شدند.",
   "settings.tokenCreated": "ایجادشده {when}",
   "settings.tokenLastUsed": "آخرین استفاده {when}",
@@ -1384,6 +1393,7 @@ const fa: Record<string, string> = {
   "subscription.tabs.unassign": "حذف تخصیص",
   "common.pageSize": "در هر صفحه",
   "common.selectAll": "انتخاب همه",
+  "common.scrollTable": "برای دیدن همه ستون‌ها به‌صورت افقی پیمایش کنید.",
   "common.selectRow": "انتخاب کاربر",
   "bulk.title": "عملیات گروهی",
   "bulk.selected": "{count} انتخاب‌شده",
@@ -1433,6 +1443,7 @@ const fa: Record<string, string> = {
   "field.revoked.label": "لغوشده",
   "field.deadline_seconds.label": "مهلت (ثانیه)",
   "field.name.label": "نام",
+  "field.balance_centi.label": "موجودی اولیه",
   "field.target.label": "هدف",
 
   "choice.bootstrap": "ساخت حساب جدید",
@@ -1524,6 +1535,7 @@ const fa: Record<string, string> = {
   "actions.subscriptions.batch_unassign.confirmLabel": "حذف همه",
 
   "field.query.description": "شناسه کاربران را مطابقت می‌دهد.",
+  "field.balance_centi.description": "مقدار را به سنتی وارد کنید: ۱۰۰ سنتی = ۱٫۰۰ اعتبار.",
   "field.cursor.description": "نشانگر صفحه از پاسخ قبلی.",
   "field.node_id.description": "شناسه ۲۶ کاراکتری نود که توسط سیستم تعیین می‌شود.",
   "field.cert_fingerprint.description": "۶۴ کاراکتر هگزادسیمال؛ خلاصه DER گواهی کلاینت.",
@@ -1655,4 +1667,13 @@ export function num(value: number, options?: Intl.NumberFormatOptions): string {
 export function dateTime(value: number): string {
   if (!value) return "—";
   return new Date(value * 1000).toLocaleString(locale() === "fa" ? "fa-IR" : undefined);
+}
+
+export function elapsed(value: number): string {
+  if (!value) return "—";
+  const seconds = Math.max(0, Math.floor(Date.now() / 1000) - value);
+  if (seconds < 60) return t("time.seconds", { count: num(seconds) });
+  if (seconds < 3600) return t("time.minutes", { count: num(Math.floor(seconds / 60)) });
+  if (seconds < 86400) return t("time.hours", { count: num(Math.floor(seconds / 3600)) });
+  return t("time.days", { count: num(Math.floor(seconds / 86400)) });
 }

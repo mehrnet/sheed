@@ -74,7 +74,7 @@ export function Category(props: { category: string; manifest: Manifest }) {
                         <strong>{tOr(`actions.${action.id}.title`, action.title)}</strong>
                         <span>{tOr(`actions.${action.id}.description`, action.description)}</span>
                       </span>
-                      <Icon name="arrow-right" size={15} />
+                      <Icon name="arrow-right" class="directional" size={15} />
                     </button>
                   )}
                 </For>

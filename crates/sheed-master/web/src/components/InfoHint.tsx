@@ -124,7 +124,7 @@ export function InfoHint(props: {
             <Show when={props.details}>
               <button class="hint-learn-more" onClick={openDocs}>
                 {t("hints.learnMore")}
-                <Icon name="arrow-right" size={13} />
+                <Icon name="arrow-right" class="directional" size={13} />
               </button>
             </Show>
           </div>
@@ -210,7 +210,7 @@ function HintDocs(props: {
                           <span class="hint-flow-step">{step}</span>
                           <Show when={index() < flow().steps.length - 1}>
                             <span class="hint-flow-arrow" aria-hidden="true">
-                              <Icon name="arrow-right" size={12} />
+                              <Icon name="arrow-right" class="directional" size={12} />
                             </span>
                           </Show>
                         </>

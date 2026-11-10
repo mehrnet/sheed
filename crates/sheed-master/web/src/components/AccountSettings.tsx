@@ -167,7 +167,7 @@ export function AccountSettings(props: {
                       onClick={() => setDeleteOpen(true)}
                       disabled={loading() || tokenCount() === 0}
                     >
-                      <Icon name="x" size={14} /> {t("settings.delete")}
+                      <Icon name="key" size={14} /> {t("settings.delete")}
                     </button>
                   </div>
                 </article>

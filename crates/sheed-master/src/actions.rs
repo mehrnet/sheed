@@ -637,10 +637,10 @@ pub fn specs() -> Vec<ActionSpec> {
             vec![
                 Field::new("name", "Name", FieldKind::String)
                     .description("Optional display name."),
-                Field::new("balance_centi", "Starting balance (centi)", FieldKind::Integer)
+                Field::new("balance_centi", "Starting balance", FieldKind::Integer)
                     .default_value(0)
                     .min(0)
-                    .description("In centi units; 100 = 1.00 credit."),
+                    .description("Enter centi units: 100 centi = 1.00 credit."),
                 Field::new("gb", "Starter data (GiB)", FieldKind::Integer)
                     .min(0)
                     .description("Optional starter quota package. Leave empty for no package."),

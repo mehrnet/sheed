@@ -362,6 +362,10 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
 
       <Show when={items().length > 0}>
         <section class="table-card">
+          <p class="table-scroll-hint">
+            <Icon name="arrow-right" class="directional" size={13} />
+            {t("common.scrollTable")}
+          </p>
           <div class="table-scroll">
             <table>
               <thead>
@@ -442,11 +446,11 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
             </div>
             <div class="pagination">
               <button class="secondary" disabled={stack().length === 0} onClick={previousPage}>
-                <Icon name="chevron-left" size={16} /> {t("common.previous")}
+                <Icon name="chevron-left" class="directional" size={16} /> {t("common.previous")}
               </button>
               <span class="muted">{t("common.page")} {num(stack().length + 1)}</span>
               <button class="secondary" disabled={!nextCursor()} onClick={nextPage}>
-                {t("common.next")} <Icon name="chevron-right" size={16} />
+                {t("common.next")} <Icon name="chevron-right" class="directional" size={16} />
               </button>
             </div>
           </section>

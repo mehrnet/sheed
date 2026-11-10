@@ -589,6 +589,10 @@ export function Logs(props: { manifest: Manifest; refresh: number; active: boole
           }
         >
           <section class="table-card">
+            <p class="table-scroll-hint">
+              <Icon name="arrow-right" class="directional" size={13} />
+              {t("common.scrollTable")}
+            </p>
             <div class="table-scroll">
               <table>
                 <thead>

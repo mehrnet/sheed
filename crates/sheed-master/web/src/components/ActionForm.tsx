@@ -269,7 +269,7 @@ export function ActionForm(props: {
                       <div class="preview-change">
                         <span class="mono">{change.field}</span>
                         <span class="preview-before">{formatValue(change.before)}</span>
-                        <Icon name="arrow-right" size={13} />
+                        <Icon name="arrow-right" class="directional" size={13} />
                         <span class="preview-after">{formatValue(change.after)}</span>
                       </div>
                     )}

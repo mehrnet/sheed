@@ -118,7 +118,7 @@ export function ActionModal(props: {
                   fallback={
                     <>
                       {runLabel()}
-                      <Icon name="arrow-right" size={16} />
+                      <Icon name="arrow-right" class="directional" size={16} />
                     </>
                   }
                 >

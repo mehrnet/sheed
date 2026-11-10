@@ -135,6 +135,17 @@ export function AccountMenu(props: {
             </div>
           </div>
 
+          <button
+            class="menu-item account-settings-item"
+            onClick={() => {
+              setOpen(false);
+              setSettingsOpen(true);
+            }}
+            role="menuitem"
+          >
+            <Icon name="settings" size={16} /> {t("settings.open")}
+          </button>
+
           <button class="account-signout" onClick={props.onLogout} role="menuitem">
             <Icon name="logout" size={16} />
             {t("common.signOut")}

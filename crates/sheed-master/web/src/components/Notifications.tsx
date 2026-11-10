@@ -726,7 +726,7 @@ function NotificationsModal(props: {
                 void load();
               }}
             >
-              <Icon name="chevron-left" size={15} /> {t("notifications.prev")}
+              <Icon name="chevron-left" class="directional" size={15} /> {t("notifications.prev")}
             </button>
             <span class="muted">{t("notifications.page", { page: String(page() + 1) })}</span>
             <button
@@ -737,7 +737,7 @@ function NotificationsModal(props: {
                 void load();
               }}
             >
-              {t("notifications.next")} <Icon name="chevron-right" size={15} />
+              {t("notifications.next")} <Icon name="chevron-right" class="directional" size={15} />
             </button>
           </footer>
         </div>

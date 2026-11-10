@@ -4,8 +4,8 @@ import { navigate } from "../router";
 import type { ServerStatus } from "../types";
 import { Icon } from "../components/Icon";
 import { PageHeader } from "../components/PageHeader";
-import { ErrorPanel, Loading, relative } from "../components/ui";
-import { dateTime, num, t, tOr } from "../i18n";
+import { ErrorPanel, Loading } from "../components/ui";
+import { dateTime, elapsed, num, t, tOr } from "../i18n";
 
 export function Overview(props: { refresh: number }) {
   const [data, setData] = createSignal<ServerStatus | null>(null);
@@ -63,7 +63,7 @@ export function Overview(props: { refresh: number }) {
                 <dl class="detail-list">
                   <div><dt>{t("overview.lifecycle")}</dt><dd>{tOr(`lifecycle.${status().lifecycle.toLowerCase()}`, status().lifecycle)}</dd></div>
                   <div><dt>{t("overview.started")}</dt><dd>{dateTime(status().started_at)}</dd></div>
-                  <div><dt>{t("overview.uptime")}</dt><dd>{relative(status().started_at)}</dd></div>
+                  <div><dt>{t("overview.uptime")}</dt><dd>{elapsed(status().started_at)}</dd></div>
                   <div>
                     <dt>{t("overview.jobs")}</dt>
                     <dd>
@@ -112,7 +112,7 @@ function QuickLink(props: { icon: string; title: string; body: string; onClick: 
     <button class="quick-link" onClick={props.onClick}>
       <span class="quick-icon"><Icon name={props.icon} size={19} /></span>
       <span class="quick-copy"><strong>{props.title}</strong><span>{props.body}</span></span>
-      <Icon name="arrow-right" size={16} />
+      <Icon name="arrow-right" class="directional" size={16} />
     </button>
   );
 }

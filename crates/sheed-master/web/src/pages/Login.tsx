@@ -68,7 +68,7 @@ export function Login(props: { onAuthenticated: () => Promise<void> }) {
             </div>
           </Show>
           <button class="primary wide" type="submit" disabled={loading() || !username() || !password()}>
-            <Show when={loading()} fallback={<>{t("auth.signIn")} <Icon name="arrow-right" size={16} /></>}>
+            <Show when={loading()} fallback={<>{t("auth.signIn")} <Icon name="arrow-right" class="directional" size={16} /></>}>
               <span class="spinner" /> {t("auth.signingIn")}
             </Show>
           </button>
