@@ -154,7 +154,7 @@ export function FlowGraph(props: {
     if (!viewport) return;
     requestAnimationFrame(() => {
       viewport.scrollLeft = Math.max(0, (viewport.scrollWidth - viewport.clientWidth) / 2);
-      viewport.scrollTop = Math.max(0, (viewport.scrollHeight - viewport.clientHeight) / 2);
+      viewport.scrollTop = 0;
     });
   }
 

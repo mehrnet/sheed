@@ -28,6 +28,63 @@ export function AccountMenu(props: {
   const [open, setOpen] = createSignal(false);
   const [settingsOpen, setSettingsOpen] = createSignal(false);
   let root: HTMLDivElement | undefined;
+  let trigger: HTMLButtonElement | undefined;
+  let dropdown: HTMLDivElement | undefined;
+
+  function menuItems(): HTMLElement[] {
+    if (!dropdown) return [];
+    const roleItems = [
+      ...dropdown.querySelectorAll<HTMLElement>(
+        '[role="menuitem"], [role="menuitemradio"]',
+      ),
+    ].filter((element) => element.getClientRects().length > 0);
+    if (roleItems.length > 0) return roleItems;
+    return [
+      ...dropdown.querySelectorAll<HTMLElement>("button:not([disabled])"),
+    ].filter((element) => element.getClientRects().length > 0);
+  }
+
+  function openMenu(last = false) {
+    setOpen(true);
+    window.requestAnimationFrame(() => {
+      const list = menuItems();
+      (last ? list[list.length - 1] : list[0])?.focus();
+    });
+  }
+
+  function closeMenu(restore = true) {
+    setOpen(false);
+    if (restore) trigger?.focus();
+  }
+
+  function onMenuKeyDown(event: KeyboardEvent) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      closeMenu();
+      return;
+    }
+    if (event.key === "Tab") {
+      setOpen(false);
+      return;
+    }
+    const list = menuItems();
+    if (list.length === 0) return;
+    const active = document.activeElement as HTMLElement | null;
+    const index = active ? list.indexOf(active) : -1;
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      list[(index + 1 + list.length) % list.length].focus();
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      list[(index - 1 + list.length) % list.length].focus();
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      list[0].focus();
+    } else if (event.key === "End") {
+      event.preventDefault();
+      list[list.length - 1].focus();
+    }
+  }
 
   const onDocumentClick = (event: MouseEvent) => {
     if (open() && root && !root.contains(event.target as Node)) setOpen(false);
@@ -48,8 +105,15 @@ export function AccountMenu(props: {
   return (
     <div class="account-menu" ref={root}>
       <button
+        ref={trigger}
         class="account-trigger"
-        onClick={() => setOpen((value) => !value)}
+        onClick={() => (open() ? closeMenu(false) : openMenu())}
+        onKeyDown={(event) => {
+          if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+            event.preventDefault();
+            openMenu(event.key === "ArrowUp");
+          }
+        }}
         aria-haspopup="menu"
         aria-expanded={open()}
       >
@@ -62,7 +126,7 @@ export function AccountMenu(props: {
       </button>
 
       <Show when={open()}>
-        <div class="account-dropdown" role="menu">
+        <div class="account-dropdown" role="menu" ref={dropdown} onKeyDown={onMenuKeyDown}>
           <div class="account-head">
             <span class="avatar large">{props.principal.username.slice(0, 1).toUpperCase()}</span>
             <div class="account-head-copy">

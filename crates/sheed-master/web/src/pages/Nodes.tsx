@@ -9,6 +9,7 @@ import { PageHeader } from "../components/PageHeader";
 import { nodesHintDetails } from "../hints";
 import { dateTime, num, t, tOr } from "../i18n";
 import { showToast } from "../toast";
+import { copyText } from "../clipboard";
 
 export function Nodes(props: { manifest: Manifest; refresh: number }) {
   const [nodes, setNodes] = createSignal<NodeSummary[]>([]);
@@ -140,7 +141,7 @@ export function Nodes(props: { manifest: Manifest; refresh: number }) {
               <table>
                 <thead>
                   <tr>
-                    <th>{t("nodes.colNode")}</th>
+                    <th class="sticky-identity">{t("nodes.colNode")}</th>
                     <th>{t("nodes.colStatus")}</th>
                     <th>{t("nodes.colLastSeen")}</th>
                     <th>{t("nodes.colCreated")}</th>
@@ -152,10 +153,18 @@ export function Nodes(props: { manifest: Manifest; refresh: number }) {
                   <For each={nodes()}>
                     {(node) => (
                       <tr>
-                        <td>
-                          <span class="cell-with-icon">
+                        <td class="sticky-identity">
+                          <span class="cell-with-icon copy-value">
                             <span class="cell-icon"><Icon name="server" size={15} /></span>
                             <span class="mono strong">{node.node_id}</span>
+                            <button
+                              class="icon-button copy-inline"
+                              onClick={() => void copyText(node.node_id)}
+                              title={t("common.copy")}
+                              aria-label={t("common.copy")}
+                            >
+                              <Icon name="copy" size={13} />
+                            </button>
                           </span>
                         </td>
                         <td>
@@ -167,8 +176,18 @@ export function Nodes(props: { manifest: Manifest; refresh: number }) {
                         <td>{node.last_seen_at ? relative(node.last_seen_at) : "—"}</td>
                         <td>{dateTime(node.created_at)}</td>
                         <td>
-                          <span class="mono subtle" title={node.cert_fingerprint}>
-                            {node.cert_fingerprint.slice(0, 12)}…
+                          <span class="copy-value">
+                            <span class="mono subtle" title={node.cert_fingerprint}>
+                              {node.cert_fingerprint.slice(0, 12)}…
+                            </span>
+                            <button
+                              class="icon-button copy-inline"
+                              onClick={() => void copyText(node.cert_fingerprint)}
+                              title={t("common.copy")}
+                              aria-label={t("common.copy")}
+                            >
+                              <Icon name="copy" size={13} />
+                            </button>
                           </span>
                         </td>
                         <td class="row-action">

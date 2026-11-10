@@ -6,6 +6,8 @@ import { LogModal } from "../components/LogModal";
 import { ErrorPanel, Loading } from "../components/ui";
 import { PageHeader } from "../components/PageHeader";
 import { logsHintDetails } from "../hints";
+import { navigate, path, readLogsRoute, logsPath, type LogsRoute } from "../router";
+import { copyText } from "../clipboard";
 import { dateTime, num, t, tOr } from "../i18n";
 
 const PAGE_SIZE = 100;
@@ -13,7 +15,35 @@ const LIVE_REFRESH_MS = 5_000;
 const LIVE_MAX_ROWS = 500;
 const LEVELS = ["trace", "debug", "info", "warn", "error"] as const;
 
+function latinDigits(value: string): string {
+  return value
+    .replace(/[۰-۹]/g, (digit) => String("۰۱۲۳۴۵۶۷۸۹".indexOf(digit)))
+    .replace(/[٠-٩]/g, (digit) => String("٠١٢٣٤٥٦٧٨٩".indexOf(digit)));
+}
+
+function normalizeDateInput(value: string): string | null {
+  const text = latinDigits(value.trim())
+    .replaceAll("/", "-")
+    .replace(" ", "T");
+  if (!text) return null;
+  const match = text.match(
+    /^(\d{4})-(\d{1,2})-(\d{1,2})T(\d{1,2}):(\d{2})(?::(\d{2}))?$/,
+  );
+  if (!match) return null;
+  const [, year, month, day, hour, minute, second = "00"] = match;
+  const normalized = `${year}-${month.padStart(2, "0")}-${day.padStart(2, "0")}T${hour.padStart(2, "0")}:${minute}:${second}`;
+  return Number.isFinite(new Date(normalized).getTime()) ? normalized : null;
+}
+
+function dateSeconds(value: string): number | undefined {
+  const normalized = normalizeDateInput(value);
+  if (!normalized) return undefined;
+  const time = new Date(normalized).getTime();
+  return Number.isFinite(time) ? Math.floor(time / 1000) : undefined;
+}
+
 export function Logs(props: { manifest: Manifest; refresh: number; active: boolean }) {
+  const initialRoute = readLogsRoute();
   const [entries, setEntries] = createSignal<JournalEntry[]>([]);
   const [counts, setCounts] = createSignal<JournalCounts>({
     job: 0,
@@ -26,21 +56,21 @@ export function Logs(props: { manifest: Manifest; refresh: number; active: boole
     alert: 0,
     errors: 0,
   });
-  const [scope, setScope] = createSignal("hot");
-  const [source, setSource] = createSignal("all");
-  const [levels, setLevels] = createSignal<string[]>([]);
-  const [query, setQuery] = createSignal("");
-  const [fullText, setFullText] = createSignal(false);
-  const [sort, setSort] = createSignal("desc");
+  const [scope, setScope] = createSignal(initialRoute.scope);
+  const [source, setSource] = createSignal(initialRoute.source);
+  const [levels, setLevels] = createSignal<string[]>(initialRoute.levels);
+  const [query, setQuery] = createSignal(initialRoute.query);
+  const [fullText, setFullText] = createSignal(initialRoute.fullText);
+  const [sort, setSort] = createSignal(initialRoute.sort);
   const [saved, setSaved] = createSignal<SavedFilter[]>([]);
   const [savedName, setSavedName] = createSignal("");
   const [paused, setPaused] = createSignal(false);
   const [newIds, setNewIds] = createSignal<Set<number>>(new Set<number>());
   const [selectedIds, setSelectedIds] = createSignal<Set<number>>(new Set<number>());
   const [verifyArchive, setVerifyArchive] = createSignal(false);
-  const [actor, setActor] = createSignal("");
-  const [since, setSince] = createSignal("");
-  const [until, setUntil] = createSignal("");
+  const [actor, setActor] = createSignal(initialRoute.actor);
+  const [since, setSince] = createSignal(initialRoute.since);
+  const [until, setUntil] = createSignal(initialRoute.until);
   const [cursor, setCursor] = createSignal<number | null>(null);
   const [loading, setLoading] = createSignal(true);
   const [loadingMore, setLoadingMore] = createSignal(false);
@@ -49,8 +79,8 @@ export function Logs(props: { manifest: Manifest; refresh: number; active: boole
   const [verifyResult, setVerifyResult] = createSignal<{ valid: boolean; checked: number; first: number | null } | null>(null);
 
   function inputFor(pageCursor: number | null) {
-    const sinceSeconds = since() ? Math.floor(new Date(since()).getTime() / 1000) : undefined;
-    const untilSeconds = until() ? Math.floor(new Date(until()).getTime() / 1000) : undefined;
+    const sinceSeconds = since() ? dateSeconds(since()) : undefined;
+    const untilSeconds = until() ? dateSeconds(until()) : undefined;
     return {
       source: source(),
       levels: levels().length > 0 ? levels().join(",") : undefined,
@@ -161,7 +191,30 @@ export function Logs(props: { manifest: Manifest; refresh: number; active: boole
     }
   }
 
+  function currentRoute(): LogsRoute {
+    return {
+      scope: scope(),
+      source: source(),
+      levels: levels(),
+      query: query(),
+      fullText: fullText(),
+      sort: sort(),
+      actor: actor(),
+      since: since(),
+      until: until(),
+    };
+  }
+
   function load() {
+    if (since().trim() && dateSeconds(since()) === undefined) {
+      setError(t("logs.invalidDate"));
+      return Promise.resolve();
+    }
+    if (until().trim() && dateSeconds(until()) === undefined) {
+      setError(t("logs.invalidDate"));
+      return Promise.resolve();
+    }
+    navigate(logsPath(currentRoute()), true, false);
     return fetchPage(null, false);
   }
 
@@ -322,6 +375,28 @@ export function Logs(props: { manifest: Manifest; refresh: number; active: boole
     ),
   );
 
+  createEffect(
+    on(
+      path,
+      () => {
+        const route = readLogsRoute();
+        const current = currentRoute();
+        if (JSON.stringify(route) === JSON.stringify(current)) return;
+        setScope(route.scope);
+        setSource(route.source);
+        setLevels(route.levels);
+        setQuery(route.query);
+        setFullText(route.fullText);
+        setSort(route.sort);
+        setActor(route.actor);
+        setSince(route.since);
+        setUntil(route.until);
+        void load();
+      },
+      { defer: true },
+    ),
+  );
+
   function saveFilter() {
     const name = window.prompt(t("logs.filterName"));
     if (!name) return;
@@ -478,8 +553,9 @@ export function Logs(props: { manifest: Manifest; refresh: number; active: boole
           <Icon name="clock" size={14} />
           {t("logs.since")}
           <input
-            class="filter-input"
-            type="datetime-local"
+            class="filter-input date-filter"
+            type="text"
+            placeholder={t("logs.datePlaceholder")}
             value={since()}
             onInput={(event) => setSince(event.currentTarget.value)}
           />
@@ -488,8 +564,9 @@ export function Logs(props: { manifest: Manifest; refresh: number; active: boole
           <Icon name="clock" size={14} />
           {t("logs.until")}
           <input
-            class="filter-input"
-            type="datetime-local"
+            class="filter-input date-filter"
+            type="text"
+            placeholder={t("logs.datePlaceholder")}
             value={until()}
             onInput={(event) => setUntil(event.currentTarget.value)}
           />
@@ -528,6 +605,7 @@ export function Logs(props: { manifest: Manifest; refresh: number; active: boole
         <div class="log-search">
           <Icon name="search" size={15} />
           <input
+            aria-label={t("logs.search")}
             value={query()}
             placeholder={t("logs.search")}
             onInput={(event) => setQuery(event.currentTarget.value)}
@@ -661,8 +739,23 @@ export function Logs(props: { manifest: Manifest; refresh: number; active: boole
                           </span>
                         </td>
                         <td>
-                          <span class="mono log-request-id" title={entry.request_id ?? ""}>
-                            {entry.request_id ? entry.request_id.slice(0, 12) : "—"}
+                          <span class="copy-value">
+                            <span class="mono log-request-id" title={entry.request_id ?? ""}>
+                              {entry.request_id ? entry.request_id.slice(0, 12) : "—"}
+                            </span>
+                            <Show when={entry.request_id}>
+                              <button
+                                class="icon-button copy-inline"
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  void copyText(entry.request_id!);
+                                }}
+                                title={t("common.copy")}
+                                aria-label={t("common.copy")}
+                              >
+                                <Icon name="copy" size={13} />
+                              </button>
+                            </Show>
                           </span>
                         </td>
                         <td>

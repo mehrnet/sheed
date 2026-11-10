@@ -25,12 +25,22 @@ export function Shell(props: {
   children: JSX.Element;
 }) {
   const navItems = () => [...props.manifest.navigation].sort((a, b) => a.order - b.order);
-  const navPath = (item: NavItem) =>
-    item.id === "overview" ? "/" : `/${item.id}`;
+  const navPath = (item: NavItem) => {
+    if (item.id === "overview") return "/";
+    if (item.id === "subscriptions") return "/users";
+    return `/${item.id}`;
+  };
   const isActive = (item: NavItem) => {
     const current = path();
     if (item.id === "overview") return current === "/" || current === "/overview";
-    if (item.id === "subscriptions") return current.startsWith("/subscriptions");
+    if (item.id === "subscriptions") {
+      return (
+        current === "/users" ||
+        current.startsWith("/users/") ||
+        current === "/subscriptions" ||
+        current.startsWith("/subscriptions/")
+      );
+    }
     return current === `/${item.id}` || current.startsWith(`/${item.id}/`);
   };
 
@@ -89,6 +99,16 @@ export function Shell(props: {
 
   return (
     <div class="app-shell">
+      <a
+        class="skip-link"
+        href="#main-content"
+        onClick={(event) => {
+          event.preventDefault();
+          document.getElementById("main-content")?.focus();
+        }}
+      >
+        {t("common.skipToContent")}
+      </a>
       <header class="app-header" ref={header}>
         <button class="brand" ref={brand} onClick={() => navigate("/")} aria-label="sheed home">
           <BrandMark size={20} class="brand-mark" />
@@ -107,7 +127,7 @@ export function Shell(props: {
         </div>
       </header>
 
-      <main class="app-main">
+      <main class="app-main" id="main-content" tabindex="-1">
         <div class="page">{props.children}</div>
       </main>
 

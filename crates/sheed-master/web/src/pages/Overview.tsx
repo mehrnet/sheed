@@ -83,7 +83,7 @@ export function Overview(props: { refresh: number }) {
                   </div>
                 </div>
                 <div class="quick-links">
-                  <QuickLink icon="users" title={t("nav.subscriptions")} body={t("overview.quickSubscriptionsBody")} onClick={() => navigate("/subscriptions")} />
+                  <QuickLink icon="users" title={t("nav.subscriptions")} body={t("overview.quickSubscriptionsBody")} onClick={() => navigate("/users")} />
                   <QuickLink icon="ticket" title={t("nav.vouchers")} body={t("overview.quickVouchersBody")} onClick={() => navigate("/vouchers")} />
                   <QuickLink icon="server" title={t("nav.nodes")} body={t("overview.quickNodesBody")} onClick={() => navigate("/nodes")} />
                 </div>

@@ -7,6 +7,7 @@ import { ActionModal } from "../components/ActionModal";
 import { SubscriptionModal } from "../components/SubscriptionModal";
 import { ErrorPanel, Loading, bytes, centi, relative } from "../components/ui";
 import { PageHeader } from "../components/PageHeader";
+import { navigate, path, readUsersRoute, usersPath } from "../router";
 import { userTableHintDetails } from "../hints";
 import { num, t, tOr } from "../i18n";
 
@@ -21,12 +22,13 @@ const BATCH_BUTTONS: Array<{ id: string; icon: string; label: string }> = [
 ];
 
 export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
-  const [query, setQuery] = createSignal("");
+  const initialRoute = readUsersRoute();
+  const [query, setQuery] = createSignal(initialRoute.query);
   const [limit, setLimit] = createSignal(50);
   const [items, setItems] = createSignal<SubscriptionSummary[]>([]);
   const [total, setTotal] = createSignal(0);
   const [nextCursor, setNextCursor] = createSignal<string | null>(null);
-  const [cursor, setCursor] = createSignal<string | null>(null);
+  const [cursor, setCursor] = createSignal<string | null>(initialRoute.cursor);
   const [stack, setStack] = createSignal<(string | null)[]>([]);
   const [loading, setLoading] = createSignal(true);
   const [refreshing, setRefreshing] = createSignal(false);
@@ -35,7 +37,9 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
   const [leaving, setLeaving] = createSignal<Set<number>>(new Set());
   const [selectedAction, setSelectedAction] = createSignal<ActionSpec | null>(null);
   const [initial, setInitial] = createSignal<Record<string, unknown> | undefined>();
-  const [selectedSubscription, setSelectedSubscription] = createSignal<number | null>(null);
+  const [selectedSubscription, setSelectedSubscription] = createSignal<number | null>(initialRoute.editId);
+  let returnPath = usersPath({ query: initialRoute.query, cursor: initialRoute.cursor });
+  let skipNextSearch = false;
   const [selected, setSelected] = createSignal<Set<number>>(new Set());
   let searchTimer: number | undefined;
   let refreshTimer: number | undefined;
@@ -157,6 +161,9 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
     if (items().length === 0 && !options.silent) setLoading(true);
     setError(null);
     setCursor(at);
+    if (selectedSubscription() === null) {
+      navigate(usersPath({ query: query(), cursor: at }), true, false);
+    }
     try {
       const page = await listSubscriptions(query(), at, limit());
       if (seq !== requestSeq) return;
@@ -182,12 +189,16 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
     }, wait);
   }
 
-  onMount(() => void load(null, { reset: true }));
+  onMount(() => void load(initialRoute.cursor, { reset: true }));
 
   createEffect(
     on(
       query,
       () => {
+        if (skipNextSearch) {
+          skipNextSearch = false;
+          return;
+        }
         if (searchTimer) window.clearTimeout(searchTimer);
         searchTimer = window.setTimeout(() => {
           setStack([]);
@@ -211,6 +222,31 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
 
   createEffect(
     on(
+      path,
+      () => {
+        const route = readUsersRoute();
+        if (route.editId !== null) {
+          if (selectedSubscription() !== route.editId) setSelectedSubscription(route.editId);
+          return;
+        }
+        if (selectedSubscription() !== null) setSelectedSubscription(null);
+        const queryChanged = route.query !== query();
+        const cursorChanged = route.cursor !== cursor();
+        if (!queryChanged && !cursorChanged) return;
+        if (queryChanged) {
+          skipNextSearch = true;
+          setQuery(route.query);
+        }
+        setCursor(route.cursor);
+        setStack([]);
+        void load(route.cursor, { reset: true });
+      },
+      { defer: true },
+    ),
+  );
+
+  createEffect(
+    on(
       () => props.refresh,
       () => scheduleRefresh(),
       { defer: true },
@@ -222,6 +258,17 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
     if (refreshTimer) window.clearTimeout(refreshTimer);
     if (leaveTimer) window.clearTimeout(leaveTimer);
   });
+
+  function openUser(id: number) {
+    returnPath = usersPath({ query: query(), cursor: cursor() });
+    setSelectedSubscription(id);
+    navigate(usersPath({ editId: id }), false, false);
+  }
+
+  function closeUser() {
+    setSelectedSubscription(null);
+    navigate(returnPath, true, false);
+  }
 
   function nextPage() {
     const next = nextCursor();
@@ -310,6 +357,7 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
           <Icon name="search" size={18} />
           <input
             type="search"
+            aria-label={t("subscriptions.searchPlaceholder")}
             placeholder={t("subscriptions.searchPlaceholder")}
             value={query()}
             onInput={(event) => setQuery(event.currentTarget.value)}
@@ -370,7 +418,7 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
             <table>
               <thead>
                 <tr>
-                  <th class="select-col">
+                  <th class="select-col sticky-check">
                     <input
                       type="checkbox"
                       checked={allSelected()}
@@ -378,7 +426,7 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
                       aria-label={t("common.selectAll")}
                     />
                   </th>
-                  <th>{t("subscriptions.colSubscription")}</th>
+                  <th class="sticky-identity">{t("subscriptions.colSubscription")}</th>
                   <th class="numeric">{t("subscriptions.colBalance")}</th>
                   <th>{t("subscriptions.colActivePackage")}</th>
                   <th class="numeric">{t("subscriptions.colRemaining")}</th>
@@ -397,15 +445,15 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
                         "row-leave": leaving().has(item.subscription_id),
                       }}
                       tabIndex={0}
-                      onClick={() => setSelectedSubscription(item.subscription_id)}
+                      onClick={() => openUser(item.subscription_id)}
                       onKeyDown={(event) => {
                         if (event.key === "Enter" || event.key === " ") {
                           event.preventDefault();
-                          setSelectedSubscription(item.subscription_id);
+                          openUser(item.subscription_id);
                         }
                       }}
                     >
-                        <td class="select-col" onClick={(event) => event.stopPropagation()}>
+                        <td class="select-col sticky-check" onClick={(event) => event.stopPropagation()}>
                           <input
                             type="checkbox"
                             checked={selected().has(item.subscription_id)}
@@ -413,7 +461,7 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
                             aria-label={t("common.selectRow")}
                           />
                         </td>
-                        <td>
+                        <td class="sticky-identity">
                           <span class="cell-with-icon user-cell">
                             <span class="cell-icon"><Icon name="users" size={15} /></span>
                             <span class="user-cell-copy">
@@ -491,7 +539,7 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
             id={id()}
             refresh={props.refresh}
             manifest={props.manifest}
-            onClose={() => setSelectedSubscription(null)}
+            onClose={closeUser}
             onExecuted={() => void load(cursor(), { silent: true })}
           />
         )}

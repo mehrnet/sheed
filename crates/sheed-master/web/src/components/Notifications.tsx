@@ -12,7 +12,7 @@ import { Icon } from "./Icon";
 import { JsonView } from "./JsonView";
 import { LogModal } from "./LogModal";
 import { ErrorPanel, relative } from "./ui";
-import { dateTime, t, tOr } from "../i18n";
+import { dateTime, num, t, tOr } from "../i18n";
 import { isTopModal, modalDepth, newModalId, registerModal } from "../modalStack";
 import { showToast } from "../toast";
 
@@ -47,7 +47,58 @@ export function NotificationBell(props: { manifest: Manifest; refresh: number })
   const [showAll, setShowAll] = createSignal(false);
   const [showHooks, setShowHooks] = createSignal(false);
   let root: HTMLDivElement | undefined;
+  let trigger: HTMLButtonElement | undefined;
+  let dropdown: HTMLDivElement | undefined;
   let inFlight = false;
+
+  function rows(): HTMLElement[] {
+    if (!dropdown) return [];
+    return [...dropdown.querySelectorAll<HTMLElement>(".notification-row")].filter(
+      (element) => element.getClientRects().length > 0,
+    );
+  }
+
+  function openBell(last = false) {
+    setOpen(true);
+    window.requestAnimationFrame(() => {
+      const list = rows();
+      (last ? list[list.length - 1] : list[0])?.focus();
+    });
+  }
+
+  function closeBell(restore = true) {
+    setOpen(false);
+    if (restore) trigger?.focus();
+  }
+
+  function onBellKeyDown(event: KeyboardEvent) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      closeBell();
+      return;
+    }
+    if (event.key === "Tab") {
+      setOpen(false);
+      return;
+    }
+    const list = rows();
+    if (list.length === 0) return;
+    const active = document.activeElement as HTMLElement | null;
+    const index = active ? list.indexOf(active) : -1;
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      list[(index + 1 + list.length) % list.length].focus();
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      list[(index - 1 + list.length) % list.length].focus();
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      list[0].focus();
+    } else if (event.key === "End") {
+      event.preventDefault();
+      list[list.length - 1].focus();
+    }
+  }
 
   async function load() {
     if (inFlight) return;
@@ -139,8 +190,15 @@ export function NotificationBell(props: { manifest: Manifest; refresh: number })
   return (
     <div class="notification-bell" ref={root}>
       <button
+        ref={trigger}
         class={`icon-button bell-trigger ${open() ? "active" : ""}`}
-        onClick={() => setOpen((value) => !value)}
+        onClick={() => (open() ? closeBell(false) : openBell())}
+        onKeyDown={(event) => {
+          if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+            event.preventDefault();
+            openBell(event.key === "ArrowUp");
+          }
+        }}
         aria-haspopup="menu"
         aria-expanded={open()}
         aria-label={t("notifications.title")}
@@ -153,7 +211,7 @@ export function NotificationBell(props: { manifest: Manifest; refresh: number })
       </button>
 
       <Show when={open()}>
-        <div class="notification-dropdown" role="menu">
+        <div class="notification-dropdown" role="menu" ref={dropdown} onKeyDown={onBellKeyDown}>
           <header class="notification-dropdown-head">
             <div>
               <strong>{t("notifications.title")}</strong>
@@ -185,21 +243,17 @@ export function NotificationBell(props: { manifest: Manifest; refresh: number })
                 <p>{t("notifications.empty")}</p>
               </div>
             </Show>
-            <For each={items()}>
-              {(notification) => (
+            <For each={groupNotifications(items())}>
+              {(group) => (
                 <NotificationRow
-                  notification={notification}
-                  onOpen={() => openNotification(notification)}
+                  notification={group.notification}
+                  count={group.count}
+                  onOpen={() => openNotification(group.notification)}
                 />
               )}
             </For>
           </div>
 
-          <footer class="notification-dropdown-foot">
-            <button class="link-button" onClick={() => { setOpen(false); setShowAll(true); }}>
-              {t("notifications.viewAll")}
-            </button>
-          </footer>
         </div>
       </Show>
 
@@ -243,15 +297,47 @@ function sortNotifications(items: Notification[]): Notification[] {
   });
 }
 
+interface NotificationGroup {
+  notification: Notification;
+  count: number;
+}
+
+function groupNotifications(items: Notification[]): NotificationGroup[] {
+  const groups: NotificationGroup[] = [];
+  const index = new Map<string, number>();
+  for (const item of items) {
+    const key = `${item.kind}|${item.title}|${item.severity}|${item.subscription_id ?? ""}`;
+    const existing = index.get(key);
+    if (existing === undefined) {
+      index.set(key, groups.length);
+      groups.push({ notification: item, count: 1 });
+      continue;
+    }
+    const group = groups[existing];
+    group.count += 1;
+    if (item.created_at > group.notification.created_at) group.notification = item;
+  }
+  return groups;
+}
+
 function NotificationRow(props: {
   notification: Notification;
+  count: number;
   onOpen: () => void;
 }) {
   return (
     <div
       class={`notification-row ${props.notification.read_at ? "" : "unread"} ${props.notification.severity}`}
       onClick={props.onOpen}
+      onKeyDown={(event) => {
+        if (event.target !== event.currentTarget) return;
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          props.onOpen();
+        }
+      }}
       role="menuitem"
+      tabIndex={0}
     >
       <span class={`notification-dot ${props.notification.severity}`} />
       <div class="notification-copy">
@@ -260,6 +346,9 @@ function NotificationRow(props: {
           <span>{kindLabel(props.notification.kind)}</span>
           <span class="dot-sep">·</span>
           <span>{relative(props.notification.created_at)}</span>
+          <Show when={props.count > 1}>
+            <span class="notification-group-count">×{num(props.count)}</span>
+          </Show>
           <Show when={props.notification.acknowledged_at}>
             <span class="notification-ack-tag">
               <Icon name="check" size={11} /> {t("notifications.acknowledged")}
@@ -673,24 +762,36 @@ function NotificationsModal(props: {
                 <p>{t("notifications.loading")}</p>
               </div>
             </Show>
-            <For each={items()}>
-              {(notification) => (
+            <For each={groupNotifications(items())}>
+              {(group) => (
                 <div
-                  class={`notification-row ${notification.read_at ? "" : "unread"} ${notification.severity}`}
-                  onClick={() => openDetail(notification)}
+                  class={`notification-row ${group.notification.read_at ? "" : "unread"} ${group.notification.severity}`}
+                  onClick={() => openDetail(group.notification)}
+                  onKeyDown={(event) => {
+                    if (event.target !== event.currentTarget) return;
+                    if (event.key === "Enter" || event.key === " ") {
+                      event.preventDefault();
+                      openDetail(group.notification);
+                    }
+                  }}
+                  role="button"
+                  tabIndex={0}
                 >
-                  <span class={`notification-dot ${notification.severity}`} />
+                  <span class={`notification-dot ${group.notification.severity}`} />
                   <div class="notification-copy">
-                    <div class="notification-title">{notification.title}</div>
+                    <div class="notification-title">{group.notification.title}</div>
                     <div class="notification-meta">
-                      <span>{kindLabel(notification.kind)}</span>
+                      <span>{kindLabel(group.notification.kind)}</span>
                       <span class="dot-sep">·</span>
-                      <span>{dateTime(notification.created_at)}</span>
-                      <Show when={notification.subscription_id}>
-                        <span class="dot-sep">·</span>
-                        <span class="mono">#{notification.subscription_id}</span>
+                      <span>{dateTime(group.notification.created_at)}</span>
+                      <Show when={group.count > 1}>
+                        <span class="notification-group-count">×{num(group.count)}</span>
                       </Show>
-                      <Show when={notification.acknowledged_at}>
+                      <Show when={group.notification.subscription_id}>
+                        <span class="dot-sep">·</span>
+                        <span class="mono">#{group.notification.subscription_id}</span>
+                      </Show>
+                      <Show when={group.notification.acknowledged_at}>
                         <span class="notification-ack-tag">
                           <Icon name="check" size={11} /> {t("notifications.acknowledged")}
                         </span>
@@ -698,12 +799,12 @@ function NotificationsModal(props: {
                     </div>
                   </div>
                   <div class="notification-row-actions">
-                    <Show when={!notification.acknowledged_at}>
+                    <Show when={!group.notification.acknowledged_at}>
                       <button
                         class="icon-button"
                         onClick={(event) => {
                           event.stopPropagation();
-                          void acknowledge(notification);
+                          void acknowledge(group.notification);
                         }}
                         aria-label={t("notifications.ack")}
                         title={t("notifications.ack")}
