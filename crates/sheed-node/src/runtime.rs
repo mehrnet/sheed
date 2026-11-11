@@ -14,8 +14,8 @@ use anyhow::{Context, Result};
 use serde_json::json;
 use sheed_control::node::NodeToken;
 use sheed_control::{
-    InboundSet, LogSink, NodeConfig, NodeError, NodeLogEntry, NodeSession, NoopMeter, ThrottleSink,
-    run_node_forever_with_logs, unix_time_ms,
+    InboundSet, LogSink, NodeConfig, NodeError, NodeLogEntry, NodePolicy, NodeSession, NoopMeter,
+    ThrottleSink, run_node_forever_with_logs, unix_time_ms,
 };
 use sheed_transport::{client_config, connect_tls};
 
@@ -316,6 +316,35 @@ impl ThrottleSink for LoggingSink {
         self.last.remove(&subscription_id);
         if let Some(projection) = &mut self.projection {
             projection.unassigned(subscription_id);
+        }
+    }
+
+    fn policy(&mut self, policy: &NodePolicy) {
+        self.logs.log(
+            "info",
+            format!(
+                "node policy generation {}: {} inbound(s), {} outbound(s), {} route(s)",
+                policy.generation,
+                policy.inbounds.len(),
+                policy.outbounds.len(),
+                policy.routes.len()
+            ),
+            json!({
+                "generation": policy.generation,
+                "inbounds": policy.inbounds.len(),
+                "outbounds": policy.outbounds.len(),
+                "routes": policy.routes.len(),
+                "blackholed": policy.routes.iter().filter(|route| route.blackhole).count(),
+            }),
+        );
+        if let Some(projection) = &mut self.projection {
+            let set = InboundSet {
+                node_id: policy.node_id,
+                epoch: policy.epoch,
+                generation: policy.generation,
+                inbounds: policy.inbounds.clone(),
+            };
+            projection.inbounds(&set);
         }
     }
 

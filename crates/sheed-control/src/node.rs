@@ -11,8 +11,8 @@ use sheed_billing::{NodeEstimate, SoftSnapshot, ThrottlePolicy};
 
 use crate::protocol::{
     Assign, Drain, ErrorCode, ErrorMessage, Heartbeat, HeartbeatAck, Hello, InboundSet,
-    MAX_FRAME_BYTES, MAX_STRING_BYTES, Message, NodeId, NodeLogEntry, PROTOCOL_VERSION, Report,
-    ReportEntry, Resync, SessionEpoch, Snapshot, SubscriptionId, Unassign, Welcome,
+    MAX_FRAME_BYTES, MAX_STRING_BYTES, Message, NodeId, NodeLogEntry, NodePolicy, PROTOCOL_VERSION,
+    Report, ReportEntry, Resync, SessionEpoch, Snapshot, SubscriptionId, Unassign, Welcome,
 };
 
 pub const MIN_REPORT_INTERVAL_MS: u32 = 100;
@@ -48,6 +48,9 @@ pub trait ThrottleSink {
     /// Replace the node's desired data-plane inbounds. The default ignores
     /// data-plane state, which keeps billing-only sinks compatible.
     fn inbounds(&mut self, _set: &InboundSet) {}
+
+    /// Replace the complete ingress/egress/routing policy.
+    fn policy(&mut self, _policy: &NodePolicy) {}
 }
 
 #[derive(Debug, Default)]
@@ -181,6 +184,7 @@ pub struct NodeSession {
     last_master_time: Option<u64>,
     sync_pending: bool,
     inbound_generation: u64,
+    policy_generation: u64,
 }
 
 impl NodeSession {
@@ -201,6 +205,7 @@ impl NodeSession {
             last_master_time: None,
             sync_pending: false,
             inbound_generation: 0,
+            policy_generation: 0,
         })
     }
 
@@ -233,6 +238,10 @@ impl NodeSession {
 
     pub fn inbound_generation(&self) -> u64 {
         self.inbound_generation
+    }
+
+    pub fn policy_generation(&self) -> u64 {
+        self.policy_generation
     }
 
     pub fn epoch(&self) -> SessionEpoch {
@@ -327,6 +336,10 @@ impl NodeSession {
             }
             Message::Inbounds(set) => {
                 self.on_inbounds(set, sink)?;
+                Ok(Vec::new())
+            }
+            Message::Policy(policy) => {
+                self.on_policy(*policy, sink)?;
                 Ok(Vec::new())
             }
             Message::Drain(drain) => {
@@ -683,6 +696,28 @@ impl NodeSession {
         sink.inbounds(&set);
         Ok(())
     }
+
+    fn on_policy<S: ThrottleSink>(
+        &mut self,
+        policy: NodePolicy,
+        sink: &mut S,
+    ) -> Result<(), NodeError> {
+        if policy.node_id != self.config.node_id {
+            return Err(NodeError::NodeId {
+                expected: self.config.node_id,
+                got: policy.node_id,
+            });
+        }
+        if policy.epoch != self.epoch {
+            return Err(NodeError::Epoch {
+                expected: self.epoch,
+                got: policy.epoch,
+            });
+        }
+        self.policy_generation = policy.generation;
+        sink.policy(&policy);
+        Ok(())
+    }
 }
 
 fn kind(message: &Message) -> &'static str {
@@ -701,6 +736,7 @@ fn kind(message: &Message) -> &'static str {
         Message::Drain(_) => "Drain",
         Message::NodeLog(_) => "NodeLog",
         Message::Inbounds(_) => "Inbounds",
+        Message::Policy(_) => "Policy",
     }
 }
 
@@ -787,6 +823,7 @@ mod tests_support {
         pub(super) assigned: BTreeSet<SubscriptionId>,
         pub(super) unassigned: BTreeSet<SubscriptionId>,
         pub(super) inbounds: Option<InboundSet>,
+        pub(super) policy: Option<NodePolicy>,
     }
 
     impl ThrottleSink for FakeSink {
@@ -804,6 +841,10 @@ mod tests_support {
 
         fn inbounds(&mut self, set: &InboundSet) {
             self.inbounds = Some(set.clone());
+        }
+
+        fn policy(&mut self, policy: &NodePolicy) {
+            self.policy = Some(policy.clone());
         }
     }
 
@@ -928,6 +969,38 @@ mod tests {
             .unwrap();
         assert_eq!(session.inbound_generation(), 4);
         assert_eq!(sink.inbounds, Some(set));
+    }
+
+    #[test]
+    fn node_policy_updates_the_sink_and_generation() {
+        let mut session = test_session();
+        let mut meter = FakeMeter::default();
+        let mut sink = FakeSink::default();
+        register(&mut session, &mut meter, &mut sink);
+        let policy = NodePolicy {
+            node_id: sheed_id::Id::from(1u128),
+            epoch: EPOCH,
+            generation: 9,
+            inbounds: vec![],
+            outbounds: vec![],
+            routes: vec![crate::protocol::PolicyRoute {
+                subscription_id: SUB,
+                fwmark: 1000,
+                inbound_id: None,
+                outbound_id: "outbound-1".into(),
+                blackhole: true,
+            }],
+        };
+        session
+            .on_message(
+                Message::Policy(Box::new(policy.clone())),
+                1_000,
+                &mut meter,
+                &mut sink,
+            )
+            .unwrap();
+        assert_eq!(session.policy_generation(), 9);
+        assert_eq!(sink.policy, Some(policy));
     }
 
     #[test]

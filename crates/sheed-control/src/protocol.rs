@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 /// Current protocol version. Bump this whenever the message schema changes
 /// incompatibly.
-pub const PROTOCOL_VERSION: u16 = 7;
+pub const PROTOCOL_VERSION: u16 = 8;
 
 /// Hard upper bound on one encoded frame.
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
@@ -45,6 +45,15 @@ pub const MAX_INBOUND_SETTINGS_BYTES: usize = 64 * 1024;
 
 /// Hard upper bound on one user's credentials JSON document.
 pub const MAX_INBOUND_CREDENTIALS_BYTES: usize = 4 * 1024;
+
+/// Hard upper bound on outbounds in one policy message.
+pub const MAX_OUTBOUNDS_PER_SET: usize = 128;
+
+/// Hard upper bound on route entries in one policy message.
+pub const MAX_ROUTES_PER_SET: usize = 65_536;
+
+/// Hard upper bound on one outbound settings JSON document.
+pub const MAX_OUTBOUND_SETTINGS_BYTES: usize = 64 * 1024;
 
 pub type NodeId = sheed_id::Id;
 pub type SubscriptionId = u64;
@@ -77,10 +86,46 @@ pub enum Message {
     ///
     /// Appended at the end so existing variant indices remain stable.
     Inbounds(InboundSet),
+    /// Complete desired ingress, egress, and kernel routing policy for a node.
+    ///
+    /// Appended at the end so existing variant indices remain stable.
+    Policy(Box<NodePolicy>),
 }
 
 /// Desired data-plane state for one node. `settings` and `credentials` are
 /// JSON documents; the control protocol itself stays protocol-agnostic.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodePolicy {
+    pub node_id: NodeId,
+    pub epoch: SessionEpoch,
+    pub generation: u64,
+    pub inbounds: Vec<InboundSpec>,
+    pub outbounds: Vec<OutboundSpec>,
+    pub routes: Vec<PolicyRoute>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutboundSpec {
+    pub id: String,
+    pub name: String,
+    pub protocol: String,
+    pub enabled: bool,
+    /// Protocol-specific egress settings as JSON.
+    pub settings: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PolicyRoute {
+    pub subscription_id: SubscriptionId,
+    /// Stable per-subscription kernel mark.
+    pub fwmark: u64,
+    /// `None` applies to every inbound for the subscription.
+    pub inbound_id: Option<String>,
+    pub outbound_id: String,
+    /// The node must route this mark to the blackhole table instead.
+    pub blackhole: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InboundSet {
     pub node_id: NodeId,
@@ -354,6 +399,37 @@ impl Message {
             {
                 Err(ProtocolError::InvalidMessage("inbound set too large"))
             }
+            Message::Policy(policy)
+                if policy.inbounds.len() > MAX_INBOUNDS_PER_SET
+                    || policy.outbounds.len() > MAX_OUTBOUNDS_PER_SET
+                    || policy.routes.len() > MAX_ROUTES_PER_SET
+                    || policy.inbounds.iter().any(|inbound| {
+                        inbound.id.len() > MAX_STRING_BYTES
+                            || inbound.name.len() > MAX_STRING_BYTES
+                            || inbound.protocol.len() > MAX_STRING_BYTES
+                            || inbound.settings.len() > MAX_INBOUND_SETTINGS_BYTES
+                            || inbound.users.len() > MAX_USERS_PER_INBOUND
+                            || inbound
+                                .users
+                                .iter()
+                                .any(|user| user.credentials.len() > MAX_INBOUND_CREDENTIALS_BYTES)
+                    })
+                    || policy.outbounds.iter().any(|outbound| {
+                        outbound.id.len() > MAX_STRING_BYTES
+                            || outbound.name.len() > MAX_STRING_BYTES
+                            || outbound.protocol.len() > MAX_STRING_BYTES
+                            || outbound.settings.len() > MAX_OUTBOUND_SETTINGS_BYTES
+                    })
+                    || policy.routes.iter().any(|route| {
+                        route
+                            .inbound_id
+                            .as_ref()
+                            .is_some_and(|id| id.len() > MAX_STRING_BYTES)
+                            || route.outbound_id.len() > MAX_STRING_BYTES
+                    }) =>
+            {
+                Err(ProtocolError::InvalidMessage("node policy too large"))
+            }
             _ => Ok(()),
         }
     }
@@ -508,6 +584,33 @@ mod tests {
                     }],
                 }],
             }),
+            Message::Policy(Box::new(NodePolicy {
+                node_id: sheed_id::Id::from(7u128),
+                epoch: 11,
+                generation: 4,
+                inbounds: vec![InboundSpec {
+                    id: "inbound-1".into(),
+                    name: "wg-main".into(),
+                    protocol: "wireguard".into(),
+                    enabled: true,
+                    settings: "{}".into(),
+                    users: vec![],
+                }],
+                outbounds: vec![OutboundSpec {
+                    id: "outbound-1".into(),
+                    name: "direct".into(),
+                    protocol: "direct".into(),
+                    enabled: true,
+                    settings: "{}".into(),
+                }],
+                routes: vec![PolicyRoute {
+                    subscription_id: 42,
+                    fwmark: 1000,
+                    inbound_id: None,
+                    outbound_id: "outbound-1".into(),
+                    blackhole: false,
+                }],
+            })),
         ] {
             let bytes = encode(&message).unwrap();
             let decoded = decode(&bytes).unwrap();

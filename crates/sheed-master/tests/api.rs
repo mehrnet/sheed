@@ -1886,3 +1886,211 @@ async fn vless_inbounds_are_validated_and_roundtrip(pool: sqlx::PgPool) {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
 }
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn outbounds_products_and_routes_are_validated(pool: sqlx::PgPool) {
+    let app = router(state(pool.clone()));
+    let token = seed_owner(&pool).await;
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "subscriptions.create_empty",
+        json!({"subscription_id": 1}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "nodes.provision",
+        json!({
+            "node_id": NODE_ID,
+            "token": "node-secret",
+            "cert_fingerprint": "11".repeat(32)
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "inbounds.import",
+        json!({
+            "name": "wg-main",
+            "protocol": "wireguard",
+            "settings": {"interface": {"private_key": "key", "address": "10.66.0.1/24"}},
+            "node_ids": [NODE_ID],
+            "users": [{
+                "subscription_id": 1,
+                "credentials": {"public_key": "peer", "allowed_ips": "10.66.0.2/32"}
+            }]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let inbound_id = value["inbound_id"].as_str().unwrap().to_owned();
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "outbounds.import",
+        json!({
+            "name": "direct",
+            "protocol": "direct",
+            "settings": {},
+            "node_ids": [NODE_ID]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let direct_id = value["outbound_id"].as_str().unwrap().to_owned();
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "outbounds.import",
+        json!({
+            "name": "wg-eu",
+            "protocol": "wireguard",
+            "settings": {"interface": {"private_key": "egress"}},
+            "node_ids": [NODE_ID]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let tunnel_id = value["outbound_id"].as_str().unwrap().to_owned();
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "outbounds.import",
+        json!({
+            "name": "broken",
+            "protocol": "wireguard",
+            "settings": {},
+            "node_ids": [NODE_ID]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "outbounds.get",
+        json!({"outbound_id": tunnel_id}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["protocol"], "wireguard");
+    assert_eq!(value["settings"]["interface"]["private_key"], "egress");
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "products.import",
+        json!({
+            "name": "tier-a",
+            "description": "WG and direct",
+            "inbound_ids": [inbound_id],
+            "outbound_ids": [direct_id]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let product_id = value["product_id"].as_str().unwrap().to_owned();
+    assert_eq!(value["inbound_ids"], json!([inbound_id]));
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "products.import",
+        json!({
+            "name": "broken",
+            "inbound_ids": ["missing"],
+            "outbound_ids": []
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "subscriptions.set_products",
+        json!({"subscription_id": 1, "product_ids": [product_id]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert!(value["fwmark"].as_u64().unwrap() >= 1000);
+    assert_eq!(value["inbound_ids"], json!([inbound_id]));
+    assert_eq!(value["outbound_ids"], json!([direct_id]));
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "subscriptions.set_route",
+        json!({"subscription_id": 1, "outbound_id": direct_id}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["routes"][0]["outbound_id"], direct_id);
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "subscriptions.set_route",
+        json!({"subscription_id": 1, "outbound_id": tunnel_id}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "subscriptions.set_access",
+        json!({
+            "subscription_id": 1,
+            "inbound_ids": [inbound_id],
+            "outbound_ids": [tunnel_id]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert!(
+        value["outbound_ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|id| id == &tunnel_id)
+    );
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "subscriptions.set_route",
+        json!({"subscription_id": 1, "inbound_id": inbound_id, "outbound_id": tunnel_id}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert!(
+        value["routes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|route| route["inbound_id"] == inbound_id && route["outbound_id"] == tunnel_id)
+    );
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "subscriptions.access",
+        json!({"subscription_id": 1}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["product_ids"], json!([product_id]));
+}

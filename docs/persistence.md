@@ -28,8 +28,6 @@ and connection routing.
 postcard-serialized blob containing:
 
 * subscription id, balance, `last_event_at`, active device count;
-* panel-owned data-plane inbounds (`inbounds`, `inbound_nodes`,
-  `inbound_users`), with JSON settings and per-subscription credentials;
 * next package id and next activation sequence;
 * every package: terms, activation/expiry, activation sequence, remaining
   bytes, roaming remainder numerator, burned/exhausted flags.
@@ -39,7 +37,17 @@ state. Corrupt state is rejected, not normalized (except a quota package
 persisted at zero without the `exhausted` bit, which is canonicalized).
 
 The **control version** is stored in the `subscriptions.control_version`
-column and is monotonic across restarts and processes.
+column and is monotonic across restarts and processes. Data-plane access is
+stored outside the billing snapshot:
+
+* inbounds (`inbounds`, `inbound_nodes`, `inbound_users`) and outbounds
+  (`outbounds`, `outbound_nodes`);
+* products and bundles (`products`, `product_inbounds`,
+  `product_outbounds`);
+* subscription grants and routes (`subscription_products`,
+  `subscription_inbounds`, `subscription_outbounds`, `subscription_routes`);
+* a stable per-subscription `fwmark` in `subscriptions` for kernel policy
+  routing.
 
 ---
 

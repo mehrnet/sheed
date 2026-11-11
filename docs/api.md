@@ -245,6 +245,10 @@ Infrastructure identifiers (`node_id`) are machine-appointed ULIDs: 26-character
 | `subscriptions.batch_activate_quota` / `batch_activate_roaming` | `subscriptions.write` | `subscriptions`, package fields | Grants the same package to every selected subscription atomically. |
 | `subscriptions.batch_set_devices` | `subscriptions.write` | `subscriptions`, `devices` | Applies one device count to every selection. |
 | `subscriptions.batch_assign` / `batch_unassign` | `subscriptions.write` | `subscriptions`, `node_id` (ULID) | Assigns or removes the whole selection from one node. |
+| `subscriptions.access` | `subscriptions.read` | `subscription_id` | Stable fwmark, product grants, explicit inbound/outbound grants, and route plan. Safe. |
+| `subscriptions.set_products` | `subscriptions.write` | `subscription_id`, `product_ids` (JSON) | Replaces the products that grant access. Invalid routes are pruned. |
+| `subscriptions.set_access` | `subscriptions.write` | `subscription_id`, `inbound_ids` (JSON), `outbound_ids` (JSON) | Replaces explicit access grants. Invalid routes are pruned. |
+| `subscriptions.set_route` | `subscriptions.write` | `subscription_id`, `outbound_id`, `inbound_id` (advanced) | Selects the route; omitted `inbound_id` is the subscription-wide default. The outbound and optional inbound must already be granted. |
 | `vouchers.redeem` | `vouchers.write` | `token` (secret), `target` (`bootstrap`/`topup`), `subscription_id` for top-up | Atomic and single-use. |
 | `nodes.list` | `nodes.read` | — | Safe. |
 | `nodes.provision` | `nodes.write` | `node_id` (ULID), `token` (secret), `cert_fingerprint` (64 hex) | Rotates token/cert and clears revocation. |
@@ -255,6 +259,17 @@ Infrastructure identifiers (`node_id`) are machine-appointed ULIDs: 26-character
 | `inbounds.assign` | `nodes.write` | `inbound_id`, `node_ids` (JSON) | Replaces the nodes that receive the inbound. |
 | `inbounds.set_enabled` | `nodes.write` | `inbound_id`, `enabled` | Enables/disables the inbound on all assigned nodes without deleting credentials. |
 | `inbounds.delete` | `nodes.write` | `inbound_id` | Danger; removes the inbound and credentials from assigned nodes. |
+| `outbounds.list` | `nodes.read` | — | Panel-owned egress targets with protocol, enabled state, and assigned nodes. Safe. |
+| `outbounds.get` | `nodes.write` | `outbound_id` | One outbound with its settings and assigned nodes. Safe. |
+| `outbounds.import` | `nodes.write` | `outbound_id` (advanced), `name`, `protocol` (`direct`/`wireguard`/`amneziawg`/`openvpn`/`l2tp`), `settings` (JSON), `node_ids` (JSON), `enabled` | Creates or fully replaces an egress target. |
+| `outbounds.assign` | `nodes.write` | `outbound_id`, `node_ids` (JSON) | Replaces the nodes that receive the outbound. |
+| `outbounds.set_enabled` | `nodes.write` | `outbound_id`, `enabled` | Enables/disables the outbound on assigned nodes. |
+| `outbounds.delete` | `nodes.write` | `outbound_id` | Danger; removes the outbound and subscription routes that use it. |
+| `products.list` | `subscriptions.read` | — | Sellable bundles of allowed inbounds and outbounds. Safe. |
+| `products.get` | `subscriptions.read` | `product_id` | One product and its access sets. Safe. |
+| `products.import` | `subscriptions.write` | `product_id` (advanced), `name`, `description`, `inbound_ids` (JSON), `outbound_ids` (JSON), `enabled` | Creates or fully replaces a product. |
+| `products.set_access` | `subscriptions.write` | `product_id`, `inbound_ids` (JSON), `outbound_ids` (JSON) | Replaces the product's access bundles. |
+| `products.delete` | `subscriptions.write` | `product_id` | Danger; subscriptions lose the product's derived access. |
 | `nodes.revoke` | `nodes.write` | `node_id` (ULID), `revoked` (default true) | Danger. Missing node is `404`. |
 | `nodes.drain` | `nodes.write`, `system.write` | `deadline_seconds` (default 30, 1–3600), `reason` (`upgrade`/`shutdown`/`maintenance`) | Danger. `503` if no control server is attached. |
 | `routing.graph` | `system.read` | — | User→node assignment topology with live billing/node counters. Safe. |

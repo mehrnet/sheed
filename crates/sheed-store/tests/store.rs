@@ -11,8 +11,9 @@ fn nid(n: u128) -> sheed_id::Id {
 use sheed_billing::{Amount, BillingError, GB, Package, Subscription};
 use sheed_store::{
     InboundInput, InboundUserInput, JournalAppend, NotificationCursor, NotificationFilter,
-    NotificationInput, PgStore, RedeemOutcome, RedeemTarget, ReportApply, ReportUpdate,
-    RequestContext, SUBSCRIPTION_CHANNEL, StoreError, with_request_context,
+    NotificationInput, OutboundInput, PgStore, ProductInput, RedeemOutcome, RedeemTarget,
+    ReportApply, ReportUpdate, RequestContext, SUBSCRIPTION_CHANNEL, StoreError,
+    with_request_context,
 };
 
 const NOW: u64 = muv::FIXED_EPOCH + 1_000_000;
@@ -602,6 +603,156 @@ async fn inbounds_roundtrip_and_reassign(pool: sqlx::PgPool) {
 
     store.delete_inbound(&first.id).await.unwrap();
     assert!(store.list_inbounds().await.unwrap().is_empty());
+}
+
+#[sqlx::test]
+async fn outbounds_products_and_subscription_routes_roundtrip(pool: sqlx::PgPool) {
+    let store = PgStore::from_pool(pool);
+    store
+        .upsert_node(nid(5), "token", [5u8; 32], NOW)
+        .await
+        .unwrap();
+    store
+        .insert_subscription(&Subscription::new(1), 1, NOW)
+        .await
+        .unwrap();
+    store.save_assignment(nid(5), 1).await.unwrap();
+
+    let inbound = store
+        .upsert_inbound(
+            InboundInput {
+                id: None,
+                name: "wg-main".into(),
+                protocol: "wireguard".into(),
+                settings: serde_json::json!({"interface": {"private_key": "key"}}),
+                enabled: true,
+                nodes: vec![nid(5).to_string()],
+                users: vec![],
+            },
+            NOW,
+        )
+        .await
+        .unwrap();
+
+    let direct = store
+        .upsert_outbound(
+            OutboundInput {
+                id: None,
+                name: "direct".into(),
+                protocol: "direct".into(),
+                settings: serde_json::json!({}),
+                enabled: true,
+                nodes: vec![nid(5).to_string()],
+            },
+            NOW,
+        )
+        .await
+        .unwrap();
+    let tunnel = store
+        .upsert_outbound(
+            OutboundInput {
+                id: None,
+                name: "wg-eu".into(),
+                protocol: "wireguard".into(),
+                settings: serde_json::json!({"interface": {"private_key": "egress"}}),
+                enabled: true,
+                nodes: vec![nid(5).to_string()],
+            },
+            NOW,
+        )
+        .await
+        .unwrap();
+    assert_eq!(store.outbounds_for_node(nid(5)).await.unwrap().len(), 2);
+    assert_eq!(direct.generation, 1);
+
+    let product = store
+        .upsert_product(
+            ProductInput {
+                id: None,
+                name: "tier-a".into(),
+                description: "WireGuard and direct".into(),
+                enabled: true,
+                inbound_ids: vec![inbound.id.clone()],
+                outbound_ids: vec![direct.id.clone()],
+            },
+            NOW,
+        )
+        .await
+        .unwrap();
+    assert_eq!(product.inbound_ids, vec![inbound.id.clone()]);
+
+    let access = store
+        .set_subscription_products(1, std::slice::from_ref(&product.id), NOW)
+        .await
+        .unwrap();
+    assert!(access.fwmark >= 1000);
+    assert_eq!(access.product_ids, vec![product.id.clone()]);
+    assert_eq!(access.inbound_ids, vec![inbound.id.clone()]);
+    assert_eq!(access.outbound_ids, vec![direct.id.clone()]);
+
+    let access = store
+        .set_subscription_route(1, None, &direct.id, NOW)
+        .await
+        .unwrap();
+    assert_eq!(access.routes.len(), 1);
+    assert_eq!(access.routes[0].inbound_id, None);
+    assert_eq!(access.routes[0].outbound_id, direct.id);
+
+    let access = store
+        .set_subscription_route(1, Some(&inbound.id), &tunnel.id, NOW)
+        .await
+        .unwrap();
+    assert_eq!(access.routes.len(), 2);
+    assert!(
+        access
+            .routes
+            .iter()
+            .any(|route| route.inbound_id.as_deref() == Some(&inbound.id)
+                && route.outbound_id == tunnel.id)
+    );
+
+    let routes = store.routes_for_node(nid(5)).await.unwrap();
+    assert!(routes.iter().any(|route| {
+        route.subscription_id == 1
+            && route.inbound_id.as_deref() == Some(&inbound.id)
+            && route.outbound_id == tunnel.id
+            && route.outbound_enabled
+    }));
+
+    let access = store
+        .set_subscription_access(
+            1,
+            core::slice::from_ref(&inbound.id),
+            std::slice::from_ref(&tunnel.id),
+            NOW + 1,
+        )
+        .await
+        .unwrap();
+    assert!(access.outbound_ids.contains(&tunnel.id));
+    let access = store
+        .set_subscription_products(1, &[], NOW + 2)
+        .await
+        .unwrap();
+    assert!(access.outbound_ids.iter().all(|id| id != &direct.id));
+    assert_eq!(access.routes.len(), 1);
+    assert_eq!(access.routes[0].outbound_id, tunnel.id);
+
+    let updated = store
+        .set_outbound_enabled(&direct.id, false, NOW + 1)
+        .await
+        .unwrap();
+    assert!(!updated.enabled);
+    assert_eq!(updated.generation, 2);
+
+    store.delete_outbound(&tunnel.id).await.unwrap();
+    let access = store.subscription_access(1).await.unwrap();
+    assert!(
+        access
+            .routes
+            .iter()
+            .all(|route| route.outbound_id != tunnel.id)
+    );
+    assert!(access.outbound_ids.iter().all(|id| id != &tunnel.id));
 }
 
 #[sqlx::test]

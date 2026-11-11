@@ -306,6 +306,77 @@ pub struct InboundUserInput {
 }
 
 #[derive(Debug, Clone)]
+pub struct OutboundRecord {
+    pub id: String,
+    pub name: String,
+    pub protocol: String,
+    pub settings: serde_json::Value,
+    pub enabled: bool,
+    pub generation: u64,
+    pub nodes: Vec<String>,
+    pub created_at: u64,
+    pub updated_at: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct OutboundInput {
+    pub id: Option<String>,
+    pub name: String,
+    pub protocol: String,
+    pub settings: serde_json::Value,
+    pub enabled: bool,
+    pub nodes: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ProductRecord {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub enabled: bool,
+    pub inbound_ids: Vec<String>,
+    pub outbound_ids: Vec<String>,
+    pub created_at: u64,
+    pub updated_at: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct ProductInput {
+    pub id: Option<String>,
+    pub name: String,
+    pub description: String,
+    pub enabled: bool,
+    pub inbound_ids: Vec<String>,
+    pub outbound_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SubscriptionRoute {
+    /// `None` is the subscription-wide default route.
+    pub inbound_id: Option<String>,
+    pub outbound_id: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct NodeRoute {
+    pub subscription_id: u64,
+    pub fwmark: u64,
+    pub inbound_id: Option<String>,
+    pub outbound_id: String,
+    pub outbound_enabled: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct SubscriptionAccess {
+    pub subscription_id: u64,
+    pub fwmark: u64,
+    pub product_ids: Vec<String>,
+    pub inbound_ids: Vec<String>,
+    pub outbound_ids: Vec<String>,
+    pub routes: Vec<SubscriptionRoute>,
+}
+
+#[derive(Debug, Clone)]
 pub struct SubscriptionPage {
     pub items: Vec<SubscriptionSummary>,
     pub total: u64,
@@ -1126,6 +1197,650 @@ impl PgStore {
         }
         tx.commit().await?;
         Ok(())
+    }
+
+    pub async fn list_outbounds(&self) -> Result<Vec<OutboundRecord>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT id, name, protocol, settings, enabled, generation, created_at, updated_at
+             FROM outbounds ORDER BY created_at, id",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let node_rows = sqlx::query(
+            "SELECT outbound_id, node_id FROM outbound_nodes ORDER BY outbound_id, node_id",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let mut nodes: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for row in node_rows {
+            let outbound_id: String = row.try_get("outbound_id")?;
+            let node_id: String = row.try_get("node_id")?;
+            nodes.entry(outbound_id).or_default().push(node_id);
+        }
+        rows.iter()
+            .map(|row| {
+                let id: String = row.try_get("id")?;
+                Ok(OutboundRecord {
+                    nodes: nodes.remove(&id).unwrap_or_default(),
+                    id,
+                    name: row.try_get("name")?,
+                    protocol: row.try_get("protocol")?,
+                    settings: row.try_get("settings")?,
+                    enabled: row.try_get("enabled")?,
+                    generation: u64_from_i64(row.try_get("generation")?)?,
+                    created_at: u64_from_i64(row.try_get("created_at")?)?,
+                    updated_at: u64_from_i64(row.try_get("updated_at")?)?,
+                })
+            })
+            .collect()
+    }
+
+    pub async fn outbounds_for_node(&self, node_id: Id) -> Result<Vec<OutboundRecord>, StoreError> {
+        let target = node_id.to_string();
+        Ok(self
+            .list_outbounds()
+            .await?
+            .into_iter()
+            .filter(|outbound| outbound.nodes.iter().any(|node| node == &target))
+            .collect())
+    }
+
+    pub async fn upsert_outbound(
+        &self,
+        input: OutboundInput,
+        now: u64,
+    ) -> Result<OutboundRecord, StoreError> {
+        let id = input
+            .id
+            .clone()
+            .unwrap_or_else(|| sheed_id::new().to_string());
+        let mut tx = self.pool.begin().await?;
+        let old_nodes: Vec<String> = if input.id.is_some() {
+            sqlx::query_scalar("SELECT node_id FROM outbound_nodes WHERE outbound_id = $1")
+                .bind(&id)
+                .fetch_all(&mut *tx)
+                .await?
+        } else {
+            Vec::new()
+        };
+        let row = sqlx::query(
+            "INSERT INTO outbounds
+                (id, name, protocol, settings, enabled, generation, created_at, updated_at)
+             VALUES ($1, $2, $3, $4, $5, 1, $6, $6)
+             ON CONFLICT (id) DO UPDATE SET
+                name = EXCLUDED.name,
+                protocol = EXCLUDED.protocol,
+                settings = EXCLUDED.settings,
+                enabled = EXCLUDED.enabled,
+                generation = outbounds.generation + 1,
+                updated_at = EXCLUDED.updated_at
+             RETURNING generation, created_at, updated_at",
+        )
+        .bind(&id)
+        .bind(&input.name)
+        .bind(&input.protocol)
+        .bind(&input.settings)
+        .bind(input.enabled)
+        .bind(i64::try_from(now).map_err(|_| StoreError::Corrupt("timestamp overflow"))?)
+        .fetch_one(&mut *tx)
+        .await?;
+        sqlx::query("DELETE FROM outbound_nodes WHERE outbound_id = $1")
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?;
+        for node in &input.nodes {
+            sqlx::query(
+                "INSERT INTO outbound_nodes (outbound_id, node_id) VALUES ($1, $2)
+                 ON CONFLICT DO NOTHING",
+            )
+            .bind(&id)
+            .bind(node)
+            .execute(&mut *tx)
+            .await?;
+        }
+        let mut notify_nodes = input.nodes.clone();
+        notify_nodes.extend(old_nodes);
+        notify_nodes.sort();
+        notify_nodes.dedup();
+        for node in notify_nodes {
+            notify(&mut tx, NODE_SYNC_CHANNEL, &node).await?;
+        }
+        let generation = u64_from_i64(row.try_get("generation")?)?;
+        let created_at = u64_from_i64(row.try_get("created_at")?)?;
+        let updated_at = u64_from_i64(row.try_get("updated_at")?)?;
+        tx.commit().await?;
+        Ok(OutboundRecord {
+            id,
+            name: input.name,
+            protocol: input.protocol,
+            settings: input.settings,
+            enabled: input.enabled,
+            generation,
+            nodes: input.nodes,
+            created_at,
+            updated_at,
+        })
+    }
+
+    pub async fn set_outbound_enabled(
+        &self,
+        id: &str,
+        enabled: bool,
+        now: u64,
+    ) -> Result<OutboundRecord, StoreError> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query(
+            "UPDATE outbounds SET enabled = $2, generation = generation + 1, updated_at = $3
+             WHERE id = $1",
+        )
+        .bind(id)
+        .bind(enabled)
+        .bind(i64::try_from(now).map_err(|_| StoreError::Corrupt("timestamp overflow"))?)
+        .execute(&mut *tx)
+        .await?;
+        let nodes: Vec<String> =
+            sqlx::query_scalar("SELECT node_id FROM outbound_nodes WHERE outbound_id = $1")
+                .bind(id)
+                .fetch_all(&mut *tx)
+                .await?;
+        for node in &nodes {
+            notify(&mut tx, NODE_SYNC_CHANNEL, node).await?;
+        }
+        tx.commit().await?;
+        self.list_outbounds()
+            .await?
+            .into_iter()
+            .find(|outbound| outbound.id == id)
+            .ok_or(StoreError::Conflict("outbound not found"))
+    }
+
+    pub async fn set_outbound_nodes(
+        &self,
+        id: &str,
+        nodes: &[String],
+        now: u64,
+    ) -> Result<OutboundRecord, StoreError> {
+        let mut tx = self.pool.begin().await?;
+        let old_nodes: Vec<String> =
+            sqlx::query_scalar("SELECT node_id FROM outbound_nodes WHERE outbound_id = $1")
+                .bind(id)
+                .fetch_all(&mut *tx)
+                .await?;
+        sqlx::query("DELETE FROM outbound_nodes WHERE outbound_id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        for node in nodes {
+            sqlx::query(
+                "INSERT INTO outbound_nodes (outbound_id, node_id) VALUES ($1, $2)
+                 ON CONFLICT DO NOTHING",
+            )
+            .bind(id)
+            .bind(node)
+            .execute(&mut *tx)
+            .await?;
+        }
+        sqlx::query(
+            "UPDATE outbounds SET generation = generation + 1, updated_at = $2 WHERE id = $1",
+        )
+        .bind(id)
+        .bind(i64::try_from(now).map_err(|_| StoreError::Corrupt("timestamp overflow"))?)
+        .execute(&mut *tx)
+        .await?;
+        let mut notify_nodes = nodes.to_vec();
+        notify_nodes.extend(old_nodes);
+        notify_nodes.sort();
+        notify_nodes.dedup();
+        for node in notify_nodes {
+            notify(&mut tx, NODE_SYNC_CHANNEL, &node).await?;
+        }
+        tx.commit().await?;
+        self.list_outbounds()
+            .await?
+            .into_iter()
+            .find(|outbound| outbound.id == id)
+            .ok_or(StoreError::Conflict("outbound not found"))
+    }
+
+    pub async fn delete_outbound(&self, id: &str) -> Result<(), StoreError> {
+        let mut tx = self.pool.begin().await?;
+        let nodes: Vec<String> =
+            sqlx::query_scalar("SELECT node_id FROM outbound_nodes WHERE outbound_id = $1")
+                .bind(id)
+                .fetch_all(&mut *tx)
+                .await?;
+        sqlx::query("DELETE FROM outbounds WHERE id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        for node in nodes {
+            notify(&mut tx, NODE_SYNC_CHANNEL, &node).await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn list_products(&self) -> Result<Vec<ProductRecord>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT id, name, description, enabled, created_at, updated_at
+             FROM products ORDER BY created_at, id",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let inbound_rows =
+            sqlx::query("SELECT product_id, inbound_id FROM product_inbounds ORDER BY inbound_id")
+                .fetch_all(&self.pool)
+                .await?;
+        let outbound_rows = sqlx::query(
+            "SELECT product_id, outbound_id FROM product_outbounds ORDER BY outbound_id",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let mut inbounds: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for row in inbound_rows {
+            inbounds
+                .entry(row.try_get("product_id")?)
+                .or_default()
+                .push(row.try_get("inbound_id")?);
+        }
+        let mut outbounds: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for row in outbound_rows {
+            outbounds
+                .entry(row.try_get("product_id")?)
+                .or_default()
+                .push(row.try_get("outbound_id")?);
+        }
+        rows.iter()
+            .map(|row| {
+                let id: String = row.try_get("id")?;
+                Ok(ProductRecord {
+                    inbound_ids: inbounds.remove(&id).unwrap_or_default(),
+                    outbound_ids: outbounds.remove(&id).unwrap_or_default(),
+                    id,
+                    name: row.try_get("name")?,
+                    description: row.try_get("description")?,
+                    enabled: row.try_get("enabled")?,
+                    created_at: u64_from_i64(row.try_get("created_at")?)?,
+                    updated_at: u64_from_i64(row.try_get("updated_at")?)?,
+                })
+            })
+            .collect()
+    }
+
+    pub async fn upsert_product(
+        &self,
+        input: ProductInput,
+        now: u64,
+    ) -> Result<ProductRecord, StoreError> {
+        let id = input
+            .id
+            .clone()
+            .unwrap_or_else(|| sheed_id::new().to_string());
+        let mut tx = self.pool.begin().await?;
+        let now = i64::try_from(now).map_err(|_| StoreError::Corrupt("timestamp overflow"))?;
+        let row = sqlx::query(
+            "INSERT INTO products (id, name, description, enabled, created_at, updated_at)
+             VALUES ($1, $2, $3, $4, $5, $5)
+             ON CONFLICT (id) DO UPDATE SET
+                name = EXCLUDED.name,
+                description = EXCLUDED.description,
+                enabled = EXCLUDED.enabled,
+                updated_at = EXCLUDED.updated_at
+             RETURNING created_at, updated_at",
+        )
+        .bind(&id)
+        .bind(&input.name)
+        .bind(&input.description)
+        .bind(input.enabled)
+        .bind(now)
+        .fetch_one(&mut *tx)
+        .await?;
+        sqlx::query("DELETE FROM product_inbounds WHERE product_id = $1")
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?;
+        for inbound in &input.inbound_ids {
+            sqlx::query(
+                "INSERT INTO product_inbounds (product_id, inbound_id) VALUES ($1, $2)
+                 ON CONFLICT DO NOTHING",
+            )
+            .bind(&id)
+            .bind(inbound)
+            .execute(&mut *tx)
+            .await?;
+        }
+        sqlx::query("DELETE FROM product_outbounds WHERE product_id = $1")
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?;
+        for outbound in &input.outbound_ids {
+            sqlx::query(
+                "INSERT INTO product_outbounds (product_id, outbound_id) VALUES ($1, $2)
+                 ON CONFLICT DO NOTHING",
+            )
+            .bind(&id)
+            .bind(outbound)
+            .execute(&mut *tx)
+            .await?;
+        }
+        for subscription_id in product_subscriptions(&mut tx, &id).await? {
+            prune_subscription_routes(&mut tx, subscription_id).await?;
+        }
+        notify_product_nodes(&mut tx, &id).await?;
+        tx.commit().await?;
+        Ok(ProductRecord {
+            id,
+            name: input.name,
+            description: input.description,
+            enabled: input.enabled,
+            inbound_ids: input.inbound_ids,
+            outbound_ids: input.outbound_ids,
+            created_at: u64_from_i64(row.try_get("created_at")?)?,
+            updated_at: u64_from_i64(row.try_get("updated_at")?)?,
+        })
+    }
+
+    pub async fn set_product_access(
+        &self,
+        id: &str,
+        inbound_ids: &[String],
+        outbound_ids: &[String],
+        now: u64,
+    ) -> Result<ProductRecord, StoreError> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("DELETE FROM product_inbounds WHERE product_id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        for inbound in inbound_ids {
+            sqlx::query(
+                "INSERT INTO product_inbounds (product_id, inbound_id) VALUES ($1, $2)
+                 ON CONFLICT DO NOTHING",
+            )
+            .bind(id)
+            .bind(inbound)
+            .execute(&mut *tx)
+            .await?;
+        }
+        sqlx::query("DELETE FROM product_outbounds WHERE product_id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        for outbound in outbound_ids {
+            sqlx::query(
+                "INSERT INTO product_outbounds (product_id, outbound_id) VALUES ($1, $2)
+                 ON CONFLICT DO NOTHING",
+            )
+            .bind(id)
+            .bind(outbound)
+            .execute(&mut *tx)
+            .await?;
+        }
+        sqlx::query("UPDATE products SET updated_at = $2 WHERE id = $1")
+            .bind(id)
+            .bind(i64::try_from(now).map_err(|_| StoreError::Corrupt("timestamp overflow"))?)
+            .execute(&mut *tx)
+            .await?;
+        for subscription_id in product_subscriptions(&mut tx, id).await? {
+            prune_subscription_routes(&mut tx, subscription_id).await?;
+        }
+        notify_product_nodes(&mut tx, id).await?;
+        tx.commit().await?;
+        self.list_products()
+            .await?
+            .into_iter()
+            .find(|product| product.id == id)
+            .ok_or(StoreError::Conflict("product not found"))
+    }
+
+    pub async fn delete_product(&self, id: &str) -> Result<(), StoreError> {
+        let mut tx = self.pool.begin().await?;
+        let subscriptions: Vec<i64> = sqlx::query_scalar(
+            "SELECT subscription_id FROM subscription_products WHERE product_id = $1",
+        )
+        .bind(id)
+        .fetch_all(&mut *tx)
+        .await?;
+        sqlx::query("DELETE FROM products WHERE id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        for subscription_id in subscriptions {
+            let subscription_id = u64_from_i64(subscription_id)?;
+            prune_subscription_routes(&mut tx, subscription_id).await?;
+            notify_subscription_nodes(&mut tx, subscription_id).await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn set_subscription_products(
+        &self,
+        subscription_id: u64,
+        product_ids: &[String],
+        now: u64,
+    ) -> Result<SubscriptionAccess, StoreError> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("DELETE FROM subscription_products WHERE subscription_id = $1")
+            .bind(id_i64(subscription_id)?)
+            .execute(&mut *tx)
+            .await?;
+        for product_id in product_ids {
+            sqlx::query(
+                "INSERT INTO subscription_products (subscription_id, product_id) VALUES ($1, $2)
+                 ON CONFLICT DO NOTHING",
+            )
+            .bind(id_i64(subscription_id)?)
+            .bind(product_id)
+            .execute(&mut *tx)
+            .await?;
+        }
+        sqlx::query("UPDATE subscriptions SET updated_at = $2 WHERE id = $1")
+            .bind(id_i64(subscription_id)?)
+            .bind(i64::try_from(now).map_err(|_| StoreError::Corrupt("timestamp overflow"))?)
+            .execute(&mut *tx)
+            .await?;
+        prune_subscription_routes(&mut tx, subscription_id).await?;
+        notify_subscription_nodes(&mut tx, subscription_id).await?;
+        tx.commit().await?;
+        self.subscription_access(subscription_id).await
+    }
+
+    pub async fn set_subscription_access(
+        &self,
+        subscription_id: u64,
+        inbound_ids: &[String],
+        outbound_ids: &[String],
+        now: u64,
+    ) -> Result<SubscriptionAccess, StoreError> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("DELETE FROM subscription_inbounds WHERE subscription_id = $1")
+            .bind(id_i64(subscription_id)?)
+            .execute(&mut *tx)
+            .await?;
+        for inbound_id in inbound_ids {
+            sqlx::query(
+                "INSERT INTO subscription_inbounds (subscription_id, inbound_id) VALUES ($1, $2)
+                 ON CONFLICT DO NOTHING",
+            )
+            .bind(id_i64(subscription_id)?)
+            .bind(inbound_id)
+            .execute(&mut *tx)
+            .await?;
+        }
+        sqlx::query("DELETE FROM subscription_outbounds WHERE subscription_id = $1")
+            .bind(id_i64(subscription_id)?)
+            .execute(&mut *tx)
+            .await?;
+        for outbound_id in outbound_ids {
+            sqlx::query(
+                "INSERT INTO subscription_outbounds (subscription_id, outbound_id) VALUES ($1, $2)
+                 ON CONFLICT DO NOTHING",
+            )
+            .bind(id_i64(subscription_id)?)
+            .bind(outbound_id)
+            .execute(&mut *tx)
+            .await?;
+        }
+        sqlx::query("UPDATE subscriptions SET updated_at = $2 WHERE id = $1")
+            .bind(id_i64(subscription_id)?)
+            .bind(i64::try_from(now).map_err(|_| StoreError::Corrupt("timestamp overflow"))?)
+            .execute(&mut *tx)
+            .await?;
+        prune_subscription_routes(&mut tx, subscription_id).await?;
+        notify_subscription_nodes(&mut tx, subscription_id).await?;
+        tx.commit().await?;
+        self.subscription_access(subscription_id).await
+    }
+
+    pub async fn set_subscription_route(
+        &self,
+        subscription_id: u64,
+        inbound_id: Option<&str>,
+        outbound_id: &str,
+        now: u64,
+    ) -> Result<SubscriptionAccess, StoreError> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query(
+            "INSERT INTO subscription_routes
+                (subscription_id, inbound_id, outbound_id, updated_at)
+             VALUES ($1, $2, $3, $4)
+             ON CONFLICT (subscription_id, inbound_id) DO UPDATE SET
+                outbound_id = EXCLUDED.outbound_id,
+                updated_at = EXCLUDED.updated_at",
+        )
+        .bind(id_i64(subscription_id)?)
+        .bind(inbound_id.unwrap_or(""))
+        .bind(outbound_id)
+        .bind(i64::try_from(now).map_err(|_| StoreError::Corrupt("timestamp overflow"))?)
+        .execute(&mut *tx)
+        .await?;
+        notify_subscription_nodes(&mut tx, subscription_id).await?;
+        tx.commit().await?;
+        self.subscription_access(subscription_id).await
+    }
+
+    pub async fn routes_for_node(&self, node_id: Id) -> Result<Vec<NodeRoute>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT a.subscription_id, s.fwmark, r.inbound_id, r.outbound_id, o.enabled
+             FROM assignments a
+             JOIN subscriptions s ON s.id = a.subscription_id
+             JOIN subscription_routes r ON r.subscription_id = a.subscription_id
+             JOIN outbounds o ON o.id = r.outbound_id
+             WHERE a.node_id = $1
+             ORDER BY a.subscription_id, r.inbound_id",
+        )
+        .bind(node_id.to_string())
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                let inbound_id: String = row.try_get("inbound_id")?;
+                Ok(NodeRoute {
+                    subscription_id: u64_from_i64(row.try_get("subscription_id")?)?,
+                    fwmark: u64_from_i64(row.try_get("fwmark")?)?,
+                    inbound_id: if inbound_id.is_empty() {
+                        None
+                    } else {
+                        Some(inbound_id)
+                    },
+                    outbound_id: row.try_get("outbound_id")?,
+                    outbound_enabled: row.try_get("enabled")?,
+                })
+            })
+            .collect()
+    }
+
+    pub async fn subscription_access(
+        &self,
+        subscription_id: u64,
+    ) -> Result<SubscriptionAccess, StoreError> {
+        let row = sqlx::query("SELECT fwmark FROM subscriptions WHERE id = $1")
+            .bind(id_i64(subscription_id)?)
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or(StoreError::Conflict("subscription not found"))?;
+        let fwmark = u64_from_i64(row.try_get("fwmark")?)?;
+        let product_ids: Vec<String> = sqlx::query_scalar(
+            "SELECT product_id FROM subscription_products
+             WHERE subscription_id = $1 ORDER BY product_id",
+        )
+        .bind(id_i64(subscription_id)?)
+        .fetch_all(&self.pool)
+        .await?;
+        let product_inbounds: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT pi.inbound_id
+             FROM subscription_products sp
+             JOIN products p ON p.id = sp.product_id AND p.enabled
+             JOIN product_inbounds pi ON pi.product_id = sp.product_id
+             WHERE sp.subscription_id = $1
+             ORDER BY pi.inbound_id",
+        )
+        .bind(id_i64(subscription_id)?)
+        .fetch_all(&self.pool)
+        .await?;
+        let product_outbounds: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT po.outbound_id
+             FROM subscription_products sp
+             JOIN products p ON p.id = sp.product_id AND p.enabled
+             JOIN product_outbounds po ON po.product_id = sp.product_id
+             WHERE sp.subscription_id = $1
+             ORDER BY po.outbound_id",
+        )
+        .bind(id_i64(subscription_id)?)
+        .fetch_all(&self.pool)
+        .await?;
+        let explicit_inbounds: Vec<String> = sqlx::query_scalar(
+            "SELECT inbound_id FROM subscription_inbounds
+             WHERE subscription_id = $1 ORDER BY inbound_id",
+        )
+        .bind(id_i64(subscription_id)?)
+        .fetch_all(&self.pool)
+        .await?;
+        let explicit_outbounds: Vec<String> = sqlx::query_scalar(
+            "SELECT outbound_id FROM subscription_outbounds
+             WHERE subscription_id = $1 ORDER BY outbound_id",
+        )
+        .bind(id_i64(subscription_id)?)
+        .fetch_all(&self.pool)
+        .await?;
+        let inbound_ids: BTreeSet<String> = product_inbounds
+            .into_iter()
+            .chain(explicit_inbounds)
+            .collect();
+        let outbound_ids: BTreeSet<String> = product_outbounds
+            .into_iter()
+            .chain(explicit_outbounds)
+            .collect();
+        let route_rows = sqlx::query(
+            "SELECT inbound_id, outbound_id FROM subscription_routes
+             WHERE subscription_id = $1 ORDER BY inbound_id",
+        )
+        .bind(id_i64(subscription_id)?)
+        .fetch_all(&self.pool)
+        .await?;
+        let routes = route_rows
+            .iter()
+            .map(|row| {
+                let inbound_id: String = row.try_get("inbound_id")?;
+                Ok(SubscriptionRoute {
+                    inbound_id: if inbound_id.is_empty() {
+                        None
+                    } else {
+                        Some(inbound_id)
+                    },
+                    outbound_id: row.try_get("outbound_id")?,
+                })
+            })
+            .collect::<Result<Vec<_>, StoreError>>()?;
+        Ok(SubscriptionAccess {
+            subscription_id,
+            fwmark,
+            product_ids,
+            inbound_ids: inbound_ids.into_iter().collect(),
+            outbound_ids: outbound_ids.into_iter().collect(),
+            routes,
+        })
     }
 
     pub async fn count_nodes(&self) -> Result<u64, StoreError> {
@@ -4025,6 +4740,96 @@ async fn record_control_request(
     .bind(now_i64(now)?)
     .execute(&mut **tx)
     .await?;
+    Ok(())
+}
+
+async fn product_subscriptions(
+    tx: &mut Transaction<'_, Postgres>,
+    product_id: &str,
+) -> Result<Vec<u64>, StoreError> {
+    let ids: Vec<i64> = sqlx::query_scalar(
+        "SELECT subscription_id FROM subscription_products WHERE product_id = $1",
+    )
+    .bind(product_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    ids.into_iter().map(u64_from_i64).collect()
+}
+
+async fn prune_subscription_routes(
+    tx: &mut Transaction<'_, Postgres>,
+    subscription_id: u64,
+) -> Result<(), StoreError> {
+    sqlx::query(
+        "DELETE FROM subscription_routes r
+         WHERE r.subscription_id = $1
+           AND (
+             NOT EXISTS (
+               SELECT 1 FROM subscription_outbounds so
+               WHERE so.subscription_id = r.subscription_id
+                 AND so.outbound_id = r.outbound_id
+               UNION ALL
+               SELECT 1
+               FROM subscription_products sp
+               JOIN products p ON p.id = sp.product_id AND p.enabled
+               JOIN product_outbounds po ON po.product_id = sp.product_id
+               WHERE sp.subscription_id = r.subscription_id
+                 AND po.outbound_id = r.outbound_id
+             )
+             OR (
+               r.inbound_id <> ''
+               AND NOT EXISTS (
+                 SELECT 1 FROM subscription_inbounds si
+                 WHERE si.subscription_id = r.subscription_id
+                   AND si.inbound_id = r.inbound_id
+                 UNION ALL
+                 SELECT 1
+                 FROM subscription_products sp
+                 JOIN products p ON p.id = sp.product_id AND p.enabled
+                 JOIN product_inbounds pi ON pi.product_id = sp.product_id
+                 WHERE sp.subscription_id = r.subscription_id
+                   AND pi.inbound_id = r.inbound_id
+               )
+             )
+           )",
+    )
+    .bind(id_i64(subscription_id)?)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+async fn notify_subscription_nodes(
+    tx: &mut Transaction<'_, Postgres>,
+    subscription_id: u64,
+) -> Result<(), StoreError> {
+    let nodes: Vec<String> =
+        sqlx::query_scalar("SELECT node_id FROM assignments WHERE subscription_id = $1")
+            .bind(id_i64(subscription_id)?)
+            .fetch_all(&mut **tx)
+            .await?;
+    for node in nodes {
+        notify(tx, NODE_SYNC_CHANNEL, &node).await?;
+    }
+    Ok(())
+}
+
+async fn notify_product_nodes(
+    tx: &mut Transaction<'_, Postgres>,
+    product_id: &str,
+) -> Result<(), StoreError> {
+    let nodes: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT a.node_id
+         FROM subscription_products sp
+         JOIN assignments a ON a.subscription_id = sp.subscription_id
+         WHERE sp.product_id = $1",
+    )
+    .bind(product_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    for node in nodes {
+        notify(tx, NODE_SYNC_CHANNEL, &node).await?;
+    }
     Ok(())
 }
 

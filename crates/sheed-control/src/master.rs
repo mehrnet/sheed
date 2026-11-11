@@ -968,6 +968,7 @@ fn kind(message: &Message) -> &'static str {
         Message::Drain(_) => "Drain",
         Message::NodeLog(_) => "NodeLog",
         Message::Inbounds(_) => "Inbounds",
+        Message::Policy(_) => "Policy",
     }
 }
 

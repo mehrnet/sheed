@@ -13,8 +13,8 @@ use sheed_billing::{Amount, Package, Schedule, Subscription};
 use sheed_control::DrainReason;
 use sheed_store::{
     InboundInput, InboundUserInput, Job, JobLog, JournalAppend, JournalEntry, JournalFilter,
-    NotificationCursor, NotificationFilter, NotificationInput, PersistedSubscription,
-    RedeemOutcome, RedeemTarget, StoreError,
+    NotificationCursor, NotificationFilter, NotificationInput, OutboundInput,
+    PersistedSubscription, ProductInput, RedeemOutcome, RedeemTarget, StoreError,
 };
 
 use crate::api::{ApiState, redacted_value};
@@ -1035,6 +1035,63 @@ pub fn specs() -> Vec<ActionSpec> {
         )
         .danger(DangerLevel::Warning),
         ActionSpec::new(
+            "subscriptions.access",
+            "User access and route",
+            "Read a user's fwmark, product grants, allowed inbounds/outbounds, and routes.",
+            "subscriptions",
+            vec!["subscriptions.read".into()],
+            vec![sub_id()],
+        )
+        .safe()
+        .audit_read()
+        .result("Access grants and route plan."),
+        ActionSpec::new(
+            "subscriptions.set_products",
+            "Set user products",
+            "Replace the products that grant access to this user.",
+            "subscriptions",
+            vec!["subscriptions.write".into()],
+            vec![
+                sub_id(),
+                Field::new("product_ids", "Products (JSON)", FieldKind::Json)
+                    .required()
+                    .description("JSON array of product IDs."),
+            ],
+        )
+        .result("Updated access grants."),
+        ActionSpec::new(
+            "subscriptions.set_access",
+            "Set direct access",
+            "Replace explicit inbound and outbound grants for this user.",
+            "subscriptions",
+            vec!["subscriptions.write".into()],
+            vec![
+                sub_id(),
+                Field::new("inbound_ids", "Inbounds (JSON)", FieldKind::Json)
+                    .required()
+                    .description("JSON array of inbound IDs."),
+                Field::new("outbound_ids", "Outbounds (JSON)", FieldKind::Json)
+                    .required()
+                    .description("JSON array of outbound IDs."),
+            ],
+        )
+        .result("Updated access grants."),
+        ActionSpec::new(
+            "subscriptions.set_route",
+            "Set user route",
+            "Select the outbound for this user, optionally for one inbound.",
+            "subscriptions",
+            vec!["subscriptions.write".into()],
+            vec![
+                sub_id(),
+                Field::new("outbound_id", "Outbound ID", FieldKind::String).required(),
+                Field::new("inbound_id", "Inbound ID", FieldKind::String)
+                    .advanced()
+                    .description("Omit for the subscription-wide default route."),
+            ],
+        )
+        .result("Updated route plan."),
+        ActionSpec::new(
             "nodes.list",
             "List nodes",
             "List registered nodes and their revocation state.",
@@ -1133,6 +1190,199 @@ pub fn specs() -> Vec<ActionSpec> {
                 "Readiness flips to 503, nodes reconnect to the replacement, and the data plane stays up.",
             )
             .confirm_label("Drain")
+            .danger(DangerLevel::Danger),
+        )
+        .danger(DangerLevel::Danger),
+        ActionSpec::new(
+            "outbounds.list",
+            "List outbounds",
+            "List panel-owned egress targets and their node assignments.",
+            "outbounds",
+            vec!["nodes.read".into()],
+            vec![],
+        )
+        .safe()
+        .audit_read()
+        .result("Outbound summaries."),
+        ActionSpec::new(
+            "outbounds.get",
+            "Outbound details",
+            "Read one outbound with its settings and assigned nodes.",
+            "outbounds",
+            vec!["nodes.write".into()],
+            vec![
+                Field::new("outbound_id", "Outbound ID", FieldKind::String).required(),
+            ],
+        )
+        .safe()
+        .audit_read()
+        .result("Outbound definition and assigned nodes."),
+        ActionSpec::new(
+            "outbounds.import",
+            "Import outbound",
+            "Create or fully replace an egress target and assign it to nodes.",
+            "outbounds",
+            vec!["nodes.write".into()],
+            vec![
+                Field::new("outbound_id", "Outbound ID", FieldKind::String)
+                    .advanced()
+                    .description("Existing outbound to replace; omit to create a new one."),
+                Field::new("name", "Name", FieldKind::String).required(),
+                Field::new("protocol", "Protocol", FieldKind::Select)
+                    .choices([
+                        ("direct", "Direct"),
+                        ("wireguard", "WireGuard"),
+                        ("amneziawg", "AmneziaWG"),
+                        ("openvpn", "OpenVPN"),
+                        ("l2tp", "L2TP"),
+                    ])
+                    .default_value("direct"),
+                Field::new("settings", "Settings (JSON)", FieldKind::Json).required(),
+                Field::new("node_ids", "Nodes (JSON)", FieldKind::Json)
+                    .required()
+                    .description("JSON array of node ULIDs."),
+                Field::new("enabled", "Enabled", FieldKind::Boolean).default_value(true),
+            ],
+        )
+        .confirm(
+            Confirm::new(
+                "Import this outbound?",
+                "The full outbound definition and node assignments are replaced.",
+            )
+            .confirm_label("Import")
+            .danger(DangerLevel::Warning),
+        )
+        .danger(DangerLevel::Warning),
+        ActionSpec::new(
+            "outbounds.assign",
+            "Assign outbound",
+            "Replace the nodes that receive an outbound.",
+            "outbounds",
+            vec!["nodes.write".into()],
+            vec![
+                Field::new("outbound_id", "Outbound ID", FieldKind::String).required(),
+                Field::new("node_ids", "Nodes (JSON)", FieldKind::Json)
+                    .required()
+                    .description("JSON array of node ULIDs."),
+            ],
+        )
+        .result("Updated outbound."),
+        ActionSpec::new(
+            "outbounds.set_enabled",
+            "Enable or disable outbound",
+            "Turn an egress target on or off on all assigned nodes.",
+            "outbounds",
+            vec!["nodes.write".into()],
+            vec![
+                Field::new("outbound_id", "Outbound ID", FieldKind::String).required(),
+                Field::new("enabled", "Enabled", FieldKind::Boolean).required(),
+            ],
+        )
+        .result("Updated outbound."),
+        ActionSpec::new(
+            "outbounds.delete",
+            "Delete outbound",
+            "Remove an outbound and clear subscription routes that use it.",
+            "outbounds",
+            vec!["nodes.write".into()],
+            vec![
+                Field::new("outbound_id", "Outbound ID", FieldKind::String).required(),
+            ],
+        )
+        .confirm(
+            Confirm::new(
+                "Delete this outbound?",
+                "Routes that use this outbound are removed. Assigned nodes sync immediately.",
+            )
+            .confirm_label("Delete")
+            .danger(DangerLevel::Danger),
+        )
+        .danger(DangerLevel::Danger),
+        ActionSpec::new(
+            "products.list",
+            "List products",
+            "List sellable access bundles of inbounds and outbounds.",
+            "products",
+            vec!["subscriptions.read".into()],
+            vec![],
+        )
+        .safe()
+        .audit_read()
+        .result("Product summaries."),
+        ActionSpec::new(
+            "products.get",
+            "Product details",
+            "Read one product with its allowed inbounds and outbounds.",
+            "products",
+            vec!["subscriptions.read".into()],
+            vec![
+                Field::new("product_id", "Product ID", FieldKind::String).required(),
+            ],
+        )
+        .safe()
+        .audit_read()
+        .result("Product definition and access sets."),
+        ActionSpec::new(
+            "products.import",
+            "Import product",
+            "Create or fully replace a product and its access bundles.",
+            "products",
+            vec!["subscriptions.write".into()],
+            vec![
+                Field::new("product_id", "Product ID", FieldKind::String).advanced(),
+                Field::new("name", "Name", FieldKind::String).required(),
+                Field::new("description", "Description", FieldKind::Text),
+                Field::new("inbound_ids", "Inbounds (JSON)", FieldKind::Json)
+                    .required()
+                    .description("JSON array of inbound IDs."),
+                Field::new("outbound_ids", "Outbounds (JSON)", FieldKind::Json)
+                    .required()
+                    .description("JSON array of outbound IDs."),
+                Field::new("enabled", "Enabled", FieldKind::Boolean).default_value(true),
+            ],
+        )
+        .confirm(
+            Confirm::new(
+                "Import this product?",
+                "The product name, description, and access bundles are replaced.",
+            )
+            .confirm_label("Import")
+            .danger(DangerLevel::Warning),
+        )
+        .danger(DangerLevel::Warning),
+        ActionSpec::new(
+            "products.set_access",
+            "Set product access",
+            "Replace the inbounds and outbounds granted by a product.",
+            "products",
+            vec!["subscriptions.write".into()],
+            vec![
+                Field::new("product_id", "Product ID", FieldKind::String).required(),
+                Field::new("inbound_ids", "Inbounds (JSON)", FieldKind::Json)
+                    .required()
+                    .description("JSON array of inbound IDs."),
+                Field::new("outbound_ids", "Outbounds (JSON)", FieldKind::Json)
+                    .required()
+                    .description("JSON array of outbound IDs."),
+            ],
+        )
+        .result("Updated product."),
+        ActionSpec::new(
+            "products.delete",
+            "Delete product",
+            "Remove a product. Subscriptions lose its derived access.",
+            "products",
+            vec!["subscriptions.write".into()],
+            vec![
+                Field::new("product_id", "Product ID", FieldKind::String).required(),
+            ],
+        )
+        .confirm(
+            Confirm::new(
+                "Delete this product?",
+                "Subscriptions using this product lose its inbound and outbound grants.",
+            )
+            .confirm_label("Delete")
             .danger(DangerLevel::Danger),
         )
         .danger(DangerLevel::Danger),
@@ -1364,6 +1614,13 @@ pub fn manifest(principal: &Principal, now: u64) -> Manifest {
             actions: Vec::new(),
         },
         NavItem {
+            id: "products".into(),
+            label: "Products".into(),
+            icon: "package".into(),
+            order: 25,
+            actions: Vec::new(),
+        },
+        NavItem {
             id: "nodes".into(),
             label: "Nodes".into(),
             icon: "server".into(),
@@ -1378,10 +1635,17 @@ pub fn manifest(principal: &Principal, now: u64) -> Manifest {
             actions: Vec::new(),
         },
         NavItem {
+            id: "outbounds".into(),
+            label: "Outbounds".into(),
+            icon: "link".into(),
+            order: 32,
+            actions: Vec::new(),
+        },
+        NavItem {
             id: "routing".into(),
             label: "Routing".into(),
             icon: "route".into(),
-            order: 32,
+            order: 33,
             actions: Vec::new(),
         },
         NavItem {
@@ -1444,6 +1708,10 @@ pub async fn execute(
         "journal.get" => get_journal_entry(state, input).await,
         "subscriptions.list" => list_subscriptions(state, input).await,
         "subscriptions.get" => get_subscription(state, input).await,
+        "subscriptions.access" => get_subscription_access(state, input).await,
+        "subscriptions.set_products" => set_subscription_products(state, input, now).await,
+        "subscriptions.set_access" => set_subscription_access(state, input, now).await,
+        "subscriptions.set_route" => set_subscription_route(state, input, now).await,
         "subscriptions.create" => create(state, input, now).await,
         "subscriptions.create_empty" => create_empty(state, input, now).await,
         "subscriptions.activate_quota" => activate(state, input, now, quota_package(input)?).await,
@@ -1477,6 +1745,17 @@ pub async fn execute(
         "nodes.sync" => sync_node(state, principal, input, request_id, now).await,
         "nodes.revoke" => revoke_node(state, input).await,
         "nodes.drain" => drain(state, input, now).await,
+        "outbounds.list" => list_outbounds(state).await,
+        "outbounds.get" => get_outbound(state, input).await,
+        "outbounds.import" => import_outbound(state, input, now).await,
+        "outbounds.assign" => assign_outbound(state, input, now).await,
+        "outbounds.set_enabled" => set_outbound_enabled(state, input, now).await,
+        "outbounds.delete" => delete_outbound(state, input).await,
+        "products.list" => list_products(state).await,
+        "products.get" => get_product(state, input).await,
+        "products.import" => import_product(state, input, now).await,
+        "products.set_access" => set_product_access(state, input, now).await,
+        "products.delete" => delete_product(state, input).await,
         "inbounds.list" => list_inbounds(state).await,
         "inbounds.get" => get_inbound(state, input).await,
         "inbounds.import" => import_inbound(state, input, now).await,
@@ -3745,6 +4024,167 @@ fn job_log_json(log: &JobLog) -> Value {
     })
 }
 
+fn get_string_ids(input: &Map<String, Value>, name: &str) -> Result<Vec<String>, ActionError> {
+    let value = input
+        .get(name)
+        .ok_or_else(|| ActionError::bad_request(format!("`{name}` is required")))?;
+    let array = value
+        .as_array()
+        .ok_or_else(|| ActionError::bad_request(format!("`{name}` must be an array")))?;
+    if array.len() > 1000 {
+        return Err(ActionError::bad_request(format!(
+            "`{name}` may contain at most 1000 entries"
+        )));
+    }
+    let mut ids = std::collections::BTreeSet::new();
+    for value in array {
+        let text = value
+            .as_str()
+            .ok_or_else(|| ActionError::bad_request(format!("`{name}` must contain strings")))?
+            .trim();
+        if text.is_empty() || text.chars().count() > 200 {
+            return Err(ActionError::bad_request(format!(
+                "`{name}` entries must be 1-200 characters"
+            )));
+        }
+        ids.insert(text.to_owned());
+    }
+    Ok(ids.into_iter().collect())
+}
+
+fn ensure_known(
+    ids: &[String],
+    known: &std::collections::BTreeSet<String>,
+    label: &str,
+) -> Result<(), ActionError> {
+    for id in ids {
+        if !known.contains(id) {
+            return Err(ActionError::bad_request(format!(
+                "{label} {id} does not exist"
+            )));
+        }
+    }
+    Ok(())
+}
+
+async fn ensure_known_inbounds(state: &ApiState, ids: &[String]) -> Result<(), ActionError> {
+    let known: std::collections::BTreeSet<String> = state
+        .store
+        .list_inbounds()
+        .await
+        .map_err(store_error)?
+        .into_iter()
+        .map(|inbound| inbound.id)
+        .collect();
+    ensure_known(ids, &known, "inbound")
+}
+
+async fn ensure_known_outbounds(state: &ApiState, ids: &[String]) -> Result<(), ActionError> {
+    let known: std::collections::BTreeSet<String> = state
+        .store
+        .list_outbounds()
+        .await
+        .map_err(store_error)?
+        .into_iter()
+        .map(|outbound| outbound.id)
+        .collect();
+    ensure_known(ids, &known, "outbound")
+}
+
+async fn ensure_subscription(state: &ApiState, id: u64) -> Result<(), ActionError> {
+    if state
+        .store
+        .load_subscription(id)
+        .await
+        .map_err(store_error)?
+        .is_none()
+    {
+        return Err(ActionError::not_found(format!("user {id} does not exist")));
+    }
+    Ok(())
+}
+
+fn validate_outbound(protocol: &str, settings: &Value) -> Result<(), ActionError> {
+    match protocol {
+        "direct" => {}
+        "wireguard" | "amneziawg" => {
+            if settings
+                .get("interface")
+                .and_then(|interface| interface.get("private_key"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|key| !key.is_empty())
+                .is_none()
+            {
+                return Err(ActionError::bad_request(format!(
+                    "{protocol} outbound settings need interface.private_key"
+                )));
+            }
+        }
+        "openvpn" | "l2tp" => {}
+        _ => {
+            return Err(ActionError::bad_request(
+                "`protocol` must be direct, wireguard, amneziawg, openvpn, or l2tp",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn outbound_json(outbound: sheed_store::OutboundRecord) -> Value {
+    json!({
+        "outbound_id": outbound.id,
+        "name": outbound.name,
+        "protocol": outbound.protocol,
+        "enabled": outbound.enabled,
+        "generation": outbound.generation,
+        "nodes": outbound.nodes,
+        "created_at": outbound.created_at,
+        "updated_at": outbound.updated_at,
+    })
+}
+
+fn outbound_detail_json(outbound: sheed_store::OutboundRecord) -> Value {
+    json!({
+        "outbound_id": outbound.id,
+        "name": outbound.name,
+        "protocol": outbound.protocol,
+        "settings": outbound.settings,
+        "enabled": outbound.enabled,
+        "generation": outbound.generation,
+        "nodes": outbound.nodes,
+        "created_at": outbound.created_at,
+        "updated_at": outbound.updated_at,
+    })
+}
+
+fn product_json(product: sheed_store::ProductRecord) -> Value {
+    json!({
+        "product_id": product.id,
+        "name": product.name,
+        "description": product.description,
+        "enabled": product.enabled,
+        "inbound_ids": product.inbound_ids,
+        "outbound_ids": product.outbound_ids,
+        "created_at": product.created_at,
+        "updated_at": product.updated_at,
+    })
+}
+
+fn subscription_access_json(access: sheed_store::SubscriptionAccess) -> Value {
+    json!({
+        "subscription_id": access.subscription_id,
+        "fwmark": access.fwmark,
+        "product_ids": access.product_ids,
+        "inbound_ids": access.inbound_ids,
+        "outbound_ids": access.outbound_ids,
+        "routes": access.routes.into_iter().map(|route| json!({
+            "inbound_id": route.inbound_id,
+            "outbound_id": route.outbound_id,
+        })).collect::<Vec<_>>(),
+    })
+}
+
 fn get_node_ids(input: &Map<String, Value>) -> Result<Vec<sheed_id::Id>, ActionError> {
     let value = input
         .get("node_ids")
@@ -3810,6 +4250,279 @@ async fn redeem(
         "control_version": result.control_version,
         "summary": subscription_json(&result.subscription, result.control_version),
     }))
+}
+
+async fn list_outbounds(state: &ApiState) -> Result<Value, ActionError> {
+    let outbounds = state.store.list_outbounds().await.map_err(store_error)?;
+    Ok(json!({
+        "outbounds": outbounds.into_iter().map(outbound_json).collect::<Vec<_>>()
+    }))
+}
+
+async fn get_outbound(state: &ApiState, input: &Map<String, Value>) -> Result<Value, ActionError> {
+    let id = get_str(input, "outbound_id")?;
+    let outbound = state
+        .store
+        .list_outbounds()
+        .await
+        .map_err(store_error)?
+        .into_iter()
+        .find(|outbound| outbound.id == id)
+        .ok_or_else(|| ActionError::not_found("outbound not found"))?;
+    Ok(outbound_detail_json(outbound))
+}
+
+async fn import_outbound(
+    state: &ApiState,
+    input: &Map<String, Value>,
+    now: u64,
+) -> Result<Value, ActionError> {
+    let settings = input
+        .get("settings")
+        .cloned()
+        .ok_or_else(|| ActionError::bad_request("`settings` is required"))?;
+    if !settings.is_object() {
+        return Err(ActionError::bad_request("`settings` must be a JSON object"));
+    }
+    let protocol = get_str(input, "protocol")?;
+    validate_outbound(protocol, &settings)?;
+    let nodes = get_node_ids(input)?
+        .into_iter()
+        .map(|id| id.to_string())
+        .collect();
+    let outbound = state
+        .store
+        .upsert_outbound(
+            OutboundInput {
+                id: get_optional_string(input, "outbound_id")?,
+                name: get_str(input, "name")?.to_owned(),
+                protocol: protocol.to_owned(),
+                settings,
+                enabled: input
+                    .get("enabled")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true),
+                nodes,
+            },
+            now,
+        )
+        .await
+        .map_err(store_error)?;
+    Ok(outbound_json(outbound))
+}
+
+async fn assign_outbound(
+    state: &ApiState,
+    input: &Map<String, Value>,
+    now: u64,
+) -> Result<Value, ActionError> {
+    let id = get_str(input, "outbound_id")?.to_owned();
+    let nodes: Vec<String> = get_node_ids(input)?
+        .into_iter()
+        .map(|id| id.to_string())
+        .collect();
+    let outbound = state
+        .store
+        .set_outbound_nodes(&id, &nodes, now)
+        .await
+        .map_err(store_error)?;
+    Ok(outbound_json(outbound))
+}
+
+async fn set_outbound_enabled(
+    state: &ApiState,
+    input: &Map<String, Value>,
+    now: u64,
+) -> Result<Value, ActionError> {
+    let id = get_str(input, "outbound_id")?.to_owned();
+    let enabled = input
+        .get("enabled")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| ActionError::bad_request("`enabled` is required"))?;
+    let outbound = state
+        .store
+        .set_outbound_enabled(&id, enabled, now)
+        .await
+        .map_err(store_error)?;
+    Ok(outbound_json(outbound))
+}
+
+async fn delete_outbound(
+    state: &ApiState,
+    input: &Map<String, Value>,
+) -> Result<Value, ActionError> {
+    let id = get_str(input, "outbound_id")?;
+    state.store.delete_outbound(id).await.map_err(store_error)?;
+    Ok(json!({ "outbound_id": id, "deleted": true }))
+}
+
+async fn list_products(state: &ApiState) -> Result<Value, ActionError> {
+    let products = state.store.list_products().await.map_err(store_error)?;
+    Ok(json!({
+        "products": products.into_iter().map(product_json).collect::<Vec<_>>()
+    }))
+}
+
+async fn get_product(state: &ApiState, input: &Map<String, Value>) -> Result<Value, ActionError> {
+    let id = get_str(input, "product_id")?;
+    let product = state
+        .store
+        .list_products()
+        .await
+        .map_err(store_error)?
+        .into_iter()
+        .find(|product| product.id == id)
+        .ok_or_else(|| ActionError::not_found("product not found"))?;
+    Ok(product_json(product))
+}
+
+async fn import_product(
+    state: &ApiState,
+    input: &Map<String, Value>,
+    now: u64,
+) -> Result<Value, ActionError> {
+    let inbound_ids = get_string_ids(input, "inbound_ids")?;
+    let outbound_ids = get_string_ids(input, "outbound_ids")?;
+    ensure_known_inbounds(state, &inbound_ids).await?;
+    ensure_known_outbounds(state, &outbound_ids).await?;
+    let product = state
+        .store
+        .upsert_product(
+            ProductInput {
+                id: get_optional_string(input, "product_id")?,
+                name: get_str(input, "name")?.to_owned(),
+                description: get_optional_string(input, "description")?.unwrap_or_default(),
+                enabled: input
+                    .get("enabled")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true),
+                inbound_ids,
+                outbound_ids,
+            },
+            now,
+        )
+        .await
+        .map_err(store_error)?;
+    Ok(product_json(product))
+}
+
+async fn set_product_access(
+    state: &ApiState,
+    input: &Map<String, Value>,
+    now: u64,
+) -> Result<Value, ActionError> {
+    let id = get_str(input, "product_id")?;
+    let inbound_ids = get_string_ids(input, "inbound_ids")?;
+    let outbound_ids = get_string_ids(input, "outbound_ids")?;
+    ensure_known_inbounds(state, &inbound_ids).await?;
+    ensure_known_outbounds(state, &outbound_ids).await?;
+    let product = state
+        .store
+        .set_product_access(id, &inbound_ids, &outbound_ids, now)
+        .await
+        .map_err(store_error)?;
+    Ok(product_json(product))
+}
+
+async fn delete_product(
+    state: &ApiState,
+    input: &Map<String, Value>,
+) -> Result<Value, ActionError> {
+    let id = get_str(input, "product_id")?;
+    state.store.delete_product(id).await.map_err(store_error)?;
+    Ok(json!({ "product_id": id, "deleted": true }))
+}
+
+async fn get_subscription_access(
+    state: &ApiState,
+    input: &Map<String, Value>,
+) -> Result<Value, ActionError> {
+    let id = get_u64(input, "subscription_id")?;
+    ensure_subscription(state, id).await?;
+    let access = state
+        .store
+        .subscription_access(id)
+        .await
+        .map_err(store_error)?;
+    Ok(subscription_access_json(access))
+}
+
+async fn set_subscription_products(
+    state: &ApiState,
+    input: &Map<String, Value>,
+    now: u64,
+) -> Result<Value, ActionError> {
+    let id = get_u64(input, "subscription_id")?;
+    ensure_subscription(state, id).await?;
+    let product_ids = get_string_ids(input, "product_ids")?;
+    let known: std::collections::BTreeSet<String> = state
+        .store
+        .list_products()
+        .await
+        .map_err(store_error)?
+        .into_iter()
+        .map(|product| product.id)
+        .collect();
+    ensure_known(&product_ids, &known, "product")?;
+    let access = state
+        .store
+        .set_subscription_products(id, &product_ids, now)
+        .await
+        .map_err(store_error)?;
+    Ok(subscription_access_json(access))
+}
+
+async fn set_subscription_access(
+    state: &ApiState,
+    input: &Map<String, Value>,
+    now: u64,
+) -> Result<Value, ActionError> {
+    let id = get_u64(input, "subscription_id")?;
+    ensure_subscription(state, id).await?;
+    let inbound_ids = get_string_ids(input, "inbound_ids")?;
+    let outbound_ids = get_string_ids(input, "outbound_ids")?;
+    ensure_known_inbounds(state, &inbound_ids).await?;
+    ensure_known_outbounds(state, &outbound_ids).await?;
+    let access = state
+        .store
+        .set_subscription_access(id, &inbound_ids, &outbound_ids, now)
+        .await
+        .map_err(store_error)?;
+    Ok(subscription_access_json(access))
+}
+
+async fn set_subscription_route(
+    state: &ApiState,
+    input: &Map<String, Value>,
+    now: u64,
+) -> Result<Value, ActionError> {
+    let id = get_u64(input, "subscription_id")?;
+    ensure_subscription(state, id).await?;
+    let outbound_id = get_str(input, "outbound_id")?.to_owned();
+    let inbound_id = get_optional_string(input, "inbound_id")?;
+    let access = state
+        .store
+        .subscription_access(id)
+        .await
+        .map_err(store_error)?;
+    if !access.outbound_ids.iter().any(|id| id == &outbound_id) {
+        return Err(ActionError::bad_request(
+            "outbound is not granted to this user",
+        ));
+    }
+    if let Some(inbound_id) = &inbound_id
+        && !access.inbound_ids.iter().any(|id| id == inbound_id)
+    {
+        return Err(ActionError::bad_request(
+            "inbound is not granted to this user",
+        ));
+    }
+    let access = state
+        .store
+        .set_subscription_route(id, inbound_id.as_deref(), &outbound_id, now)
+        .await
+        .map_err(store_error)?;
+    Ok(subscription_access_json(access))
 }
 
 async fn list_inbounds(state: &ApiState) -> Result<Value, ActionError> {

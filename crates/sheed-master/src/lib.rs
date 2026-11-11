@@ -28,10 +28,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use muv::MasterKey;
 use sheed_billing::{BillingError, Package, Subscription};
 use sheed_control::{
-    Assign, ConnectionId, ErrorCode, ErrorMessage, HeartbeatAck, Hello, InboundSet, InboundSpec,
-    InboundUser, MAX_REPORTS_PER_MESSAGE, MAX_STRING_BYTES, MasterConfig, Message, NodeId,
-    PROTOCOL_VERSION, Report, Resync, SessionEpoch, Snapshot, SubscriptionId, Unassign,
-    UnassignReason, Welcome,
+    Assign, ConnectionId, ErrorCode, ErrorMessage, HeartbeatAck, Hello, InboundSpec, InboundUser,
+    MAX_REPORTS_PER_MESSAGE, MAX_STRING_BYTES, MasterConfig, Message, NodeId, NodePolicy,
+    OutboundSpec, PROTOCOL_VERSION, PolicyRoute, Report, Resync, SessionEpoch, Snapshot,
+    SubscriptionId, Unassign, UnassignReason, Welcome,
 };
 use sheed_store::{
     ASSIGNMENTS_CHANNEL, JournalAppend, NODE_SYNC_CHANNEL, PersistedSubscription, PgStore,
@@ -567,7 +567,7 @@ impl MasterService {
         out.push((connection_id, Message::AssignmentsComplete));
         out.push((
             connection_id,
-            self.inbound_message(hello.node_id, hello.epoch).await?,
+            self.policy_message(hello.node_id, hello.epoch).await?,
         ));
         Ok(out)
     }
@@ -871,18 +871,20 @@ impl MasterService {
         }
     }
 
-    async fn inbound_message(
+    async fn policy_message(
         &self,
         node_id: NodeId,
         epoch: SessionEpoch,
     ) -> Result<Message, ServiceError> {
-        let records = self.store.inbounds_for_node(node_id).await?;
-        let generation = records
+        let inbound_records = self.store.inbounds_for_node(node_id).await?;
+        let outbound_records = self.store.outbounds_for_node(node_id).await?;
+        let generation = inbound_records
             .iter()
             .map(|inbound| inbound.generation)
+            .chain(outbound_records.iter().map(|outbound| outbound.generation))
             .max()
             .unwrap_or(0);
-        let inbounds = records
+        let inbounds = inbound_records
             .into_iter()
             .map(|inbound| InboundSpec {
                 id: inbound.id,
@@ -901,12 +903,41 @@ impl MasterService {
                     .collect(),
             })
             .collect();
-        Ok(Message::Inbounds(InboundSet {
+        let outbound_ids: BTreeSet<String> = outbound_records
+            .iter()
+            .map(|outbound| outbound.id.clone())
+            .collect();
+        let outbounds = outbound_records
+            .into_iter()
+            .map(|outbound| OutboundSpec {
+                id: outbound.id,
+                name: outbound.name,
+                protocol: outbound.protocol,
+                enabled: outbound.enabled,
+                settings: outbound.settings.to_string(),
+            })
+            .collect();
+        let routes = self
+            .store
+            .routes_for_node(node_id)
+            .await?
+            .into_iter()
+            .map(|route| PolicyRoute {
+                subscription_id: route.subscription_id,
+                fwmark: route.fwmark,
+                inbound_id: route.inbound_id,
+                blackhole: !route.outbound_enabled || !outbound_ids.contains(&route.outbound_id),
+                outbound_id: route.outbound_id,
+            })
+            .collect();
+        Ok(Message::Policy(Box::new(NodePolicy {
             node_id,
             epoch,
             generation,
             inbounds,
-        }))
+            outbounds,
+            routes,
+        })))
     }
 
     async fn on_assignments_changed(
@@ -1114,7 +1145,7 @@ impl MasterService {
         }
         out.push((
             connection_id,
-            self.inbound_message(node_id, session.epoch).await?,
+            self.policy_message(node_id, session.epoch).await?,
         ));
         Ok(out)
     }
@@ -1170,5 +1201,6 @@ fn message_kind(message: &Message) -> &'static str {
         Message::Drain(_) => "Drain",
         Message::NodeLog(_) => "NodeLog",
         Message::Inbounds(_) => "Inbounds",
+        Message::Policy(_) => "Policy",
     }
 }

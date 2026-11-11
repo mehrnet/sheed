@@ -10,7 +10,8 @@ use sheed_control::{
 };
 use sheed_master::{MasterService, PeerIdentity, ServiceEvent};
 use sheed_store::{
-    InboundInput, InboundUserInput, PgStore, RedeemOutcome, RedeemTarget, RequestContext,
+    InboundInput, InboundUserInput, OutboundInput, PgStore, RedeemOutcome, RedeemTarget,
+    RequestContext,
 };
 
 const T0: u64 = 1_800_000_000;
@@ -137,7 +138,7 @@ async fn bootstrap(service: &mut MasterService, package: Package) {
 }
 
 #[sqlx::test(migrations = "../sheed-store/migrations")]
-async fn hello_and_node_sync_send_desired_inbounds(pool: sqlx::PgPool) {
+async fn hello_and_node_sync_send_node_policy(pool: sqlx::PgPool) {
     let mut service = make_service(pool.clone(), key());
     service.insert_empty_subscription(SUB, T0).await.unwrap();
     service
@@ -165,6 +166,27 @@ async fn hello_and_node_sync_send_desired_inbounds(pool: sqlx::PgPool) {
         )
         .await
         .unwrap();
+    let outbound = service
+        .store()
+        .upsert_outbound(
+            OutboundInput {
+                id: None,
+                name: "direct".into(),
+                protocol: "direct".into(),
+                settings: serde_json::json!({}),
+                enabled: true,
+                nodes: vec![node_a().to_string()],
+            },
+            T0,
+        )
+        .await
+        .unwrap();
+    service.assign(node_a(), SUB, T0).await.unwrap();
+    service
+        .store()
+        .set_subscription_route(SUB, None, &outbound.id, T0)
+        .await
+        .unwrap();
 
     let conn = service.connect();
     let out = service
@@ -174,14 +196,21 @@ async fn hello_and_node_sync_send_desired_inbounds(pool: sqlx::PgPool) {
     let set = out
         .iter()
         .find_map(|(_, message)| match message {
-            Message::Inbounds(set) => Some(set.clone()),
+            Message::Policy(policy) => Some(policy.as_ref().clone()),
             _ => None,
         })
-        .expect("desired inbounds");
+        .expect("desired policy");
     assert_eq!(set.generation, inbound.generation);
     assert_eq!(set.inbounds.len(), 1);
     assert_eq!(set.inbounds[0].name, "wg-main");
     assert_eq!(set.inbounds[0].users.len(), 1);
+    assert_eq!(set.outbounds.len(), 1);
+    assert_eq!(set.outbounds[0].name, "direct");
+    assert_eq!(set.routes.len(), 1);
+    assert_eq!(set.routes[0].subscription_id, SUB);
+    assert_eq!(set.routes[0].outbound_id, outbound.id);
+    assert!(set.routes[0].fwmark >= 1000);
+    assert!(!set.routes[0].blackhole);
 
     service
         .store()
@@ -195,14 +224,15 @@ async fn hello_and_node_sync_send_desired_inbounds(pool: sqlx::PgPool) {
     let set = out
         .iter()
         .find_map(|(_, message)| match message {
-            Message::Inbounds(set) => Some(set.clone()),
+            Message::Policy(policy) => Some(policy.as_ref().clone()),
             _ => None,
         })
-        .expect("updated desired inbounds");
+        .expect("updated desired policy");
     assert!(!set.inbounds[0].enabled);
     assert_eq!(set.inbounds[0].users.len(), 1);
 
     service.store().delete_inbound(&inbound.id).await.unwrap();
+    service.store().delete_outbound(&outbound.id).await.unwrap();
     let conn = service.connect();
     let out = service
         .handle(conn, hello(node_a(), EPOCH_B), T0 + 2)
@@ -211,11 +241,13 @@ async fn hello_and_node_sync_send_desired_inbounds(pool: sqlx::PgPool) {
     let set = out
         .iter()
         .find_map(|(_, message)| match message {
-            Message::Inbounds(set) => Some(set.clone()),
+            Message::Policy(policy) => Some(policy.as_ref().clone()),
             _ => None,
         })
-        .expect("empty desired inbounds");
+        .expect("empty desired policy");
     assert!(set.inbounds.is_empty());
+    assert!(set.outbounds.is_empty());
+    assert!(set.routes.is_empty());
     assert_eq!(set.generation, 0);
 }
 

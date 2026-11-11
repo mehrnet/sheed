@@ -18,21 +18,21 @@ Principles:
 
 ## Phase 1 — panel contracts and storage
 
-- [ ] Add first-class **outbounds** (`outbounds`, `outbound_nodes`) with protocol settings and enabled state.
-- [ ] Add **products** and access grants:
-  - [ ] `products`
-  - [ ] `product_inbounds(product_id, inbound_id)`
-  - [ ] `product_outbounds(product_id, outbound_id)`
-  - [ ] subscription grants derived from products and explicit overrides.
-- [ ] Store the selected outbound per subscription, with optional per-inbound override.
-- [ ] Add inbound/outbound assignment actions:
-  - [ ] `outbounds.list/get/import/assign/set_enabled/delete`
-  - [ ] `products.list/get/import/set_access/delete`
-  - [ ] `subscriptions.set_access` / `subscriptions.set_route`
-- [ ] Validate every subscription route against its granted inbounds and outbounds.
-- [ ] Allocate and persist a stable **fwmark** per subscription route.
+- [x] Add first-class **outbounds** (`outbounds`, `outbound_nodes`) with protocol settings and enabled state.
+- [x] Add **products** and access grants:
+  - [x] `products`
+  - [x] `product_inbounds(product_id, inbound_id)`
+  - [x] `product_outbounds(product_id, outbound_id)`
+  - [x] subscription grants derived from products and explicit overrides.
+- [x] Store the selected outbound per subscription, with optional per-inbound override.
+- [x] Add inbound/outbound assignment actions:
+  - [x] `outbounds.list/get/import/assign/set_enabled/delete`
+  - [x] `products.list/get/import/set_access/delete`
+  - [x] `subscriptions.set_access` / `subscriptions.set_route` / `subscriptions.set_products`
+- [x] Validate every subscription route against its granted inbounds and outbounds, and prune invalid routes on grant changes.
+- [x] Allocate and persist a stable **fwmark** per subscription route.
 - [ ] Classify cores as built-in capabilities, not user-managed services.
-- [ ] Document the panel-side ingress/egress/routing model.
+- [x] Document the panel-side ingress/egress/routing model.
 
 Acceptance: a subscription can be granted a set of inbounds and outbounds, and the panel can produce
 a deterministic route plan (marks, outbounds, blackhole state) for each assigned node.
@@ -41,17 +41,18 @@ a deterministic route plan (marks, outbounds, blackhole state) for each assigned
 
 ## Phase 2 — protocol v8 node policy
 
-- [ ] Extend the control protocol with a complete `NodePolicy` message:
-  - [ ] inbound specs and per-subscription credentials
-  - [ ] outbound specs and local marks/tables
-  - [ ] subscription routes and selected outbound
-  - [ ] blackhole/quota state
-  - [ ] policy generation and checksum
-- [ ] Send policy replay after `AssignmentsComplete` and on every targeted change.
+- [x] Extend the control protocol with a complete `NodePolicy` message:
+  - [x] inbound specs and per-subscription credentials
+  - [x] outbound specs and local marks/tables
+  - [x] subscription routes and selected outbound
+  - [x] blackhole/quota state
+  - [x] policy generation
+  - [ ] policy checksum
+- [x] Send policy replay after `AssignmentsComplete` and on every node sync.
 - [ ] Add node capability reporting (installed cores, versions, kernel features).
 - [ ] Add desired-state acknowledgement: applied generation, per-core health, last error.
 - [ ] Keep last-good policy on disk, redacted where credentials are not required for replay.
-- [ ] Protocol roundtrip, size-limit, and dispatch tests.
+- [x] Protocol roundtrip, size-limit, and dispatch tests.
 
 Acceptance: a node can apply and acknowledge a full ingress/egress/routing plan without reconnecting.
 
@@ -167,8 +168,8 @@ all enforcement paths fail closed.
 
 ## Immediate next slice
 
-1. Schema + actions for outbounds and subscription grants.
-2. Protocol v8 `NodePolicy` types and master replay.
+1. ~~Schema + actions for outbounds and subscription grants.~~
+2. ~~Protocol v8 `NodePolicy` types and master replay.~~
 3. Node executor skeleton + `KernelRouter` with marks, tables, and blackhole.
 4. WireGuard as the first core using source-IP marking.
 5. Xray hot-update adapter on top of the same contract.
