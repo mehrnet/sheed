@@ -99,6 +99,7 @@ pub enum DataPlaneKind {
     #[default]
     None,
     Wireguard,
+    Xray,
 }
 
 impl DataPlaneKind {
@@ -106,6 +107,7 @@ impl DataPlaneKind {
         match self {
             Self::None => "none",
             Self::Wireguard => "wireguard",
+            Self::Xray => "xray",
         }
     }
 }
@@ -120,13 +122,16 @@ pub struct DataPlaneSection {
     pub desired_state: String,
     /// Generated WireGuard config path.
     pub wireguard_config: String,
+    /// Generated Xray config path.
+    pub xray_config: String,
     /// Deprecated: peer lists are panel-owned. Accepted so existing node
     /// configs keep parsing, but ignored.
     #[serde(default, skip_serializing, rename = "wireguard_peers")]
     #[allow(dead_code)]
     pub legacy_wireguard_peers: Option<String>,
-    /// Apply the projected WireGuard config with `wg-quick`/`wg`.
-    /// Disabled by default so an unprivileged node stays control-only.
+    /// Apply the projected WireGuard config with `wg-quick`/`wg`. Disabled by
+    /// default so an unprivileged node stays control-only. Xray configs are
+    /// rendered for an external supervisor in this version.
     pub apply: bool,
 }
 
@@ -136,6 +141,7 @@ impl Default for DataPlaneSection {
             kind: DataPlaneKind::None,
             desired_state: "state/desired-state.json".to_owned(),
             wireguard_config: "state/wireguard.conf".to_owned(),
+            xray_config: "state/xray.json".to_owned(),
             legacy_wireguard_peers: None,
             apply: false,
         }
@@ -256,6 +262,10 @@ impl NodeInstance {
 
     pub fn wireguard_config_path(&self) -> PathBuf {
         self.path(&self.config.data_plane.wireguard_config)
+    }
+
+    pub fn xray_config_path(&self) -> PathBuf {
+        self.path(&self.config.data_plane.xray_config)
     }
 
     /// SHA-256 fingerprint of the node's client certificate, if present.
@@ -439,6 +449,20 @@ mod tests {
         assert_eq!(parsed.node.name, "node-7");
         assert_eq!(parsed.data_plane.kind, DataPlaneKind::Wireguard);
         assert_eq!(parsed.data_plane.desired_state, "state/desired-state.json");
+    }
+
+    #[test]
+    fn xray_data_plane_uses_default_config_path() {
+        let config: Config = toml::from_str(
+            r#"
+[data_plane]
+kind = "xray"
+"#,
+        )
+        .unwrap();
+        assert_eq!(config.data_plane.kind, DataPlaneKind::Xray);
+        assert_eq!(config.data_plane.xray_config, "state/xray.json");
+        assert!(!config.data_plane.apply);
     }
 
     #[test]

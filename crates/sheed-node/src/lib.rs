@@ -9,6 +9,7 @@ pub mod data_plane;
 pub mod init;
 pub mod runtime;
 pub mod wireguard_apply;
+pub mod xray;
 
 pub use config::{Config, NodeInstance};
 pub use init::{InitOptions, InitReport, init};

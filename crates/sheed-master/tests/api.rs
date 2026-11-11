@@ -1791,3 +1791,98 @@ async fn inbounds_are_imported_assigned_and_deleted(pool: sqlx::PgPool) {
     assert_eq!(status, StatusCode::OK, "{value}");
     assert_eq!(value["inbounds"], json!([]));
 }
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn vless_inbounds_are_validated_and_roundtrip(pool: sqlx::PgPool) {
+    let app = router(state(pool.clone()));
+    let token = seed_owner(&pool).await;
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "subscriptions.create_empty",
+        json!({"subscription_id": 1}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "nodes.provision",
+        json!({
+            "node_id": NODE_ID,
+            "token": "node-secret",
+            "cert_fingerprint": "11".repeat(32)
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "inbounds.import",
+        json!({
+            "name": "vless-main",
+            "protocol": "vless",
+            "settings": {"port": 443, "streamSettings": {"network": "tcp", "security": "tls"}},
+            "node_ids": [NODE_ID],
+            "users": [{"subscription_id": 1, "credentials": {"flow": "xtls-rprx-vision"}}]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "inbounds.import",
+        json!({
+            "name": "vless-main",
+            "protocol": "vless",
+            "settings": {"port": 443, "streamSettings": {"network": "tcp", "security": "tls"}},
+            "node_ids": [NODE_ID],
+            "users": [{
+                "subscription_id": 1,
+                "credentials": {
+                    "id": "11111111-1111-1111-1111-111111111111",
+                    "flow": "xtls-rprx-vision"
+                }
+            }]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let inbound_id = value["inbound_id"].as_str().unwrap().to_owned();
+    assert_eq!(value["protocol"], "vless");
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "inbounds.get",
+        json!({"inbound_id": inbound_id}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["settings"]["port"], 443);
+    assert_eq!(
+        value["users"][0]["credentials"]["id"],
+        "11111111-1111-1111-1111-111111111111"
+    );
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "inbounds.import",
+        json!({
+            "name": "vmess-main",
+            "protocol": "vmess",
+            "settings": {"port": 443},
+            "node_ids": [NODE_ID],
+            "users": []
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
+}

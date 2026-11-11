@@ -80,12 +80,16 @@ secrets = "secrets"
 certs = "certs"
 
 [data_plane]
-# none = control-only node; wireguard = render the panel's inbound set
+# none      = control-only node
+# wireguard = render WireGuard inbounds from the panel's inbound set
+# xray      = render VLESS inbounds into an Xray config
 kind = "wireguard"
 desired_state = "state/desired-state.json"
 wireguard_config = "state/wireguard.conf"
-# Bring up/refresh the interface with wg-quick/wg. Requires root or
+xray_config = "state/xray.json"
+# Bring up/refresh the WireGuard interface with wg-quick/wg. Requires root or
 # CAP_NET_ADMIN. Leave false when another supervisor applies the file.
+# The Xray config is written for an external supervisor in this version.
 apply = false
 ```
 
@@ -172,6 +176,9 @@ The node writes two atomic, generation-tagged artifacts:
   protocols, and enabled users. It survives panel restarts and control outages.
 * `state/wireguard.conf` — the rendered WireGuard interface config. It is
   written with mode `0600` because it contains the interface private key.
+* `state/xray.json` — the rendered Xray config for VLESS inbounds. It is
+  written with mode `0600` because stream settings may reference certificate
+  private keys.
 
 For WireGuard, the inbound settings JSON is:
 
@@ -213,6 +220,45 @@ privileged step requires root or `CAP_NET_ADMIN`; failures are reported on the
 node stderr and the last-good config remains on disk. Sampling native counters
 is still a separate adapter step.
 
+### Xray/VLESS
+
+Every VLESS inbound's `settings` JSON is the Xray inbound object itself. The
+node supplies the top-level config, default `direct`/`block` outbounds, and the
+client list. For example:
+
+```json
+{
+  "listen": "0.0.0.0",
+  "port": 443,
+  "streamSettings": {
+    "network": "tcp",
+    "security": "tls",
+    "tlsSettings": { "certificates": [] }
+  },
+  "sniffing": { "enabled": true, "destOverride": ["http", "tls"] }
+}
+```
+
+Each enabled user's credentials JSON is an Xray VLESS client object:
+
+```json
+{
+  "id": "11111111-1111-1111-1111-111111111111",
+  "flow": "xtls-rprx-vision"
+}
+```
+
+The node adds `"email": "sheed-<subscription-id>"` when the credentials do not
+provide one, and sets `settings.decryption` to `"none"` when omitted. A
+disabled inbound keeps its listener with an empty client list; a disabled user
+is omitted from the client list. Duplicate client ids, emails, ports, or tags
+reject the whole desired set, so the previous config stays on disk.
+
+The panel validates VLESS settings at import time: `port` is required, every
+user needs a non-empty `id`, and `flow` must be a string when present. The
+rendered config is not started by the node yet; run it with an external
+supervisor such as systemd or a process manager.
+
 ## 5. Connection and reconnection
 
 The node dials the panel over mTLS, presents its client certificate and bearer
@@ -244,11 +290,12 @@ Implemented now:
 - generation-tagged desired-state persistence and last-good state loading;
 - WireGuard projection from panel settings/credentials into an atomic config;
 - optional in-place install with `wg-quick up` / `wg syncconf`;
+- Xray/VLESS config compiler with panel-owned client projection;
 - `config`/`status` reporting for the data plane and last-good generation.
 
 Next:
 
-- Xray/VLESS config compiler and user projection;
+- supervised Xray process start/reload and desired-state acknowledgement;
 - OpenVPN/L2TP/MTProto adapters;
 - kernel/Xray usage meter;
 - desired-state acknowledgement in the control protocol;

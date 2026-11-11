@@ -71,20 +71,20 @@ the next decision boundary.
   pid/status file, emits structured JSONL diagnostics that are forwarded to the
   master journal, and persists generation-tagged last-good desired state. The
   panel owns data-plane inbounds and per-subscription credentials, and pushes
-  a generation-tagged desired inbound set to assigned nodes. The node
-  renders and optionally applies a WireGuard config with `wg-quick`/`wg
-  syncconf`. Sampling native counters and Xray projection are the next node
-  layer.
+  a generation-tagged desired inbound set to assigned nodes. The node renders
+  WireGuard configs and Xray/VLESS configs from panel inbounds, and optionally
+  applies WireGuard with `wg-quick`/`wg syncconf`. Sampling native counters and
+  supervised Xray startup are the next node layer.
 * The unified journal is the audit and observability plane: request IDs that
   follow an action through its job, `Assign`/`Snapshot` control messages, and
   node logs; actor/IP/user-agent attribution; security/auth events; fleet/control events;
   schedule/backup/system producers, node log forwarding, alert rule firings, a
   tamper-evident hash chain with `journal.verify`, JSONL/CSV export, retention
   with archival, and a Prometheus `/metrics` endpoint.
-* Certificate-enrollment UI, panel-to-panel grants, Xray projection, and the
-  kernel/Xray meter adapters are **not** in this repository yet. Panel-owned
-  inbound storage, WireGuard projection, and optional in-place apply are
-  implemented.
+* Certificate-enrollment UI, panel-to-panel grants, and the kernel/Xray meter
+  adapters are **not** in this repository yet. Panel-owned inbound storage,
+  WireGuard projection, Xray/VLESS config rendering, and optional WireGuard
+  in-place apply are implemented.
 
 The frozen semantics — token layout, `order_opts` v1, priority order, schedule
 rules, roaming rounding, and soft-accounting rules — are in

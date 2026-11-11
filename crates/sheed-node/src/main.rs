@@ -157,14 +157,16 @@ async fn run() -> Result<()> {
             println!("token: {}", instance.token_path().display());
             println!("data plane: {}", instance.config.data_plane.kind.as_str());
             if instance.config.data_plane.kind != sheed_node::config::DataPlaneKind::None {
-                println!(
-                    "wg apply:   {}",
-                    if instance.config.data_plane.apply {
-                        "enabled"
-                    } else {
-                        "disabled"
-                    }
-                );
+                if instance.config.data_plane.kind == sheed_node::config::DataPlaneKind::Wireguard {
+                    println!(
+                        "wg apply:   {}",
+                        if instance.config.data_plane.apply {
+                            "enabled"
+                        } else {
+                            "disabled"
+                        }
+                    );
+                }
                 println!("desired state: {}", instance.desired_state_path().display());
                 match read_last_good(&instance.desired_state_path()) {
                     Ok(Some(state)) => println!(
@@ -218,6 +220,7 @@ fn print_config(instance: &NodeInstance, json: bool) -> Result<()> {
         "data_plane_apply": instance.config.data_plane.apply,
         "desired_state": instance.desired_state_path().display().to_string(),
         "wireguard_config": instance.wireguard_config_path().display().to_string(),
+        "xray_config": instance.xray_config_path().display().to_string(),
     });
     if json {
         println!("{}", serde_json::to_string_pretty(&values)?);
@@ -237,13 +240,19 @@ fn print_config(instance: &NodeInstance, json: bool) -> Result<()> {
         println!("data:        {}", instance.data_dir().display());
         println!("logs:        {}", instance.log_dir().display());
         println!("data plane:  {}", instance.config.data_plane.kind.as_str());
-        println!("wg apply:    {}", instance.config.data_plane.apply);
+        if instance.config.data_plane.kind == sheed_node::config::DataPlaneKind::Wireguard {
+            println!("wg apply:    {}", instance.config.data_plane.apply);
+        }
         println!("desired:     {}", instance.desired_state_path().display());
-        if instance.config.data_plane.kind != sheed_node::config::DataPlaneKind::None {
-            println!(
+        match instance.config.data_plane.kind {
+            sheed_node::config::DataPlaneKind::Wireguard => println!(
                 "wg config:   {}",
                 instance.wireguard_config_path().display()
-            );
+            ),
+            sheed_node::config::DataPlaneKind::Xray => {
+                println!("xray config: {}", instance.xray_config_path().display())
+            }
+            sheed_node::config::DataPlaneKind::None => {}
         }
     }
     Ok(())

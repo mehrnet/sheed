@@ -3962,9 +3962,17 @@ fn validate_inbound(
     settings: &Value,
     users: &[InboundUserInput],
 ) -> Result<(), ActionError> {
-    if protocol != "wireguard" {
-        return Ok(());
+    match protocol {
+        "wireguard" => validate_wireguard(settings, users),
+        "vless" => validate_vless(settings, users),
+        "openvpn" | "l2tp" | "mtproto" => Ok(()),
+        _ => Err(ActionError::bad_request(
+            "`protocol` must be wireguard, vless, openvpn, l2tp, or mtproto",
+        )),
     }
+}
+
+fn validate_wireguard(settings: &Value, users: &[InboundUserInput]) -> Result<(), ActionError> {
     let interface = settings
         .get("interface")
         .and_then(Value::as_object)
@@ -3997,6 +4005,63 @@ fn validate_inbound(
                     user.subscription_id
                 )));
             }
+        }
+    }
+    Ok(())
+}
+
+fn validate_vless(settings: &Value, users: &[InboundUserInput]) -> Result<(), ActionError> {
+    if let Some(protocol) = settings.get("protocol")
+        && protocol.as_str() != Some("vless")
+    {
+        return Err(ActionError::bad_request(
+            "VLESS settings must use `protocol: \"vless\"`",
+        ));
+    }
+    if settings
+        .get("port")
+        .and_then(Value::as_u64)
+        .is_none_or(|port| !(1..=u16::MAX as u64).contains(&port))
+    {
+        return Err(ActionError::bad_request(
+            "VLESS settings need `port` between 1 and 65535",
+        ));
+    }
+    for field in ["settings", "streamSettings", "sniffing"] {
+        if settings.get(field).is_some_and(|value| !value.is_object()) {
+            return Err(ActionError::bad_request(format!(
+                "VLESS `{field}` must be a JSON object"
+            )));
+        }
+    }
+    let mut ids = std::collections::BTreeSet::new();
+    for user in users {
+        let id = user
+            .credentials
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| {
+                ActionError::bad_request(format!(
+                    "VLESS user {} needs a non-empty credentials.id",
+                    user.subscription_id
+                ))
+            })?;
+        if !ids.insert(id.to_owned()) {
+            return Err(ActionError::bad_request(format!(
+                "VLESS credentials repeat id {id}"
+            )));
+        }
+        if user
+            .credentials
+            .get("flow")
+            .is_some_and(|value| !value.is_string())
+        {
+            return Err(ActionError::bad_request(format!(
+                "VLESS user {} credentials.flow must be a string",
+                user.subscription_id
+            )));
         }
     }
     Ok(())
