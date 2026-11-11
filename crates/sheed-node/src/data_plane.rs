@@ -1,13 +1,10 @@
 //! Local data-plane projection.
 //!
-//! The control plane is billing-level: it tells a node which subscriptions are
-//! assigned and what rate they should receive. This module turns that control
-//! state into the node's last-good desired state and, for WireGuard nodes, a
-//! complete `wg-quick`-style interface config.
-//!
-//! Applying the config to the kernel and sampling real byte counters are
-//! separate adapter steps. Keeping the projection local and deterministic
-//! makes those steps replaceable without changing the control protocol.
+//! The panel is authoritative for inbounds and credentials. The control plane
+//! sends a complete [`InboundSet`] for this node; this module keeps the
+//! last-good desired state and renders protocol-specific configuration. The
+//! WireGuard adapter is implemented first, but the state envelope is
+//! protocol-agnostic.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -18,38 +15,34 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use sheed_control::node::ThrottleSink;
+use sheed_control::{InboundSet, InboundSpec};
 
 use crate::config::{DataPlaneKind, NodeInstance};
 use crate::wireguard_apply::WireGuardApplier;
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct WireGuardPeers {
-    pub interface: WireGuardInterface,
-    /// TOML array of tables: `[[peer]]`.
-    #[serde(rename = "peer")]
-    pub peers: Vec<WireGuardPeer>,
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+struct WireGuardSettings {
+    interface: WireGuardInterface,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct WireGuardInterface {
-    pub private_key: String,
-    pub address: String,
-    pub listen_port: Option<u16>,
-    pub dns: Option<String>,
-    pub post_up: Option<String>,
-    pub post_down: Option<String>,
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+struct WireGuardInterface {
+    private_key: String,
+    address: String,
+    listen_port: Option<u16>,
+    dns: Option<String>,
+    post_up: Option<String>,
+    post_down: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct WireGuardPeer {
-    pub subscription_id: u64,
-    pub public_key: String,
-    pub allowed_ips: String,
-    pub preshared_key: Option<String>,
-    pub persistent_keepalive: Option<u16>,
+#[derive(Debug, Clone, Deserialize)]
+struct WireGuardCredentials {
+    public_key: String,
+    allowed_ips: String,
+    preshared_key: Option<String>,
+    persistent_keepalive: Option<u16>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,7 +50,14 @@ pub struct DesiredState {
     pub node_id: String,
     pub generation: u64,
     pub updated_at: u64,
+    #[serde(default)]
+    pub inbound_generation: u64,
+    #[serde(default)]
+    pub inbounds_received: bool,
+    #[serde(default)]
     pub assignments: Vec<DesiredAssignment>,
+    #[serde(default)]
+    pub inbounds: Vec<DesiredInbound>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,13 +65,21 @@ pub struct DesiredAssignment {
     pub subscription_id: u64,
     pub rate_bps: u64,
     pub enabled: bool,
-    pub wireguard: Option<DesiredWireGuardPeer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DesiredWireGuardPeer {
-    pub public_key: String,
-    pub allowed_ips: String,
+pub struct DesiredInbound {
+    pub id: String,
+    pub name: String,
+    pub protocol: String,
+    pub enabled: bool,
+    pub users: Vec<DesiredInboundUser>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DesiredInboundUser {
+    pub subscription_id: u64,
+    pub enabled: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -86,9 +94,8 @@ pub struct Projection {
     kind: DataPlaneKind,
     desired_state_path: PathBuf,
     wireguard_config_path: PathBuf,
-    interface: WireGuardInterface,
-    peers: BTreeMap<u64, WireGuardPeer>,
     assignments: BTreeMap<u64, Assignment>,
+    inbounds: Option<InboundSet>,
     generation: u64,
     last_good: Option<DesiredState>,
     applier: Option<WireGuardApplier>,
@@ -104,7 +111,6 @@ impl Projection {
             instance.config.data_plane.kind,
             instance.desired_state_path(),
             instance.wireguard_config_path(),
-            instance.wireguard_peers_path(),
             instance.config.data_plane.apply,
         )
     }
@@ -114,13 +120,11 @@ impl Projection {
         kind: DataPlaneKind,
         desired_state_path: PathBuf,
         wireguard_config_path: PathBuf,
-        wireguard_peers_path: PathBuf,
         apply: bool,
     ) -> Result<Option<Self>> {
         if kind == DataPlaneKind::None {
             return Ok(None);
         }
-        let peers = load_peers(&wireguard_peers_path)?;
         let last_good = match read_last_good(&desired_state_path) {
             Ok(Some(state)) if state.node_id == node_id.to_string() => Some(state),
             Ok(Some(state)) => {
@@ -150,35 +154,47 @@ impl Projection {
             kind,
             desired_state_path,
             wireguard_config_path,
-            interface: peers.interface,
-            peers: peers
-                .peers
-                .into_iter()
-                .map(|peer| (peer.subscription_id, peer))
-                .collect(),
             assignments: BTreeMap::new(),
+            inbounds: None,
             generation,
             last_good,
             applier,
             last_wireguard_config: None,
         };
-        if projection.last_good.is_some()
-            && projection.wireguard_config_path.exists()
-            && let Some(applier) = projection.applier.as_mut()
+        if let Some(state) = projection.last_good.clone()
+            && projection.applier.is_some()
         {
-            let path = projection.wireguard_config_path.clone();
-            match applier.apply(&path) {
-                Ok(outcome) => {
-                    projection.last_wireguard_config = fs::read_to_string(&path).ok();
-                    eprintln!(
-                        "applied last-good WireGuard config {} ({outcome:?})",
-                        path.display()
-                    );
+            if state.inbounds_received && state.inbounds.is_empty() {
+                if projection.wireguard_config_path.exists() {
+                    let path = projection.wireguard_config_path.clone();
+                    if let Some(applier) = projection.applier.as_mut() {
+                        match applier.down(&path) {
+                            Ok(()) => eprintln!("removed last-good WireGuard interface"),
+                            Err(error) => eprintln!(
+                                "could not remove last-good WireGuard interface {}: {error:#}",
+                                path.display()
+                            ),
+                        }
+                    }
+                    let _ = fs::remove_file(&projection.wireguard_config_path);
                 }
-                Err(error) => eprintln!(
-                    "could not apply last-good WireGuard config {}: {error:#}",
-                    path.display()
-                ),
+            } else if projection.wireguard_config_path.exists() {
+                let path = projection.wireguard_config_path.clone();
+                if let Some(applier) = projection.applier.as_mut() {
+                    match applier.apply(&path) {
+                        Ok(outcome) => {
+                            projection.last_wireguard_config = fs::read_to_string(&path).ok();
+                            eprintln!(
+                                "applied last-good WireGuard config {} ({outcome:?})",
+                                path.display()
+                            );
+                        }
+                        Err(error) => eprintln!(
+                            "could not apply last-good WireGuard config {}: {error:#}",
+                            path.display()
+                        ),
+                    }
+                }
             }
         }
         Ok(Some(projection))
@@ -192,6 +208,11 @@ impl Projection {
         self.generation
     }
 
+    pub fn apply_inbounds(&mut self, set: &InboundSet) -> Result<()> {
+        self.inbounds = Some(set.clone());
+        self.write()
+    }
+
     fn write(&mut self) -> Result<()> {
         self.generation = self.generation.saturating_add(1);
         let assignments = self
@@ -201,82 +222,160 @@ impl Projection {
                 subscription_id: *subscription_id,
                 rate_bps: assignment.rate_bps,
                 enabled: assignment.enabled,
-                wireguard: self
-                    .peers
-                    .get(subscription_id)
-                    .map(|peer| DesiredWireGuardPeer {
-                        public_key: peer.public_key.clone(),
-                        allowed_ips: peer.allowed_ips.clone(),
-                    }),
             })
             .collect::<Vec<_>>();
+        let inbounds = self
+            .inbounds
+            .as_ref()
+            .map(|set| {
+                set.inbounds
+                    .iter()
+                    .map(|inbound| DesiredInbound {
+                        id: inbound.id.clone(),
+                        name: inbound.name.clone(),
+                        protocol: inbound.protocol.clone(),
+                        enabled: inbound.enabled,
+                        users: inbound
+                            .users
+                            .iter()
+                            .map(|user| DesiredInboundUser {
+                                subscription_id: user.subscription_id,
+                                enabled: user.enabled,
+                            })
+                            .collect(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let state = DesiredState {
             node_id: self.node_id.clone(),
             generation: self.generation,
             updated_at: unix_time(),
+            inbound_generation: self.inbounds.as_ref().map_or(0, |set| set.generation),
+            inbounds_received: self.inbounds.is_some(),
             assignments,
+            inbounds,
         };
         let json = serde_json::to_vec_pretty(&state).context("encoding desired state")?;
         write_atomic(&self.desired_state_path, &json, false)?;
         if self.kind == DataPlaneKind::Wireguard {
-            let config = self.render_wireguard();
-            if self.last_wireguard_config.as_deref() != Some(config.as_str()) {
-                write_atomic(&self.wireguard_config_path, config.as_bytes(), true)?;
-                if let Some(applier) = &mut self.applier {
-                    applier
-                        .apply(&self.wireguard_config_path)
-                        .with_context(|| {
-                            format!(
-                                "applying WireGuard config {}",
-                                self.wireguard_config_path.display()
-                            )
-                        })?;
-                }
-                self.last_wireguard_config = Some(config);
-            }
+            self.refresh_wireguard()?;
         }
         self.last_good = Some(state);
         Ok(())
     }
 
-    fn render_wireguard(&self) -> String {
-        let mut out = String::new();
-        out.push_str("# Generated by sheed-node. Do not edit by hand.\n");
-        out.push_str(&format!("# node: {}\n\n", self.node_id));
-        out.push_str("[Interface]\n");
-        out.push_str(&format!("PrivateKey = {}\n", self.interface.private_key));
-        out.push_str(&format!("Address = {}\n", self.interface.address));
-        if let Some(port) = self.interface.listen_port {
-            out.push_str(&format!("ListenPort = {port}\n"));
-        }
-        if let Some(dns) = &self.interface.dns {
-            out.push_str(&format!("DNS = {dns}\n"));
-        }
-        if let Some(post_up) = &self.interface.post_up {
-            out.push_str(&format!("PostUp = {post_up}\n"));
-        }
-        if let Some(post_down) = &self.interface.post_down {
-            out.push_str(&format!("PostDown = {post_down}\n"));
-        }
-        for (subscription_id, assignment) in &self.assignments {
-            if !assignment.enabled {
-                continue;
+    fn refresh_wireguard(&mut self) -> Result<()> {
+        let Some(set) = self.inbounds.as_ref() else {
+            // Assignments can arrive before the first desired inbound set.
+            // Keep the last-good interface config until the panel tells us
+            // that the inbound set is empty.
+            return Ok(());
+        };
+        let inbound = set
+            .inbounds
+            .iter()
+            .find(|inbound| inbound.protocol == "wireguard");
+        let Some(inbound) = inbound else {
+            if self.wireguard_config_path.exists() {
+                if let Some(applier) = &mut self.applier {
+                    applier.down(&self.wireguard_config_path)?;
+                }
+                fs::remove_file(&self.wireguard_config_path).with_context(|| {
+                    format!("removing {}", self.wireguard_config_path.display())
+                })?;
             }
-            let Some(peer) = self.peers.get(subscription_id) else {
-                continue;
-            };
-            out.push_str(&format!("\n# subscription {subscription_id}\n[Peer]\n"));
-            out.push_str(&format!("PublicKey = {}\n", peer.public_key));
-            if let Some(key) = &peer.preshared_key {
-                out.push_str(&format!("PresharedKey = {key}\n"));
+            self.last_wireguard_config = None;
+            return Ok(());
+        };
+        let config = render_wireguard(&self.node_id, inbound)?;
+        if self.last_wireguard_config.as_deref() != Some(config.as_str()) {
+            write_atomic(&self.wireguard_config_path, config.as_bytes(), true)?;
+            if let Some(applier) = &mut self.applier {
+                applier
+                    .apply(&self.wireguard_config_path)
+                    .with_context(|| {
+                        format!(
+                            "applying WireGuard config {}",
+                            self.wireguard_config_path.display()
+                        )
+                    })?;
             }
-            out.push_str(&format!("AllowedIPs = {}\n", peer.allowed_ips));
-            if let Some(keepalive) = peer.persistent_keepalive {
-                out.push_str(&format!("PersistentKeepalive = {keepalive}\n"));
-            }
+            self.last_wireguard_config = Some(config);
         }
-        out
+        Ok(())
     }
+}
+
+fn render_wireguard(node_id: &str, inbound: &InboundSpec) -> Result<String> {
+    let settings: WireGuardSettings = serde_json::from_str(&inbound.settings)
+        .with_context(|| format!("parsing WireGuard settings for inbound {}", inbound.id))?;
+    if settings.interface.private_key.trim().is_empty()
+        || settings.interface.address.trim().is_empty()
+    {
+        bail!(
+            "WireGuard inbound {} needs interface.private_key and interface.address",
+            inbound.id
+        );
+    }
+    validate_no_newlines("interface.private_key", &settings.interface.private_key)?;
+    validate_no_newlines("interface.address", &settings.interface.address)?;
+    let mut out = String::new();
+    out.push_str("# Generated by sheed-node. Do not edit by hand.\n");
+    out.push_str(&format!("# node: {node_id}\n"));
+    out.push_str(&format!("# inbound: {}\n\n", inbound.id));
+    out.push_str("[Interface]\n");
+    out.push_str(&format!(
+        "PrivateKey = {}\n",
+        settings.interface.private_key
+    ));
+    out.push_str(&format!("Address = {}\n", settings.interface.address));
+    if let Some(port) = settings.interface.listen_port {
+        out.push_str(&format!("ListenPort = {port}\n"));
+    }
+    if let Some(dns) = &settings.interface.dns {
+        validate_no_newlines("interface.dns", dns)?;
+        out.push_str(&format!("DNS = {dns}\n"));
+    }
+    if let Some(post_up) = &settings.interface.post_up {
+        validate_no_newlines("interface.post_up", post_up)?;
+        out.push_str(&format!("PostUp = {post_up}\n"));
+    }
+    if let Some(post_down) = &settings.interface.post_down {
+        validate_no_newlines("interface.post_down", post_down)?;
+        out.push_str(&format!("PostDown = {post_down}\n"));
+    }
+    if !inbound.enabled {
+        return Ok(out);
+    }
+    for user in &inbound.users {
+        if !user.enabled {
+            continue;
+        }
+        let credentials: WireGuardCredentials = serde_json::from_str(&user.credentials)
+            .with_context(|| {
+                format!(
+                    "parsing WireGuard credentials for subscription {}",
+                    user.subscription_id
+                )
+            })?;
+        validate_no_newlines("peer.public_key", &credentials.public_key)?;
+        validate_no_newlines("peer.allowed_ips", &credentials.allowed_ips)?;
+        out.push_str(&format!(
+            "\n# subscription {}\n[Peer]\n",
+            user.subscription_id
+        ));
+        out.push_str(&format!("PublicKey = {}\n", credentials.public_key));
+        if let Some(key) = &credentials.preshared_key {
+            validate_no_newlines("peer.preshared_key", key)?;
+            out.push_str(&format!("PresharedKey = {key}\n"));
+        }
+        out.push_str(&format!("AllowedIPs = {}\n", credentials.allowed_ips));
+        if let Some(keepalive) = credentials.persistent_keepalive {
+            out.push_str(&format!("PersistentKeepalive = {keepalive}\n"));
+        }
+    }
+    Ok(out)
 }
 
 impl ThrottleSink for Projection {
@@ -325,6 +424,12 @@ impl ThrottleSink for Projection {
             );
         }
     }
+
+    fn inbounds(&mut self, set: &InboundSet) {
+        if let Err(error) = self.apply_inbounds(set) {
+            eprintln!("applying inbound set: {error:#}");
+        }
+    }
 }
 
 pub fn read_last_good(path: &Path) -> Result<Option<DesiredState>> {
@@ -335,48 +440,6 @@ pub fn read_last_good(path: &Path) -> Result<Option<DesiredState>> {
     serde_json::from_slice(&bytes)
         .map(Some)
         .with_context(|| format!("parsing {}", path.display()))
-}
-
-fn load_peers(path: &Path) -> Result<WireGuardPeers> {
-    let text = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-    let peers: WireGuardPeers =
-        toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
-    validate_no_newlines("interface.private_key", &peers.interface.private_key)?;
-    validate_no_newlines("interface.address", &peers.interface.address)?;
-    if let Some(value) = &peers.interface.dns {
-        validate_no_newlines("interface.dns", value)?;
-    }
-    if let Some(value) = &peers.interface.post_up {
-        validate_no_newlines("interface.post_up", value)?;
-    }
-    if let Some(value) = &peers.interface.post_down {
-        validate_no_newlines("interface.post_down", value)?;
-    }
-    if peers.interface.private_key.trim().is_empty() || peers.interface.address.trim().is_empty() {
-        bail!(
-            "{} must define interface.private_key and interface.address",
-            path.display()
-        );
-    }
-    let mut seen = BTreeMap::new();
-    for (index, peer) in peers.peers.iter().enumerate() {
-        validate_no_newlines(&format!("peer[{index}].public_key"), &peer.public_key)?;
-        validate_no_newlines(&format!("peer[{index}].allowed_ips"), &peer.allowed_ips)?;
-        if peer.public_key.trim().is_empty() || peer.allowed_ips.trim().is_empty() {
-            bail!(
-                "{} peer[{index}] must define public_key and allowed_ips",
-                path.display()
-            );
-        }
-        if seen.insert(peer.subscription_id, index).is_some() {
-            bail!(
-                "{} contains duplicate subscription_id {}",
-                path.display(),
-                peer.subscription_id
-            );
-        }
-    }
-    Ok(peers)
 }
 
 fn validate_no_newlines(label: &str, value: &str) -> Result<()> {
@@ -429,36 +492,49 @@ fn write_atomic(path: &Path, bytes: &[u8], private: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use tempfile::tempdir;
 
-    fn peers_file(dir: &Path) -> PathBuf {
-        let path = dir.join("wireguard-peers.toml");
-        fs::write(
-            &path,
-            r#"
-[interface]
-private_key = "private-key"
-address = "10.66.0.1/24"
-listen_port = 51820
-
-[[peer]]
-subscription_id = 1
-public_key = "peer-one"
-allowed_ips = "10.66.0.2/32"
-
-[[peer]]
-subscription_id = 2
-public_key = "peer-two"
-allowed_ips = "10.66.0.3/32"
-persistent_keepalive = 25
-"#,
-        )
-        .unwrap();
-        path
-    }
-
-    fn projection(dir: &Path) -> Projection {
-        projection_with_id(dir, sheed_id::new())
+    fn inbound_set(generation: u64) -> InboundSet {
+        InboundSet {
+            node_id: sheed_id::Id::from(7u128),
+            epoch: 1,
+            generation,
+            inbounds: vec![InboundSpec {
+                id: "01INBOUND000000000000000000".into(),
+                name: "wg-main".into(),
+                protocol: "wireguard".into(),
+                enabled: true,
+                settings: json!({
+                    "interface": {
+                        "private_key": "private-key",
+                        "address": "10.66.0.1/24",
+                        "listen_port": 51820
+                    }
+                })
+                .to_string(),
+                users: vec![
+                    sheed_control::InboundUser {
+                        subscription_id: 1,
+                        enabled: true,
+                        credentials: json!({
+                            "public_key": "peer-one",
+                            "allowed_ips": "10.66.0.2/32"
+                        })
+                        .to_string(),
+                    },
+                    sheed_control::InboundUser {
+                        subscription_id: 2,
+                        enabled: false,
+                        credentials: json!({
+                            "public_key": "peer-two",
+                            "allowed_ips": "10.66.0.3/32"
+                        })
+                        .to_string(),
+                    },
+                ],
+            }],
+        }
     }
 
     fn projection_with_id(dir: &Path, node_id: sheed_id::Id) -> Projection {
@@ -467,7 +543,6 @@ persistent_keepalive = 25
             DataPlaneKind::Wireguard,
             dir.join("state/desired-state.json"),
             dir.join("state/wireguard.conf"),
-            peers_file(dir),
             false,
         )
         .unwrap()
@@ -482,7 +557,6 @@ persistent_keepalive = 25
             DataPlaneKind::None,
             dir.path().join("state/desired-state.json"),
             dir.path().join("state/wireguard.conf"),
-            dir.path().join("missing-peers.toml"),
             false,
         )
         .unwrap();
@@ -490,107 +564,77 @@ persistent_keepalive = 25
     }
 
     #[test]
-    fn projection_writes_state_and_wireguard_config() {
+    fn inbound_set_writes_state_and_wireguard_config() {
         let dir = tempdir().unwrap();
-        let mut projection = projection(dir.path());
-        projection.assigned(1);
-        projection.apply(1, 1_000, true);
-        projection.assigned(2);
-        projection.apply(2, 2_000, true);
+        let mut projection = projection_with_id(dir.path(), sheed_id::Id::from(7u128));
+        projection.apply_inbounds(&inbound_set(9)).unwrap();
 
         let state = read_last_good(&dir.path().join("state/desired-state.json"))
             .unwrap()
             .unwrap();
-        assert_eq!(state.assignments.len(), 2);
-        assert_eq!(state.assignments[0].subscription_id, 1);
-        assert_eq!(state.assignments[0].rate_bps, 1_000);
-        assert!(state.assignments[0].enabled);
-        assert_eq!(
-            state.assignments[0].wireguard.as_ref().unwrap().public_key,
-            "peer-one"
-        );
+        assert_eq!(state.inbound_generation, 9);
+        assert_eq!(state.inbounds.len(), 1);
+        assert_eq!(state.inbounds[0].users.len(), 2);
 
         let config = fs::read_to_string(dir.path().join("state/wireguard.conf")).unwrap();
         assert!(config.contains("PrivateKey = private-key"));
         assert!(config.contains("PublicKey = peer-one"));
-        assert!(config.contains("PublicKey = peer-two"));
-        assert!(config.contains("AllowedIPs = 10.66.0.2/32"));
+        assert!(!config.contains("PublicKey = peer-two"));
     }
 
     #[test]
-    fn disabled_and_unassigned_subscriptions_leave_the_interface() {
+    fn disabled_inbound_keeps_the_interface_and_removes_peers() {
         let dir = tempdir().unwrap();
-        let mut projection = projection(dir.path());
-        projection.assigned(1);
-        projection.apply(1, 1_000, false);
-        projection.assigned(2);
-        projection.apply(2, 2_000, true);
+        let mut projection = projection_with_id(dir.path(), sheed_id::Id::from(7u128));
+        let mut set = inbound_set(1);
+        set.inbounds[0].enabled = false;
+        projection.apply_inbounds(&set).unwrap();
         let config = fs::read_to_string(dir.path().join("state/wireguard.conf")).unwrap();
-        assert!(!config.contains("PublicKey = peer-one"));
-        assert!(config.contains("PublicKey = peer-two"));
-
-        projection.unassigned(2);
-        let config = fs::read_to_string(dir.path().join("state/wireguard.conf")).unwrap();
-        assert!(!config.contains("PublicKey = peer-two"));
+        assert!(config.contains("[Interface]"));
+        assert!(!config.contains("[Peer]"));
         let state = read_last_good(&dir.path().join("state/desired-state.json"))
             .unwrap()
             .unwrap();
-        assert_eq!(state.assignments.len(), 1);
-        assert_eq!(state.assignments[0].subscription_id, 1);
-        assert!(!state.assignments[0].enabled);
+        assert!(state.inbounds_received);
+    }
+
+    #[test]
+    fn removing_the_wireguard_inbound_removes_the_config() {
+        let dir = tempdir().unwrap();
+        let mut projection = projection_with_id(dir.path(), sheed_id::Id::from(7u128));
+        projection.apply_inbounds(&inbound_set(1)).unwrap();
+        assert!(dir.path().join("state/wireguard.conf").exists());
+
+        let mut set = inbound_set(2);
+        set.inbounds.clear();
+        projection.apply_inbounds(&set).unwrap();
+        assert!(!dir.path().join("state/wireguard.conf").exists());
     }
 
     #[test]
     fn generation_and_last_good_survive_restart() {
         let dir = tempdir().unwrap();
-        let node_id = sheed_id::new();
+        let node_id = sheed_id::Id::from(7u128);
         let mut projection = projection_with_id(dir.path(), node_id);
-        projection.assigned(1);
-        projection.apply(1, 1_000, true);
+        projection.apply_inbounds(&inbound_set(4)).unwrap();
         let generation = projection.generation();
-        assert!(generation >= 2);
+        assert!(generation > 0);
 
         let restarted = projection_with_id(dir.path(), node_id);
         assert_eq!(restarted.generation(), generation);
         assert_eq!(
-            restarted.last_good().map(|state| state.assignments.len()),
-            Some(1)
+            restarted.last_good().map(|state| state.inbound_generation),
+            Some(4)
         );
     }
 
     #[test]
-    fn duplicate_peer_subscription_ids_are_rejected() {
+    fn invalid_wireguard_credentials_are_rejected() {
         let dir = tempdir().unwrap();
-        let path = dir.path().join("peers.toml");
-        fs::write(
-            &path,
-            r#"
-[interface]
-private_key = "private-key"
-address = "10.66.0.1/24"
-
-[[peer]]
-subscription_id = 1
-public_key = "one"
-allowed_ips = "10.66.0.2/32"
-
-[[peer]]
-subscription_id = 1
-public_key = "two"
-allowed_ips = "10.66.0.3/32"
-"#,
-        )
-        .unwrap();
-        let error = Projection::with_paths(
-            sheed_id::new(),
-            DataPlaneKind::Wireguard,
-            dir.path().join("state/desired-state.json"),
-            dir.path().join("state/wireguard.conf"),
-            path,
-            false,
-        )
-        .err()
-        .expect("duplicate peers must fail");
-        assert!(error.to_string().contains("duplicate subscription_id"));
+        let mut projection = projection_with_id(dir.path(), sheed_id::Id::from(7u128));
+        let mut set = inbound_set(1);
+        set.inbounds[0].users[0].credentials = "{}".into();
+        let error = projection.apply_inbounds(&set).unwrap_err();
+        assert!(error.to_string().contains("credentials"));
     }
 }

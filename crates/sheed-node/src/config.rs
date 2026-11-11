@@ -113,15 +113,18 @@ impl DataPlaneKind {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DataPlaneSection {
-    /// `none` keeps the node control-only. `wireguard` writes a projected
-    /// interface config from the active assignments and a local peer map.
+    /// `none` keeps the node control-only. `wireguard` renders the panel-owned
+    /// inbound set into an interface config.
     pub kind: DataPlaneKind,
     /// Last-good desired state, generated from control assignments.
     pub desired_state: String,
-    /// Local credential map for WireGuard subscriptions.
-    pub wireguard_peers: String,
     /// Generated WireGuard config path.
     pub wireguard_config: String,
+    /// Deprecated: peer lists are panel-owned. Accepted so existing node
+    /// configs keep parsing, but ignored.
+    #[serde(default, skip_serializing, rename = "wireguard_peers")]
+    #[allow(dead_code)]
+    pub legacy_wireguard_peers: Option<String>,
     /// Apply the projected WireGuard config with `wg-quick`/`wg`.
     /// Disabled by default so an unprivileged node stays control-only.
     pub apply: bool,
@@ -132,8 +135,8 @@ impl Default for DataPlaneSection {
         Self {
             kind: DataPlaneKind::None,
             desired_state: "state/desired-state.json".to_owned(),
-            wireguard_peers: "data-plane/wireguard-peers.toml".to_owned(),
             wireguard_config: "state/wireguard.conf".to_owned(),
+            legacy_wireguard_peers: None,
             apply: false,
         }
     }
@@ -249,10 +252,6 @@ impl NodeInstance {
 
     pub fn desired_state_path(&self) -> PathBuf {
         self.path(&self.config.data_plane.desired_state)
-    }
-
-    pub fn wireguard_peers_path(&self) -> PathBuf {
-        self.path(&self.config.data_plane.wireguard_peers)
     }
 
     pub fn wireguard_config_path(&self) -> PathBuf {
@@ -440,6 +439,21 @@ mod tests {
         assert_eq!(parsed.node.name, "node-7");
         assert_eq!(parsed.data_plane.kind, DataPlaneKind::Wireguard);
         assert_eq!(parsed.data_plane.desired_state, "state/desired-state.json");
+    }
+
+    #[test]
+    fn legacy_wireguard_peer_map_key_is_accepted_and_ignored() {
+        let config: Config = toml::from_str(
+            r#"
+[data_plane]
+kind = "wireguard"
+wireguard_peers = "data-plane/wireguard-peers.toml"
+"#,
+        )
+        .unwrap();
+        assert_eq!(config.data_plane.kind, DataPlaneKind::Wireguard);
+        assert!(config.data_plane.legacy_wireguard_peers.is_some());
+        assert!(!config.to_toml().unwrap().contains("wireguard_peers"));
     }
 
     #[test]

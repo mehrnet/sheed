@@ -249,6 +249,11 @@ Infrastructure identifiers (`node_id`) are machine-appointed ULIDs: 26-character
 | `nodes.list` | `nodes.read` | — | Safe. |
 | `nodes.provision` | `nodes.write` | `node_id` (ULID), `token` (secret), `cert_fingerprint` (64 hex) | Rotates token/cert and clears revocation. |
 | `nodes.sync` | `nodes.write` | `node_id` (ULID) | Queues a full assignment/snapshot replay for one node. |
+| `inbounds.list` | `nodes.read` | — | Panel-owned inbounds with protocol, enabled state, assigned nodes, and user counts. Safe. |
+| `inbounds.import` | `nodes.write` | `inbound_id` (advanced), `name`, `protocol` (`wireguard`/`vless`/`openvpn`/`l2tp`/`mtproto`), `settings` (JSON), `node_ids` (JSON), `users` (JSON), `enabled` | Creates or fully replaces an inbound and its user credentials, then syncs assigned nodes. |
+| `inbounds.assign` | `nodes.write` | `inbound_id`, `node_ids` (JSON) | Replaces the nodes that receive the inbound. |
+| `inbounds.set_enabled` | `nodes.write` | `inbound_id`, `enabled` | Enables/disables the inbound on all assigned nodes without deleting credentials. |
+| `inbounds.delete` | `nodes.write` | `inbound_id` | Danger; removes the inbound and credentials from assigned nodes. |
 | `nodes.revoke` | `nodes.write` | `node_id` (ULID), `revoked` (default true) | Danger. Missing node is `404`. |
 | `nodes.drain` | `nodes.write`, `system.write` | `deadline_seconds` (default 30, 1–3600), `reason` (`upgrade`/`shutdown`/`maintenance`) | Danger. `503` if no control server is attached. |
 | `routing.graph` | `system.read` | — | User→node assignment topology with live billing/node counters. Safe. |

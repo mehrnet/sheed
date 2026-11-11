@@ -28,6 +28,8 @@ and connection routing.
 postcard-serialized blob containing:
 
 * subscription id, balance, `last_event_at`, active device count;
+* panel-owned data-plane inbounds (`inbounds`, `inbound_nodes`,
+  `inbound_users`), with JSON settings and per-subscription credentials;
 * next package id and next activation sequence;
 * every package: terms, activation/expiry, activation sequence, remaining
   bytes, roaming remainder numerator, burned/exhausted flags.

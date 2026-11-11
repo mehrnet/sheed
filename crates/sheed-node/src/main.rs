@@ -217,7 +217,6 @@ fn print_config(instance: &NodeInstance, json: bool) -> Result<()> {
         "data_plane": instance.config.data_plane.kind.as_str(),
         "data_plane_apply": instance.config.data_plane.apply,
         "desired_state": instance.desired_state_path().display().to_string(),
-        "wireguard_peers": instance.wireguard_peers_path().display().to_string(),
         "wireguard_config": instance.wireguard_config_path().display().to_string(),
     });
     if json {
@@ -241,7 +240,6 @@ fn print_config(instance: &NodeInstance, json: bool) -> Result<()> {
         println!("wg apply:    {}", instance.config.data_plane.apply);
         println!("desired:     {}", instance.desired_state_path().display());
         if instance.config.data_plane.kind != sheed_node::config::DataPlaneKind::None {
-            println!("wg peers:    {}", instance.wireguard_peers_path().display());
             println!(
                 "wg config:   {}",
                 instance.wireguard_config_path().display()

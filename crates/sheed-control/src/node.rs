@@ -10,9 +10,9 @@ use std::collections::BTreeMap;
 use sheed_billing::{NodeEstimate, SoftSnapshot, ThrottlePolicy};
 
 use crate::protocol::{
-    Assign, Drain, ErrorCode, ErrorMessage, Heartbeat, HeartbeatAck, Hello, MAX_FRAME_BYTES,
-    MAX_STRING_BYTES, Message, NodeId, NodeLogEntry, PROTOCOL_VERSION, Report, ReportEntry, Resync,
-    SessionEpoch, Snapshot, SubscriptionId, Unassign, Welcome,
+    Assign, Drain, ErrorCode, ErrorMessage, Heartbeat, HeartbeatAck, Hello, InboundSet,
+    MAX_FRAME_BYTES, MAX_STRING_BYTES, Message, NodeId, NodeLogEntry, PROTOCOL_VERSION, Report,
+    ReportEntry, Resync, SessionEpoch, Snapshot, SubscriptionId, Unassign, Welcome,
 };
 
 pub const MIN_REPORT_INTERVAL_MS: u32 = 100;
@@ -44,6 +44,10 @@ pub trait ThrottleSink {
     /// A subscription is no longer assigned to this node. Called after the
     /// final zero-rate [`Self::apply`], so projections can remove it last.
     fn unassigned(&mut self, _subscription_id: SubscriptionId) {}
+
+    /// Replace the node's desired data-plane inbounds. The default ignores
+    /// data-plane state, which keeps billing-only sinks compatible.
+    fn inbounds(&mut self, _set: &InboundSet) {}
 }
 
 #[derive(Debug, Default)]
@@ -176,6 +180,7 @@ pub struct NodeSession {
     heartbeat_nonce: u64,
     last_master_time: Option<u64>,
     sync_pending: bool,
+    inbound_generation: u64,
 }
 
 impl NodeSession {
@@ -195,6 +200,7 @@ impl NodeSession {
             heartbeat_nonce: 0,
             last_master_time: None,
             sync_pending: false,
+            inbound_generation: 0,
         })
     }
 
@@ -223,6 +229,10 @@ impl NodeSession {
             software_version: self.config.software_version.clone(),
             auth_token: self.config.auth_token.expose().to_owned(),
         })
+    }
+
+    pub fn inbound_generation(&self) -> u64 {
+        self.inbound_generation
     }
 
     pub fn epoch(&self) -> SessionEpoch {
@@ -313,6 +323,10 @@ impl NodeSession {
             Message::Resync(resync) => self.on_resync(resync, sink),
             Message::HeartbeatAck(ack) => {
                 self.on_heartbeat_ack(ack);
+                Ok(Vec::new())
+            }
+            Message::Inbounds(set) => {
+                self.on_inbounds(set, sink)?;
                 Ok(Vec::new())
             }
             Message::Drain(drain) => {
@@ -647,6 +661,28 @@ impl NodeSession {
     fn on_heartbeat_ack(&mut self, ack: HeartbeatAck) {
         self.last_master_time = Some(ack.master_time);
     }
+
+    fn on_inbounds<S: ThrottleSink>(
+        &mut self,
+        set: InboundSet,
+        sink: &mut S,
+    ) -> Result<(), NodeError> {
+        if set.node_id != self.config.node_id {
+            return Err(NodeError::NodeId {
+                expected: self.config.node_id,
+                got: set.node_id,
+            });
+        }
+        if set.epoch != self.epoch {
+            return Err(NodeError::Epoch {
+                expected: self.epoch,
+                got: set.epoch,
+            });
+        }
+        self.inbound_generation = set.generation;
+        sink.inbounds(&set);
+        Ok(())
+    }
 }
 
 fn kind(message: &Message) -> &'static str {
@@ -664,6 +700,7 @@ fn kind(message: &Message) -> &'static str {
         Message::Error(_) => "Error",
         Message::Drain(_) => "Drain",
         Message::NodeLog(_) => "NodeLog",
+        Message::Inbounds(_) => "Inbounds",
     }
 }
 
@@ -749,6 +786,7 @@ mod tests_support {
         pub(super) applied: BTreeMap<SubscriptionId, (u64, bool)>,
         pub(super) assigned: BTreeSet<SubscriptionId>,
         pub(super) unassigned: BTreeSet<SubscriptionId>,
+        pub(super) inbounds: Option<InboundSet>,
     }
 
     impl ThrottleSink for FakeSink {
@@ -762,6 +800,10 @@ mod tests_support {
 
         fn unassigned(&mut self, subscription_id: SubscriptionId) {
             self.unassigned.insert(subscription_id);
+        }
+
+        fn inbounds(&mut self, set: &InboundSet) {
+            self.inbounds = Some(set.clone());
         }
     }
 
@@ -860,6 +902,32 @@ mod tests {
         assert_eq!(session.rate_bps(SUB), Some(1000));
         assert_eq!(sink.applied.get(&SUB), Some(&(1000, true)));
         assert!(sink.assigned.contains(&SUB));
+    }
+
+    #[test]
+    fn desired_inbounds_update_the_sink_and_generation() {
+        let mut session = test_session();
+        let mut meter = FakeMeter::default();
+        let mut sink = FakeSink::default();
+        register(&mut session, &mut meter, &mut sink);
+        let set = InboundSet {
+            node_id: sheed_id::Id::from(1u128),
+            epoch: EPOCH,
+            generation: 4,
+            inbounds: vec![crate::protocol::InboundSpec {
+                id: "inbound-1".into(),
+                name: "wg-main".into(),
+                protocol: "wireguard".into(),
+                enabled: true,
+                settings: "{}".into(),
+                users: vec![],
+            }],
+        };
+        session
+            .on_message(Message::Inbounds(set.clone()), 1_000, &mut meter, &mut sink)
+            .unwrap();
+        assert_eq!(session.inbound_generation(), 4);
+        assert_eq!(sink.inbounds, Some(set));
     }
 
     #[test]

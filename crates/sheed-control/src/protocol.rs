@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 /// Current protocol version. Bump this whenever the message schema changes
 /// incompatibly.
-pub const PROTOCOL_VERSION: u16 = 6;
+pub const PROTOCOL_VERSION: u16 = 7;
 
 /// Hard upper bound on one encoded frame.
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
@@ -33,6 +33,18 @@ pub const MAX_LOG_ENTRIES_PER_MESSAGE: usize = 64;
 
 /// Hard upper bound on one node log message.
 pub const MAX_LOG_MESSAGE_BYTES: usize = 1024;
+
+/// Hard upper bound on inbounds in one desired-state message.
+pub const MAX_INBOUNDS_PER_SET: usize = 128;
+
+/// Hard upper bound on users in one inbound.
+pub const MAX_USERS_PER_INBOUND: usize = 8192;
+
+/// Hard upper bound on one inbound settings JSON document.
+pub const MAX_INBOUND_SETTINGS_BYTES: usize = 64 * 1024;
+
+/// Hard upper bound on one user's credentials JSON document.
+pub const MAX_INBOUND_CREDENTIALS_BYTES: usize = 4 * 1024;
 
 pub type NodeId = sheed_id::Id;
 pub type SubscriptionId = u64;
@@ -61,6 +73,39 @@ pub enum Message {
     Drain(Drain),
     /// Structured node diagnostics forwarded to the master journal.
     NodeLog(NodeLogBatch),
+    /// The complete desired data-plane inbound set for this node.
+    ///
+    /// Appended at the end so existing variant indices remain stable.
+    Inbounds(InboundSet),
+}
+
+/// Desired data-plane state for one node. `settings` and `credentials` are
+/// JSON documents; the control protocol itself stays protocol-agnostic.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InboundSet {
+    pub node_id: NodeId,
+    pub epoch: SessionEpoch,
+    pub generation: u64,
+    pub inbounds: Vec<InboundSpec>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InboundSpec {
+    pub id: String,
+    pub name: String,
+    pub protocol: String,
+    pub enabled: bool,
+    /// Protocol-specific interface/listen settings as JSON.
+    pub settings: String,
+    pub users: Vec<InboundUser>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InboundUser {
+    pub subscription_id: SubscriptionId,
+    pub enabled: bool,
+    /// Protocol-specific credential material as JSON.
+    pub credentials: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -293,6 +338,22 @@ impl Message {
             {
                 Err(ProtocolError::InvalidMessage("node log entry too long"))
             }
+            Message::Inbounds(set)
+                if set.inbounds.len() > MAX_INBOUNDS_PER_SET
+                    || set.inbounds.iter().any(|inbound| {
+                        inbound.id.len() > MAX_STRING_BYTES
+                            || inbound.name.len() > MAX_STRING_BYTES
+                            || inbound.protocol.len() > MAX_STRING_BYTES
+                            || inbound.settings.len() > MAX_INBOUND_SETTINGS_BYTES
+                            || inbound.users.len() > MAX_USERS_PER_INBOUND
+                            || inbound
+                                .users
+                                .iter()
+                                .any(|user| user.credentials.len() > MAX_INBOUND_CREDENTIALS_BYTES)
+                    }) =>
+            {
+                Err(ProtocolError::InvalidMessage("inbound set too large"))
+            }
             _ => Ok(()),
         }
     }
@@ -429,6 +490,23 @@ mod tests {
             Message::Error(ErrorMessage {
                 code: ErrorCode::StaleEpoch,
                 detail: "old epoch".into(),
+            }),
+            Message::Inbounds(InboundSet {
+                node_id: sheed_id::Id::from(7u128),
+                epoch: 11,
+                generation: 3,
+                inbounds: vec![InboundSpec {
+                    id: "inbound-1".into(),
+                    name: "wg-main".into(),
+                    protocol: "wireguard".into(),
+                    enabled: true,
+                    settings: "{}".into(),
+                    users: vec![InboundUser {
+                        subscription_id: 42,
+                        enabled: true,
+                        credentials: "{}".into(),
+                    }],
+                }],
             }),
         ] {
             let bytes = encode(&message).unwrap();

@@ -967,6 +967,7 @@ fn kind(message: &Message) -> &'static str {
         Message::Error(_) => "Error",
         Message::Drain(_) => "Drain",
         Message::NodeLog(_) => "NodeLog",
+        Message::Inbounds(_) => "Inbounds",
     }
 }
 

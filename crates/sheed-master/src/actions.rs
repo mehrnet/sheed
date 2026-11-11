@@ -12,9 +12,9 @@ use sheed_api::{
 use sheed_billing::{Amount, Package, Schedule, Subscription};
 use sheed_control::DrainReason;
 use sheed_store::{
-    Job, JobLog, JournalAppend, JournalEntry, JournalFilter, NotificationCursor,
-    NotificationFilter, NotificationInput, PersistedSubscription, RedeemOutcome, RedeemTarget,
-    StoreError,
+    InboundInput, InboundUserInput, Job, JobLog, JournalAppend, JournalEntry, JournalFilter,
+    NotificationCursor, NotificationFilter, NotificationInput, PersistedSubscription,
+    RedeemOutcome, RedeemTarget, StoreError,
 };
 
 use crate::api::{ApiState, redacted_value};
@@ -1137,6 +1137,101 @@ pub fn specs() -> Vec<ActionSpec> {
         )
         .danger(DangerLevel::Danger),
         ActionSpec::new(
+            "inbounds.list",
+            "List inbounds",
+            "List panel-owned data-plane inbounds and their node/user counts.",
+            "nodes",
+            vec!["nodes.read".into()],
+            vec![],
+        )
+        .safe()
+        .audit_read()
+        .result("Inbound summaries."),
+        ActionSpec::new(
+            "inbounds.import",
+            "Import inbound",
+            "Create or fully replace a protocol inbound and its user credentials.",
+            "nodes",
+            vec!["nodes.write".into()],
+            vec![
+                Field::new("inbound_id", "Inbound ID", FieldKind::String)
+                    .advanced()
+                    .description("Existing inbound to replace; omit to create a new one."),
+                Field::new("name", "Name", FieldKind::String).required(),
+                Field::new("protocol", "Protocol", FieldKind::Select)
+                    .choices([
+                        ("wireguard", "WireGuard"),
+                        ("vless", "VLESS"),
+                        ("openvpn", "OpenVPN"),
+                        ("l2tp", "L2TP"),
+                        ("mtproto", "MTProto"),
+                    ])
+                    .default_value("wireguard"),
+                Field::new("settings", "Settings (JSON)", FieldKind::Json).required(),
+                Field::new("node_ids", "Nodes (JSON)", FieldKind::Json)
+                    .required()
+                    .description("JSON array of node ULIDs."),
+                Field::new("users", "Users (JSON)", FieldKind::Json)
+                    .required()
+                    .description("JSON array of {subscription_id, credentials, enabled}."),
+                Field::new("enabled", "Enabled", FieldKind::Boolean).default_value(true),
+            ],
+        )
+        .confirm(
+            Confirm::new(
+                "Import this inbound?",
+                "The full inbound definition, node assignments, and user credentials are replaced.",
+            )
+            .confirm_label("Import")
+            .danger(DangerLevel::Warning),
+        )
+        .danger(DangerLevel::Warning),
+        ActionSpec::new(
+            "inbounds.assign",
+            "Assign inbound",
+            "Replace the nodes that receive an inbound.",
+            "nodes",
+            vec!["nodes.write".into()],
+            vec![
+                Field::new("inbound_id", "Inbound ID", FieldKind::String).required(),
+                Field::new("node_ids", "Nodes (JSON)", FieldKind::Json)
+                    .required()
+                    .description("JSON array of node ULIDs."),
+            ],
+        )
+        .result("Updated inbound."),
+        ActionSpec::new(
+            "inbounds.set_enabled",
+            "Enable or disable inbound",
+            "Turn an inbound on or off on all assigned nodes.",
+            "nodes",
+            vec!["nodes.write".into()],
+            vec![
+                Field::new("inbound_id", "Inbound ID", FieldKind::String).required(),
+                Field::new("enabled", "Enabled", FieldKind::Boolean).required(),
+            ],
+        )
+        .result("Updated inbound."),
+        ActionSpec::new(
+            "inbounds.delete",
+            "Delete inbound",
+            "Remove an inbound and its credentials from every assigned node.",
+            "nodes",
+            vec!["nodes.write".into()],
+            vec![
+                Field::new("inbound_id", "Inbound ID", FieldKind::String).required(),
+            ],
+        )
+        .confirm(
+            Confirm::new(
+                "Delete this inbound?",
+                "Assigned nodes remove the inbound at their next sync.",
+            )
+            .confirm_label("Delete")
+            .danger(DangerLevel::Danger),
+        )
+        .danger(DangerLevel::Danger),
+        ActionSpec::new(
             "routing.graph",
             "Routing graph",
             "Assignment topology with live user and node counters.",
@@ -1362,6 +1457,11 @@ pub async fn execute(
         "nodes.sync" => sync_node(state, principal, input, request_id, now).await,
         "nodes.revoke" => revoke_node(state, input).await,
         "nodes.drain" => drain(state, input, now).await,
+        "inbounds.list" => list_inbounds(state).await,
+        "inbounds.import" => import_inbound(state, input, now).await,
+        "inbounds.assign" => assign_inbound(state, input, now).await,
+        "inbounds.set_enabled" => set_inbound_enabled(state, input, now).await,
+        "inbounds.delete" => delete_inbound(state, input).await,
         "routing.graph" => routing_graph(state, now).await,
         "access.token.create" => create_token(state, principal, input, now).await,
         "account.password.change" => change_password(state, principal, input, now).await,
@@ -3689,6 +3789,198 @@ async fn redeem(
         "control_version": result.control_version,
         "summary": subscription_json(&result.subscription, result.control_version),
     }))
+}
+
+async fn list_inbounds(state: &ApiState) -> Result<Value, ActionError> {
+    let inbounds = state.store.list_inbounds().await.map_err(store_error)?;
+    Ok(json!({
+        "inbounds": inbounds.into_iter().map(inbound_json).collect::<Vec<_>>()
+    }))
+}
+
+async fn import_inbound(
+    state: &ApiState,
+    input: &Map<String, Value>,
+    now: u64,
+) -> Result<Value, ActionError> {
+    let settings = input
+        .get("settings")
+        .cloned()
+        .ok_or_else(|| ActionError::bad_request("`settings` is required"))?;
+    if !settings.is_object() {
+        return Err(ActionError::bad_request("`settings` must be a JSON object"));
+    }
+    let nodes = get_node_ids(input)?
+        .into_iter()
+        .map(|id| id.to_string())
+        .collect();
+    let users = parse_inbound_users(input)?;
+    let protocol = get_str(input, "protocol")?;
+    validate_inbound(protocol, &settings, &users)?;
+    let inbound = state
+        .store
+        .upsert_inbound(
+            InboundInput {
+                id: get_optional_string(input, "inbound_id")?,
+                name: get_str(input, "name")?.to_owned(),
+                protocol: protocol.to_owned(),
+                settings,
+                enabled: input
+                    .get("enabled")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true),
+                nodes,
+                users,
+            },
+            now,
+        )
+        .await
+        .map_err(store_error)?;
+    Ok(inbound_json(inbound))
+}
+
+async fn assign_inbound(
+    state: &ApiState,
+    input: &Map<String, Value>,
+    now: u64,
+) -> Result<Value, ActionError> {
+    let id = get_str(input, "inbound_id")?.to_owned();
+    let nodes: Vec<String> = get_node_ids(input)?
+        .into_iter()
+        .map(|id| id.to_string())
+        .collect();
+    let inbound = state
+        .store
+        .set_inbound_nodes(&id, &nodes, now)
+        .await
+        .map_err(store_error)?;
+    Ok(inbound_json(inbound))
+}
+
+async fn set_inbound_enabled(
+    state: &ApiState,
+    input: &Map<String, Value>,
+    now: u64,
+) -> Result<Value, ActionError> {
+    let id = get_str(input, "inbound_id")?.to_owned();
+    let enabled = input
+        .get("enabled")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| ActionError::bad_request("`enabled` is required"))?;
+    let inbound = state
+        .store
+        .set_inbound_enabled(&id, enabled, now)
+        .await
+        .map_err(store_error)?;
+    Ok(inbound_json(inbound))
+}
+
+async fn delete_inbound(
+    state: &ApiState,
+    input: &Map<String, Value>,
+) -> Result<Value, ActionError> {
+    let id = get_str(input, "inbound_id")?;
+    state.store.delete_inbound(id).await.map_err(store_error)?;
+    Ok(json!({ "inbound_id": id, "deleted": true }))
+}
+
+fn parse_inbound_users(input: &Map<String, Value>) -> Result<Vec<InboundUserInput>, ActionError> {
+    let value = input
+        .get("users")
+        .ok_or_else(|| ActionError::bad_request("`users` is required"))?;
+    let array = value
+        .as_array()
+        .ok_or_else(|| ActionError::bad_request("`users` must be an array"))?;
+    let mut users = Vec::with_capacity(array.len());
+    for item in array {
+        let object = item
+            .as_object()
+            .ok_or_else(|| ActionError::bad_request("`users` entries must be objects"))?;
+        let subscription_id = object
+            .get("subscription_id")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| {
+                ActionError::bad_request("each user needs an integer `subscription_id`")
+            })?;
+        let credentials = object
+            .get("credentials")
+            .cloned()
+            .ok_or_else(|| ActionError::bad_request("each user needs `credentials` JSON"))?;
+        if !credentials.is_object() {
+            return Err(ActionError::bad_request(
+                "each user's `credentials` must be a JSON object",
+            ));
+        }
+        users.push(InboundUserInput {
+            subscription_id,
+            credentials,
+            enabled: object
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
+        });
+    }
+    Ok(users)
+}
+
+fn validate_inbound(
+    protocol: &str,
+    settings: &Value,
+    users: &[InboundUserInput],
+) -> Result<(), ActionError> {
+    if protocol != "wireguard" {
+        return Ok(());
+    }
+    let interface = settings
+        .get("interface")
+        .and_then(Value::as_object)
+        .ok_or_else(|| ActionError::bad_request("WireGuard settings need an `interface` object"))?;
+    for field in ["private_key", "address"] {
+        if interface
+            .get(field)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .is_none()
+        {
+            return Err(ActionError::bad_request(format!(
+                "WireGuard settings need interface.{field}"
+            )));
+        }
+    }
+    for user in users {
+        for field in ["public_key", "allowed_ips"] {
+            if user
+                .credentials
+                .get(field)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .is_none()
+            {
+                return Err(ActionError::bad_request(format!(
+                    "WireGuard user {} needs credentials.{field}",
+                    user.subscription_id
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn inbound_json(inbound: sheed_store::InboundRecord) -> Value {
+    json!({
+        "inbound_id": inbound.id,
+        "name": inbound.name,
+        "protocol": inbound.protocol,
+        "enabled": inbound.enabled,
+        "generation": inbound.generation,
+        "nodes": inbound.nodes,
+        "users": inbound.users.len(),
+        "enabled_users": inbound.users.iter().filter(|user| user.enabled).count(),
+        "created_at": inbound.created_at,
+        "updated_at": inbound.updated_at,
+    })
 }
 
 async fn list_nodes(state: &ApiState) -> Result<Value, ActionError> {

@@ -105,6 +105,27 @@ impl WireGuardApplier {
         &self.interface
     }
 
+    pub fn down(&mut self, config_path: &Path) -> Result<()> {
+        let config = path_arg(config_path);
+        let exists = self
+            .runner
+            .run(&CommandSpec::new(
+                "ip",
+                ["link", "show", "dev", self.interface.as_str()],
+            ))?
+            .success;
+        if !exists {
+            return Ok(());
+        }
+        let down = self
+            .runner
+            .run(&CommandSpec::new("wg-quick", ["down", config.as_str()]))?;
+        if !down.success {
+            bail!("wg-quick down failed: {}", down.detail());
+        }
+        Ok(())
+    }
+
     pub fn apply(&mut self, config_path: &Path) -> Result<ApplyOutcome> {
         let config = path_arg(config_path);
         let exists = self
@@ -295,6 +316,27 @@ mod tests {
         assert_eq!(calls[2].program, "wg");
         assert_eq!(calls[2].args[0], "syncconf");
         assert_eq!(calls[2].args[1], "sheed0");
+    }
+
+    #[test]
+    fn teardown_skips_missing_interfaces_and_downs_existing_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("sheed0.conf");
+        fs::write(&config, "config").unwrap();
+
+        let (runner, calls) = FakeRunner::with(vec![fail(b"not found")]);
+        let mut applier = WireGuardApplier::with_runner(&config, Box::new(runner)).unwrap();
+        applier.down(&config).unwrap();
+        assert_eq!(calls.lock().unwrap().len(), 1);
+
+        let (runner, calls) = FakeRunner::with(vec![ok(b""), ok(b"")]);
+        let mut applier = WireGuardApplier::with_runner(&config, Box::new(runner)).unwrap();
+        applier.down(&config).unwrap();
+        let calls = calls.lock().unwrap();
+        assert_eq!(
+            calls[1],
+            CommandSpec::new("wg-quick", ["down", config.to_str().unwrap()])
+        );
     }
 
     #[test]

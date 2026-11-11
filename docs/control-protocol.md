@@ -19,7 +19,7 @@ WireGuard/VLESS credentials or user traffic.
   the connection to a `node_id`. That layer is not part of this crate yet.
 * `NodeId` is a machine-appointed ULID (26 Crockford Base32 characters), not a
   human-chosen integer. Node and panel ids are never numeric.
-* Messages are versioned by `Hello`/`Welcome` (`PROTOCOL_VERSION = 6`). An
+* Messages are versioned by `Hello`/`Welcome` (`PROTOCOL_VERSION = 7`). An
   incompatible schema change bumps the version.
 
 ---
@@ -60,6 +60,7 @@ cancel a partially-read frame.
 | `Resync` | master → node | The report sequence has a gap; drop acknowledged reports and resend the rest. |
 | `Error` | both | Code + diagnostic; the transport may close the connection. |
 | `NodeLog` | node → master | Batched structured diagnostics (`level`, `message`, pre-serialized JSON `context`). The master writes them to the journal with `source = 'node'`. |
+| `Inbounds` | master → node | Complete desired data-plane inbound set: protocol, settings JSON, and per-subscription credential JSON. Initial replay after `AssignmentsComplete`; live updates after a node sync. |
 
 `ConnectionId` is a server-local routing handle; it never appears on the wire.
 
@@ -232,8 +233,15 @@ interval.
 
 ## 9. Assignment and teardown
 
-* `Assign` is billing-level only. Data-plane credentials are provisioned by a
-  separate adapter/configuration path.
+* `Assign` is billing-level only. Data-plane credentials arrive separately in
+  an `Inbounds` message owned by the panel.
+* `Inbounds` is a full replacement set. The node persists it as the last-good
+  desired state and renders each enabled protocol inbound. Removing an inbound
+  or user from the set removes it from the local data plane.
+* The initial `Inbounds` message is always sent after `AssignmentsComplete`,
+  including an empty set, so a node that reconnects after a deletion drops any
+  stale last-good inbound. A node sync also always sends an `Inbounds` message,
+  so live enable/disable and deletion propagate without a reconnect.
 * `Unassign` removes the node's ack state immediately. The master should drain
   gracefully: stop new traffic, let the node send its final report, then
   unassign. The current node implementation removes the subscription and

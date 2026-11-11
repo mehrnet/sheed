@@ -80,10 +80,9 @@ secrets = "secrets"
 certs = "certs"
 
 [data_plane]
-# none = control-only node; wireguard = project active peers into a config file
+# none = control-only node; wireguard = render the panel's inbound set
 kind = "wireguard"
 desired_state = "state/desired-state.json"
-wireguard_peers = "data-plane/wireguard-peers.toml"
 wireguard_config = "state/wireguard.conf"
 # Bring up/refresh the interface with wg-quick/wg. Requires root or
 # CAP_NET_ADMIN. Leave false when another supervisor applies the file.
@@ -164,36 +163,44 @@ at a live process. It does not expose a login or a control API.
 
 ## 4a. Data-plane projection
 
-When `data_plane.kind = "wireguard"`, the node keeps a local credential map at
-`data-plane/wireguard-peers.toml` and projects every enabled assignment into a
-complete `wg-quick`-style config:
-
-```toml
-[interface]
-private_key = "base64-private-key"
-address = "10.66.0.1/24"
-listen_port = 51820
-post_up = "sysctl -w net.ipv4.ip_forward=1"
-post_down = "sysctl -w net.ipv4.ip_forward=0"
-
-[[peer]]
-subscription_id = 12
-public_key = "base64-public-key"
-allowed_ips = "10.66.0.12/32"
-persistent_keepalive = 25
-```
-
+The panel owns inbounds and credentials. It sends a complete desired
+`InboundSet` over the control connection; the node does not read a local peer
+list. The set contains protocol settings and per-subscription credential JSON.
 The node writes two atomic, generation-tagged artifacts:
 
-* `state/desired-state.json` — last-good assignment, throttle, and credential
-  state. It survives panel restarts and control outages.
-* `state/wireguard.conf` — the projected interface config. It is written with
-  mode `0600` because it contains the interface private key.
+* `state/desired-state.json` — last-good assignment summaries, inbound ids,
+  protocols, and enabled users. It survives panel restarts and control outages.
+* `state/wireguard.conf` — the rendered WireGuard interface config. It is
+  written with mode `0600` because it contains the interface private key.
 
-Only enabled assignments with a matching peer entry are included in the
-WireGuard interface. Disabled assignments stay in the desired state so an
-operator can inspect them. The verifier rejects duplicate `subscription_id`
-entries, missing keys, and newline injection.
+For WireGuard, the inbound settings JSON is:
+
+```json
+{
+  "interface": {
+    "private_key": "base64-private-key",
+    "address": "10.66.0.1/24",
+    "listen_port": 51820,
+    "post_up": "sysctl -w net.ipv4.ip_forward=1",
+    "post_down": "sysctl -w net.ipv4.ip_forward=0"
+  }
+}
+```
+
+Each user's credentials JSON is:
+
+```json
+{
+  "public_key": "base64-public-key",
+  "allowed_ips": "10.66.0.12/32",
+  "persistent_keepalive": 25
+}
+```
+
+Only enabled inbounds and enabled users become peers. Disabled inbounds keep
+the interface definition but omit peers so the node can re-enable them without
+relearning the private key. Removing the last WireGuard inbound tears the
+interface down. The verifier rejects missing keys and newline injection.
 
 When `apply = true`, the node installs the projected file without a shell:
 
@@ -211,8 +218,8 @@ is still a separate adapter step.
 The node dials the panel over mTLS, presents its client certificate and bearer
 token, and runs the control loop:
 
-- receives assignments and snapshots;
-- applies throttling/blocking decisions;
+- receives assignments, snapshots, and the panel-owned desired inbound set;
+- applies throttling/blocking decisions and renders protocol configs;
 - reports usage;
 - reconnects with backoff after a panel restart or network failure;
 - writes `state/sheed-node.pid` and removes it on graceful shutdown.
@@ -232,14 +239,17 @@ Implemented now:
 - the existing sequenced assignment/snapshot/report loop;
 - pid/status/shutdown handling;
 - logging of throttle/assignment changes;
+- panel-owned data-plane inbounds and per-subscription credentials;
+- desired-inbound replay and live updates over the control protocol;
 - generation-tagged desired-state persistence and last-good state loading;
-- WireGuard peer projection into an atomic `wg-quick` config;
+- WireGuard projection from panel settings/credentials into an atomic config;
 - optional in-place install with `wg-quick up` / `wg syncconf`;
 - `config`/`status` reporting for the data plane and last-good generation.
 
 Next:
 
-- Xray config compiler and user projection;
+- Xray/VLESS config compiler and user projection;
+- OpenVPN/L2TP/MTProto adapters;
 - kernel/Xray usage meter;
 - desired-state acknowledgement in the control protocol;
 - relay/forward tasks for relay nodes.

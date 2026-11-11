@@ -10,9 +10,9 @@ fn nid(n: u128) -> sheed_id::Id {
 
 use sheed_billing::{Amount, BillingError, GB, Package, Subscription};
 use sheed_store::{
-    JournalAppend, NotificationCursor, NotificationFilter, NotificationInput, PgStore,
-    RedeemOutcome, RedeemTarget, ReportApply, ReportUpdate, RequestContext, SUBSCRIPTION_CHANNEL,
-    StoreError, with_request_context,
+    InboundInput, InboundUserInput, JournalAppend, NotificationCursor, NotificationFilter,
+    NotificationInput, PgStore, RedeemOutcome, RedeemTarget, ReportApply, ReportUpdate,
+    RequestContext, SUBSCRIPTION_CHANNEL, StoreError, with_request_context,
 };
 
 const NOW: u64 = muv::FIXED_EPOCH + 1_000_000;
@@ -539,6 +539,69 @@ async fn node_summaries_are_listed(pool: sqlx::PgPool) {
     assert!(!nodes[0].revoked);
     assert_eq!(nodes[0].cert_fingerprint, hex::encode([9u8; 32]));
     assert_eq!(store.count_nodes().await.unwrap(), 1);
+}
+
+#[sqlx::test]
+async fn inbounds_roundtrip_and_reassign(pool: sqlx::PgPool) {
+    let store = PgStore::from_pool(pool);
+    for node in [5u128, 6] {
+        store
+            .upsert_node(nid(node), "token", [node as u8; 32], NOW)
+            .await
+            .unwrap();
+    }
+    store
+        .insert_subscription(&Subscription::new(1), 1, NOW)
+        .await
+        .unwrap();
+
+    let first = store
+        .upsert_inbound(
+            InboundInput {
+                id: None,
+                name: "wg-main".into(),
+                protocol: "wireguard".into(),
+                settings: serde_json::json!({
+                    "interface": { "private_key": "key", "address": "10.66.0.1/24" }
+                }),
+                enabled: true,
+                nodes: vec![nid(5).to_string()],
+                users: vec![InboundUserInput {
+                    subscription_id: 1,
+                    credentials: serde_json::json!({
+                        "public_key": "peer",
+                        "allowed_ips": "10.66.0.2/32"
+                    }),
+                    enabled: true,
+                }],
+            },
+            NOW,
+        )
+        .await
+        .unwrap();
+    assert_eq!(first.generation, 1);
+    assert_eq!(first.nodes, vec![nid(5).to_string()]);
+    assert_eq!(first.users.len(), 1);
+    assert_eq!(store.inbounds_for_node(nid(5)).await.unwrap().len(), 1);
+    assert!(store.inbounds_for_node(nid(6)).await.unwrap().is_empty());
+
+    let disabled = store
+        .set_inbound_enabled(&first.id, false, NOW + 1)
+        .await
+        .unwrap();
+    assert!(!disabled.enabled);
+    assert_eq!(disabled.generation, 2);
+
+    let moved = store
+        .set_inbound_nodes(&first.id, &[nid(6).to_string()], NOW + 2)
+        .await
+        .unwrap();
+    assert_eq!(moved.nodes, vec![nid(6).to_string()]);
+    assert!(store.inbounds_for_node(nid(5)).await.unwrap().is_empty());
+    assert_eq!(store.inbounds_for_node(nid(6)).await.unwrap().len(), 1);
+
+    store.delete_inbound(&first.id).await.unwrap();
+    assert!(store.list_inbounds().await.unwrap().is_empty());
 }
 
 #[sqlx::test]

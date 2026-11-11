@@ -9,7 +9,9 @@ use sheed_control::{
     Report, ReportEntry, Snapshot,
 };
 use sheed_master::{MasterService, PeerIdentity, ServiceEvent};
-use sheed_store::{PgStore, RedeemOutcome, RedeemTarget, RequestContext};
+use sheed_store::{
+    InboundInput, InboundUserInput, PgStore, RedeemOutcome, RedeemTarget, RequestContext,
+};
 
 const T0: u64 = 1_800_000_000;
 fn node_a() -> NodeId {
@@ -132,6 +134,89 @@ async fn bootstrap(service: &mut MasterService, package: Package) {
     service.insert_empty_subscription(SUB, T0).await.unwrap();
     service.activate(SUB, package, T0).await.unwrap();
     service.assign(node_a(), SUB, T0).await.unwrap();
+}
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn hello_and_node_sync_send_desired_inbounds(pool: sqlx::PgPool) {
+    let mut service = make_service(pool.clone(), key());
+    service.insert_empty_subscription(SUB, T0).await.unwrap();
+    service
+        .store()
+        .upsert_node(node_a(), "token", [5u8; 32], T0)
+        .await
+        .unwrap();
+    let inbound = service
+        .store()
+        .upsert_inbound(
+            InboundInput {
+                id: None,
+                name: "wg-main".into(),
+                protocol: "wireguard".into(),
+                settings: serde_json::json!({"interface": {"private_key": "key"}}),
+                enabled: true,
+                nodes: vec![node_a().to_string()],
+                users: vec![InboundUserInput {
+                    subscription_id: SUB,
+                    credentials: serde_json::json!({"public_key": "peer"}),
+                    enabled: true,
+                }],
+            },
+            T0,
+        )
+        .await
+        .unwrap();
+
+    let conn = service.connect();
+    let out = service
+        .handle(conn, hello(node_a(), EPOCH_A), T0)
+        .await
+        .unwrap();
+    let set = out
+        .iter()
+        .find_map(|(_, message)| match message {
+            Message::Inbounds(set) => Some(set.clone()),
+            _ => None,
+        })
+        .expect("desired inbounds");
+    assert_eq!(set.generation, inbound.generation);
+    assert_eq!(set.inbounds.len(), 1);
+    assert_eq!(set.inbounds[0].name, "wg-main");
+    assert_eq!(set.inbounds[0].users.len(), 1);
+
+    service
+        .store()
+        .set_inbound_enabled(&inbound.id, false, T0 + 1)
+        .await
+        .unwrap();
+    let out = service
+        .handle_event(ServiceEvent::NodeSync(node_a()), T0 + 1)
+        .await
+        .unwrap();
+    let set = out
+        .iter()
+        .find_map(|(_, message)| match message {
+            Message::Inbounds(set) => Some(set.clone()),
+            _ => None,
+        })
+        .expect("updated desired inbounds");
+    assert!(!set.inbounds[0].enabled);
+    assert_eq!(set.inbounds[0].users.len(), 1);
+
+    service.store().delete_inbound(&inbound.id).await.unwrap();
+    let conn = service.connect();
+    let out = service
+        .handle(conn, hello(node_a(), EPOCH_B), T0 + 2)
+        .await
+        .unwrap();
+    let set = out
+        .iter()
+        .find_map(|(_, message)| match message {
+            Message::Inbounds(set) => Some(set.clone()),
+            _ => None,
+        })
+        .expect("empty desired inbounds");
+    assert!(set.inbounds.is_empty());
+    assert_eq!(set.generation, 0);
 }
 
 #[sqlx::test(migrations = "../sheed-store/migrations")]

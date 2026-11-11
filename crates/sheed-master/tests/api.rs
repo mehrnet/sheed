@@ -1679,3 +1679,102 @@ async fn notifications_are_read_acknowledged_and_can_open_logs(pool: sqlx::PgPoo
     assert_eq!(status, StatusCode::OK);
     assert_eq!(entry["entry"]["log_id"], log_id);
 }
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn inbounds_are_imported_assigned_and_deleted(pool: sqlx::PgPool) {
+    let app = router(state(pool.clone()));
+    let token = seed_owner(&pool).await;
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "subscriptions.create_empty",
+        json!({"subscription_id": 1}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "nodes.provision",
+        json!({
+            "node_id": NODE_ID,
+            "token": "node-secret",
+            "cert_fingerprint": "11".repeat(32)
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "inbounds.import",
+        json!({
+            "name": "wg-main",
+            "protocol": "wireguard",
+            "settings": {
+                "interface": {
+                    "private_key": "private-key",
+                    "address": "10.66.0.1/24",
+                    "listen_port": 51820
+                }
+            },
+            "node_ids": [NODE_ID],
+            "users": [{
+                "subscription_id": 1,
+                "credentials": {
+                    "public_key": "peer-one",
+                    "allowed_ips": "10.66.0.2/32"
+                },
+                "enabled": true
+            }],
+            "enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let inbound_id = value["inbound_id"].as_str().unwrap().to_owned();
+    assert_eq!(value["protocol"], "wireguard");
+    assert_eq!(value["nodes"], json!([NODE_ID]));
+    assert_eq!(value["users"], 1);
+    assert_eq!(value["enabled_users"], 1);
+
+    let (status, value) = action(&app, &token, "inbounds.list", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["inbounds"].as_array().unwrap().len(), 1);
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "inbounds.set_enabled",
+        json!({"inbound_id": inbound_id, "enabled": false}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["enabled"], false);
+    assert_eq!(value["generation"], 2);
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "inbounds.assign",
+        json!({"inbound_id": inbound_id, "node_ids": []}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["nodes"], json!([]));
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "inbounds.delete",
+        json!({"inbound_id": inbound_id}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let (status, value) = action(&app, &token, "inbounds.list", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["inbounds"], json!([]));
+}

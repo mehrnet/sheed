@@ -14,7 +14,7 @@ use anyhow::{Context, Result};
 use serde_json::json;
 use sheed_control::node::NodeToken;
 use sheed_control::{
-    LogSink, NodeConfig, NodeError, NodeLogEntry, NodeSession, NoopMeter, ThrottleSink,
+    InboundSet, LogSink, NodeConfig, NodeError, NodeLogEntry, NodeSession, NoopMeter, ThrottleSink,
     run_node_forever_with_logs, unix_time_ms,
 };
 use sheed_transport::{client_config, connect_tls};
@@ -316,6 +316,29 @@ impl ThrottleSink for LoggingSink {
         self.last.remove(&subscription_id);
         if let Some(projection) = &mut self.projection {
             projection.unassigned(subscription_id);
+        }
+    }
+
+    fn inbounds(&mut self, set: &InboundSet) {
+        self.logs.log(
+            "info",
+            format!(
+                "desired inbounds generation {}: {} inbound(s)",
+                set.generation,
+                set.inbounds.len()
+            ),
+            json!({
+                "generation": set.generation,
+                "inbounds": set.inbounds.iter().map(|inbound| json!({
+                    "id": inbound.id,
+                    "protocol": inbound.protocol,
+                    "enabled": inbound.enabled,
+                    "users": inbound.users.len(),
+                })).collect::<Vec<_>>(),
+            }),
+        );
+        if let Some(projection) = &mut self.projection {
+            projection.inbounds(set);
         }
     }
 }

@@ -28,9 +28,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use muv::MasterKey;
 use sheed_billing::{BillingError, Package, Subscription};
 use sheed_control::{
-    Assign, ConnectionId, ErrorCode, ErrorMessage, HeartbeatAck, Hello, MAX_REPORTS_PER_MESSAGE,
-    MAX_STRING_BYTES, MasterConfig, Message, NodeId, PROTOCOL_VERSION, Report, Resync,
-    SessionEpoch, Snapshot, SubscriptionId, Unassign, UnassignReason, Welcome,
+    Assign, ConnectionId, ErrorCode, ErrorMessage, HeartbeatAck, Hello, InboundSet, InboundSpec,
+    InboundUser, MAX_REPORTS_PER_MESSAGE, MAX_STRING_BYTES, MasterConfig, Message, NodeId,
+    PROTOCOL_VERSION, Report, Resync, SessionEpoch, Snapshot, SubscriptionId, Unassign,
+    UnassignReason, Welcome,
 };
 use sheed_store::{
     ASSIGNMENTS_CHANNEL, JournalAppend, NODE_SYNC_CHANNEL, PersistedSubscription, PgStore,
@@ -564,6 +565,10 @@ impl MasterService {
             ));
         }
         out.push((connection_id, Message::AssignmentsComplete));
+        out.push((
+            connection_id,
+            self.inbound_message(hello.node_id, hello.epoch).await?,
+        ));
         Ok(out)
     }
 
@@ -866,6 +871,44 @@ impl MasterService {
         }
     }
 
+    async fn inbound_message(
+        &self,
+        node_id: NodeId,
+        epoch: SessionEpoch,
+    ) -> Result<Message, ServiceError> {
+        let records = self.store.inbounds_for_node(node_id).await?;
+        let generation = records
+            .iter()
+            .map(|inbound| inbound.generation)
+            .max()
+            .unwrap_or(0);
+        let inbounds = records
+            .into_iter()
+            .map(|inbound| InboundSpec {
+                id: inbound.id,
+                name: inbound.name,
+                protocol: inbound.protocol,
+                enabled: inbound.enabled,
+                settings: inbound.settings.to_string(),
+                users: inbound
+                    .users
+                    .into_iter()
+                    .map(|user| InboundUser {
+                        subscription_id: user.subscription_id,
+                        enabled: user.enabled,
+                        credentials: user.credentials.to_string(),
+                    })
+                    .collect(),
+            })
+            .collect();
+        Ok(Message::Inbounds(InboundSet {
+            node_id,
+            epoch,
+            generation,
+            inbounds,
+        }))
+    }
+
     async fn on_assignments_changed(
         &mut self,
         node_id: NodeId,
@@ -1069,6 +1112,10 @@ impl MasterService {
         if let Some(session) = self.sessions.get_mut(&connection_id) {
             session.assignments = latest;
         }
+        out.push((
+            connection_id,
+            self.inbound_message(node_id, session.epoch).await?,
+        ));
         Ok(out)
     }
 }
@@ -1122,5 +1169,6 @@ fn message_kind(message: &Message) -> &'static str {
         Message::Error(_) => "Error",
         Message::Drain(_) => "Drain",
         Message::NodeLog(_) => "NodeLog",
+        Message::Inbounds(_) => "Inbounds",
     }
 }
