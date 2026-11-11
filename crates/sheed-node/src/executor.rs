@@ -108,12 +108,7 @@ impl NodeExecutor {
         status: &mut ExecutorStatus,
     ) -> Result<()> {
         if let Some(projection) = &mut self.projection {
-            projection.apply_inbounds(&InboundSet {
-                node_id: policy.node_id,
-                epoch: policy.epoch,
-                generation: policy.generation,
-                inbounds: policy.inbounds.clone(),
-            })?;
+            projection.apply_policy(policy)?;
         }
         if let Some(router) = &mut self.router {
             let desired = kernel_desired(policy)?;

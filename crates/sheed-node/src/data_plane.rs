@@ -15,7 +15,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use sheed_control::node::ThrottleSink;
-use sheed_control::{InboundSet, InboundSpec};
+use sheed_control::{InboundSet, InboundSpec, NodePolicy, PolicyRoute};
 
 use crate::config::{DataPlaneKind, NodeInstance};
 use crate::wireguard_apply::WireGuardApplier;
@@ -96,6 +96,8 @@ pub struct Projection {
     desired_state_path: PathBuf,
     wireguard_config_path: PathBuf,
     xray_config_path: PathBuf,
+    xray_api: String,
+    routes: Vec<PolicyRoute>,
     assignments: BTreeMap<u64, Assignment>,
     inbounds: Option<InboundSet>,
     generation: u64,
@@ -115,6 +117,7 @@ impl Projection {
             instance.desired_state_path(),
             instance.wireguard_config_path(),
             instance.xray_config_path(),
+            instance.config.data_plane.xray_api.clone(),
             instance.config.data_plane.apply,
         )
     }
@@ -125,6 +128,7 @@ impl Projection {
         desired_state_path: PathBuf,
         wireguard_config_path: PathBuf,
         xray_config_path: PathBuf,
+        xray_api: String,
         apply: bool,
     ) -> Result<Option<Self>> {
         if kind == DataPlaneKind::None {
@@ -160,6 +164,8 @@ impl Projection {
             desired_state_path,
             wireguard_config_path,
             xray_config_path,
+            xray_api,
+            routes: Vec::new(),
             assignments: BTreeMap::new(),
             inbounds: None,
             generation,
@@ -230,6 +236,18 @@ impl Projection {
 
     pub fn apply_inbounds(&mut self, set: &InboundSet) -> Result<()> {
         self.inbounds = Some(set.clone());
+        self.routes.clear();
+        self.write()
+    }
+
+    pub fn apply_policy(&mut self, policy: &NodePolicy) -> Result<()> {
+        self.inbounds = Some(InboundSet {
+            node_id: policy.node_id,
+            epoch: policy.epoch,
+            generation: policy.generation,
+            inbounds: policy.inbounds.clone(),
+        });
+        self.routes = policy.routes.clone();
         self.write()
     }
 
@@ -348,7 +366,7 @@ impl Projection {
             self.last_xray_config = None;
             return Ok(());
         }
-        let config = xray::render_config(&inbounds)?;
+        let config = xray::render_config(&inbounds, &self.routes, &self.xray_api)?;
         if self.last_xray_config.as_deref() != Some(config.as_str()) {
             write_atomic(&self.xray_config_path, config.as_bytes(), true)?;
             self.last_xray_config = Some(config);
@@ -594,6 +612,7 @@ mod tests {
             dir.join("state/desired-state.json"),
             dir.join("state/wireguard.conf"),
             dir.join("state/xray.json"),
+            "127.0.0.1:10085".into(),
             false,
         )
         .unwrap()
@@ -609,6 +628,7 @@ mod tests {
             dir.path().join("state/desired-state.json"),
             dir.path().join("state/wireguard.conf"),
             dir.path().join("state/xray.json"),
+            "127.0.0.1:10085".into(),
             false,
         )
         .unwrap();
@@ -719,6 +739,33 @@ mod tests {
         }
     }
 
+    fn vless_policy(generation: u64) -> NodePolicy {
+        let set = vless_set(generation);
+        NodePolicy {
+            node_id: set.node_id,
+            epoch: set.epoch,
+            generation: set.generation,
+            inbounds: set.inbounds,
+            outbounds: vec![],
+            routes: vec![
+                PolicyRoute {
+                    subscription_id: 1,
+                    fwmark: 1_000_000,
+                    inbound_id: None,
+                    outbound_id: "outbound-1".into(),
+                    blackhole: false,
+                },
+                PolicyRoute {
+                    subscription_id: 2,
+                    fwmark: 2_000_000,
+                    inbound_id: None,
+                    outbound_id: "outbound-1".into(),
+                    blackhole: false,
+                },
+            ],
+        }
+    }
+
     fn xray_projection(dir: &Path, node_id: sheed_id::Id) -> Projection {
         Projection::with_paths(
             node_id,
@@ -726,6 +773,7 @@ mod tests {
             dir.join("state/desired-state.json"),
             dir.join("state/wireguard.conf"),
             dir.join("state/xray.json"),
+            "127.0.0.1:10085".into(),
             false,
         )
         .unwrap()
@@ -736,22 +784,27 @@ mod tests {
     fn vless_inbound_writes_an_xray_config() {
         let dir = tempdir().unwrap();
         let mut projection = xray_projection(dir.path(), sheed_id::Id::from(7u128));
-        projection.apply_inbounds(&vless_set(5)).unwrap();
+        projection.apply_policy(&vless_policy(5)).unwrap();
 
         let config = fs::read_to_string(dir.path().join("state/xray.json")).unwrap();
         let value: serde_json::Value = serde_json::from_str(&config).unwrap();
-        assert_eq!(value["inbounds"][0]["protocol"], "vless");
-        assert_eq!(value["inbounds"][0]["port"], 443);
+        assert_eq!(value["inbounds"][0]["protocol"], "dokodemo-door");
+        assert_eq!(value["inbounds"][1]["protocol"], "vless");
+        assert_eq!(value["inbounds"][1]["port"], 443);
         assert_eq!(
-            value["inbounds"][0]["settings"]["clients"]
+            value["inbounds"][1]["settings"]["clients"]
                 .as_array()
                 .unwrap()
                 .len(),
             1
         );
         assert_eq!(
-            value["inbounds"][0]["settings"]["clients"][0]["id"],
+            value["inbounds"][1]["settings"]["clients"][0]["id"],
             "11111111-1111-1111-1111-111111111111"
+        );
+        assert_eq!(
+            value["inbounds"][1]["settings"]["clients"][0]["email"],
+            "sheed-1-1000000"
         );
 
         let state = read_last_good(&dir.path().join("state/desired-state.json"))
@@ -765,25 +818,26 @@ mod tests {
     fn disabled_vless_inbound_keeps_the_listener_without_clients() {
         let dir = tempdir().unwrap();
         let mut projection = xray_projection(dir.path(), sheed_id::Id::from(7u128));
-        let mut set = vless_set(1);
-        set.inbounds[0].enabled = false;
-        projection.apply_inbounds(&set).unwrap();
+        let mut policy = vless_policy(1);
+        policy.inbounds[0].enabled = false;
+        projection.apply_policy(&policy).unwrap();
         let config = fs::read_to_string(dir.path().join("state/xray.json")).unwrap();
         let value: serde_json::Value = serde_json::from_str(&config).unwrap();
-        assert_eq!(value["inbounds"][0]["port"], 443);
-        assert_eq!(value["inbounds"][0]["settings"]["clients"], json!([]));
+        assert_eq!(value["inbounds"][1]["port"], 443);
+        assert_eq!(value["inbounds"][1]["settings"]["clients"], json!([]));
     }
 
     #[test]
     fn removing_the_vless_inbound_removes_the_xray_config() {
         let dir = tempdir().unwrap();
         let mut projection = xray_projection(dir.path(), sheed_id::Id::from(7u128));
-        projection.apply_inbounds(&vless_set(1)).unwrap();
+        projection.apply_policy(&vless_policy(1)).unwrap();
         assert!(dir.path().join("state/xray.json").exists());
 
-        let mut set = vless_set(2);
-        set.inbounds.clear();
-        projection.apply_inbounds(&set).unwrap();
+        let mut policy = vless_policy(2);
+        policy.inbounds.clear();
+        policy.routes.clear();
+        projection.apply_policy(&policy).unwrap();
         assert!(!dir.path().join("state/xray.json").exists());
     }
 
@@ -791,12 +845,12 @@ mod tests {
     fn invalid_vless_credentials_are_rejected_without_replacing_the_config() {
         let dir = tempdir().unwrap();
         let mut projection = xray_projection(dir.path(), sheed_id::Id::from(7u128));
-        projection.apply_inbounds(&vless_set(1)).unwrap();
+        projection.apply_policy(&vless_policy(1)).unwrap();
         let before = fs::read_to_string(dir.path().join("state/xray.json")).unwrap();
 
-        let mut set = vless_set(2);
-        set.inbounds[0].users[0].credentials = json!({}).to_string();
-        let error = projection.apply_inbounds(&set).unwrap_err();
+        let mut policy = vless_policy(2);
+        policy.inbounds[0].users[0].credentials = json!({}).to_string();
+        let error = projection.apply_policy(&policy).unwrap_err();
         assert!(error.to_string().contains("non-empty id"));
         assert_eq!(
             fs::read_to_string(dir.path().join("state/xray.json")).unwrap(),

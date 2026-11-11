@@ -87,6 +87,7 @@ kind = "wireguard"
 desired_state = "state/desired-state.json"
 wireguard_config = "state/wireguard.conf"
 xray_config = "state/xray.json"
+xray_api = "127.0.0.1:10085"
 # Bring up/refresh the WireGuard interface with wg-quick/wg. Requires root or
 # CAP_NET_ADMIN. Leave false when another supervisor applies the file.
 # The Xray config is written for an external supervisor in this version.
@@ -291,11 +292,23 @@ Each enabled user's credentials JSON is an Xray VLESS client object:
 }
 ```
 
-The node adds `"email": "sheed-<subscription-id>"` when the credentials do not
-provide one, and sets `settings.decryption` to `"none"` when omitted. A
-disabled inbound keeps its listener with an empty client list; a disabled user
-is omitted from the client list. Duplicate client ids, emails, ports, or tags
-reject the whole desired set, so the previous config stays on disk.
+The node derives `"email": "sheed-<subscription-id>-<mark>"` from the user's
+effective route mark and sets `settings.decryption` to `"none"` when omitted.
+Users without an effective route are omitted (fail closed). A disabled inbound
+keeps its listener with an empty client list; a disabled user is omitted from
+the client list. Duplicate client ids, emails, ports, or tags reject the whole
+desired set, so the previous config stays on disk.
+
+The generated config is ingress-only:
+
+* one `freedom` outbound per route mark with `streamSettings.sockopt.mark`;
+* one routing rule per mark mapping the user emails to that marked outbound;
+* a local API inbound (`xray_api`) with Handler/Routing/Stats services and the
+  single API dispatch rule required to reach it.
+
+There is no domain, IP, or geoip routing. The kernel maps each mark to the
+selected outbound table or blackhole. The API is the hook for hot user,
+outbound, and rule updates without restarting Xray.
 
 The panel validates VLESS settings at import time: `port` is required, every
 user needs a non-empty `id`, and `flow` must be a string when present. The

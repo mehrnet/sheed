@@ -6,16 +6,41 @@
 //! only authority for users while preserving full access to Xray stream,
 //! sniffing, and transport settings.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Map, Value, json};
-use sheed_control::InboundSpec;
+use sheed_control::{InboundSpec, PolicyRoute};
 
-pub fn render_config(inbounds: &[&InboundSpec]) -> Result<String> {
+pub fn render_config(
+    inbounds: &[&InboundSpec],
+    routes: &[PolicyRoute],
+    api: &str,
+) -> Result<String> {
     let mut ports = BTreeSet::new();
     let mut tags = BTreeSet::new();
     let mut rendered = Vec::with_capacity(inbounds.len());
+    let mut default_marks = BTreeMap::new();
+    let mut specific_marks = BTreeMap::new();
+    let mut route_marks = BTreeSet::new();
+    for route in routes {
+        if route.fwmark > u32::MAX as u64 {
+            bail!(
+                "route mark {} does not fit in a 32-bit fwmark",
+                route.fwmark
+            );
+        }
+        route_marks.insert(route.fwmark);
+        match route.inbound_id.as_deref() {
+            Some(inbound_id) => {
+                specific_marks.insert((inbound_id, route.subscription_id), route.fwmark);
+            }
+            None => {
+                default_marks.insert(route.subscription_id, route.fwmark);
+            }
+        }
+    }
+    let mut emails_by_mark: BTreeMap<u64, BTreeSet<String>> = BTreeMap::new();
 
     for inbound in inbounds {
         let mut value: Value = serde_json::from_str(&inbound.settings).with_context(|| {
@@ -81,7 +106,12 @@ pub fn render_config(inbounds: &[&InboundSpec]) -> Result<String> {
         })?;
         inner.entry("decryption").or_insert_with(|| json!("none"));
         let clients = if inbound.enabled {
-            render_clients(inbound)?
+            render_clients(
+                inbound,
+                &default_marks,
+                &specific_marks,
+                &mut emails_by_mark,
+            )?
         } else {
             Vec::new()
         };
@@ -90,20 +120,87 @@ pub fn render_config(inbounds: &[&InboundSpec]) -> Result<String> {
         rendered.push(value);
     }
 
+    let (api_listen, api_port) = split_api(api)?;
+    let mut api_inbound = json!({
+        "tag": "api",
+        "listen": api_listen,
+        "port": api_port,
+        "protocol": "dokodemo-door",
+        "settings": { "address": "127.0.0.1" }
+    });
+    api_inbound
+        .as_object_mut()
+        .expect("api inbound object")
+        .insert("tag".into(), json!("api"));
+    let outbounds = route_marks
+        .iter()
+        .map(|mark| {
+            json!({
+                "tag": route_tag(*mark),
+                "protocol": "freedom",
+                "streamSettings": {
+                    "sockopt": { "mark": *mark }
+                }
+            })
+        })
+        .collect::<Vec<_>>();
+    let mut rules = vec![json!({
+        "type": "field",
+        "inboundTag": ["api"],
+        "outboundTag": "api"
+    })];
+    for (mark, emails) in &emails_by_mark {
+        rules.push(json!({
+            "type": "field",
+            "user": emails,
+            "outboundTag": route_tag(*mark),
+            "ruleTag": route_tag(*mark)
+        }));
+    }
     let config = json!({
         "log": { "loglevel": "warning" },
-        "inbounds": rendered,
-        "outbounds": [
-            { "protocol": "freedom", "tag": "direct" },
-            { "protocol": "blackhole", "tag": "block" }
-        ]
+        "api": {
+            "tag": "api",
+            "services": ["HandlerService", "RoutingService", "StatsService"]
+        },
+        "stats": {},
+        "policy": {
+            "levels": {
+                "0": { "statsUserUplink": true, "statsUserDownlink": true }
+            }
+        },
+        "inbounds": std::iter::once(api_inbound).chain(rendered).collect::<Vec<_>>(),
+        "outbounds": outbounds,
+        "routing": { "rules": rules }
     });
     let mut out = serde_json::to_string_pretty(&config).context("encoding Xray config")?;
     out.push('\n');
     Ok(out)
 }
 
-fn render_clients(inbound: &InboundSpec) -> Result<Vec<Value>> {
+fn route_tag(mark: u64) -> String {
+    format!("sheed-route-{mark}")
+}
+
+fn split_api(api: &str) -> Result<(String, u16)> {
+    let (host, port) = api
+        .rsplit_once(':')
+        .with_context(|| format!("Xray API address {api} must be host:port"))?;
+    let port = port
+        .parse::<u16>()
+        .with_context(|| format!("Xray API port {port} is invalid"))?;
+    if host.is_empty() {
+        bail!("Xray API address needs a host");
+    }
+    Ok((host.trim_matches(['[', ']']).to_owned(), port))
+}
+
+fn render_clients(
+    inbound: &InboundSpec,
+    default_marks: &BTreeMap<u64, u64>,
+    specific_marks: &BTreeMap<(&str, u64), u64>,
+    emails_by_mark: &mut BTreeMap<u64, BTreeSet<String>>,
+) -> Result<Vec<Value>> {
     let mut ids = BTreeSet::new();
     let mut emails = BTreeSet::new();
     let mut clients = Vec::new();
@@ -137,14 +234,19 @@ fn render_clients(inbound: &InboundSpec) -> Result<Vec<Value>> {
                 user.subscription_id
             );
         }
-        let email = match client.get("email").and_then(Value::as_str) {
-            Some(email) if !email.trim().is_empty() => email.to_owned(),
-            _ => format!("sheed-{}", user.subscription_id),
+        let Some(mark) = specific_marks
+            .get(&(inbound.id.as_str(), user.subscription_id))
+            .copied()
+            .or_else(|| default_marks.get(&user.subscription_id).copied())
+        else {
+            continue;
         };
+        let email = format!("sheed-{}-{mark}", user.subscription_id);
         if !emails.insert(email.clone()) {
             bail!("VLESS inbound {} repeats client email {email}", inbound.id);
         }
         client.insert("email".into(), json!(email));
+        emails_by_mark.entry(mark).or_default().insert(email);
         clients.push(Value::Object(client));
     }
     Ok(clients)
@@ -154,7 +256,7 @@ fn render_clients(inbound: &InboundSpec) -> Result<Vec<Value>> {
 mod tests {
     use super::render_config;
     use serde_json::{Value, json};
-    use sheed_control::{InboundSpec, InboundUser};
+    use sheed_control::{InboundSpec, InboundUser, PolicyRoute};
 
     fn inbound(id: &str, port: u16, users: Vec<InboundUser>) -> InboundSpec {
         InboundSpec {
@@ -185,12 +287,26 @@ mod tests {
         }
     }
 
+    fn route(subscription_id: u64, inbound_id: Option<&str>, fwmark: u64) -> PolicyRoute {
+        PolicyRoute {
+            subscription_id,
+            fwmark,
+            inbound_id: inbound_id.map(str::to_owned),
+            outbound_id: "outbound-1".into(),
+            blackhole: false,
+        }
+    }
+
+    fn render(inbounds: &[&InboundSpec], routes: &[PolicyRoute]) -> anyhow::Result<String> {
+        render_config(inbounds, routes, "127.0.0.1:10085")
+    }
+
     fn parse(config: &str) -> Value {
         serde_json::from_str(config).unwrap()
     }
 
     #[test]
-    fn renders_inbound_and_enabled_clients() {
+    fn renders_inbound_clients_marks_and_api_rules() {
         let mut second = user(
             2,
             json!({ "id": "22222222-2222-2222-2222-222222222222", "flow": "xtls-rprx-vision" }),
@@ -204,20 +320,49 @@ mod tests {
                 second,
             ],
         );
-        let config = render_config(&[&spec]).unwrap();
-        let value = parse(&config);
-        assert_eq!(value["inbounds"][0]["protocol"], "vless");
-        assert_eq!(value["inbounds"][0]["tag"], "vless-inbound-1");
-        assert_eq!(value["inbounds"][0]["settings"]["decryption"], "none");
-        assert_eq!(value["inbounds"][0]["streamSettings"]["security"], "tls");
+        let routes = [route(1, None, 1_000_000), route(2, None, 2_000_000)];
+        let value = parse(&render(&[&spec], &routes).unwrap());
+        assert_eq!(value["inbounds"][0]["tag"], "api");
+        assert_eq!(value["inbounds"][1]["protocol"], "vless");
+        assert_eq!(value["inbounds"][1]["tag"], "vless-inbound-1");
+        assert_eq!(value["inbounds"][1]["settings"]["decryption"], "none");
+        assert_eq!(value["inbounds"][1]["streamSettings"]["security"], "tls");
         assert_eq!(
-            value["inbounds"][0]["settings"]["clients"],
+            value["inbounds"][1]["settings"]["clients"],
             json!([{
                 "id": "11111111-1111-1111-1111-111111111111",
-                "email": "sheed-1"
+                "email": "sheed-1-1000000"
             }])
         );
-        assert_eq!(value["outbounds"][0]["protocol"], "freedom");
+        assert!(
+            value["outbounds"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|outbound| {
+                    outbound["tag"] == "sheed-route-1000000"
+                        && outbound["streamSettings"]["sockopt"]["mark"] == 1_000_000
+                })
+        );
+        assert!(
+            value["routing"]["rules"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|rule| {
+                    rule["outboundTag"] == "sheed-route-1000000"
+                        && rule["user"] == json!(["sheed-1-1000000"])
+                })
+        );
+        assert!(
+            value["routing"]["rules"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|rule| {
+                    rule["inboundTag"] == json!(["api"]) && rule["outboundTag"] == "api"
+                })
+        );
     }
 
     #[test]
@@ -231,47 +376,68 @@ mod tests {
             )],
         );
         spec.enabled = false;
-        let value = parse(&render_config(&[&spec]).unwrap());
-        assert_eq!(value["inbounds"][0]["settings"]["clients"], json!([]));
-        assert_eq!(value["inbounds"][0]["port"], 443);
+        let value = parse(&render(&[&spec], &[route(1, None, 1_000_000)]).unwrap());
+        assert_eq!(value["inbounds"][1]["settings"]["clients"], json!([]));
+        assert_eq!(value["inbounds"][1]["port"], 443);
     }
 
     #[test]
-    fn custom_client_email_is_preserved_but_must_be_unique() {
+    fn per_inbound_route_marks_produce_distinct_emails() {
+        let first = inbound(
+            "inbound-1",
+            443,
+            vec![user(
+                1,
+                json!({ "id": "11111111-1111-1111-1111-111111111111" }),
+            )],
+        );
+        let second = inbound(
+            "inbound-2",
+            8443,
+            vec![user(
+                1,
+                json!({ "id": "11111111-1111-1111-1111-111111111111" }),
+            )],
+        );
+        let routes = [
+            route(1, None, 1_000_000),
+            route(1, Some("inbound-2"), 2_000_000),
+        ];
+        let value = parse(&render(&[&first, &second], &routes).unwrap());
+        assert_eq!(
+            value["inbounds"][1]["settings"]["clients"][0]["email"],
+            "sheed-1-1000000"
+        );
+        assert_eq!(
+            value["inbounds"][2]["settings"]["clients"][0]["email"],
+            "sheed-1-2000000"
+        );
+    }
+
+    #[test]
+    fn users_without_a_route_are_fail_closed() {
         let spec = inbound(
             "inbound-1",
             443,
-            vec![
-                user(
-                    1,
-                    json!({
-                        "id": "11111111-1111-1111-1111-111111111111",
-                        "email": "alice@example.test"
-                    }),
-                ),
-                user(
-                    2,
-                    json!({
-                        "id": "22222222-2222-2222-2222-222222222222",
-                        "email": "alice@example.test"
-                    }),
-                ),
-            ],
+            vec![user(
+                1,
+                json!({ "id": "11111111-1111-1111-1111-111111111111" }),
+            )],
         );
-        let error = render_config(&[&spec]).unwrap_err();
-        assert!(error.to_string().contains("repeats client email"));
+        let value = parse(&render(&[&spec], &[]).unwrap());
+        assert_eq!(value["inbounds"][1]["settings"]["clients"], json!([]));
     }
 
     #[test]
     fn duplicate_ports_and_tags_are_rejected() {
         let first = inbound("inbound-1", 443, Vec::new());
         let second = inbound("inbound-2", 443, Vec::new());
-        let error = render_config(&[&first, &second]).unwrap_err();
+        let error = render(&[&first, &second], &[]).unwrap_err();
         assert!(error.to_string().contains("share port 443"));
 
         let mut second = inbound("inbound-2", 8443, Vec::new());
         second.settings = json!({ "port": 8443, "tag": "vless-inbound-1" }).to_string();
-        let error = render_config(&[&first, &second]).unwrap_err();
+        let error = render(&[&first, &second], &[]).unwrap_err();
         assert!(error.to_string().contains("share tag"));
     }
 
@@ -285,11 +451,12 @@ mod tests {
                 user(2, json!({ "id": "11111111-1111-1111-1111-111111111111" })),
             ],
         );
-        let error = render_config(&[&spec]).unwrap_err();
+        let routes = [route(1, None, 1_000_000), route(2, None, 2_000_000)];
+        let error = render(&[&spec], &routes).unwrap_err();
         assert!(error.to_string().contains("repeat id"));
 
         let spec = inbound("inbound-1", 443, vec![user(1, json!({}))]);
-        let error = render_config(&[&spec]).unwrap_err();
+        let error = render(&[&spec], &[route(1, None, 1_000_000)]).unwrap_err();
         assert!(error.to_string().contains("need a non-empty id"));
     }
 
@@ -297,7 +464,7 @@ mod tests {
     fn non_vless_settings_are_rejected() {
         let mut spec = inbound("inbound-1", 443, Vec::new());
         spec.settings = json!({ "port": 443, "protocol": "vmess" }).to_string();
-        let error = render_config(&[&spec]).unwrap_err();
+        let error = render(&[&spec], &[]).unwrap_err();
         assert!(error.to_string().contains("protocol \"vless\""));
     }
 }
