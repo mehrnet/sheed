@@ -1,0 +1,431 @@
+#!/usr/bin/env python3
+"""Build a portable, offline sheed-node workstation bundle.
+
+The bundle contains sheed-node, static core binaries, an offline installer,
+systemd unit, and a config template. Core downloads happen on the build
+machine only; the resulting tar.gz has no network dependencies at install or
+runtime (apart from the panel connection itself).
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import hashlib
+import json
+import os
+import platform
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+PACKAGING = ROOT / "packaging"
+TARGETS = {
+    "linux-amd64": ("x86_64-unknown-linux-musl", "amd64"),
+    "linux-arm64": ("aarch64-unknown-linux-musl", "arm64"),
+}
+
+
+def log(message: str) -> None:
+    print(f"==> {message}", flush=True)
+
+
+def fail(message: str) -> "NoReturn":
+    print(f"error: {message}", file=sys.stderr)
+    raise SystemExit(1)
+
+
+def run(cmd: list[str], cwd: Path | None = None, env: dict[str, str] | None = None) -> None:
+    log(" ".join(str(part) for part in cmd))
+    subprocess.run(cmd, cwd=cwd, env=env, check=True)
+
+
+def sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def download(url: str, destination: Path) -> Path:
+    if destination.exists():
+        return destination
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    log(f"download {url}")
+    with urllib.request.urlopen(url, timeout=120) as response, destination.open("wb") as handle:
+        shutil.copyfileobj(response, handle)
+    return destination
+
+
+def release_checksums(base: str, tag: str, cache: Path) -> dict[str, str]:
+    url = f"{base}/{tag}/checksums.txt"
+    path = download(url, cache / tag / "checksums.txt")
+    checksums: dict[str, str] = {}
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        match = re.match(r"^([0-9a-fA-F]{64})\s+\*?(.+)$", line)
+        if match:
+            checksums[match.group(2).strip()] = match.group(1).lower()
+    return checksums
+
+
+def clone(repo: str, ref: str, destination: Path) -> Path:
+    if destination.exists():
+        return destination
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        run(["git", "clone", "--depth", "1", "--branch", ref, repo, str(destination)])
+    except subprocess.CalledProcessError:
+        shutil.rmtree(destination, ignore_errors=True)
+        run(["git", "clone", repo, str(destination)])
+        run(["git", "checkout", ref], cwd=destination)
+    return destination
+
+
+def git_version(repo_dir: Path) -> str:
+    return subprocess.check_output(
+        ["git", "rev-parse", "--short=12", "HEAD"], cwd=repo_dir, text=True
+    ).strip()
+
+
+def copy_executable(source: Path, destination: Path) -> None:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(source, destination)
+    destination.chmod(destination.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+
+def extract_release(
+    core_name: str,
+    core: dict,
+    arch: str,
+    base: str,
+    cache: Path,
+    bin_dir: Path,
+) -> dict:
+    tag = core["tag"]
+    asset = core["assets"][arch]
+    checksums = release_checksums(base, tag, cache)
+    expected = checksums.get(asset)
+    if not expected:
+        fail(f"checksums.txt for {tag} does not contain {asset}")
+    archive = download(f"{base}/{tag}/{asset}", cache / tag / asset)
+    actual = sha256(archive)
+    if actual != expected:
+        fail(f"checksum mismatch for {asset}: {actual} != {expected}")
+    with tempfile.TemporaryDirectory() as temp:
+        temp_dir = Path(temp)
+        with tarfile.open(archive, "r:gz") as tar:
+            tar.extractall(temp_dir, filter="data")
+        copied = []
+        for binary in core["binaries"]:
+            matches = [path for path in temp_dir.rglob(binary) if path.is_file()]
+            if not matches:
+                fail(f"{asset} does not contain {binary}")
+            copy_executable(matches[0], bin_dir / binary)
+            copied.append(binary)
+    return {
+        "kind": "release",
+        "version": core["version"],
+        "tag": tag,
+        "asset": asset,
+        "sha256": expected,
+        "binaries": copied,
+    }
+
+
+def core_dir_files(core: dict, core_dir: Path, bin_dir: Path) -> dict:
+    binaries = list(core.get("binaries", []))
+    if "binary" in core:
+        binaries.append(core["binary"])
+    if "install_as" in core:
+        binaries.append(core["install_as"])
+    copied = []
+    for binary in binaries:
+        source = core_dir / Path(binary).name
+        if not source.exists():
+            fail(f"core-dir is missing {source.name}")
+        copy_executable(source, bin_dir / Path(binary).name)
+        copied.append(Path(binary).name)
+    if "extra_files" in core:
+        for destination in core["extra_files"].values():
+            source = core_dir / Path(destination).name
+            if not source.exists():
+                fail(f"core-dir is missing {source.name}")
+            copy_executable(source, bin_dir / Path(destination).name)
+            copied.append(Path(destination).name)
+    return {
+        "kind": core["kind"],
+        "version": core.get("version", "prebuilt"),
+        "sha256": None,
+        "binaries": sorted(set(copied)),
+    }
+
+
+def build_git_make(core_name: str, core: dict, arch: str, cache: Path, bin_dir: Path) -> dict:
+    repo_dir = clone(core["repo"], core["ref"], cache / "src" / core_name)
+    version = git_version(repo_dir)
+    cc = os.environ.get(
+        "CC",
+        "musl-gcc" if arch == "amd64" else "aarch64-linux-musl-gcc",
+    )
+    env = os.environ.copy()
+    env["CC"] = cc
+    env.setdefault("LDFLAGS", "-static")
+    run(
+        [
+            "make",
+            "-C",
+            core["make_dir"],
+            core["make_target"],
+            f"CC={cc}",
+            "LDFLAGS=-static",
+        ],
+        cwd=repo_dir,
+        env=env,
+    )
+    binary = repo_dir / core["binary"]
+    copy_executable(binary, bin_dir / binary.name)
+    copied = [binary.name]
+    for source, destination in core.get("extra_files", {}).items():
+        copy_executable(repo_dir / source, bin_dir / destination)
+        copied.append(destination)
+    return {
+        "kind": "git-make",
+        "version": version,
+        "sha256": None,
+        "binaries": copied,
+    }
+
+
+def build_alpine_make(core_name: str, core: dict, arch: str, cache: Path, bin_dir: Path) -> dict:
+    repo_dir = clone(core["repo"], core["ref"], cache / "src" / core_name)
+    version = git_version(repo_dir)
+    platform = "linux/amd64" if arch == "amd64" else "linux/arm64"
+    packages = " ".join(core.get("packages", []))
+    script = (
+        f"apk add --no-cache {packages} >/dev/null && "
+        f"make -C {core['make_dir']} {core['make_target']} LDFLAGS=-static"
+    )
+    run(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "--platform",
+            platform,
+            "-v",
+            f"{repo_dir}:/src",
+            "-w",
+            "/src",
+            core["image"],
+            "sh",
+            "-c",
+            script,
+        ]
+    )
+    binary = repo_dir / core["binary"]
+    copy_executable(binary, bin_dir / binary.name)
+    copied = [binary.name]
+    for source, destination in core.get("extra_files", {}).items():
+        copy_executable(repo_dir / source, bin_dir / destination)
+        copied.append(destination)
+    return {
+        "kind": "alpine-make",
+        "version": version,
+        "sha256": None,
+        "binaries": copied,
+    }
+
+
+def build_go_git(core_name: str, core: dict, arch: str, cache: Path, bin_dir: Path) -> dict:
+    repo_dir = clone(core["repo"], core["ref"], cache / "src" / core_name)
+    version = git_version(repo_dir)
+    env = os.environ.copy()
+    env.update(
+        {
+            "GOOS": "linux",
+            "GOARCH": arch,
+            "CGO_ENABLED": "0",
+        }
+    )
+    run(["make"], cwd=repo_dir, env=env)
+    binary = repo_dir / core["binary"]
+    copy_executable(binary, bin_dir / binary.name)
+    return {
+        "kind": "go-git",
+        "version": version,
+        "sha256": None,
+        "binaries": [binary.name],
+    }
+
+
+def build_git_cargo(
+    core_name: str,
+    core: dict,
+    rust_target: str,
+    cache: Path,
+    bin_dir: Path,
+) -> dict:
+    repo_dir = clone(core["repo"], core["ref"], cache / "src" / core_name)
+    version = git_version(repo_dir)
+    target_dir = cache / "target" / core_name
+    run(
+        [
+            "cargo",
+            "build",
+            "--release",
+            "--target",
+            rust_target,
+            "--target-dir",
+            str(target_dir),
+        ],
+        cwd=repo_dir,
+    )
+    binary = target_dir / rust_target / "release" / core["binary"]
+    install_as = core.get("install_as", core["binary"])
+    copy_executable(binary, bin_dir / install_as)
+    return {
+        "kind": "git-cargo",
+        "version": version,
+        "sha256": None,
+        "binaries": [install_as],
+    }
+
+
+def detect_target() -> str:
+    machine = platform.machine().lower()
+    if machine in {"x86_64", "amd64"}:
+        return "linux-amd64"
+    if machine in {"aarch64", "arm64"}:
+        return "linux-arm64"
+    fail(f"unsupported host architecture {machine}")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--target", default=detect_target(), choices=sorted(TARGETS))
+    parser.add_argument("--version", default="0.1.0")
+    parser.add_argument("--out-dir", default=str(ROOT / "dist"))
+    parser.add_argument("--cores", default="all")
+    parser.add_argument("--node-bin", type=Path)
+    parser.add_argument("--skip-node-build", action="store_true")
+    parser.add_argument("--core-dir", type=Path, help="prebuilt binaries, no downloads")
+    parser.add_argument("--cache", type=Path, default=ROOT / "build" / "core-cache")
+    parser.add_argument(
+        "--allow-pending",
+        action="store_true",
+        help="continue when a selected core is marked pending",
+    )
+    args = parser.parse_args()
+
+    manifest = json.loads((PACKAGING / "cores.json").read_text())
+    rust_target, arch = TARGETS[args.target]
+    cores = manifest["cores"]
+    if args.cores == "all":
+        selected = [name for name, core in cores.items() if core.get("status") == "ready"]
+        pending = [name for name, core in cores.items() if core.get("status") != "ready"]
+        if pending:
+            message = f"pending cores not bundled: {', '.join(pending)}"
+            if not args.allow_pending:
+                log(f"warning: {message} (use --allow-pending to silence)")
+    else:
+        selected = [name.strip() for name in args.cores.split(",") if name.strip()]
+        for name in selected:
+            if name not in cores:
+                fail(f"unknown core {name}")
+
+    bundle_name = f"sheed-node-{args.version}-{args.target}"
+    bundle = Path(args.out_dir) / bundle_name
+    if bundle.exists():
+        shutil.rmtree(bundle)
+    bin_dir = bundle / "bin"
+    bin_dir.mkdir(parents=True)
+
+    if not args.skip_node_build:
+        run(
+            [
+                "cargo",
+                "build",
+                "--release",
+                "-p",
+                "sheed-node",
+                "--target",
+                rust_target,
+            ],
+            cwd=ROOT,
+        )
+        node_bin = ROOT / "target" / rust_target / "release" / "sheed-node"
+        copy_executable(node_bin, bin_dir / "sheed-node")
+    elif args.node_bin:
+        copy_executable(args.node_bin, bin_dir / "sheed-node")
+    else:
+        fail("--skip-node-build requires --node-bin")
+
+    core_manifest: dict[str, dict] = {}
+    for name in selected:
+        core = cores[name]
+        if core.get("status") != "ready":
+            message = core.get("note", "core is not ready")
+            if args.allow_pending:
+                log(f"skipping pending core {name}: {message}")
+                continue
+            fail(f"core {name} is pending: {message}")
+        log(f"bundling core {name}")
+        if args.core_dir:
+            info = core_dir_files(core, args.core_dir, bin_dir)
+        elif core["kind"] == "release":
+            info = extract_release(name, core, arch, manifest["static_builds"], args.cache, bin_dir)
+        elif core["kind"] == "git-make":
+            info = build_git_make(name, core, arch, args.cache, bin_dir)
+        elif core["kind"] == "alpine-make":
+            info = build_alpine_make(name, core, arch, args.cache, bin_dir)
+        elif core["kind"] == "go-git":
+            info = build_go_git(name, core, arch, args.cache, bin_dir)
+        elif core["kind"] == "git-cargo":
+            info = build_git_cargo(name, core, rust_target, args.cache, bin_dir)
+        else:
+            fail(f"unsupported core kind {core['kind']}")
+        core_manifest[name] = info
+
+    shutil.copytree(PACKAGING / "node", bundle, dirs_exist_ok=True)
+    (bundle / "share").mkdir(exist_ok=True)
+    metadata = {
+        "schema": 1,
+        "bundle": bundle_name,
+        "version": args.version,
+        "target": args.target,
+        "rust_target": rust_target,
+        "built_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+        "cores": core_manifest,
+        "pending_cores": {
+            name: core.get("note", "") for name, core in cores.items() if core.get("status") != "ready"
+        },
+    }
+    (bundle / "manifest.json").write_text(json.dumps(metadata, indent=2) + "\n")
+    (bundle / "etc" / "sheed-node.toml").chmod(0o644)
+
+    checksums = []
+    for path in sorted(bundle.rglob("*")):
+        if path.is_file() and path.name != "SHA256SUMS":
+            checksums.append(f"{sha256(path)}  {path.relative_to(bundle)}")
+    (bundle / "SHA256SUMS").write_text("\n".join(checksums) + "\n")
+
+    archive = Path(args.out_dir) / f"{bundle_name}.tar.gz"
+    log(f"creating {archive}")
+    with tarfile.open(archive, "w:gz") as tar:
+        tar.add(bundle, arcname=bundle_name)
+    log(f"bundle ready: {archive}")
+
+
+if __name__ == "__main__":
+    main()

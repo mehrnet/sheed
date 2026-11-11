@@ -1,0 +1,36 @@
+[node]
+name = "node-1"
+# id and token_file are written by `sheed-node init` / a prepared node directory.
+token_file = "secrets/node.token"
+report_interval_ms = 10000
+heartbeat_interval_ms = 30000
+
+[panel]
+control = "tls://panel.example:54331"
+server_name = "panel.example"
+ca = "certs/ca.crt"
+cert = "certs/node.crt"
+key = "certs/node.key"
+
+[paths]
+state = "state"
+data = "data"
+logs = "logs"
+secrets = "secrets"
+certs = "certs"
+
+[data_plane]
+# none = control-only, wireguard = WireGuard inbounds, xray = VLESS inbounds.
+# The portable bundle ships every core binary; this value selects the local
+# data-plane executor for this node.
+kind = "wireguard"
+desired_state = "state/desired-state.json"
+wireguard_config = "state/wireguard.conf"
+xray_config = "state/xray.json"
+xray_api = "127.0.0.1:10085"
+xray_binary = "xray"
+xray_args = ["run", "-c"]
+# WireGuard: wg-quick/wg. Xray: supervised process. Requires CAP_NET_ADMIN.
+apply = false
+# Install fwmark rules, outbound tables, blackhole routes, and nftables maps.
+kernel_routing = false

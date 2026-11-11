@@ -137,6 +137,19 @@ an inbound, authenticate a subscription, mark its traffic, and be updated per-us
 
 ---
 
+## Packaging and offline node bundles
+
+- [x] Reproducible node bundle builder for Linux amd64/arm64.
+- [x] Bundle static `sheed-node` and ready core binaries.
+- [x] Verify `mehrnet/static-builds` assets against their published checksums.
+- [x] Offline installer, systemd unit, config template, and bundle checksums.
+- [x] CI workflow for amd64/arm64 bundles and tagged release assets.
+- [x] Bundle xray, OpenVPN, WireGuard tools/daemon, AmneziaWG tools/daemon, and halfmt.
+- [ ] Pin source-built cores to exact commits instead of branches.
+- [ ] Add a static L2TP/IPsec userland build recipe; document host kernel-module requirements.
+- [ ] Optionally bundle static `ip`, `nft`, and `conntrack` utilities for fully dependency-free kernel routing.
+- [ ] Bundle signing and signed checksums.
+
 ## Phase 5 — product and enforcement flows
 
 - [ ] Product tiers: e.g. WireGuard-only B-tier outbounds vs full inbound set with one premium location.

@@ -1,0 +1,70 @@
+name: node-bundle
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "node-v*"
+
+permissions:
+  contents: write
+
+jobs:
+  bundle:
+    name: node bundle (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-amd64
+            runner: ubuntu-24.04
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target == 'linux-amd64' && 'x86_64-unknown-linux-musl' || 'aarch64-unknown-linux-musl' }}
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+
+      - name: Install static build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools pkg-config
+
+      - name: Build bundle
+        run: |
+          VERSION="${GITHUB_REF_NAME#node-v}"
+          if [ "$VERSION" = "$GITHUB_REF_NAME" ] || [ -z "$VERSION" ]; then
+            VERSION="0.1.0"
+          fi
+          python3 scripts/build-node-bundle.py \
+            --target "${{ matrix.target }}" \
+            --version "$VERSION" \
+            --cores all \
+            --allow-pending \
+            --out-dir dist
+
+      - name: Verify bundle
+        run: |
+          cd dist/sheed-node-*-"${{ matrix.target }}"
+          sha256sum -c SHA256SUMS
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sheed-node-${{ matrix.target }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+      - name: Publish release assets
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.tar.gz

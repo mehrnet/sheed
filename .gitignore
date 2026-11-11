@@ -3,3 +3,5 @@ Cargo.lock.orig
 *.swp
 /backups
 *.dump
+/dist
+/build
