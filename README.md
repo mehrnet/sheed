@@ -72,8 +72,9 @@ the next decision boundary.
   master journal, and persists generation-tagged last-good desired state. The
   panel owns data-plane inbounds and per-subscription credentials, and pushes
   a generation-tagged desired inbound set to assigned nodes. The node renders
-  WireGuard configs and Xray/VLESS configs from panel inbounds, and optionally
-  applies WireGuard with `wg-quick`/`wg syncconf`. With kernel routing enabled,
+  WireGuard configs and Xray/VLESS configs from panel inbounds. WireGuard is
+  applied with `wg-quick`/`wg`; Xray is supervised and hot-updated through its
+  local API. With kernel routing enabled,
   it installs targeted fwmark rules, outbound tables, blackhole routes, and
   tunnel source-IP maps. Sampling native counters and supervised core processes
   are the next node layer.

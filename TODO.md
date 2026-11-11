@@ -108,10 +108,10 @@ that user's traffic; no other user's session, core process, or kernel rule is re
 ### Xray / VLESS
 - [x] Keep Xray as ingress-only; no geoip/domain routing.
 - [x] Generate one marked outbound per subscription route.
-- [ ] Use the Xray API for hot user/outbound/rule changes; no full restarts for user changes.
+- [x] Use the Xray API for hot user/outbound/rule changes; no full restarts for user changes.
 - [x] Pass through XHTTP/REALITY/TLS stream settings.
 - [ ] Validate XHTTP-specific fields and add a UI preset.
-- [ ] Map quota/secret changes to blackhole or user removal without touching other users.
+- [x] Map quota/secret changes to blackhole or user removal without touching other users.
 - [x] Spike: confirm the minimum Xray version and API surface for rules/outbounds/users.
 
 ### OpenVPN

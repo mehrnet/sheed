@@ -12,14 +12,39 @@ use anyhow::{Context, Result, bail};
 use serde_json::{Map, Value, json};
 use sheed_control::{InboundSpec, PolicyRoute};
 
+#[derive(Clone)]
+pub struct RenderedInbound {
+    pub tag: String,
+    pub config: Value,
+    pub clients: BTreeMap<String, Value>,
+}
+
+#[derive(Clone)]
+pub struct RenderedXray {
+    pub config: String,
+    pub signature: String,
+    pub inbounds: Vec<RenderedInbound>,
+    pub outbounds: BTreeMap<String, Value>,
+    pub rules: Vec<Value>,
+}
+
 pub fn render_config(
     inbounds: &[&InboundSpec],
     routes: &[PolicyRoute],
     api: &str,
 ) -> Result<String> {
+    Ok(render(inbounds, routes, api)?.config)
+}
+
+pub fn render(
+    inbounds: &[&InboundSpec],
+    routes: &[PolicyRoute],
+    api: &str,
+) -> Result<RenderedXray> {
     let mut ports = BTreeSet::new();
     let mut tags = BTreeSet::new();
     let mut rendered = Vec::with_capacity(inbounds.len());
+    let mut signature_parts = Vec::with_capacity(inbounds.len());
     let mut default_marks = BTreeMap::new();
     let mut specific_marks = BTreeMap::new();
     let mut route_marks = BTreeSet::new();
@@ -43,6 +68,13 @@ pub fn render_config(
     let mut emails_by_mark: BTreeMap<u64, BTreeSet<String>> = BTreeMap::new();
 
     for inbound in inbounds {
+        signature_parts.push(json!({
+            "id": inbound.id,
+            "name": inbound.name,
+            "protocol": inbound.protocol,
+            "enabled": inbound.enabled,
+            "settings": inbound.settings,
+        }));
         let mut value: Value = serde_json::from_str(&inbound.settings).with_context(|| {
             format!(
                 "parsing VLESS settings for inbound {} ({})",
@@ -115,35 +147,47 @@ pub fn render_config(
         } else {
             Vec::new()
         };
+        let clients_map = clients
+            .iter()
+            .filter_map(|client| {
+                client
+                    .get("email")
+                    .and_then(Value::as_str)
+                    .map(|email| (email.to_owned(), client.clone()))
+            })
+            .collect();
         inner.insert("clients".into(), Value::Array(clients));
 
-        rendered.push(value);
+        rendered.push(RenderedInbound {
+            tag: tag.clone(),
+            config: value,
+            clients: clients_map,
+        });
     }
 
     let (api_listen, api_port) = split_api(api)?;
-    let mut api_inbound = json!({
+    let api_inbound = json!({
         "tag": "api",
         "listen": api_listen,
         "port": api_port,
         "protocol": "dokodemo-door",
         "settings": { "address": "127.0.0.1" }
     });
-    api_inbound
-        .as_object_mut()
-        .expect("api inbound object")
-        .insert("tag".into(), json!("api"));
     let outbounds = route_marks
         .iter()
         .map(|mark| {
-            json!({
-                "tag": route_tag(*mark),
-                "protocol": "freedom",
-                "streamSettings": {
-                    "sockopt": { "mark": *mark }
-                }
-            })
+            (
+                route_tag(*mark),
+                json!({
+                    "tag": route_tag(*mark),
+                    "protocol": "freedom",
+                    "streamSettings": {
+                        "sockopt": { "mark": *mark }
+                    }
+                }),
+            )
         })
-        .collect::<Vec<_>>();
+        .collect::<BTreeMap<_, _>>();
     let mut rules = vec![json!({
         "type": "field",
         "inboundTag": ["api"],
@@ -169,13 +213,21 @@ pub fn render_config(
                 "0": { "statsUserUplink": true, "statsUserDownlink": true }
             }
         },
-        "inbounds": std::iter::once(api_inbound).chain(rendered).collect::<Vec<_>>(),
-        "outbounds": outbounds,
+        "inbounds": std::iter::once(api_inbound)
+            .chain(rendered.iter().map(|inbound| inbound.config.clone()))
+            .collect::<Vec<_>>(),
+        "outbounds": outbounds.values().cloned().collect::<Vec<_>>(),
         "routing": { "rules": rules }
     });
-    let mut out = serde_json::to_string_pretty(&config).context("encoding Xray config")?;
-    out.push('\n');
-    Ok(out)
+    let mut encoded = serde_json::to_string_pretty(&config).context("encoding Xray config")?;
+    encoded.push('\n');
+    Ok(RenderedXray {
+        config: encoded,
+        signature: serde_json::to_string(&signature_parts).context("encoding Xray signature")?,
+        inbounds: rendered,
+        outbounds,
+        rules,
+    })
 }
 
 fn route_tag(mark: u64) -> String {

@@ -126,6 +126,10 @@ pub struct DataPlaneSection {
     pub xray_config: String,
     /// Local Xray API endpoint used for hot updates.
     pub xray_api: String,
+    /// Xray binary used when `apply = true`.
+    pub xray_binary: String,
+    /// Arguments before the generated config path.
+    pub xray_args: Vec<String>,
     /// Deprecated: peer lists are panel-owned. Accepted so existing node
     /// configs keep parsing, but ignored.
     #[serde(default, skip_serializing, rename = "wireguard_peers")]
@@ -148,6 +152,8 @@ impl Default for DataPlaneSection {
             wireguard_config: "state/wireguard.conf".to_owned(),
             xray_config: "state/xray.json".to_owned(),
             xray_api: "127.0.0.1:10085".to_owned(),
+            xray_binary: "xray".to_owned(),
+            xray_args: vec!["run".to_owned(), "-c".to_owned()],
             legacy_wireguard_peers: None,
             apply: false,
             kernel_routing: false,

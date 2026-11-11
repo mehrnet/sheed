@@ -88,9 +88,10 @@ desired_state = "state/desired-state.json"
 wireguard_config = "state/wireguard.conf"
 xray_config = "state/xray.json"
 xray_api = "127.0.0.1:10085"
-# Bring up/refresh the WireGuard interface with wg-quick/wg. Requires root or
-# CAP_NET_ADMIN. Leave false when another supervisor applies the file.
-# The Xray config is written for an external supervisor in this version.
+xray_binary = "xray"
+xray_args = ["run", "-c"]
+# Apply the projected data plane. WireGuard uses wg-quick/wg and requires root
+# or CAP_NET_ADMIN. Xray starts and supervises xray with xray_binary/xray_args.
 apply = false
 # Install fwmark rules, outbound tables, blackhole routes, and the nftables
 # source-IP map. Requires root or CAP_NET_ADMIN.
@@ -307,13 +308,20 @@ The generated config is ingress-only:
   single API dispatch rule required to reach it.
 
 There is no domain, IP, or geoip routing. The kernel maps each mark to the
-selected outbound table or blackhole. The API is the hook for hot user,
-outbound, and rule updates without restarting Xray.
+selected outbound table or blackhole.
+
+When `apply = true`, the node starts `xray_binary` with `xray_args` followed by
+the generated config path and captures its output in `state/xray.log`.
+Inbound listener/settings changes restart Xray. User, outbound, and routing-rule
+changes are applied through the Xray API without a restart; if an API update
+fails, the node falls back to a restart with the new config. Credential
+rotation removes and re-adds only that user, and quota/route changes update
+kernel marks without touching Xray.
 
 The panel validates VLESS settings at import time: `port` is required, every
-user needs a non-empty `id`, and `flow` must be a string when present. The
-rendered config is not started by the node yet; run it with an external
-supervisor such as systemd or a process manager.
+user needs a non-empty `id`, and `flow` must be a string when present. With
+`apply = true` the node owns the Xray process; with `apply = false` the config
+is written for an external supervisor.
 
 ## 5. Connection and reconnection
 

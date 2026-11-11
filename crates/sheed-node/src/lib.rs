@@ -14,6 +14,7 @@ pub mod process;
 pub mod runtime;
 pub mod wireguard_apply;
 pub mod xray;
+pub mod xray_api;
 
 pub use config::{Config, NodeInstance};
 pub use init::{InitOptions, InitReport, init};

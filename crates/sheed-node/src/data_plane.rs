@@ -18,8 +18,10 @@ use sheed_control::node::ThrottleSink;
 use sheed_control::{InboundSet, InboundSpec, NodePolicy, PolicyRoute};
 
 use crate::config::{DataPlaneKind, NodeInstance};
+use crate::process::{ProcessSpec, ProcessSupervisor};
 use crate::wireguard_apply::WireGuardApplier;
-use crate::xray;
+use crate::xray::{self, RenderedXray};
+use crate::xray_api::{self, XrayApi};
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
@@ -89,6 +91,13 @@ struct Assignment {
     enabled: bool,
 }
 
+struct ProjectionPaths {
+    desired_state: PathBuf,
+    wireguard_config: PathBuf,
+    xray_config: PathBuf,
+    xray_workdir: PathBuf,
+}
+
 /// Builds and persists the node's desired data-plane state.
 pub struct Projection {
     node_id: String,
@@ -104,7 +113,9 @@ pub struct Projection {
     last_good: Option<DesiredState>,
     applier: Option<WireGuardApplier>,
     last_wireguard_config: Option<String>,
-    last_xray_config: Option<String>,
+    xray_process: Option<ProcessSupervisor>,
+    xray_api_client: Option<XrayApi>,
+    last_xray: Option<RenderedXray>,
 }
 
 impl Projection {
@@ -114,10 +125,15 @@ impl Projection {
         Self::with_paths(
             node_id,
             instance.config.data_plane.kind,
-            instance.desired_state_path(),
-            instance.wireguard_config_path(),
-            instance.xray_config_path(),
+            ProjectionPaths {
+                desired_state: instance.desired_state_path(),
+                wireguard_config: instance.wireguard_config_path(),
+                xray_config: instance.xray_config_path(),
+                xray_workdir: instance.root.clone(),
+            },
             instance.config.data_plane.xray_api.clone(),
+            instance.config.data_plane.xray_binary.clone(),
+            instance.config.data_plane.xray_args.clone(),
             instance.config.data_plane.apply,
         )
     }
@@ -125,15 +141,21 @@ impl Projection {
     fn with_paths(
         node_id: sheed_id::Id,
         kind: DataPlaneKind,
-        desired_state_path: PathBuf,
-        wireguard_config_path: PathBuf,
-        xray_config_path: PathBuf,
+        paths: ProjectionPaths,
         xray_api: String,
+        xray_binary: String,
+        xray_args: Vec<String>,
         apply: bool,
     ) -> Result<Option<Self>> {
         if kind == DataPlaneKind::None {
             return Ok(None);
         }
+        let ProjectionPaths {
+            desired_state: desired_state_path,
+            wireguard_config: wireguard_config_path,
+            xray_config: xray_config_path,
+            xray_workdir,
+        } = paths;
         let last_good = match read_last_good(&desired_state_path) {
             Ok(Some(state)) if state.node_id == node_id.to_string() => Some(state),
             Ok(Some(state)) => {
@@ -158,6 +180,31 @@ impl Projection {
         } else {
             None
         };
+        let xray_process = if apply && kind == DataPlaneKind::Xray {
+            let mut spec = ProcessSpec::new(
+                "xray",
+                xray_binary.clone(),
+                xray_config_path.with_file_name("xray.log"),
+            );
+            spec.args = xray_args.clone();
+            spec.args.push(xray_config_path.display().to_string());
+            spec.workdir = Some(xray_workdir.clone());
+            Some(ProcessSupervisor::new(spec))
+        } else {
+            None
+        };
+        let xray_api_client = if apply && kind == DataPlaneKind::Xray {
+            Some(XrayApi::new(
+                xray_binary.clone(),
+                xray_api.clone(),
+                xray_config_path
+                    .parent()
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|| PathBuf::from(".")),
+            ))
+        } else {
+            None
+        };
         let mut projection = Self {
             node_id: node_id.to_string(),
             kind,
@@ -172,7 +219,9 @@ impl Projection {
             last_good,
             applier,
             last_wireguard_config: None,
-            last_xray_config: None,
+            xray_process,
+            xray_api_client,
+            last_xray: None,
         };
         if let Some(state) = projection.last_good.clone()
             && projection.applier.is_some()
@@ -222,6 +271,23 @@ impl Projection {
             fs::remove_file(&projection.xray_config_path).with_context(|| {
                 format!("removing stale {}", projection.xray_config_path.display())
             })?;
+            if let Some(process) = &mut projection.xray_process {
+                process.stop()?;
+            }
+        }
+        if kind == DataPlaneKind::Xray
+            && apply
+            && projection.last_good.as_ref().is_some_and(|state| {
+                state.inbounds_received
+                    && state
+                        .inbounds
+                        .iter()
+                        .any(|inbound| inbound.protocol == "vless")
+            })
+            && projection.xray_config_path.exists()
+            && let Some(process) = &mut projection.xray_process
+        {
+            process.start()?;
         }
         Ok(Some(projection))
     }
@@ -359,18 +425,59 @@ impl Projection {
             .filter(|inbound| inbound.protocol == "vless")
             .collect::<Vec<_>>();
         if inbounds.is_empty() {
+            if let Some(process) = &mut self.xray_process {
+                process.stop()?;
+            }
             if self.xray_config_path.exists() {
                 fs::remove_file(&self.xray_config_path)
                     .with_context(|| format!("removing {}", self.xray_config_path.display()))?;
             }
-            self.last_xray_config = None;
+            self.last_xray = None;
             return Ok(());
         }
-        let config = xray::render_config(&inbounds, &self.routes, &self.xray_api)?;
-        if self.last_xray_config.as_deref() != Some(config.as_str()) {
-            write_atomic(&self.xray_config_path, config.as_bytes(), true)?;
-            self.last_xray_config = Some(config);
+        let next = xray::render(&inbounds, &self.routes, &self.xray_api)?;
+        let previous = self.last_xray.clone();
+        if let Some(process) = &mut self.xray_process {
+            if !process.is_running() {
+                write_atomic(&self.xray_config_path, next.config.as_bytes(), true)?;
+                process.start()?;
+                self.last_xray = Some(next);
+                return Ok(());
+            }
+            if previous
+                .as_ref()
+                .is_some_and(|old| old.signature == next.signature)
+            {
+                let ops = previous
+                    .as_ref()
+                    .map(|old| xray_api::plan(old, &next))
+                    .unwrap_or_default();
+                if ops.is_empty() && previous.as_ref().map(|old| &old.config) == Some(&next.config)
+                {
+                    self.last_xray = Some(next);
+                    return Ok(());
+                }
+                write_atomic(&self.xray_config_path, next.config.as_bytes(), true)?;
+                if let Some(api) = &mut self.xray_api_client
+                    && let Err(error) = api.apply(&ops)
+                {
+                    eprintln!(
+                        "Xray API update failed: {error:#}; restarting Xray with the new config"
+                    );
+                    process.restart()?;
+                }
+                self.last_xray = Some(next);
+                return Ok(());
+            }
+            write_atomic(&self.xray_config_path, next.config.as_bytes(), true)?;
+            process.restart()?;
+            self.last_xray = Some(next);
+            return Ok(());
         }
+        if previous.as_ref().map(|old| &old.config) != Some(&next.config) {
+            write_atomic(&self.xray_config_path, next.config.as_bytes(), true)?;
+        }
+        self.last_xray = Some(next);
         Ok(())
     }
 }
@@ -609,10 +716,15 @@ mod tests {
         Projection::with_paths(
             node_id,
             DataPlaneKind::Wireguard,
-            dir.join("state/desired-state.json"),
-            dir.join("state/wireguard.conf"),
-            dir.join("state/xray.json"),
+            ProjectionPaths {
+                desired_state: dir.join("state/desired-state.json"),
+                wireguard_config: dir.join("state/wireguard.conf"),
+                xray_config: dir.join("state/xray.json"),
+                xray_workdir: dir.to_path_buf(),
+            },
             "127.0.0.1:10085".into(),
+            "xray".into(),
+            vec!["run".into(), "-c".into()],
             false,
         )
         .unwrap()
@@ -625,10 +737,15 @@ mod tests {
         let projection = Projection::with_paths(
             sheed_id::new(),
             DataPlaneKind::None,
-            dir.path().join("state/desired-state.json"),
-            dir.path().join("state/wireguard.conf"),
-            dir.path().join("state/xray.json"),
+            ProjectionPaths {
+                desired_state: dir.path().join("state/desired-state.json"),
+                wireguard_config: dir.path().join("state/wireguard.conf"),
+                xray_config: dir.path().join("state/xray.json"),
+                xray_workdir: dir.path().to_path_buf(),
+            },
             "127.0.0.1:10085".into(),
+            "xray".into(),
+            vec!["run".into(), "-c".into()],
             false,
         )
         .unwrap();
@@ -770,10 +887,15 @@ mod tests {
         Projection::with_paths(
             node_id,
             DataPlaneKind::Xray,
-            dir.join("state/desired-state.json"),
-            dir.join("state/wireguard.conf"),
-            dir.join("state/xray.json"),
+            ProjectionPaths {
+                desired_state: dir.join("state/desired-state.json"),
+                wireguard_config: dir.join("state/wireguard.conf"),
+                xray_config: dir.join("state/xray.json"),
+                xray_workdir: dir.to_path_buf(),
+            },
             "127.0.0.1:10085".into(),
+            "xray".into(),
+            vec!["run".into(), "-c".into()],
             false,
         )
         .unwrap()

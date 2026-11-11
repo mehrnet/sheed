@@ -246,6 +246,8 @@ fn print_config(instance: &NodeInstance, json: bool) -> Result<()> {
         "desired_state": instance.desired_state_path().display().to_string(),
         "wireguard_config": instance.wireguard_config_path().display().to_string(),
         "xray_config": instance.xray_config_path().display().to_string(),
+        "xray_api": instance.config.data_plane.xray_api.clone(),
+        "xray_binary": instance.config.data_plane.xray_binary.clone(),
     });
     if json {
         println!("{}", serde_json::to_string_pretty(&values)?);
@@ -265,8 +267,15 @@ fn print_config(instance: &NodeInstance, json: bool) -> Result<()> {
         println!("data:        {}", instance.data_dir().display());
         println!("logs:        {}", instance.log_dir().display());
         println!("data plane:  {}", instance.config.data_plane.kind.as_str());
-        if instance.config.data_plane.kind == sheed_node::config::DataPlaneKind::Wireguard {
-            println!("wg apply:    {}", instance.config.data_plane.apply);
+        match instance.config.data_plane.kind {
+            sheed_node::config::DataPlaneKind::Wireguard => {
+                println!("wg apply:    {}", instance.config.data_plane.apply)
+            }
+            sheed_node::config::DataPlaneKind::Xray => {
+                println!("xray apply:  {}", instance.config.data_plane.apply);
+                println!("xray api:    {}", instance.config.data_plane.xray_api);
+            }
+            sheed_node::config::DataPlaneKind::None => {}
         }
         println!(
             "kernel route: {}",
