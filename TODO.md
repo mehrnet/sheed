@@ -100,10 +100,10 @@ that user's traffic; no other user's session, core process, or kernel rule is re
 - [x] Tests for per-user isolation and teardown.
 
 ### AmneziaWG
-- [ ] Add `amneziawg` core kind and obfuscation settings.
-- [ ] Support kernel `awg`/`awg-quick` and userspace `amneziawg-go`.
-- [ ] Reuse WireGuard peer/mark logic.
-- [ ] Tests for config rendering and apply commands.
+- [x] Add `amneziawg` core kind and obfuscation settings.
+- [x] Support kernel `awg`/`awg-quick` and userspace `amneziawg-go`.
+- [x] Reuse WireGuard peer/mark logic.
+- [x] Tests for config rendering and apply commands.
 
 ### Xray / VLESS
 - [x] Keep Xray as ingress-only; no geoip/domain routing.

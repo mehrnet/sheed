@@ -19,7 +19,7 @@ use sheed_control::{InboundSet, InboundSpec, NodePolicy, PolicyRoute};
 
 use crate::config::{DataPlaneKind, NodeInstance};
 use crate::process::{ProcessSpec, ProcessSupervisor};
-use crate::wireguard_apply::WireGuardApplier;
+use crate::wireguard_apply::{WireGuardApplier, WireGuardTools};
 use crate::xray::{self, RenderedXray};
 use crate::xray_api::{self, XrayApi};
 
@@ -38,6 +38,36 @@ struct WireGuardInterface {
     dns: Option<String>,
     post_up: Option<String>,
     post_down: Option<String>,
+    #[serde(alias = "Jc")]
+    jc: Option<serde_json::Value>,
+    #[serde(alias = "Jmin")]
+    jmin: Option<serde_json::Value>,
+    #[serde(alias = "Jmax")]
+    jmax: Option<serde_json::Value>,
+    #[serde(alias = "S1")]
+    s1: Option<serde_json::Value>,
+    #[serde(alias = "S2")]
+    s2: Option<serde_json::Value>,
+    #[serde(alias = "H1")]
+    h1: Option<serde_json::Value>,
+    #[serde(alias = "H2")]
+    h2: Option<serde_json::Value>,
+    #[serde(alias = "H3")]
+    h3: Option<serde_json::Value>,
+    #[serde(alias = "H4")]
+    h4: Option<serde_json::Value>,
+}
+
+fn render_interface_value(out: &mut String, label: &str, value: &serde_json::Value) -> Result<()> {
+    match value {
+        serde_json::Value::Number(number) => out.push_str(&format!("{label} = {number}\n")),
+        serde_json::Value::String(value) => {
+            validate_no_newlines(label, value)?;
+            out.push_str(&format!("{label} = {value}\n"));
+        }
+        _ => bail!("AmneziaWG {label} must be a number or string"),
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -94,6 +124,7 @@ struct Assignment {
 struct ProjectionPaths {
     desired_state: PathBuf,
     wireguard_config: PathBuf,
+    amneziawg_config: PathBuf,
     xray_config: PathBuf,
     xray_workdir: PathBuf,
 }
@@ -104,6 +135,7 @@ pub struct Projection {
     kind: DataPlaneKind,
     desired_state_path: PathBuf,
     wireguard_config_path: PathBuf,
+    amneziawg_config_path: PathBuf,
     xray_config_path: PathBuf,
     xray_api: String,
     routes: Vec<PolicyRoute>,
@@ -113,6 +145,8 @@ pub struct Projection {
     last_good: Option<DesiredState>,
     applier: Option<WireGuardApplier>,
     last_wireguard_config: Option<String>,
+    amneziawg_applier: Option<WireGuardApplier>,
+    last_amneziawg_config: Option<String>,
     xray_process: Option<ProcessSupervisor>,
     xray_api_client: Option<XrayApi>,
     last_xray: Option<RenderedXray>,
@@ -128,6 +162,7 @@ impl Projection {
             ProjectionPaths {
                 desired_state: instance.desired_state_path(),
                 wireguard_config: instance.wireguard_config_path(),
+                amneziawg_config: instance.amneziawg_config_path(),
                 xray_config: instance.xray_config_path(),
                 xray_workdir: instance.root.clone(),
             },
@@ -153,6 +188,7 @@ impl Projection {
         let ProjectionPaths {
             desired_state: desired_state_path,
             wireguard_config: wireguard_config_path,
+            amneziawg_config: amneziawg_config_path,
             xray_config: xray_config_path,
             xray_workdir,
         } = paths;
@@ -177,6 +213,14 @@ impl Projection {
         let generation = last_good.as_ref().map_or(0, |state| state.generation);
         let applier = if apply && kind == DataPlaneKind::Wireguard {
             Some(WireGuardApplier::for_config(&wireguard_config_path)?)
+        } else {
+            None
+        };
+        let amneziawg_applier = if apply && kind == DataPlaneKind::Amneziawg {
+            Some(WireGuardApplier::for_config_with_tools(
+                &amneziawg_config_path,
+                WireGuardTools::AmneziaWg,
+            )?)
         } else {
             None
         };
@@ -210,6 +254,7 @@ impl Projection {
             kind,
             desired_state_path,
             wireguard_config_path,
+            amneziawg_config_path,
             xray_config_path,
             xray_api,
             routes: Vec::new(),
@@ -219,6 +264,8 @@ impl Projection {
             last_good,
             applier,
             last_wireguard_config: None,
+            amneziawg_applier,
+            last_amneziawg_config: None,
             xray_process,
             xray_api_client,
             last_xray: None,
@@ -253,6 +300,42 @@ impl Projection {
                         }
                         Err(error) => eprintln!(
                             "could not apply last-good WireGuard config {}: {error:#}",
+                            path.display()
+                        ),
+                    }
+                }
+            }
+        }
+        if let Some(state) = projection.last_good.clone()
+            && projection.amneziawg_applier.is_some()
+        {
+            if state.inbounds_received && state.inbounds.is_empty() {
+                if projection.amneziawg_config_path.exists() {
+                    let path = projection.amneziawg_config_path.clone();
+                    if let Some(applier) = projection.amneziawg_applier.as_mut() {
+                        match applier.down(&path) {
+                            Ok(()) => eprintln!("removed last-good AmneziaWG interface"),
+                            Err(error) => eprintln!(
+                                "could not remove last-good AmneziaWG interface {}: {error:#}",
+                                path.display()
+                            ),
+                        }
+                    }
+                    let _ = fs::remove_file(&projection.amneziawg_config_path);
+                }
+            } else if projection.amneziawg_config_path.exists() {
+                let path = projection.amneziawg_config_path.clone();
+                if let Some(applier) = projection.amneziawg_applier.as_mut() {
+                    match applier.apply(&path) {
+                        Ok(outcome) => {
+                            projection.last_amneziawg_config = fs::read_to_string(&path).ok();
+                            eprintln!(
+                                "applied last-good AmneziaWG config {} ({outcome:?})",
+                                path.display()
+                            );
+                        }
+                        Err(error) => eprintln!(
+                            "could not apply last-good AmneziaWG config {}: {error:#}",
                             path.display()
                         ),
                     }
@@ -365,6 +448,7 @@ impl Projection {
         match self.kind {
             DataPlaneKind::None => {}
             DataPlaneKind::Wireguard => self.refresh_wireguard()?,
+            DataPlaneKind::Amneziawg => self.refresh_amneziawg()?,
             DataPlaneKind::Xray => self.refresh_xray()?,
         }
         self.last_good = Some(state);
@@ -394,7 +478,7 @@ impl Projection {
             self.last_wireguard_config = None;
             return Ok(());
         };
-        let config = render_wireguard(&self.node_id, inbound)?;
+        let config = render_wireguard_config(&self.node_id, inbound, false)?;
         if self.last_wireguard_config.as_deref() != Some(config.as_str()) {
             let previous = self.last_wireguard_config.clone();
             write_atomic(&self.wireguard_config_path, config.as_bytes(), true)?;
@@ -409,6 +493,45 @@ impl Projection {
                     })?;
             }
             self.last_wireguard_config = Some(config);
+        }
+        Ok(())
+    }
+
+    fn refresh_amneziawg(&mut self) -> Result<()> {
+        let Some(set) = self.inbounds.as_ref() else {
+            return Ok(());
+        };
+        let inbound = set
+            .inbounds
+            .iter()
+            .find(|inbound| inbound.protocol == "amneziawg");
+        let Some(inbound) = inbound else {
+            if self.amneziawg_config_path.exists() {
+                if let Some(applier) = &mut self.amneziawg_applier {
+                    applier.down(&self.amneziawg_config_path)?;
+                }
+                fs::remove_file(&self.amneziawg_config_path).with_context(|| {
+                    format!("removing {}", self.amneziawg_config_path.display())
+                })?;
+            }
+            self.last_amneziawg_config = None;
+            return Ok(());
+        };
+        let config = render_wireguard_config(&self.node_id, inbound, true)?;
+        if self.last_amneziawg_config.as_deref() != Some(config.as_str()) {
+            let previous = self.last_amneziawg_config.clone();
+            write_atomic(&self.amneziawg_config_path, config.as_bytes(), true)?;
+            if let Some(applier) = &mut self.amneziawg_applier {
+                applier
+                    .sync(&self.amneziawg_config_path, previous.as_deref(), &config)
+                    .with_context(|| {
+                        format!(
+                            "applying AmneziaWG config {}",
+                            self.amneziawg_config_path.display()
+                        )
+                    })?;
+            }
+            self.last_amneziawg_config = Some(config);
         }
         Ok(())
     }
@@ -482,7 +605,7 @@ impl Projection {
     }
 }
 
-fn render_wireguard(node_id: &str, inbound: &InboundSpec) -> Result<String> {
+fn render_wireguard_config(node_id: &str, inbound: &InboundSpec, amnezia: bool) -> Result<String> {
     let settings: WireGuardSettings = serde_json::from_str(&inbound.settings)
         .with_context(|| format!("parsing WireGuard settings for inbound {}", inbound.id))?;
     if settings.interface.private_key.trim().is_empty()
@@ -519,6 +642,23 @@ fn render_wireguard(node_id: &str, inbound: &InboundSpec) -> Result<String> {
     if let Some(post_down) = &settings.interface.post_down {
         validate_no_newlines("interface.post_down", post_down)?;
         out.push_str(&format!("PostDown = {post_down}\n"));
+    }
+    if amnezia {
+        for (label, value) in [
+            ("Jc", &settings.interface.jc),
+            ("Jmin", &settings.interface.jmin),
+            ("Jmax", &settings.interface.jmax),
+            ("S1", &settings.interface.s1),
+            ("S2", &settings.interface.s2),
+            ("H1", &settings.interface.h1),
+            ("H2", &settings.interface.h2),
+            ("H3", &settings.interface.h3),
+            ("H4", &settings.interface.h4),
+        ] {
+            if let Some(value) = value {
+                render_interface_value(&mut out, label, value)?;
+            }
+        }
     }
     if !inbound.enabled {
         return Ok(out);
@@ -719,6 +859,7 @@ mod tests {
             ProjectionPaths {
                 desired_state: dir.join("state/desired-state.json"),
                 wireguard_config: dir.join("state/wireguard.conf"),
+                amneziawg_config: dir.join("state/amneziawg.conf"),
                 xray_config: dir.join("state/xray.json"),
                 xray_workdir: dir.to_path_buf(),
             },
@@ -740,6 +881,7 @@ mod tests {
             ProjectionPaths {
                 desired_state: dir.path().join("state/desired-state.json"),
                 wireguard_config: dir.path().join("state/wireguard.conf"),
+                amneziawg_config: dir.path().join("state/amneziawg.conf"),
                 xray_config: dir.path().join("state/xray.json"),
                 xray_workdir: dir.path().to_path_buf(),
             },
@@ -890,6 +1032,7 @@ mod tests {
             ProjectionPaths {
                 desired_state: dir.join("state/desired-state.json"),
                 wireguard_config: dir.join("state/wireguard.conf"),
+                amneziawg_config: dir.join("state/amneziawg.conf"),
                 xray_config: dir.join("state/xray.json"),
                 xray_workdir: dir.to_path_buf(),
             },
@@ -900,6 +1043,76 @@ mod tests {
         )
         .unwrap()
         .unwrap()
+    }
+
+    fn amneziawg_projection(dir: &Path, node_id: sheed_id::Id) -> Projection {
+        Projection::with_paths(
+            node_id,
+            DataPlaneKind::Amneziawg,
+            ProjectionPaths {
+                desired_state: dir.join("state/desired-state.json"),
+                wireguard_config: dir.join("state/wireguard.conf"),
+                amneziawg_config: dir.join("state/amneziawg.conf"),
+                xray_config: dir.join("state/xray.json"),
+                xray_workdir: dir.to_path_buf(),
+            },
+            "127.0.0.1:10085".into(),
+            "xray".into(),
+            vec!["run".into(), "-c".into()],
+            false,
+        )
+        .unwrap()
+        .unwrap()
+    }
+
+    #[test]
+    fn amneziawg_inbound_writes_awg_parameters() {
+        let dir = tempdir().unwrap();
+        let mut projection = amneziawg_projection(dir.path(), sheed_id::Id::from(7u128));
+        let set = InboundSet {
+            node_id: sheed_id::Id::from(7u128),
+            epoch: 1,
+            generation: 1,
+            inbounds: vec![InboundSpec {
+                id: "01AWG000000000000000000000".into(),
+                name: "awg-main".into(),
+                protocol: "amneziawg".into(),
+                enabled: true,
+                settings: json!({
+                    "interface": {
+                        "private_key": "awg-private",
+                        "address": "10.77.0.1/24",
+                        "listen_port": 51820,
+                        "Jc": 4,
+                        "Jmin": 50,
+                        "Jmax": 1000,
+                        "S1": 30,
+                        "S2": 40,
+                        "H1": 123456
+                    }
+                })
+                .to_string(),
+                users: vec![sheed_control::InboundUser {
+                    subscription_id: 1,
+                    enabled: true,
+                    credentials: json!({
+                        "public_key": "awg-peer",
+                        "allowed_ips": "10.77.0.2/32"
+                    })
+                    .to_string(),
+                }],
+            }],
+        };
+        projection.apply_inbounds(&set).unwrap();
+        let config = fs::read_to_string(dir.path().join("state/amneziawg.conf")).unwrap();
+        assert!(config.contains("PrivateKey = awg-private"));
+        assert!(config.contains("Jc = 4"));
+        assert!(config.contains("Jmin = 50"));
+        assert!(config.contains("Jmax = 1000"));
+        assert!(config.contains("S1 = 30"));
+        assert!(config.contains("S2 = 40"));
+        assert!(config.contains("H1 = 123456"));
+        assert!(config.contains("PublicKey = awg-peer"));
     }
 
     #[test]

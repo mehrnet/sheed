@@ -82,10 +82,12 @@ certs = "certs"
 [data_plane]
 # none      = control-only node
 # wireguard = render WireGuard inbounds from the panel's inbound set
+# amneziawg = render AmneziaWG inbounds with obfuscation parameters
 # xray      = render VLESS inbounds into an Xray config
 kind = "wireguard"
 desired_state = "state/desired-state.json"
 wireguard_config = "state/wireguard.conf"
+amneziawg_config = "state/amneziawg.conf"
 xray_config = "state/xray.json"
 xray_api = "127.0.0.1:10085"
 xray_binary = "xray"
@@ -229,6 +231,33 @@ privileged step requires root or `CAP_NET_ADMIN`; failures are reported on the
 node stderr and the last-good config remains on disk. Sampling native counters
 is still a separate adapter step.
 
+### AmneziaWG
+
+`kind = "amneziawg"` uses the same inbound/peer schema as WireGuard, plus
+AmneziaWG obfuscation parameters in `interface`:
+
+```json
+{
+  "interface": {
+    "private_key": "base64-private-key",
+    "address": "10.77.0.1/24",
+    "listen_port": 51820,
+    "Jc": 4,
+    "Jmin": 50,
+    "Jmax": 1000,
+    "S1": 30,
+    "S2": 40,
+    "H1": 123456
+  }
+}
+```
+
+The node writes `state/amneziawg.conf` and applies it with `awg-quick`/`awg`.
+Peer-only changes use `awg set`, matching the WireGuard incremental path.
+`Jc`/`Jmin`/`Jmax`/`S1`/`S2`/`H1`-`H4` may be numbers or strings; newlines are
+rejected. With `apply = false` the config is written for an external
+supervisor.
+
 ### Outbounds and kernel routing
 
 Outbounds are separate egress definitions. A non-direct outbound settings JSON
@@ -357,7 +386,7 @@ Implemented now:
 - Xray/VLESS config compiler with panel-owned client projection;
 - node executor with targeted fwmark rules, outbound tables, blackhole routing,
   nftables source-IP marks, rollback, scoped conntrack cleanup, and status;
-- incremental WireGuard peer updates without restarting unrelated peers;
+- incremental WireGuard and AmneziaWG peer updates without restarting unrelated peers;
 - reusable core process supervisor with health checks and log files;
 - `config`/`status` reporting for the data plane and last-good generation.
 

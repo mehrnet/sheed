@@ -83,23 +83,61 @@ pub enum ApplyOutcome {
     Unchanged,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WireGuardTools {
+    WireGuard,
+    AmneziaWg,
+}
+
+impl WireGuardTools {
+    fn quick(self) -> &'static str {
+        match self {
+            Self::WireGuard => "wg-quick",
+            Self::AmneziaWg => "awg-quick",
+        }
+    }
+
+    fn ctl(self) -> &'static str {
+        match self {
+            Self::WireGuard => "wg",
+            Self::AmneziaWg => "awg",
+        }
+    }
+}
+
 pub struct WireGuardApplier {
     interface: String,
+    tools: WireGuardTools,
     runner: Box<dyn CommandRunner>,
 }
 
 impl WireGuardApplier {
     pub fn for_config(config_path: &Path) -> Result<Self> {
+        Self::for_config_with_tools(config_path, WireGuardTools::WireGuard)
+    }
+
+    pub fn for_config_with_tools(config_path: &Path, tools: WireGuardTools) -> Result<Self> {
         Ok(Self {
             interface: interface_name(config_path)?,
+            tools,
             runner: Box::new(SystemRunner),
         })
     }
 
     #[cfg(test)]
     fn with_runner(config_path: &Path, runner: Box<dyn CommandRunner>) -> Result<Self> {
+        Self::with_runner_and_tools(config_path, WireGuardTools::WireGuard, runner)
+    }
+
+    #[cfg(test)]
+    fn with_runner_and_tools(
+        config_path: &Path,
+        tools: WireGuardTools,
+        runner: Box<dyn CommandRunner>,
+    ) -> Result<Self> {
         Ok(Self {
             interface: interface_name(config_path)?,
+            tools,
             runner,
         })
     }
@@ -120,9 +158,10 @@ impl WireGuardApplier {
         if !exists {
             return Ok(());
         }
-        let down = self
-            .runner
-            .run(&CommandSpec::new("wg-quick", ["down", config.as_str()]))?;
+        let down = self.runner.run(&CommandSpec::new(
+            self.tools.quick(),
+            ["down", config.as_str()],
+        ))?;
         if !down.success {
             bail!("wg-quick down failed: {}", down.detail());
         }
@@ -217,7 +256,7 @@ impl WireGuardApplier {
             args.push("preshared-key".into());
             args.push(path_arg(path));
         }
-        let result = self.runner.run(&CommandSpec::new("wg", args));
+        let result = self.runner.run(&CommandSpec::new(self.tools.ctl(), args));
         if let Some((path, _)) = temp {
             let _ = fs::remove_file(path);
         }
@@ -238,16 +277,17 @@ impl WireGuardApplier {
             ))?
             .success;
         if exists {
-            let strip = self
-                .runner
-                .run(&CommandSpec::new("wg-quick", ["strip", config.as_str()]))?;
+            let strip = self.runner.run(&CommandSpec::new(
+                self.tools.quick(),
+                ["strip", config.as_str()],
+            ))?;
             if !strip.success {
                 bail!("wg-quick strip failed: {}", strip.detail());
             }
             let temp = temp_path(config_path);
             write_private(&temp, &strip.stdout)?;
             let sync = self.runner.run(&CommandSpec::new(
-                "wg",
+                self.tools.ctl(),
                 [
                     "syncconf",
                     self.interface.as_str(),
@@ -261,9 +301,10 @@ impl WireGuardApplier {
             }
             Ok(ApplyOutcome::Synced)
         } else {
-            let up = self
-                .runner
-                .run(&CommandSpec::new("wg-quick", ["up", config.as_str()]))?;
+            let up = self.runner.run(&CommandSpec::new(
+                self.tools.quick(),
+                ["up", config.as_str()],
+            ))?;
             if !up.success {
                 bail!("wg-quick up failed: {}", up.detail());
             }
@@ -493,6 +534,24 @@ mod tests {
 
     const OLD_CONFIG: &str = "# generated\n[Interface]\nPrivateKey = key\nAddress = 10.66.0.1/24\n\n[Peer]\nPublicKey = peer-a\nAllowedIPs = 10.66.0.2/32\n\n[Peer]\nPublicKey = peer-b\nAllowedIPs = 10.66.0.3/32\n";
     const NEW_CONFIG: &str = "# generated\n[Interface]\nPrivateKey = key\nAddress = 10.66.0.1/24\n\n[Peer]\nPublicKey = peer-a\nAllowedIPs = 10.66.0.2/32\n\n[Peer]\nPublicKey = peer-c\nAllowedIPs = 10.66.0.4/32\n";
+
+    #[test]
+    fn amneziawg_uses_awg_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("awg0.conf");
+        fs::write(&config, OLD_CONFIG).unwrap();
+        let (runner, calls) = FakeRunner::with(vec![fail(b"not found"), ok(b"")]);
+        let mut applier = WireGuardApplier::with_runner_and_tools(
+            &config,
+            WireGuardTools::AmneziaWg,
+            Box::new(runner),
+        )
+        .unwrap();
+        assert_eq!(applier.apply(&config).unwrap(), ApplyOutcome::BroughtUp);
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls[1].program, "awg-quick");
+        assert_eq!(calls[1].args[0], "up");
+    }
 
     #[test]
     fn peer_changes_use_incremental_wg_set() {

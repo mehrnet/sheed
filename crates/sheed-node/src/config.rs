@@ -99,6 +99,7 @@ pub enum DataPlaneKind {
     #[default]
     None,
     Wireguard,
+    Amneziawg,
     Xray,
 }
 
@@ -107,6 +108,7 @@ impl DataPlaneKind {
         match self {
             Self::None => "none",
             Self::Wireguard => "wireguard",
+            Self::Amneziawg => "amneziawg",
             Self::Xray => "xray",
         }
     }
@@ -122,6 +124,8 @@ pub struct DataPlaneSection {
     pub desired_state: String,
     /// Generated WireGuard config path.
     pub wireguard_config: String,
+    /// Generated AmneziaWG config path.
+    pub amneziawg_config: String,
     /// Generated Xray config path.
     pub xray_config: String,
     /// Local Xray API endpoint used for hot updates.
@@ -150,6 +154,7 @@ impl Default for DataPlaneSection {
             kind: DataPlaneKind::None,
             desired_state: "state/desired-state.json".to_owned(),
             wireguard_config: "state/wireguard.conf".to_owned(),
+            amneziawg_config: "state/amneziawg.conf".to_owned(),
             xray_config: "state/xray.json".to_owned(),
             xray_api: "127.0.0.1:10085".to_owned(),
             xray_binary: "xray".to_owned(),
@@ -275,6 +280,10 @@ impl NodeInstance {
 
     pub fn wireguard_config_path(&self) -> PathBuf {
         self.path(&self.config.data_plane.wireguard_config)
+    }
+
+    pub fn amneziawg_config_path(&self) -> PathBuf {
+        self.path(&self.config.data_plane.amneziawg_config)
     }
 
     pub fn xray_config_path(&self) -> PathBuf {
@@ -466,6 +475,20 @@ mod tests {
         assert_eq!(parsed.node.name, "node-7");
         assert_eq!(parsed.data_plane.kind, DataPlaneKind::Wireguard);
         assert_eq!(parsed.data_plane.desired_state, "state/desired-state.json");
+    }
+
+    #[test]
+    fn amneziawg_data_plane_uses_default_config_path() {
+        let config: Config = toml::from_str(
+            r#"
+[data_plane]
+kind = "amneziawg"
+"#,
+        )
+        .unwrap();
+        assert_eq!(config.data_plane.kind, DataPlaneKind::Amneziawg);
+        assert_eq!(config.data_plane.amneziawg_config, "state/amneziawg.conf");
+        assert!(!config.data_plane.apply);
     }
 
     #[test]

@@ -1424,6 +1424,7 @@ pub fn specs() -> Vec<ActionSpec> {
                 Field::new("protocol", "Protocol", FieldKind::Select)
                     .choices([
                         ("wireguard", "WireGuard"),
+                        ("amneziawg", "AmneziaWG"),
                         ("vless", "VLESS"),
                         ("openvpn", "OpenVPN"),
                         ("l2tp", "L2TP"),
@@ -4698,11 +4699,11 @@ fn validate_inbound(
     users: &[InboundUserInput],
 ) -> Result<(), ActionError> {
     match protocol {
-        "wireguard" => validate_wireguard(settings, users),
+        "wireguard" | "amneziawg" => validate_wireguard(settings, users),
         "vless" => validate_vless(settings, users),
         "openvpn" | "l2tp" | "mtproto" => Ok(()),
         _ => Err(ActionError::bad_request(
-            "`protocol` must be wireguard, vless, openvpn, l2tp, or mtproto",
+            "`protocol` must be wireguard, amneziawg, vless, openvpn, l2tp, or mtproto",
         )),
     }
 }
