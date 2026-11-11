@@ -312,10 +312,11 @@ impl Projection {
         };
         let config = render_wireguard(&self.node_id, inbound)?;
         if self.last_wireguard_config.as_deref() != Some(config.as_str()) {
+            let previous = self.last_wireguard_config.clone();
             write_atomic(&self.wireguard_config_path, config.as_bytes(), true)?;
             if let Some(applier) = &mut self.applier {
                 applier
-                    .apply(&self.wireguard_config_path)
+                    .sync(&self.wireguard_config_path, previous.as_deref(), &config)
                     .with_context(|| {
                         format!(
                             "applying WireGuard config {}",

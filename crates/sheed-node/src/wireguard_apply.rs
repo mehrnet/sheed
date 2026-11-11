@@ -5,6 +5,7 @@
 //! absent. Existing interfaces are updated with `wg syncconf`, which replaces
 //! peers in place instead of tearing the interface down.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::Path;
@@ -78,6 +79,8 @@ impl CommandRunner for SystemRunner {
 pub enum ApplyOutcome {
     BroughtUp,
     Synced,
+    PeersSynced,
+    Unchanged,
 }
 
 pub struct WireGuardApplier {
@@ -126,6 +129,105 @@ impl WireGuardApplier {
         Ok(())
     }
 
+    /// Apply a changed config, updating only peers when the interface is
+    /// unchanged. Interface changes fall back to `wg syncconf`.
+    pub fn sync(
+        &mut self,
+        config_path: &Path,
+        previous: Option<&str>,
+        next: &str,
+    ) -> Result<ApplyOutcome> {
+        let Some(previous) = previous else {
+            return self.apply(config_path);
+        };
+        let old = parse_config(previous)?;
+        let new = parse_config(next)?;
+        if old.interface != new.interface {
+            return self.apply(config_path);
+        }
+        let exists = self
+            .runner
+            .run(&CommandSpec::new(
+                "ip",
+                ["link", "show", "dev", self.interface.as_str()],
+            ))?
+            .success;
+        if !exists {
+            return self.apply(config_path);
+        }
+
+        let mut changed = 0usize;
+        for (public_key, old_peer) in &old.peers {
+            match new.peers.get(public_key) {
+                Some(new_peer) if new_peer == old_peer => {}
+                _ => {
+                    self.set_peer(public_key, None)?;
+                    changed += 1;
+                }
+            }
+        }
+        for (public_key, new_peer) in &new.peers {
+            match old.peers.get(public_key) {
+                Some(old_peer) if old_peer == new_peer => {}
+                _ => {
+                    self.set_peer(public_key, Some(new_peer))?;
+                    changed += 1;
+                }
+            }
+        }
+        if changed == 0 {
+            return Ok(ApplyOutcome::Unchanged);
+        }
+        Ok(ApplyOutcome::PeersSynced)
+    }
+
+    fn set_peer(&mut self, public_key: &str, peer: Option<&PeerBlock>) -> Result<()> {
+        let Some(peer) = peer else {
+            let output = self.runner.run(&CommandSpec::new(
+                "wg",
+                ["set", self.interface.as_str(), "peer", public_key, "remove"],
+            ))?;
+            if !output.success {
+                bail!("wg peer remove failed: {}", output.detail());
+            }
+            return Ok(());
+        };
+        let mut args = vec![
+            "set".to_owned(),
+            self.interface.clone(),
+            "peer".to_owned(),
+            public_key.to_owned(),
+            "allowed-ips".to_owned(),
+            peer.allowed_ips.clone(),
+        ];
+        if let Some(keepalive) = &peer.persistent_keepalive {
+            args.push("persistent-keepalive".into());
+            args.push(keepalive.clone());
+        }
+        let temp = peer.preshared_key.as_ref().map(|key| {
+            let path = std::env::temp_dir().join(format!(
+                "sheed-wg-psk-{}-{}.key",
+                std::process::id(),
+                public_key
+            ));
+            (path, key.clone())
+        });
+        if let Some((path, key)) = &temp {
+            write_private(path, format!("{key}\n").as_bytes())?;
+            args.push("preshared-key".into());
+            args.push(path_arg(path));
+        }
+        let result = self.runner.run(&CommandSpec::new("wg", args));
+        if let Some((path, _)) = temp {
+            let _ = fs::remove_file(path);
+        }
+        let output = result?;
+        if !output.success {
+            bail!("wg peer update failed: {}", output.detail());
+        }
+        Ok(())
+    }
+
     pub fn apply(&mut self, config_path: &Path) -> Result<ApplyOutcome> {
         let config = path_arg(config_path);
         let exists = self
@@ -168,6 +270,77 @@ impl WireGuardApplier {
             Ok(ApplyOutcome::BroughtUp)
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PeerBlock {
+    allowed_ips: String,
+    preshared_key: Option<String>,
+    persistent_keepalive: Option<String>,
+}
+
+#[derive(Debug, Default)]
+struct ParsedConfig {
+    interface: String,
+    peers: BTreeMap<String, PeerBlock>,
+}
+
+fn parse_config(text: &str) -> Result<ParsedConfig> {
+    let mut parsed = ParsedConfig::default();
+    let mut section = "";
+    let mut interface = Vec::new();
+    let mut current_key: Option<String> = None;
+    let mut current = PeerBlock {
+        allowed_ips: String::new(),
+        preshared_key: None,
+        persistent_keepalive: None,
+    };
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with('[') {
+            if section == "[Peer]"
+                && let Some(key) = current_key.take()
+            {
+                parsed.peers.insert(key, current);
+                current = PeerBlock {
+                    allowed_ips: String::new(),
+                    preshared_key: None,
+                    persistent_keepalive: None,
+                };
+            }
+            section = line;
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        let value = value.trim().to_owned();
+        if section == "[Interface]" {
+            interface.push(format!("{key}={value}"));
+            continue;
+        }
+        if section != "[Peer]" {
+            continue;
+        }
+        match key {
+            "PublicKey" => current_key = Some(value),
+            "AllowedIPs" => current.allowed_ips = value,
+            "PresharedKey" => current.preshared_key = Some(value),
+            "PersistentKeepalive" => current.persistent_keepalive = Some(value),
+            _ => {}
+        }
+    }
+    if section == "[Peer]"
+        && let Some(key) = current_key.take()
+    {
+        parsed.peers.insert(key, current);
+    }
+    parsed.interface = interface.join("\n");
+    Ok(parsed)
 }
 
 fn interface_name(config_path: &Path) -> Result<String> {
@@ -316,6 +489,76 @@ mod tests {
         assert_eq!(calls[2].program, "wg");
         assert_eq!(calls[2].args[0], "syncconf");
         assert_eq!(calls[2].args[1], "sheed0");
+    }
+
+    const OLD_CONFIG: &str = "# generated\n[Interface]\nPrivateKey = key\nAddress = 10.66.0.1/24\n\n[Peer]\nPublicKey = peer-a\nAllowedIPs = 10.66.0.2/32\n\n[Peer]\nPublicKey = peer-b\nAllowedIPs = 10.66.0.3/32\n";
+    const NEW_CONFIG: &str = "# generated\n[Interface]\nPrivateKey = key\nAddress = 10.66.0.1/24\n\n[Peer]\nPublicKey = peer-a\nAllowedIPs = 10.66.0.2/32\n\n[Peer]\nPublicKey = peer-c\nAllowedIPs = 10.66.0.4/32\n";
+
+    #[test]
+    fn peer_changes_use_incremental_wg_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("sheed0.conf");
+        fs::write(&config, NEW_CONFIG).unwrap();
+        let (runner, calls) = FakeRunner::with(vec![ok(b"")]);
+        let mut applier = WireGuardApplier::with_runner(&config, Box::new(runner)).unwrap();
+        let outcome = applier.sync(&config, Some(OLD_CONFIG), NEW_CONFIG).unwrap();
+        assert_eq!(outcome, ApplyOutcome::PeersSynced);
+        let calls = calls.lock().unwrap();
+        assert_eq!(
+            calls[0],
+            CommandSpec::new("ip", ["link", "show", "dev", "sheed0"])
+        );
+        assert_eq!(
+            calls[1],
+            CommandSpec::new("wg", ["set", "sheed0", "peer", "peer-b", "remove"])
+        );
+        assert_eq!(
+            calls[2],
+            CommandSpec::new(
+                "wg",
+                [
+                    "set",
+                    "sheed0",
+                    "peer",
+                    "peer-c",
+                    "allowed-ips",
+                    "10.66.0.4/32"
+                ]
+            )
+        );
+        assert!(
+            calls
+                .iter()
+                .all(|call| call.args.first().map(String::as_str) != Some("syncconf"))
+        );
+    }
+
+    #[test]
+    fn interface_changes_fall_back_to_full_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("sheed0.conf");
+        fs::write(&config, NEW_CONFIG).unwrap();
+        let changed = NEW_CONFIG.replace("10.66.0.1/24", "10.66.1.1/24");
+        let (runner, calls) = FakeRunner::with(vec![ok(b""), ok(b"[Peer]\n")]);
+        let mut applier = WireGuardApplier::with_runner(&config, Box::new(runner)).unwrap();
+        let outcome = applier.sync(&config, Some(OLD_CONFIG), &changed).unwrap();
+        assert_eq!(outcome, ApplyOutcome::Synced);
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls[1].program, "wg-quick");
+        assert_eq!(calls[1].args[0], "strip");
+        assert_eq!(calls[2].args[0], "syncconf");
+    }
+
+    #[test]
+    fn unchanged_peers_produce_no_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("sheed0.conf");
+        fs::write(&config, OLD_CONFIG).unwrap();
+        let (runner, calls) = FakeRunner::with(vec![ok(b"")]);
+        let mut applier = WireGuardApplier::with_runner(&config, Box::new(runner)).unwrap();
+        let outcome = applier.sync(&config, Some(OLD_CONFIG), OLD_CONFIG).unwrap();
+        assert_eq!(outcome, ApplyOutcome::Unchanged);
+        assert_eq!(calls.lock().unwrap().len(), 1);
     }
 
     #[test]

@@ -41,6 +41,16 @@ impl CoreKind {
             Self::Mtproto => "mtproto",
         }
     }
+
+    /// How the core can expose users to the kernel router.
+    pub fn mark_support(self) -> MarkSupport {
+        match self {
+            Self::WireGuard | Self::AmneziaWg | Self::OpenVpn | Self::L2tp => {
+                MarkSupport::SourceAddress
+            }
+            Self::Xray | Self::Mtproto => MarkSupport::Native,
+        }
+    }
 }
 
 /// How this core lets the kernel distinguish users.
@@ -182,6 +192,11 @@ mod tests {
         );
         assert_eq!(CoreKind::from_protocol("halfmt"), Some(CoreKind::Mtproto));
         assert_eq!(CoreKind::from_protocol("unknown"), None);
+        assert_eq!(
+            CoreKind::WireGuard.mark_support(),
+            MarkSupport::SourceAddress
+        );
+        assert_eq!(CoreKind::Xray.mark_support(), MarkSupport::Native);
     }
 
     #[test]

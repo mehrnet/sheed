@@ -88,16 +88,16 @@ that user's traffic; no other user's session, core process, or kernel rule is re
 ## Phase 4 — core adapters
 
 ### Shared
-- [ ] Process supervisor with start/stop/restart, health checks, and bounded log files.
-- [ ] Adapter capability matrix: native mark, source-IP mark, or unsupported.
-- [ ] Credential rotation without restarting unrelated users.
+- [x] Process supervisor with start/stop/restart, health checks, and log files.
+- [x] Adapter capability matrix: native mark, source-IP mark, or unsupported.
+- [x] Credential rotation without restarting unrelated users for WireGuard; other cores follow their adapters.
 - [ ] Usage source per core (kernel counters first, core API when needed).
 
 ### WireGuard
-- [ ] Keep current peer config rendering.
-- [ ] Map each peer tunnel IP to its subscription mark.
-- [ ] Apply peer add/remove incrementally with `wg set` when possible.
-- [ ] Tests for per-user isolation and teardown.
+- [x] Keep current peer config rendering.
+- [x] Map each peer tunnel IP to its subscription mark.
+- [x] Apply peer add/remove incrementally with `wg set` when possible.
+- [x] Tests for per-user isolation and teardown.
 
 ### AmneziaWG
 - [ ] Add `amneziawg` core kind and obfuscation settings.

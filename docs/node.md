@@ -215,8 +215,12 @@ interface down. The verifier rejects missing keys and newline injection.
 When `apply = true`, the node installs the projected file without a shell:
 
 * missing interface → `wg-quick up <config>`;
-* existing interface → `wg-quick strip <config>` piped into a temporary
-  mode-0600 file, then `wg syncconf <interface> <temp>`.
+* existing interface with interface-section changes → `wg-quick strip <config>`
+  into a temporary mode-0600 file, then `wg syncconf <interface> <temp>`;
+* existing interface with peer-only changes → remove changed peers with
+  `wg set <interface> peer <key> remove` and add them back with
+  `wg set <interface> peer <key> allowed-ips ... [persistent-keepalive ...]`.
+  Unrelated peers are not touched.
 
 The interface name is the config file stem (default `wireguard`). The
 privileged step requires root or `CAP_NET_ADMIN`; failures are reported on the
@@ -332,6 +336,8 @@ Implemented now:
 - Xray/VLESS config compiler with panel-owned client projection;
 - node executor with targeted fwmark rules, outbound tables, blackhole routing,
   nftables source-IP marks, rollback, scoped conntrack cleanup, and status;
+- incremental WireGuard peer updates without restarting unrelated peers;
+- reusable core process supervisor with health checks and log files;
 - `config`/`status` reporting for the data plane and last-good generation.
 
 Next:
