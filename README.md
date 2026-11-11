@@ -69,8 +69,9 @@ the next decision boundary.
   assignment/snapshot/report loop, reconnects after panel restarts, writes a
   pid/status file, emits structured JSONL diagnostics that are forwarded to the
   master journal, and persists generation-tagged last-good desired state. A
-  WireGuard peer projection writes an atomic `wg-quick` config; installing it
-  and sampling native counters are the next node layer.
+  WireGuard peer projection writes an atomic `wg-quick` config and can apply it
+  with `wg-quick`/`wg syncconf` when the node has root or `CAP_NET_ADMIN`.
+  Sampling native counters and Xray projection are the next node layer.
 * The unified journal is the audit and observability plane: request IDs that
   follow an action through its job, `Assign`/`Snapshot` control messages, and
   node logs; actor/IP/user-agent attribution; security/auth events; fleet/control events;
@@ -79,7 +80,7 @@ the next decision boundary.
   with archival, and a Prometheus `/metrics` endpoint.
 * Certificate-enrollment UI, panel-to-panel grants, Xray projection, and the
   kernel/Xray meter adapters are **not** in this repository yet. WireGuard
-  config projection is implemented, but applying it to the interface is not.
+  config projection and optional in-place apply are implemented.
 
 The frozen semantics — token layout, `order_opts` v1, priority order, schedule
 rules, roaming rounding, and soft-accounting rules — are in

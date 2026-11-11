@@ -1,0 +1,320 @@
+//! Privileged WireGuard config application.
+//!
+//! The projection writes a `wg-quick` config; this module applies it without
+//! going through a shell. `wg-quick up` is used only when the interface is
+//! absent. Existing interfaces are updated with `wg syncconf`, which replaces
+//! peers in place instead of tearing the interface down.
+
+use std::fs;
+use std::io::Write;
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+use anyhow::{Context, Result, bail};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandSpec {
+    pub program: String,
+    pub args: Vec<String>,
+}
+
+impl CommandSpec {
+    fn new(program: &str, args: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        Self {
+            program: program.to_owned(),
+            args: args.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandOutput {
+    pub success: bool,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
+
+impl CommandOutput {
+    fn detail(&self) -> String {
+        let stderr = String::from_utf8_lossy(&self.stderr).trim().to_owned();
+        if !stderr.is_empty() {
+            return stderr;
+        }
+        let stdout = String::from_utf8_lossy(&self.stdout).trim().to_owned();
+        if !stdout.is_empty() {
+            return stdout;
+        }
+        "command failed without output".to_owned()
+    }
+}
+
+pub trait CommandRunner: Send {
+    fn run(&mut self, spec: &CommandSpec) -> Result<CommandOutput>;
+}
+
+#[derive(Debug, Default)]
+pub struct SystemRunner;
+
+impl CommandRunner for SystemRunner {
+    fn run(&mut self, spec: &CommandSpec) -> Result<CommandOutput> {
+        let mut command = Command::new(&spec.program);
+        command
+            .args(&spec.args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let output = command
+            .output()
+            .with_context(|| format!("running {}", spec.program))?;
+        Ok(CommandOutput {
+            success: output.status.success(),
+            stdout: output.stdout,
+            stderr: output.stderr,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApplyOutcome {
+    BroughtUp,
+    Synced,
+}
+
+pub struct WireGuardApplier {
+    interface: String,
+    runner: Box<dyn CommandRunner>,
+}
+
+impl WireGuardApplier {
+    pub fn for_config(config_path: &Path) -> Result<Self> {
+        Ok(Self {
+            interface: interface_name(config_path)?,
+            runner: Box::new(SystemRunner),
+        })
+    }
+
+    #[cfg(test)]
+    fn with_runner(config_path: &Path, runner: Box<dyn CommandRunner>) -> Result<Self> {
+        Ok(Self {
+            interface: interface_name(config_path)?,
+            runner,
+        })
+    }
+
+    pub fn interface(&self) -> &str {
+        &self.interface
+    }
+
+    pub fn apply(&mut self, config_path: &Path) -> Result<ApplyOutcome> {
+        let config = path_arg(config_path);
+        let exists = self
+            .runner
+            .run(&CommandSpec::new(
+                "ip",
+                ["link", "show", "dev", self.interface.as_str()],
+            ))?
+            .success;
+        if exists {
+            let strip = self
+                .runner
+                .run(&CommandSpec::new("wg-quick", ["strip", config.as_str()]))?;
+            if !strip.success {
+                bail!("wg-quick strip failed: {}", strip.detail());
+            }
+            let temp = temp_path(config_path);
+            write_private(&temp, &strip.stdout)?;
+            let sync = self.runner.run(&CommandSpec::new(
+                "wg",
+                [
+                    "syncconf",
+                    self.interface.as_str(),
+                    path_arg(&temp).as_str(),
+                ],
+            ));
+            let _ = fs::remove_file(&temp);
+            let sync = sync?;
+            if !sync.success {
+                bail!("wg syncconf failed: {}", sync.detail());
+            }
+            Ok(ApplyOutcome::Synced)
+        } else {
+            let up = self
+                .runner
+                .run(&CommandSpec::new("wg-quick", ["up", config.as_str()]))?;
+            if !up.success {
+                bail!("wg-quick up failed: {}", up.detail());
+            }
+            Ok(ApplyOutcome::BroughtUp)
+        }
+    }
+}
+
+fn interface_name(config_path: &Path) -> Result<String> {
+    if config_path.extension().and_then(|value| value.to_str()) != Some("conf") {
+        bail!("WireGuard config path must end in .conf");
+    }
+    let name = config_path
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .filter(|value| !value.is_empty())
+        .context("WireGuard config path must have a file name")?;
+    if name.len() > 15
+        || !name
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || "_-=+.".contains(ch))
+    {
+        bail!("invalid WireGuard interface name `{name}`; use 1-15 letters, digits, or _-=+.");
+    }
+    Ok(name.to_owned())
+}
+
+fn path_arg(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+fn temp_path(config_path: &Path) -> std::path::PathBuf {
+    config_path.with_extension(format!("wg.{}", std::process::id()))
+}
+
+fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .mode(0o600)
+            .open(path)
+            .with_context(|| format!("writing {}", path.display()))?;
+        file.write_all(bytes)
+            .with_context(|| format!("writing {}", path.display()))?;
+        file.sync_all()
+            .with_context(|| format!("syncing {}", path.display()))?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+            .with_context(|| format!("restricting {}", path.display()))?;
+    }
+    #[cfg(not(unix))]
+    {
+        fs::write(path, bytes).with_context(|| format!("writing {}", path.display()))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex};
+
+    struct FakeRunner {
+        calls: Arc<Mutex<Vec<CommandSpec>>>,
+        responses: VecDeque<CommandOutput>,
+    }
+
+    impl FakeRunner {
+        fn with(responses: Vec<CommandOutput>) -> (Self, Arc<Mutex<Vec<CommandSpec>>>) {
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            (
+                Self {
+                    calls: calls.clone(),
+                    responses: responses.into(),
+                },
+                calls,
+            )
+        }
+    }
+
+    impl CommandRunner for FakeRunner {
+        fn run(&mut self, spec: &CommandSpec) -> Result<CommandOutput> {
+            self.calls.lock().unwrap().push(spec.clone());
+            Ok(self.responses.pop_front().unwrap_or(CommandOutput {
+                success: true,
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+            }))
+        }
+    }
+
+    fn ok(stdout: &[u8]) -> CommandOutput {
+        CommandOutput {
+            success: true,
+            stdout: stdout.to_vec(),
+            stderr: Vec::new(),
+        }
+    }
+
+    fn fail(stderr: &[u8]) -> CommandOutput {
+        CommandOutput {
+            success: false,
+            stdout: Vec::new(),
+            stderr: stderr.to_vec(),
+        }
+    }
+
+    #[test]
+    fn missing_interface_is_brought_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("sheed0.conf");
+        fs::write(&config, "config").unwrap();
+        let (runner, calls) = FakeRunner::with(vec![fail(b"not found"), ok(b"")]);
+        let mut applier = WireGuardApplier::with_runner(&config, Box::new(runner)).unwrap();
+        assert_eq!(applier.apply(&config).unwrap(), ApplyOutcome::BroughtUp);
+        let calls = calls.lock().unwrap();
+        assert_eq!(
+            calls[0],
+            CommandSpec::new("ip", ["link", "show", "dev", "sheed0"])
+        );
+        assert_eq!(
+            calls[1],
+            CommandSpec::new("wg-quick", ["up", config.to_str().unwrap()])
+        );
+    }
+
+    #[test]
+    fn existing_interface_is_synced_without_teardown() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("sheed0.conf");
+        fs::write(&config, "config").unwrap();
+        let (runner, calls) =
+            FakeRunner::with(vec![ok(b""), ok(b"[Peer]\nPublicKey = x\n"), ok(b"")]);
+        let mut applier = WireGuardApplier::with_runner(&config, Box::new(runner)).unwrap();
+        assert_eq!(applier.apply(&config).unwrap(), ApplyOutcome::Synced);
+        let calls = calls.lock().unwrap();
+        assert_eq!(
+            calls[0],
+            CommandSpec::new("ip", ["link", "show", "dev", "sheed0"])
+        );
+        assert_eq!(
+            calls[1],
+            CommandSpec::new("wg-quick", ["strip", config.to_str().unwrap()])
+        );
+        assert_eq!(calls[2].program, "wg");
+        assert_eq!(calls[2].args[0], "syncconf");
+        assert_eq!(calls[2].args[1], "sheed0");
+    }
+
+    #[test]
+    fn failed_privileged_update_reports_the_command_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("sheed0.conf");
+        fs::write(&config, "config").unwrap();
+        let (runner, _calls) =
+            FakeRunner::with(vec![fail(b"not found"), fail(b"operation not permitted")]);
+        let mut applier = WireGuardApplier::with_runner(&config, Box::new(runner)).unwrap();
+        let error = applier.apply(&config).unwrap_err();
+        assert!(error.to_string().contains("operation not permitted"));
+    }
+
+    #[test]
+    fn invalid_interface_names_are_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["has space.conf", "this-name-is-way-too-long.conf", "sheed0"] {
+            let path = dir.path().join(name);
+            assert!(WireGuardApplier::for_config(&path).is_err(), "{name}");
+        }
+    }
+}

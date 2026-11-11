@@ -122,6 +122,9 @@ pub struct DataPlaneSection {
     pub wireguard_peers: String,
     /// Generated WireGuard config path.
     pub wireguard_config: String,
+    /// Apply the projected WireGuard config with `wg-quick`/`wg`.
+    /// Disabled by default so an unprivileged node stays control-only.
+    pub apply: bool,
 }
 
 impl Default for DataPlaneSection {
@@ -131,6 +134,7 @@ impl Default for DataPlaneSection {
             desired_state: "state/desired-state.json".to_owned(),
             wireguard_peers: "data-plane/wireguard-peers.toml".to_owned(),
             wireguard_config: "state/wireguard.conf".to_owned(),
+            apply: false,
         }
     }
 }
