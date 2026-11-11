@@ -295,11 +295,15 @@ Implemented now:
 
 Next:
 
-- supervised Xray process start/reload and desired-state acknowledgement;
-- OpenVPN/L2TP/MTProto adapters;
-- kernel/Xray usage meter;
-- desired-state acknowledgement in the control protocol;
-- relay/forward tasks for relay nodes.
+- the ingress → kernel routing → egress executor, starting with outbound entities,
+  stable subscription marks, and the kernel policy router;
+- supervised core processes and hot per-user updates for Xray, WireGuard,
+  AmneziaWG, OpenVPN, L2TP, and halfmt;
+- desired-state acknowledgement, native usage meters, and relay/forward tasks.
+
+The full checklist and acceptance criteria are in
+[`../TODO.md`](../TODO.md), starting with the panel contracts and the
+`NodeExecutor`/`KernelRouter` skeleton.
 
 The node intentionally does not depend on `sheed-master`, `sheed-store`,
 `sheed-api`, `axum`, or `sqlx`. It shares only the control protocol and

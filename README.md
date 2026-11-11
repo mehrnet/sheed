@@ -93,8 +93,9 @@ rules, roaming rounding, and soft-accounting rules — are in
 CLI, and web shell are in [`docs/api.md`](docs/api.md). The instance layout,
 configuration, and multi-deployment model are in
 [`docs/instances.md`](docs/instances.md). The node binary and its
-no-login/no-API contract are in [`docs/node.md`](docs/node.md). Read them
-before changing the accounting, control path, or panel capability set.
+no-login/no-API contract are in [`docs/node.md`](docs/node.md). The in-progress ingress/egress/kernel-routing
+plan is in [`TODO.md`](TODO.md). Read them before changing the accounting,
+control path, or panel capability set.
 
 ## Quick start
 
@@ -252,6 +253,7 @@ docs/security.md            mTLS, node certificates, tokens, revocation
 docs/api.md                 action-manifest API, CLI, and web shell
 docs/instances.md           installation/instance layout and multi-deployment
 docs/node.md                node binary, no-login contract, enrollment
+TODO.md                     data-plane ingress/egress/routing roadmap
 ```
 
 ## License

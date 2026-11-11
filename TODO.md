@@ -1,0 +1,174 @@
+# Data-plane roadmap
+
+Tracks the ingress → kernel routing → egress executor.
+
+Principles:
+
+- The panel owns access: subscriptions, products, credentials, inbounds, outbounds, and routes.
+- Nodes are executors. Operators configure inbounds/outbounds, never cores or system services directly.
+- Cores only authenticate users and apply a stable per-subscription mark. They do not route destinations.
+- All destination selection, multi-hop, blackholing, and quota enforcement happens in the kernel.
+- Per-user changes must be targeted. No global reload may be required to change one user's quota,
+  credentials, or outbound.
+- Never use Xray routing/geoip/domain matching. Xray rules are allowed only to map a user to a mark.
+- A subscription may only receive credentials for granted inbounds and may only route through
+  granted outbounds.
+
+---
+
+## Phase 1 — panel contracts and storage
+
+- [ ] Add first-class **outbounds** (`outbounds`, `outbound_nodes`) with protocol settings and enabled state.
+- [ ] Add **products** and access grants:
+  - [ ] `products`
+  - [ ] `product_inbounds(product_id, inbound_id)`
+  - [ ] `product_outbounds(product_id, outbound_id)`
+  - [ ] subscription grants derived from products and explicit overrides.
+- [ ] Store the selected outbound per subscription, with optional per-inbound override.
+- [ ] Add inbound/outbound assignment actions:
+  - [ ] `outbounds.list/get/import/assign/set_enabled/delete`
+  - [ ] `products.list/get/import/set_access/delete`
+  - [ ] `subscriptions.set_access` / `subscriptions.set_route`
+- [ ] Validate every subscription route against its granted inbounds and outbounds.
+- [ ] Allocate and persist a stable **fwmark** per subscription route.
+- [ ] Classify cores as built-in capabilities, not user-managed services.
+- [ ] Document the panel-side ingress/egress/routing model.
+
+Acceptance: a subscription can be granted a set of inbounds and outbounds, and the panel can produce
+a deterministic route plan (marks, outbounds, blackhole state) for each assigned node.
+
+---
+
+## Phase 2 — protocol v8 node policy
+
+- [ ] Extend the control protocol with a complete `NodePolicy` message:
+  - [ ] inbound specs and per-subscription credentials
+  - [ ] outbound specs and local marks/tables
+  - [ ] subscription routes and selected outbound
+  - [ ] blackhole/quota state
+  - [ ] policy generation and checksum
+- [ ] Send policy replay after `AssignmentsComplete` and on every targeted change.
+- [ ] Add node capability reporting (installed cores, versions, kernel features).
+- [ ] Add desired-state acknowledgement: applied generation, per-core health, last error.
+- [ ] Keep last-good policy on disk, redacted where credentials are not required for replay.
+- [ ] Protocol roundtrip, size-limit, and dispatch tests.
+
+Acceptance: a node can apply and acknowledge a full ingress/egress/routing plan without reconnecting.
+
+---
+
+## Phase 3 — node executor and kernel routing
+
+- [ ] Introduce a `NodeExecutor` that owns adapters, marks, and the kernel router.
+- [ ] Define the adapter contract:
+  - [ ] render/validate config
+  - [ ] start/stop/health
+  - [ ] add/remove/rotate user
+  - [ ] apply mark for user or inbound
+  - [ ] report usage
+- [ ] Build `KernelRouter` without a shell:
+  - [ ] `nftables` source-IP → mark maps for tunnel protocols
+  - [ ] `ip rule` mark → outbound table
+  - [ ] outbound tables/interfaces/nexthops
+  - [ ] blackhole set/table
+  - [ ] atomic apply with rollback
+  - [ ] targeted updates only
+  - [ ] scoped `conntrack -D -m mark` cleanup
+- [ ] Add mark allocation/layout and persistence.
+- [ ] Add policy diffing so unchanged users/cores are not touched.
+- [ ] Add executor status to `sheed-node status` and node logs.
+- [ ] Fake-runner tests for every `ip`/`nft` operation and failure path.
+
+Acceptance: changing one user's outbound updates only that mark; changing quota to blackhole drops only
+that user's traffic; no other user's session, core process, or kernel rule is reloaded.
+
+---
+
+## Phase 4 — core adapters
+
+### Shared
+- [ ] Process supervisor with start/stop/restart, health checks, and bounded log files.
+- [ ] Adapter capability matrix: native mark, source-IP mark, or unsupported.
+- [ ] Credential rotation without restarting unrelated users.
+- [ ] Usage source per core (kernel counters first, core API when needed).
+
+### WireGuard
+- [ ] Keep current peer config rendering.
+- [ ] Map each peer tunnel IP to its subscription mark.
+- [ ] Apply peer add/remove incrementally with `wg set` when possible.
+- [ ] Tests for per-user isolation and teardown.
+
+### AmneziaWG
+- [ ] Add `amneziawg` core kind and obfuscation settings.
+- [ ] Support kernel `awg`/`awg-quick` and userspace `amneziawg-go`.
+- [ ] Reuse WireGuard peer/mark logic.
+- [ ] Tests for config rendering and apply commands.
+
+### Xray / VLESS
+- [ ] Keep Xray as ingress-only; no geoip/domain routing.
+- [ ] Generate one marked outbound per subscription route.
+- [ ] Use the Xray API for hot user/outbound/rule changes; no full restarts for user changes.
+- [ ] Pass through XHTTP/REALITY/TLS stream settings.
+- [ ] Validate XHTTP-specific fields and add a UI preset.
+- [ ] Map quota/secret changes to blackhole or user removal without touching other users.
+- [ ] Spike: confirm the minimum Xray version and API surface for rules/outbounds/users.
+
+### OpenVPN
+- [ ] Generate server config, CA, and per-subscription client credentials/CCD.
+- [ ] Map assigned client IP → mark.
+- [ ] Add/remove clients without restarting the server.
+- [ ] Decide UDP/TCP and auth plugin strategy.
+
+### L2TP
+- [ ] Integrate `xl2tpd` + `pppd` + IPsec/strongSwan.
+- [ ] Generate per-subscription credentials and PPP addresses.
+- [ ] Map PPP peer IP → mark.
+- [ ] Verify kernel/nftables support for PPP interfaces.
+
+### MTProto (`halfmt`)
+- [ ] Spike halfmt config, multi-user secrets, and process control.
+- [ ] Render TOML config and supervise the process.
+- [ ] Determine how to apply per-user `SO_MARK`; patch/fork if needed.
+- [ ] Map Telegram user/secret to subscription mark and blackhole.
+
+Acceptance: every core in `xray`, `wireguard`, `amneziawg`, `openvpn`, `l2tp`, `mtproto` can be assigned
+an inbound, authenticate a subscription, mark its traffic, and be updated per-user without a global reload.
+
+---
+
+## Phase 5 — product and enforcement flows
+
+- [ ] Product tiers: e.g. WireGuard-only B-tier outbounds vs full inbound set with one premium location.
+- [ ] Generate per-subscription client configs/links only for granted inbounds.
+- [ ] Enforce allowed outbound selection in the panel and on nodes.
+- [ ] Quota exhaustion switches route marks to blackhole; no core restart.
+- [ ] Credential rotation updates only the affected user.
+- [ ] Outbound location change updates only the affected route table/rule.
+- [ ] Fail-closed behavior if policy application fails.
+- [ ] Multi-user isolation tests covering quota, rotation, outbound switch, and core restart.
+- [ ] Node and panel metrics for routes, blackholes, adapter health, and apply latency.
+
+Acceptance: a product-level entitlement change is applied without affecting unrelated subscriptions, and
+all enforcement paths fail closed.
+
+---
+
+## Phase 6 — panel surface
+
+- [ ] Outbounds page.
+- [ ] Products/access page with inbound/outbound grant selection.
+- [ ] Subscription route selector (allowed outbound locations).
+- [ ] Inbound page shows core, users, route default, and outbound health.
+- [ ] Node page shows executor generation, core health, and applied policy.
+- [ ] Path-based deep links for outbounds/products/routes.
+- [ ] English/Persian strings and RTL coverage for every new page.
+
+---
+
+## Immediate next slice
+
+1. Schema + actions for outbounds and subscription grants.
+2. Protocol v8 `NodePolicy` types and master replay.
+3. Node executor skeleton + `KernelRouter` with marks, tables, and blackhole.
+4. WireGuard as the first core using source-IP marking.
+5. Xray hot-update adapter on top of the same contract.
