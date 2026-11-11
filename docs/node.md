@@ -245,7 +245,15 @@ When `kernel_routing = true`, the node executor reconciles:
 WireGuard, AmneziaWG, OpenVPN, and L2TP users are classified by their tunnel
 source address. Xray and halfmt must set the route mark on their outbound
 sockets. The executor writes only changed marks, sources, and tables; a
-per-user change does not reconcile unrelated users.
+per-user change does not reconcile unrelated users. Route target changes run a
+scoped `conntrack -D --mark <mark>` so stale flows do not stay on the old
+outbound.
+
+Policy application is transactional: if an `ip` or `nft` step fails, the node
+replays the inverse of every step that already succeeded and keeps the previous
+in-memory policy. After each policy, the executor writes
+`state/executor-status.json` with the applied generation, route/source counts,
+and the last error. `sheed-node status` displays it.
 
 `direct` outbounds install no managed rule, so their marked traffic falls
 through to the host's main routing table. Missing, disabled, or unassigned
@@ -323,7 +331,7 @@ Implemented now:
 - optional in-place install with `wg-quick up` / `wg syncconf`;
 - Xray/VLESS config compiler with panel-owned client projection;
 - node executor with targeted fwmark rules, outbound tables, blackhole routing,
-  and nftables source-IP marks;
+  nftables source-IP marks, rollback, scoped conntrack cleanup, and status;
 - `config`/`status` reporting for the data plane and last-good generation.
 
 Next:

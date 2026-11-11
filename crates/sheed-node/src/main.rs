@@ -12,6 +12,7 @@ use serde_json::json;
 
 use sheed_node::config::NodeInstance;
 use sheed_node::data_plane::read_last_good;
+use sheed_node::executor::read_status;
 use sheed_node::init::{self, InitOptions};
 use sheed_node::runtime;
 
@@ -174,12 +175,31 @@ async fn run() -> Result<()> {
                 println!("desired state: {}", instance.desired_state_path().display());
                 match read_last_good(&instance.desired_state_path()) {
                     Ok(Some(state)) => println!(
-                        "last good: generation {} ({} assignments)",
+                        "last good: generation {} ({} assignments, {} inbounds)",
                         state.generation,
-                        state.assignments.len()
+                        state.assignments.len(),
+                        state.inbounds.len()
                     ),
                     Ok(None) => println!("last good: none"),
                     Err(error) => println!("last good: unreadable ({error})"),
+                }
+                match read_status(&instance.executor_status_path()) {
+                    Ok(Some(status)) => {
+                        println!(
+                            "executor: policy {} ({} inbound, {} outbound, {} route, {} kernel route, {} source)",
+                            status.policy_generation,
+                            status.inbounds,
+                            status.outbounds,
+                            status.routes,
+                            status.kernel_routes,
+                            status.kernel_sources
+                        );
+                        if let Some(error) = status.last_error {
+                            println!("executor error: {error}");
+                        }
+                    }
+                    Ok(None) => println!("executor: no applied policy"),
+                    Err(error) => println!("executor: unreadable ({error})"),
                 }
             }
             match runtime::running_pid(&instance) {

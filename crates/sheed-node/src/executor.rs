@@ -7,14 +7,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sheed_control::node::ThrottleSink;
 use sheed_control::{InboundSet, NodePolicy};
 
 use crate::config::NodeInstance;
-use crate::data_plane::{DesiredState, Projection};
+use crate::data_plane::{DesiredState, Projection, write_atomic};
 use crate::kernel::{
     KernelDesired, KernelRouter, MarkRoute, OUTBOUND_TABLE_BASE, OutboundLink, RouteTarget,
     SourceMark,
@@ -29,9 +31,25 @@ struct KernelOutboundSettings {
 }
 
 /// Owns the local data plane for one node.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExecutorStatus {
+    pub node_id: String,
+    pub policy_generation: u64,
+    pub updated_at: u64,
+    pub inbounds: usize,
+    pub outbounds: usize,
+    pub routes: usize,
+    pub blackholes: usize,
+    pub kernel_routes: usize,
+    pub kernel_sources: usize,
+    pub last_error: Option<String>,
+}
+
 pub struct NodeExecutor {
+    node_id: String,
     projection: Option<Projection>,
     router: Option<KernelRouter>,
+    status_path: PathBuf,
 }
 
 impl NodeExecutor {
@@ -46,7 +64,12 @@ impl NodeExecutor {
         if projection.is_none() && router.is_none() {
             return Ok(None);
         }
-        Ok(Some(Self { projection, router }))
+        Ok(Some(Self {
+            node_id: node_id.to_string(),
+            projection,
+            router,
+            status_path: instance.executor_status_path(),
+        }))
     }
 
     pub fn last_good(&self) -> Option<&DesiredState> {
@@ -54,6 +77,36 @@ impl NodeExecutor {
     }
 
     pub fn apply_policy(&mut self, policy: &NodePolicy) -> Result<()> {
+        let mut status = ExecutorStatus {
+            node_id: self.node_id.clone(),
+            policy_generation: policy.generation,
+            updated_at: unix_time(),
+            inbounds: policy.inbounds.len(),
+            outbounds: policy.outbounds.len(),
+            routes: policy.routes.len(),
+            blackholes: policy.routes.iter().filter(|route| route.blackhole).count(),
+            kernel_routes: 0,
+            kernel_sources: 0,
+            last_error: None,
+        };
+        let result = self.apply_policy_inner(policy, &mut status);
+        if let Err(error) = &result {
+            status.last_error = Some(format!("{error:#}"));
+        }
+        if let Err(error) = self.write_status(&status) {
+            eprintln!(
+                "writing executor status {}: {error:#}",
+                self.status_path.display()
+            );
+        }
+        result
+    }
+
+    fn apply_policy_inner(
+        &mut self,
+        policy: &NodePolicy,
+        status: &mut ExecutorStatus,
+    ) -> Result<()> {
         if let Some(projection) = &mut self.projection {
             projection.apply_inbounds(&InboundSet {
                 node_id: policy.node_id,
@@ -64,11 +117,18 @@ impl NodeExecutor {
         }
         if let Some(router) = &mut self.router {
             let desired = kernel_desired(policy)?;
+            status.kernel_routes = desired.routes.len();
+            status.kernel_sources = desired.sources.len();
             router
                 .apply(&desired)
                 .context("applying kernel routing policy")?;
         }
         Ok(())
+    }
+
+    fn write_status(&self, status: &ExecutorStatus) -> Result<()> {
+        let bytes = serde_json::to_vec_pretty(status).context("encoding executor status")?;
+        write_atomic(&self.status_path, &bytes, false)
     }
 }
 
@@ -96,6 +156,23 @@ impl ThrottleSink for NodeExecutor {
             projection.inbounds(set);
         }
     }
+}
+
+pub fn read_status(path: &Path) -> Result<Option<ExecutorStatus>> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    serde_json::from_slice(&bytes)
+        .map(Some)
+        .with_context(|| format!("parsing {}", path.display()))
+}
+
+fn unix_time() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
 }
 
 pub fn kernel_desired(policy: &NodePolicy) -> Result<KernelDesired> {

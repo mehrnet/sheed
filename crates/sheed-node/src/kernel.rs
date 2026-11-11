@@ -8,7 +8,7 @@
 //! Reconciliation is targeted: unchanged marks, sources, and outbound tables
 //! are not rewritten. Commands run directly without a shell.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 
 use anyhow::{Context, Result, bail};
@@ -106,46 +106,56 @@ impl KernelRouter {
         let desired_rules = desired_rules(desired)?;
         let desired_sources = desired_sources(desired)?;
         self.ensure_base()?;
-        let mut report = ApplyReport::default();
 
-        // Install or update outbound tables before rules start pointing at them.
+        let mut report = ApplyReport::default();
+        let mut operations = Vec::new();
+        let mut conntrack_marks = BTreeSet::new();
+
+        // Outbound tables. A changed table is replaced in place; a removed
+        // table is flushed only after no rule points at it.
         for (table, link) in &desired_outbounds {
-            if self.outbounds.get(table) == Some(link) {
-                continue;
+            match self.outbounds.get(table) {
+                Some(current) if current == link => {}
+                Some(current) => {
+                    operations.push(Operation {
+                        forward: route_command(link, *table),
+                        inverse: Some(route_command(current, *table)),
+                    });
+                    report.updated_outbounds += 1;
+                }
+                None => {
+                    operations.push(Operation {
+                        forward: route_command(link, *table),
+                        inverse: Some(flush_table_command(*table)),
+                    });
+                    report.updated_outbounds += 1;
+                }
             }
-            let mut args = vec![
-                "route".to_owned(),
-                "replace".to_owned(),
-                "default".to_owned(),
-            ];
-            if let Some(gateway) = &link.gateway {
-                args.push("via".into());
-                args.push(gateway.clone());
-            }
-            args.push("dev".into());
-            args.push(link.interface.clone());
-            args.push("table".into());
-            args.push(table.to_string());
-            self.run(CommandSpec::new("ip", args))?;
-            self.outbounds.insert(*table, link.clone());
-            report.updated_outbounds += 1;
         }
 
-        // Swap only the marks whose target changed, then drop stale marks.
+        // Rule changes.
         for (mark, target) in &desired_rules {
             let current = self.rules.get(mark).copied();
             if current == Some(*target) {
                 continue;
             }
-            if let Some(old) = current.and_then(RouteTarget::table) {
-                self.remove_rule(*mark, old)?;
+            if let Some(old_table) = current.and_then(RouteTarget::table) {
+                operations.push(Operation {
+                    forward: rule_command("del", *mark, old_table),
+                    inverse: Some(rule_command("add", *mark, old_table)),
+                });
                 report.removed_rules += 1;
             }
             if let Some(table) = target.table() {
-                self.add_rule(*mark, table)?;
+                operations.push(Operation {
+                    forward: rule_command("add", *mark, table),
+                    inverse: Some(rule_command("del", *mark, table)),
+                });
                 report.added_rules += 1;
             }
-            self.rules.insert(*mark, *target);
+            if current.is_some() {
+                conntrack_marks.insert(*mark);
+            }
         }
         let stale_marks: Vec<u64> = self
             .rules
@@ -153,44 +163,54 @@ impl KernelRouter {
             .filter(|mark| !desired_rules.contains_key(mark))
             .copied()
             .collect();
-        for mark in stale_marks {
-            if let Some(target) = self.rules.remove(&mark)
+        for mark in &stale_marks {
+            if let Some(target) = self.rules.get(mark).copied()
                 && let Some(table) = target.table()
             {
-                self.remove_rule(mark, table)?;
+                operations.push(Operation {
+                    forward: rule_command("del", *mark, table),
+                    inverse: Some(rule_command("add", *mark, table)),
+                });
                 report.removed_rules += 1;
+                conntrack_marks.insert(*mark);
             }
         }
 
-        // Remove stale outbound tables after no rule points at them.
-        let stale_tables: Vec<u32> = self
-            .outbounds
-            .keys()
-            .filter(|table| !desired_outbounds.contains_key(table))
-            .copied()
-            .collect();
-        for table in stale_tables {
-            self.run(CommandSpec::new(
-                "ip",
-                ["route", "flush", "table", table.to_string().as_str()],
-            ))?;
-            self.outbounds.remove(&table);
-            report.updated_outbounds += 1;
+        // Stale outbound tables are removed after their rules.
+        for (table, old) in &self.outbounds {
+            if !desired_outbounds.contains_key(table) {
+                operations.push(Operation {
+                    forward: flush_table_command(*table),
+                    inverse: Some(route_command(old, *table)),
+                });
+                report.updated_outbounds += 1;
+            }
         }
 
-        // Update the nftables source-IP map one element at a time.
+        // Source-IP map changes.
         for (address, mark) in &desired_sources {
             match self.sources.get(address).copied() {
-                Some(current) if current == *mark => continue,
-                Some(_) => {
-                    self.remove_source(*address)?;
+                Some(current) if current == *mark => {}
+                Some(current) => {
+                    operations.push(Operation {
+                        forward: source_command("delete", *address, current),
+                        inverse: Some(source_command("add", *address, current)),
+                    });
+                    operations.push(Operation {
+                        forward: source_command("add", *address, *mark),
+                        inverse: Some(source_command("delete", *address, *mark)),
+                    });
                     report.removed_sources += 1;
+                    report.added_sources += 1;
                 }
-                None => {}
+                None => {
+                    operations.push(Operation {
+                        forward: source_command("add", *address, *mark),
+                        inverse: Some(source_command("delete", *address, *mark)),
+                    });
+                    report.added_sources += 1;
+                }
             }
-            self.add_source(*address, *mark)?;
-            self.sources.insert(*address, *mark);
-            report.added_sources += 1;
         }
         let stale_sources: Vec<IpAddr> = self
             .sources
@@ -199,12 +219,46 @@ impl KernelRouter {
             .copied()
             .collect();
         for address in stale_sources {
-            self.remove_source(address)?;
-            self.sources.remove(&address);
-            report.removed_sources += 1;
+            if let Some(mark) = self.sources.get(&address).copied() {
+                operations.push(Operation {
+                    forward: source_command("delete", address, mark),
+                    inverse: Some(source_command("add", address, mark)),
+                });
+                report.removed_sources += 1;
+            }
+        }
+
+        self.execute(&operations)?;
+        self.outbounds = desired_outbounds;
+        self.rules = desired_rules;
+        self.sources = desired_sources;
+
+        // Existing flows carry the old socket/packet mark, so clear only the
+        // marks whose target changed. Missing conntrack tooling is non-fatal.
+        for mark in conntrack_marks {
+            let _ = self.runner.run(&CommandSpec::new(
+                "conntrack",
+                ["-D", "--mark", &mark.to_string()],
+            ));
         }
 
         Ok(report)
+    }
+
+    fn execute(&mut self, operations: &[Operation]) -> Result<()> {
+        for (executed, operation) in operations.iter().enumerate() {
+            if let Err(error) = self.run(operation.forward.clone()) {
+                for previous in operations[..executed].iter().rev() {
+                    if let Some(inverse) = &previous.inverse {
+                        let _ = self.run(inverse.clone());
+                    }
+                }
+                return Err(error.context(format!(
+                    "kernel policy rolled back after {executed} operation(s)"
+                )));
+            }
+        }
+        Ok(())
     }
 
     fn ensure_base(&mut self) -> Result<()> {
@@ -313,71 +367,6 @@ impl KernelRouter {
         Ok(out)
     }
 
-    fn add_rule(&mut self, mark: u64, table: u32) -> Result<()> {
-        validate_mark(mark)?;
-        self.run(CommandSpec::new(
-            "ip",
-            [
-                "rule",
-                "add",
-                "fwmark",
-                &mark.to_string(),
-                "lookup",
-                &table.to_string(),
-            ],
-        ))
-    }
-
-    fn remove_rule(&mut self, mark: u64, table: u32) -> Result<()> {
-        validate_mark(mark)?;
-        self.run(CommandSpec::new(
-            "ip",
-            [
-                "rule",
-                "del",
-                "fwmark",
-                &mark.to_string(),
-                "lookup",
-                &table.to_string(),
-            ],
-        ))
-    }
-
-    fn add_source(&mut self, address: IpAddr, mark: u64) -> Result<()> {
-        validate_mark(mark)?;
-        self.run(CommandSpec::new(
-            "nft",
-            [
-                "add",
-                "element",
-                "inet",
-                NFT_TABLE,
-                NFT_MAP,
-                "{",
-                &address.to_string(),
-                ":",
-                &format!("0x{mark:x}"),
-                "}",
-            ],
-        ))
-    }
-
-    fn remove_source(&mut self, address: IpAddr) -> Result<()> {
-        self.run(CommandSpec::new(
-            "nft",
-            [
-                "delete",
-                "element",
-                "inet",
-                NFT_TABLE,
-                NFT_MAP,
-                "{",
-                &address.to_string(),
-                "}",
-            ],
-        ))
-    }
-
     fn run(&mut self, command: CommandSpec) -> Result<()> {
         let output = self
             .runner
@@ -394,6 +383,64 @@ impl Default for KernelRouter {
     fn default() -> Self {
         Self::new()
     }
+}
+
+struct Operation {
+    forward: CommandSpec,
+    inverse: Option<CommandSpec>,
+}
+
+fn route_command(link: &OutboundLink, table: u32) -> CommandSpec {
+    let mut args = vec![
+        "route".to_owned(),
+        "replace".to_owned(),
+        "default".to_owned(),
+    ];
+    if let Some(gateway) = &link.gateway {
+        args.push("via".into());
+        args.push(gateway.clone());
+    }
+    args.push("dev".into());
+    args.push(link.interface.clone());
+    args.push("table".into());
+    args.push(table.to_string());
+    CommandSpec::new("ip", args)
+}
+
+fn flush_table_command(table: u32) -> CommandSpec {
+    CommandSpec::new("ip", ["route", "flush", "table", &table.to_string()])
+}
+
+fn rule_command(action: &str, mark: u64, table: u32) -> CommandSpec {
+    CommandSpec::new(
+        "ip",
+        [
+            "rule",
+            action,
+            "fwmark",
+            &mark.to_string(),
+            "lookup",
+            &table.to_string(),
+        ],
+    )
+}
+
+fn source_command(action: &str, address: IpAddr, mark: u64) -> CommandSpec {
+    CommandSpec::new(
+        "nft",
+        [
+            action,
+            "element",
+            "inet",
+            NFT_TABLE,
+            NFT_MAP,
+            "{",
+            &address.to_string(),
+            ":",
+            &format!("0x{mark:x}"),
+            "}",
+        ],
+    )
 }
 
 fn desired_rules(desired: &KernelDesired) -> Result<BTreeMap<u64, RouteTarget>> {
@@ -449,20 +496,30 @@ mod tests {
     use std::collections::VecDeque;
     use std::sync::{Arc, Mutex};
 
+    type Calls = Arc<Mutex<Vec<CommandSpec>>>;
+    type Responses = Arc<Mutex<VecDeque<bool>>>;
+
     struct FakeRunner {
-        calls: Arc<Mutex<Vec<CommandSpec>>>,
-        responses: VecDeque<bool>,
+        calls: Calls,
+        responses: Responses,
     }
 
     impl FakeRunner {
-        fn with(responses: Vec<bool>) -> (Self, Arc<Mutex<Vec<CommandSpec>>>) {
+        fn with(responses: Vec<bool>) -> (Self, Calls) {
+            let (runner, calls, _) = Self::with_shared(responses);
+            (runner, calls)
+        }
+
+        fn with_shared(responses: Vec<bool>) -> (Self, Calls, Responses) {
             let calls = Arc::new(Mutex::new(Vec::new()));
+            let responses = Arc::new(Mutex::new(responses.into()));
             (
                 Self {
                     calls: calls.clone(),
-                    responses: responses.into(),
+                    responses: responses.clone(),
                 },
                 calls,
+                responses,
             )
         }
     }
@@ -471,7 +528,7 @@ mod tests {
         fn run(&mut self, spec: &CommandSpec) -> Result<crate::wireguard_apply::CommandOutput> {
             self.calls.lock().unwrap().push(spec.clone());
             Ok(crate::wireguard_apply::CommandOutput {
-                success: self.responses.pop_front().unwrap_or(true),
+                success: self.responses.lock().unwrap().pop_front().unwrap_or(true),
                 stdout: Vec::new(),
                 stderr: Vec::new(),
             })
@@ -567,6 +624,7 @@ mod tests {
         assert_eq!(report.removed_rules, 1);
         assert!(all.contains(&"ip rule del fwmark 1000000 lookup 1001".to_owned()));
         assert!(all.contains(&"ip rule add fwmark 1000000 lookup 1000".to_owned()));
+        assert!(all.contains(&"conntrack -D --mark 1000000".to_owned()));
         assert!(all.iter().all(|call| !call.contains("fwmark 2000000")));
     }
 
@@ -583,6 +641,28 @@ mod tests {
         assert_eq!(report.removed_sources, 1);
         assert!(all.iter().any(|call| call.contains("delete element")));
         assert!(all.iter().all(|call| !call.contains("add element")));
+    }
+
+    #[test]
+    fn failed_operation_rolls_back_earlier_operations() {
+        let (runner, calls, responses) = FakeRunner::with_shared(vec![false]);
+        let mut router = KernelRouter::with_runner(Box::new(runner));
+        router.apply(&desired()).unwrap();
+        calls.lock().unwrap().clear();
+        // The rule deletion succeeds, then the replacement fails.
+        responses.lock().unwrap().extend([true, false]);
+        let mut next = desired();
+        next.routes[0].target = RouteTarget::Blackhole;
+        let error = router.apply(&next).unwrap_err();
+        assert!(error.to_string().contains("rolled back"));
+        let all = calls.lock().unwrap().iter().map(args).collect::<Vec<_>>();
+        assert!(all.contains(&"ip rule del fwmark 1000000 lookup 1001".to_owned()));
+        assert!(all.contains(&"ip rule add fwmark 1000000 lookup 1001".to_owned()));
+        // The in-memory state still describes the last committed policy.
+        assert_eq!(
+            router.rules.get(&1_000_000),
+            Some(&RouteTarget::Table(OUTBOUND_TABLE_BASE))
+        );
     }
 
     #[test]

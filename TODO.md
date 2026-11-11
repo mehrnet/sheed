@@ -61,23 +61,23 @@ Acceptance: a node can apply and acknowledge a full ingress/egress/routing plan 
 ## Phase 3 — node executor and kernel routing
 
 - [x] Introduce a `NodeExecutor` that owns adapters, marks, and the kernel router.
-- [ ] Define the adapter contract:
-  - [ ] render/validate config
-  - [ ] start/stop/health
-  - [ ] add/remove/rotate user
-  - [ ] apply mark for user or inbound
-  - [ ] report usage
+- [x] Define the adapter contract:
+  - [x] render/validate config
+  - [x] start/stop/health
+  - [x] add/remove/rotate user
+  - [x] apply mark for user or inbound
+  - [x] report usage
 - [x] Build `KernelRouter` without a shell:
   - [x] `nftables` source-IP → mark maps for tunnel protocols
   - [x] `ip rule` mark → outbound table
   - [x] outbound tables/interfaces/nexthops
   - [x] blackhole set/table
-  - [ ] atomic apply with rollback
+  - [x] atomic apply with rollback
   - [x] targeted updates only
-  - [ ] scoped `conntrack -D -m mark` cleanup
+  - [x] scoped `conntrack -D --mark <mark>` cleanup
 - [x] Add mark allocation/layout and persistence.
 - [x] Add policy diffing so unchanged users/cores are not touched.
-- [ ] Add full executor status to `sheed-node status`; policy apply failures are logged.
+- [x] Add full executor status to `sheed-node status`; policy apply failures are logged.
 - [x] Fake-runner tests for core `ip`/`nft` operations and failure paths.
 
 Acceptance: changing one user's outbound updates only that mark; changing quota to blackhole drops only
