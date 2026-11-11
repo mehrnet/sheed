@@ -917,19 +917,35 @@ impl MasterService {
                 settings: outbound.settings.to_string(),
             })
             .collect();
-        let routes = self
-            .store
-            .routes_for_node(node_id)
-            .await?
-            .into_iter()
-            .map(|route| PolicyRoute {
+        let mut by_subscription: BTreeMap<u64, Vec<sheed_store::NodeRoute>> = BTreeMap::new();
+        for route in self.store.routes_for_node(node_id).await? {
+            by_subscription
+                .entry(route.subscription_id)
+                .or_default()
+                .push(route);
+        }
+        let mut routes = Vec::new();
+        for assigned in self.store.assigned_marks_for_node(node_id).await? {
+            let entries = by_subscription
+                .remove(&assigned.subscription_id)
+                .unwrap_or_default();
+            if !entries.iter().any(|route| route.inbound_id.is_none()) {
+                routes.push(PolicyRoute {
+                    subscription_id: assigned.subscription_id,
+                    fwmark: assigned.fwmark,
+                    inbound_id: None,
+                    outbound_id: "blackhole".into(),
+                    blackhole: true,
+                });
+            }
+            routes.extend(entries.into_iter().map(|route| PolicyRoute {
                 subscription_id: route.subscription_id,
                 fwmark: route.fwmark,
                 inbound_id: route.inbound_id,
                 blackhole: !route.outbound_enabled || !outbound_ids.contains(&route.outbound_id),
                 outbound_id: route.outbound_id,
-            })
-            .collect();
+            }));
+        }
         Ok(Message::Policy(Box::new(NodePolicy {
             node_id,
             epoch,

@@ -19,7 +19,7 @@ pub struct CommandSpec {
 }
 
 impl CommandSpec {
-    fn new(program: &str, args: impl IntoIterator<Item = impl Into<String>>) -> Self {
+    pub(crate) fn new(program: &str, args: impl IntoIterator<Item = impl Into<String>>) -> Self {
         Self {
             program: program.to_owned(),
             args: args.into_iter().map(Into::into).collect(),
@@ -35,7 +35,7 @@ pub struct CommandOutput {
 }
 
 impl CommandOutput {
-    fn detail(&self) -> String {
+    pub(crate) fn detail(&self) -> String {
         let stderr = String::from_utf8_lossy(&self.stderr).trim().to_owned();
         if !stderr.is_empty() {
             return stderr;

@@ -20,7 +20,7 @@ use sheed_control::{
 use sheed_transport::{client_config, connect_tls};
 
 use crate::config::{NodeInstance, control_address};
-use crate::data_plane::Projection;
+use crate::executor::NodeExecutor;
 
 pub async fn run(instance: NodeInstance) -> Result<()> {
     let node = instance.config.node.clone();
@@ -58,9 +58,9 @@ pub async fn run(instance: NodeInstance) -> Result<()> {
             .with_context(|| format!("creating {}", parent.display()))?;
     }
     let mut logs = LogBuffer::new(log_path);
-    let projection = Projection::new(&instance, node_id)?;
-    if let Some(projection) = &projection
-        && let Some(state) = projection.last_good()
+    let executor = NodeExecutor::new(&instance, node_id)?;
+    if let Some(executor) = &executor
+        && let Some(state) = executor.last_good()
     {
         logs.log(
             "info",
@@ -75,7 +75,7 @@ pub async fn run(instance: NodeInstance) -> Result<()> {
             }),
         );
     }
-    let mut sink = LoggingSink::new(logs.clone(), projection);
+    let mut sink = LoggingSink::new(logs.clone(), executor);
     logs.log(
         "info",
         format!("node runtime starting for {}", node.name),
@@ -262,15 +262,15 @@ fn suffixed(path: &std::path::Path, suffix: &str) -> PathBuf {
 struct LoggingSink {
     last: BTreeMap<u64, (u64, bool)>,
     logs: LogBuffer,
-    projection: Option<Projection>,
+    executor: Option<NodeExecutor>,
 }
 
 impl LoggingSink {
-    fn new(logs: LogBuffer, projection: Option<Projection>) -> Self {
+    fn new(logs: LogBuffer, executor: Option<NodeExecutor>) -> Self {
         Self {
             last: BTreeMap::new(),
             logs,
-            projection,
+            executor,
         }
     }
 }
@@ -291,8 +291,8 @@ impl ThrottleSink for LoggingSink {
             eprintln!("node assignment {subscription_id}: rate={rate_bps} enabled={enabled}");
             self.last.insert(subscription_id, next);
         }
-        if let Some(projection) = &mut self.projection {
-            projection.apply(subscription_id, rate_bps, enabled);
+        if let Some(executor) = &mut self.executor {
+            executor.apply(subscription_id, rate_bps, enabled);
         }
     }
 
@@ -302,8 +302,8 @@ impl ThrottleSink for LoggingSink {
             format!("node assignment {subscription_id}: added"),
             json!({ "subscription_id": subscription_id }),
         );
-        if let Some(projection) = &mut self.projection {
-            projection.assigned(subscription_id);
+        if let Some(executor) = &mut self.executor {
+            executor.assigned(subscription_id);
         }
     }
 
@@ -314,8 +314,8 @@ impl ThrottleSink for LoggingSink {
             json!({ "subscription_id": subscription_id }),
         );
         self.last.remove(&subscription_id);
-        if let Some(projection) = &mut self.projection {
-            projection.unassigned(subscription_id);
+        if let Some(executor) = &mut self.executor {
+            executor.unassigned(subscription_id);
         }
     }
 
@@ -337,14 +337,21 @@ impl ThrottleSink for LoggingSink {
                 "blackholed": policy.routes.iter().filter(|route| route.blackhole).count(),
             }),
         );
-        if let Some(projection) = &mut self.projection {
-            let set = InboundSet {
-                node_id: policy.node_id,
-                epoch: policy.epoch,
-                generation: policy.generation,
-                inbounds: policy.inbounds.clone(),
-            };
-            projection.inbounds(&set);
+        if let Some(executor) = &mut self.executor
+            && let Err(error) = executor.apply_policy(policy)
+        {
+            self.logs.log(
+                "error",
+                format!(
+                    "applying node policy generation {}: {error:#}",
+                    policy.generation
+                ),
+                json!({ "generation": policy.generation }),
+            );
+            eprintln!(
+                "applying node policy generation {}: {error:#}",
+                policy.generation
+            );
         }
     }
 
@@ -366,8 +373,8 @@ impl ThrottleSink for LoggingSink {
                 })).collect::<Vec<_>>(),
             }),
         );
-        if let Some(projection) = &mut self.projection {
-            projection.inbounds(set);
+        if let Some(executor) = &mut self.executor {
+            executor.inbounds(set);
         }
     }
 }

@@ -4105,6 +4105,27 @@ async fn ensure_subscription(state: &ApiState, id: u64) -> Result<(), ActionErro
 }
 
 fn validate_outbound(protocol: &str, settings: &Value) -> Result<(), ActionError> {
+    if protocol != "direct" {
+        if settings
+            .get("device")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|device| !device.is_empty())
+            .is_none()
+        {
+            return Err(ActionError::bad_request(
+                "outbound settings need a kernel `device`",
+            ));
+        }
+        if settings
+            .get("gateway")
+            .is_some_and(|gateway| !gateway.is_string())
+        {
+            return Err(ActionError::bad_request(
+                "outbound `gateway` must be a string",
+            ));
+        }
+    }
     match protocol {
         "direct" => {}
         "wireguard" | "amneziawg" => {
@@ -4181,6 +4202,7 @@ fn subscription_access_json(access: sheed_store::SubscriptionAccess) -> Value {
         "routes": access.routes.into_iter().map(|route| json!({
             "inbound_id": route.inbound_id,
             "outbound_id": route.outbound_id,
+            "fwmark": route.fwmark,
         })).collect::<Vec<_>>(),
     })
 }

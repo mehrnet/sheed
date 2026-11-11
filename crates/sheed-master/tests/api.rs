@@ -1955,7 +1955,7 @@ async fn outbounds_products_and_routes_are_validated(pool: sqlx::PgPool) {
         json!({
             "name": "wg-eu",
             "protocol": "wireguard",
-            "settings": {"interface": {"private_key": "egress"}},
+            "settings": {"device": "wg0", "gateway": "10.0.0.1", "interface": {"private_key": "egress"}},
             "node_ids": [NODE_ID]
         }),
     )

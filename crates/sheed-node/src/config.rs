@@ -133,6 +133,9 @@ pub struct DataPlaneSection {
     /// default so an unprivileged node stays control-only. Xray configs are
     /// rendered for an external supervisor in this version.
     pub apply: bool,
+    /// Install fwmark rules, outbound tables, blackhole routes, and the
+    /// nftables source-IP map. Requires root or `CAP_NET_ADMIN`.
+    pub kernel_routing: bool,
 }
 
 impl Default for DataPlaneSection {
@@ -144,6 +147,7 @@ impl Default for DataPlaneSection {
             xray_config: "state/xray.json".to_owned(),
             legacy_wireguard_peers: None,
             apply: false,
+            kernel_routing: false,
         }
     }
 }

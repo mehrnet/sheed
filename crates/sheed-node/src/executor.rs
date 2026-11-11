@@ -1,0 +1,381 @@
+//! Node data-plane executor.
+//!
+//! Combines ingress rendering with the kernel routing layer. The panel sends a
+//! complete [`NodePolicy`]; this module renders the protocol configs, maps
+//! subscription marks to outbound tables, and feeds tunnel source IPs into the
+//! nftables mark map.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::IpAddr;
+
+use anyhow::{Context, Result, bail};
+use serde::Deserialize;
+use sheed_control::node::ThrottleSink;
+use sheed_control::{InboundSet, NodePolicy};
+
+use crate::config::NodeInstance;
+use crate::data_plane::{DesiredState, Projection};
+use crate::kernel::{
+    KernelDesired, KernelRouter, MarkRoute, OUTBOUND_TABLE_BASE, OutboundLink, RouteTarget,
+    SourceMark,
+};
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default)]
+struct KernelOutboundSettings {
+    /// Kernel device carrying this outbound, e.g. `wg0`, `tun0`, `ppp0`.
+    device: String,
+    gateway: Option<String>,
+}
+
+/// Owns the local data plane for one node.
+pub struct NodeExecutor {
+    projection: Option<Projection>,
+    router: Option<KernelRouter>,
+}
+
+impl NodeExecutor {
+    /// Build the executor when the node has a data plane or kernel routing.
+    pub fn new(instance: &NodeInstance, node_id: sheed_id::Id) -> Result<Option<Self>> {
+        let projection = Projection::new(instance, node_id)?;
+        let router = if instance.config.data_plane.kernel_routing && projection.is_some() {
+            Some(KernelRouter::new())
+        } else {
+            None
+        };
+        if projection.is_none() && router.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(Self { projection, router }))
+    }
+
+    pub fn last_good(&self) -> Option<&DesiredState> {
+        self.projection.as_ref().and_then(Projection::last_good)
+    }
+
+    pub fn apply_policy(&mut self, policy: &NodePolicy) -> Result<()> {
+        if let Some(projection) = &mut self.projection {
+            projection.apply_inbounds(&InboundSet {
+                node_id: policy.node_id,
+                epoch: policy.epoch,
+                generation: policy.generation,
+                inbounds: policy.inbounds.clone(),
+            })?;
+        }
+        if let Some(router) = &mut self.router {
+            let desired = kernel_desired(policy)?;
+            router
+                .apply(&desired)
+                .context("applying kernel routing policy")?;
+        }
+        Ok(())
+    }
+}
+
+impl ThrottleSink for NodeExecutor {
+    fn apply(&mut self, subscription_id: u64, rate_bps: u64, enabled: bool) {
+        if let Some(projection) = &mut self.projection {
+            projection.apply(subscription_id, rate_bps, enabled);
+        }
+    }
+
+    fn assigned(&mut self, subscription_id: u64) {
+        if let Some(projection) = &mut self.projection {
+            projection.assigned(subscription_id);
+        }
+    }
+
+    fn unassigned(&mut self, subscription_id: u64) {
+        if let Some(projection) = &mut self.projection {
+            projection.unassigned(subscription_id);
+        }
+    }
+
+    fn inbounds(&mut self, set: &InboundSet) {
+        if let Some(projection) = &mut self.projection {
+            projection.inbounds(set);
+        }
+    }
+}
+
+pub fn kernel_desired(policy: &NodePolicy) -> Result<KernelDesired> {
+    let mut enabled: Vec<_> = policy
+        .outbounds
+        .iter()
+        .filter(|outbound| outbound.enabled)
+        .collect();
+    enabled.sort_by(|left, right| left.id.cmp(&right.id));
+
+    let mut links = Vec::new();
+    let mut targets: BTreeMap<String, RouteTarget> = BTreeMap::new();
+    let mut tables = 0u32;
+    for outbound in enabled {
+        if outbound.protocol == "direct" {
+            targets.insert(outbound.id.clone(), RouteTarget::Direct);
+            continue;
+        }
+        let settings: KernelOutboundSettings = serde_json::from_str(&outbound.settings)
+            .with_context(|| {
+                format!(
+                    "parsing kernel settings for outbound {} ({})",
+                    outbound.id, outbound.name
+                )
+            })?;
+        if settings.device.trim().is_empty() {
+            bail!(
+                "outbound {} needs a kernel `device` in its settings",
+                outbound.id
+            );
+        }
+        let table = OUTBOUND_TABLE_BASE
+            .checked_add(tables)
+            .context("too many outbounds")?;
+        tables += 1;
+        targets.insert(outbound.id.clone(), RouteTarget::Table(table));
+        links.push(OutboundLink {
+            id: outbound.id.clone(),
+            table,
+            interface: settings.device,
+            gateway: settings.gateway,
+        });
+    }
+
+    let mut routes = Vec::new();
+    let mut mark_targets: BTreeMap<u64, RouteTarget> = BTreeMap::new();
+    for route in &policy.routes {
+        let target = if route.blackhole {
+            RouteTarget::Blackhole
+        } else {
+            targets
+                .get(&route.outbound_id)
+                .copied()
+                .unwrap_or(RouteTarget::Blackhole)
+        };
+        match mark_targets.get(&route.fwmark) {
+            Some(existing) if existing != &target => bail!(
+                "route mark {} has conflicting targets {:?} and {:?}",
+                route.fwmark,
+                existing,
+                target
+            ),
+            Some(_) => {}
+            None => {
+                mark_targets.insert(route.fwmark, target);
+                routes.push(MarkRoute {
+                    fwmark: route.fwmark,
+                    target,
+                });
+            }
+        }
+    }
+
+    let sources = source_marks(policy, &mark_targets)?;
+    Ok(KernelDesired {
+        outbounds: links,
+        routes,
+        sources,
+    })
+}
+
+fn source_marks(
+    policy: &NodePolicy,
+    mark_targets: &BTreeMap<u64, RouteTarget>,
+) -> Result<Vec<SourceMark>> {
+    let mut specific: BTreeMap<(&str, u64), u64> = BTreeMap::new();
+    let mut default: BTreeMap<u64, u64> = BTreeMap::new();
+    for route in &policy.routes {
+        match route.inbound_id.as_deref() {
+            Some(inbound_id) => {
+                specific.insert((inbound_id, route.subscription_id), route.fwmark);
+            }
+            None => {
+                default.insert(route.subscription_id, route.fwmark);
+            }
+        }
+    }
+
+    let mut seen: BTreeMap<IpAddr, u64> = BTreeMap::new();
+    for inbound in &policy.inbounds {
+        if !inbound.enabled {
+            continue;
+        }
+        for user in inbound.users.iter().filter(|user| user.enabled) {
+            let mark = specific
+                .get(&(inbound.id.as_str(), user.subscription_id))
+                .copied()
+                .or_else(|| default.get(&user.subscription_id).copied());
+            let Some(mark) = mark else {
+                continue;
+            };
+            if !mark_targets.contains_key(&mark) {
+                continue;
+            }
+            for address in credential_addresses(&user.credentials)? {
+                match seen.get(&address) {
+                    Some(existing) if *existing != mark => bail!(
+                        "tunnel address {address} maps to conflicting marks {existing} and {mark}"
+                    ),
+                    Some(_) => {}
+                    None => {
+                        seen.insert(address, mark);
+                    }
+                }
+            }
+        }
+    }
+    Ok(seen
+        .into_iter()
+        .map(|(address, fwmark)| SourceMark { address, fwmark })
+        .collect())
+}
+
+fn credential_addresses(credentials: &str) -> Result<BTreeSet<IpAddr>> {
+    let value: serde_json::Value =
+        serde_json::from_str(credentials).context("parsing user credentials")?;
+    let mut addresses = BTreeSet::new();
+    for key in ["allowed_ips", "address", "ip", "local_address"] {
+        let Some(text) = value.get(key).and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        for entry in text.split(',') {
+            let entry = entry.trim();
+            if entry.is_empty() {
+                continue;
+            }
+            let address = entry.split('/').next().unwrap_or(entry);
+            if let Ok(address) = address.parse::<IpAddr>() {
+                addresses.insert(address);
+            }
+        }
+    }
+    Ok(addresses)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use sheed_control::{InboundSpec, InboundUser, OutboundSpec, PolicyRoute};
+
+    fn policy() -> NodePolicy {
+        NodePolicy {
+            node_id: sheed_id::Id::from(7u128),
+            epoch: 1,
+            generation: 3,
+            inbounds: vec![InboundSpec {
+                id: "inbound-1".into(),
+                name: "wg-main".into(),
+                protocol: "wireguard".into(),
+                enabled: true,
+                settings: "{}".into(),
+                users: vec![InboundUser {
+                    subscription_id: 42,
+                    enabled: true,
+                    credentials: json!({"allowed_ips": "10.66.0.2/32"}).to_string(),
+                }],
+            }],
+            outbounds: vec![
+                OutboundSpec {
+                    id: "direct".into(),
+                    name: "Direct".into(),
+                    protocol: "direct".into(),
+                    enabled: true,
+                    settings: "{}".into(),
+                },
+                OutboundSpec {
+                    id: "wg-eu".into(),
+                    name: "WG EU".into(),
+                    protocol: "wireguard".into(),
+                    enabled: true,
+                    settings: json!({"device": "wg0", "gateway": "10.0.0.1"}).to_string(),
+                },
+            ],
+            routes: vec![
+                PolicyRoute {
+                    subscription_id: 42,
+                    fwmark: 1_000_000,
+                    inbound_id: None,
+                    outbound_id: "wg-eu".into(),
+                    blackhole: false,
+                },
+                PolicyRoute {
+                    subscription_id: 42,
+                    fwmark: 2_000_000,
+                    inbound_id: Some("inbound-1".into()),
+                    outbound_id: "direct".into(),
+                    blackhole: false,
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn builds_outbound_tables_routes_and_source_marks() {
+        let desired = kernel_desired(&policy()).unwrap();
+        let tables = desired
+            .outbounds
+            .iter()
+            .map(|link| (link.id.as_str(), link.table, link.interface.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(tables, vec![("wg-eu", OUTBOUND_TABLE_BASE, "wg0")]);
+        assert!(desired.routes.iter().any(|route| {
+            route.fwmark == 1_000_000 && route.target == RouteTarget::Table(OUTBOUND_TABLE_BASE)
+        }));
+        assert!(
+            desired
+                .routes
+                .iter()
+                .any(|route| { route.fwmark == 2_000_000 && route.target == RouteTarget::Direct })
+        );
+        assert_eq!(
+            desired.sources,
+            vec![SourceMark {
+                address: "10.66.0.2".parse().unwrap(),
+                fwmark: 2_000_000,
+            }]
+        );
+    }
+
+    #[test]
+    fn per_inbound_route_overrides_the_default_mark() {
+        let mut next = policy();
+        next.routes.pop();
+        next.routes[0].inbound_id = Some("inbound-1".into());
+        next.routes[0].outbound_id = "direct".into();
+        let desired = kernel_desired(&next).unwrap();
+        assert_eq!(desired.sources[0].fwmark, 1_000_000);
+        assert_eq!(desired.routes[0].target, RouteTarget::Direct);
+    }
+
+    #[test]
+    fn disabled_or_unavailable_outbounds_blackhole() {
+        let mut next = policy();
+        next.outbounds[1].enabled = false;
+        let desired = kernel_desired(&next).unwrap();
+        assert!(desired.outbounds.is_empty());
+        assert!(
+            desired
+                .routes
+                .iter()
+                .all(|route| route.target == RouteTarget::Blackhole
+                    || route.target == RouteTarget::Direct)
+        );
+    }
+
+    #[test]
+    fn non_direct_outbound_needs_a_device() {
+        let mut next = policy();
+        next.outbounds[1].settings = "{}".into();
+        let error = kernel_desired(&next).unwrap_err();
+        assert!(error.to_string().contains("kernel `device`"));
+    }
+
+    #[test]
+    fn tunnel_source_marks_require_an_effective_route() {
+        let mut next = policy();
+        next.routes.clear();
+        let desired = kernel_desired(&next).unwrap();
+        assert!(desired.routes.is_empty());
+        assert!(desired.sources.is_empty());
+    }
+}

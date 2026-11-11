@@ -60,25 +60,25 @@ Acceptance: a node can apply and acknowledge a full ingress/egress/routing plan 
 
 ## Phase 3 — node executor and kernel routing
 
-- [ ] Introduce a `NodeExecutor` that owns adapters, marks, and the kernel router.
+- [x] Introduce a `NodeExecutor` that owns adapters, marks, and the kernel router.
 - [ ] Define the adapter contract:
   - [ ] render/validate config
   - [ ] start/stop/health
   - [ ] add/remove/rotate user
   - [ ] apply mark for user or inbound
   - [ ] report usage
-- [ ] Build `KernelRouter` without a shell:
-  - [ ] `nftables` source-IP → mark maps for tunnel protocols
-  - [ ] `ip rule` mark → outbound table
-  - [ ] outbound tables/interfaces/nexthops
-  - [ ] blackhole set/table
+- [x] Build `KernelRouter` without a shell:
+  - [x] `nftables` source-IP → mark maps for tunnel protocols
+  - [x] `ip rule` mark → outbound table
+  - [x] outbound tables/interfaces/nexthops
+  - [x] blackhole set/table
   - [ ] atomic apply with rollback
-  - [ ] targeted updates only
+  - [x] targeted updates only
   - [ ] scoped `conntrack -D -m mark` cleanup
-- [ ] Add mark allocation/layout and persistence.
-- [ ] Add policy diffing so unchanged users/cores are not touched.
-- [ ] Add executor status to `sheed-node status` and node logs.
-- [ ] Fake-runner tests for every `ip`/`nft` operation and failure path.
+- [x] Add mark allocation/layout and persistence.
+- [x] Add policy diffing so unchanged users/cores are not touched.
+- [ ] Add full executor status to `sheed-node status`; policy apply failures are logged.
+- [x] Fake-runner tests for core `ip`/`nft` operations and failure paths.
 
 Acceptance: changing one user's outbound updates only that mark; changing quota to blackhole drops only
 that user's traffic; no other user's session, core process, or kernel rule is reloaded.
@@ -170,6 +170,6 @@ all enforcement paths fail closed.
 
 1. ~~Schema + actions for outbounds and subscription grants.~~
 2. ~~Protocol v8 `NodePolicy` types and master replay.~~
-3. Node executor skeleton + `KernelRouter` with marks, tables, and blackhole.
+3. ~~Node executor skeleton + `KernelRouter` with marks, tables, and blackhole.~~
 4. WireGuard as the first core using source-IP marking.
 5. Xray hot-update adapter on top of the same contract.

@@ -355,6 +355,7 @@ pub struct SubscriptionRoute {
     /// `None` is the subscription-wide default route.
     pub inbound_id: Option<String>,
     pub outbound_id: String,
+    pub fwmark: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -364,6 +365,12 @@ pub struct NodeRoute {
     pub inbound_id: Option<String>,
     pub outbound_id: String,
     pub outbound_enabled: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct AssignedMark {
+    pub subscription_id: u64,
+    pub fwmark: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -1720,9 +1727,31 @@ impl PgStore {
         self.subscription_access(subscription_id).await
     }
 
+    pub async fn assigned_marks_for_node(
+        &self,
+        node_id: Id,
+    ) -> Result<Vec<AssignedMark>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT a.subscription_id, s.fwmark
+             FROM assignments a JOIN subscriptions s ON s.id = a.subscription_id
+             WHERE a.node_id = $1 ORDER BY a.subscription_id",
+        )
+        .bind(node_id.to_string())
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                Ok(AssignedMark {
+                    subscription_id: u64_from_i64(row.try_get("subscription_id")?)?,
+                    fwmark: u64_from_i64(row.try_get("fwmark")?)?,
+                })
+            })
+            .collect()
+    }
+
     pub async fn routes_for_node(&self, node_id: Id) -> Result<Vec<NodeRoute>, StoreError> {
         let rows = sqlx::query(
-            "SELECT a.subscription_id, s.fwmark, r.inbound_id, r.outbound_id, o.enabled
+            "SELECT a.subscription_id, r.fwmark, r.inbound_id, r.outbound_id, o.enabled
              FROM assignments a
              JOIN subscriptions s ON s.id = a.subscription_id
              JOIN subscription_routes r ON r.subscription_id = a.subscription_id
@@ -1813,7 +1842,7 @@ impl PgStore {
             .chain(explicit_outbounds)
             .collect();
         let route_rows = sqlx::query(
-            "SELECT inbound_id, outbound_id FROM subscription_routes
+            "SELECT inbound_id, outbound_id, fwmark FROM subscription_routes
              WHERE subscription_id = $1 ORDER BY inbound_id",
         )
         .bind(id_i64(subscription_id)?)
@@ -1830,6 +1859,7 @@ impl PgStore {
                         Some(inbound_id)
                     },
                     outbound_id: row.try_get("outbound_id")?,
+                    fwmark: u64_from_i64(row.try_get("fwmark")?)?,
                 })
             })
             .collect::<Result<Vec<_>, StoreError>>()?;

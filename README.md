@@ -73,8 +73,10 @@ the next decision boundary.
   panel owns data-plane inbounds and per-subscription credentials, and pushes
   a generation-tagged desired inbound set to assigned nodes. The node renders
   WireGuard configs and Xray/VLESS configs from panel inbounds, and optionally
-  applies WireGuard with `wg-quick`/`wg syncconf`. Sampling native counters and
-  supervised Xray startup are the next node layer.
+  applies WireGuard with `wg-quick`/`wg syncconf`. With kernel routing enabled,
+  it installs targeted fwmark rules, outbound tables, blackhole routes, and
+  tunnel source-IP maps. Sampling native counters and supervised core processes
+  are the next node layer.
 * The unified journal is the audit and observability plane: request IDs that
   follow an action through its job, `Assign`/`Snapshot` control messages, and
   node logs; actor/IP/user-agent attribution; security/auth events; fleet/control events;

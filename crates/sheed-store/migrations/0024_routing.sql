@@ -6,6 +6,7 @@
 -- resulting route plan and apply stable fwmarks in the kernel.
 
 CREATE SEQUENCE IF NOT EXISTS subscription_fwmark_seq AS BIGINT START WITH 1000;
+CREATE SEQUENCE IF NOT EXISTS route_fwmark_seq AS BIGINT START WITH 1000000;
 
 ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS fwmark BIGINT;
 UPDATE subscriptions
@@ -100,9 +101,13 @@ CREATE TABLE IF NOT EXISTS subscription_routes (
     subscription_id BIGINT NOT NULL REFERENCES subscriptions(id) ON DELETE CASCADE,
     inbound_id TEXT NOT NULL DEFAULT '',
     outbound_id TEXT NOT NULL REFERENCES outbounds(id) ON DELETE CASCADE,
+    fwmark BIGINT NOT NULL DEFAULT nextval('route_fwmark_seq'),
     updated_at BIGINT NOT NULL,
     PRIMARY KEY (subscription_id, inbound_id)
 );
+
+CREATE UNIQUE INDEX IF NOT EXISTS subscription_routes_fwmark
+    ON subscription_routes (fwmark);
 
 CREATE INDEX IF NOT EXISTS subscription_routes_outbound
     ON subscription_routes (outbound_id);

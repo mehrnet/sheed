@@ -167,6 +167,10 @@ async fn run() -> Result<()> {
                         }
                     );
                 }
+                println!(
+                    "kernel route:   {}",
+                    instance.config.data_plane.kernel_routing
+                );
                 println!("desired state: {}", instance.desired_state_path().display());
                 match read_last_good(&instance.desired_state_path()) {
                     Ok(Some(state)) => println!(
@@ -218,6 +222,7 @@ fn print_config(instance: &NodeInstance, json: bool) -> Result<()> {
         "logs": instance.log_dir().display().to_string(),
         "data_plane": instance.config.data_plane.kind.as_str(),
         "data_plane_apply": instance.config.data_plane.apply,
+        "kernel_routing": instance.config.data_plane.kernel_routing,
         "desired_state": instance.desired_state_path().display().to_string(),
         "wireguard_config": instance.wireguard_config_path().display().to_string(),
         "xray_config": instance.xray_config_path().display().to_string(),
@@ -243,6 +248,10 @@ fn print_config(instance: &NodeInstance, json: bool) -> Result<()> {
         if instance.config.data_plane.kind == sheed_node::config::DataPlaneKind::Wireguard {
             println!("wg apply:    {}", instance.config.data_plane.apply);
         }
+        println!(
+            "kernel route: {}",
+            instance.config.data_plane.kernel_routing
+        );
         println!("desired:     {}", instance.desired_state_path().display());
         match instance.config.data_plane.kind {
             sheed_node::config::DataPlaneKind::Wireguard => println!(

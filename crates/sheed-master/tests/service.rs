@@ -247,7 +247,10 @@ async fn hello_and_node_sync_send_node_policy(pool: sqlx::PgPool) {
         .expect("empty desired policy");
     assert!(set.inbounds.is_empty());
     assert!(set.outbounds.is_empty());
-    assert!(set.routes.is_empty());
+    assert_eq!(set.routes.len(), 1);
+    assert_eq!(set.routes[0].subscription_id, SUB);
+    assert!(set.routes[0].blackhole);
+    assert!(set.routes[0].fwmark >= 1000);
     assert_eq!(set.generation, 0);
 }
 
