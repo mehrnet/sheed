@@ -12,6 +12,7 @@ import { BrandMark } from "./components/BrandMark";
 import { Overview } from "./pages/Overview";
 import { Subscriptions } from "./pages/Subscriptions";
 import { Nodes } from "./pages/Nodes";
+import { Inbounds } from "./pages/Inbounds";
 import { Routing } from "./pages/Routing";
 import { Vouchers } from "./pages/Vouchers";
 import { Logs } from "./pages/Logs";
@@ -128,6 +129,8 @@ export default function App() {
         return <Subscriptions refresh={refreshTick()} manifest={current} />;
       case "nodes":
         return <Nodes manifest={current} refresh={refreshTick()} />;
+      case "inbounds":
+        return <Inbounds manifest={current} refresh={refreshTick()} />;
       case "vouchers":
         return <Vouchers manifest={current} />;
       case "routing":

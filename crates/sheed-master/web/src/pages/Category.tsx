@@ -101,6 +101,7 @@ function categoryBlurb(id: string): string {
   switch (id) {
     case "vouchers": return t("category.blurbVouchers");
     case "nodes": return t("category.blurbNodes");
+    case "inbounds": return t("category.blurbInbounds");
     case "access": return t("category.blurbAccess");
     default: return t("category.blurbDefault");
   }

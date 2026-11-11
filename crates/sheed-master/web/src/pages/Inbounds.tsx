@@ -1,0 +1,290 @@
+import { createEffect, createSignal, For, on, onMount, Show } from "solid-js";
+import { errorMessage, runAction } from "../api";
+import type { ActionSpec, InboundDetail, InboundSummary, Manifest } from "../types";
+import { Icon } from "../components/Icon";
+import { Menu } from "../components/Menu";
+import { ActionModal } from "../components/ActionModal";
+import { ErrorPanel, Loading } from "../components/ui";
+import { PageHeader } from "../components/PageHeader";
+import { inboundsHintDetails } from "../hints";
+import { dateTime, num, t, tOr } from "../i18n";
+
+export function Inbounds(props: { manifest: Manifest; refresh: number }) {
+  const [inbounds, setInbounds] = createSignal<InboundSummary[]>([]);
+  const [loading, setLoading] = createSignal(true);
+  const [error, setError] = createSignal<string | null>(null);
+  const [selectedAction, setSelectedAction] = createSignal<ActionSpec | null>(null);
+  const [initial, setInitial] = createSignal<Record<string, unknown> | undefined>();
+  const [editing, setEditing] = createSignal<string | null>(null);
+
+  const importAction = () => props.manifest.actions.find((action) => action.id === "inbounds.import");
+  const assignAction = () => props.manifest.actions.find((action) => action.id === "inbounds.assign");
+  const enabledAction = () => props.manifest.actions.find((action) => action.id === "inbounds.set_enabled");
+  const deleteAction = () => props.manifest.actions.find((action) => action.id === "inbounds.delete");
+
+  let inFlight = false;
+
+  async function load() {
+    if (inFlight) return;
+    inFlight = true;
+    const showSkeleton = inbounds().length === 0;
+    if (showSkeleton) setLoading(true);
+    setError(null);
+    try {
+      const response = await runAction<{ inbounds: InboundSummary[] }>("inbounds.list", {});
+      setInbounds((current) => {
+        const byId = new Map(current.map((inbound) => [inbound.inbound_id, inbound]));
+        return response.inbounds.map((inbound) => byId.get(inbound.inbound_id) ?? inbound);
+      });
+    } catch (cause) {
+      setError(errorMessage(cause));
+      if (inbounds().length === 0) setInbounds([]);
+    } finally {
+      inFlight = false;
+      setLoading(false);
+    }
+  }
+
+  onMount(() => void load());
+  createEffect(
+    on(
+      () => props.refresh,
+      () => void load(),
+      { defer: true },
+    ),
+  );
+
+  function openAction(action: ActionSpec, values?: Record<string, unknown>) {
+    setInitial(values);
+    setSelectedAction(action);
+  }
+
+  function createInbound() {
+    const action = importAction();
+    if (action) openAction(action);
+  }
+
+  async function editInbound(inbound: InboundSummary) {
+    const action = importAction();
+    if (!action) return;
+    setEditing(inbound.inbound_id);
+    setError(null);
+    try {
+      const detail = await runAction<InboundDetail>("inbounds.get", {
+        inbound_id: inbound.inbound_id,
+      });
+      openAction(action, {
+        inbound_id: detail.inbound_id,
+        name: detail.name,
+        protocol: detail.protocol,
+        settings: detail.settings,
+        node_ids: detail.nodes,
+        users: detail.users,
+        enabled: detail.enabled,
+      });
+    } catch (cause) {
+      setError(errorMessage(cause));
+    } finally {
+      setEditing(null);
+    }
+  }
+
+  function assignInbound(inbound: InboundSummary) {
+    const action = assignAction();
+    if (action) openAction(action, { inbound_id: inbound.inbound_id, node_ids: inbound.nodes });
+  }
+
+  function toggleInbound(inbound: InboundSummary) {
+    const action = enabledAction();
+    if (action) {
+      openAction(action, { inbound_id: inbound.inbound_id, enabled: !inbound.enabled });
+    }
+  }
+
+  function removeInbound(inbound: InboundSummary) {
+    const action = deleteAction();
+    if (action) openAction(action, { inbound_id: inbound.inbound_id });
+  }
+
+  return (
+    <div class="stack">
+      <PageHeader
+        title={t("nav.inbounds")}
+        info={t("inbounds.subtitle")}
+        details={inboundsHintDetails()}
+      >
+        <Show when={importAction()}>
+          {(action) => (
+            <button class="primary" onClick={createInbound}>
+              <Icon name="plus" size={16} />
+              {tOr(`actions.${action().id}.title`, action().title)}
+            </button>
+          )}
+        </Show>
+        <Menu title={t("common.moreActions")}>
+          <button class="menu-item" onClick={() => void load()}>
+            <Icon name="refresh" size={15} /> {t("common.refresh")}
+          </button>
+        </Menu>
+      </PageHeader>
+
+      <Show when={error()}>
+        <ErrorPanel message={error()!} retry={() => void load()} />
+      </Show>
+
+      <Show when={loading()}>
+        <Loading label={t("inbounds.loading")} rows={5} />
+      </Show>
+
+      <Show when={!loading() && !error()}>
+        <Show
+          when={inbounds().length > 0}
+          fallback={
+            <div class="empty-state">
+              <div class="empty-icon"><Icon name="globe" size={28} /></div>
+              <h3>{t("inbounds.emptyTitle")}</h3>
+              <p>{t("inbounds.emptyBody")}</p>
+            </div>
+          }
+        >
+          <section class="table-card">
+            <p class="table-scroll-hint">
+              <Icon name="arrow-right" class="directional" size={13} />
+              {t("common.scrollTable")}
+            </p>
+            <div class="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th class="sticky-identity">{t("inbounds.colName")}</th>
+                    <th>{t("inbounds.colProtocol")}</th>
+                    <th>{t("inbounds.colStatus")}</th>
+                    <th>{t("inbounds.colNodes")}</th>
+                    <th>{t("inbounds.colUsers")}</th>
+                    <th>{t("inbounds.colUpdated")}</th>
+                    <th />
+                  </tr>
+                </thead>
+                <tbody>
+                  <For each={inbounds()}>
+                    {(inbound) => (
+                      <tr>
+                        <td class="sticky-identity">
+                          <div class="user-cell-copy">
+                            <span class="strong">{inbound.name}</span>
+                            <span class="user-cell-name mono">{inbound.inbound_id}</span>
+                          </div>
+                        </td>
+                        <td>
+                          <span class="mono strong">{protocolLabel(inbound.protocol)}</span>
+                        </td>
+                        <td>
+                          <span class={`node-status ${inbound.enabled ? "ok" : "bad"}`}>
+                            <span class="status-dot" />
+                            {inbound.enabled ? t("inbounds.enabled") : t("inbounds.disabled")}
+                          </span>
+                        </td>
+                        <td>
+                          <Show when={inbound.nodes.length > 0} fallback={<span class="subtle">—</span>}>
+                            <span class="mono" title={inbound.nodes.join(", ")}>
+                              {num(inbound.nodes.length)}
+                            </span>
+                          </Show>
+                        </td>
+                        <td>
+                          {t("inbounds.usersCount", {
+                            enabled: num(inbound.enabled_users),
+                            total: num(inbound.users),
+                          })}
+                        </td>
+                        <td>{dateTime(inbound.updated_at)}</td>
+                        <td class="row-action">
+                          <div class="row-actions">
+                            <Show when={importAction()}>
+                              <button
+                                class="icon-button"
+                                onClick={() => void editInbound(inbound)}
+                                disabled={editing() === inbound.inbound_id}
+                                title={t("inbounds.edit")}
+                                aria-label={t("inbounds.edit")}
+                              >
+                                <Show
+                                  when={editing() === inbound.inbound_id}
+                                  fallback={<Icon name="code" size={16} />}
+                                >
+                                  <span class="spinner" />
+                                </Show>
+                              </button>
+                            </Show>
+                            <Show when={assignAction()}>
+                              <button
+                                class="icon-button"
+                                onClick={() => assignInbound(inbound)}
+                                title={t("inbounds.assign")}
+                                aria-label={t("inbounds.assign")}
+                              >
+                                <Icon name="link" size={17} />
+                              </button>
+                            </Show>
+                            <Show when={enabledAction()}>
+                              <button
+                                class="icon-button"
+                                onClick={() => toggleInbound(inbound)}
+                                title={inbound.enabled ? t("inbounds.disable") : t("inbounds.enable")}
+                                aria-label={inbound.enabled ? t("inbounds.disable") : t("inbounds.enable")}
+                              >
+                                <Icon name="power" size={17} />
+                              </button>
+                            </Show>
+                            <Show when={deleteAction()}>
+                              <button
+                                class="icon-button danger-hover"
+                                onClick={() => removeInbound(inbound)}
+                                title={t("inbounds.delete")}
+                                aria-label={t("inbounds.delete")}
+                              >
+                                <Icon name="x" size={17} />
+                              </button>
+                            </Show>
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                  </For>
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </Show>
+      </Show>
+
+      <Show when={selectedAction()}>
+        {(action) => (
+          <ActionModal
+            action={action()}
+            initial={initial()}
+            onClose={() => setSelectedAction(null)}
+            onExecuted={() => void load()}
+          />
+        )}
+      </Show>
+    </div>
+  );
+}
+
+function protocolLabel(protocol: string): string {
+  switch (protocol) {
+    case "wireguard":
+      return "WireGuard";
+    case "vless":
+      return "VLESS";
+    case "openvpn":
+      return "OpenVPN";
+    case "l2tp":
+      return "L2TP";
+    case "mtproto":
+      return "MTProto";
+    default:
+      return protocol;
+  }
+}

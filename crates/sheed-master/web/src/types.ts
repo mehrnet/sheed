@@ -113,6 +113,30 @@ export interface JournalCounts {
   errors: number;
 }
 
+export interface InboundSummary {
+  inbound_id: string;
+  name: string;
+  protocol: string;
+  enabled: boolean;
+  generation: number;
+  nodes: string[];
+  users: number;
+  enabled_users: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface InboundUser {
+  subscription_id: number;
+  credentials: unknown;
+  enabled: boolean;
+}
+
+export interface InboundDetail extends Omit<InboundSummary, "users" | "enabled_users"> {
+  settings: unknown;
+  users: InboundUser[];
+}
+
 export interface NavItem {
   id: string;
   label: string;

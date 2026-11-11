@@ -1140,7 +1140,7 @@ pub fn specs() -> Vec<ActionSpec> {
             "inbounds.list",
             "List inbounds",
             "List panel-owned data-plane inbounds and their node/user counts.",
-            "nodes",
+            "inbounds",
             vec!["nodes.read".into()],
             vec![],
         )
@@ -1148,10 +1148,23 @@ pub fn specs() -> Vec<ActionSpec> {
         .audit_read()
         .result("Inbound summaries."),
         ActionSpec::new(
+            "inbounds.get",
+            "Inbound details",
+            "Read one inbound with its settings, assigned nodes, and credentials.",
+            "inbounds",
+            vec!["nodes.write".into()],
+            vec![
+                Field::new("inbound_id", "Inbound ID", FieldKind::String).required(),
+            ],
+        )
+        .safe()
+        .audit_read()
+        .result("Inbound definition, assigned nodes, and user credentials."),
+        ActionSpec::new(
             "inbounds.import",
             "Import inbound",
             "Create or fully replace a protocol inbound and its user credentials.",
-            "nodes",
+            "inbounds",
             vec!["nodes.write".into()],
             vec![
                 Field::new("inbound_id", "Inbound ID", FieldKind::String)
@@ -1190,7 +1203,7 @@ pub fn specs() -> Vec<ActionSpec> {
             "inbounds.assign",
             "Assign inbound",
             "Replace the nodes that receive an inbound.",
-            "nodes",
+            "inbounds",
             vec!["nodes.write".into()],
             vec![
                 Field::new("inbound_id", "Inbound ID", FieldKind::String).required(),
@@ -1204,7 +1217,7 @@ pub fn specs() -> Vec<ActionSpec> {
             "inbounds.set_enabled",
             "Enable or disable inbound",
             "Turn an inbound on or off on all assigned nodes.",
-            "nodes",
+            "inbounds",
             vec!["nodes.write".into()],
             vec![
                 Field::new("inbound_id", "Inbound ID", FieldKind::String).required(),
@@ -1216,7 +1229,7 @@ pub fn specs() -> Vec<ActionSpec> {
             "inbounds.delete",
             "Delete inbound",
             "Remove an inbound and its credentials from every assigned node.",
-            "nodes",
+            "inbounds",
             vec!["nodes.write".into()],
             vec![
                 Field::new("inbound_id", "Inbound ID", FieldKind::String).required(),
@@ -1358,6 +1371,13 @@ pub fn manifest(principal: &Principal, now: u64) -> Manifest {
             actions: Vec::new(),
         },
         NavItem {
+            id: "inbounds".into(),
+            label: "Inbounds".into(),
+            icon: "globe".into(),
+            order: 31,
+            actions: Vec::new(),
+        },
+        NavItem {
             id: "routing".into(),
             label: "Routing".into(),
             icon: "route".into(),
@@ -1458,6 +1478,7 @@ pub async fn execute(
         "nodes.revoke" => revoke_node(state, input).await,
         "nodes.drain" => drain(state, input, now).await,
         "inbounds.list" => list_inbounds(state).await,
+        "inbounds.get" => get_inbound(state, input).await,
         "inbounds.import" => import_inbound(state, input, now).await,
         "inbounds.assign" => assign_inbound(state, input, now).await,
         "inbounds.set_enabled" => set_inbound_enabled(state, input, now).await,
@@ -3798,6 +3819,19 @@ async fn list_inbounds(state: &ApiState) -> Result<Value, ActionError> {
     }))
 }
 
+async fn get_inbound(state: &ApiState, input: &Map<String, Value>) -> Result<Value, ActionError> {
+    let id = get_str(input, "inbound_id")?;
+    let inbound = state
+        .store
+        .list_inbounds()
+        .await
+        .map_err(store_error)?
+        .into_iter()
+        .find(|inbound| inbound.id == id)
+        .ok_or_else(|| ActionError::not_found("inbound not found"))?;
+    Ok(inbound_detail_json(inbound))
+}
+
 async fn import_inbound(
     state: &ApiState,
     input: &Map<String, Value>,
@@ -3966,6 +4000,25 @@ fn validate_inbound(
         }
     }
     Ok(())
+}
+
+fn inbound_detail_json(inbound: sheed_store::InboundRecord) -> Value {
+    json!({
+        "inbound_id": inbound.id,
+        "name": inbound.name,
+        "protocol": inbound.protocol,
+        "enabled": inbound.enabled,
+        "generation": inbound.generation,
+        "settings": inbound.settings,
+        "nodes": inbound.nodes,
+        "users": inbound.users.into_iter().map(|user| json!({
+            "subscription_id": user.subscription_id,
+            "credentials": user.credentials,
+            "enabled": user.enabled,
+        })).collect::<Vec<_>>(),
+        "created_at": inbound.created_at,
+        "updated_at": inbound.updated_at,
+    })
 }
 
 fn inbound_json(inbound: sheed_store::InboundRecord) -> Value {

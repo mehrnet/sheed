@@ -1017,7 +1017,10 @@ pub(crate) fn redacted_value(value: &Value) -> Value {
                     let lower = key.to_ascii_lowercase();
                     let secret = lower.contains("token")
                         || lower.contains("secret")
-                        || lower.contains("password");
+                        || lower.contains("password")
+                        || lower.contains("credentials")
+                        || lower.contains("private_key")
+                        || lower.contains("preshared_key");
                     (
                         key.clone(),
                         if secret {
@@ -1318,4 +1321,34 @@ fn now_secs() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::redacted_value;
+    use serde_json::json;
+
+    #[test]
+    fn data_plane_secrets_are_redacted_recursively() {
+        let value = json!({
+            "name": "wg-main",
+            "settings": {
+                "interface": { "private_key": "key-material", "address": "10.66.0.1/24" }
+            },
+            "users": [{
+                "subscription_id": 1,
+                "credentials": { "public_key": "peer", "preshared_key": "psk" }
+            }],
+            "token_hint": "keep-out",
+        });
+        let redacted = redacted_value(&value);
+        assert_eq!(redacted["name"], "wg-main");
+        assert_eq!(
+            redacted["settings"]["interface"]["private_key"],
+            "[redacted]"
+        );
+        assert_eq!(redacted["settings"]["interface"]["address"], "10.66.0.1/24");
+        assert_eq!(redacted["users"][0]["credentials"], "[redacted]");
+        assert_eq!(redacted["token_hint"], "[redacted]");
+    }
 }

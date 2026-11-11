@@ -125,6 +125,12 @@ export function actionIcon(id: string): string {
     case "nodes.revoke": return "shield-off";
     case "nodes.drain": return "power";
     case "nodes.sync": return "refresh";
+    case "inbounds.list": return "globe";
+    case "inbounds.get": return "eye";
+    case "inbounds.import": return "plus";
+    case "inbounds.assign": return "link";
+    case "inbounds.set_enabled": return "power";
+    case "inbounds.delete": return "x";
     case "jobs.list": return "list";
     case "jobs.get": return "eye";
     case "jobs.replay": return "refresh";
@@ -132,6 +138,7 @@ export function actionIcon(id: string): string {
     case "access.token.create": return "key-plus";
     default:
       if (id.startsWith("nodes.")) return "server";
+      if (id.startsWith("inbounds.")) return "globe";
       if (id.startsWith("vouchers.")) return "ticket";
       if (id.startsWith("access.")) return "key";
       if (id.startsWith("jobs.")) return "activity";

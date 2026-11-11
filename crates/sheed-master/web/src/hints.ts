@@ -216,6 +216,32 @@ export function nodesHintDetails(): HintDetails {
   };
 }
 
+export function inboundsHintDetails(): HintDetails {
+  return {
+    sections: [
+      {
+        title: t("inbounds.doc.title"),
+        body: t("inbounds.doc.body"),
+        items: [
+          t("inbounds.doc.itemAuthority"),
+          t("inbounds.doc.itemSync"),
+          t("inbounds.doc.itemProtocols"),
+        ],
+      },
+    ],
+    flow: {
+      title: t("inbounds.doc.flowTitle"),
+      steps: [
+        t("inbounds.doc.flow1"),
+        t("inbounds.doc.flow2"),
+        t("inbounds.doc.flow3"),
+        t("inbounds.doc.flow4"),
+      ],
+    },
+    note: t("inbounds.doc.note"),
+  };
+}
+
 export function apiTokensHintDetails(): HintDetails {
   return {
     sections: [

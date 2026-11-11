@@ -1748,6 +1748,19 @@ async fn inbounds_are_imported_assigned_and_deleted(pool: sqlx::PgPool) {
     let (status, value) = action(
         &app,
         &token,
+        "inbounds.get",
+        json!({"inbound_id": inbound_id}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["settings"]["interface"]["address"], "10.66.0.1/24");
+    assert_eq!(value["nodes"], json!([NODE_ID]));
+    assert_eq!(value["users"][0]["subscription_id"], 1);
+    assert_eq!(value["users"][0]["credentials"]["public_key"], "peer-one");
+
+    let (status, value) = action(
+        &app,
+        &token,
         "inbounds.set_enabled",
         json!({"inbound_id": inbound_id, "enabled": false}),
     )
