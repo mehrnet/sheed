@@ -448,7 +448,10 @@ The node writes `state/halfmt.toml` with mode `0600` and starts `halfmt_binary`
 with `halfmt_args` followed by the config path when `apply = true`. halfmt
 currently reads users only at startup, so user changes restart the process.
 Per-user kernel marks are not available from upstream halfmt yet; this remains
-a fork/patch item.
+a fork/patch item. With `kernel_routing = true`, the node logs a warning and
+MTProto traffic bypasses per-subscription kernel routes, so MTProto should not
+share a node with per-subscription outbound selection until halfmt exposes
+`SO_MARK`.
 
 ### Outbounds and kernel routing
 

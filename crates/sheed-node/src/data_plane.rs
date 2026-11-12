@@ -916,6 +916,15 @@ impl Projection {
             .unwrap_or(0)
     }
 
+    /// Cores that cannot set a per-user kernel mark on their sockets.
+    pub fn unmarked_cores(&self) -> Vec<&'static str> {
+        if self.kinds.contains(&DataPlaneKind::Mtproto) {
+            vec!["mtproto"]
+        } else {
+            Vec::new()
+        }
+    }
+
     pub fn last_good(&self) -> Option<&DesiredState> {
         self.last_good.as_ref()
     }
@@ -3456,6 +3465,17 @@ mod tests {
         assert_eq!(metrics[1].core, "xray");
         assert!(!metrics[0].running);
         assert!(!metrics[1].running);
+    }
+
+    #[test]
+    fn mtproto_reports_an_unmarked_core() {
+        let dir = tempdir().unwrap();
+        let projection = projection_with_kinds(
+            dir.path(),
+            sheed_id::Id::from(7u128),
+            vec![DataPlaneKind::Mtproto],
+        );
+        assert_eq!(projection.unmarked_cores(), vec!["mtproto"]);
     }
 
     #[test]
