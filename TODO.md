@@ -91,7 +91,7 @@ that user's traffic; no other user's session, core process, or kernel rule is re
 - [x] Process supervisor with start/stop/restart, health checks, and log files.
 - [x] Adapter capability matrix: native mark, source-IP mark, or unsupported.
 - [x] Credential rotation without restarting unrelated users for WireGuard; other cores follow their adapters.
-- [ ] Usage source per core (kernel counters first, core API when needed).
+- [x] Usage source per core (kernel counters first, core API when needed).
 
 ### WireGuard
 - [x] Keep current peer config rendering.
@@ -130,7 +130,7 @@ that user's traffic; no other user's session, core process, or kernel rule is re
 - [x] Supervise strongSwan/charon and load swanctl configs from the node.
 - [x] Render IKEv2 EAP-MSCHAPv2 swanctl config.
 - [x] Add IKEv2 per-user static IP assignment and kernel marks.
-- [ ] Add static accel-ppp + strongSwan build recipes and portable bundle entries.
+- [x] Add static accel-ppp + strongSwan build recipes and portable bundle entries.
 - [x] Add kernel-module preflight for `wireguard`, `amneziawg`, L2TP/PPP, and XFRM.
 - [ ] Provide a DKMS/vendor package path for the out-of-tree AmneziaWG module.
 - [x] Add package-aware `mirror.sh` with freshness and package availability checks.
