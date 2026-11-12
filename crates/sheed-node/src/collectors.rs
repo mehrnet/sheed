@@ -58,19 +58,28 @@ impl LogTail {
             self.fingerprint = fingerprint_before(&self.path, self.offset);
             return 0;
         }
+        let start = self.offset;
         let Ok(mut file) = File::open(&self.path) else {
             return 0;
         };
-        if file.seek(SeekFrom::Start(self.offset)).is_err() {
+        if file.seek(SeekFrom::Start(start)).is_err() {
             return 0;
         }
         let mut bytes = Vec::new();
         if file.read_to_end(&mut bytes).is_err() {
             return 0;
         }
-        self.offset = length;
-        self.fingerprint = fingerprint_before(&self.path, length);
-        let text = String::from_utf8_lossy(&bytes);
+        let consumed = bytes
+            .iter()
+            .rposition(|byte| *byte == b'\n')
+            .map(|index| index + 1)
+            .unwrap_or(0);
+        if consumed == 0 {
+            return 0;
+        }
+        self.offset = start.saturating_add(consumed as u64);
+        self.fingerprint = fingerprint_before(&self.path, self.offset);
+        let text = String::from_utf8_lossy(&bytes[..consumed]);
         let count = if self.count_all {
             text.lines().count()
         } else {
@@ -151,6 +160,28 @@ mod tests {
         writeln!(file, "two").unwrap();
         drop(file);
         assert_eq!(tail.scan(), 2);
+    }
+
+    #[test]
+    fn partial_lines_wait_for_a_newline() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("access.log");
+        File::create(&path).unwrap();
+        let mut tail = LogTail::count_all(path.clone());
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        write!(file, "one\npart").unwrap();
+        drop(file);
+        assert_eq!(tail.scan(), 1);
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        writeln!(file, "ial").unwrap();
+        drop(file);
+        assert_eq!(tail.scan(), 1);
     }
 
     #[test]
