@@ -51,6 +51,11 @@ pub trait ThrottleSink {
 
     /// Replace the complete ingress/egress/routing policy.
     fn policy(&mut self, _policy: &NodePolicy) {}
+
+    /// Sample live node metrics. `None` skips this interval.
+    fn metrics(&mut self, _now_ms: u64) -> Option<crate::protocol::NodeMetrics> {
+        None
+    }
 }
 
 #[derive(Debug, Default)]
@@ -185,6 +190,8 @@ pub struct NodeSession {
     sync_pending: bool,
     inbound_generation: u64,
     policy_generation: u64,
+    next_metrics_ms: u64,
+    metrics_seq: u64,
 }
 
 impl NodeSession {
@@ -206,6 +213,8 @@ impl NodeSession {
             sync_pending: false,
             inbound_generation: 0,
             policy_generation: 0,
+            next_metrics_ms: 0,
+            metrics_seq: 0,
         })
     }
 
@@ -415,6 +424,18 @@ impl NodeSession {
                 }));
             }
             self.next_report_ms = now_ms.saturating_add(u64::from(self.report_interval_ms));
+        }
+
+        if now_ms >= self.next_metrics_ms
+            && let Some(mut metrics) = sink.metrics(now_ms)
+        {
+            self.metrics_seq = self.metrics_seq.wrapping_add(1);
+            metrics.node_id = self.config.node_id;
+            metrics.epoch = self.epoch;
+            metrics.seq = self.metrics_seq;
+            metrics.sampled_at = now_ms / 1000;
+            out.push(Message::NodeMetrics(Box::new(metrics)));
+            self.next_metrics_ms = now_ms.saturating_add(1_000);
         }
 
         if now_ms >= self.next_heartbeat_ms {
@@ -737,6 +758,7 @@ fn kind(message: &Message) -> &'static str {
         Message::NodeLog(_) => "NodeLog",
         Message::Inbounds(_) => "Inbounds",
         Message::Policy(_) => "Policy",
+        Message::NodeMetrics(_) => "NodeMetrics",
     }
 }
 
@@ -794,6 +816,7 @@ impl NodeError {
 #[cfg(test)]
 mod tests_support {
     use super::*;
+    use crate::protocol::NodeMetrics;
     use sheed_billing::ThrottleTier;
     use std::collections::{BTreeMap, BTreeSet};
 
@@ -824,6 +847,7 @@ mod tests_support {
         pub(super) unassigned: BTreeSet<SubscriptionId>,
         pub(super) inbounds: Option<InboundSet>,
         pub(super) policy: Option<NodePolicy>,
+        pub(super) metrics: Option<NodeMetrics>,
     }
 
     impl ThrottleSink for FakeSink {
@@ -845,6 +869,10 @@ mod tests_support {
 
         fn policy(&mut self, policy: &NodePolicy) {
             self.policy = Some(policy.clone());
+        }
+
+        fn metrics(&mut self, _now_ms: u64) -> Option<NodeMetrics> {
+            self.metrics.clone()
         }
     }
 
@@ -928,7 +956,7 @@ mod tests_support {
 mod tests {
     use super::tests_support::*;
     use super::*;
-    use crate::protocol::{Drain, DrainReason, UnassignReason};
+    use crate::protocol::{Drain, DrainReason, NodeMetrics, UnassignReason};
 
     #[test]
     fn welcome_assign_snapshot_sets_up_throttling() {
@@ -1001,6 +1029,42 @@ mod tests {
             .unwrap();
         assert_eq!(session.policy_generation(), 9);
         assert_eq!(sink.policy, Some(policy));
+    }
+
+    #[test]
+    fn on_tick_sends_metrics_and_stamps_session_fields() {
+        let mut session = test_session();
+        let mut meter = FakeMeter::default();
+        let mut sink = FakeSink::default();
+        register(&mut session, &mut meter, &mut sink);
+        sink.metrics = Some(NodeMetrics {
+            node_id: sheed_id::Id::from(9u128),
+            epoch: 99,
+            boot_id: "boot-1".into(),
+            seq: 99,
+            sampled_at: 0,
+            health: crate::protocol::NodeHealth {
+                load1_centi: 1,
+                mem_used_bytes: 2,
+                mem_total_bytes: 3,
+                process_rss_bytes: 4,
+                uptime_secs: 5,
+            },
+            cores: vec![],
+            routes: vec![],
+        });
+        let out = session.on_tick(1_000, &mut meter, &mut sink);
+        let metrics = out
+            .iter()
+            .find_map(|message| match message {
+                Message::NodeMetrics(metrics) => Some(metrics.clone()),
+                _ => None,
+            })
+            .expect("node metrics");
+        assert_eq!(metrics.node_id, session.config.node_id);
+        assert_eq!(metrics.epoch, session.epoch());
+        assert_eq!(metrics.seq, 1);
+        assert_eq!(metrics.sampled_at, 1);
     }
 
     #[test]

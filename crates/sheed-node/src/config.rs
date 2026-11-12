@@ -382,6 +382,10 @@ impl NodeInstance {
         self.state_dir().join("executor-status.json")
     }
 
+    pub fn metrics_path(&self) -> PathBuf {
+        self.state_dir().join("metrics.db")
+    }
+
     /// SHA-256 fingerprint of the node's client certificate, if present.
     pub fn certificate_fingerprint(&self) -> Result<Option<String>> {
         certificate_fingerprint(&self.cert_path())

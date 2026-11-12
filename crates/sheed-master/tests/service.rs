@@ -5,8 +5,8 @@ use std::time::Duration;
 use muv::MasterKey;
 use sheed_billing::{Amount, GB, Package, Schedule};
 use sheed_control::{
-    Assign, ConnectionId, ErrorCode, Hello, MasterConfig, Message, NodeId, PROTOCOL_VERSION,
-    Report, ReportEntry, Snapshot,
+    Assign, ConnectionId, ErrorCode, Hello, MasterConfig, Message, NodeHealth, NodeId, NodeMetrics,
+    PROTOCOL_VERSION, Report, ReportEntry, RouteMetrics, Snapshot,
 };
 use sheed_master::{MasterService, PeerIdentity, ServiceEvent};
 use sheed_store::{
@@ -305,6 +305,50 @@ async fn exhausted_subscriptions_are_blackholed(pool: sqlx::PgPool) {
         .expect("subscription route");
     assert!(route.blackhole);
     assert_eq!(route.outbound_id, outbound.id);
+}
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn node_metrics_are_retained_in_memory(pool: sqlx::PgPool) {
+    let mut service = make_service(pool.clone(), key());
+    let conn = service.connect();
+    service
+        .handle(conn, hello(node_a(), EPOCH_A), T0)
+        .await
+        .unwrap();
+    service
+        .handle(
+            conn,
+            Message::NodeMetrics(Box::new(NodeMetrics {
+                node_id: node_a(),
+                epoch: EPOCH_A,
+                boot_id: "boot-1".into(),
+                seq: 1,
+                sampled_at: T0,
+                health: NodeHealth {
+                    load1_centi: 10,
+                    mem_used_bytes: 20,
+                    mem_total_bytes: 30,
+                    process_rss_bytes: 40,
+                    uptime_secs: 50,
+                },
+                cores: vec![],
+                routes: vec![RouteMetrics {
+                    subscription_id: SUB,
+                    fwmark: 1000,
+                    rx_bytes: 10,
+                    tx_bytes: 20,
+                    rx_packets: 1,
+                    tx_packets: 2,
+                    drops: 0,
+                }],
+            })),
+            T0 + 1,
+        )
+        .await
+        .unwrap();
+    let metrics = service.node_metrics(node_a()).expect("node metrics");
+    assert_eq!(metrics.seq, 1);
+    assert_eq!(metrics.routes[0].subscription_id, SUB);
 }
 
 #[sqlx::test(migrations = "../sheed-store/migrations")]

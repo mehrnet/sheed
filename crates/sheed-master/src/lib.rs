@@ -29,9 +29,9 @@ use muv::MasterKey;
 use sheed_billing::{BillingError, Package, Subscription};
 use sheed_control::{
     Assign, ConnectionId, ErrorCode, ErrorMessage, HeartbeatAck, Hello, InboundSpec, InboundUser,
-    MAX_REPORTS_PER_MESSAGE, MAX_STRING_BYTES, MasterConfig, Message, NodeId, NodePolicy,
-    OutboundSpec, PROTOCOL_VERSION, PolicyRoute, Report, Resync, SessionEpoch, Snapshot,
-    SubscriptionId, Unassign, UnassignReason, Welcome,
+    MAX_REPORTS_PER_MESSAGE, MAX_STRING_BYTES, MasterConfig, Message, NodeId, NodeMetrics,
+    NodePolicy, OutboundSpec, PROTOCOL_VERSION, PolicyRoute, Report, Resync, SessionEpoch,
+    Snapshot, SubscriptionId, Unassign, UnassignReason, Welcome,
 };
 use sheed_store::{
     ASSIGNMENTS_CHANNEL, JournalAppend, NODE_SYNC_CHANNEL, PersistedSubscription, PgStore,
@@ -108,6 +108,7 @@ pub struct MasterService {
     node_connections: BTreeMap<NodeId, ConnectionId>,
     acks: BTreeMap<(ConnectionId, SubscriptionId), u64>,
     peers: BTreeMap<ConnectionId, PeerIdentity>,
+    node_metrics: BTreeMap<NodeId, NodeMetrics>,
     next_connection_id: ConnectionId,
     last_now: u64,
 }
@@ -134,6 +135,7 @@ impl MasterService {
             node_connections: BTreeMap::new(),
             acks: BTreeMap::new(),
             peers: BTreeMap::new(),
+            node_metrics: BTreeMap::new(),
             next_connection_id: 1,
             last_now: 0,
         }
@@ -205,6 +207,10 @@ impl MasterService {
         self.node_connections.get(&node_id).copied()
     }
 
+    pub fn node_metrics(&self, node_id: NodeId) -> Option<&NodeMetrics> {
+        self.node_metrics.get(&node_id)
+    }
+
     pub async fn handle(
         &mut self,
         connection_id: ConnectionId,
@@ -217,6 +223,10 @@ impl MasterService {
             Message::Report(report) => self.on_report(connection_id, report, now).await,
             Message::Heartbeat(heartbeat) => self.on_heartbeat(connection_id, heartbeat, now),
             Message::NodeLog(batch) => self.on_node_log(connection_id, batch, now).await,
+            Message::NodeMetrics(metrics) => {
+                self.on_node_metrics(connection_id, *metrics)?;
+                Ok(Vec::new())
+            }
             Message::Error(_) => Ok(Vec::new()),
             other => Ok(vec![(
                 connection_id,
@@ -226,6 +236,18 @@ impl MasterService {
                 ),
             )]),
         }
+    }
+
+    fn on_node_metrics(
+        &mut self,
+        connection_id: ConnectionId,
+        metrics: NodeMetrics,
+    ) -> Result<(), ServiceError> {
+        if self.node_connections.get(&metrics.node_id) != Some(&connection_id) {
+            return Ok(());
+        }
+        self.node_metrics.insert(metrics.node_id, metrics);
+        Ok(())
     }
 
     /// Advance due subscriptions. `FOR UPDATE SKIP LOCKED` in the store makes
@@ -1237,5 +1259,6 @@ fn message_kind(message: &Message) -> &'static str {
         Message::NodeLog(_) => "NodeLog",
         Message::Inbounds(_) => "Inbounds",
         Message::Policy(_) => "Policy",
+        Message::NodeMetrics(_) => "NodeMetrics",
     }
 }

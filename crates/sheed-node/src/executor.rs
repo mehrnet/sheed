@@ -13,14 +13,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use sheed_control::node::ThrottleSink;
-use sheed_control::{InboundSet, NodePolicy};
+use sheed_control::{InboundSet, NodeHealth, NodeMetrics, NodePolicy, RouteMetrics};
 
 use crate::config::NodeInstance;
 use crate::data_plane::{DesiredState, Projection, write_atomic};
 use crate::kernel::{
-    KernelDesired, KernelRouter, MarkRoute, OUTBOUND_TABLE_BASE, OutboundLink, RouteTarget,
-    SourceMark,
+    KernelAccounting, KernelDesired, KernelRouter, MarkRoute, OUTBOUND_TABLE_BASE, OutboundLink,
+    RouteTarget, SourceMark,
 };
+use crate::metrics::{MetricSample, MetricsStore};
 
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(default)]
@@ -47,8 +48,13 @@ pub struct ExecutorStatus {
 
 pub struct NodeExecutor {
     node_id: String,
+    node_id_value: sheed_id::Id,
     projection: Option<Projection>,
     router: Option<KernelRouter>,
+    accounting: Option<KernelAccounting>,
+    metrics: Option<MetricsStore>,
+    route_subscriptions: BTreeMap<u64, u64>,
+    metrics_seq: u64,
     status_path: PathBuf,
 }
 
@@ -64,10 +70,25 @@ impl NodeExecutor {
         if projection.is_none() && router.is_none() {
             return Ok(None);
         }
+        let accounting = if router.is_some() {
+            Some(KernelAccounting::new())
+        } else {
+            None
+        };
+        let metrics = if router.is_some() {
+            Some(MetricsStore::open(&instance.metrics_path())?)
+        } else {
+            None
+        };
         Ok(Some(Self {
             node_id: node_id.to_string(),
+            node_id_value: node_id,
             projection,
             router,
+            accounting,
+            metrics,
+            route_subscriptions: BTreeMap::new(),
+            metrics_seq: 0,
             status_path: instance.executor_status_path(),
         }))
     }
@@ -117,6 +138,17 @@ impl NodeExecutor {
             router
                 .apply(&desired)
                 .context("applying kernel routing policy")?;
+            let marks: BTreeSet<u64> = desired.routes.iter().map(|route| route.fwmark).collect();
+            if let Some(accounting) = &mut self.accounting {
+                accounting
+                    .apply(&marks)
+                    .context("applying kernel accounting rules")?;
+            }
+            self.route_subscriptions = policy
+                .routes
+                .iter()
+                .map(|route| (route.fwmark, route.subscription_id))
+                .collect();
         }
         Ok(())
     }
@@ -124,6 +156,88 @@ impl NodeExecutor {
     fn write_status(&self, status: &ExecutorStatus) -> Result<()> {
         let bytes = serde_json::to_vec_pretty(status).context("encoding executor status")?;
         write_atomic(&self.status_path, &bytes, false)
+    }
+
+    fn sample_metrics(&mut self, now_ms: u64) -> Option<NodeMetrics> {
+        let counters = self.accounting.as_mut()?.snapshot().ok()?;
+        let boot_id = self
+            .metrics
+            .as_ref()
+            .map(|store| store.boot_id().to_owned())
+            .unwrap_or_default();
+        let routes = counters
+            .iter()
+            .filter_map(|counter| {
+                let subscription_id = self.route_subscriptions.get(&counter.mark).copied()?;
+                Some(RouteMetrics {
+                    subscription_id,
+                    fwmark: counter.mark,
+                    rx_bytes: counter.rx_bytes,
+                    tx_bytes: counter.tx_bytes,
+                    rx_packets: counter.rx_packets,
+                    tx_packets: counter.tx_packets,
+                    drops: 0,
+                })
+            })
+            .collect::<Vec<_>>();
+        let health = node_health();
+        let mut samples = Vec::new();
+        for route in &routes {
+            samples.push(MetricSample {
+                scope: "route".into(),
+                key: route.fwmark.to_string(),
+                metric: "rx_bytes".into(),
+                value: route.rx_bytes,
+            });
+            samples.push(MetricSample {
+                scope: "route".into(),
+                key: route.fwmark.to_string(),
+                metric: "tx_bytes".into(),
+                value: route.tx_bytes,
+            });
+            samples.push(MetricSample {
+                scope: "route".into(),
+                key: route.fwmark.to_string(),
+                metric: "rx_packets".into(),
+                value: route.rx_packets,
+            });
+            samples.push(MetricSample {
+                scope: "route".into(),
+                key: route.fwmark.to_string(),
+                metric: "tx_packets".into(),
+                value: route.tx_packets,
+            });
+        }
+        for (metric, value) in [
+            ("mem_used_bytes", health.mem_used_bytes),
+            ("mem_total_bytes", health.mem_total_bytes),
+            ("process_rss_bytes", health.process_rss_bytes),
+            ("load1_centi", u64::from(health.load1_centi)),
+            ("uptime_secs", health.uptime_secs),
+        ] {
+            samples.push(MetricSample {
+                scope: "node".into(),
+                key: self.node_id.clone(),
+                metric: metric.into(),
+                value,
+            });
+        }
+        if let Some(store) = &mut self.metrics
+            && let Err(error) = store.record(now_ms / 1000, &samples)
+        {
+            eprintln!("recording node metrics: {error:#}");
+        }
+        self.metrics_seq = self.metrics_seq.wrapping_add(1);
+        Some(NodeMetrics {
+            node_id: self.node_id_value,
+            epoch: 0,
+            boot_id,
+            seq: self.metrics_seq,
+            sampled_at: now_ms / 1000,
+            health,
+            cores: Vec::new(),
+            routes,
+        })
     }
 }
 
@@ -151,6 +265,10 @@ impl ThrottleSink for NodeExecutor {
             projection.inbounds(set);
         }
     }
+
+    fn metrics(&mut self, now_ms: u64) -> Option<NodeMetrics> {
+        self.sample_metrics(now_ms)
+    }
 }
 
 pub fn read_status(path: &Path) -> Result<Option<ExecutorStatus>> {
@@ -168,6 +286,74 @@ fn unix_time() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs())
         .unwrap_or(0)
+}
+
+fn node_health() -> NodeHealth {
+    let load1_centi = std::fs::read_to_string("/proc/loadavg")
+        .ok()
+        .and_then(|value| {
+            value
+                .split_whitespace()
+                .next()
+                .and_then(|load| load.parse::<f64>().ok())
+        })
+        .map(|load| (load * 100.0).min(f64::from(u32::MAX)) as u32)
+        .unwrap_or(0);
+    let (mem_total_bytes, mem_used_bytes) = std::fs::read_to_string("/proc/meminfo")
+        .ok()
+        .map(|value| {
+            let mut total = 0u64;
+            let mut available = 0u64;
+            for line in value.lines() {
+                if let Some(rest) = line.strip_prefix("MemTotal:") {
+                    total = rest
+                        .split_whitespace()
+                        .next()
+                        .and_then(|value| value.parse::<u64>().ok())
+                        .unwrap_or(0)
+                        .saturating_mul(1024);
+                } else if let Some(rest) = line.strip_prefix("MemAvailable:") {
+                    available = rest
+                        .split_whitespace()
+                        .next()
+                        .and_then(|value| value.parse::<u64>().ok())
+                        .unwrap_or(0)
+                        .saturating_mul(1024);
+                }
+            }
+            (total, total.saturating_sub(available))
+        })
+        .unwrap_or((0, 0));
+    let process_rss_bytes = std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|value| {
+            value.lines().find_map(|line| {
+                line.strip_prefix("VmRSS:").and_then(|rest| {
+                    rest.split_whitespace()
+                        .next()
+                        .and_then(|value| value.parse::<u64>().ok())
+                        .map(|kb| kb.saturating_mul(1024))
+                })
+            })
+        })
+        .unwrap_or(0);
+    let uptime_secs = std::fs::read_to_string("/proc/uptime")
+        .ok()
+        .and_then(|value| {
+            value
+                .split_whitespace()
+                .next()
+                .and_then(|value| value.parse::<f64>().ok())
+        })
+        .map(|value| value as u64)
+        .unwrap_or(0);
+    NodeHealth {
+        load1_centi,
+        mem_used_bytes,
+        mem_total_bytes,
+        process_rss_bytes,
+        uptime_secs,
+    }
 }
 
 pub fn kernel_desired(policy: &NodePolicy) -> Result<KernelDesired> {

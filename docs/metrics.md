@@ -4,6 +4,19 @@ The node treats **kernel marks and kernel counters** as the source of truth for
 traffic, drops, and shaping. Core APIs are used only for identity, health,
 authentication failures, and protocol-specific request counts.
 
+## Current implementation
+
+- SQLite rollup store on the node (`state/metrics.db`).
+- nftables per-mark accounting counters for ingress and egress.
+- `NodeMetrics` protocol message (protocol v9) with:
+  - boot id, sequence, sampled time
+  - load, memory, process RSS, uptime
+  - per-route bytes/packets
+- Node sends metrics about once per second through the existing control
+  connection.
+- Master retains the latest `NodeMetrics` per node in memory.
+- Master live ring buffer, WebSocket stream, and Postgres rollups are next.
+
 ## Pipeline
 
 ```text

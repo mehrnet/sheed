@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 /// Current protocol version. Bump this whenever the message schema changes
 /// incompatibly.
-pub const PROTOCOL_VERSION: u16 = 8;
+pub const PROTOCOL_VERSION: u16 = 9;
 
 /// Hard upper bound on one encoded frame.
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
@@ -55,6 +55,12 @@ pub const MAX_ROUTES_PER_SET: usize = 65_536;
 /// Hard upper bound on one outbound settings JSON document.
 pub const MAX_OUTBOUND_SETTINGS_BYTES: usize = 64 * 1024;
 
+/// Hard upper bound on route metric entries in one node metrics message.
+pub const MAX_ROUTE_METRICS: usize = 65_536;
+
+/// Hard upper bound on core metric entries in one node metrics message.
+pub const MAX_CORE_METRICS: usize = 64;
+
 pub type NodeId = sheed_id::Id;
 pub type SubscriptionId = u64;
 pub type SessionEpoch = u64;
@@ -90,10 +96,54 @@ pub enum Message {
     ///
     /// Appended at the end so existing variant indices remain stable.
     Policy(Box<NodePolicy>),
+    /// Live cumulative counters and node health.
+    NodeMetrics(Box<NodeMetrics>),
 }
 
 /// Desired data-plane state for one node. `settings` and `credentials` are
 /// JSON documents; the control protocol itself stays protocol-agnostic.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeMetrics {
+    pub node_id: NodeId,
+    pub epoch: SessionEpoch,
+    pub boot_id: String,
+    pub seq: u64,
+    pub sampled_at: u64,
+    pub health: NodeHealth,
+    pub cores: Vec<CoreMetrics>,
+    pub routes: Vec<RouteMetrics>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeHealth {
+    pub load1_centi: u32,
+    pub mem_used_bytes: u64,
+    pub mem_total_bytes: u64,
+    pub process_rss_bytes: u64,
+    pub uptime_secs: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoreMetrics {
+    pub core: String,
+    pub running: bool,
+    pub sessions: u64,
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+    pub drops: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RouteMetrics {
+    pub subscription_id: SubscriptionId,
+    pub fwmark: u64,
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+    pub rx_packets: u64,
+    pub tx_packets: u64,
+    pub drops: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NodePolicy {
     pub node_id: NodeId,
@@ -430,6 +480,17 @@ impl Message {
             {
                 Err(ProtocolError::InvalidMessage("node policy too large"))
             }
+            Message::NodeMetrics(metrics)
+                if metrics.boot_id.len() > MAX_STRING_BYTES
+                    || metrics.cores.len() > MAX_CORE_METRICS
+                    || metrics.routes.len() > MAX_ROUTE_METRICS
+                    || metrics
+                        .cores
+                        .iter()
+                        .any(|core| core.core.len() > MAX_STRING_BYTES) =>
+            {
+                Err(ProtocolError::InvalidMessage("node metrics too large"))
+            }
             _ => Ok(()),
         }
     }
@@ -609,6 +670,37 @@ mod tests {
                     inbound_id: None,
                     outbound_id: "outbound-1".into(),
                     blackhole: false,
+                }],
+            })),
+            Message::NodeMetrics(Box::new(NodeMetrics {
+                node_id: sheed_id::Id::from(7u128),
+                epoch: 11,
+                boot_id: "boot-1".into(),
+                seq: 1,
+                sampled_at: 1_800_000_000,
+                health: NodeHealth {
+                    load1_centi: 10,
+                    mem_used_bytes: 20,
+                    mem_total_bytes: 30,
+                    process_rss_bytes: 40,
+                    uptime_secs: 50,
+                },
+                cores: vec![CoreMetrics {
+                    core: "wireguard".into(),
+                    running: true,
+                    sessions: 1,
+                    rx_bytes: 2,
+                    tx_bytes: 3,
+                    drops: 0,
+                }],
+                routes: vec![RouteMetrics {
+                    subscription_id: 42,
+                    fwmark: 1000,
+                    rx_bytes: 10,
+                    tx_bytes: 20,
+                    rx_packets: 1,
+                    tx_packets: 2,
+                    drops: 0,
                 }],
             })),
         ] {

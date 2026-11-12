@@ -443,6 +443,207 @@ fn source_command(action: &str, address: IpAddr, mark: u64) -> CommandSpec {
     )
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MarkCounters {
+    pub mark: u64,
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+    pub rx_packets: u64,
+    pub tx_packets: u64,
+}
+
+pub struct KernelAccounting {
+    runner: Box<dyn CommandRunner>,
+    initialized: bool,
+}
+
+impl KernelAccounting {
+    pub fn new() -> Self {
+        Self::with_runner(Box::new(SystemRunner))
+    }
+
+    pub fn with_runner(runner: Box<dyn CommandRunner>) -> Self {
+        Self {
+            runner,
+            initialized: false,
+        }
+    }
+
+    pub fn apply(&mut self, marks: &BTreeSet<u64>) -> Result<()> {
+        self.ensure_chains()?;
+        for chain in ["accounting_in", "accounting_out"] {
+            let rules = self.list_rules(chain)?;
+            let existing: BTreeSet<u64> = rules.iter().map(|rule| rule.mark).collect();
+            for rule in rules {
+                if !marks.contains(&rule.mark) {
+                    self.run(CommandSpec::new(
+                        "nft",
+                        [
+                            "delete",
+                            "rule",
+                            "inet",
+                            NFT_TABLE,
+                            chain,
+                            "handle",
+                            &rule.handle.to_string(),
+                        ],
+                    ))?;
+                }
+            }
+            for mark in marks {
+                if !existing.contains(mark) {
+                    self.run(CommandSpec::new(
+                        "nft",
+                        [
+                            "add",
+                            "rule",
+                            "inet",
+                            NFT_TABLE,
+                            chain,
+                            "meta",
+                            "mark",
+                            &mark.to_string(),
+                            "counter",
+                            "comment",
+                            &format!("sheed:{mark}"),
+                        ],
+                    ))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn snapshot(&mut self) -> Result<Vec<MarkCounters>> {
+        self.ensure_chains()?;
+        let mut counters: BTreeMap<u64, MarkCounters> = BTreeMap::new();
+        for (chain, incoming) in [("accounting_in", true), ("accounting_out", false)] {
+            for rule in self.list_rules(chain)? {
+                let entry = counters.entry(rule.mark).or_insert(MarkCounters {
+                    mark: rule.mark,
+                    ..MarkCounters::default()
+                });
+                if incoming {
+                    entry.rx_bytes = rule.bytes;
+                    entry.rx_packets = rule.packets;
+                } else {
+                    entry.tx_bytes = rule.bytes;
+                    entry.tx_packets = rule.packets;
+                }
+            }
+        }
+        Ok(counters.into_values().collect())
+    }
+
+    fn ensure_chains(&mut self) -> Result<()> {
+        if self.initialized {
+            return Ok(());
+        }
+        self.run(CommandSpec::new(
+            "nft",
+            ["list", "table", "inet", NFT_TABLE],
+        ))?;
+        for chain in ["accounting_in", "accounting_out"] {
+            let listed = self.runner.run(&CommandSpec::new(
+                "nft",
+                ["list", "chain", "inet", NFT_TABLE, chain],
+            ))?;
+            if !listed.success {
+                let hook = if chain == "accounting_in" {
+                    "prerouting"
+                } else {
+                    "postrouting"
+                };
+                self.run(CommandSpec::new(
+                    "nft",
+                    [
+                        "add", "chain", "inet", NFT_TABLE, chain, "{", "type", "filter", "hook",
+                        hook, "priority", "0", ";", "}",
+                    ],
+                ))?;
+            }
+        }
+        self.initialized = true;
+        Ok(())
+    }
+
+    fn list_rules(&mut self, chain: &str) -> Result<Vec<AccountingRule>> {
+        let output = self.runner.run(&CommandSpec::new(
+            "nft",
+            ["-a", "list", "chain", "inet", NFT_TABLE, chain],
+        ))?;
+        if !output.success {
+            bail!("nft list chain {chain} failed: {}", output.detail());
+        }
+        Ok(parse_accounting_rules(&String::from_utf8_lossy(
+            &output.stdout,
+        )))
+    }
+
+    fn run(&mut self, command: CommandSpec) -> Result<()> {
+        let output = self.runner.run(&command)?;
+        if !output.success {
+            bail!("{} failed: {}", command.program, output.detail());
+        }
+        Ok(())
+    }
+}
+
+impl Default for KernelAccounting {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AccountingRule {
+    mark: u64,
+    handle: u64,
+    packets: u64,
+    bytes: u64,
+}
+
+fn parse_accounting_rules(output: &str) -> Vec<AccountingRule> {
+    let mut rules = Vec::new();
+    for line in output.lines() {
+        let Some(comment_start) = line.find("comment \"sheed:") else {
+            continue;
+        };
+        let rest = &line[comment_start + "comment \"sheed:".len()..];
+        let Some(end) = rest.find('"') else {
+            continue;
+        };
+        let Ok(mark) = rest[..end].parse::<u64>() else {
+            continue;
+        };
+        let Some(handle_pos) = line.rfind("# handle ") else {
+            continue;
+        };
+        let Ok(handle) = line[handle_pos + "# handle ".len()..].trim().parse::<u64>() else {
+            continue;
+        };
+        let packets = line
+            .split("packets ")
+            .nth(1)
+            .and_then(|value| value.split_whitespace().next())
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0);
+        let bytes = line
+            .split("bytes ")
+            .nth(1)
+            .and_then(|value| value.split_whitespace().next())
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0);
+        rules.push(AccountingRule {
+            mark,
+            handle,
+            packets,
+            bytes,
+        });
+    }
+    rules
+}
+
 fn desired_rules(desired: &KernelDesired) -> Result<BTreeMap<u64, RouteTarget>> {
     let mut out = BTreeMap::new();
     for route in &desired.routes {
@@ -566,6 +767,71 @@ mod tests {
 
     fn args(call: &CommandSpec) -> String {
         format!("{} {}", call.program, call.args.join(" "))
+    }
+
+    #[test]
+    fn parses_accounting_rules() {
+        let text = r#"
+table inet sheed {
+  chain accounting_in {
+    type filter hook prerouting priority 0; policy accept;
+    meta mark 0x000f4240 counter packets 12 bytes 345 comment "sheed:1000000" # handle 7
+  }
+}
+"#;
+        let rules = parse_accounting_rules(text);
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].mark, 1_000_000);
+        assert_eq!(rules[0].handle, 7);
+        assert_eq!(rules[0].packets, 12);
+        assert_eq!(rules[0].bytes, 345);
+    }
+
+    #[test]
+    fn accounting_snapshot_reads_both_directions() {
+        let (runner, _) = AccountingRunner::with(vec![
+            "table inet sheed {}".into(),
+            "chain accounting_in {}".into(),
+            "chain accounting_out {}".into(),
+            "meta mark 0x1 counter packets 10 bytes 100 comment \"sheed:1\" # handle 1".into(),
+            "meta mark 0x1 counter packets 20 bytes 200 comment \"sheed:1\" # handle 2".into(),
+        ]);
+        let mut accounting = KernelAccounting::with_runner(Box::new(runner));
+        let counters = accounting.snapshot().unwrap();
+        assert_eq!(counters.len(), 1);
+        assert_eq!(counters[0].rx_bytes, 100);
+        assert_eq!(counters[0].tx_bytes, 200);
+        assert_eq!(counters[0].rx_packets, 10);
+        assert_eq!(counters[0].tx_packets, 20);
+    }
+
+    struct AccountingRunner {
+        calls: Arc<Mutex<Vec<CommandSpec>>>,
+        outputs: VecDeque<String>,
+    }
+
+    impl AccountingRunner {
+        fn with(outputs: Vec<String>) -> (Self, Arc<Mutex<Vec<CommandSpec>>>) {
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            (
+                Self {
+                    calls: calls.clone(),
+                    outputs: outputs.into(),
+                },
+                calls,
+            )
+        }
+    }
+
+    impl CommandRunner for AccountingRunner {
+        fn run(&mut self, spec: &CommandSpec) -> Result<crate::wireguard_apply::CommandOutput> {
+            self.calls.lock().unwrap().push(spec.clone());
+            Ok(crate::wireguard_apply::CommandOutput {
+                success: true,
+                stdout: self.outputs.pop_front().unwrap_or_default().into_bytes(),
+                stderr: Vec::new(),
+            })
+        }
     }
 
     #[test]

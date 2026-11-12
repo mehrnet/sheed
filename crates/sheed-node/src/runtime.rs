@@ -14,8 +14,8 @@ use anyhow::{Context, Result};
 use serde_json::json;
 use sheed_control::node::NodeToken;
 use sheed_control::{
-    InboundSet, LogSink, NodeConfig, NodeError, NodeLogEntry, NodePolicy, NodeSession, NoopMeter,
-    ThrottleSink, run_node_forever_with_logs, unix_time_ms,
+    InboundSet, LogSink, NodeConfig, NodeError, NodeLogEntry, NodeMetrics, NodePolicy, NodeSession,
+    NoopMeter, ThrottleSink, run_node_forever_with_logs, unix_time_ms,
 };
 use sheed_transport::{client_config, connect_tls};
 
@@ -376,6 +376,10 @@ impl ThrottleSink for LoggingSink {
         if let Some(executor) = &mut self.executor {
             executor.inbounds(set);
         }
+    }
+
+    fn metrics(&mut self, now_ms: u64) -> Option<NodeMetrics> {
+        self.executor.as_mut()?.metrics(now_ms)
     }
 }
 
