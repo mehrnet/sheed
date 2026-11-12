@@ -246,7 +246,8 @@ interval.
   stale last-good state. A node sync also always sends a `Policy` message, so
   live enable/disable and deletion propagate without a reconnect.
 * Outbounds are node-local execution targets. A route is blackholed when its
-  outbound is disabled or not assigned to the receiving node.
+  outbound is disabled, not assigned to the receiving node, or the subscription
+  has no remaining quota.
 * `Unassign` removes the node's ack state immediately. The master should drain
   gracefully: stop new traffic, let the node send its final report, then
   unassign. The current node implementation removes the subscription and

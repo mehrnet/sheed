@@ -474,7 +474,9 @@ and the last error. `sheed-node status` displays it.
 
 `direct` outbounds install no managed rule, so their marked traffic falls
 through to the host's main routing table. Missing, disabled, or unassigned
-outbounds are blackholed.
+outbounds are blackholed. Subscriptions with no remaining quota are also sent
+to the blackhole table; this changes only their marks and does not restart any
+core.
 
 ### Xray/VLESS
 

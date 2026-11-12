@@ -165,7 +165,7 @@ an inbound, authenticate a subscription, mark its traffic, and be updated per-us
 - [ ] Product tiers: e.g. WireGuard-only B-tier outbounds vs full inbound set with one premium location.
 - [ ] Generate per-subscription client configs/links only for granted inbounds.
 - [ ] Enforce allowed outbound selection in the panel and on nodes.
-- [ ] Quota exhaustion switches route marks to blackhole; no core restart.
+- [x] Quota exhaustion switches route marks to blackhole; no core restart.
 - [ ] Credential rotation updates only the affected user.
 - [ ] Outbound location change updates only the affected route table/rule.
 - [ ] Fail-closed behavior if policy application fails.

@@ -924,11 +924,28 @@ impl MasterService {
                 .or_default()
                 .push(route);
         }
+        let assigned_marks = self.store.assigned_marks_for_node(node_id).await?;
+        let ids = assigned_marks
+            .iter()
+            .map(|assigned| assigned.subscription_id)
+            .collect::<Vec<_>>();
+        let remaining = self
+            .store
+            .load_subscriptions(&ids)
+            .await?
+            .into_iter()
+            .map(|item| (item.id, item.subscription.estimated_remaining_bytes()))
+            .collect::<BTreeMap<_, _>>();
         let mut routes = Vec::new();
-        for assigned in self.store.assigned_marks_for_node(node_id).await? {
+        for assigned in assigned_marks {
             let entries = by_subscription
                 .remove(&assigned.subscription_id)
                 .unwrap_or_default();
+            let exhausted = remaining
+                .get(&assigned.subscription_id)
+                .copied()
+                .unwrap_or(0)
+                == 0;
             if !entries.iter().any(|route| route.inbound_id.is_none()) {
                 routes.push(PolicyRoute {
                     subscription_id: assigned.subscription_id,
@@ -942,7 +959,9 @@ impl MasterService {
                 subscription_id: route.subscription_id,
                 fwmark: route.fwmark,
                 inbound_id: route.inbound_id,
-                blackhole: !route.outbound_enabled || !outbound_ids.contains(&route.outbound_id),
+                blackhole: exhausted
+                    || !route.outbound_enabled
+                    || !outbound_ids.contains(&route.outbound_id),
                 outbound_id: route.outbound_id,
             }));
         }

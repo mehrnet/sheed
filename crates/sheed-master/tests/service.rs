@@ -141,6 +141,7 @@ async fn bootstrap(service: &mut MasterService, package: Package) {
 async fn hello_and_node_sync_send_node_policy(pool: sqlx::PgPool) {
     let mut service = make_service(pool.clone(), key());
     service.insert_empty_subscription(SUB, T0).await.unwrap();
+    service.activate(SUB, quota(1, 1, 0), T0).await.unwrap();
     service
         .store()
         .upsert_node(node_a(), "token", [5u8; 32], T0)
@@ -252,6 +253,58 @@ async fn hello_and_node_sync_send_node_policy(pool: sqlx::PgPool) {
     assert!(set.routes[0].blackhole);
     assert!(set.routes[0].fwmark >= 1000);
     assert_eq!(set.generation, 0);
+}
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn exhausted_subscriptions_are_blackholed(pool: sqlx::PgPool) {
+    let mut service = make_service(pool.clone(), key());
+    service.insert_empty_subscription(SUB, T0).await.unwrap();
+    service
+        .store()
+        .upsert_node(node_a(), "token", [5u8; 32], T0)
+        .await
+        .unwrap();
+    let outbound = service
+        .store()
+        .upsert_outbound(
+            OutboundInput {
+                id: None,
+                name: "direct".into(),
+                protocol: "direct".into(),
+                settings: serde_json::json!({}),
+                enabled: true,
+                nodes: vec![node_a().to_string()],
+            },
+            T0,
+        )
+        .await
+        .unwrap();
+    service.assign(node_a(), SUB, T0).await.unwrap();
+    service
+        .store()
+        .set_subscription_route(SUB, None, &outbound.id, T0)
+        .await
+        .unwrap();
+
+    let conn = service.connect();
+    let out = service
+        .handle(conn, hello(node_a(), EPOCH_A), T0)
+        .await
+        .unwrap();
+    let policy = out
+        .iter()
+        .find_map(|(_, message)| match message {
+            Message::Policy(policy) => Some(policy.as_ref()),
+            _ => None,
+        })
+        .expect("desired policy");
+    let route = policy
+        .routes
+        .iter()
+        .find(|route| route.subscription_id == SUB)
+        .expect("subscription route");
+    assert!(route.blackhole);
+    assert_eq!(route.outbound_id, outbound.id);
 }
 
 #[sqlx::test(migrations = "../sheed-store/migrations")]
