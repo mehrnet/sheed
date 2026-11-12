@@ -1,0 +1,10 @@
+ubuntu|18.04|bionic|eol
+ubuntu|20.04|focal|supported
+ubuntu|22.04|jammy|supported
+ubuntu|24.04|noble|supported
+ubuntu|26.04|resolute|future
+debian|9|stretch|eol
+debian|10|buster|eol
+debian|11|bullseye|supported
+debian|12|bookworm|supported
+debian|13|trixie|supported

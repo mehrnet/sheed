@@ -15,7 +15,9 @@ bin/awg, bin/awg-quick  AmneziaWG tools
 bin/halfmt              MTProto proxy
 etc/sheed-node.toml     example config
 systemd/                service template
-install.sh              offline installer
+scripts/mirror.sh       package-aware mirror selector
+data/                   distro/release and mirror matrix
+install.sh              offline installer with kernel preflight
 manifest.json           versions and checksums
 SHA256SUMS              bundle checksums
 ```
@@ -38,7 +40,9 @@ sudo ./install.sh --node-dir /media/usb/node-5
 ```
 
 The installer copies the prepared config, token, and certificates. It never
-contacts the network. The node still needs its normal panel connection.
+contacts the network for userspace files. Kernel packages, when missing, use
+the host package manager and the optional mirror fallback. The node still needs
+its normal panel connection.
 
 ## Verify
 

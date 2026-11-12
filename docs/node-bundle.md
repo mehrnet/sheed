@@ -56,8 +56,22 @@ the bundle.
 ```sh
 tar xzf sheed-node-<version>-linux-<arch>.tar.gz
 cd sheed-node-<version>-linux-<arch>
-sudo ./install.sh --prefix /opt/sheed-node --config /etc/sheed-node --systemd
+sudo ./install.sh   --prefix /opt/sheed-node   --config /etc/sheed-node   --kind wireguard   --systemd
 ```
+
+`--kind` controls the kernel-module preflight: `wireguard`, `amneziawg`,
+`openvpn`, `l2tp`, `ikev2`, `xray`, `mtproto`, or `none`.
+
+If kernel packages are missing, `install.sh` tries the normal package manager.
+On failure it offers `mirror.sh` and a retry:
+
+```sh
+sudo ./install.sh ... --auto-mirror
+```
+
+`--allow-stale` permits expired apt metadata for a mirror fallback; signature
+verification is still required. `--skip-kernel-check` is available for
+operators who manage modules themselves.
 
 For a node already prepared on the panel, pass its directory:
 
@@ -67,6 +81,31 @@ sudo ./install.sh --node-dir /media/usb/node-5
 
 The installer copies config, token, and certificates; it never contacts the
 network. `SHA256SUMS` covers the whole installed bundle.
+
+## Kernel dependencies and mirror fallback
+
+The bundle does **not** include kernel modules. `install.sh` checks the modules
+needed by the selected kind and asks the host package manager to install the
+matching kernel package.
+
+`scripts/mirror.sh` selects a mirror by checking:
+
+- `InRelease`/`Release` reachability and freshness
+- required package availability in `Packages.gz`/`Packages.xz`
+- latency
+
+Example:
+
+```sh
+./scripts/mirror.sh   --packages "linux-modules-$(uname -r),linux-modules-extra-$(uname -r)"   --write-sources /tmp/sheed-sources.list
+```
+
+The mirror matrix is in `data/mirrors.tsv` and `data/releases.tsv`. It is
+shipped with the bundle and can be regenerated from Mirava/official sources in
+later releases.
+
+Stale mirrors are rejected by default. `--allow-stale` permits expired
+`Valid-Until` metadata, but does not disable package signatures.
 
 ## CI
 

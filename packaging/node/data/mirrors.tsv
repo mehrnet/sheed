@@ -1,0 +1,21 @@
+ubuntu|http://linux-mirror.liara.ir/repository/ubuntu|main restricted universe multiverse|http://linux-mirror.liara.ir/repository/ubuntu
+ubuntu|http://mirror.arvancloud.ir/ubuntu|main restricted universe multiverse|http://mirror.arvancloud.ir/ubuntu
+ubuntu|http://mirror.shatel.ir/ubuntu|main restricted universe multiverse|http://mirror.shatel.ir/ubuntu
+ubuntu|http://repo.iut.ac.ir/ubuntu|main restricted universe multiverse|http://repo.iut.ac.ir/ubuntu
+ubuntu|http://mirror.iranserver.com/ubuntu|main restricted universe multiverse|http://mirror.iranserver.com/ubuntu
+ubuntu|http://mirror.mobinhost.com/ubuntu|main restricted universe multiverse|http://mirror.mobinhost.com/ubuntu
+ubuntu|http://mirror.0-1.cloud/ubuntu|main restricted universe multiverse|http://mirror.0-1.cloud/ubuntu
+ubuntu|http://mirror.parsdev.com/ubuntu|main restricted universe multiverse|http://mirror.parsdev.com/ubuntu
+ubuntu|http://mirror.atlantiscloud.ir/ubuntu|main restricted universe multiverse|http://mirror.atlantiscloud.ir/ubuntu
+ubuntu|http://ir.archive.ubuntu.com/ubuntu|main restricted universe multiverse|http://ir.archive.ubuntu.com/ubuntu
+ubuntu|http://archive.ubuntu.com/ubuntu|main restricted universe multiverse|http://archive.ubuntu.com/ubuntu
+debian|http://linux-mirror.liara.ir/repository/debian|main contrib non-free|http://linux-mirror.liara.ir/repository/debian-security
+debian|http://mirror.arvancloud.ir/debian|main contrib non-free|http://mirror.arvancloud.ir/debian-security
+debian|http://mirror.shatel.ir/debian|main contrib non-free|http://mirror.shatel.ir/debian-security
+debian|http://repo.iut.ac.ir/debian|main contrib non-free|http://repo.iut.ac.ir/debian-security
+debian|http://mirror.iranserver.com/debian|main contrib non-free|http://mirror.iranserver.com/debian-security
+debian|http://mirror.mobinhost.com/debian|main contrib non-free|http://mirror.mobinhost.com/debian-security
+debian|http://mirror.0-1.cloud/debian|main contrib non-free|http://mirror.0-1.cloud/debian-security
+debian|http://mirror.parsdev.com/debian|main contrib non-free|http://mirror.parsdev.com/debian-security
+debian|http://mirror.atlantiscloud.ir/debian|main contrib non-free|http://mirror.atlantiscloud.ir/debian-security
+debian|http://deb.debian.org/debian|main contrib non-free|http://security.debian.org/debian-security
