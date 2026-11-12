@@ -329,6 +329,7 @@ export interface CoreMetrics {
   rx_bytes: number;
   tx_bytes: number;
   drops: number;
+  requests: number;
   auth_failures: number;
 }
 

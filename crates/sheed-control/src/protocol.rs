@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 /// Current protocol version. Bump this whenever the message schema changes
 /// incompatibly.
-pub const PROTOCOL_VERSION: u16 = 11;
+pub const PROTOCOL_VERSION: u16 = 12;
 
 /// Hard upper bound on one encoded frame.
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
@@ -161,6 +161,8 @@ pub struct CoreMetrics {
     pub rx_bytes: u64,
     pub tx_bytes: u64,
     pub drops: u64,
+    /// Requests observed since the last sample, where the core exposes them.
+    pub requests: u64,
     /// Authentication failures observed in the core log since the last sample.
     pub auth_failures: u64,
 }
@@ -735,6 +737,7 @@ mod tests {
                     rx_bytes: 2,
                     tx_bytes: 3,
                     drops: 0,
+                    requests: 0,
                     auth_failures: 0,
                 }],
                 routes: vec![RouteMetrics {

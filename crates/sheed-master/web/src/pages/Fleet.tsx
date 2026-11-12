@@ -86,9 +86,10 @@ export function Fleet() {
         tx: sum.tx + node.latest.tx_bps,
         sessions: sum.sessions + node.cores.reduce((n, core) => n + core.sessions, 0),
         drops: sum.drops + node.latest.drops,
+        requests: sum.requests + node.cores.reduce((n, core) => n + core.requests, 0),
         auth: sum.auth + node.cores.reduce((n, core) => n + core.auth_failures, 0),
       }),
-      { rx: 0, tx: 0, sessions: 0, drops: 0, auth: 0 },
+      { rx: 0, tx: 0, sessions: 0, drops: 0, requests: 0, auth: 0 },
     ),
   );
 
@@ -119,6 +120,7 @@ export function Fleet() {
           <Stat icon="arrow-up" label={t("fleet.tx")} value={`${bytes(totals().tx)}/s`} />
           <Stat icon="users" label={t("fleet.sessions")} value={num(totals().sessions)} />
           <Stat icon="alert" label={t("fleet.drops")} value={num(totals().drops)} tone="danger" />
+          <Stat icon="activity" label={t("fleet.requests")} value={num(totals().requests)} />
           <Stat icon="shield" label={t("fleet.authFailures")} value={num(totals().auth)} tone="warn" />
         </section>
 

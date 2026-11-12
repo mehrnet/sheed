@@ -19,7 +19,7 @@ WireGuard/VLESS credentials or user traffic.
   the connection to a `node_id`. That layer is not part of this crate yet.
 * `NodeId` is a machine-appointed ULID (26 Crockford Base32 characters), not a
   human-chosen integer. Node and panel ids are never numeric.
-* Messages are versioned by `Hello`/`Welcome` (`PROTOCOL_VERSION = 11`). An
+* Messages are versioned by `Hello`/`Welcome` (`PROTOCOL_VERSION = 12`). An
   incompatible schema change bumps the version.
 
 ---

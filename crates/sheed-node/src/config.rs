@@ -192,6 +192,8 @@ pub struct DataPlaneSection {
     pub xray_config: String,
     /// Local Xray API endpoint used for hot updates.
     pub xray_api: String,
+    /// Write an Xray access log and use it for per-core request counters.
+    pub xray_access_log: bool,
     /// Xray binary used when `apply = true`.
     pub xray_binary: String,
     /// Arguments before the generated config path.
@@ -236,6 +238,7 @@ impl Default for DataPlaneSection {
             halfmt_args: Vec::new(),
             xray_config: "state/xray.json".to_owned(),
             xray_api: "127.0.0.1:10085".to_owned(),
+            xray_access_log: false,
             xray_binary: "xray".to_owned(),
             xray_args: vec!["run".to_owned(), "-c".to_owned()],
             legacy_wireguard_peers: None,

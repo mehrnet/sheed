@@ -156,7 +156,7 @@ an inbound, authenticate a subscription, mark its traffic, and be updated per-us
 - [x] Add live 1s collector and node `NodeMetrics` message.
 - [x] Add master in-memory ring and WebSocket metrics stream.
 - [x] Add Postgres 1m/5m/1h rollups and retention.
-- [ ] Add per-core request counters where a core exposes them.
+- [x] Add per-core request counters (Xray access log, opt-in).
 - [x] Add fleet metrics UI.
 - [x] Add core-specific health, session, and auth-failure collectors.
 - [x] Add offline backfill/deduplication protocol.
@@ -177,7 +177,7 @@ an inbound, authenticate a subscription, mark its traffic, and be updated per-us
 
 - [x] Render and apply WireGuard/AmneziaWG outbound tunnels from policy.
 - [x] Add OpenVPN outbound client adapter.
-- [ ] Add Xray outbound adapter.
+- [x] Add Xray outbound adapter (TUN inbound + Xray outbound process).
 - [x] Allow multiple inbound core kinds on one node (except l2tp+ikev2).
 
 ## Packaging and offline node bundles

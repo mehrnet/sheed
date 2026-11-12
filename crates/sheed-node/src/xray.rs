@@ -41,6 +41,15 @@ pub fn render(
     routes: &[PolicyRoute],
     api: &str,
 ) -> Result<RenderedXray> {
+    render_with_access_log(inbounds, routes, api, None)
+}
+
+pub fn render_with_access_log(
+    inbounds: &[&InboundSpec],
+    routes: &[PolicyRoute],
+    api: &str,
+    access_log: Option<&std::path::Path>,
+) -> Result<RenderedXray> {
     let mut ports = BTreeSet::new();
     let mut tags = BTreeSet::new();
     let mut rendered = Vec::with_capacity(inbounds.len());
@@ -201,8 +210,15 @@ pub fn render(
             "ruleTag": route_tag(*mark)
         }));
     }
+    let log = match access_log {
+        Some(path) => json!({
+            "loglevel": "warning",
+            "access": path.display().to_string()
+        }),
+        None => json!({ "loglevel": "warning" }),
+    };
     let config = json!({
-        "log": { "loglevel": "warning" },
+        "log": log,
         "api": {
             "tag": "api",
             "services": ["HandlerService", "RoutingService", "StatsService"]
@@ -310,7 +326,7 @@ fn render_clients(
 
 #[cfg(test)]
 mod tests {
-    use super::render_config;
+    use super::{render_config, render_with_access_log};
     use serde_json::{Value, json};
     use sheed_control::{InboundSpec, InboundUser, PolicyRoute};
 
@@ -359,6 +375,32 @@ mod tests {
 
     fn parse(config: &str) -> Value {
         serde_json::from_str(config).unwrap()
+    }
+
+    #[test]
+    fn access_log_is_written_into_the_config() {
+        let users = vec![InboundUser {
+            subscription_id: 1,
+            enabled: true,
+            credentials: json!({ "id": "11111111-1111-1111-1111-111111111111" }).to_string(),
+        }];
+        let inbound = InboundSpec {
+            id: "inbound-1".into(),
+            name: "vless".into(),
+            protocol: "vless".into(),
+            enabled: true,
+            settings: json!({ "port": 443 }).to_string(),
+            users,
+        };
+        let rendered = render_with_access_log(
+            &[&inbound],
+            &[],
+            "127.0.0.1:10085",
+            Some(std::path::Path::new("/tmp/xray-access.log")),
+        )
+        .unwrap();
+        let config: Value = serde_json::from_str(&rendered.config).unwrap();
+        assert_eq!(config["log"]["access"], "/tmp/xray-access.log");
     }
 
     #[test]

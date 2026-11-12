@@ -283,6 +283,7 @@ impl NodeExecutor {
                 ("rx_bytes", core.rx_bytes),
                 ("tx_bytes", core.tx_bytes),
                 ("drops", core.drops),
+                ("requests", core.requests),
                 ("auth_failures", core.auth_failures),
             ] {
                 samples.push(MetricSample {

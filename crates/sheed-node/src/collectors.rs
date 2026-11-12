@@ -11,6 +11,7 @@ pub struct LogTail {
     offset: u64,
     fingerprint: u64,
     patterns: Vec<&'static str>,
+    count_all: bool,
 }
 
 impl LogTail {
@@ -23,6 +24,20 @@ impl LogTail {
             offset,
             fingerprint,
             patterns,
+            count_all: false,
+        }
+    }
+
+    /// Count every appended line, for access logs.
+    pub fn count_all(path: PathBuf) -> Self {
+        let offset = metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+        let fingerprint = fingerprint_before(&path, offset);
+        Self {
+            path,
+            offset,
+            fingerprint,
+            patterns: Vec::new(),
+            count_all: true,
         }
     }
 
@@ -56,14 +71,17 @@ impl LogTail {
         self.offset = length;
         self.fingerprint = fingerprint_before(&self.path, length);
         let text = String::from_utf8_lossy(&bytes);
-        text.lines()
-            .filter(|line| {
-                let lower = line.to_ascii_lowercase();
-                self.patterns.iter().any(|pattern| lower.contains(pattern))
-            })
-            .count()
-            .try_into()
-            .unwrap_or(u64::MAX)
+        let count = if self.count_all {
+            text.lines().count()
+        } else {
+            text.lines()
+                .filter(|line| {
+                    let lower = line.to_ascii_lowercase();
+                    self.patterns.iter().any(|pattern| lower.contains(pattern))
+                })
+                .count()
+        };
+        count.try_into().unwrap_or(u64::MAX)
     }
 }
 
@@ -114,6 +132,25 @@ mod tests {
         drop(file);
         assert_eq!(tail.scan(), 2);
         assert_eq!(tail.scan(), 0);
+    }
+
+    #[test]
+    fn count_all_counts_every_appended_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("access.log");
+        let mut file = File::create(&path).unwrap();
+        writeln!(file, "old line").unwrap();
+        drop(file);
+        let mut tail = LogTail::count_all(path.clone());
+        assert_eq!(tail.scan(), 0);
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        writeln!(file, "one").unwrap();
+        writeln!(file, "two").unwrap();
+        drop(file);
+        assert_eq!(tail.scan(), 2);
     }
 
     #[test]

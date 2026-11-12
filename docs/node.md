@@ -113,6 +113,7 @@ halfmt_binary = "halfmt"
 halfmt_args = []
 xray_config = "state/xray.json"
 xray_api = "127.0.0.1:10085"
+xray_access_log = false
 xray_binary = "xray"
 xray_args = ["run", "-c"]
 # Apply the projected data plane. WireGuard uses wg-quick/wg and requires root
@@ -209,6 +210,8 @@ The node writes two atomic, generation-tagged artifacts:
 * `state/xray.json` — the rendered Xray config for VLESS inbounds. It is
   written with mode `0600` because stream settings may reference certificate
   private keys.
+* `state/xray-access.log` — optional Xray access log used for per-core request
+  counters when `xray_access_log = true`.
 
 For WireGuard, the inbound settings JSON is:
 
@@ -497,8 +500,30 @@ OpenVPN outbounds accept a raw client config and optional credentials:
 
 The node writes `state/outbounds/<device>.ovpn` and a mode-0600 auth file,
 then starts OpenVPN with `--dev <device>` so the kernel route device matches
-the policy. Xray, L2TP, and halfmt outbounds still require an externally
-provisioned device named by `device`.
+the policy.
+
+Xray outbounds run a separate Xray process with a TUN inbound and a complete
+Xray outbound object:
+
+```json
+{
+  "device": "sheedxtun0",
+  "gateway": ["10.98.0.1/24"],
+  "mtu": 1500,
+  "outbound": {
+    "tag": "remote",
+    "protocol": "vless",
+    "settings": { "vnext": [{ "address": "vpn.example.com", "port": 443 }] },
+    "streamSettings": { "network": "tcp", "security": "tls" }
+  }
+}
+```
+
+The node writes `state/outbounds/<device>.xray.json` and runs
+`xray run -c <config>`. Kernel policy routes marked traffic into the TUN
+device. This requires `/dev/net/tun` and the host `tun` kernel module. L2TP
+and halfmt outbounds still require an externally provisioned device named by
+`device`.
 
 When `kernel_routing = true`, the node executor reconciles:
 

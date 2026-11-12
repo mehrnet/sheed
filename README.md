@@ -45,7 +45,7 @@ the next decision boundary.
 * `muv`: complete, byte-for-byte compatible with the reference vector.
 * `sheed-billing`: complete core, with unit, integration, property, oracle,
   concurrency, and redemption-flow tests.
-* `sheed-control`: protocol v11, pure node/master state machines, tokio framing,
+* `sheed-control`: protocol v12, pure node/master state machines, tokio framing,
   node poll loop, drain handling, and a reconnect supervisor, with end-to-end
   simulation tests.
 * `sheed-store` + `sheed-master`: Postgres-authoritative master, transactional

@@ -136,6 +136,19 @@ struct OutboundOpenVpnSettings {
     password: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+struct OutboundXraySettings {
+    device: String,
+    gateway: Vec<String>,
+    mtu: Option<u16>,
+    dns: Vec<String>,
+    /// Complete Xray outbound object, including protocol, settings, and stream
+    /// settings.
+    outbound: serde_json::Value,
+    routing: Vec<serde_json::Value>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 struct WireGuardCredentials {
     public_key: String,
@@ -205,6 +218,7 @@ struct ProjectionPaths {
 
 struct CoreCommands {
     xray_api: String,
+    xray_access_log: bool,
     xray_binary: String,
     xray_args: Vec<String>,
     openvpn_binary: String,
@@ -255,13 +269,18 @@ pub struct Projection {
     xray_process: Option<ProcessSupervisor>,
     xray_api_client: Option<XrayApi>,
     last_xray: Option<RenderedXray>,
+    xray_access_path: Option<PathBuf>,
+    xray_access_log: Option<LogTail>,
     core_logs: BTreeMap<DataPlaneKind, Vec<LogTail>>,
     outbounds: Vec<sheed_control::OutboundSpec>,
     outbound_dir: PathBuf,
     outbound_tunnels: BTreeMap<String, OutboundTunnel>,
     outbound_openvpn: BTreeMap<String, OpenVpnOutbound>,
+    outbound_xray: BTreeMap<String, XrayOutbound>,
     openvpn_binary: String,
     openvpn_args: Vec<String>,
+    xray_binary: String,
+    xray_args: Vec<String>,
     apply: bool,
 }
 
@@ -279,6 +298,13 @@ struct OpenVpnOutbound {
     auth: Option<String>,
     path: PathBuf,
     auth_path: Option<PathBuf>,
+    process: Option<ProcessSupervisor>,
+}
+
+struct XrayOutbound {
+    device: String,
+    config: String,
+    path: PathBuf,
     process: Option<ProcessSupervisor>,
 }
 
@@ -319,6 +345,7 @@ impl Projection {
             },
             CoreCommands {
                 xray_api: instance.config.data_plane.xray_api.clone(),
+                xray_access_log: instance.config.data_plane.xray_access_log,
                 xray_binary: instance.config.data_plane.xray_binary.clone(),
                 xray_args: instance.config.data_plane.xray_args.clone(),
                 openvpn_binary: instance.config.data_plane.openvpn_binary.clone(),
@@ -368,6 +395,7 @@ impl Projection {
         } = paths;
         let CoreCommands {
             xray_api,
+            xray_access_log,
             xray_binary,
             xray_args,
             openvpn_binary,
@@ -499,6 +527,11 @@ impl Projection {
         } else {
             None
         };
+        let xray_access_path = (apply && xray_access_log && kinds.contains(&DataPlaneKind::Xray))
+            .then(|| xray_config_path.with_file_name("xray-access.log"));
+        let xray_access_tail = xray_access_path
+            .as_ref()
+            .map(|path| LogTail::count_all(path.clone()));
         let mut core_logs: BTreeMap<DataPlaneKind, Vec<LogTail>> = BTreeMap::new();
         if apply {
             let openvpn_log = openvpn_config_path.with_file_name("openvpn.log");
@@ -580,13 +613,18 @@ impl Projection {
             xray_process,
             xray_api_client,
             last_xray: None,
+            xray_access_path,
+            xray_access_log: xray_access_tail,
             core_logs,
             outbounds: Vec::new(),
             outbound_dir: xray_workdir.join("state/outbounds"),
             outbound_tunnels: BTreeMap::new(),
             outbound_openvpn: BTreeMap::new(),
+            outbound_xray: BTreeMap::new(),
             openvpn_binary,
             openvpn_args,
+            xray_binary,
+            xray_args,
             apply,
         };
         if let Some(state) = projection.last_good.clone()
@@ -782,6 +820,7 @@ impl Projection {
         for kind in kinds {
             let mut rx_bytes = 0u64;
             let mut tx_bytes = 0u64;
+            let mut requests = 0u64;
             let (running, sessions) = match kind {
                 DataPlaneKind::Wireguard => match self.applier.as_mut() {
                     Some(applier) => (applier.is_up(), applier.active_peers(now, 180).unwrap_or(0)),
@@ -824,6 +863,11 @@ impl Projection {
                         rx_bytes = traffic.uplink;
                         tx_bytes = traffic.downlink;
                     }
+                    requests = self
+                        .xray_access_log
+                        .as_mut()
+                        .map(LogTail::scan)
+                        .unwrap_or(0);
                     (
                         self.xray_process
                             .as_mut()
@@ -849,6 +893,7 @@ impl Projection {
                 rx_bytes,
                 tx_bytes,
                 drops: 0,
+                requests,
                 auth_failures,
             });
         }
@@ -961,7 +1006,8 @@ impl Projection {
 
     fn refresh_outbounds(&mut self) -> Result<()> {
         self.refresh_tunnel_outbounds()?;
-        self.refresh_openvpn_outbounds()
+        self.refresh_openvpn_outbounds()?;
+        self.refresh_xray_outbounds()
     }
 
     fn refresh_tunnel_outbounds(&mut self) -> Result<()> {
@@ -1176,6 +1222,85 @@ impl Projection {
             }
         }
         self.outbound_openvpn = next;
+        Ok(())
+    }
+
+    fn refresh_xray_outbounds(&mut self) -> Result<()> {
+        let mut desired: BTreeMap<String, (String, PathBuf, String)> = BTreeMap::new();
+        for outbound in self.outbounds.iter().filter(|outbound| outbound.enabled) {
+            if outbound.protocol != "xray" {
+                continue;
+            }
+            let settings: OutboundXraySettings = serde_json::from_str(&outbound.settings)
+                .with_context(|| {
+                    format!(
+                        "parsing Xray outbound settings for {} ({})",
+                        outbound.id, outbound.name
+                    )
+                })?;
+            if settings.device.trim().is_empty() {
+                continue;
+            }
+            validate_no_newlines("outbound.device", &settings.device)?;
+            let config = render_xray_outbound_config(&outbound.id, &settings)?;
+            let path = self
+                .outbound_dir
+                .join(format!("{}.xray.json", settings.device));
+            desired.insert(outbound.id.clone(), (config, path, settings.device));
+        }
+
+        let mut next = BTreeMap::new();
+        for (id, (config, path, device)) in desired {
+            let existing = self.outbound_xray.remove(&id);
+            let mut entry = match existing {
+                Some(entry) if entry.path == path && entry.config == config => entry,
+                Some(mut entry) => {
+                    if let Some(process) = &mut entry.process {
+                        process.stop()?;
+                    }
+                    if entry.path != path {
+                        let _ = fs::remove_file(&entry.path);
+                    }
+                    XrayOutbound {
+                        device,
+                        config: String::new(),
+                        path,
+                        process: None,
+                    }
+                }
+                None => XrayOutbound {
+                    device,
+                    config: String::new(),
+                    path,
+                    process: None,
+                },
+            };
+            if entry.config != config {
+                write_atomic(&entry.path, config.as_bytes(), true)?;
+                if self.apply {
+                    let mut spec = ProcessSpec::new(
+                        "xray-out",
+                        self.xray_binary.clone(),
+                        entry.path.with_file_name(format!("{}.log", entry.device)),
+                    );
+                    spec.args = self.xray_args.clone();
+                    spec.args.push(entry.path.display().to_string());
+                    spec.workdir = entry.path.parent().map(Path::to_path_buf);
+                    let mut process = ProcessSupervisor::new(spec);
+                    process.start()?;
+                    entry.process = Some(process);
+                }
+                entry.config = config;
+            }
+            next.insert(id, entry);
+        }
+        for (_, mut entry) in std::mem::take(&mut self.outbound_xray) {
+            if let Some(process) = &mut entry.process {
+                process.stop()?;
+            }
+            let _ = fs::remove_file(&entry.path);
+        }
+        self.outbound_xray = next;
         Ok(())
     }
 
@@ -1462,7 +1587,12 @@ impl Projection {
             self.last_xray = None;
             return Ok(());
         }
-        let next = xray::render(&inbounds, &self.routes, &self.xray_api)?;
+        let next = xray::render_with_access_log(
+            &inbounds,
+            &self.routes,
+            &self.xray_api,
+            self.xray_access_path.as_deref(),
+        )?;
         let previous = self.last_xray.clone();
         if let Some(process) = &mut self.xray_process {
             if !process.is_running() {
@@ -1515,6 +1645,46 @@ fn tunnel_applier(protocol: &str, config_path: &Path) -> Result<WireGuardApplier
     } else {
         WireGuardApplier::for_config(config_path)
     }
+}
+
+fn render_xray_outbound_config(
+    outbound_id: &str,
+    settings: &OutboundXraySettings,
+) -> Result<String> {
+    if settings.gateway.is_empty() {
+        bail!("Xray outbound {outbound_id} needs at least one gateway prefix");
+    }
+    if !settings.outbound.is_object() {
+        bail!("Xray outbound {outbound_id} needs an `outbound` object");
+    }
+    for gateway in &settings.gateway {
+        validate_no_newlines("gateway", gateway)?;
+    }
+    let mut tun = serde_json::json!({
+        "name": settings.device,
+        "mtu": settings.mtu.unwrap_or(1500),
+        "gateway": settings.gateway,
+        "userLevel": 0
+    });
+    if !settings.dns.is_empty() {
+        tun["dns"] = serde_json::json!(settings.dns);
+    }
+    let mut config = serde_json::json!({
+        "log": { "loglevel": "warning" },
+        "inbounds": [{
+            "tag": "tun-in",
+            "protocol": "tun",
+            "settings": tun
+        }],
+        "outbounds": [settings.outbound.clone()]
+    });
+    if !settings.routing.is_empty() {
+        config["routing"] = serde_json::json!({ "rules": settings.routing });
+    }
+    let mut encoded = serde_json::to_string_pretty(&config)
+        .with_context(|| format!("encoding Xray outbound {outbound_id}"))?;
+    encoded.push('\n');
+    Ok(encoded)
 }
 
 fn render_outbound_tunnel_config(
@@ -2561,6 +2731,7 @@ mod tests {
             },
             CoreCommands {
                 xray_api: "127.0.0.1:10085".into(),
+                xray_access_log: false,
                 xray_binary: "xray".into(),
                 xray_args: vec!["run".into(), "-c".into()],
                 openvpn_binary: "openvpn".into(),
@@ -2601,6 +2772,7 @@ mod tests {
             },
             CoreCommands {
                 xray_api: "127.0.0.1:10085".into(),
+                xray_access_log: false,
                 xray_binary: "xray".into(),
                 xray_args: vec!["run".into(), "-c".into()],
                 openvpn_binary: "openvpn".into(),
@@ -2770,6 +2942,7 @@ mod tests {
             },
             CoreCommands {
                 xray_api: "127.0.0.1:10085".into(),
+                xray_access_log: false,
                 xray_binary: "xray".into(),
                 xray_args: vec!["run".into(), "-c".into()],
                 openvpn_binary: "openvpn".into(),
@@ -2808,6 +2981,7 @@ mod tests {
             },
             CoreCommands {
                 xray_api: "127.0.0.1:10085".into(),
+                xray_access_log: false,
                 xray_binary: "xray".into(),
                 xray_args: vec!["run".into(), "-c".into()],
                 openvpn_binary: "openvpn".into(),
@@ -2896,6 +3070,7 @@ mod tests {
             },
             CoreCommands {
                 xray_api: "127.0.0.1:10085".into(),
+                xray_access_log: false,
                 xray_binary: "xray".into(),
                 xray_args: vec!["run".into(), "-c".into()],
                 openvpn_binary: "openvpn".into(),
@@ -2980,6 +3155,7 @@ mod tests {
             },
             CoreCommands {
                 xray_api: "127.0.0.1:10085".into(),
+                xray_access_log: false,
                 xray_binary: "xray".into(),
                 xray_args: vec!["run".into(), "-c".into()],
                 openvpn_binary: "openvpn".into(),
@@ -3018,6 +3194,7 @@ mod tests {
             },
             CoreCommands {
                 xray_api: "127.0.0.1:10085".into(),
+                xray_access_log: false,
                 xray_binary: "xray".into(),
                 xray_args: vec!["run".into(), "-c".into()],
                 openvpn_binary: "openvpn".into(),
@@ -3056,6 +3233,7 @@ mod tests {
             },
             CoreCommands {
                 xray_api: "127.0.0.1:10085".into(),
+                xray_access_log: false,
                 xray_binary: "xray".into(),
                 xray_args: vec!["run".into(), "-c".into()],
                 openvpn_binary: "openvpn".into(),
@@ -3303,6 +3481,7 @@ mod tests {
             },
             CoreCommands {
                 xray_api: "127.0.0.1:10085".into(),
+                xray_access_log: false,
                 xray_binary: "xray".into(),
                 xray_args: vec!["run".into(), "-c".into()],
                 openvpn_binary: "openvpn".into(),
@@ -3366,6 +3545,57 @@ mod tests {
         assert!(config.contains("PublicKey = peer-public"));
         assert!(config.contains("Endpoint = vpn.example.com:51820"));
         assert!(config.contains("AllowedIPs = 0.0.0.0/0"));
+    }
+
+    #[test]
+    fn outbound_xray_writes_tun_config() {
+        let dir = tempdir().unwrap();
+        let mut projection = projection_with_id(dir.path(), sheed_id::Id::from(7u128));
+        let policy = NodePolicy {
+            node_id: sheed_id::Id::from(7u128),
+            epoch: 1,
+            generation: 1,
+            inbounds: vec![],
+            outbounds: vec![sheed_control::OutboundSpec {
+                id: "xray-out".into(),
+                name: "Xray out".into(),
+                protocol: "xray".into(),
+                enabled: true,
+                settings: json!({
+                    "device": "sheedxtun0",
+                    "gateway": ["10.98.0.1/24"],
+                    "outbound": {
+                        "tag": "remote",
+                        "protocol": "vless",
+                        "settings": {"vnext": [{"address": "vpn.example.com", "port": 443}]}
+                    }
+                })
+                .to_string(),
+            }],
+            routes: vec![],
+        };
+        projection.apply_policy(&policy).unwrap();
+        let text =
+            fs::read_to_string(dir.path().join("state/outbounds/sheedxtun0.xray.json")).unwrap();
+        let config: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(config["inbounds"][0]["protocol"], "tun");
+        assert_eq!(config["inbounds"][0]["settings"]["name"], "sheedxtun0");
+        assert_eq!(
+            config["inbounds"][0]["settings"]["gateway"][0],
+            "10.98.0.1/24"
+        );
+        assert_eq!(config["outbounds"][0]["protocol"], "vless");
+    }
+
+    #[test]
+    fn xray_outbound_requires_a_gateway() {
+        let settings = OutboundXraySettings {
+            device: "sheedxtun0".into(),
+            outbound: json!({"protocol": "freedom"}),
+            ..OutboundXraySettings::default()
+        };
+        let error = render_xray_outbound_config("xray-out", &settings).unwrap_err();
+        assert!(error.to_string().contains("gateway"));
     }
 
     #[test]
@@ -4037,6 +4267,7 @@ mod tests {
             },
             CoreCommands {
                 xray_api: "127.0.0.1:19085".into(),
+                xray_access_log: false,
                 xray_binary: binary.clone(),
                 xray_args: vec!["run".into(), "-c".into()],
                 openvpn_binary: "openvpn".into(),
