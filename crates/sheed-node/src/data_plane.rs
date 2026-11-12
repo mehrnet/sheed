@@ -126,6 +126,16 @@ impl Default for OutboundTunnelPeer {
     }
 }
 
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+struct OutboundOpenVpnSettings {
+    device: String,
+    /// Raw OpenVPN client configuration.
+    config: String,
+    username: Option<String>,
+    password: Option<String>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 struct WireGuardCredentials {
     public_key: String,
@@ -249,6 +259,9 @@ pub struct Projection {
     outbounds: Vec<sheed_control::OutboundSpec>,
     outbound_dir: PathBuf,
     outbound_tunnels: BTreeMap<String, OutboundTunnel>,
+    outbound_openvpn: BTreeMap<String, OpenVpnOutbound>,
+    openvpn_binary: String,
+    openvpn_args: Vec<String>,
     apply: bool,
 }
 
@@ -258,6 +271,28 @@ struct OutboundTunnel {
     config: String,
     path: PathBuf,
     applier: Option<WireGuardApplier>,
+}
+
+struct OpenVpnOutbound {
+    device: String,
+    config: String,
+    auth: Option<String>,
+    path: PathBuf,
+    auth_path: Option<PathBuf>,
+    process: Option<ProcessSupervisor>,
+}
+
+struct DesiredOpenVpn {
+    config: String,
+    path: PathBuf,
+    auth: Option<(PathBuf, String)>,
+}
+
+fn device_from_path(path: &Path) -> String {
+    path.file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
+        .to_owned()
 }
 
 impl Projection {
@@ -533,6 +568,9 @@ impl Projection {
             outbounds: Vec::new(),
             outbound_dir: xray_workdir.join("state/outbounds"),
             outbound_tunnels: BTreeMap::new(),
+            outbound_openvpn: BTreeMap::new(),
+            openvpn_binary,
+            openvpn_args,
             apply,
         };
         if let Some(state) = projection.last_good.clone()
@@ -896,6 +934,11 @@ impl Projection {
     }
 
     fn refresh_outbounds(&mut self) -> Result<()> {
+        self.refresh_tunnel_outbounds()?;
+        self.refresh_openvpn_outbounds()
+    }
+
+    fn refresh_tunnel_outbounds(&mut self) -> Result<()> {
         let mut desired: BTreeMap<String, (String, String, String)> = BTreeMap::new();
         for outbound in self.outbounds.iter().filter(|outbound| outbound.enabled) {
             let amnezia = match outbound.protocol.as_str() {
@@ -982,6 +1025,131 @@ impl Projection {
             let _ = fs::remove_file(&tunnel.path);
         }
         self.outbound_tunnels = next;
+        Ok(())
+    }
+
+    fn refresh_openvpn_outbounds(&mut self) -> Result<()> {
+        let mut desired: BTreeMap<String, DesiredOpenVpn> = BTreeMap::new();
+        for outbound in self.outbounds.iter().filter(|outbound| outbound.enabled) {
+            if outbound.protocol != "openvpn" {
+                continue;
+            }
+            let settings: OutboundOpenVpnSettings = serde_json::from_str(&outbound.settings)
+                .with_context(|| {
+                    format!(
+                        "parsing OpenVPN outbound settings for {} ({})",
+                        outbound.id, outbound.name
+                    )
+                })?;
+            if settings.device.trim().is_empty() || settings.config.trim().is_empty() {
+                continue;
+            }
+            validate_no_newlines("outbound.device", &settings.device)?;
+            let path = self.outbound_dir.join(format!("{}.ovpn", settings.device));
+            let auth = match (&settings.username, &settings.password) {
+                (Some(username), Some(password)) => {
+                    validate_no_newlines("outbound.username", username)?;
+                    validate_no_newlines("outbound.password", password)?;
+                    Some((
+                        self.outbound_dir.join(format!("{}.auth", settings.device)),
+                        format!("{username}\n{password}\n"),
+                    ))
+                }
+                _ => None,
+            };
+            desired.insert(
+                outbound.id.clone(),
+                DesiredOpenVpn {
+                    config: settings.config,
+                    path,
+                    auth,
+                },
+            );
+        }
+
+        let mut next = BTreeMap::new();
+        for (id, desired) in desired {
+            let DesiredOpenVpn { config, path, auth } = desired;
+            let auth_path = auth.as_ref().map(|(path, _)| path.clone());
+            let auth_body = auth.as_ref().map(|(_, body)| body.clone());
+            let existing = self.outbound_openvpn.remove(&id);
+            let mut entry = match existing {
+                Some(entry)
+                    if entry.path == path && entry.config == config && entry.auth == auth_body =>
+                {
+                    entry
+                }
+                Some(mut entry) => {
+                    if let Some(process) = &mut entry.process {
+                        process.stop()?;
+                    }
+                    if entry.path != path {
+                        let _ = fs::remove_file(&entry.path);
+                    }
+                    if entry.auth_path != auth_path
+                        && let Some(auth) = &entry.auth_path
+                    {
+                        let _ = fs::remove_file(auth);
+                    }
+                    OpenVpnOutbound {
+                        device: device_from_path(&path),
+                        config: String::new(),
+                        auth: None,
+                        path,
+                        auth_path,
+                        process: None,
+                    }
+                }
+                None => OpenVpnOutbound {
+                    device: device_from_path(&path),
+                    config: String::new(),
+                    auth: None,
+                    path,
+                    auth_path,
+                    process: None,
+                },
+            };
+            if entry.config != config || entry.auth != auth_body {
+                if entry.config != config {
+                    write_atomic(&entry.path, config.as_bytes(), true)?;
+                }
+                if let Some((auth_path, body)) = &auth {
+                    write_atomic(auth_path, body.as_bytes(), true)?;
+                }
+                if self.apply {
+                    let mut spec = ProcessSpec::new(
+                        "openvpn-out",
+                        self.openvpn_binary.clone(),
+                        entry.path.with_file_name(format!("{}.log", entry.device)),
+                    );
+                    spec.args = self.openvpn_args.clone();
+                    spec.args.push(entry.path.display().to_string());
+                    spec.args.push("--dev".into());
+                    spec.args.push(entry.device.clone());
+                    if let Some(auth) = &entry.auth_path {
+                        spec.args.push("--auth-user-pass".into());
+                        spec.args.push(auth.display().to_string());
+                    }
+                    spec.workdir = entry.path.parent().map(Path::to_path_buf);
+                    let mut process = ProcessSupervisor::new(spec);
+                    process.start()?;
+                    entry.process = Some(process);
+                }
+                entry.config = config;
+                entry.auth = auth_body;
+            }
+            next.insert(id, entry);
+        }
+        for (_, mut entry) in std::mem::take(&mut self.outbound_openvpn) {
+            if let Some(process) = &mut entry.process {
+                process.stop()?;
+            }
+            let _ = fs::remove_file(&entry.path);
+            if let Some(auth) = &entry.auth_path {
+                let _ = fs::remove_file(auth);
+            }
+        }
+        self.outbound_openvpn = next;
         Ok(())
     }
 
@@ -3107,6 +3275,38 @@ mod tests {
         assert!(config.contains("PublicKey = peer-public"));
         assert!(config.contains("Endpoint = vpn.example.com:51820"));
         assert!(config.contains("AllowedIPs = 0.0.0.0/0"));
+    }
+
+    #[test]
+    fn outbound_openvpn_writes_config_and_auth_file() {
+        let dir = tempdir().unwrap();
+        let mut projection = projection_with_id(dir.path(), sheed_id::Id::from(7u128));
+        let policy = NodePolicy {
+            node_id: sheed_id::Id::from(7u128),
+            epoch: 1,
+            generation: 1,
+            inbounds: vec![],
+            outbounds: vec![sheed_control::OutboundSpec {
+                id: "ovpn-out".into(),
+                name: "OpenVPN out".into(),
+                protocol: "openvpn".into(),
+                enabled: true,
+                settings: json!({
+                    "device": "sheedovpn0",
+                    "config": "client\nremote vpn.example.com 1194\nproto udp\n",
+                    "username": "alice",
+                    "password": "secret"
+                })
+                .to_string(),
+            }],
+            routes: vec![],
+        };
+        projection.apply_policy(&policy).unwrap();
+        let config =
+            fs::read_to_string(dir.path().join("state/outbounds/sheedovpn0.ovpn")).unwrap();
+        assert!(config.contains("remote vpn.example.com 1194"));
+        let auth = fs::read_to_string(dir.path().join("state/outbounds/sheedovpn0.auth")).unwrap();
+        assert_eq!(auth, "alice\nsecret\n");
     }
 
     #[test]

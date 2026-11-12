@@ -479,9 +479,23 @@ outbound settings carry the client tunnel and peers:
 
 AmneziaWG outbounds use the same schema plus `Jc`, `Jmin`, `Jmax`, `S1`, `S2`,
 and `H1`–`H4`. The node writes `state/outbounds/<device>.conf` and brings it up
-with `wg-quick`/`awg-quick` when `apply = true`. OpenVPN, Xray, L2TP, and
-halfmt outbounds still require an externally provisioned device named by
-`device`.
+with `wg-quick`/`awg-quick` when `apply = true`.
+
+OpenVPN outbounds accept a raw client config and optional credentials:
+
+```json
+{
+  "device": "sheedovpn0",
+  "config": "client\nremote vpn.example.com 1194\nproto udp\n",
+  "username": "alice",
+  "password": "secret"
+}
+```
+
+The node writes `state/outbounds/<device>.ovpn` and a mode-0600 auth file,
+then starts OpenVPN with `--dev <device>` so the kernel route device matches
+the policy. Xray, L2TP, and halfmt outbounds still require an externally
+provisioned device named by `device`.
 
 When `kernel_routing = true`, the node executor reconciles:
 
