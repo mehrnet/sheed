@@ -916,15 +916,6 @@ impl Projection {
             .unwrap_or(0)
     }
 
-    /// Cores that cannot set a per-user kernel mark on their sockets.
-    pub fn unmarked_cores(&self) -> Vec<&'static str> {
-        if self.kinds.contains(&DataPlaneKind::Mtproto) {
-            vec!["mtproto"]
-        } else {
-            Vec::new()
-        }
-    }
-
     pub fn last_good(&self) -> Option<&DesiredState> {
         self.last_good.as_ref()
     }
@@ -1561,7 +1552,7 @@ impl Projection {
             self.last_halfmt_signature = None;
             return Ok(());
         };
-        let rendered = render_halfmt(inbound)?;
+        let rendered = render_halfmt(inbound, &self.routes)?;
         write_atomic(&self.halfmt_config_path, rendered.config.as_bytes(), true)?;
         if let Some(process) = &mut self.halfmt_process {
             if !process.is_running() {
@@ -2157,7 +2148,7 @@ struct HalfmtRendered {
     signature: String,
 }
 
-fn render_halfmt(inbound: &InboundSpec) -> Result<HalfmtRendered> {
+fn render_halfmt(inbound: &InboundSpec, routes: &[PolicyRoute]) -> Result<HalfmtRendered> {
     let mut value: toml::Value = serde_json::from_str(&inbound.settings)
         .with_context(|| format!("parsing halfmt settings for inbound {}", inbound.id))?;
     let table = value.as_table_mut().with_context(|| {
@@ -2189,6 +2180,19 @@ fn render_halfmt(inbound: &InboundSpec) -> Result<HalfmtRendered> {
         )
     })?;
     users.clear();
+    let mut default_marks = BTreeMap::new();
+    let mut specific_marks = BTreeMap::new();
+    for route in routes {
+        match route.inbound_id.as_deref() {
+            Some(inbound_id) => {
+                specific_marks.insert((inbound_id, route.subscription_id), route.fwmark);
+            }
+            None => {
+                default_marks.insert(route.subscription_id, route.fwmark);
+            }
+        }
+    }
+    let mut user_marks = toml::Table::new();
     for user in inbound.users.iter().filter(|user| user.enabled) {
         let value: serde_json::Value = serde_json::from_str(&user.credentials)
             .with_context(|| format!("parsing halfmt credentials for {}", user.subscription_id))?;
@@ -2214,6 +2218,16 @@ fn render_halfmt(inbound: &InboundSpec) -> Result<HalfmtRendered> {
             bail!("halfmt secret for {username} must be 32 hex characters");
         }
         users.insert(username.to_owned(), toml::Value::String(secret.to_owned()));
+        if let Some(mark) = specific_marks
+            .get(&(inbound.id.as_str(), user.subscription_id))
+            .copied()
+            .or_else(|| default_marks.get(&user.subscription_id).copied())
+        {
+            user_marks.insert(username.to_owned(), toml::Value::Integer(mark as i64));
+        }
+    }
+    if !user_marks.is_empty() {
+        access.insert("user_marks".to_owned(), toml::Value::Table(user_marks));
     }
     let config = toml::to_string_pretty(&value).context("encoding halfmt config")?;
     Ok(HalfmtRendered {
@@ -3468,17 +3482,6 @@ mod tests {
     }
 
     #[test]
-    fn mtproto_reports_an_unmarked_core() {
-        let dir = tempdir().unwrap();
-        let projection = projection_with_kinds(
-            dir.path(),
-            sheed_id::Id::from(7u128),
-            vec![DataPlaneKind::Mtproto],
-        );
-        assert_eq!(projection.unmarked_cores(), vec!["mtproto"]);
-    }
-
-    #[test]
     fn l2tp_and_ikev2_cannot_share_strongswan() {
         let dir = tempdir().unwrap();
         let error = Projection::with_paths(
@@ -3776,6 +3779,55 @@ mod tests {
         assert!(config.contains("port = 443"));
         assert!(config.contains("[access.users]"));
         assert!(config.contains("alice = \"0123456789abcdef0123456789abcdef\""));
+    }
+
+    #[test]
+    fn halfmt_users_get_route_marks() {
+        let dir = tempdir().unwrap();
+        let mut projection = halfmt_projection(dir.path(), sheed_id::Id::from(7u128));
+        let policy = NodePolicy {
+            node_id: sheed_id::Id::from(7u128),
+            epoch: 1,
+            generation: 1,
+            inbounds: vec![InboundSpec {
+                id: "01MT0000000000000000000000".into(),
+                name: "mt-main".into(),
+                protocol: "mtproto".into(),
+                enabled: true,
+                settings: json!({
+                    "general": {"log_level": "normal"},
+                    "server": {"port": 443}
+                })
+                .to_string(),
+                users: vec![sheed_control::InboundUser {
+                    subscription_id: 1,
+                    enabled: true,
+                    credentials: json!({
+                        "username": "alice",
+                        "secret": "0123456789abcdef0123456789abcdef"
+                    })
+                    .to_string(),
+                }],
+            }],
+            outbounds: vec![sheed_control::OutboundSpec {
+                id: "direct".into(),
+                name: "Direct".into(),
+                protocol: "direct".into(),
+                enabled: true,
+                settings: "{}".into(),
+            }],
+            routes: vec![sheed_control::PolicyRoute {
+                subscription_id: 1,
+                fwmark: 1_000_000,
+                inbound_id: None,
+                outbound_id: "direct".into(),
+                blackhole: false,
+            }],
+        };
+        projection.apply_policy(&policy).unwrap();
+        let config = fs::read_to_string(dir.path().join("state/halfmt.toml")).unwrap();
+        assert!(config.contains("[access.user_marks]"));
+        assert!(config.contains("alice = 1000000"));
     }
 
     #[test]

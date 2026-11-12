@@ -139,8 +139,8 @@ that user's traffic; no other user's session, core process, or kernel rule is re
 ### MTProto (`halfmt`)
 - [x] Spike halfmt config, multi-user secrets, and process control.
 - [x] Render TOML config and supervise the process.
-- [ ] Determine how to apply per-user `SO_MARK`; patch/fork if needed.
-- [ ] Map Telegram user/secret to subscription mark and blackhole (blocked on per-user mark).
+- [x] Apply per-user `SO_MARK` in halfmt via `access.user_marks` (packaging patch).
+- [x] Map Telegram user/secret to subscription mark and blackhole.
 
 Acceptance: every core in `xray`, `wireguard`, `amneziawg`, `openvpn`, `l2tp`, `mtproto` can be assigned
 an inbound, authenticate a subscription, mark its traffic, and be updated per-user without a global reload.

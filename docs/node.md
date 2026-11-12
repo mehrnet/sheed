@@ -447,11 +447,12 @@ Each enabled user supplies a username and 32-hex MTProxy secret:
 The node writes `state/halfmt.toml` with mode `0600` and starts `halfmt_binary`
 with `halfmt_args` followed by the config path when `apply = true`. halfmt
 currently reads users only at startup, so user changes restart the process.
-Per-user kernel marks are not available from upstream halfmt yet; this remains
-a fork/patch item. With `kernel_routing = true`, the node logs a warning and
-MTProto traffic bypasses per-subscription kernel routes, so MTProto should not
-share a node with per-subscription outbound selection until halfmt exposes
-`SO_MARK`.
+The portable bundle ships halfmt with a small patch that adds
+`access.user_marks` and applies `SO_MARK` to upstream sockets. The node writes
+the route mark for each enabled user, so MTProto traffic follows the same
+per-subscription kernel routes as other cores. Source-built halfmt binaries
+must apply `packaging/patches/halfmt-user-marks.patch`; upstream halfmt ignores
+the `user_marks` table and its traffic would bypass per-subscription routes.
 
 ### Outbounds and kernel routing
 

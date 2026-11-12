@@ -92,6 +92,22 @@ def clone(repo: str, ref: str, destination: Path) -> Path:
     return destination
 
 
+def apply_patches(repo_dir: Path, patches: list[str]) -> None:
+    for patch in patches:
+        patch_path = PACKAGING / patch
+        if not patch_path.exists():
+            fail(f"missing core patch {patch_path}")
+        applied = subprocess.run(
+            ["git", "apply", "--reverse", "--check", str(patch_path)],
+            cwd=repo_dir,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        if applied.returncode == 0:
+            continue
+        run(["git", "apply", str(patch_path)], cwd=repo_dir)
+
+
 def git_version(repo_dir: Path) -> str:
     return subprocess.check_output(
         ["git", "rev-parse", "--short=12", "HEAD"], cwd=repo_dir, text=True
@@ -173,6 +189,7 @@ def core_dir_files(core: dict, core_dir: Path, bin_dir: Path) -> dict:
 
 def build_git_make(core_name: str, core: dict, arch: str, cache: Path, bin_dir: Path) -> dict:
     repo_dir = clone(core["repo"], core["ref"], cache / "src" / core_name)
+    apply_patches(repo_dir, core.get("patches", []))
     version = git_version(repo_dir)
     cc = os.environ.get(
         "CC",
@@ -209,6 +226,7 @@ def build_git_make(core_name: str, core: dict, arch: str, cache: Path, bin_dir: 
 
 def build_alpine_make(core_name: str, core: dict, arch: str, cache: Path, bin_dir: Path) -> dict:
     repo_dir = clone(core["repo"], core["ref"], cache / "src" / core_name)
+    apply_patches(repo_dir, core.get("patches", []))
     version = git_version(repo_dir)
     platform = "linux/amd64" if arch == "amd64" else "linux/arm64"
     packages = " ".join(core.get("packages", []))
@@ -255,6 +273,7 @@ def build_git_cargo(
     bin_dir: Path,
 ) -> dict:
     repo_dir = clone(core["repo"], core["ref"], cache / "src" / core_name)
+    apply_patches(repo_dir, core.get("patches", []))
     version = git_version(repo_dir)
     target_dir = cache / "target" / core_name
     run(

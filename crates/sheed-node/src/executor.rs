@@ -156,13 +156,6 @@ impl NodeExecutor {
     ) -> Result<()> {
         if let Some(projection) = &mut self.projection {
             projection.apply_policy(policy)?;
-            if self.router.is_some() {
-                for core in projection.unmarked_cores() {
-                    eprintln!(
-                        "warning: {core} does not expose SO_MARK; its traffic bypasses                          per-subscription kernel routes"
-                    );
-                }
-            }
         }
         if let Some(router) = &mut self.router {
             let desired = kernel_desired(policy)?;

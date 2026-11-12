@@ -12,7 +12,7 @@ bin/xray                Xray core
 bin/openvpn             OpenVPN
 bin/wg, bin/wg-quick    WireGuard tools
 bin/awg, bin/awg-quick  AmneziaWG tools
-bin/halfmt              MTProto proxy
+bin/halfmt              MTProto proxy (pinned upstream + per-user SO_MARK patch)
 etc/sheed-node.toml     example config
 systemd/                service template
 scripts/mirror.sh       package-aware mirror selector
@@ -21,6 +21,11 @@ install.sh              offline installer with kernel preflight
 manifest.json           versions and checksums
 SHA256SUMS              bundle checksums
 ```
+
+The halfmt build applies `packaging/patches/halfmt-user-marks.patch` to the
+pinned upstream commit. It adds `access.user_marks` and sets `SO_MARK` on
+upstream sockets so MTProto follows the same per-subscription kernel routes as
+other cores.
 
 L2TP/IPsec is listed as pending in `manifest.json`. Its userspace stack also
 depends on host kernel modules; it is not silently omitted.
