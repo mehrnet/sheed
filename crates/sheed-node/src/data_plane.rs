@@ -3588,6 +3588,32 @@ mod tests {
     }
 
     #[test]
+    fn xray_outbound_config_is_accepted_by_xray() {
+        let Ok(xray) = std::env::var("SHEED_TEST_XRAY") else {
+            return;
+        };
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("sheedxtun0.xray.json");
+        let settings = OutboundXraySettings {
+            device: "sheedxtun0".into(),
+            gateway: vec!["10.98.0.1/24".into()],
+            outbound: json!({"tag": "direct", "protocol": "freedom"}),
+            ..OutboundXraySettings::default()
+        };
+        let config = render_xray_outbound_config("xray-out", &settings).unwrap();
+        fs::write(&path, config).unwrap();
+        let output = std::process::Command::new(xray)
+            .args(["run", "-test", "-c", path.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
     fn xray_outbound_requires_a_gateway() {
         let settings = OutboundXraySettings {
             device: "sheedxtun0".into(),

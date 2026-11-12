@@ -165,6 +165,7 @@ an inbound, authenticate a subscription, mark its traffic, and be updated per-us
 
 - [x] Validate generated Xray config with the real Xray binary.
 - [x] Start a real Xray process and verify its API.
+- [x] Validate the Xray TUN outbound config with the real Xray binary.
 - [x] Validate WireGuard config with `wg-quick strip`.
 - [x] Validate AmneziaWG config with `awg-quick strip`.
 - [x] Start OpenVPN with the generated config and a null TUN device.
