@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -71,6 +72,58 @@ fn render_interface_value(out: &mut String, label: &str, value: &serde_json::Val
         _ => bail!("AmneziaWG {label} must be a number or string"),
     }
     Ok(())
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+struct OutboundTunnelSettings {
+    device: String,
+    private_key: String,
+    address: String,
+    listen_port: Option<u16>,
+    dns: Option<String>,
+    mtu: Option<u16>,
+    #[serde(alias = "Jc")]
+    jc: Option<serde_json::Value>,
+    #[serde(alias = "Jmin")]
+    jmin: Option<serde_json::Value>,
+    #[serde(alias = "Jmax")]
+    jmax: Option<serde_json::Value>,
+    #[serde(alias = "S1")]
+    s1: Option<serde_json::Value>,
+    #[serde(alias = "S2")]
+    s2: Option<serde_json::Value>,
+    #[serde(alias = "H1")]
+    h1: Option<serde_json::Value>,
+    #[serde(alias = "H2")]
+    h2: Option<serde_json::Value>,
+    #[serde(alias = "H3")]
+    h3: Option<serde_json::Value>,
+    #[serde(alias = "H4")]
+    h4: Option<serde_json::Value>,
+    peers: Vec<OutboundTunnelPeer>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+struct OutboundTunnelPeer {
+    public_key: String,
+    endpoint: String,
+    allowed_ips: String,
+    preshared_key: Option<String>,
+    persistent_keepalive: Option<u16>,
+}
+
+impl Default for OutboundTunnelPeer {
+    fn default() -> Self {
+        Self {
+            public_key: String::new(),
+            endpoint: String::new(),
+            allowed_ips: "0.0.0.0/0".into(),
+            preshared_key: None,
+            persistent_keepalive: Some(25),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -193,6 +246,18 @@ pub struct Projection {
     xray_api_client: Option<XrayApi>,
     last_xray: Option<RenderedXray>,
     core_logs: Vec<LogTail>,
+    outbounds: Vec<sheed_control::OutboundSpec>,
+    outbound_dir: PathBuf,
+    outbound_tunnels: BTreeMap<String, OutboundTunnel>,
+    apply: bool,
+}
+
+struct OutboundTunnel {
+    protocol: String,
+    device: String,
+    config: String,
+    path: PathBuf,
+    applier: Option<WireGuardApplier>,
 }
 
 impl Projection {
@@ -465,6 +530,10 @@ impl Projection {
             xray_api_client,
             last_xray: None,
             core_logs,
+            outbounds: Vec::new(),
+            outbound_dir: xray_workdir.join("state/outbounds"),
+            outbound_tunnels: BTreeMap::new(),
+            apply,
         };
         if let Some(state) = projection.last_good.clone()
             && projection.applier.is_some()
@@ -657,6 +726,8 @@ impl Projection {
             return None;
         }
         let now = now_ms / 1000;
+        let mut rx_bytes = 0u64;
+        let mut tx_bytes = 0u64;
         let (running, sessions) = match self.kind {
             DataPlaneKind::Wireguard => match self.applier.as_mut() {
                 Some(applier) => (applier.is_up(), applier.active_peers(now, 180).unwrap_or(0)),
@@ -690,12 +761,22 @@ impl Projection {
                     .is_some_and(ProcessSupervisor::is_running),
                 self.configured_users(),
             ),
-            DataPlaneKind::Xray => (
-                self.xray_process
+            DataPlaneKind::Xray => {
+                if let Some(traffic) = self
+                    .xray_api_client
                     .as_mut()
-                    .is_some_and(ProcessSupervisor::is_running),
-                self.configured_users(),
-            ),
+                    .and_then(|api| api.traffic().ok())
+                {
+                    rx_bytes = traffic.uplink;
+                    tx_bytes = traffic.downlink;
+                }
+                (
+                    self.xray_process
+                        .as_mut()
+                        .is_some_and(ProcessSupervisor::is_running),
+                    self.configured_users(),
+                )
+            }
             DataPlaneKind::None => (false, 0),
         };
         let auth_failures = self
@@ -707,8 +788,8 @@ impl Projection {
             core: self.kind.as_str().to_owned(),
             running,
             sessions,
-            rx_bytes: 0,
-            tx_bytes: 0,
+            rx_bytes,
+            tx_bytes,
             drops: 0,
             auth_failures,
         })
@@ -750,7 +831,9 @@ impl Projection {
             inbounds: policy.inbounds.clone(),
         });
         self.routes = policy.routes.clone();
-        self.write()
+        self.outbounds = policy.outbounds.clone();
+        self.write()?;
+        self.refresh_outbounds()
     }
 
     fn write(&mut self) -> Result<()> {
@@ -809,6 +892,96 @@ impl Projection {
             DataPlaneKind::Xray => self.refresh_xray()?,
         }
         self.last_good = Some(state);
+        Ok(())
+    }
+
+    fn refresh_outbounds(&mut self) -> Result<()> {
+        let mut desired: BTreeMap<String, (String, String, String)> = BTreeMap::new();
+        for outbound in self.outbounds.iter().filter(|outbound| outbound.enabled) {
+            let amnezia = match outbound.protocol.as_str() {
+                "wireguard" => false,
+                "amneziawg" => true,
+                _ => continue,
+            };
+            let settings: OutboundTunnelSettings = serde_json::from_str(&outbound.settings)
+                .with_context(|| {
+                    format!(
+                        "parsing outbound tunnel settings for {} ({})",
+                        outbound.id, outbound.name
+                    )
+                })?;
+            if settings.device.trim().is_empty() {
+                // Kernel routing reports the missing device with a clearer
+                // error; do not create a tunnel without a deterministic name.
+                continue;
+            }
+            let config = render_outbound_tunnel_config(&outbound.id, &settings, amnezia)?;
+            desired.insert(
+                outbound.id.clone(),
+                (outbound.protocol.clone(), settings.device, config),
+            );
+        }
+
+        let mut next = BTreeMap::new();
+        for (id, (protocol, device, config)) in desired {
+            let path = self.outbound_dir.join(format!("{device}.conf"));
+            let existing = self.outbound_tunnels.remove(&id);
+            let mut tunnel = match existing {
+                Some(tunnel) if tunnel.protocol == protocol && tunnel.device == device => tunnel,
+                Some(mut tunnel) => {
+                    if let Some(applier) = &mut tunnel.applier {
+                        applier.down(&tunnel.path)?;
+                    }
+                    let _ = fs::remove_file(&tunnel.path);
+                    let applier = if self.apply {
+                        Some(tunnel_applier(&protocol, &path)?)
+                    } else {
+                        None
+                    };
+                    OutboundTunnel {
+                        protocol,
+                        device,
+                        config: String::new(),
+                        path,
+                        applier,
+                    }
+                }
+                None => {
+                    let applier = if self.apply {
+                        Some(tunnel_applier(&protocol, &path)?)
+                    } else {
+                        None
+                    };
+                    OutboundTunnel {
+                        protocol,
+                        device,
+                        config: String::new(),
+                        path,
+                        applier,
+                    }
+                }
+            };
+            if tunnel.config != config {
+                write_atomic(&tunnel.path, config.as_bytes(), true)?;
+                let previous = (!tunnel.config.is_empty()).then_some(tunnel.config.as_str());
+                if let Some(applier) = &mut tunnel.applier {
+                    applier
+                        .sync(&tunnel.path, previous, &config)
+                        .with_context(|| {
+                            format!("applying outbound tunnel {}", tunnel.path.display())
+                        })?;
+                }
+                tunnel.config = config;
+            }
+            next.insert(id, tunnel);
+        }
+        for (_, mut tunnel) in std::mem::take(&mut self.outbound_tunnels) {
+            if let Some(applier) = &mut tunnel.applier {
+                applier.down(&tunnel.path)?;
+            }
+            let _ = fs::remove_file(&tunnel.path);
+        }
+        self.outbound_tunnels = next;
         Ok(())
     }
 
@@ -1140,6 +1313,77 @@ impl Projection {
         self.last_xray = Some(next);
         Ok(())
     }
+}
+
+fn tunnel_applier(protocol: &str, config_path: &Path) -> Result<WireGuardApplier> {
+    if protocol == "amneziawg" {
+        WireGuardApplier::for_config_with_tools(config_path, WireGuardTools::AmneziaWg)
+    } else {
+        WireGuardApplier::for_config(config_path)
+    }
+}
+
+fn render_outbound_tunnel_config(
+    outbound_id: &str,
+    settings: &OutboundTunnelSettings,
+    amnezia: bool,
+) -> Result<String> {
+    if settings.private_key.trim().is_empty() || settings.address.trim().is_empty() {
+        bail!("outbound {outbound_id} needs private_key and address");
+    }
+    validate_no_newlines("private_key", &settings.private_key)?;
+    validate_no_newlines("address", &settings.address)?;
+    if settings.peers.is_empty() {
+        bail!("outbound {outbound_id} needs at least one peer");
+    }
+    let mut out = String::from("# Generated by sheed-node. Do not edit by hand.\n");
+    out.push_str(&format!("# outbound: {outbound_id}\n\n[Interface]\n"));
+    out.push_str(&format!("PrivateKey = {}\n", settings.private_key));
+    out.push_str(&format!("Address = {}\n", settings.address));
+    if let Some(port) = settings.listen_port {
+        out.push_str(&format!("ListenPort = {port}\n"));
+    }
+    if let Some(dns) = &settings.dns {
+        validate_no_newlines("dns", dns)?;
+        out.push_str(&format!("DNS = {dns}\n"));
+    }
+    if let Some(mtu) = settings.mtu {
+        out.push_str(&format!("MTU = {mtu}\n"));
+    }
+    if amnezia {
+        for (label, value) in [
+            ("Jc", &settings.jc),
+            ("Jmin", &settings.jmin),
+            ("Jmax", &settings.jmax),
+            ("S1", &settings.s1),
+            ("S2", &settings.s2),
+            ("H1", &settings.h1),
+            ("H2", &settings.h2),
+            ("H3", &settings.h3),
+            ("H4", &settings.h4),
+        ] {
+            if let Some(value) = value {
+                render_interface_value(&mut out, label, value)?;
+            }
+        }
+    }
+    for peer in &settings.peers {
+        validate_no_newlines("peer.public_key", &peer.public_key)?;
+        validate_no_newlines("peer.endpoint", &peer.endpoint)?;
+        validate_no_newlines("peer.allowed_ips", &peer.allowed_ips)?;
+        out.push_str("\n[Peer]\n");
+        out.push_str(&format!("PublicKey = {}\n", peer.public_key));
+        out.push_str(&format!("Endpoint = {}\n", peer.endpoint));
+        out.push_str(&format!("AllowedIPs = {}\n", peer.allowed_ips));
+        if let Some(key) = &peer.preshared_key {
+            validate_no_newlines("peer.preshared_key", key)?;
+            out.push_str(&format!("PresharedKey = {key}\n"));
+        }
+        if let Some(keepalive) = peer.persistent_keepalive {
+            out.push_str(&format!("PersistentKeepalive = {keepalive}\n"));
+        }
+    }
+    Ok(out)
 }
 
 fn render_wireguard_config(node_id: &str, inbound: &InboundSpec, amnezia: bool) -> Result<String> {
@@ -1867,32 +2111,13 @@ fn render_ikev2_swanctl(inbound: &InboundSpec) -> Result<String> {
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
-    let mut out = String::from("# Generated by sheed-node. Do not edit by hand.\n");
-    out.push_str("connections {\n  ikev2 {\n    version = 2\n");
-    out.push_str(&format!(
-        "    local_addrs = {local_addrs}\n    remote_addrs = %any\n"
-    ));
-    out.push_str(&format!("    proposals = {}\n", proposals.join(",")));
-    out.push_str(&format!(
-        "    local {{\n      auth = pubkey\n      certs = {}\n      id = {}\n    }}\n",
-        swanctl_quote(cert)?,
-        swanctl_quote(server_id)?
-    ));
-    out.push_str("    remote {\n      auth = eap-mschapv2\n      eap_id = %any\n    }\n");
-    out.push_str("    children {\n      ikev2 {\n        local_ts = 0.0.0.0/0\n        remote_ts = dynamic\n");
-    out.push_str(&format!(
-        "        esp_proposals = {}\n        start_action = trap\n      }}\n    }}\n  }}\n}}\n",
-        esp_proposals.join(",")
-    ));
-    out.push_str(&format!(
-        "pools {{\n  ikev2 {{\n    addrs = {}\n",
-        swanctl_quote(pool)?
-    ));
-    if !dns.is_empty() {
-        out.push_str(&format!("    dns = {}\n", dns.join(",")));
+
+    struct User {
+        username: String,
+        password: String,
+        address: Option<String>,
     }
-    out.push_str("  }\n}\n");
-    out.push_str("secrets {\n  eap {\n");
+    let mut users = Vec::new();
     let mut usernames = BTreeSet::new();
     for user in inbound.users.iter().filter(|user| user.enabled) {
         let value: serde_json::Value = serde_json::from_str(&user.credentials)
@@ -1911,11 +2136,110 @@ fn render_ikev2_swanctl(inbound: &InboundSpec) -> Result<String> {
             .and_then(serde_json::Value::as_str)
             .with_context(|| format!("IKEv2 user {username} needs a password"))?;
         validate_no_newlines("password", password)?;
+        let address = value
+            .get("address")
+            .or_else(|| value.get("ip"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|address| !address.is_empty())
+            .map(|address| {
+                let address = address.split('/').next().unwrap_or(address);
+                address
+                    .parse::<IpAddr>()
+                    .map(|_| address.to_owned())
+                    .with_context(|| format!("IKEv2 user {username} has an invalid address"))
+            })
+            .transpose()?;
+        users.push(User {
+            username: username.to_owned(),
+            password: password.to_owned(),
+            address,
+        });
+    }
+
+    let static_addresses = users.iter().any(|user| user.address.is_some());
+    let mut out = String::from("# Generated by sheed-node. Do not edit by hand.\n");
+    out.push_str("connections {\n");
+    if static_addresses {
+        for (index, user) in users.iter().enumerate() {
+            let Some(address) = &user.address else {
+                bail!(
+                    "IKEv2 user {} needs a static address when any user has one",
+                    user.username
+                );
+            };
+            let prefix = if address.contains(':') { 128 } else { 32 };
+            out.push_str(&format!("  ikev2-{} {{\n    version = 2\n", index + 1));
+            out.push_str(&format!(
+                "    local_addrs = {local_addrs}\n    remote_addrs = %any\n"
+            ));
+            out.push_str(&format!("    proposals = {}\n", proposals.join(",")));
+            out.push_str(&format!(
+                "    local {{\n      auth = pubkey\n      certs = {}\n      id = {}\n    }}\n",
+                swanctl_quote(cert)?,
+                swanctl_quote(server_id)?
+            ));
+            out.push_str(&format!(
+                "    remote {{\n      auth = eap-mschapv2\n      eap_id = {}\n    }}\n",
+                swanctl_quote(&user.username)?
+            ));
+            out.push_str(&format!("    pools = pool-{}\n", index + 1));
+            out.push_str(&format!(
+                "    children {{\n      ikev2 {{\n        local_ts = 0.0.0.0/0\n        remote_ts = {address}/{prefix}\n        esp_proposals = {}\n        start_action = trap\n      }}\n    }}\n  }}\n",
+                esp_proposals.join(",")
+            ));
+        }
+    } else {
+        out.push_str("  ikev2 {\n    version = 2\n");
+        out.push_str(&format!(
+            "    local_addrs = {local_addrs}\n    remote_addrs = %any\n"
+        ));
+        out.push_str(&format!("    proposals = {}\n", proposals.join(",")));
+        out.push_str(&format!(
+            "    local {{\n      auth = pubkey\n      certs = {}\n      id = {}\n    }}\n",
+            swanctl_quote(cert)?,
+            swanctl_quote(server_id)?
+        ));
+        out.push_str("    remote {\n      auth = eap-mschapv2\n      eap_id = %any\n    }\n");
+        out.push_str(&format!(
+            "    children {{\n      ikev2 {{\n        local_ts = 0.0.0.0/0\n        remote_ts = dynamic\n        esp_proposals = {}\n        start_action = trap\n      }}\n    }}\n  }}\n",
+            esp_proposals.join(",")
+        ));
+    }
+    out.push_str("}\n");
+    out.push_str("pools {\n");
+    if static_addresses {
+        for (index, user) in users.iter().enumerate() {
+            let address = user.address.as_deref().unwrap_or_default();
+            let prefix = if address.contains(':') { 128 } else { 32 };
+            out.push_str(&format!(
+                "  pool-{} {{\n    addrs = {}\n",
+                index + 1,
+                swanctl_quote(&format!("{address}/{prefix}"))?
+            ));
+            if !dns.is_empty() {
+                out.push_str(&format!("    dns = {}\n", dns.join(",")));
+            }
+            out.push_str("  }\n");
+        }
+    } else {
+        out.push_str(&format!(
+            "  ikev2 {{\n    addrs = {}\n",
+            swanctl_quote(pool)?
+        ));
+        if !dns.is_empty() {
+            out.push_str(&format!("    dns = {}\n", dns.join(",")));
+        }
+        out.push_str("  }\n");
+    }
+    out.push_str("}\n");
+    out.push_str("secrets {\n  eap {\n");
+    for user in &users {
         out.push_str(&format!(
             "    {} {{\n      id = {}\n      secret = {}\n    }}\n",
-            username,
-            swanctl_quote(username)?,
-            swanctl_quote(password)?
+            user.username,
+            swanctl_quote(&user.username)?,
+            swanctl_quote(&user.password)?
         ));
     }
     out.push_str("  }\n}\n");
@@ -2636,6 +2960,177 @@ mod tests {
     }
 
     #[test]
+    fn ikev2_static_addresses_get_per_user_pools() {
+        let dir = tempdir().unwrap();
+        let mut projection = ikev2_projection(dir.path(), sheed_id::Id::from(7u128));
+        let set = InboundSet {
+            node_id: sheed_id::Id::from(7u128),
+            epoch: 1,
+            generation: 1,
+            inbounds: vec![InboundSpec {
+                id: "01IKEV20000000000000000000".into(),
+                name: "ikev2".into(),
+                protocol: "ikev2".into(),
+                enabled: true,
+                settings: json!({
+                    "server_id": "vpn.example.com",
+                    "pool": "10.20.0.0/24",
+                    "cert": "certs/ikev2/server.crt",
+                    "key": "certs/ikev2/server.key",
+                    "ca": "certs/ikev2/ca.crt"
+                })
+                .to_string(),
+                users: vec![
+                    sheed_control::InboundUser {
+                        subscription_id: 1,
+                        enabled: true,
+                        credentials: json!({
+                            "username": "alice",
+                            "password": "secret",
+                            "address": "10.20.0.10"
+                        })
+                        .to_string(),
+                    },
+                    sheed_control::InboundUser {
+                        subscription_id: 2,
+                        enabled: true,
+                        credentials: json!({
+                            "username": "bob",
+                            "password": "secret2",
+                            "ip": "10.20.0.11/32"
+                        })
+                        .to_string(),
+                    },
+                ],
+            }],
+        };
+        projection.apply_inbounds(&set).unwrap();
+        let swanctl = fs::read_to_string(dir.path().join("state/swanctl.conf")).unwrap();
+        assert!(swanctl.contains("eap_id = \"alice\""));
+        assert!(swanctl.contains("remote_ts = 10.20.0.10/32"));
+        assert!(swanctl.contains("pools = pool-1"));
+        assert!(swanctl.contains("addrs = \"10.20.0.10/32\""));
+        assert!(swanctl.contains("addrs = \"10.20.0.11/32\""));
+        assert!(!swanctl.contains("addrs = \"10.20.0.0/24\""));
+    }
+
+    #[test]
+    fn ikev2_rejects_mixed_static_and_dynamic_users() {
+        let dir = tempdir().unwrap();
+        let mut projection = ikev2_projection(dir.path(), sheed_id::Id::from(7u128));
+        let set = InboundSet {
+            node_id: sheed_id::Id::from(7u128),
+            epoch: 1,
+            generation: 1,
+            inbounds: vec![InboundSpec {
+                id: "01IKEV20000000000000000000".into(),
+                name: "ikev2".into(),
+                protocol: "ikev2".into(),
+                enabled: true,
+                settings: json!({
+                    "server_id": "vpn.example.com",
+                    "pool": "10.20.0.0/24",
+                    "cert": "certs/ikev2/server.crt",
+                    "key": "certs/ikev2/server.key",
+                    "ca": "certs/ikev2/ca.crt"
+                })
+                .to_string(),
+                users: vec![
+                    sheed_control::InboundUser {
+                        subscription_id: 1,
+                        enabled: true,
+                        credentials: json!({
+                            "username": "alice",
+                            "password": "secret",
+                            "address": "10.20.0.10"
+                        })
+                        .to_string(),
+                    },
+                    sheed_control::InboundUser {
+                        subscription_id: 2,
+                        enabled: true,
+                        credentials: json!({
+                            "username": "bob",
+                            "password": "secret2"
+                        })
+                        .to_string(),
+                    },
+                ],
+            }],
+        };
+        let error = projection.apply_inbounds(&set).unwrap_err();
+        assert!(error.to_string().contains("needs a static address"));
+    }
+
+    #[test]
+    fn outbound_wireguard_tunnels_are_rendered_from_policy() {
+        let dir = tempdir().unwrap();
+        let mut projection = projection_with_id(dir.path(), sheed_id::Id::from(7u128));
+        let policy = NodePolicy {
+            node_id: sheed_id::Id::from(7u128),
+            epoch: 1,
+            generation: 1,
+            inbounds: vec![],
+            outbounds: vec![
+                sheed_control::OutboundSpec {
+                    id: "wg-out".into(),
+                    name: "WireGuard out".into(),
+                    protocol: "wireguard".into(),
+                    enabled: true,
+                    settings: json!({
+                        "device": "sheedwg0",
+                        "private_key": "private",
+                        "address": "10.30.0.2/32",
+                        "peers": [{
+                            "public_key": "peer-public",
+                            "endpoint": "vpn.example.com:51820",
+                            "allowed_ips": "0.0.0.0/0",
+                            "persistent_keepalive": 25
+                        }]
+                    })
+                    .to_string(),
+                },
+                sheed_control::OutboundSpec {
+                    id: "direct".into(),
+                    name: "Direct".into(),
+                    protocol: "direct".into(),
+                    enabled: true,
+                    settings: "{}".into(),
+                },
+            ],
+            routes: vec![],
+        };
+        projection.apply_policy(&policy).unwrap();
+        let config = fs::read_to_string(dir.path().join("state/outbounds/sheedwg0.conf")).unwrap();
+        assert!(config.contains("PrivateKey = private"));
+        assert!(config.contains("Address = 10.30.0.2/32"));
+        assert!(config.contains("PublicKey = peer-public"));
+        assert!(config.contains("Endpoint = vpn.example.com:51820"));
+        assert!(config.contains("AllowedIPs = 0.0.0.0/0"));
+    }
+
+    #[test]
+    fn outbound_amneziawg_tunnels_include_obfuscation_fields() {
+        let settings = OutboundTunnelSettings {
+            device: "awg0".into(),
+            private_key: "private".into(),
+            address: "10.30.0.2/32".into(),
+            jc: Some(json!(4)),
+            h1: Some(json!(1234)),
+            peers: vec![OutboundTunnelPeer {
+                public_key: "peer".into(),
+                endpoint: "vpn.example.com:51820".into(),
+                allowed_ips: "0.0.0.0/0".into(),
+                ..OutboundTunnelPeer::default()
+            }],
+            ..OutboundTunnelSettings::default()
+        };
+        let config = render_outbound_tunnel_config("awg-out", &settings, true).unwrap();
+        assert!(config.contains("Jc = 4"));
+        assert!(config.contains("H1 = 1234"));
+    }
+
+    #[test]
     fn l2tp_inbound_writes_accel_ppp_config_and_chap_secrets() {
         let dir = tempdir().unwrap();
         let mut projection = l2tp_projection(dir.path(), sheed_id::Id::from(7u128));
@@ -2893,6 +3388,44 @@ mod tests {
                 }],
             }],
         }
+    }
+
+    #[test]
+    fn outbound_config_is_accepted_by_wg_quick() {
+        let Ok(quick) = std::env::var("SHEED_TEST_WG_QUICK") else {
+            return;
+        };
+        let Some(private) = generate_key("wg", None) else {
+            return;
+        };
+        let Some(peer) = public_key("wg", &private, None) else {
+            return;
+        };
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("sheedwg0.conf");
+        let settings = OutboundTunnelSettings {
+            device: "sheedwg0".into(),
+            private_key: private,
+            address: "10.30.0.2/32".into(),
+            peers: vec![OutboundTunnelPeer {
+                public_key: peer,
+                endpoint: "vpn.example.com:51820".into(),
+                allowed_ips: "0.0.0.0/0".into(),
+                ..OutboundTunnelPeer::default()
+            }],
+            ..OutboundTunnelSettings::default()
+        };
+        let config = render_outbound_tunnel_config("wg-out", &settings, false).unwrap();
+        fs::write(&path, config).unwrap();
+        let output = std::process::Command::new(quick)
+            .args(["strip", path.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     #[test]

@@ -129,7 +129,7 @@ that user's traffic; no other user's session, core process, or kernel rule is re
 - [x] Render `l2tp-ipsec` strongSwan IKEv1 transport config for Apple-native clients.
 - [x] Supervise strongSwan/charon and load swanctl configs from the node.
 - [x] Render IKEv2 EAP-MSCHAPv2 swanctl config.
-- [ ] Add IKEv2 per-user static IP assignment and kernel marks.
+- [x] Add IKEv2 per-user static IP assignment and kernel marks.
 - [ ] Add static accel-ppp + strongSwan build recipes and portable bundle entries.
 - [x] Add kernel-module preflight for `wireguard`, `amneziawg`, L2TP/PPP, and XFRM.
 - [ ] Provide a DKMS/vendor package path for the out-of-tree AmneziaWG module.
@@ -170,8 +170,15 @@ an inbound, authenticate a subscription, mark its traffic, and be updated per-us
 - [x] Start OpenVPN with the generated config and a null TUN device.
 - [x] Start halfmt with the generated config.
 - [ ] Verify accel-ppp with a real L2TP config and kernel modules.
-- [ ] Verify strongSwan `charon`/`swanctl` with the generated configs.
-- [ ] Exercise live kernel routing with `ip rule`/`nft`.
+- [ ] Verify strongSwan `charon`/`swanctl` with the generated configs (environment: charon present, no live node).
+- [ ] Exercise live kernel routing with `ip rule`/`nft` (environment: nft netlink unsupported, tc modules missing).
+
+## Outbound adapters
+
+- [x] Render and apply WireGuard/AmneziaWG outbound tunnels from policy.
+- [ ] Add OpenVPN outbound client adapter.
+- [ ] Add Xray outbound adapter.
+- [ ] Allow multiple inbound core kinds on one node.
 
 ## Packaging and offline node bundles
 
@@ -193,7 +200,7 @@ an inbound, authenticate a subscription, mark its traffic, and be updated per-us
 - [ ] Enforce allowed outbound selection in the panel and on nodes.
 - [x] Quota exhaustion switches route marks to blackhole; no core restart.
 - [ ] Credential rotation updates only the affected user.
-- [ ] Outbound location change updates only the affected route table/rule.
+- [x] Outbound location change updates only the affected route table/rule.
 - [ ] Fail-closed behavior if policy application fails.
 - [ ] Multi-user isolation tests covering quota, rotation, outbound switch, and core restart.
 - [ ] Node and panel metrics for routes, blackholes, adapter health, and apply latency.

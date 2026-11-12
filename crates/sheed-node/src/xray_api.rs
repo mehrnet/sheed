@@ -96,6 +96,12 @@ pub fn plan(old: &RenderedXray, new: &RenderedXray) -> Vec<ApiOp> {
     ops
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct XrayTraffic {
+    pub uplink: u64,
+    pub downlink: u64,
+}
+
 pub struct XrayApi {
     program: String,
     api: String,
@@ -122,6 +128,30 @@ impl XrayApi {
             runner,
             sequence: 0,
         }
+    }
+
+    /// Read cumulative inbound traffic from the Xray stats API.
+    ///
+    /// Kernel marks remain the billing source of truth; this is used for
+    /// per-core health and request/byte counters in the fleet view.
+    pub fn traffic(&mut self) -> Result<XrayTraffic> {
+        let output = self
+            .runner
+            .run(&CommandSpec::new(
+                &self.program,
+                [
+                    "api".to_owned(),
+                    "statsquery".to_owned(),
+                    format!("--server={}", self.api),
+                    "-pattern".to_owned(),
+                    String::new(),
+                ],
+            ))
+            .with_context(|| format!("running {} api statsquery", self.program))?;
+        if !output.success {
+            bail!("Xray stats query failed: {}", output.detail());
+        }
+        Ok(parse_traffic(&String::from_utf8_lossy(&output.stdout)))
     }
 
     pub fn apply(&mut self, ops: &[ApiOp]) -> Result<()> {
@@ -219,6 +249,35 @@ pub fn temp_dir_for(config_path: &Path) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
+fn parse_traffic(output: &str) -> XrayTraffic {
+    let Ok(value) = serde_json::from_str::<Value>(output) else {
+        return XrayTraffic::default();
+    };
+    let mut traffic = XrayTraffic::default();
+    for stat in value
+        .get("stat")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let Some(name) = stat.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        if !name.starts_with("inbound>>>") {
+            continue;
+        }
+        let Some(amount) = stat.get("value").and_then(Value::as_u64) else {
+            continue;
+        };
+        if name.ends_with(">>>traffic>>>uplink") {
+            traffic.uplink = traffic.uplink.saturating_add(amount);
+        } else if name.ends_with(">>>traffic>>>downlink") {
+            traffic.downlink = traffic.downlink.saturating_add(amount);
+        }
+    }
+    traffic
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -263,6 +322,7 @@ mod tests {
     struct FakeRunner {
         calls: Arc<Mutex<Vec<CommandSpec>>>,
         responses: VecDeque<bool>,
+        outputs: VecDeque<String>,
     }
 
     impl FakeRunner {
@@ -272,9 +332,18 @@ mod tests {
                 Self {
                     calls: calls.clone(),
                     responses: responses.into(),
+                    outputs: VecDeque::new(),
                 },
                 calls,
             )
+        }
+
+        fn with_output(output: String) -> Self {
+            Self {
+                calls: Arc::new(Mutex::new(Vec::new())),
+                responses: VecDeque::from([true]),
+                outputs: VecDeque::from([output]),
+            }
         }
     }
 
@@ -283,7 +352,7 @@ mod tests {
             self.calls.lock().unwrap().push(spec.clone());
             Ok(crate::wireguard_apply::CommandOutput {
                 success: self.responses.pop_front().unwrap_or(true),
-                stdout: Vec::new(),
+                stdout: self.outputs.pop_front().unwrap_or_default().into_bytes(),
                 stderr: Vec::new(),
             })
         }
@@ -376,6 +445,33 @@ mod tests {
                 .any(|call| call.args.get(1) == Some(&"adrules".to_owned()))
         );
         assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn traffic_sums_inbound_uplink_and_downlink() {
+        let output = json!({
+            "stat": [
+                {"name": "inbound>>>vless-in>>>traffic>>>uplink", "value": 100},
+                {"name": "inbound>>>vless-in>>>traffic>>>downlink", "value": 250},
+                {"name": "inbound>>>api>>>traffic>>>uplink", "value": 5},
+                {"name": "inbound>>>other>>>traffic>>>downlink"},
+                {"name": "user>>>alice>>>traffic>>>uplink", "value": 999}
+            ]
+        })
+        .to_string();
+        let mut api = XrayApi::with_runner(
+            "xray",
+            "127.0.0.1:10085",
+            PathBuf::from("."),
+            Box::new(FakeRunner::with_output(output)),
+        );
+        assert_eq!(
+            api.traffic().unwrap(),
+            XrayTraffic {
+                uplink: 105,
+                downlink: 250,
+            }
+        );
     }
 
     #[test]

@@ -211,6 +211,10 @@ pub fn render(
         "policy": {
             "levels": {
                 "0": { "statsUserUplink": true, "statsUserDownlink": true }
+            },
+            "system": {
+                "statsInboundUplink": true,
+                "statsInboundDownlink": true
             }
         },
         "inbounds": std::iter::once(api_inbound)

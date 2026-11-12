@@ -404,9 +404,13 @@ user authentication:
 Users supply `username` and `password`; the node writes them into the swanctl
 `eap` secrets. The file is written to `state/swanctl.conf` with mode `0600`.
 The node starts `charon` and reloads the swanctl config with `swanctl
---load-all` without restarting unrelated sessions. Certificate loading and
-per-user static IP assignment are still pending; IKEv2 currently uses a
-dynamic pool.
+--load-all` without restarting unrelated sessions.
+
+Users may also supply a static `address` (or `ip`). When any user has one,
+the node renders one connection and one single-address pool per user, selected
+by `eap_id`. The same address feeds the kernel source-IP mark map, so IKEv2
+traffic is metered and routed per subscription. Mixing static and dynamic users
+in one inbound is rejected.
 
 ### MTProto (halfmt)
 
@@ -451,6 +455,33 @@ must name the kernel device that carries it:
   "gateway": "10.0.0.1"
 }
 ```
+
+WireGuard and AmneziaWG outbounds can be rendered and applied by the node. The
+outbound settings carry the client tunnel and peers:
+
+```json
+{
+  "device": "sheedwg0",
+  "private_key": "...",
+  "address": "10.30.0.2/32",
+  "dns": "1.1.1.1",
+  "peers": [
+    {
+      "public_key": "...",
+      "endpoint": "vpn.example.com:51820",
+      "allowed_ips": "0.0.0.0/0",
+      "preshared_key": "...",
+      "persistent_keepalive": 25
+    }
+  ]
+}
+```
+
+AmneziaWG outbounds use the same schema plus `Jc`, `Jmin`, `Jmax`, `S1`, `S2`,
+and `H1`–`H4`. The node writes `state/outbounds/<device>.conf` and brings it up
+with `wg-quick`/`awg-quick` when `apply = true`. OpenVPN, Xray, L2TP, and
+halfmt outbounds still require an externally provisioned device named by
+`device`.
 
 When `kernel_routing = true`, the node executor reconciles:
 

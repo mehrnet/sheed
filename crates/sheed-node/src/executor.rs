@@ -281,6 +281,9 @@ impl NodeExecutor {
             for (metric, value) in [
                 ("running", u64::from(core.running)),
                 ("sessions", core.sessions),
+                ("rx_bytes", core.rx_bytes),
+                ("tx_bytes", core.tx_bytes),
+                ("drops", core.drops),
                 ("auth_failures", core.auth_failures),
             ] {
                 samples.push(MetricSample {
@@ -838,6 +841,23 @@ mod tests {
         let desired = kernel_desired(&next).unwrap();
         assert!(desired.routes.is_empty());
         assert!(desired.sources.is_empty());
+    }
+
+    #[test]
+    fn ikev2_static_addresses_become_source_marks() {
+        let mut next = policy();
+        next.inbounds[0].protocol = "ikev2".into();
+        next.inbounds[0].users[0].credentials =
+            json!({"username": "alice", "password": "secret", "address": "10.9.0.2"}).to_string();
+        next.routes.truncate(1);
+        let desired = kernel_desired(&next).unwrap();
+        assert_eq!(
+            desired.sources,
+            vec![SourceMark {
+                address: "10.9.0.2".parse().unwrap(),
+                fwmark: 1_000_000,
+            }]
+        );
     }
 
     #[test]
