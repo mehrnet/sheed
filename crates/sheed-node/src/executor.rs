@@ -13,7 +13,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use sheed_control::node::ThrottleSink;
-use sheed_control::{InboundSet, NodeHealth, NodeMetrics, NodePolicy, RouteMetrics};
+use sheed_control::{
+    InboundSet, MAX_METRICS_BATCH, MetricRollup, MetricsBatch, NodeHealth, NodeMetrics, NodePolicy,
+    RouteMetrics,
+};
 
 use crate::config::NodeInstance;
 use crate::data_plane::{DesiredState, Projection, write_atomic};
@@ -369,6 +372,40 @@ impl ThrottleSink for NodeExecutor {
 
     fn metrics(&mut self, now_ms: u64) -> Option<NodeMetrics> {
         self.sample_metrics(now_ms)
+    }
+
+    fn metrics_batch(&mut self, now_ms: u64) -> Option<MetricsBatch> {
+        let store = self.metrics.as_ref()?;
+        let after_minute = store.uploaded_minute().ok()?;
+        let before_minute = now_ms / 1000 / 60;
+        let samples = store
+            .pending_before(after_minute, before_minute, MAX_METRICS_BATCH)
+            .ok()?
+            .into_iter()
+            .map(|sample| MetricRollup {
+                minute: sample.minute,
+                scope: sample.scope,
+                key: sample.key,
+                metric: sample.metric,
+                value: sample.value,
+            })
+            .collect::<Vec<_>>();
+        if samples.is_empty() {
+            return None;
+        }
+        Some(MetricsBatch {
+            node_id: self.node_id_value,
+            boot_id: store.boot_id().to_owned(),
+            samples,
+        })
+    }
+
+    fn metrics_uploaded(&mut self, through_minute: u64) {
+        if let Some(store) = &mut self.metrics
+            && let Err(error) = store.mark_uploaded(through_minute)
+        {
+            eprintln!("recording metrics upload watermark: {error:#}");
+        }
     }
 }
 

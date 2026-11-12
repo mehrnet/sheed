@@ -143,6 +143,41 @@ impl MetricsStore {
             .map_err(Into::into)
     }
 
+    /// Fetch completed minutes newer than `after_minute` and older than
+    /// `before_minute`, oldest first.
+    pub fn pending_before(
+        &self,
+        after_minute: u64,
+        before_minute: u64,
+        limit: usize,
+    ) -> Result<Vec<StoredSample>> {
+        let limit = i64::try_from(limit.max(1)).unwrap_or(i64::MAX);
+        let mut statement = self.conn.prepare(
+            "SELECT boot_id, minute, scope, key, metric, value
+             FROM samples WHERE minute > ?1 AND minute < ?2
+             ORDER BY minute, scope, key, metric LIMIT ?3",
+        )?;
+        let rows = statement.query_map(
+            params![
+                i64::try_from(after_minute).unwrap_or(i64::MAX),
+                i64::try_from(before_minute).unwrap_or(i64::MAX),
+                limit
+            ],
+            |row| {
+                Ok(StoredSample {
+                    boot_id: row.get(0)?,
+                    minute: u64::try_from(row.get::<_, i64>(1)?).unwrap_or(0),
+                    scope: row.get(2)?,
+                    key: row.get(3)?,
+                    metric: row.get(4)?,
+                    value: u64::try_from(row.get::<_, i64>(5)?).unwrap_or(0),
+                })
+            },
+        )?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
     pub fn uploaded_minute(&self) -> Result<u64> {
         match self.conn.query_row(
             "SELECT value FROM meta WHERE key = 'uploaded_minute'",
@@ -209,6 +244,18 @@ mod tests {
         let pending = store.pending(0, 10).unwrap();
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].value, 30);
+    }
+
+    #[test]
+    fn pending_before_excludes_the_current_minute() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = MetricsStore::open(&dir.path().join("state/metrics.db")).unwrap();
+        store.record(60, &[sample("rx_bytes", 10)]).unwrap();
+        store.record(120, &[sample("rx_bytes", 20)]).unwrap();
+        store.record(180, &[sample("rx_bytes", 30)]).unwrap();
+        let pending = store.pending_before(0, 3, 10).unwrap();
+        assert_eq!(pending.len(), 2);
+        assert_eq!(pending[1].minute, 2);
     }
 
     #[test]

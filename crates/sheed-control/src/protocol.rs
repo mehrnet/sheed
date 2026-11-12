@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 /// Current protocol version. Bump this whenever the message schema changes
 /// incompatibly.
-pub const PROTOCOL_VERSION: u16 = 9;
+pub const PROTOCOL_VERSION: u16 = 10;
 
 /// Hard upper bound on one encoded frame.
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
@@ -61,6 +61,9 @@ pub const MAX_ROUTE_METRICS: usize = 65_536;
 /// Hard upper bound on core metric entries in one node metrics message.
 pub const MAX_CORE_METRICS: usize = 64;
 
+/// Hard upper bound on rollup samples in one backfill batch.
+pub const MAX_METRICS_BATCH: usize = 4096;
+
 pub type NodeId = sheed_id::Id;
 pub type SubscriptionId = u64;
 pub type SessionEpoch = u64;
@@ -98,6 +101,10 @@ pub enum Message {
     Policy(Box<NodePolicy>),
     /// Live cumulative counters and node health.
     NodeMetrics(Box<NodeMetrics>),
+    /// Buffered minute rollups uploaded after a reconnect.
+    MetricsBatch(Box<MetricsBatch>),
+    /// Master acknowledgement of uploaded rollups.
+    MetricsAck(MetricsAck),
 }
 
 /// Desired data-plane state for one node. `settings` and `credentials` are
@@ -112,6 +119,29 @@ pub struct NodeMetrics {
     pub health: NodeHealth,
     pub cores: Vec<CoreMetrics>,
     pub routes: Vec<RouteMetrics>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MetricsBatch {
+    pub node_id: NodeId,
+    pub boot_id: String,
+    pub samples: Vec<MetricRollup>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MetricRollup {
+    /// Minute bucket start, Unix seconds divided by 60.
+    pub minute: u64,
+    pub scope: String,
+    pub key: String,
+    pub metric: String,
+    pub value: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MetricsAck {
+    pub node_id: NodeId,
+    pub through_minute: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -490,6 +520,17 @@ impl Message {
                         .any(|core| core.core.len() > MAX_STRING_BYTES) =>
             {
                 Err(ProtocolError::InvalidMessage("node metrics too large"))
+            }
+            Message::MetricsBatch(batch)
+                if batch.boot_id.len() > MAX_STRING_BYTES
+                    || batch.samples.len() > MAX_METRICS_BATCH
+                    || batch.samples.iter().any(|sample| {
+                        sample.scope.len() > MAX_STRING_BYTES
+                            || sample.key.len() > MAX_STRING_BYTES
+                            || sample.metric.len() > MAX_STRING_BYTES
+                    }) =>
+            {
+                Err(ProtocolError::InvalidMessage("metrics batch too large"))
             }
             _ => Ok(()),
         }

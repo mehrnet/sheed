@@ -5,8 +5,9 @@ use std::time::Duration;
 use muv::MasterKey;
 use sheed_billing::{Amount, GB, Package, Schedule};
 use sheed_control::{
-    Assign, ConnectionId, ErrorCode, Hello, MasterConfig, Message, NodeHealth, NodeId, NodeMetrics,
-    PROTOCOL_VERSION, Report, ReportEntry, RouteMetrics, Snapshot,
+    Assign, ConnectionId, ErrorCode, Hello, MasterConfig, Message, MetricRollup, MetricsAck,
+    MetricsBatch, NodeHealth, NodeId, NodeMetrics, PROTOCOL_VERSION, Report, ReportEntry,
+    RouteMetrics, Snapshot,
 };
 use sheed_master::{MasterService, PeerIdentity, ServiceEvent};
 use sheed_store::{
@@ -349,6 +350,61 @@ async fn node_metrics_are_retained_in_memory(pool: sqlx::PgPool) {
     let metrics = service.node_metrics(node_a()).expect("node metrics");
     assert_eq!(metrics.seq, 1);
     assert_eq!(metrics.routes[0].subscription_id, SUB);
+}
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn metrics_batches_are_acknowledged_and_deduplicated(pool: sqlx::PgPool) {
+    let mut service = make_service(pool.clone(), key());
+    let conn = service.connect();
+    service
+        .handle(conn, hello(node_a(), EPOCH_A), T0)
+        .await
+        .unwrap();
+    let batch = Message::MetricsBatch(Box::new(MetricsBatch {
+        node_id: node_a(),
+        boot_id: "boot-1".into(),
+        samples: vec![
+            MetricRollup {
+                minute: 100,
+                scope: "route".into(),
+                key: "1000".into(),
+                metric: "rx_bytes".into(),
+                value: 10,
+            },
+            MetricRollup {
+                minute: 101,
+                scope: "route".into(),
+                key: "1000".into(),
+                metric: "rx_bytes".into(),
+                value: 20,
+            },
+        ],
+    }));
+    let out = service.handle(conn, batch.clone(), T0 + 1).await.unwrap();
+    let ack = out
+        .iter()
+        .find_map(|(_, message)| match message {
+            Message::MetricsAck(ack) => Some(*ack),
+            _ => None,
+        })
+        .expect("metrics ack");
+    assert_eq!(
+        ack,
+        MetricsAck {
+            node_id: node_a(),
+            through_minute: 101,
+        }
+    );
+
+    service.handle(conn, batch, T0 + 2).await.unwrap();
+    let count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM node_metrics_1m WHERE node_id = $1 AND boot_id = 'boot-1'",
+    )
+    .bind(node_a().to_string())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(count, 2);
 }
 
 #[sqlx::test(migrations = "../sheed-store/migrations")]

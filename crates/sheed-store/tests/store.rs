@@ -10,9 +10,9 @@ fn nid(n: u128) -> sheed_id::Id {
 
 use sheed_billing::{Amount, BillingError, GB, Package, Subscription};
 use sheed_store::{
-    InboundInput, InboundUserInput, JournalAppend, NotificationCursor, NotificationFilter,
-    NotificationInput, OutboundInput, PgStore, ProductInput, RedeemOutcome, RedeemTarget,
-    ReportApply, ReportUpdate, RequestContext, SUBSCRIPTION_CHANNEL, StoreError,
+    InboundInput, InboundUserInput, JournalAppend, MetricRollupRow, NotificationCursor,
+    NotificationFilter, NotificationInput, OutboundInput, PgStore, ProductInput, RedeemOutcome,
+    RedeemTarget, ReportApply, ReportUpdate, RequestContext, SUBSCRIPTION_CHANNEL, StoreError,
     with_request_context,
 };
 
@@ -1394,4 +1394,57 @@ async fn notifications_sort_unread_first_then_newest_with_stable_pagination(pool
         second_page.iter().map(|item| item.id).collect::<Vec<_>>(),
         vec![middle.id]
     );
+}
+
+#[sqlx::test]
+async fn node_metrics_are_deduplicated_and_rolled_up(pool: sqlx::PgPool) {
+    let store = PgStore::from_pool(pool.clone());
+    let row = |minute: u64, metric: &str, value: u64| MetricRollupRow {
+        node_id: nid(7),
+        boot_id: "boot-1".into(),
+        minute,
+        scope: "route".into(),
+        key: "1000000".into(),
+        metric: metric.into(),
+        value,
+    };
+    let rows = vec![
+        row(100, "rx_bytes", 10),
+        row(100, "tx_bytes", 20),
+        row(101, "rx_bytes", 30),
+    ];
+    store.insert_node_metrics(&rows, 1_000).await.unwrap();
+    let mut replay = rows.clone();
+    replay[0].value = 11;
+    store.insert_node_metrics(&replay, 1_001).await.unwrap();
+
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM node_metrics_1m")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 3);
+    let value: i64 = sqlx::query_scalar(
+        "SELECT value FROM node_metrics_1m WHERE minute = 100 AND metric = 'rx_bytes'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(value, 11);
+
+    store.rollup_node_metrics_5m(0, 200, 2_000).await.unwrap();
+    let rolled: (i64, i64) = sqlx::query_as(
+        "SELECT COUNT(*), MAX(value) FROM node_metrics_5m WHERE metric = 'rx_bytes'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(rolled, (1, 30));
+
+    store.rollup_node_metrics_1h(0, 200, 2_000).await.unwrap();
+    let hourly: i64 =
+        sqlx::query_scalar("SELECT value FROM node_metrics_1h WHERE metric = 'rx_bytes'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(hourly, 30);
 }

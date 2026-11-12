@@ -18,6 +18,8 @@ use crate::protocol::{
 pub const MIN_REPORT_INTERVAL_MS: u32 = 100;
 pub const MAX_REPORT_INTERVAL_MS: u32 = 300_000;
 pub const MIN_HEARTBEAT_INTERVAL_MS: u32 = 1_000;
+/// How often buffered rollups are offered to the master.
+pub const METRICS_UPLOAD_INTERVAL_MS: u32 = 30_000;
 pub const MAX_HEARTBEAT_INTERVAL_MS: u32 = 300_000;
 pub const DEFAULT_REPORT_INTERVAL_MS: u32 = 10_000;
 pub const DEFAULT_HEARTBEAT_INTERVAL_MS: u32 = 30_000;
@@ -56,6 +58,14 @@ pub trait ThrottleSink {
     fn metrics(&mut self, _now_ms: u64) -> Option<crate::protocol::NodeMetrics> {
         None
     }
+
+    /// Take buffered minute rollups for backfill. `None` skips this interval.
+    fn metrics_batch(&mut self, _now_ms: u64) -> Option<crate::protocol::MetricsBatch> {
+        None
+    }
+
+    /// The master persisted every sample through this minute.
+    fn metrics_uploaded(&mut self, _through_minute: u64) {}
 }
 
 #[derive(Debug, Default)]
@@ -191,6 +201,7 @@ pub struct NodeSession {
     inbound_generation: u64,
     policy_generation: u64,
     next_metrics_ms: u64,
+    next_metrics_upload_ms: u64,
     metrics_seq: u64,
 }
 
@@ -214,6 +225,7 @@ impl NodeSession {
             inbound_generation: 0,
             policy_generation: 0,
             next_metrics_ms: 0,
+            next_metrics_upload_ms: 0,
             metrics_seq: 0,
         })
     }
@@ -339,6 +351,12 @@ impl NodeSession {
                 Ok(Vec::new())
             }
             Message::Resync(resync) => self.on_resync(resync, sink),
+            Message::MetricsAck(ack) => {
+                if ack.node_id == self.config.node_id {
+                    sink.metrics_uploaded(ack.through_minute);
+                }
+                Ok(Vec::new())
+            }
             Message::HeartbeatAck(ack) => {
                 self.on_heartbeat_ack(ack);
                 Ok(Vec::new())
@@ -436,6 +454,14 @@ impl NodeSession {
             metrics.sampled_at = now_ms / 1000;
             out.push(Message::NodeMetrics(Box::new(metrics)));
             self.next_metrics_ms = now_ms.saturating_add(1_000);
+        }
+
+        if now_ms >= self.next_metrics_upload_ms
+            && let Some(batch) = sink.metrics_batch(now_ms)
+        {
+            out.push(Message::MetricsBatch(Box::new(batch)));
+            self.next_metrics_upload_ms =
+                now_ms.saturating_add(u64::from(METRICS_UPLOAD_INTERVAL_MS));
         }
 
         if now_ms >= self.next_heartbeat_ms {
@@ -759,6 +785,8 @@ fn kind(message: &Message) -> &'static str {
         Message::Inbounds(_) => "Inbounds",
         Message::Policy(_) => "Policy",
         Message::NodeMetrics(_) => "NodeMetrics",
+        Message::MetricsBatch(_) => "MetricsBatch",
+        Message::MetricsAck(_) => "MetricsAck",
     }
 }
 
@@ -816,7 +844,7 @@ impl NodeError {
 #[cfg(test)]
 mod tests_support {
     use super::*;
-    use crate::protocol::NodeMetrics;
+    use crate::protocol::{MetricsBatch, NodeMetrics};
     use sheed_billing::ThrottleTier;
     use std::collections::{BTreeMap, BTreeSet};
 
@@ -848,6 +876,8 @@ mod tests_support {
         pub(super) inbounds: Option<InboundSet>,
         pub(super) policy: Option<NodePolicy>,
         pub(super) metrics: Option<NodeMetrics>,
+        pub(super) batch: Option<MetricsBatch>,
+        pub(super) uploaded: Option<u64>,
     }
 
     impl ThrottleSink for FakeSink {
@@ -873,6 +903,14 @@ mod tests_support {
 
         fn metrics(&mut self, _now_ms: u64) -> Option<NodeMetrics> {
             self.metrics.clone()
+        }
+
+        fn metrics_batch(&mut self, _now_ms: u64) -> Option<MetricsBatch> {
+            self.batch.take()
+        }
+
+        fn metrics_uploaded(&mut self, through_minute: u64) {
+            self.uploaded = Some(through_minute);
         }
     }
 
@@ -956,7 +994,9 @@ mod tests_support {
 mod tests {
     use super::tests_support::*;
     use super::*;
-    use crate::protocol::{Drain, DrainReason, NodeMetrics, UnassignReason};
+    use crate::protocol::{
+        Drain, DrainReason, MetricRollup, MetricsBatch, NodeMetrics, UnassignReason,
+    };
 
     #[test]
     fn welcome_assign_snapshot_sets_up_throttling() {
@@ -1065,6 +1105,48 @@ mod tests {
         assert_eq!(metrics.epoch, session.epoch());
         assert_eq!(metrics.seq, 1);
         assert_eq!(metrics.sampled_at, 1);
+    }
+
+    #[test]
+    fn on_tick_uploads_metrics_batches_and_ack_advances_the_watermark() {
+        let mut session = test_session();
+        let mut meter = FakeMeter::default();
+        let mut sink = FakeSink::default();
+        register(&mut session, &mut meter, &mut sink);
+        sink.batch = Some(MetricsBatch {
+            node_id: sheed_id::Id::from(9u128),
+            boot_id: "boot-1".into(),
+            samples: vec![MetricRollup {
+                minute: 100,
+                scope: "route".into(),
+                key: "1000".into(),
+                metric: "rx_bytes".into(),
+                value: 10,
+            }],
+        });
+        let out = session.on_tick(1_000, &mut meter, &mut sink);
+        let batch = out
+            .iter()
+            .find_map(|message| match message {
+                Message::MetricsBatch(batch) => Some(batch.clone()),
+                _ => None,
+            })
+            .expect("metrics batch");
+        assert_eq!(batch.samples[0].minute, 100);
+
+        let out = session
+            .on_message(
+                Message::MetricsAck(crate::protocol::MetricsAck {
+                    node_id: session.config.node_id,
+                    through_minute: 100,
+                }),
+                1_001,
+                &mut meter,
+                &mut sink,
+            )
+            .unwrap();
+        assert!(out.is_empty());
+        assert_eq!(sink.uploaded, Some(100));
     }
 
     #[test]

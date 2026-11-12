@@ -19,7 +19,7 @@ WireGuard/VLESS credentials or user traffic.
   the connection to a `node_id`. That layer is not part of this crate yet.
 * `NodeId` is a machine-appointed ULID (26 Crockford Base32 characters), not a
   human-chosen integer. Node and panel ids are never numeric.
-* Messages are versioned by `Hello`/`Welcome` (`PROTOCOL_VERSION = 9`). An
+* Messages are versioned by `Hello`/`Welcome` (`PROTOCOL_VERSION = 10`). An
   incompatible schema change bumps the version.
 
 ---
@@ -63,6 +63,8 @@ cancel a partially-read frame.
 | `Inbounds` | master → node | Legacy complete inbound-only set. Still decoded for compatibility; new masters send `Policy` instead. |
 | `Policy` | master → node | Complete ingress/egress/routing policy: inbound specs, outbound specs, stable fwmarks, selected routes, and blackhole flags. Initial replay after `AssignmentsComplete`; live updates after a node sync. |
 | `NodeMetrics` | node → master | Live cumulative kernel counters and node health: boot id, sequence, load/memory/RSS/uptime, per-core health, and per-route bytes/packets. Sent about once per second. |
+| `MetricsBatch` | node → master | Buffered minute rollups for offline backfill. Carries the node id, boot id, and `(minute, scope, key, metric, value)` samples. Sent about every 30 seconds when completed minutes are pending. |
+| `MetricsAck` | master → node | Highest whole minute persisted from a `MetricsBatch`. The node advances its upload watermark and stops resending that minute. |
 
 `ConnectionId` is a server-local routing handle; it never appears on the wire.
 

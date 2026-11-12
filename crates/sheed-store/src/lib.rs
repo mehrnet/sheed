@@ -26,6 +26,9 @@ use sheed_id::Id;
 use sqlx::postgres::{PgListener, PgPool, PgPoolOptions, PgRow, Postgres};
 use sqlx::{Row, Transaction};
 
+mod metrics;
+pub use metrics::MetricRollupRow;
+
 pub const SUBSCRIPTION_CHANNEL: &str = "sheed_subscription";
 pub const ASSIGNMENTS_CHANNEL: &str = "sheed_assignments";
 pub const NODE_SYNC_CHANNEL: &str = "sheed_node_sync";

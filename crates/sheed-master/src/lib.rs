@@ -20,6 +20,7 @@ pub mod live;
 pub mod metrics;
 pub mod notifications;
 pub mod otlp;
+pub mod rollups;
 pub mod server;
 pub mod sinks;
 pub mod telemetry;
@@ -32,14 +33,15 @@ use muv::MasterKey;
 use sheed_billing::{BillingError, Package, Subscription};
 use sheed_control::{
     Assign, ConnectionId, ErrorCode, ErrorMessage, HeartbeatAck, Hello, InboundSpec, InboundUser,
-    MAX_REPORTS_PER_MESSAGE, MAX_STRING_BYTES, MasterConfig, Message, NodeId, NodeMetrics,
-    NodePolicy, OutboundSpec, PROTOCOL_VERSION, PolicyRoute, Report, Resync, SessionEpoch,
-    Snapshot, SubscriptionId, Unassign, UnassignReason, Welcome,
+    MAX_METRICS_BATCH, MAX_REPORTS_PER_MESSAGE, MAX_STRING_BYTES, MasterConfig, Message,
+    MetricsAck, MetricsBatch, NodeId, NodeMetrics, NodePolicy, OutboundSpec, PROTOCOL_VERSION,
+    PolicyRoute, Report, Resync, SessionEpoch, Snapshot, SubscriptionId, Unassign, UnassignReason,
+    Welcome,
 };
 use sheed_store::{
-    ASSIGNMENTS_CHANNEL, JournalAppend, NODE_SYNC_CHANNEL, PersistedSubscription, PgStore,
-    RedeemResult, RedeemTarget, ReportApply, ReportUpdate, RequestContext, SUBSCRIPTION_CHANNEL,
-    StoreError,
+    ASSIGNMENTS_CHANNEL, JournalAppend, MetricRollupRow, NODE_SYNC_CHANNEL, PersistedSubscription,
+    PgStore, RedeemResult, RedeemTarget, ReportApply, ReportUpdate, RequestContext,
+    SUBSCRIPTION_CHANNEL, StoreError,
 };
 
 const TICK_BATCH: usize = 1024;
@@ -236,6 +238,7 @@ impl MasterService {
                 self.on_node_metrics(connection_id, *metrics, now)?;
                 Ok(Vec::new())
             }
+            Message::MetricsBatch(batch) => self.on_metrics_batch(connection_id, *batch, now).await,
             Message::Error(_) => Ok(Vec::new()),
             other => Ok(vec![(
                 connection_id,
@@ -259,6 +262,51 @@ impl MasterService {
         self.live.publish(metrics.clone(), now);
         self.node_metrics.insert(metrics.node_id, metrics);
         Ok(())
+    }
+
+    async fn on_metrics_batch(
+        &mut self,
+        connection_id: ConnectionId,
+        batch: MetricsBatch,
+        now: u64,
+    ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
+        if self.node_connections.get(&batch.node_id) != Some(&connection_id) {
+            return Ok(Vec::new());
+        }
+        let max_minute = batch
+            .samples
+            .iter()
+            .map(|sample| sample.minute)
+            .max()
+            .unwrap_or(0);
+        // A full batch may have been cut mid-minute. Only acknowledge whole
+        // minutes so the node re-sends the partial tail.
+        let through_minute = if batch.samples.len() >= MAX_METRICS_BATCH {
+            max_minute.saturating_sub(1)
+        } else {
+            max_minute
+        };
+        let rows = batch
+            .samples
+            .iter()
+            .map(|sample| MetricRollupRow {
+                node_id: batch.node_id,
+                boot_id: batch.boot_id.clone(),
+                minute: sample.minute,
+                scope: sample.scope.clone(),
+                key: sample.key.clone(),
+                metric: sample.metric.clone(),
+                value: sample.value,
+            })
+            .collect::<Vec<_>>();
+        self.store.insert_node_metrics(&rows, now).await?;
+        Ok(vec![(
+            connection_id,
+            Message::MetricsAck(MetricsAck {
+                node_id: batch.node_id,
+                through_minute,
+            }),
+        )])
     }
 
     /// Advance due subscriptions. `FOR UPDATE SKIP LOCKED` in the store makes
@@ -1271,5 +1319,7 @@ fn message_kind(message: &Message) -> &'static str {
         Message::Inbounds(_) => "Inbounds",
         Message::Policy(_) => "Policy",
         Message::NodeMetrics(_) => "NodeMetrics",
+        Message::MetricsBatch(_) => "MetricsBatch",
+        Message::MetricsAck(_) => "MetricsAck",
     }
 }

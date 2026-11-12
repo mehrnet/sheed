@@ -22,7 +22,11 @@ authentication failures, and protocol-specific request counts.
 - `GET /api/v1/live/metrics` returns a fleet snapshot.
 - `GET /api/v1/live/metrics/ws?ticket=...` streams the snapshot once per second.
   Tickets come from `POST /api/v1/events/ticket`.
-- Postgres rollups and offline backfill are next.
+- Nodes upload completed minute rollups about every 30 seconds; the master
+  acknowledges whole minutes so the node can advance its upload watermark.
+- Uploads are idempotent by `(node_id, boot_id, minute, scope, key, metric)`.
+- Postgres stores 1m rollups and downsamples them into 5m and 1h buckets with
+  configurable retention.
 
 ## Pipeline
 

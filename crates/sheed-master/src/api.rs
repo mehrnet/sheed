@@ -296,6 +296,7 @@ where
     }));
     let _ = state.store.append_journal(entry).await;
     crate::alerts::spawn(state.store.clone(), state.events.clone());
+    crate::rollups::spawn(state.store.clone());
     crate::sinks::spawn(state.store.clone());
     crate::checkpoints::spawn(state.store.clone());
     let retention_store = state.store.clone();

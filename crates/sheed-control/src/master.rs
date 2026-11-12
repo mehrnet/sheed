@@ -970,6 +970,8 @@ fn kind(message: &Message) -> &'static str {
         Message::Inbounds(_) => "Inbounds",
         Message::Policy(_) => "Policy",
         Message::NodeMetrics(_) => "NodeMetrics",
+        Message::MetricsBatch(_) => "MetricsBatch",
+        Message::MetricsAck(_) => "MetricsAck",
     }
 }
 
