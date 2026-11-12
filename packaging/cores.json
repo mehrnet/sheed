@@ -90,6 +90,26 @@
         "share"
       ],
       "note": "Portable accel-ppp musl tree for raw L2TP; L2TP/IPsec also needs strongSwan charon and host L2TP/PPP/xfrm kernel modules."
+    },
+    "strongswan": {
+      "kind": "release",
+      "status": "ready",
+      "version": "6.1.0",
+      "tag": "strongswan-6.1.0",
+      "assets": {
+        "amd64": "strongswan_6.1.0_linux_amd64.tar.gz",
+        "arm64": "strongswan_6.1.0_linux_arm64.tar.gz"
+      },
+      "binaries": [
+        "bin/charon",
+        "bin/swanctl"
+      ],
+      "tree": true,
+      "tree_paths": [
+        "bin",
+        "lib"
+      ],
+      "note": "Portable monolithic strongSwan charon + swanctl; host xfrm/netlink kernel support required."
     }
   }
 }

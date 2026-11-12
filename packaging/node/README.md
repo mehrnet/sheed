@@ -15,6 +15,9 @@ bin/awg, bin/awg-quick  AmneziaWG tools
 bin/halfmt              MTProto proxy (pinned upstream + per-user SO_MARK patch)
 bin/accel-pppd          L2TP/PPP daemon (portable musl tree)
 bin/accel-cmd           accel-ppp CLI
+bin/charon              strongSwan IKE daemon (portable musl tree)
+bin/swanctl             strongSwan VICI CLI
+lib/ipsec/              strongSwan libcharon/libstrongswan/libvici
 lib/accel-ppp/          accel-ppp plugins and libtriton
 lib/ld-musl-*.so.1      bundled musl loader for accel-ppp
 share/accel-ppp/        L2TP/PPP dictionaries
@@ -32,8 +35,8 @@ pinned upstream commit. It adds `access.user_marks` and sets `SO_MARK` on
 upstream sockets so MTProto follows the same per-subscription kernel routes as
 other cores.
 
-Raw L2TP ships the accel-ppp userspace tree. L2TP/IPsec additionally needs
-strongSwan `charon`, which is not bundled yet. Live L2TP sessions still need
+Raw L2TP ships the accel-ppp userspace tree; L2TP/IPsec and IKEv2 ship the
+portable strongSwan `charon`/`swanctl` tree. Live L2TP sessions still need
 the host `l2tp_ppp`, `pppol2tp`, `l2tp_netlink`, `ppp_generic`, and `xfrm`
 kernel modules; `install.sh` preflights them.
 
