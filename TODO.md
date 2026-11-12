@@ -147,6 +147,18 @@ an inbound, authenticate a subscription, mark its traffic, and be updated per-us
 
 ---
 
+## Engine verification
+
+- [x] Validate generated Xray config with the real Xray binary.
+- [x] Start a real Xray process and verify its API.
+- [x] Validate WireGuard config with `wg-quick strip`.
+- [x] Validate AmneziaWG config with `awg-quick strip`.
+- [x] Start OpenVPN with the generated config and a null TUN device.
+- [x] Start halfmt with the generated config.
+- [ ] Verify accel-ppp with a real L2TP config and kernel modules.
+- [ ] Verify strongSwan `charon`/`swanctl` with the generated configs.
+- [ ] Exercise live kernel routing with `ip rule`/`nft`.
+
 ## Packaging and offline node bundles
 
 - [x] Reproducible node bundle builder for Linux amd64/arm64.

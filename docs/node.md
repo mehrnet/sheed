@@ -586,6 +586,29 @@ Next:
   AmneziaWG, OpenVPN, L2TP, and halfmt;
 - desired-state acknowledgement, native usage meters, and relay/forward tasks.
 
+## 7. Engine verification
+
+Generated configs can be checked against real engines on a build or test host:
+
+```bash
+scripts/verify-node-engines.sh \
+  --xray /opt/sheed-node/bin/xray \
+  --wg-quick /usr/bin/wg-quick \
+  --awg-quick /opt/sheed-node/bin/awg-quick \
+  --openvpn /opt/sheed-node/bin/openvpn \
+  --halfmt /opt/sheed-node/bin/halfmt
+```
+
+The checks currently cover:
+
+- Xray config validation and a real process/API start
+- WireGuard `wg-quick strip`
+- AmneziaWG `awg-quick strip`
+- OpenVPN config startup with a null TUN device
+- halfmt config startup on a high port
+
+accel-ppp and strongSwan still need live verification with their real binaries.
+
 The full checklist and acceptance criteria are in
 [`../TODO.md`](../TODO.md), starting with the panel contracts and the
 `NodeExecutor`/`KernelRouter` skeleton.
