@@ -245,8 +245,10 @@ When `apply = true`, the node installs the projected file without a shell:
 
 The interface name is the config file stem (default `wireguard`). The
 privileged step requires root or `CAP_NET_ADMIN`; failures are reported on the
-node stderr and the last-good config remains on disk. Sampling native counters
-is still a separate adapter step.
+node stderr and the last-good config remains on disk. The host `wireguard`
+kernel module is required; the node bundle does not include `wireguard-go` and
+has no userspace fallback. Sampling native counters is still a separate adapter
+step.
 
 ### AmneziaWG
 
@@ -273,7 +275,8 @@ The node writes `state/amneziawg.conf` and applies it with `awg-quick`/`awg`.
 Peer-only changes use `awg set`, matching the WireGuard incremental path.
 `Jc`/`Jmin`/`Jmax`/`S1`/`S2`/`H1`-`H4` may be numbers or strings; newlines are
 rejected. With `apply = false` the config is written for an external
-supervisor.
+supervisor. The out-of-tree `amneziawg` kernel module is required; the bundle
+does not include `amneziawg-go` and has no userspace fallback.
 
 ### OpenVPN
 

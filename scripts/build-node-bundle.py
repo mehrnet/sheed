@@ -247,28 +247,6 @@ def build_alpine_make(core_name: str, core: dict, arch: str, cache: Path, bin_di
     }
 
 
-def build_go_git(core_name: str, core: dict, arch: str, cache: Path, bin_dir: Path) -> dict:
-    repo_dir = clone(core["repo"], core["ref"], cache / "src" / core_name)
-    version = git_version(repo_dir)
-    env = os.environ.copy()
-    env.update(
-        {
-            "GOOS": "linux",
-            "GOARCH": arch,
-            "CGO_ENABLED": "0",
-        }
-    )
-    run(["make"], cwd=repo_dir, env=env)
-    binary = repo_dir / core["binary"]
-    copy_executable(binary, bin_dir / binary.name)
-    return {
-        "kind": "go-git",
-        "version": version,
-        "sha256": None,
-        "binaries": [binary.name],
-    }
-
-
 def build_git_cargo(
     core_name: str,
     core: dict,
@@ -395,8 +373,6 @@ def main() -> None:
             info = build_git_make(name, core, arch, args.cache, bin_dir)
         elif core["kind"] == "alpine-make":
             info = build_alpine_make(name, core, arch, args.cache, bin_dir)
-        elif core["kind"] == "go-git":
-            info = build_go_git(name, core, arch, args.cache, bin_dir)
         elif core["kind"] == "git-cargo":
             info = build_git_cargo(name, core, rust_target, args.cache, bin_dir)
         else:

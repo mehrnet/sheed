@@ -28,19 +28,6 @@
         "openvpn"
       ]
     },
-    "amneziawg-go": {
-      "kind": "release",
-      "status": "ready",
-      "version": "3.1.20260828",
-      "tag": "amneziawg-go-v3.1.20260828",
-      "assets": {
-        "amd64": "amneziawg-go_3.1.20260828_linux_amd64.tar.gz",
-        "arm64": "amneziawg-go_3.1.20260828_linux_arm64.tar.gz"
-      },
-      "binaries": [
-        "amneziawg-go"
-      ]
-    },
     "amneziawg-tools": {
       "kind": "release",
       "status": "ready",
@@ -71,13 +58,6 @@
       "extra_files": {
         "src/wg-quick/linux.bash": "wg-quick"
       }
-    },
-    "wireguard-go": {
-      "kind": "go-git",
-      "status": "ready",
-      "repo": "https://git.zx2c4.com/wireguard-go",
-      "ref": "master",
-      "binary": "wireguard-go"
     },
     "halfmt": {
       "kind": "git-cargo",

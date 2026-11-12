@@ -101,7 +101,7 @@ that user's traffic; no other user's session, core process, or kernel rule is re
 
 ### AmneziaWG
 - [x] Add `amneziawg` core kind and obfuscation settings.
-- [x] Support kernel `awg`/`awg-quick` and userspace `amneziawg-go`.
+- [x] Support kernel-only `awg`/`awg-quick`; userspace `amneziawg-go` removed.
 - [x] Reuse WireGuard peer/mark logic.
 - [x] Tests for config rendering and apply commands.
 
@@ -131,6 +131,8 @@ that user's traffic; no other user's session, core process, or kernel rule is re
 - [x] Render IKEv2 EAP-MSCHAPv2 swanctl config.
 - [ ] Add IKEv2 per-user static IP assignment and kernel marks.
 - [ ] Add static accel-ppp + strongSwan build recipes and portable bundle entries.
+- [ ] Add kernel-module preflight for `wireguard`, `amneziawg`, L2TP/PPP, and XFRM.
+- [ ] Provide a DKMS/vendor package path for the out-of-tree AmneziaWG module.
 
 ### MTProto (`halfmt`)
 - [x] Spike halfmt config, multi-user secrets, and process control.

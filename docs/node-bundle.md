@@ -14,9 +14,7 @@ connects to its panel; that is the only network dependency.
 |---|---|---|
 | `xray` | `mehrnet/static-builds` release, checksum verified | ready |
 | `openvpn` | `mehrnet/static-builds` release, checksum verified | ready |
-| `amneziawg-go` | `mehrnet/static-builds` release, checksum verified | ready |
 | `amneziawg-tools` | `mehrnet/static-builds` release, checksum verified | ready |
-| `wireguard-go` | upstream source, Go static build | ready |
 | `wireguard-tools` | upstream source, Alpine/musl static build | ready |
 | `halfmt` | `MehrWizard/halfmt` source, Rust musl build | ready |
 | `l2tp` | xl2tpd + pppd + strongSwan | pending |
@@ -31,7 +29,6 @@ Requirements on the build machine:
 
 - Rust with the target's musl standard library
 - `musl-tools` (native musl compiler)
-- Go (for `wireguard-go`)
 - Docker (for the `wireguard-tools` Alpine build)
 - `git`, `python3`
 
@@ -83,5 +80,10 @@ artifacts, and attaches tagged builds to the GitHub release.
 - Source-built cores record their git revision in `manifest.json`.
 - `wg-quick`/`awg-quick` need host `ip`; kernel routing needs host `ip` and
   `nft`.
-- WireGuard and AmneziaWG can use host kernel modules or their userspace
-  daemons.
+- WireGuard and AmneziaWG are kernel-only. The bundle does not ship
+  `wireguard-go` or `amneziawg-go`.
+- The host must provide the `wireguard` kernel module. AmneziaWG requires the
+  out-of-tree `amneziawg` module, which is not in standard Debian/Ubuntu
+  repositories; it needs a DKMS or vendor module package.
+- L2TP/IPsec and IKEv2 still require their host kernel modules and cannot be
+  made userspace-portable.

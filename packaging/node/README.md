@@ -10,9 +10,7 @@ bin/sheed-node          node agent
 bin/sheed-openvpn-auth  OpenVPN username/password helper
 bin/xray                Xray core
 bin/openvpn             OpenVPN
-bin/wireguard-go        userspace WireGuard
 bin/wg, bin/wg-quick    WireGuard tools
-bin/amneziawg-go        userspace AmneziaWG
 bin/awg, bin/awg-quick  AmneziaWG tools
 bin/halfmt              MTProto proxy
 etc/sheed-node.toml     example config
@@ -50,9 +48,10 @@ sha256sum -c SHA256SUMS
 
 ## Notes
 
-- WireGuard can use the host kernel module, or `wireguard-go` when configured
-  through `wg-quick`.
-- AmneziaWG can use the host kernel module or `amneziawg-go`.
+- WireGuard requires the host `wireguard` kernel module. There is no
+  userspace fallback in this bundle.
+- AmneziaWG requires the out-of-tree `amneziawg` kernel module. There is no
+  userspace fallback in this bundle.
 - Xray is started by sheed-node when `data_plane.apply = true`.
 - Kernel routing requires `CAP_NET_ADMIN` and the host `ip`/`nft` tools.
 - L2TP/IPsec cannot bundle kernel modules; those remain a host prerequisite.

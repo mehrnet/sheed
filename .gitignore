@@ -5,3 +5,5 @@ Cargo.lock.orig
 *.dump
 /dist
 /build
+__pycache__/
+*.pyc
