@@ -156,59 +156,16 @@ async fn run() -> Result<()> {
             println!("id:    {id}");
             println!("panel: {}", instance.config.panel.control);
             println!("token: {}", instance.token_path().display());
-            println!("data plane: {}", instance.config.data_plane.kind.as_str());
-            if instance.config.data_plane.kind != sheed_node::config::DataPlaneKind::None {
-                match instance.config.data_plane.kind {
-                    sheed_node::config::DataPlaneKind::Wireguard => println!(
-                        "wg apply:   {}",
-                        if instance.config.data_plane.apply {
-                            "enabled"
-                        } else {
-                            "disabled"
-                        }
-                    ),
-                    sheed_node::config::DataPlaneKind::Amneziawg => println!(
-                        "awg apply:  {}",
-                        if instance.config.data_plane.apply {
-                            "enabled"
-                        } else {
-                            "disabled"
-                        }
-                    ),
-                    sheed_node::config::DataPlaneKind::Openvpn => println!(
-                        "ovpn apply: {}",
-                        if instance.config.data_plane.apply {
-                            "enabled"
-                        } else {
-                            "disabled"
-                        }
-                    ),
-                    sheed_node::config::DataPlaneKind::L2tp => println!(
-                        "l2tp apply:  {}",
-                        if instance.config.data_plane.apply {
-                            "enabled"
-                        } else {
-                            "disabled"
-                        }
-                    ),
-                    sheed_node::config::DataPlaneKind::Ikev2 => println!(
-                        "ikev2 apply: {}",
-                        if instance.config.data_plane.apply {
-                            "enabled"
-                        } else {
-                            "disabled"
-                        }
-                    ),
-                    sheed_node::config::DataPlaneKind::Mtproto => println!(
-                        "mtproto apply: {}",
-                        if instance.config.data_plane.apply {
-                            "enabled"
-                        } else {
-                            "disabled"
-                        }
-                    ),
-                    _ => {}
-                }
+            println!("data plane: {}", kinds_label(&instance));
+            if !instance.config.data_plane.effective_kinds().is_empty() {
+                println!(
+                    "apply:          {}",
+                    if instance.config.data_plane.apply {
+                        "enabled"
+                    } else {
+                        "disabled"
+                    }
+                );
                 println!(
                     "kernel route:   {}",
                     instance.config.data_plane.kernel_routing
@@ -256,6 +213,19 @@ async fn run() -> Result<()> {
     Ok(())
 }
 
+fn kinds_label(instance: &NodeInstance) -> String {
+    let kinds = instance.config.data_plane.effective_kinds();
+    if kinds.is_empty() {
+        "none".to_owned()
+    } else {
+        kinds
+            .iter()
+            .map(|kind| kind.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
 fn print_config(instance: &NodeInstance, json: bool) -> Result<()> {
     let id = instance
         .config
@@ -281,7 +251,14 @@ fn print_config(instance: &NodeInstance, json: bool) -> Result<()> {
         "state": instance.state_dir().display().to_string(),
         "data": instance.data_dir().display().to_string(),
         "logs": instance.log_dir().display().to_string(),
-        "data_plane": instance.config.data_plane.kind.as_str(),
+        "data_plane": kinds_label(instance),
+        "data_plane_kinds": instance
+            .config
+            .data_plane
+            .effective_kinds()
+            .iter()
+            .map(|kind| kind.as_str())
+            .collect::<Vec<_>>(),
         "data_plane_apply": instance.config.data_plane.apply,
         "kernel_routing": instance.config.data_plane.kernel_routing,
         "desired_state": instance.desired_state_path().display().to_string(),
@@ -307,65 +284,43 @@ fn print_config(instance: &NodeInstance, json: bool) -> Result<()> {
         println!("state:       {}", instance.state_dir().display());
         println!("data:        {}", instance.data_dir().display());
         println!("logs:        {}", instance.log_dir().display());
-        println!("data plane:  {}", instance.config.data_plane.kind.as_str());
-        match instance.config.data_plane.kind {
-            sheed_node::config::DataPlaneKind::Wireguard => {
-                println!("wg apply:    {}", instance.config.data_plane.apply)
-            }
-            sheed_node::config::DataPlaneKind::Amneziawg => {
-                println!("awg apply:   {}", instance.config.data_plane.apply)
-            }
-            sheed_node::config::DataPlaneKind::Openvpn => {
-                println!("ovpn apply:  {}", instance.config.data_plane.apply)
-            }
-            sheed_node::config::DataPlaneKind::L2tp => {
-                println!("l2tp apply:  {}", instance.config.data_plane.apply)
-            }
-            sheed_node::config::DataPlaneKind::Ikev2 => {
-                println!("ikev2 apply: {}", instance.config.data_plane.apply)
-            }
-            sheed_node::config::DataPlaneKind::Mtproto => {
-                println!("mtproto apply: {}", instance.config.data_plane.apply)
-            }
-            sheed_node::config::DataPlaneKind::Xray => {
-                println!("xray apply:  {}", instance.config.data_plane.apply);
-                println!("xray api:    {}", instance.config.data_plane.xray_api);
-            }
-            sheed_node::config::DataPlaneKind::None => {}
-        }
+        println!("data plane:  {}", kinds_label(instance));
+        println!("apply:       {}", instance.config.data_plane.apply);
         println!(
             "kernel route: {}",
             instance.config.data_plane.kernel_routing
         );
         println!("desired:     {}", instance.desired_state_path().display());
-        match instance.config.data_plane.kind {
-            sheed_node::config::DataPlaneKind::Wireguard => println!(
-                "wg config:   {}",
-                instance.wireguard_config_path().display()
-            ),
-            sheed_node::config::DataPlaneKind::Amneziawg => println!(
-                "awg config:  {}",
-                instance.amneziawg_config_path().display()
-            ),
-            sheed_node::config::DataPlaneKind::Openvpn => {
-                println!("ovpn config: {}", instance.openvpn_config_path().display())
+        for kind in instance.config.data_plane.effective_kinds() {
+            match kind {
+                sheed_node::config::DataPlaneKind::Wireguard => println!(
+                    "wg config:   {}",
+                    instance.wireguard_config_path().display()
+                ),
+                sheed_node::config::DataPlaneKind::Amneziawg => println!(
+                    "awg config:  {}",
+                    instance.amneziawg_config_path().display()
+                ),
+                sheed_node::config::DataPlaneKind::Openvpn => {
+                    println!("ovpn config: {}", instance.openvpn_config_path().display())
+                }
+                sheed_node::config::DataPlaneKind::L2tp => {
+                    println!("l2tp config: {}", instance.l2tp_config_path().display())
+                }
+                sheed_node::config::DataPlaneKind::Ikev2 => {
+                    println!(
+                        "swanctl config: {}",
+                        instance.swanctl_config_path().display()
+                    )
+                }
+                sheed_node::config::DataPlaneKind::Mtproto => {
+                    println!("halfmt config: {}", instance.halfmt_config_path().display())
+                }
+                sheed_node::config::DataPlaneKind::Xray => {
+                    println!("xray config: {}", instance.xray_config_path().display())
+                }
+                sheed_node::config::DataPlaneKind::None => {}
             }
-            sheed_node::config::DataPlaneKind::L2tp => {
-                println!("l2tp config: {}", instance.l2tp_config_path().display())
-            }
-            sheed_node::config::DataPlaneKind::Ikev2 => {
-                println!(
-                    "swanctl config: {}",
-                    instance.swanctl_config_path().display()
-                )
-            }
-            sheed_node::config::DataPlaneKind::Mtproto => {
-                println!("halfmt config: {}", instance.halfmt_config_path().display())
-            }
-            sheed_node::config::DataPlaneKind::Xray => {
-                println!("xray config: {}", instance.xray_config_path().display())
-            }
-            sheed_node::config::DataPlaneKind::None => {}
         }
     }
     Ok(())

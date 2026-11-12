@@ -220,7 +220,7 @@ struct CoreCommands {
 /// Builds and persists the node's desired data-plane state.
 pub struct Projection {
     node_id: String,
-    kind: DataPlaneKind,
+    kinds: Vec<DataPlaneKind>,
     desired_state_path: PathBuf,
     wireguard_config_path: PathBuf,
     amneziawg_config_path: PathBuf,
@@ -255,7 +255,7 @@ pub struct Projection {
     xray_process: Option<ProcessSupervisor>,
     xray_api_client: Option<XrayApi>,
     last_xray: Option<RenderedXray>,
-    core_logs: Vec<LogTail>,
+    core_logs: BTreeMap<DataPlaneKind, Vec<LogTail>>,
     outbounds: Vec<sheed_control::OutboundSpec>,
     outbound_dir: PathBuf,
     outbound_tunnels: BTreeMap<String, OutboundTunnel>,
@@ -301,7 +301,7 @@ impl Projection {
     pub fn new(instance: &NodeInstance, node_id: sheed_id::Id) -> Result<Option<Self>> {
         Self::with_paths(
             node_id,
-            instance.config.data_plane.kind,
+            instance.config.data_plane.effective_kinds(),
             ProjectionPaths {
                 desired_state: instance.desired_state_path(),
                 wireguard_config: instance.wireguard_config_path(),
@@ -336,13 +336,20 @@ impl Projection {
 
     fn with_paths(
         node_id: sheed_id::Id,
-        kind: DataPlaneKind,
+        kinds: Vec<DataPlaneKind>,
         paths: ProjectionPaths,
         commands: CoreCommands,
         apply: bool,
     ) -> Result<Option<Self>> {
-        if kind == DataPlaneKind::None {
+        let kinds: Vec<DataPlaneKind> = kinds
+            .into_iter()
+            .filter(|kind| *kind != DataPlaneKind::None)
+            .collect();
+        if kinds.is_empty() {
             return Ok(None);
+        }
+        if kinds.contains(&DataPlaneKind::L2tp) && kinds.contains(&DataPlaneKind::Ikev2) {
+            bail!("data_plane.kinds cannot enable l2tp and ikev2 together; both use strongSwan");
         }
         let ProjectionPaths {
             desired_state: desired_state_path,
@@ -391,12 +398,12 @@ impl Projection {
             }
         };
         let generation = last_good.as_ref().map_or(0, |state| state.generation);
-        let applier = if apply && kind == DataPlaneKind::Wireguard {
+        let applier = if apply && kinds.contains(&DataPlaneKind::Wireguard) {
             Some(WireGuardApplier::for_config(&wireguard_config_path)?)
         } else {
             None
         };
-        let amneziawg_applier = if apply && kind == DataPlaneKind::Amneziawg {
+        let amneziawg_applier = if apply && kinds.contains(&DataPlaneKind::Amneziawg) {
             Some(WireGuardApplier::for_config_with_tools(
                 &amneziawg_config_path,
                 WireGuardTools::AmneziaWg,
@@ -404,7 +411,7 @@ impl Projection {
         } else {
             None
         };
-        let openvpn_process = if apply && kind == DataPlaneKind::Openvpn {
+        let openvpn_process = if apply && kinds.contains(&DataPlaneKind::Openvpn) {
             let mut spec = ProcessSpec::new(
                 "openvpn",
                 openvpn_binary.clone(),
@@ -417,7 +424,7 @@ impl Projection {
         } else {
             None
         };
-        let l2tp_process = if apply && kind == DataPlaneKind::L2tp {
+        let l2tp_process = if apply && kinds.contains(&DataPlaneKind::L2tp) {
             let mut spec = ProcessSpec::new(
                 "l2tp",
                 l2tp_binary.clone(),
@@ -430,29 +437,31 @@ impl Projection {
         } else {
             None
         };
-        let strongswan_process =
-            if apply && matches!(kind, DataPlaneKind::L2tp | DataPlaneKind::Ikev2) {
-                let spec = ProcessSpec::new(
-                    "strongswan",
-                    strongswan_binary.clone(),
-                    strongswan_config_path.with_file_name("strongswan.log"),
-                )
-                .env(
-                    "STRONGSWAN_CONF",
-                    strongswan_config_path.display().to_string(),
-                )
-                .workdir(xray_workdir.clone());
-                Some(ProcessSupervisor::new(spec))
-            } else {
-                None
-            };
-        let swanctl_loader = if apply && matches!(kind, DataPlaneKind::L2tp | DataPlaneKind::Ikev2)
+        let strongswan_process = if apply
+            && (kinds.contains(&DataPlaneKind::L2tp) || kinds.contains(&DataPlaneKind::Ikev2))
+        {
+            let spec = ProcessSpec::new(
+                "strongswan",
+                strongswan_binary.clone(),
+                strongswan_config_path.with_file_name("strongswan.log"),
+            )
+            .env(
+                "STRONGSWAN_CONF",
+                strongswan_config_path.display().to_string(),
+            )
+            .workdir(xray_workdir.clone());
+            Some(ProcessSupervisor::new(spec))
+        } else {
+            None
+        };
+        let swanctl_loader = if apply
+            && (kinds.contains(&DataPlaneKind::L2tp) || kinds.contains(&DataPlaneKind::Ikev2))
         {
             Some(strongswan::Swanctl::new(swanctl_binary.clone()))
         } else {
             None
         };
-        let halfmt_process = if apply && kind == DataPlaneKind::Mtproto {
+        let halfmt_process = if apply && kinds.contains(&DataPlaneKind::Mtproto) {
             let mut spec = ProcessSpec::new(
                 "halfmt",
                 halfmt_binary.clone(),
@@ -465,7 +474,7 @@ impl Projection {
         } else {
             None
         };
-        let xray_process = if apply && kind == DataPlaneKind::Xray {
+        let xray_process = if apply && kinds.contains(&DataPlaneKind::Xray) {
             let mut spec = ProcessSpec::new(
                 "xray",
                 xray_binary.clone(),
@@ -478,7 +487,7 @@ impl Projection {
         } else {
             None
         };
-        let xray_api_client = if apply && kind == DataPlaneKind::Xray {
+        let xray_api_client = if apply && kinds.contains(&DataPlaneKind::Xray) {
             Some(XrayApi::new(
                 xray_binary.clone(),
                 xray_api.clone(),
@@ -490,46 +499,53 @@ impl Projection {
         } else {
             None
         };
-        let mut core_logs = Vec::new();
+        let mut core_logs: BTreeMap<DataPlaneKind, Vec<LogTail>> = BTreeMap::new();
         if apply {
             let openvpn_log = openvpn_config_path.with_file_name("openvpn.log");
             let l2tp_log = l2tp_config_path.with_file_name("l2tp.log");
             let strongswan_log = strongswan_config_path.with_file_name("strongswan.log");
             let halfmt_log = halfmt_config_path.with_file_name("halfmt.log");
             let xray_log = xray_config_path.with_file_name("xray.log");
-            match kind {
-                DataPlaneKind::Openvpn => core_logs.push(LogTail::new(
-                    openvpn_log,
-                    vec!["auth_failed", "tls error", "verify error"],
-                )),
-                DataPlaneKind::L2tp => {
-                    core_logs.push(LogTail::new(
-                        l2tp_log,
-                        vec!["auth failed", "authentication failed", "login failed"],
-                    ));
-                    core_logs.push(LogTail::new(
-                        strongswan_log,
+            for kind in &kinds {
+                let logs = match kind {
+                    DataPlaneKind::Openvpn => vec![LogTail::new(
+                        openvpn_log.clone(),
+                        vec!["auth_failed", "tls error", "verify error"],
+                    )],
+                    DataPlaneKind::L2tp => vec![
+                        LogTail::new(
+                            l2tp_log.clone(),
+                            vec!["auth failed", "authentication failed", "login failed"],
+                        ),
+                        LogTail::new(
+                            strongswan_log.clone(),
+                            vec!["authentication failed", "no matching peer"],
+                        ),
+                    ],
+                    DataPlaneKind::Ikev2 => vec![LogTail::new(
+                        strongswan_log.clone(),
                         vec!["authentication failed", "no matching peer"],
-                    ));
+                    )],
+                    DataPlaneKind::Mtproto => vec![LogTail::new(
+                        halfmt_log.clone(),
+                        vec!["auth failed", "unauthorized", "invalid user"],
+                    )],
+                    DataPlaneKind::Xray => vec![LogTail::new(
+                        xray_log.clone(),
+                        vec!["rejected", "invalid user", "authentication failed"],
+                    )],
+                    DataPlaneKind::Wireguard | DataPlaneKind::Amneziawg | DataPlaneKind::None => {
+                        Vec::new()
+                    }
+                };
+                if !logs.is_empty() {
+                    core_logs.insert(*kind, logs);
                 }
-                DataPlaneKind::Ikev2 => core_logs.push(LogTail::new(
-                    strongswan_log,
-                    vec!["authentication failed", "no matching peer"],
-                )),
-                DataPlaneKind::Mtproto => core_logs.push(LogTail::new(
-                    halfmt_log,
-                    vec!["auth failed", "unauthorized", "invalid user"],
-                )),
-                DataPlaneKind::Xray => core_logs.push(LogTail::new(
-                    xray_log,
-                    vec!["rejected", "invalid user", "authentication failed"],
-                )),
-                DataPlaneKind::Wireguard | DataPlaneKind::Amneziawg | DataPlaneKind::None => {}
             }
         }
         let mut projection = Self {
             node_id: node_id.to_string(),
-            kind,
+            kinds: kinds.clone(),
             desired_state_path,
             wireguard_config_path,
             amneziawg_config_path,
@@ -646,7 +662,7 @@ impl Projection {
             }
         }
         if let Some(state) = projection.last_good.clone()
-            && kind == DataPlaneKind::Openvpn
+            && kinds.contains(&DataPlaneKind::Openvpn)
             && projection.openvpn_process.is_some()
         {
             if state.inbounds_received
@@ -668,7 +684,7 @@ impl Projection {
             }
         }
         if let Some(state) = projection.last_good.clone()
-            && kind == DataPlaneKind::Mtproto
+            && kinds.contains(&DataPlaneKind::Mtproto)
             && projection.halfmt_process.is_some()
         {
             if state.inbounds_received
@@ -688,7 +704,7 @@ impl Projection {
             }
         }
         if let Some(state) = projection.last_good.clone()
-            && kind == DataPlaneKind::L2tp
+            && kinds.contains(&DataPlaneKind::L2tp)
             && projection.l2tp_process.is_some()
         {
             if state.inbounds_received
@@ -708,7 +724,7 @@ impl Projection {
                 process.start()?;
             }
         }
-        if matches!(kind, DataPlaneKind::L2tp | DataPlaneKind::Ikev2)
+        if (kinds.contains(&DataPlaneKind::L2tp) || kinds.contains(&DataPlaneKind::Ikev2))
             && apply
             && let Some(state) = &projection.last_good
             && state.inbounds_received
@@ -725,7 +741,7 @@ impl Projection {
                 loader.load(&projection.swanctl_config_path)?;
             }
         }
-        if kind == DataPlaneKind::Xray
+        if kinds.contains(&DataPlaneKind::Xray)
             && let Some(state) = &projection.last_good
             && state.inbounds_received
             && !state
@@ -741,7 +757,7 @@ impl Projection {
                 process.stop()?;
             }
         }
-        if kind == DataPlaneKind::Xray
+        if kinds.contains(&DataPlaneKind::Xray)
             && apply
             && projection.last_good.as_ref().is_some_and(|state| {
                 state.inbounds_received
@@ -758,88 +774,96 @@ impl Projection {
         Ok(Some(projection))
     }
 
-    /// Health, session count, and authentication failures for the active core.
-    pub fn core_metrics(&mut self, now_ms: u64) -> Option<CoreMetrics> {
-        if self.kind == DataPlaneKind::None {
-            return None;
-        }
+    /// Health, session count, and authentication failures for every active core.
+    pub fn core_metrics(&mut self, now_ms: u64) -> Vec<CoreMetrics> {
         let now = now_ms / 1000;
-        let mut rx_bytes = 0u64;
-        let mut tx_bytes = 0u64;
-        let (running, sessions) = match self.kind {
-            DataPlaneKind::Wireguard => match self.applier.as_mut() {
-                Some(applier) => (applier.is_up(), applier.active_peers(now, 180).unwrap_or(0)),
-                None => (false, 0),
-            },
-            DataPlaneKind::Amneziawg => match self.amneziawg_applier.as_mut() {
-                Some(applier) => (applier.is_up(), applier.active_peers(now, 180).unwrap_or(0)),
-                None => (false, 0),
-            },
-            DataPlaneKind::Openvpn => (
-                self.openvpn_process
-                    .as_mut()
-                    .is_some_and(ProcessSupervisor::is_running),
-                self.configured_users(),
-            ),
-            DataPlaneKind::L2tp => (
-                self.l2tp_process
-                    .as_mut()
-                    .is_some_and(ProcessSupervisor::is_running),
-                self.configured_users(),
-            ),
-            DataPlaneKind::Ikev2 => (
-                self.strongswan_process
-                    .as_mut()
-                    .is_some_and(ProcessSupervisor::is_running),
-                self.configured_users(),
-            ),
-            DataPlaneKind::Mtproto => (
-                self.halfmt_process
-                    .as_mut()
-                    .is_some_and(ProcessSupervisor::is_running),
-                self.configured_users(),
-            ),
-            DataPlaneKind::Xray => {
-                if let Some(traffic) = self
-                    .xray_api_client
-                    .as_mut()
-                    .and_then(|api| api.traffic().ok())
-                {
-                    rx_bytes = traffic.uplink;
-                    tx_bytes = traffic.downlink;
-                }
-                (
-                    self.xray_process
+        let kinds = self.kinds.clone();
+        let mut out = Vec::with_capacity(kinds.len());
+        for kind in kinds {
+            let mut rx_bytes = 0u64;
+            let mut tx_bytes = 0u64;
+            let (running, sessions) = match kind {
+                DataPlaneKind::Wireguard => match self.applier.as_mut() {
+                    Some(applier) => (applier.is_up(), applier.active_peers(now, 180).unwrap_or(0)),
+                    None => (false, 0),
+                },
+                DataPlaneKind::Amneziawg => match self.amneziawg_applier.as_mut() {
+                    Some(applier) => (applier.is_up(), applier.active_peers(now, 180).unwrap_or(0)),
+                    None => (false, 0),
+                },
+                DataPlaneKind::Openvpn => (
+                    self.openvpn_process
                         .as_mut()
                         .is_some_and(ProcessSupervisor::is_running),
-                    self.configured_users(),
-                )
-            }
-            DataPlaneKind::None => (false, 0),
-        };
-        let auth_failures = self
-            .core_logs
-            .iter_mut()
-            .map(LogTail::scan)
-            .fold(0u64, u64::saturating_add);
-        Some(CoreMetrics {
-            core: self.kind.as_str().to_owned(),
-            running,
-            sessions,
-            rx_bytes,
-            tx_bytes,
-            drops: 0,
-            auth_failures,
-        })
+                    self.configured_users(&["openvpn"]),
+                ),
+                DataPlaneKind::L2tp => (
+                    self.l2tp_process
+                        .as_mut()
+                        .is_some_and(ProcessSupervisor::is_running),
+                    self.configured_users(&["l2tp", "l2tp-ipsec"]),
+                ),
+                DataPlaneKind::Ikev2 => (
+                    self.strongswan_process
+                        .as_mut()
+                        .is_some_and(ProcessSupervisor::is_running),
+                    self.configured_users(&["ikev2"]),
+                ),
+                DataPlaneKind::Mtproto => (
+                    self.halfmt_process
+                        .as_mut()
+                        .is_some_and(ProcessSupervisor::is_running),
+                    self.configured_users(&["mtproto"]),
+                ),
+                DataPlaneKind::Xray => {
+                    if let Some(traffic) = self
+                        .xray_api_client
+                        .as_mut()
+                        .and_then(|api| api.traffic().ok())
+                    {
+                        rx_bytes = traffic.uplink;
+                        tx_bytes = traffic.downlink;
+                    }
+                    (
+                        self.xray_process
+                            .as_mut()
+                            .is_some_and(ProcessSupervisor::is_running),
+                        self.configured_users(&["vless"]),
+                    )
+                }
+                DataPlaneKind::None => (false, 0),
+            };
+            let auth_failures = self
+                .core_logs
+                .get_mut(&kind)
+                .map(|logs| {
+                    logs.iter_mut()
+                        .map(LogTail::scan)
+                        .fold(0u64, u64::saturating_add)
+                })
+                .unwrap_or(0);
+            out.push(CoreMetrics {
+                core: kind.as_str().to_owned(),
+                running,
+                sessions,
+                rx_bytes,
+                tx_bytes,
+                drops: 0,
+                auth_failures,
+            });
+        }
+        out
     }
 
-    fn configured_users(&self) -> u64 {
+    fn configured_users(&self, protocols: &[&str]) -> u64 {
         self.inbounds
             .as_ref()
             .map(|set| {
                 set.inbounds
                     .iter()
-                    .filter(|inbound| inbound.enabled)
+                    .filter(|inbound| {
+                        inbound.enabled && protocols.contains(&inbound.protocol.as_str())
+                    })
                     .flat_map(|inbound| inbound.users.iter())
                     .filter(|user| user.enabled)
                     .count() as u64
@@ -919,15 +943,17 @@ impl Projection {
         };
         let json = serde_json::to_vec_pretty(&state).context("encoding desired state")?;
         write_atomic(&self.desired_state_path, &json, false)?;
-        match self.kind {
-            DataPlaneKind::None => {}
-            DataPlaneKind::Wireguard => self.refresh_wireguard()?,
-            DataPlaneKind::Amneziawg => self.refresh_amneziawg()?,
-            DataPlaneKind::Openvpn => self.refresh_openvpn()?,
-            DataPlaneKind::L2tp => self.refresh_l2tp()?,
-            DataPlaneKind::Ikev2 => self.refresh_ikev2()?,
-            DataPlaneKind::Mtproto => self.refresh_halfmt()?,
-            DataPlaneKind::Xray => self.refresh_xray()?,
+        for kind in self.kinds.clone() {
+            match kind {
+                DataPlaneKind::None => {}
+                DataPlaneKind::Wireguard => self.refresh_wireguard()?,
+                DataPlaneKind::Amneziawg => self.refresh_amneziawg()?,
+                DataPlaneKind::Openvpn => self.refresh_openvpn()?,
+                DataPlaneKind::L2tp => self.refresh_l2tp()?,
+                DataPlaneKind::Ikev2 => self.refresh_ikev2()?,
+                DataPlaneKind::Mtproto => self.refresh_halfmt()?,
+                DataPlaneKind::Xray => self.refresh_xray()?,
+            }
         }
         self.last_good = Some(state);
         Ok(())
@@ -2507,9 +2533,17 @@ mod tests {
     }
 
     fn projection_with_id(dir: &Path, node_id: sheed_id::Id) -> Projection {
+        projection_with_kinds(dir, node_id, vec![DataPlaneKind::Wireguard])
+    }
+
+    fn projection_with_kinds(
+        dir: &Path,
+        node_id: sheed_id::Id,
+        kinds: Vec<DataPlaneKind>,
+    ) -> Projection {
         Projection::with_paths(
             node_id,
-            DataPlaneKind::Wireguard,
+            kinds,
             ProjectionPaths {
                 desired_state: dir.join("state/desired-state.json"),
                 wireguard_config: dir.join("state/wireguard.conf"),
@@ -2549,7 +2583,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let projection = Projection::with_paths(
             sheed_id::new(),
-            DataPlaneKind::None,
+            vec![DataPlaneKind::None],
             ProjectionPaths {
                 desired_state: dir.path().join("state/desired-state.json"),
                 wireguard_config: dir.path().join("state/wireguard.conf"),
@@ -2718,7 +2752,7 @@ mod tests {
     fn xray_projection(dir: &Path, node_id: sheed_id::Id) -> Projection {
         Projection::with_paths(
             node_id,
-            DataPlaneKind::Xray,
+            vec![DataPlaneKind::Xray],
             ProjectionPaths {
                 desired_state: dir.join("state/desired-state.json"),
                 wireguard_config: dir.join("state/wireguard.conf"),
@@ -2756,7 +2790,7 @@ mod tests {
     fn amneziawg_projection(dir: &Path, node_id: sheed_id::Id) -> Projection {
         Projection::with_paths(
             node_id,
-            DataPlaneKind::Amneziawg,
+            vec![DataPlaneKind::Amneziawg],
             ProjectionPaths {
                 desired_state: dir.join("state/desired-state.json"),
                 wireguard_config: dir.join("state/wireguard.conf"),
@@ -2844,7 +2878,7 @@ mod tests {
     fn openvpn_projection(dir: &Path, node_id: sheed_id::Id) -> Projection {
         Projection::with_paths(
             node_id,
-            DataPlaneKind::Openvpn,
+            vec![DataPlaneKind::Openvpn],
             ProjectionPaths {
                 desired_state: dir.join("state/desired-state.json"),
                 wireguard_config: dir.join("state/wireguard.conf"),
@@ -2928,7 +2962,7 @@ mod tests {
     fn halfmt_projection(dir: &Path, node_id: sheed_id::Id) -> Projection {
         Projection::with_paths(
             node_id,
-            DataPlaneKind::Mtproto,
+            vec![DataPlaneKind::Mtproto],
             ProjectionPaths {
                 desired_state: dir.join("state/desired-state.json"),
                 wireguard_config: dir.join("state/wireguard.conf"),
@@ -2966,7 +3000,7 @@ mod tests {
     fn l2tp_projection(dir: &Path, node_id: sheed_id::Id) -> Projection {
         Projection::with_paths(
             node_id,
-            DataPlaneKind::L2tp,
+            vec![DataPlaneKind::L2tp],
             ProjectionPaths {
                 desired_state: dir.join("state/desired-state.json"),
                 wireguard_config: dir.join("state/wireguard.conf"),
@@ -3004,7 +3038,7 @@ mod tests {
     fn ikev2_projection(dir: &Path, node_id: sheed_id::Id) -> Projection {
         Projection::with_paths(
             node_id,
-            DataPlaneKind::Ikev2,
+            vec![DataPlaneKind::Ikev2],
             ProjectionPaths {
                 desired_state: dir.join("state/desired-state.json"),
                 wireguard_config: dir.join("state/wireguard.conf"),
@@ -3228,6 +3262,63 @@ mod tests {
         };
         let error = projection.apply_inbounds(&set).unwrap_err();
         assert!(error.to_string().contains("needs a static address"));
+    }
+
+    #[test]
+    fn projection_runs_multiple_core_kinds() {
+        let dir = tempdir().unwrap();
+        let mut projection = projection_with_kinds(
+            dir.path(),
+            sheed_id::Id::from(7u128),
+            vec![DataPlaneKind::Wireguard, DataPlaneKind::Xray],
+        );
+        let metrics = projection.core_metrics(0);
+        assert_eq!(metrics.len(), 2);
+        assert_eq!(metrics[0].core, "wireguard");
+        assert_eq!(metrics[1].core, "xray");
+        assert!(!metrics[0].running);
+        assert!(!metrics[1].running);
+    }
+
+    #[test]
+    fn l2tp_and_ikev2_cannot_share_strongswan() {
+        let dir = tempdir().unwrap();
+        let error = Projection::with_paths(
+            sheed_id::Id::from(7u128),
+            vec![DataPlaneKind::L2tp, DataPlaneKind::Ikev2],
+            ProjectionPaths {
+                desired_state: dir.path().join("state/desired-state.json"),
+                wireguard_config: dir.path().join("state/wireguard.conf"),
+                amneziawg_config: dir.path().join("state/amneziawg.conf"),
+                openvpn_config: dir.path().join("state/openvpn.conf"),
+                openvpn_ccd: dir.path().join("state/openvpn-ccd"),
+                openvpn_auth: dir.path().join("state/openvpn-auth.json"),
+                l2tp_config: dir.path().join("state/l2tp.conf"),
+                l2tp_secrets: dir.path().join("state/l2tp-chap-secrets"),
+                swanctl_config: dir.path().join("state/swanctl.conf"),
+                strongswan_conf: dir.path().join("state/strongswan.conf"),
+                halfmt_config: dir.path().join("state/halfmt.toml"),
+                xray_config: dir.path().join("state/xray.json"),
+                xray_workdir: dir.path().to_path_buf(),
+            },
+            CoreCommands {
+                xray_api: "127.0.0.1:10085".into(),
+                xray_binary: "xray".into(),
+                xray_args: vec!["run".into(), "-c".into()],
+                openvpn_binary: "openvpn".into(),
+                openvpn_args: vec!["--config".into()],
+                l2tp_binary: "accel-pppd".into(),
+                l2tp_args: vec!["-c".into()],
+                strongswan_binary: "charon".into(),
+                swanctl_binary: "swanctl".into(),
+                halfmt_binary: "halfmt".into(),
+                halfmt_args: Vec::new(),
+            },
+            false,
+        )
+        .err()
+        .expect("l2tp+ikev2 must be rejected");
+        assert!(error.to_string().contains("cannot enable l2tp and ikev2"));
     }
 
     #[test]
@@ -3928,7 +4019,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let mut projection = Projection::with_paths(
             sheed_id::Id::from(7u128),
-            DataPlaneKind::Xray,
+            vec![DataPlaneKind::Xray],
             ProjectionPaths {
                 desired_state: dir.path().join("state/desired-state.json"),
                 wireguard_config: dir.path().join("state/wireguard.conf"),

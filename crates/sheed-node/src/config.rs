@@ -93,7 +93,7 @@ impl Default for PathsSection {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DataPlaneKind {
     #[default]
@@ -122,12 +122,34 @@ impl DataPlaneKind {
     }
 }
 
+impl DataPlaneSection {
+    /// Deduplicated core kinds this node should run. `none` is dropped.
+    pub fn effective_kinds(&self) -> Vec<DataPlaneKind> {
+        let mut kinds = if self.kinds.is_empty() {
+            vec![self.kind]
+        } else {
+            self.kinds.clone()
+        };
+        kinds.retain(|kind| *kind != DataPlaneKind::None);
+        let mut seen = Vec::new();
+        for kind in kinds {
+            if !seen.contains(&kind) {
+                seen.push(kind);
+            }
+        }
+        seen.sort_by_key(|kind| kind.as_str());
+        seen
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DataPlaneSection {
-    /// `none` keeps the node control-only. `wireguard` renders the panel-owned
-    /// inbound set into an interface config.
+    /// Primary data-plane core. Kept for backward compatibility; when `kinds`
+    /// is non-empty it is ignored.
     pub kind: DataPlaneKind,
+    /// Core kinds to run simultaneously. Empty means "use `kind`".
+    pub kinds: Vec<DataPlaneKind>,
     /// Last-good desired state, generated from control assignments.
     pub desired_state: String,
     /// Generated WireGuard config path.
@@ -192,6 +214,7 @@ impl Default for DataPlaneSection {
     fn default() -> Self {
         Self {
             kind: DataPlaneKind::None,
+            kinds: Vec::new(),
             desired_state: "state/desired-state.json".to_owned(),
             wireguard_config: "state/wireguard.conf".to_owned(),
             amneziawg_config: "state/amneziawg.conf".to_owned(),
@@ -624,6 +647,37 @@ kind = "xray"
         assert_eq!(config.data_plane.kind, DataPlaneKind::Xray);
         assert_eq!(config.data_plane.xray_config, "state/xray.json");
         assert!(!config.data_plane.apply);
+    }
+
+    #[test]
+    fn kinds_run_multiple_cores_and_drop_none() {
+        let config: Config = toml::from_str(
+            r#"
+[data_plane]
+kind = "wireguard"
+kinds = ["wireguard", "xray", "none", "xray"]
+"#,
+        )
+        .unwrap();
+        assert_eq!(
+            config.data_plane.effective_kinds(),
+            vec![DataPlaneKind::Wireguard, DataPlaneKind::Xray]
+        );
+    }
+
+    #[test]
+    fn empty_kinds_fall_back_to_kind() {
+        let config: Config = toml::from_str(
+            r#"
+[data_plane]
+kind = "openvpn"
+"#,
+        )
+        .unwrap();
+        assert_eq!(
+            config.data_plane.effective_kinds(),
+            vec![DataPlaneKind::Openvpn]
+        );
     }
 
     #[test]

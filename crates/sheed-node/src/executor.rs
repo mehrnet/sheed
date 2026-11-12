@@ -273,9 +273,8 @@ impl NodeExecutor {
         let cores = self
             .projection
             .as_mut()
-            .and_then(|projection| projection.core_metrics(now_ms))
-            .into_iter()
-            .collect::<Vec<_>>();
+            .map(|projection| projection.core_metrics(now_ms))
+            .unwrap_or_default();
         let mut samples = Vec::new();
         for core in &cores {
             for (metric, value) in [

@@ -89,6 +89,9 @@ certs = "certs"
 # mtproto   = render a halfmt MTProto config
 # xray      = render VLESS inbounds into an Xray config
 kind = "wireguard"
+# Optional: run several cores on one node. When set, `kind` is ignored.
+# kinds = ["wireguard", "xray"]
+# `l2tp` and `ikev2` cannot be combined because both own strongSwan.
 desired_state = "state/desired-state.json"
 wireguard_config = "state/wireguard.conf"
 amneziawg_config = "state/amneziawg.conf"

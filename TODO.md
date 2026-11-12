@@ -178,7 +178,7 @@ an inbound, authenticate a subscription, mark its traffic, and be updated per-us
 - [x] Render and apply WireGuard/AmneziaWG outbound tunnels from policy.
 - [x] Add OpenVPN outbound client adapter.
 - [ ] Add Xray outbound adapter.
-- [ ] Allow multiple inbound core kinds on one node.
+- [x] Allow multiple inbound core kinds on one node (except l2tp+ikev2).
 
 ## Packaging and offline node bundles
 
