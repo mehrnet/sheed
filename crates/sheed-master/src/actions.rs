@@ -1428,6 +1428,8 @@ pub fn specs() -> Vec<ActionSpec> {
                         ("vless", "VLESS"),
                         ("openvpn", "OpenVPN"),
                         ("l2tp", "L2TP"),
+                        ("l2tp-ipsec", "L2TP/IPsec (Apple)"),
+                        ("ikev2", "IKEv2"),
                         ("mtproto", "MTProto"),
                     ])
                     .default_value("wireguard"),
@@ -4704,8 +4706,10 @@ fn validate_inbound(
         "openvpn" => validate_openvpn(settings, users),
         "mtproto" => validate_mtproto(settings, users),
         "l2tp" => validate_l2tp(settings, users),
+        "l2tp-ipsec" => validate_l2tp_ipsec(settings, users),
+        "ikev2" => validate_ikev2(settings, users),
         _ => Err(ActionError::bad_request(
-            "`protocol` must be wireguard, amneziawg, vless, openvpn, l2tp, or mtproto",
+            "`protocol` must be wireguard, amneziawg, vless, openvpn, l2tp, l2tp-ipsec, ikev2, or mtproto",
         )),
     }
 }
@@ -4894,6 +4898,75 @@ fn validate_l2tp(settings: &Value, users: &[InboundUserInput]) -> Result<(), Act
         if !ips.insert(ip) {
             return Err(ActionError::bad_request(format!(
                 "L2TP repeats IP address {ip}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_l2tp_ipsec(settings: &Value, users: &[InboundUserInput]) -> Result<(), ActionError> {
+    validate_l2tp(settings, users)?;
+    let ipsec = settings
+        .get("ipsec")
+        .and_then(Value::as_object)
+        .ok_or_else(|| ActionError::bad_request("L2TP/IPsec settings need an `ipsec` object"))?;
+    for field in ["server_id", "psk"] {
+        if ipsec
+            .get(field)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .is_none()
+        {
+            return Err(ActionError::bad_request(format!(
+                "L2TP/IPsec settings need ipsec.{field}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_ikev2(settings: &Value, users: &[InboundUserInput]) -> Result<(), ActionError> {
+    for field in ["server_id", "pool", "cert", "key", "ca"] {
+        if settings
+            .get(field)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .is_none()
+        {
+            return Err(ActionError::bad_request(format!(
+                "IKEv2 settings need `{field}`"
+            )));
+        }
+    }
+    let mut usernames = std::collections::BTreeSet::new();
+    for user in users {
+        let username = user
+            .credentials
+            .get("username")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                ActionError::bad_request(format!(
+                    "IKEv2 user {} needs a username",
+                    user.subscription_id
+                ))
+            })?;
+        if !usernames.insert(username.to_owned()) {
+            return Err(ActionError::bad_request(format!(
+                "IKEv2 repeats username {username}"
+            )));
+        }
+        if user
+            .credentials
+            .get("password")
+            .and_then(Value::as_str)
+            .is_none()
+        {
+            return Err(ActionError::bad_request(format!(
+                "IKEv2 user {username} needs a password"
             )));
         }
     }

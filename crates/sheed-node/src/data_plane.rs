@@ -131,6 +131,7 @@ struct ProjectionPaths {
     openvpn_auth: PathBuf,
     l2tp_config: PathBuf,
     l2tp_secrets: PathBuf,
+    swanctl_config: PathBuf,
     halfmt_config: PathBuf,
     xray_config: PathBuf,
     xray_workdir: PathBuf,
@@ -160,6 +161,7 @@ pub struct Projection {
     openvpn_auth_path: PathBuf,
     l2tp_config_path: PathBuf,
     l2tp_secrets_path: PathBuf,
+    swanctl_config_path: PathBuf,
     halfmt_config_path: PathBuf,
     xray_config_path: PathBuf,
     xray_api: String,
@@ -199,6 +201,7 @@ impl Projection {
                 openvpn_auth: instance.openvpn_auth_path(),
                 l2tp_config: instance.l2tp_config_path(),
                 l2tp_secrets: instance.l2tp_secrets_path(),
+                swanctl_config: instance.swanctl_config_path(),
                 halfmt_config: instance.halfmt_config_path(),
                 xray_config: instance.xray_config_path(),
                 xray_workdir: instance.root.clone(),
@@ -237,6 +240,7 @@ impl Projection {
             openvpn_auth: openvpn_auth_path,
             l2tp_config: l2tp_config_path,
             l2tp_secrets: l2tp_secrets_path,
+            swanctl_config: swanctl_config_path,
             halfmt_config: halfmt_config_path,
             xray_config: xray_config_path,
             xray_workdir,
@@ -359,6 +363,7 @@ impl Projection {
             openvpn_auth_path,
             l2tp_config_path,
             l2tp_secrets_path,
+            swanctl_config_path,
             halfmt_config_path,
             xray_config_path,
             xray_api,
@@ -625,6 +630,7 @@ impl Projection {
             DataPlaneKind::Amneziawg => self.refresh_amneziawg()?,
             DataPlaneKind::Openvpn => self.refresh_openvpn()?,
             DataPlaneKind::L2tp => self.refresh_l2tp()?,
+            DataPlaneKind::Ikev2 => self.refresh_ikev2()?,
             DataPlaneKind::Mtproto => self.refresh_halfmt()?,
             DataPlaneKind::Xray => self.refresh_xray()?,
         }
@@ -778,19 +784,26 @@ impl Projection {
         let inbound = set
             .inbounds
             .iter()
-            .find(|inbound| inbound.protocol == "l2tp");
+            .find(|inbound| inbound.protocol == "l2tp" || inbound.protocol == "l2tp-ipsec");
         let Some(inbound) = inbound else {
             if let Some(process) = &mut self.l2tp_process {
                 process.stop()?;
             }
             let _ = fs::remove_file(&self.l2tp_config_path);
             let _ = fs::remove_file(&self.l2tp_secrets_path);
+            let _ = fs::remove_file(&self.swanctl_config_path);
             self.last_l2tp_signature = None;
             return Ok(());
         };
         let rendered = render_l2tp(inbound, &self.l2tp_secrets_path)?;
         write_atomic(&self.l2tp_config_path, rendered.config.as_bytes(), false)?;
         write_atomic(&self.l2tp_secrets_path, rendered.secrets.as_bytes(), true)?;
+        if inbound.protocol == "l2tp-ipsec" {
+            let swanctl = render_l2tp_ipsec_swanctl(inbound)?;
+            write_atomic(&self.swanctl_config_path, swanctl.as_bytes(), true)?;
+        } else if self.swanctl_config_path.exists() {
+            let _ = fs::remove_file(&self.swanctl_config_path);
+        }
         if let Some(process) = &mut self.l2tp_process {
             if !process.is_running() {
                 process.start()?;
@@ -801,6 +814,29 @@ impl Projection {
             }
         }
         self.last_l2tp_signature = Some(rendered.signature);
+        Ok(())
+    }
+
+    fn refresh_ikev2(&mut self) -> Result<()> {
+        let Some(set) = self.inbounds.as_ref() else {
+            return Ok(());
+        };
+        let inbound = set
+            .inbounds
+            .iter()
+            .find(|inbound| inbound.protocol == "ikev2");
+        let Some(inbound) = inbound else {
+            let _ = fs::remove_file(&self.swanctl_config_path);
+            return Ok(());
+        };
+        let swanctl = render_ikev2_swanctl(inbound)?;
+        if fs::read_to_string(&self.swanctl_config_path)
+            .ok()
+            .as_deref()
+            != Some(swanctl.as_str())
+        {
+            write_atomic(&self.swanctl_config_path, swanctl.as_bytes(), true)?;
+        }
         Ok(())
     }
 
@@ -1542,6 +1578,177 @@ fn chap_quote(value: &str) -> Result<String> {
     ))
 }
 
+fn render_l2tp_ipsec_swanctl(inbound: &InboundSpec) -> Result<String> {
+    let settings: serde_json::Value = serde_json::from_str(&inbound.settings)
+        .with_context(|| format!("parsing L2TP/IPsec settings for inbound {}", inbound.id))?;
+    let ipsec = settings
+        .get("ipsec")
+        .and_then(serde_json::Value::as_object)
+        .with_context(|| format!("L2TP/IPsec inbound {} needs an ipsec object", inbound.id))?;
+    let server_id = ipsec
+        .get("server_id")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .with_context(|| "L2TP/IPsec needs ipsec.server_id")?;
+    let psk = ipsec
+        .get("psk")
+        .and_then(serde_json::Value::as_str)
+        .with_context(|| "L2TP/IPsec needs ipsec.psk")?;
+    validate_no_newlines("ipsec.server_id", server_id)?;
+    validate_no_newlines("ipsec.psk", psk)?;
+    let proposals = string_list(ipsec.get("proposals"), "aes256-sha256-modp2048")?;
+    let esp_proposals = string_list(ipsec.get("esp_proposals"), "aes256-sha256")?;
+    let mut out = String::from("# Generated by sheed-node. Do not edit by hand.\n");
+    out.push_str("connections {\n  l2tp {\n    version = 1\n    local_addrs = %any\n    remote_addrs = %any\n");
+    out.push_str(&format!("    proposals = {}\n", proposals.join(",")));
+    out.push_str(&format!(
+        "    local {{\n      auth = psk\n      id = {}\n    }}\n",
+        swanctl_quote(server_id)?
+    ));
+    out.push_str("    remote {\n      auth = psk\n    }\n");
+    out.push_str("    children {\n      l2tp {\n        mode = transport\n        local_ts = dynamic\n        remote_ts = dynamic\n");
+    out.push_str(&format!(
+        "        esp_proposals = {}\n        start_action = trap\n      }}\n    }}\n  }}\n}}\n",
+        esp_proposals.join(",")
+    ));
+    out.push_str(&format!(
+        "secrets {{\n  ike {{\n    id = {}\n    secret = {}\n  }}\n}}\n",
+        swanctl_quote(server_id)?,
+        swanctl_quote(psk)?
+    ));
+    Ok(out)
+}
+
+fn render_ikev2_swanctl(inbound: &InboundSpec) -> Result<String> {
+    let settings: serde_json::Value = serde_json::from_str(&inbound.settings)
+        .with_context(|| format!("parsing IKEv2 settings for inbound {}", inbound.id))?;
+    let field = |name: &str| -> Result<&str> {
+        settings
+            .get(name)
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .with_context(|| format!("IKEv2 settings need `{name}`"))
+    };
+    let server_id = field("server_id")?;
+    let pool = field("pool")?;
+    let cert = field("cert")?;
+    let key = field("key")?;
+    let ca = field("ca")?;
+    for (label, value) in [
+        ("server_id", server_id),
+        ("pool", pool),
+        ("cert", cert),
+        ("key", key),
+        ("ca", ca),
+    ] {
+        validate_no_newlines(label, value)?;
+    }
+    let proposals = string_list(settings.get("proposals"), "aes256-sha256-modp2048")?;
+    let esp_proposals = string_list(settings.get("esp_proposals"), "aes256-sha256")?;
+    let local_addrs = settings
+        .get("local_addrs")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("%any");
+    validate_no_newlines("local_addrs", local_addrs)?;
+    let dns = settings
+        .get("dns")
+        .and_then(serde_json::Value::as_array)
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let mut out = String::from("# Generated by sheed-node. Do not edit by hand.\n");
+    out.push_str("connections {\n  ikev2 {\n    version = 2\n");
+    out.push_str(&format!(
+        "    local_addrs = {local_addrs}\n    remote_addrs = %any\n"
+    ));
+    out.push_str(&format!("    proposals = {}\n", proposals.join(",")));
+    out.push_str(&format!(
+        "    local {{\n      auth = pubkey\n      certs = {}\n      id = {}\n    }}\n",
+        swanctl_quote(cert)?,
+        swanctl_quote(server_id)?
+    ));
+    out.push_str("    remote {\n      auth = eap-mschapv2\n      eap_id = %any\n    }\n");
+    out.push_str("    children {\n      ikev2 {\n        local_ts = 0.0.0.0/0\n        remote_ts = dynamic\n");
+    out.push_str(&format!(
+        "        esp_proposals = {}\n        start_action = trap\n      }}\n    }}\n  }}\n}}\n",
+        esp_proposals.join(",")
+    ));
+    out.push_str(&format!(
+        "pools {{\n  ikev2 {{\n    addrs = {}\n",
+        swanctl_quote(pool)?
+    ));
+    if !dns.is_empty() {
+        out.push_str(&format!("    dns = {}\n", dns.join(",")));
+    }
+    out.push_str("  }\n}\n");
+    out.push_str("secrets {\n  eap {\n");
+    let mut usernames = BTreeSet::new();
+    for user in inbound.users.iter().filter(|user| user.enabled) {
+        let value: serde_json::Value = serde_json::from_str(&user.credentials)
+            .with_context(|| format!("parsing IKEv2 credentials for {}", user.subscription_id))?;
+        let username = value
+            .get("username")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .with_context(|| format!("IKEv2 user {} needs a username", user.subscription_id))?;
+        if !usernames.insert(username.to_owned()) {
+            bail!("IKEv2 repeats username {username}");
+        }
+        let password = value
+            .get("password")
+            .and_then(serde_json::Value::as_str)
+            .with_context(|| format!("IKEv2 user {username} needs a password"))?;
+        validate_no_newlines("password", password)?;
+        out.push_str(&format!(
+            "    {} {{\n      id = {}\n      secret = {}\n    }}\n",
+            username,
+            swanctl_quote(username)?,
+            swanctl_quote(password)?
+        ));
+    }
+    out.push_str("  }\n}\n");
+    let _ = key;
+    let _ = ca;
+    Ok(out)
+}
+
+fn string_list(value: Option<&serde_json::Value>, default: &str) -> Result<Vec<String>> {
+    let Some(value) = value else {
+        return Ok(vec![default.to_owned()]);
+    };
+    let values = value
+        .as_array()
+        .with_context(|| "proposal list must be an array")?
+        .iter()
+        .map(|value| {
+            value
+                .as_str()
+                .map(str::to_owned)
+                .with_context(|| "proposal entries must be strings")
+        })
+        .collect::<Result<Vec<_>>>()?;
+    if values.is_empty() {
+        bail!("proposal list must not be empty");
+    }
+    Ok(values)
+}
+
+fn swanctl_quote(value: &str) -> Result<String> {
+    validate_no_newlines("swanctl value", value)?;
+    Ok(format!(
+        "\"{}\"",
+        value.replace('\\', "\\\\").replace('"', "\\\"")
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1603,6 +1810,7 @@ mod tests {
                 openvpn_auth: dir.join("state/openvpn-auth.json"),
                 l2tp_config: dir.join("state/l2tp.conf"),
                 l2tp_secrets: dir.join("state/l2tp-chap-secrets"),
+                swanctl_config: dir.join("state/swanctl.conf"),
                 halfmt_config: dir.join("state/halfmt.toml"),
                 xray_config: dir.join("state/xray.json"),
                 xray_workdir: dir.to_path_buf(),
@@ -1639,6 +1847,7 @@ mod tests {
                 openvpn_auth: dir.path().join("state/openvpn-auth.json"),
                 l2tp_config: dir.path().join("state/l2tp.conf"),
                 l2tp_secrets: dir.path().join("state/l2tp-chap-secrets"),
+                swanctl_config: dir.path().join("state/swanctl.conf"),
                 halfmt_config: dir.path().join("state/halfmt.toml"),
                 xray_config: dir.path().join("state/xray.json"),
                 xray_workdir: dir.path().to_path_buf(),
@@ -1804,6 +2013,7 @@ mod tests {
                 openvpn_auth: dir.join("state/openvpn-auth.json"),
                 l2tp_config: dir.join("state/l2tp.conf"),
                 l2tp_secrets: dir.join("state/l2tp-chap-secrets"),
+                swanctl_config: dir.join("state/swanctl.conf"),
                 halfmt_config: dir.join("state/halfmt.toml"),
                 xray_config: dir.join("state/xray.json"),
                 xray_workdir: dir.to_path_buf(),
@@ -1838,6 +2048,7 @@ mod tests {
                 openvpn_auth: dir.join("state/openvpn-auth.json"),
                 l2tp_config: dir.join("state/l2tp.conf"),
                 l2tp_secrets: dir.join("state/l2tp-chap-secrets"),
+                swanctl_config: dir.join("state/swanctl.conf"),
                 halfmt_config: dir.join("state/halfmt.toml"),
                 xray_config: dir.join("state/xray.json"),
                 xray_workdir: dir.to_path_buf(),
@@ -1922,6 +2133,7 @@ mod tests {
                 openvpn_auth: dir.join("state/openvpn-auth.json"),
                 l2tp_config: dir.join("state/l2tp.conf"),
                 l2tp_secrets: dir.join("state/l2tp-chap-secrets"),
+                swanctl_config: dir.join("state/swanctl.conf"),
                 halfmt_config: dir.join("state/halfmt.toml"),
                 xray_config: dir.join("state/xray.json"),
                 xray_workdir: dir.to_path_buf(),
@@ -2002,6 +2214,7 @@ mod tests {
                 openvpn_auth: dir.join("state/openvpn-auth.json"),
                 l2tp_config: dir.join("state/l2tp.conf"),
                 l2tp_secrets: dir.join("state/l2tp-chap-secrets"),
+                swanctl_config: dir.join("state/swanctl.conf"),
                 halfmt_config: dir.join("state/halfmt.toml"),
                 xray_config: dir.join("state/xray.json"),
                 xray_workdir: dir.to_path_buf(),
@@ -2036,6 +2249,7 @@ mod tests {
                 openvpn_auth: dir.join("state/openvpn-auth.json"),
                 l2tp_config: dir.join("state/l2tp.conf"),
                 l2tp_secrets: dir.join("state/l2tp-chap-secrets"),
+                swanctl_config: dir.join("state/swanctl.conf"),
                 halfmt_config: dir.join("state/halfmt.toml"),
                 xray_config: dir.join("state/xray.json"),
                 xray_workdir: dir.to_path_buf(),
@@ -2055,6 +2269,125 @@ mod tests {
         )
         .unwrap()
         .unwrap()
+    }
+
+    fn ikev2_projection(dir: &Path, node_id: sheed_id::Id) -> Projection {
+        Projection::with_paths(
+            node_id,
+            DataPlaneKind::Ikev2,
+            ProjectionPaths {
+                desired_state: dir.join("state/desired-state.json"),
+                wireguard_config: dir.join("state/wireguard.conf"),
+                amneziawg_config: dir.join("state/amneziawg.conf"),
+                openvpn_config: dir.join("state/openvpn.conf"),
+                openvpn_ccd: dir.join("state/openvpn-ccd"),
+                openvpn_auth: dir.join("state/openvpn-auth.json"),
+                l2tp_config: dir.join("state/l2tp.conf"),
+                l2tp_secrets: dir.join("state/l2tp-chap-secrets"),
+                swanctl_config: dir.join("state/swanctl.conf"),
+                halfmt_config: dir.join("state/halfmt.toml"),
+                xray_config: dir.join("state/xray.json"),
+                xray_workdir: dir.to_path_buf(),
+            },
+            CoreCommands {
+                xray_api: "127.0.0.1:10085".into(),
+                xray_binary: "xray".into(),
+                xray_args: vec!["run".into(), "-c".into()],
+                openvpn_binary: "openvpn".into(),
+                openvpn_args: vec!["--config".into()],
+                l2tp_binary: "accel-pppd".into(),
+                l2tp_args: vec!["-c".into()],
+                halfmt_binary: "halfmt".into(),
+                halfmt_args: Vec::new(),
+            },
+            false,
+        )
+        .unwrap()
+        .unwrap()
+    }
+
+    #[test]
+    fn l2tp_ipsec_writes_strongswan_transport_config() {
+        let dir = tempdir().unwrap();
+        let mut projection = l2tp_projection(dir.path(), sheed_id::Id::from(7u128));
+        let mut set = InboundSet {
+            node_id: sheed_id::Id::from(7u128),
+            epoch: 1,
+            generation: 1,
+            inbounds: vec![InboundSpec {
+                id: "01L2TPIPSEC000000000000000".into(),
+                name: "l2tp-ipsec".into(),
+                protocol: "l2tp-ipsec".into(),
+                enabled: true,
+                settings: json!({
+                    "port": 1701,
+                    "gateway": "10.10.0.1",
+                    "pool": "10.10.0.2-254",
+                    "ipsec": {
+                        "server_id": "vpn.example.com",
+                        "psk": "shared-secret",
+                        "proposals": ["aes256-sha256-modp2048"],
+                        "esp_proposals": ["aes256-sha256"]
+                    }
+                })
+                .to_string(),
+                users: vec![sheed_control::InboundUser {
+                    subscription_id: 1,
+                    enabled: true,
+                    credentials: json!({
+                        "username": "alice",
+                        "password": "secret",
+                        "ip": "10.10.0.2"
+                    })
+                    .to_string(),
+                }],
+            }],
+        };
+        projection.apply_inbounds(&set).unwrap();
+        let swanctl = fs::read_to_string(dir.path().join("state/swanctl.conf")).unwrap();
+        assert!(swanctl.contains("version = 1"));
+        assert!(swanctl.contains("mode = transport"));
+        assert!(swanctl.contains("secret = \"shared-secret\""));
+        set.inbounds[0].protocol = "l2tp".into();
+        projection.apply_inbounds(&set).unwrap();
+        assert!(!dir.path().join("state/swanctl.conf").exists());
+    }
+
+    #[test]
+    fn ikev2_writes_eap_strongswan_config() {
+        let dir = tempdir().unwrap();
+        let mut projection = ikev2_projection(dir.path(), sheed_id::Id::from(7u128));
+        let set = InboundSet {
+            node_id: sheed_id::Id::from(7u128),
+            epoch: 1,
+            generation: 1,
+            inbounds: vec![InboundSpec {
+                id: "01IKEV20000000000000000000".into(),
+                name: "ikev2".into(),
+                protocol: "ikev2".into(),
+                enabled: true,
+                settings: json!({
+                    "server_id": "vpn.example.com",
+                    "pool": "10.20.0.0/24",
+                    "cert": "certs/ikev2/server.crt",
+                    "key": "certs/ikev2/server.key",
+                    "ca": "certs/ikev2/ca.crt",
+                    "dns": ["1.1.1.1"]
+                })
+                .to_string(),
+                users: vec![sheed_control::InboundUser {
+                    subscription_id: 1,
+                    enabled: true,
+                    credentials: json!({"username": "alice", "password": "secret"}).to_string(),
+                }],
+            }],
+        };
+        projection.apply_inbounds(&set).unwrap();
+        let swanctl = fs::read_to_string(dir.path().join("state/swanctl.conf")).unwrap();
+        assert!(swanctl.contains("version = 2"));
+        assert!(swanctl.contains("eap-mschapv2"));
+        assert!(swanctl.contains("addrs = \"10.20.0.0/24\""));
+        assert!(swanctl.contains("alice"));
     }
 
     #[test]

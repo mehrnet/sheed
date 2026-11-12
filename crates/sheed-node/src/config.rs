@@ -102,6 +102,7 @@ pub enum DataPlaneKind {
     Amneziawg,
     Openvpn,
     L2tp,
+    Ikev2,
     Mtproto,
     Xray,
 }
@@ -114,6 +115,7 @@ impl DataPlaneKind {
             Self::Amneziawg => "amneziawg",
             Self::Openvpn => "openvpn",
             Self::L2tp => "l2tp",
+            Self::Ikev2 => "ikev2",
             Self::Mtproto => "mtproto",
             Self::Xray => "xray",
         }
@@ -150,6 +152,8 @@ pub struct DataPlaneSection {
     pub l2tp_binary: String,
     /// Arguments before the generated config path.
     pub l2tp_args: Vec<String>,
+    /// Generated strongSwan swanctl config path.
+    pub swanctl_config: String,
     /// Generated halfmt/MTProto config path.
     pub halfmt_config: String,
     /// halfmt binary used when `apply = true`.
@@ -194,6 +198,7 @@ impl Default for DataPlaneSection {
             l2tp_secrets: "state/l2tp-chap-secrets".to_owned(),
             l2tp_binary: "accel-pppd".to_owned(),
             l2tp_args: vec!["-c".to_owned()],
+            swanctl_config: "state/swanctl.conf".to_owned(),
             halfmt_config: "state/halfmt.toml".to_owned(),
             halfmt_binary: "halfmt".to_owned(),
             halfmt_args: Vec::new(),
@@ -346,6 +351,10 @@ impl NodeInstance {
 
     pub fn l2tp_secrets_path(&self) -> PathBuf {
         self.path(&self.config.data_plane.l2tp_secrets)
+    }
+
+    pub fn swanctl_config_path(&self) -> PathBuf {
+        self.path(&self.config.data_plane.swanctl_config)
     }
 
     pub fn halfmt_config_path(&self) -> PathBuf {

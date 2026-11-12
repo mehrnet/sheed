@@ -191,6 +191,14 @@ async fn run() -> Result<()> {
                             "disabled"
                         }
                     ),
+                    sheed_node::config::DataPlaneKind::Ikev2 => println!(
+                        "ikev2 apply: {}",
+                        if instance.config.data_plane.apply {
+                            "enabled"
+                        } else {
+                            "disabled"
+                        }
+                    ),
                     sheed_node::config::DataPlaneKind::Mtproto => println!(
                         "mtproto apply: {}",
                         if instance.config.data_plane.apply {
@@ -313,6 +321,9 @@ fn print_config(instance: &NodeInstance, json: bool) -> Result<()> {
             sheed_node::config::DataPlaneKind::L2tp => {
                 println!("l2tp apply:  {}", instance.config.data_plane.apply)
             }
+            sheed_node::config::DataPlaneKind::Ikev2 => {
+                println!("ikev2 apply: {}", instance.config.data_plane.apply)
+            }
             sheed_node::config::DataPlaneKind::Mtproto => {
                 println!("mtproto apply: {}", instance.config.data_plane.apply)
             }
@@ -341,6 +352,12 @@ fn print_config(instance: &NodeInstance, json: bool) -> Result<()> {
             }
             sheed_node::config::DataPlaneKind::L2tp => {
                 println!("l2tp config: {}", instance.l2tp_config_path().display())
+            }
+            sheed_node::config::DataPlaneKind::Ikev2 => {
+                println!(
+                    "swanctl config: {}",
+                    instance.swanctl_config_path().display()
+                )
             }
             sheed_node::config::DataPlaneKind::Mtproto => {
                 println!("halfmt config: {}", instance.halfmt_config_path().display())

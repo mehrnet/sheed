@@ -126,7 +126,10 @@ that user's traffic; no other user's session, core process, or kernel rule is re
 - [x] Generate per-subscription credentials and fixed PPP addresses.
 - [x] Map PPP peer IP → mark through the source-IP map.
 - [x] Send `SIGUSR1` for user/config reload instead of restarting all sessions.
-- [ ] Add `l2tp-ipsec` (strongSwan IKEv1) for Apple-native clients.
+- [x] Render `l2tp-ipsec` strongSwan IKEv1 transport config for Apple-native clients.
+- [ ] Supervise strongSwan/charon and load swanctl configs from the node.
+- [x] Render IKEv2 EAP-MSCHAPv2 swanctl config.
+- [ ] Add IKEv2 per-user static IP assignment and kernel marks.
 - [ ] Add static accel-ppp + strongSwan build recipes and portable bundle entries.
 
 ### MTProto (`halfmt`)

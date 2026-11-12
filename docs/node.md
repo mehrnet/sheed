@@ -84,7 +84,8 @@ certs = "certs"
 # wireguard = render WireGuard inbounds from the panel's inbound set
 # amneziawg = render AmneziaWG inbounds with obfuscation parameters
 # openvpn   = render an OpenVPN server, auth database, and per-user CCD
-# l2tp      = render an accel-ppp raw L2TP server
+# l2tp      = render raw L2TP or L2TP/IPsec (accel-ppp + strongSwan config)
+# ikev2     = render a strongSwan IKEv2 config
 # mtproto   = render a halfmt MTProto config
 # xray      = render VLESS inbounds into an Xray config
 kind = "wireguard"
@@ -100,6 +101,7 @@ l2tp_config = "state/l2tp.conf"
 l2tp_secrets = "state/l2tp-chap-secrets"
 l2tp_binary = "accel-pppd"
 l2tp_args = ["-c"]
+swanctl_config = "state/swanctl.conf"
 halfmt_config = "state/halfmt.toml"
 halfmt_binary = "halfmt"
 halfmt_args = []
@@ -352,10 +354,51 @@ The node writes `state/l2tp.conf` and a mode-0600
 `SIGUSR1` for an accel-ppp reload; listener/settings changes restart the
 process. The assigned PPP address feeds the kernel source-IP mark map.
 
-This is raw L2TP. Apple's native client requires **L2TP over IPsec (IKEv1)**,
-which is a separate `l2tp-ipsec` inbound with strongSwan in front of accel-ppp;
-that adapter is not implemented yet. Keep raw L2TP for non-Apple/legacy clients
-and use WireGuard/AmneziaWG/OpenVPN/Xray for modern tiers.
+Raw L2TP does not encrypt traffic. Apple's native client requires **L2TP over
+IPsec (IKEv1)**, so `protocol = "l2tp-ipsec"` adds an `ipsec` settings object:
+
+```json
+{
+  "port": 1701,
+  "gateway": "10.10.0.1",
+  "pool": "10.10.0.2-254",
+  "ipsec": {
+    "server_id": "vpn.example.com",
+    "psk": "shared-secret",
+    "proposals": ["aes256-sha256-modp2048"],
+    "esp_proposals": ["aes256-sha256"]
+  }
+}
+```
+
+The node writes the accel-ppp config, chap-secrets, and a mode-0600
+`state/swanctl.conf` with IKEv1 transport mode. strongSwan is not started by the
+node yet; an external strongSwan service must load the swanctl file. The L2TP
+PPP address still feeds the kernel mark map.
+
+### IKEv2
+
+`kind = "ikev2"` renders a strongSwan IKEv2 swanctl config with EAP-MSCHAPv2
+user authentication:
+
+```json
+{
+  "server_id": "vpn.example.com",
+  "pool": "10.20.0.0/24",
+  "cert": "certs/ikev2/server.crt",
+  "key": "certs/ikev2/server.key",
+  "ca": "certs/ikev2/ca.crt",
+  "dns": ["1.1.1.1"],
+  "proposals": ["aes256-sha256-modp2048"],
+  "esp_proposals": ["aes256-sha256"]
+}
+```
+
+Users supply `username` and `password`; the node writes them into the swanctl
+`eap` secrets. The file is written to `state/swanctl.conf` with mode `0600`.
+strongSwan process supervision, certificate loading, and per-user static IP
+assignment are still pending, so IKEv2 is currently a config renderer for an
+external strongSwan service.
 
 ### MTProto (halfmt)
 
@@ -520,6 +563,7 @@ Implemented now:
 - incremental WireGuard and AmneziaWG peer updates without restarting unrelated peers;
 - OpenVPN server config, username/password auth, CCD assignment, and per-user updates;
 - accel-ppp raw L2TP config, chap-secrets, PPP address assignment, and reload;
+- L2TP/IPsec and IKEv2 swanctl config rendering for strongSwan;
 - halfmt MTProto config rendering and process supervision;
 - reusable core process supervisor with health checks and log files;
 - `config`/`status` reporting for the data plane and last-good generation.
