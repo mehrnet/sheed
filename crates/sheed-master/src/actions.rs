@@ -1624,6 +1624,13 @@ pub fn manifest(principal: &Principal, now: u64) -> Manifest {
             actions: Vec::new(),
         },
         NavItem {
+            id: "fleet".into(),
+            label: "Fleet".into(),
+            icon: "activity".into(),
+            order: 28,
+            actions: Vec::new(),
+        },
+        NavItem {
             id: "nodes".into(),
             label: "Nodes".into(),
             icon: "server".into(),
@@ -1666,7 +1673,7 @@ pub fn manifest(principal: &Principal, now: u64) -> Manifest {
             .map(|action| action.id.clone())
             .collect();
     }
-    navigation.retain(|item| !item.actions.is_empty());
+    navigation.retain(|item| !item.actions.is_empty() || item.id == "fleet");
 
     Manifest {
         version: MANIFEST_VERSION,

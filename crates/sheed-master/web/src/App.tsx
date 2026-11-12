@@ -12,6 +12,7 @@ import { BrandMark } from "./components/BrandMark";
 import { Overview } from "./pages/Overview";
 import { Subscriptions } from "./pages/Subscriptions";
 import { Nodes } from "./pages/Nodes";
+import { Fleet } from "./pages/Fleet";
 import { Inbounds } from "./pages/Inbounds";
 import { Routing } from "./pages/Routing";
 import { Vouchers } from "./pages/Vouchers";

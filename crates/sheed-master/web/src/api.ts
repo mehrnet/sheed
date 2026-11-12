@@ -164,3 +164,12 @@ export function wsUrl(ticket: string, since: number): string {
   const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
   return `${protocol}//${window.location.host}/api/v1/events?ticket=${encodeURIComponent(ticket)}&since=${since}`;
 }
+
+export function liveMetricsUrl(ticket: string): string {
+  const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+  return `${protocol}//${window.location.host}/api/v1/live/metrics/ws?ticket=${encodeURIComponent(ticket)}`;
+}
+
+export async function fetchLiveMetrics(): Promise<import("./types").LiveSnapshot> {
+  return request("/api/v1/live/metrics");
+}

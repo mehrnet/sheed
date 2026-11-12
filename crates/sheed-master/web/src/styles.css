@@ -1876,3 +1876,103 @@ body.modal-open .toast { bottom: auto; top: 1rem; }
   tr:hover .copy-inline,
   .copy-inline:focus-visible { opacity: 1; }
 }
+
+/* Fleet live metrics */
+.fleet-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.4rem 0.75rem;
+  border: 0.0625rem solid var(--line);
+  border-radius: 62.4375rem;
+  background: var(--surface-overlay);
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+.fleet-live.live { color: var(--ok); border-color: var(--ok-soft); }
+.fleet-live.connecting,
+.fleet-live.polling { color: var(--warn); border-color: var(--warn-soft); }
+.fleet-live.offline { color: var(--danger); border-color: var(--danger-soft); }
+
+.fleet-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr));
+  gap: 0.75rem;
+}
+.fleet-stat {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.875rem 1rem;
+  border: 0.0625rem solid var(--line);
+  border-radius: 0.875rem;
+  background: var(--panel);
+}
+.fleet-stat-icon {
+  display: grid;
+  place-items: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  border-radius: 0.625rem;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+.fleet-stat.danger .fleet-stat-icon { background: var(--danger-soft); color: var(--danger); }
+.fleet-stat.warn .fleet-stat-icon { background: var(--warn-soft); color: var(--warn); }
+.fleet-stat-value { font-size: 1.0625rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+
+.fleet-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr));
+  gap: 0.875rem;
+}
+.fleet-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 1rem;
+  border: 0.0625rem solid var(--line);
+  border-radius: 0.875rem;
+  background: var(--panel);
+}
+.fleet-card.offline { opacity: 0.62; }
+.fleet-card header { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; }
+.fleet-node-id { display: flex; align-items: center; gap: 0.5rem; }
+.fleet-node-id .status-dot.ok { color: var(--ok); }
+.fleet-node-id .status-dot.bad { color: var(--danger); box-shadow: 0 0 0 0.25rem var(--danger-soft); }
+.fleet-rates { display: flex; gap: 1.25rem; }
+.fleet-rates > div { display: flex; flex-direction: column; gap: 0.15rem; }
+.fleet-rates strong { font-size: 1rem; font-variant-numeric: tabular-nums; }
+.fleet-spark {
+  width: 100%;
+  height: 2.75rem;
+  border-radius: 0.5rem;
+  background: linear-gradient(180deg, var(--accent-soft), transparent);
+}
+.fleet-spark path {
+  fill: none;
+  stroke: var(--accent-text);
+  stroke-width: 1.6;
+  vector-effect: non-scaling-stroke;
+}
+.fleet-facts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.5rem 0.75rem;
+  margin: 0;
+}
+.fleet-facts div { display: flex; flex-direction: column; gap: 0.1rem; }
+.fleet-facts dt { font-size: 0.6875rem; color: var(--muted); }
+.fleet-facts dd { margin: 0; font-size: 0.8125rem; font-variant-numeric: tabular-nums; }
+.fleet-cores { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.fleet-core {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.25rem 0.55rem;
+  border: 0.0625rem solid var(--line);
+  border-radius: 62.4375rem;
+  font-size: 0.6875rem;
+}
+.fleet-core.ok .status-dot { color: var(--ok); }
+.fleet-core.bad .status-dot { color: var(--danger); box-shadow: none; }

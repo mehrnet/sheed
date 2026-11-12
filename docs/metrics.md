@@ -23,6 +23,8 @@ authentication failures, and protocol-specific request counts.
 - `GET /api/v1/live/metrics` returns a fleet snapshot.
 - `GET /api/v1/live/metrics/ws?ticket=...` streams the snapshot once per second.
   Tickets come from `POST /api/v1/events/ticket`.
+- The `/fleet` page shows live node cards with throughput sparklines, health,
+  core status, session counts, drops, and authentication failures.
 - Nodes upload completed minute rollups about every 30 seconds; the master
   acknowledges whole minutes so the node can advance its upload watermark.
 - Usage billing reads the same nftables counters as live metrics, so core APIs

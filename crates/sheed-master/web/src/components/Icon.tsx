@@ -20,6 +20,8 @@ const icons: Record<string, string[]> = {
   minus: ["M5 12h14"],
   x: ["M18 6L6 18", "M6 6l12 12"],
   "arrow-right": ["M5 12h14", "M13 6l6 6-6 6"],
+  "arrow-up": ["M12 20V4", "M6 10l6-6 6 6"],
+  "arrow-down": ["M12 4v16", "M6 14l6 6 6-6"],
   copy: ["M8 8h12v12H8z", "M16 8V4H4v12h4"],
   shield: ["M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"],
   database: ["M12 8c4.4 0 8-1.3 8-3s-3.6-3-8-3-8 1.3-8 3 3.6 3 8 3z", "M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5", "M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"],

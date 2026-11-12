@@ -313,3 +313,58 @@ export interface NotificationHook {
   enabled: boolean;
   created_at: number;
 }
+
+export interface NodeHealth {
+  load1_centi: number;
+  mem_used_bytes: number;
+  mem_total_bytes: number;
+  process_rss_bytes: number;
+  uptime_secs: number;
+}
+
+export interface CoreMetrics {
+  core: string;
+  running: boolean;
+  sessions: number;
+  rx_bytes: number;
+  tx_bytes: number;
+  drops: number;
+  auth_failures: number;
+}
+
+export interface RouteMetrics {
+  subscription_id: number;
+  fwmark: number;
+  rx_bytes: number;
+  tx_bytes: number;
+  rx_packets: number;
+  tx_packets: number;
+  drops: number;
+}
+
+export interface LivePoint {
+  at: number;
+  rx_bps: number;
+  tx_bps: number;
+  rx_bytes: number;
+  tx_bytes: number;
+  drops: number;
+}
+
+export interface LiveNode {
+  node_id: string;
+  online: boolean;
+  updated_at: number;
+  boot_id: string;
+  seq: number;
+  health: NodeHealth;
+  latest: LivePoint;
+  history: LivePoint[];
+  cores: CoreMetrics[];
+  routes: RouteMetrics[];
+}
+
+export interface LiveSnapshot {
+  generated_at: number;
+  nodes: LiveNode[];
+}
