@@ -4701,7 +4701,8 @@ fn validate_inbound(
     match protocol {
         "wireguard" | "amneziawg" => validate_wireguard(settings, users),
         "vless" => validate_vless(settings, users),
-        "openvpn" | "l2tp" | "mtproto" => Ok(()),
+        "openvpn" => validate_openvpn(settings, users),
+        "l2tp" | "mtproto" => Ok(()),
         _ => Err(ActionError::bad_request(
             "`protocol` must be wireguard, amneziawg, vless, openvpn, l2tp, or mtproto",
         )),
@@ -4741,6 +4742,78 @@ fn validate_wireguard(settings: &Value, users: &[InboundUserInput]) -> Result<()
                     user.subscription_id
                 )));
             }
+        }
+    }
+    Ok(())
+}
+
+fn validate_openvpn(settings: &Value, users: &[InboundUserInput]) -> Result<(), ActionError> {
+    if settings
+        .get("port")
+        .and_then(Value::as_u64)
+        .is_none_or(|port| !(1..=u16::MAX as u64).contains(&port))
+    {
+        return Err(ActionError::bad_request(
+            "OpenVPN settings need `port` between 1 and 65535",
+        ));
+    }
+    for field in ["server", "ca", "cert", "key"] {
+        if settings
+            .get(field)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .is_none()
+        {
+            return Err(ActionError::bad_request(format!(
+                "OpenVPN settings need `{field}`"
+            )));
+        }
+    }
+    let mut usernames = std::collections::BTreeSet::new();
+    for user in users {
+        let username = user
+            .credentials
+            .get("username")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                ActionError::bad_request(format!(
+                    "OpenVPN user {} needs a username",
+                    user.subscription_id
+                ))
+            })?;
+        if !usernames.insert(username.to_owned()) {
+            return Err(ActionError::bad_request(format!(
+                "OpenVPN repeats username {username}"
+            )));
+        }
+        if user
+            .credentials
+            .get("ip")
+            .and_then(Value::as_str)
+            .and_then(|ip| ip.parse::<std::net::Ipv4Addr>().ok())
+            .is_none()
+        {
+            return Err(ActionError::bad_request(format!(
+                "OpenVPN user {username} needs a valid IPv4 `ip`"
+            )));
+        }
+        let has_hash = user
+            .credentials
+            .get("password_sha256")
+            .and_then(Value::as_str)
+            .is_some_and(|hash| hash.len() == 64 && hash.chars().all(|ch| ch.is_ascii_hexdigit()));
+        let has_password = user
+            .credentials
+            .get("password")
+            .and_then(Value::as_str)
+            .is_some();
+        if !has_hash && !has_password {
+            return Err(ActionError::bad_request(format!(
+                "OpenVPN user {username} needs password or password_sha256"
+            )));
         }
     }
     Ok(())

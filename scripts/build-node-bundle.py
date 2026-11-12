@@ -364,10 +364,16 @@ def main() -> None:
             ],
             cwd=ROOT,
         )
-        node_bin = ROOT / "target" / rust_target / "release" / "sheed-node"
-        copy_executable(node_bin, bin_dir / "sheed-node")
+        release_dir = ROOT / "target" / rust_target / "release"
+        copy_executable(release_dir / "sheed-node", bin_dir / "sheed-node")
+        helper = release_dir / "sheed-openvpn-auth"
+        if helper.exists():
+            copy_executable(helper, bin_dir / "sheed-openvpn-auth")
     elif args.node_bin:
         copy_executable(args.node_bin, bin_dir / "sheed-node")
+        helper = args.node_bin.parent / "sheed-openvpn-auth"
+        if helper.exists():
+            copy_executable(helper, bin_dir / "sheed-openvpn-auth")
     else:
         fail("--skip-node-build requires --node-bin")
 

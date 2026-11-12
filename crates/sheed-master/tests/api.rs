@@ -2094,3 +2094,80 @@ async fn outbounds_products_and_routes_are_validated(pool: sqlx::PgPool) {
     assert_eq!(status, StatusCode::OK, "{value}");
     assert_eq!(value["product_ids"], json!([product_id]));
 }
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn openvpn_inbounds_are_validated(pool: sqlx::PgPool) {
+    let app = router(state(pool.clone()));
+    let token = seed_owner(&pool).await;
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "subscriptions.create_empty",
+        json!({"subscription_id": 1}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "nodes.provision",
+        json!({
+            "node_id": NODE_ID,
+            "token": "node-secret",
+            "cert_fingerprint": "11".repeat(32)
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "inbounds.import",
+        json!({
+            "name": "ovpn-main",
+            "protocol": "openvpn",
+            "settings": {
+                "port": 1194,
+                "server": "10.8.0.0 255.255.255.0",
+                "ca": "certs/openvpn/ca.crt",
+                "cert": "certs/openvpn/server.crt",
+                "key": "certs/openvpn/server.key"
+            },
+            "node_ids": [NODE_ID],
+            "users": [{
+                "subscription_id": 1,
+                "credentials": {"username": "alice", "password": "secret", "ip": "10.8.0.2"}
+            }]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["protocol"], "openvpn");
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "inbounds.import",
+        json!({
+            "name": "ovpn-broken",
+            "protocol": "openvpn",
+            "settings": {
+                "port": 1194,
+                "server": "10.8.0.0 255.255.255.0",
+                "ca": "certs/openvpn/ca.crt",
+                "cert": "certs/openvpn/server.crt",
+                "key": "certs/openvpn/server.key"
+            },
+            "node_ids": [NODE_ID],
+            "users": [{
+                "subscription_id": 1,
+                "credentials": {"username": "alice", "password": "secret"}
+            }]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
+}

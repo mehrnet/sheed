@@ -83,11 +83,17 @@ certs = "certs"
 # none      = control-only node
 # wireguard = render WireGuard inbounds from the panel's inbound set
 # amneziawg = render AmneziaWG inbounds with obfuscation parameters
+# openvpn   = render an OpenVPN server, auth database, and per-user CCD
 # xray      = render VLESS inbounds into an Xray config
 kind = "wireguard"
 desired_state = "state/desired-state.json"
 wireguard_config = "state/wireguard.conf"
 amneziawg_config = "state/amneziawg.conf"
+openvpn_config = "state/openvpn.conf"
+openvpn_ccd = "state/openvpn-ccd"
+openvpn_auth = "state/openvpn-auth.json"
+openvpn_binary = "openvpn"
+openvpn_args = ["--config"]
 xray_config = "state/xray.json"
 xray_api = "127.0.0.1:10085"
 xray_binary = "xray"
@@ -258,6 +264,51 @@ Peer-only changes use `awg set`, matching the WireGuard incremental path.
 rejected. With `apply = false` the config is written for an external
 supervisor.
 
+### OpenVPN
+
+`kind = "openvpn"` renders a server config, a mode-0600 credential database,
+and one CCD file per user. Settings describe the listener and server
+certificate material:
+
+```json
+{
+  "port": 1194,
+  "proto": "udp",
+  "dev": "tun0",
+  "server": "10.8.0.0 255.255.255.0",
+  "ca": "certs/openvpn/ca.crt",
+  "cert": "certs/openvpn/server.crt",
+  "key": "certs/openvpn/server.key",
+  "dh": "certs/openvpn/dh.pem",
+  "cipher": "AES-256-GCM",
+  "auth": "SHA256",
+  "keepalive": "10 60",
+  "ccd_netmask": "255.255.255.0",
+  "extra": []
+}
+```
+
+Each user supplies a username, password material, and tunnel IPv4 address:
+
+```json
+{
+  "username": "alice",
+  "password": "client-password",
+  "ip": "10.8.0.2"
+}
+```
+
+`password_sha256` may be supplied instead of `password`. The node writes
+`state/openvpn-auth.json` and invokes the bundled `sheed-openvpn-auth` helper
+through `auth-user-pass-verify`. CCD files under `state/openvpn-ccd/` assign
+the user's address. Auth/CCD changes do not restart OpenVPN; listener or
+certificate changes do. The assigned address is used by the kernel source-IP
+mark map.
+
+Client certificates are not issued by the node; this adapter uses
+username/password auth with `verify-client-cert none`. Panel-side client
+config generation is a separate step.
+
 ### Outbounds and kernel routing
 
 Outbounds are separate egress definitions. A non-direct outbound settings JSON
@@ -387,6 +438,7 @@ Implemented now:
 - node executor with targeted fwmark rules, outbound tables, blackhole routing,
   nftables source-IP marks, rollback, scoped conntrack cleanup, and status;
 - incremental WireGuard and AmneziaWG peer updates without restarting unrelated peers;
+- OpenVPN server config, username/password auth, CCD assignment, and per-user updates;
 - reusable core process supervisor with health checks and log files;
 - `config`/`status` reporting for the data plane and last-good generation.
 

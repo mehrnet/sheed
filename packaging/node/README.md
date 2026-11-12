@@ -7,6 +7,7 @@ packages or core binaries.
 
 ```text
 bin/sheed-node          node agent
+bin/sheed-openvpn-auth  OpenVPN username/password helper
 bin/xray                Xray core
 bin/openvpn             OpenVPN
 bin/wireguard-go        userspace WireGuard

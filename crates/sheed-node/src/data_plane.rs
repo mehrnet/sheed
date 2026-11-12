@@ -6,7 +6,7 @@
 //! WireGuard and Xray/VLESS adapters share the same envelope, so a panel can
 //! assign either protocol to a node.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -14,6 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use sheed_control::node::ThrottleSink;
 use sheed_control::{InboundSet, InboundSpec, NodePolicy, PolicyRoute};
 
@@ -125,8 +126,19 @@ struct ProjectionPaths {
     desired_state: PathBuf,
     wireguard_config: PathBuf,
     amneziawg_config: PathBuf,
+    openvpn_config: PathBuf,
+    openvpn_ccd: PathBuf,
+    openvpn_auth: PathBuf,
     xray_config: PathBuf,
     xray_workdir: PathBuf,
+}
+
+struct CoreCommands {
+    xray_api: String,
+    xray_binary: String,
+    xray_args: Vec<String>,
+    openvpn_binary: String,
+    openvpn_args: Vec<String>,
 }
 
 /// Builds and persists the node's desired data-plane state.
@@ -136,6 +148,9 @@ pub struct Projection {
     desired_state_path: PathBuf,
     wireguard_config_path: PathBuf,
     amneziawg_config_path: PathBuf,
+    openvpn_config_path: PathBuf,
+    openvpn_ccd_path: PathBuf,
+    openvpn_auth_path: PathBuf,
     xray_config_path: PathBuf,
     xray_api: String,
     routes: Vec<PolicyRoute>,
@@ -147,6 +162,8 @@ pub struct Projection {
     last_wireguard_config: Option<String>,
     amneziawg_applier: Option<WireGuardApplier>,
     last_amneziawg_config: Option<String>,
+    openvpn_process: Option<ProcessSupervisor>,
+    last_openvpn_signature: Option<String>,
     xray_process: Option<ProcessSupervisor>,
     xray_api_client: Option<XrayApi>,
     last_xray: Option<RenderedXray>,
@@ -163,12 +180,19 @@ impl Projection {
                 desired_state: instance.desired_state_path(),
                 wireguard_config: instance.wireguard_config_path(),
                 amneziawg_config: instance.amneziawg_config_path(),
+                openvpn_config: instance.openvpn_config_path(),
+                openvpn_ccd: instance.openvpn_ccd_path(),
+                openvpn_auth: instance.openvpn_auth_path(),
                 xray_config: instance.xray_config_path(),
                 xray_workdir: instance.root.clone(),
             },
-            instance.config.data_plane.xray_api.clone(),
-            instance.config.data_plane.xray_binary.clone(),
-            instance.config.data_plane.xray_args.clone(),
+            CoreCommands {
+                xray_api: instance.config.data_plane.xray_api.clone(),
+                xray_binary: instance.config.data_plane.xray_binary.clone(),
+                xray_args: instance.config.data_plane.xray_args.clone(),
+                openvpn_binary: instance.config.data_plane.openvpn_binary.clone(),
+                openvpn_args: instance.config.data_plane.openvpn_args.clone(),
+            },
             instance.config.data_plane.apply,
         )
     }
@@ -177,9 +201,7 @@ impl Projection {
         node_id: sheed_id::Id,
         kind: DataPlaneKind,
         paths: ProjectionPaths,
-        xray_api: String,
-        xray_binary: String,
-        xray_args: Vec<String>,
+        commands: CoreCommands,
         apply: bool,
     ) -> Result<Option<Self>> {
         if kind == DataPlaneKind::None {
@@ -189,9 +211,19 @@ impl Projection {
             desired_state: desired_state_path,
             wireguard_config: wireguard_config_path,
             amneziawg_config: amneziawg_config_path,
+            openvpn_config: openvpn_config_path,
+            openvpn_ccd: openvpn_ccd_path,
+            openvpn_auth: openvpn_auth_path,
             xray_config: xray_config_path,
             xray_workdir,
         } = paths;
+        let CoreCommands {
+            xray_api,
+            xray_binary,
+            xray_args,
+            openvpn_binary,
+            openvpn_args,
+        } = commands;
         let last_good = match read_last_good(&desired_state_path) {
             Ok(Some(state)) if state.node_id == node_id.to_string() => Some(state),
             Ok(Some(state)) => {
@@ -221,6 +253,19 @@ impl Projection {
                 &amneziawg_config_path,
                 WireGuardTools::AmneziaWg,
             )?)
+        } else {
+            None
+        };
+        let openvpn_process = if apply && kind == DataPlaneKind::Openvpn {
+            let mut spec = ProcessSpec::new(
+                "openvpn",
+                openvpn_binary.clone(),
+                openvpn_config_path.with_file_name("openvpn.log"),
+            );
+            spec.args = openvpn_args.clone();
+            spec.args.push(openvpn_config_path.display().to_string());
+            spec.workdir = Some(xray_workdir.clone());
+            Some(ProcessSupervisor::new(spec))
         } else {
             None
         };
@@ -255,6 +300,9 @@ impl Projection {
             desired_state_path,
             wireguard_config_path,
             amneziawg_config_path,
+            openvpn_config_path,
+            openvpn_ccd_path,
+            openvpn_auth_path,
             xray_config_path,
             xray_api,
             routes: Vec::new(),
@@ -266,6 +314,8 @@ impl Projection {
             last_wireguard_config: None,
             amneziawg_applier,
             last_amneziawg_config: None,
+            openvpn_process,
+            last_openvpn_signature: None,
             xray_process,
             xray_api_client,
             last_xray: None,
@@ -340,6 +390,28 @@ impl Projection {
                         ),
                     }
                 }
+            }
+        }
+        if let Some(state) = projection.last_good.clone()
+            && kind == DataPlaneKind::Openvpn
+            && projection.openvpn_process.is_some()
+        {
+            if state.inbounds_received
+                && !state
+                    .inbounds
+                    .iter()
+                    .any(|inbound| inbound.protocol == "openvpn")
+            {
+                if let Some(process) = &mut projection.openvpn_process {
+                    process.stop()?;
+                }
+                let _ = fs::remove_file(&projection.openvpn_config_path);
+                let _ = fs::remove_file(&projection.openvpn_auth_path);
+                let _ = fs::remove_dir_all(&projection.openvpn_ccd_path);
+            } else if projection.openvpn_config_path.exists()
+                && let Some(process) = &mut projection.openvpn_process
+            {
+                process.start()?;
             }
         }
         if kind == DataPlaneKind::Xray
@@ -449,6 +521,7 @@ impl Projection {
             DataPlaneKind::None => {}
             DataPlaneKind::Wireguard => self.refresh_wireguard()?,
             DataPlaneKind::Amneziawg => self.refresh_amneziawg()?,
+            DataPlaneKind::Openvpn => self.refresh_openvpn()?,
             DataPlaneKind::Xray => self.refresh_xray()?,
         }
         self.last_good = Some(state);
@@ -533,6 +606,64 @@ impl Projection {
             }
             self.last_amneziawg_config = Some(config);
         }
+        Ok(())
+    }
+
+    fn refresh_openvpn(&mut self) -> Result<()> {
+        let Some(set) = self.inbounds.as_ref() else {
+            return Ok(());
+        };
+        let inbound = set
+            .inbounds
+            .iter()
+            .find(|inbound| inbound.protocol == "openvpn");
+        let Some(inbound) = inbound else {
+            if let Some(process) = &mut self.openvpn_process {
+                process.stop()?;
+            }
+            let _ = fs::remove_file(&self.openvpn_config_path);
+            let _ = fs::remove_file(&self.openvpn_auth_path);
+            let _ = fs::remove_dir_all(&self.openvpn_ccd_path);
+            self.last_openvpn_signature = None;
+            return Ok(());
+        };
+        let helper = std::env::current_exe()
+            .ok()
+            .and_then(|path| {
+                path.parent()
+                    .map(|parent| parent.join("sheed-openvpn-auth"))
+            })
+            .unwrap_or_else(|| PathBuf::from("sheed-openvpn-auth"));
+        let rendered = render_openvpn(
+            inbound,
+            &self.openvpn_config_path,
+            &self.openvpn_ccd_path,
+            &self.openvpn_auth_path,
+            &helper,
+        )?;
+        write_atomic(&self.openvpn_config_path, rendered.config.as_bytes(), false)?;
+        write_atomic(&self.openvpn_auth_path, rendered.auth.as_bytes(), true)?;
+        fs::create_dir_all(&self.openvpn_ccd_path)
+            .with_context(|| format!("creating {}", self.openvpn_ccd_path.display()))?;
+        let existing = fs::read_dir(&self.openvpn_ccd_path)
+            .with_context(|| format!("reading {}", self.openvpn_ccd_path.display()))?
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect::<BTreeSet<_>>();
+        for (name, body) in &rendered.ccd {
+            write_atomic(&self.openvpn_ccd_path.join(name), body.as_bytes(), true)?;
+        }
+        for name in existing.difference(&rendered.ccd.keys().cloned().collect()) {
+            let _ = fs::remove_file(self.openvpn_ccd_path.join(name));
+        }
+        if let Some(process) = &mut self.openvpn_process {
+            if !process.is_running() {
+                process.start()?;
+            } else if self.last_openvpn_signature.as_deref() != Some(rendered.signature.as_str()) {
+                process.restart()?;
+            }
+        }
+        self.last_openvpn_signature = Some(rendered.signature);
         Ok(())
     }
 
@@ -804,6 +935,200 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8], private: bool) -> Result<(
     Ok(())
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+struct OpenVpnSettings {
+    port: u16,
+    proto: String,
+    dev: String,
+    server: String,
+    ca: String,
+    cert: String,
+    key: String,
+    dh: Option<String>,
+    cipher: Option<String>,
+    auth: String,
+    keepalive: String,
+    ccd_netmask: String,
+    extra: Vec<String>,
+}
+
+impl Default for OpenVpnSettings {
+    fn default() -> Self {
+        Self {
+            port: 1194,
+            proto: "udp".into(),
+            dev: "tun0".into(),
+            server: String::new(),
+            ca: String::new(),
+            cert: String::new(),
+            key: String::new(),
+            dh: None,
+            cipher: None,
+            auth: "SHA256".into(),
+            keepalive: "10 60".into(),
+            ccd_netmask: "255.255.255.0".into(),
+            extra: Vec::new(),
+        }
+    }
+}
+
+struct OpenVpnRendered {
+    config: String,
+    auth: String,
+    ccd: BTreeMap<String, String>,
+    signature: String,
+}
+
+fn render_openvpn(
+    inbound: &InboundSpec,
+    config_path: &Path,
+    ccd_path: &Path,
+    auth_path: &Path,
+    auth_helper: &Path,
+) -> Result<OpenVpnRendered> {
+    let settings: OpenVpnSettings = serde_json::from_str(&inbound.settings)
+        .with_context(|| format!("parsing OpenVPN settings for inbound {}", inbound.id))?;
+    for (label, value) in [
+        ("server", settings.server.as_str()),
+        ("ca", settings.ca.as_str()),
+        ("cert", settings.cert.as_str()),
+        ("key", settings.key.as_str()),
+    ] {
+        if value.trim().is_empty() {
+            bail!("OpenVPN inbound {} needs `{label}`", inbound.id);
+        }
+        validate_no_newlines(label, value)?;
+    }
+    for line in &settings.extra {
+        validate_no_newlines("extra", line)?;
+    }
+    let status = config_path.with_file_name("openvpn-status.log");
+    let mut out = String::from("# Generated by sheed-node. Do not edit by hand.\n");
+    out.push_str(&format!("# inbound: {}\n\n", inbound.id));
+    out.push_str(&format!("port {}\n", settings.port));
+    out.push_str(&format!("proto {}\n", settings.proto));
+    out.push_str(&format!("dev {}\n", settings.dev));
+    out.push_str("topology subnet\n");
+    out.push_str(&format!("server {}\n", settings.server));
+    out.push_str(&format!("ca {}\n", openvpn_arg(&settings.ca)?));
+    out.push_str(&format!("cert {}\n", openvpn_arg(&settings.cert)?));
+    out.push_str(&format!("key {}\n", openvpn_arg(&settings.key)?));
+    if let Some(dh) = &settings.dh {
+        out.push_str(&format!("dh {}\n", openvpn_arg(dh)?));
+    }
+    out.push_str(&format!("auth {}\n", settings.auth));
+    if let Some(cipher) = &settings.cipher {
+        out.push_str(&format!("data-ciphers {}\n", cipher));
+    }
+    out.push_str(&format!("keepalive {}\n", settings.keepalive));
+    out.push_str("persist-key\npersist-tun\n");
+    out.push_str("script-security 2\n");
+    out.push_str("verify-client-cert none\n");
+    out.push_str("username-as-common-name\n");
+    out.push_str(&format!(
+        "auth-user-pass-verify {} via-file\n",
+        openvpn_arg(&auth_helper.display().to_string())?
+    ));
+    out.push_str(&format!(
+        "setenv SHEED_OPENVPN_AUTH {}\n",
+        openvpn_arg(&auth_path.display().to_string())?
+    ));
+    out.push_str(&format!(
+        "client-config-dir {}\n",
+        openvpn_arg(&ccd_path.display().to_string())?
+    ));
+    out.push_str(&format!(
+        "status {}\n",
+        openvpn_arg(&status.display().to_string())?
+    ));
+    if settings.proto.eq_ignore_ascii_case("udp") {
+        out.push_str("explicit-exit-notify 1\n");
+    }
+    out.push_str("verb 3\n");
+    for line in &settings.extra {
+        out.push_str(line);
+        out.push('\n');
+    }
+
+    let mut users = serde_json::Map::new();
+    let mut ccd = BTreeMap::new();
+    let mut usernames = BTreeSet::new();
+    for user in inbound.users.iter().filter(|user| user.enabled) {
+        let value: serde_json::Value = serde_json::from_str(&user.credentials)
+            .with_context(|| format!("parsing OpenVPN credentials for {}", user.subscription_id))?;
+        let username = value
+            .get("username")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .with_context(|| format!("OpenVPN user {} needs a username", user.subscription_id))?;
+        if username.len() > 64
+            || !username
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || "_-@.".contains(ch))
+        {
+            bail!("OpenVPN username {username} contains unsupported characters");
+        }
+        if !usernames.insert(username.to_owned()) {
+            bail!("OpenVPN repeats username {username}");
+        }
+        let hash = if let Some(hash) = value
+            .get("password_sha256")
+            .and_then(serde_json::Value::as_str)
+        {
+            let hash = hash.trim().to_ascii_lowercase();
+            if hash.len() != 64 || !hash.chars().all(|ch| ch.is_ascii_hexdigit()) {
+                bail!("OpenVPN password_sha256 for {username} must be 64 hex characters");
+            }
+            hash
+        } else if let Some(password) = value.get("password").and_then(serde_json::Value::as_str) {
+            hex_digest(password.as_bytes())
+        } else {
+            bail!("OpenVPN user {username} needs password or password_sha256");
+        };
+        users.insert(username.to_owned(), serde_json::json!({ "sha256": hash }));
+        let ip = value
+            .get("ip")
+            .and_then(serde_json::Value::as_str)
+            .with_context(|| format!("OpenVPN user {username} needs an ip"))?;
+        let ip: std::net::Ipv4Addr = ip
+            .parse()
+            .with_context(|| format!("OpenVPN user {username} has an invalid ip"))?;
+        validate_no_newlines("ccd_netmask", &settings.ccd_netmask)?;
+        ccd.insert(
+            username.to_owned(),
+            format!("ifconfig-push {ip} {}\n", settings.ccd_netmask),
+        );
+    }
+    let auth = serde_json::to_string_pretty(&serde_json::json!({ "users": users }))
+        .context("encoding OpenVPN credentials")?;
+    Ok(OpenVpnRendered {
+        config: out,
+        auth,
+        ccd,
+        signature: inbound.settings.clone(),
+    })
+}
+
+fn openvpn_arg(value: &str) -> Result<String> {
+    validate_no_newlines("OpenVPN argument", value)?;
+    Ok(format!(
+        "\"{}\"",
+        value.replace('\\', "\\\\").replace('"', "\\\"")
+    ))
+}
+
+fn hex_digest(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -860,12 +1185,19 @@ mod tests {
                 desired_state: dir.join("state/desired-state.json"),
                 wireguard_config: dir.join("state/wireguard.conf"),
                 amneziawg_config: dir.join("state/amneziawg.conf"),
+                openvpn_config: dir.join("state/openvpn.conf"),
+                openvpn_ccd: dir.join("state/openvpn-ccd"),
+                openvpn_auth: dir.join("state/openvpn-auth.json"),
                 xray_config: dir.join("state/xray.json"),
                 xray_workdir: dir.to_path_buf(),
             },
-            "127.0.0.1:10085".into(),
-            "xray".into(),
-            vec!["run".into(), "-c".into()],
+            CoreCommands {
+                xray_api: "127.0.0.1:10085".into(),
+                xray_binary: "xray".into(),
+                xray_args: vec!["run".into(), "-c".into()],
+                openvpn_binary: "openvpn".into(),
+                openvpn_args: vec!["--config".into()],
+            },
             false,
         )
         .unwrap()
@@ -882,12 +1214,19 @@ mod tests {
                 desired_state: dir.path().join("state/desired-state.json"),
                 wireguard_config: dir.path().join("state/wireguard.conf"),
                 amneziawg_config: dir.path().join("state/amneziawg.conf"),
+                openvpn_config: dir.path().join("state/openvpn.conf"),
+                openvpn_ccd: dir.path().join("state/openvpn-ccd"),
+                openvpn_auth: dir.path().join("state/openvpn-auth.json"),
                 xray_config: dir.path().join("state/xray.json"),
                 xray_workdir: dir.path().to_path_buf(),
             },
-            "127.0.0.1:10085".into(),
-            "xray".into(),
-            vec!["run".into(), "-c".into()],
+            CoreCommands {
+                xray_api: "127.0.0.1:10085".into(),
+                xray_binary: "xray".into(),
+                xray_args: vec!["run".into(), "-c".into()],
+                openvpn_binary: "openvpn".into(),
+                openvpn_args: vec!["--config".into()],
+            },
             false,
         )
         .unwrap();
@@ -1033,12 +1372,19 @@ mod tests {
                 desired_state: dir.join("state/desired-state.json"),
                 wireguard_config: dir.join("state/wireguard.conf"),
                 amneziawg_config: dir.join("state/amneziawg.conf"),
+                openvpn_config: dir.join("state/openvpn.conf"),
+                openvpn_ccd: dir.join("state/openvpn-ccd"),
+                openvpn_auth: dir.join("state/openvpn-auth.json"),
                 xray_config: dir.join("state/xray.json"),
                 xray_workdir: dir.to_path_buf(),
             },
-            "127.0.0.1:10085".into(),
-            "xray".into(),
-            vec!["run".into(), "-c".into()],
+            CoreCommands {
+                xray_api: "127.0.0.1:10085".into(),
+                xray_binary: "xray".into(),
+                xray_args: vec!["run".into(), "-c".into()],
+                openvpn_binary: "openvpn".into(),
+                openvpn_args: vec!["--config".into()],
+            },
             false,
         )
         .unwrap()
@@ -1053,12 +1399,19 @@ mod tests {
                 desired_state: dir.join("state/desired-state.json"),
                 wireguard_config: dir.join("state/wireguard.conf"),
                 amneziawg_config: dir.join("state/amneziawg.conf"),
+                openvpn_config: dir.join("state/openvpn.conf"),
+                openvpn_ccd: dir.join("state/openvpn-ccd"),
+                openvpn_auth: dir.join("state/openvpn-auth.json"),
                 xray_config: dir.join("state/xray.json"),
                 xray_workdir: dir.to_path_buf(),
             },
-            "127.0.0.1:10085".into(),
-            "xray".into(),
-            vec!["run".into(), "-c".into()],
+            CoreCommands {
+                xray_api: "127.0.0.1:10085".into(),
+                xray_binary: "xray".into(),
+                xray_args: vec!["run".into(), "-c".into()],
+                openvpn_binary: "openvpn".into(),
+                openvpn_args: vec!["--config".into()],
+            },
             false,
         )
         .unwrap()
@@ -1113,6 +1466,111 @@ mod tests {
         assert!(config.contains("S2 = 40"));
         assert!(config.contains("H1 = 123456"));
         assert!(config.contains("PublicKey = awg-peer"));
+    }
+
+    fn openvpn_projection(dir: &Path, node_id: sheed_id::Id) -> Projection {
+        Projection::with_paths(
+            node_id,
+            DataPlaneKind::Openvpn,
+            ProjectionPaths {
+                desired_state: dir.join("state/desired-state.json"),
+                wireguard_config: dir.join("state/wireguard.conf"),
+                amneziawg_config: dir.join("state/amneziawg.conf"),
+                openvpn_config: dir.join("state/openvpn.conf"),
+                openvpn_ccd: dir.join("state/openvpn-ccd"),
+                openvpn_auth: dir.join("state/openvpn-auth.json"),
+                xray_config: dir.join("state/xray.json"),
+                xray_workdir: dir.to_path_buf(),
+            },
+            CoreCommands {
+                xray_api: "127.0.0.1:10085".into(),
+                xray_binary: "xray".into(),
+                xray_args: vec!["run".into(), "-c".into()],
+                openvpn_binary: "openvpn".into(),
+                openvpn_args: vec!["--config".into()],
+            },
+            false,
+        )
+        .unwrap()
+        .unwrap()
+    }
+
+    fn openvpn_set() -> InboundSet {
+        InboundSet {
+            node_id: sheed_id::Id::from(7u128),
+            epoch: 1,
+            generation: 1,
+            inbounds: vec![InboundSpec {
+                id: "01OVPN00000000000000000000".into(),
+                name: "ovpn-main".into(),
+                protocol: "openvpn".into(),
+                enabled: true,
+                settings: json!({
+                    "port": 1194,
+                    "proto": "udp",
+                    "dev": "tun0",
+                    "server": "10.8.0.0 255.255.255.0",
+                    "ca": "certs/openvpn/ca.crt",
+                    "cert": "certs/openvpn/server.crt",
+                    "key": "certs/openvpn/server.key"
+                })
+                .to_string(),
+                users: vec![
+                    sheed_control::InboundUser {
+                        subscription_id: 1,
+                        enabled: true,
+                        credentials: json!({
+                            "username": "alice",
+                            "password": "secret",
+                            "ip": "10.8.0.2"
+                        })
+                        .to_string(),
+                    },
+                    sheed_control::InboundUser {
+                        subscription_id: 2,
+                        enabled: true,
+                        credentials: json!({
+                            "username": "bob",
+                            "password_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                            "ip": "10.8.0.3"
+                        })
+                        .to_string(),
+                    },
+                ],
+            }],
+        }
+    }
+
+    #[test]
+    fn openvpn_inbound_writes_config_auth_and_ccd() {
+        let dir = tempdir().unwrap();
+        let mut projection = openvpn_projection(dir.path(), sheed_id::Id::from(7u128));
+        projection.apply_inbounds(&openvpn_set()).unwrap();
+        let config = fs::read_to_string(dir.path().join("state/openvpn.conf")).unwrap();
+        assert!(config.contains("server 10.8.0.0 255.255.255.0"));
+        assert!(config.contains("username-as-common-name"));
+        assert!(config.contains("auth-user-pass-verify"));
+        assert!(config.contains("client-config-dir"));
+        let auth = fs::read_to_string(dir.path().join("state/openvpn-auth.json")).unwrap();
+        assert!(auth.contains("\"alice\""));
+        assert!(auth.contains("\"bob\""));
+        assert!(auth.contains("\"sha256\""));
+        let alice = fs::read_to_string(dir.path().join("state/openvpn-ccd/alice")).unwrap();
+        assert_eq!(alice, "ifconfig-push 10.8.0.2 255.255.255.0\n");
+    }
+
+    #[test]
+    fn openvpn_user_removal_updates_auth_and_ccd_without_config_restart() {
+        let dir = tempdir().unwrap();
+        let mut projection = openvpn_projection(dir.path(), sheed_id::Id::from(7u128));
+        projection.apply_inbounds(&openvpn_set()).unwrap();
+        let mut set = openvpn_set();
+        set.inbounds[0].users.pop();
+        projection.apply_inbounds(&set).unwrap();
+        let auth = fs::read_to_string(dir.path().join("state/openvpn-auth.json")).unwrap();
+        assert!(auth.contains("\"alice\""));
+        assert!(!auth.contains("\"bob\""));
+        assert!(!dir.path().join("state/openvpn-ccd/bob").exists());
     }
 
     #[test]

@@ -115,10 +115,11 @@ that user's traffic; no other user's session, core process, or kernel rule is re
 - [x] Spike: confirm the minimum Xray version and API surface for rules/outbounds/users.
 
 ### OpenVPN
-- [ ] Generate server config, CA, and per-subscription client credentials/CCD.
-- [ ] Map assigned client IP → mark.
-- [ ] Add/remove clients without restarting the server.
-- [ ] Decide UDP/TCP and auth plugin strategy.
+- [x] Generate server config, per-user auth database, and CCD assignment.
+- [ ] Panel-side CA/client certificate issuance and client config generation.
+- [x] Map assigned client IP → mark.
+- [x] Add/remove clients without restarting the server.
+- [x] Support UDP/TCP settings and username/password auth via the bundled helper.
 
 ### L2TP
 - [ ] Integrate `xl2tpd` + `pppd` + IPsec/strongSwan.

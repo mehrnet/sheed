@@ -100,6 +100,7 @@ pub enum DataPlaneKind {
     None,
     Wireguard,
     Amneziawg,
+    Openvpn,
     Xray,
 }
 
@@ -109,6 +110,7 @@ impl DataPlaneKind {
             Self::None => "none",
             Self::Wireguard => "wireguard",
             Self::Amneziawg => "amneziawg",
+            Self::Openvpn => "openvpn",
             Self::Xray => "xray",
         }
     }
@@ -126,6 +128,16 @@ pub struct DataPlaneSection {
     pub wireguard_config: String,
     /// Generated AmneziaWG config path.
     pub amneziawg_config: String,
+    /// Generated OpenVPN server config path.
+    pub openvpn_config: String,
+    /// Per-user OpenVPN CCD directory.
+    pub openvpn_ccd: String,
+    /// OpenVPN credential database for auth-user-pass-verify.
+    pub openvpn_auth: String,
+    /// OpenVPN binary used when `apply = true`.
+    pub openvpn_binary: String,
+    /// Arguments before the generated config path.
+    pub openvpn_args: Vec<String>,
     /// Generated Xray config path.
     pub xray_config: String,
     /// Local Xray API endpoint used for hot updates.
@@ -155,6 +167,11 @@ impl Default for DataPlaneSection {
             desired_state: "state/desired-state.json".to_owned(),
             wireguard_config: "state/wireguard.conf".to_owned(),
             amneziawg_config: "state/amneziawg.conf".to_owned(),
+            openvpn_config: "state/openvpn.conf".to_owned(),
+            openvpn_ccd: "state/openvpn-ccd".to_owned(),
+            openvpn_auth: "state/openvpn-auth.json".to_owned(),
+            openvpn_binary: "openvpn".to_owned(),
+            openvpn_args: vec!["--config".to_owned()],
             xray_config: "state/xray.json".to_owned(),
             xray_api: "127.0.0.1:10085".to_owned(),
             xray_binary: "xray".to_owned(),
@@ -284,6 +301,18 @@ impl NodeInstance {
 
     pub fn amneziawg_config_path(&self) -> PathBuf {
         self.path(&self.config.data_plane.amneziawg_config)
+    }
+
+    pub fn openvpn_config_path(&self) -> PathBuf {
+        self.path(&self.config.data_plane.openvpn_config)
+    }
+
+    pub fn openvpn_ccd_path(&self) -> PathBuf {
+        self.path(&self.config.data_plane.openvpn_ccd)
+    }
+
+    pub fn openvpn_auth_path(&self) -> PathBuf {
+        self.path(&self.config.data_plane.openvpn_auth)
     }
 
     pub fn xray_config_path(&self) -> PathBuf {
