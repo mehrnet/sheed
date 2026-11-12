@@ -43,3 +43,44 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --workspace --all-targets
+
+  kernel:
+    name: privileged kernel routing
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install kernel tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nftables iproute2
+      - name: Load tc modules
+        run: sudo modprobe sch_ingress cls_flower act_police || true
+      - name: Build live-test example
+        run: cargo build -p sheed-node --example kernel_live
+      - name: Apply kernel policy in a network namespace
+        run: sudo env "PATH=$PATH" "CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-target}" scripts/verify-kernel-live.sh --no-build
+
+  engines:
+    name: real core engines
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install engines
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y openvpn wireguard-tools unzip
+      - name: Download Xray
+        run: |
+          curl -fsSL -o xray.zip https://github.com/XTLS/Xray-core/releases/download/v26.10.21/Xray-linux-64.zip
+          unzip -q -o xray.zip -d xray-bin
+          chmod +x xray-bin/xray
+      - name: Verify generated configs with real engines
+        env:
+          SHEED_TEST_XRAY: ${{ github.workspace }}/xray-bin/xray
+          SHEED_TEST_WG_QUICK: wg-quick
+          SHEED_TEST_OPENVPN: openvpn
+        run: cargo test -p sheed-node --lib

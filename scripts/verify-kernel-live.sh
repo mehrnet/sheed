@@ -6,6 +6,11 @@
 # working nft/tc kernel support.
 set -euo pipefail
 
+BUILD=yes
+if [ "${1:-}" = "--no-build" ]; then
+  BUILD=no
+fi
+
 if [ "$(id -u)" -ne 0 ]; then
   echo "run as root (needs CAP_NET_ADMIN and netfilter/tc modules)" >&2
   exit 1
@@ -41,5 +46,11 @@ if ! ip netns exec "$NS" ip link add sheedtest0 type dummy 2>/dev/null; then
 fi
 ip netns exec "$NS" ip link set sheedtest0 up
 
-cargo build -q -p sheed-node --example kernel_live
+if [ "$BUILD" = yes ]; then
+  cargo build -q -p sheed-node --example kernel_live
+fi
+if [ ! -x "$BIN" ]; then
+  echo "missing $BIN; build it with: cargo build -p sheed-node --example kernel_live" >&2
+  exit 1
+fi
 ip netns exec "$NS" "$BIN" sheedtest0 1000000 10.99.0.2

@@ -693,7 +693,8 @@ sudo scripts/verify-kernel-live.sh
 It creates a throwaway network namespace, applies `KernelRouter`,
 `KernelAccounting`, and `KernelShaper` to a test interface, reads the counters,
 and tears everything down. It needs working `nft`/`tc` netlink support and the
-netfilter/`clsact` kernel modules. accel-ppp and strongSwan still need live
+netfilter/`clsact` kernel modules. CI runs it in the `kernel` job, and runs the
+real Xray/WireGuard/OpenVPN engine checks in the `engines` job. accel-ppp and strongSwan still need live
 verification with their real binaries.
 
 The full checklist and acceptance criteria are in

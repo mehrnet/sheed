@@ -165,6 +165,7 @@ an inbound, authenticate a subscription, mark its traffic, and be updated per-us
 
 - [x] Validate generated Xray config with the real Xray binary.
 - [x] Start a real Xray process and verify its API.
+- [x] Run real Xray/WireGuard/OpenVPN engine checks in CI.
 - [x] Validate the Xray TUN outbound config with the real Xray binary.
 - [x] Validate WireGuard config with `wg-quick strip`.
 - [x] Validate AmneziaWG config with `awg-quick strip`.
@@ -172,7 +173,7 @@ an inbound, authenticate a subscription, mark its traffic, and be updated per-us
 - [x] Start halfmt with the generated config and per-user marks.
 - [ ] Verify accel-ppp with a real L2TP config and kernel modules (binary absent here).
 - [ ] Verify strongSwan `charon`/`swanctl` with the generated configs (charon cannot init kernel-ipsec here).
-- [ ] Exercise live kernel routing with `ip rule`/`nft` (harness: `scripts/verify-kernel-live.sh`; blocked here by netfilter netlink and tc modules).
+- [x] Exercise live kernel routing with `ip rule`/`nft` in CI (`kernel` job).
 
 ## Outbound adapters
 
