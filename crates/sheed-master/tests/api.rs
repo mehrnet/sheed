@@ -2171,3 +2171,71 @@ async fn openvpn_inbounds_are_validated(pool: sqlx::PgPool) {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
 }
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn mtproto_inbounds_are_validated(pool: sqlx::PgPool) {
+    let app = router(state(pool.clone()));
+    let token = seed_owner(&pool).await;
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "subscriptions.create_empty",
+        json!({"subscription_id": 1}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "nodes.provision",
+        json!({
+            "node_id": NODE_ID,
+            "token": "node-secret",
+            "cert_fingerprint": "11".repeat(32)
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "inbounds.import",
+        json!({
+            "name": "mt-main",
+            "protocol": "mtproto",
+            "settings": {"server": {"port": 443}},
+            "node_ids": [NODE_ID],
+            "users": [{
+                "subscription_id": 1,
+                "credentials": {
+                    "username": "alice",
+                    "secret": "0123456789abcdef0123456789abcdef"
+                }
+            }]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["protocol"], "mtproto");
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "inbounds.import",
+        json!({
+            "name": "mt-broken",
+            "protocol": "mtproto",
+            "settings": {"server": {"port": 443}},
+            "node_ids": [NODE_ID],
+            "users": [{
+                "subscription_id": 1,
+                "credentials": {"username": "alice", "secret": "not-hex"}
+            }]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
+}

@@ -128,10 +128,10 @@ that user's traffic; no other user's session, core process, or kernel rule is re
 - [ ] Verify kernel/nftables support for PPP interfaces.
 
 ### MTProto (`halfmt`)
-- [ ] Spike halfmt config, multi-user secrets, and process control.
-- [ ] Render TOML config and supervise the process.
+- [x] Spike halfmt config, multi-user secrets, and process control.
+- [x] Render TOML config and supervise the process.
 - [ ] Determine how to apply per-user `SO_MARK`; patch/fork if needed.
-- [ ] Map Telegram user/secret to subscription mark and blackhole.
+- [ ] Map Telegram user/secret to subscription mark and blackhole (blocked on per-user mark).
 
 Acceptance: every core in `xray`, `wireguard`, `amneziawg`, `openvpn`, `l2tp`, `mtproto` can be assigned
 an inbound, authenticate a subscription, mark its traffic, and be updated per-user without a global reload.

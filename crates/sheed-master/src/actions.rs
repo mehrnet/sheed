@@ -4702,7 +4702,8 @@ fn validate_inbound(
         "wireguard" | "amneziawg" => validate_wireguard(settings, users),
         "vless" => validate_vless(settings, users),
         "openvpn" => validate_openvpn(settings, users),
-        "l2tp" | "mtproto" => Ok(()),
+        "mtproto" => validate_mtproto(settings, users),
+        "l2tp" => Ok(()),
         _ => Err(ActionError::bad_request(
             "`protocol` must be wireguard, amneziawg, vless, openvpn, l2tp, or mtproto",
         )),
@@ -4815,6 +4816,50 @@ fn validate_openvpn(settings: &Value, users: &[InboundUserInput]) -> Result<(), 
                 "OpenVPN user {username} needs password or password_sha256"
             )));
         }
+    }
+    Ok(())
+}
+
+fn validate_mtproto(settings: &Value, users: &[InboundUserInput]) -> Result<(), ActionError> {
+    if settings
+        .get("server")
+        .and_then(|server| server.get("port"))
+        .and_then(Value::as_u64)
+        .is_none_or(|port| !(1..=u16::MAX as u64).contains(&port))
+    {
+        return Err(ActionError::bad_request(
+            "MTProto settings need `server.port` between 1 and 65535",
+        ));
+    }
+    let mut usernames = std::collections::BTreeSet::new();
+    for user in users {
+        let username = user
+            .credentials
+            .get("username")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                ActionError::bad_request(format!(
+                    "MTProto user {} needs a username",
+                    user.subscription_id
+                ))
+            })?;
+        if !usernames.insert(username.to_owned()) {
+            return Err(ActionError::bad_request(format!(
+                "MTProto repeats username {username}"
+            )));
+        }
+        let secret = user
+            .credentials
+            .get("secret")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|secret| secret.len() == 32 && secret.chars().all(|ch| ch.is_ascii_hexdigit()))
+            .ok_or_else(|| {
+                ActionError::bad_request(format!("MTProto user {username} needs a 32-hex secret"))
+            })?;
+        let _ = secret;
     }
     Ok(())
 }

@@ -84,6 +84,7 @@ certs = "certs"
 # wireguard = render WireGuard inbounds from the panel's inbound set
 # amneziawg = render AmneziaWG inbounds with obfuscation parameters
 # openvpn   = render an OpenVPN server, auth database, and per-user CCD
+# mtproto   = render a halfmt MTProto config
 # xray      = render VLESS inbounds into an Xray config
 kind = "wireguard"
 desired_state = "state/desired-state.json"
@@ -94,6 +95,9 @@ openvpn_ccd = "state/openvpn-ccd"
 openvpn_auth = "state/openvpn-auth.json"
 openvpn_binary = "openvpn"
 openvpn_args = ["--config"]
+halfmt_config = "state/halfmt.toml"
+halfmt_binary = "halfmt"
+halfmt_args = []
 xray_config = "state/xray.json"
 xray_api = "127.0.0.1:10085"
 xray_binary = "xray"
@@ -309,6 +313,38 @@ Client certificates are not issued by the node; this adapter uses
 username/password auth with `verify-client-cert none`. Panel-side client
 config generation is a separate step.
 
+### MTProto (halfmt)
+
+`kind = "mtproto"` renders a halfmt TOML config. Settings are the halfmt
+configuration tree; the node injects `[access.users]` from panel users:
+
+```json
+{
+  "general": { "log_level": "normal" },
+  "server": { "port": 443 },
+  "censorship": {
+    "tls_domain": "example.com",
+    "mask": true,
+    "tls_emulation": true
+  }
+}
+```
+
+Each enabled user supplies a username and 32-hex MTProxy secret:
+
+```json
+{
+  "username": "alice",
+  "secret": "0123456789abcdef0123456789abcdef"
+}
+```
+
+The node writes `state/halfmt.toml` with mode `0600` and starts `halfmt_binary`
+with `halfmt_args` followed by the config path when `apply = true`. halfmt
+currently reads users only at startup, so user changes restart the process.
+Per-user kernel marks are not available from upstream halfmt yet; this remains
+a fork/patch item.
+
 ### Outbounds and kernel routing
 
 Outbounds are separate egress definitions. A non-direct outbound settings JSON
@@ -439,6 +475,7 @@ Implemented now:
   nftables source-IP marks, rollback, scoped conntrack cleanup, and status;
 - incremental WireGuard and AmneziaWG peer updates without restarting unrelated peers;
 - OpenVPN server config, username/password auth, CCD assignment, and per-user updates;
+- halfmt MTProto config rendering and process supervision;
 - reusable core process supervisor with health checks and log files;
 - `config`/`status` reporting for the data plane and last-good generation.
 

@@ -183,6 +183,14 @@ async fn run() -> Result<()> {
                             "disabled"
                         }
                     ),
+                    sheed_node::config::DataPlaneKind::Mtproto => println!(
+                        "mtproto apply: {}",
+                        if instance.config.data_plane.apply {
+                            "enabled"
+                        } else {
+                            "disabled"
+                        }
+                    ),
                     _ => {}
                 }
                 println!(
@@ -294,6 +302,9 @@ fn print_config(instance: &NodeInstance, json: bool) -> Result<()> {
             sheed_node::config::DataPlaneKind::Openvpn => {
                 println!("ovpn apply:  {}", instance.config.data_plane.apply)
             }
+            sheed_node::config::DataPlaneKind::Mtproto => {
+                println!("mtproto apply: {}", instance.config.data_plane.apply)
+            }
             sheed_node::config::DataPlaneKind::Xray => {
                 println!("xray apply:  {}", instance.config.data_plane.apply);
                 println!("xray api:    {}", instance.config.data_plane.xray_api);
@@ -316,6 +327,9 @@ fn print_config(instance: &NodeInstance, json: bool) -> Result<()> {
             ),
             sheed_node::config::DataPlaneKind::Openvpn => {
                 println!("ovpn config: {}", instance.openvpn_config_path().display())
+            }
+            sheed_node::config::DataPlaneKind::Mtproto => {
+                println!("halfmt config: {}", instance.halfmt_config_path().display())
             }
             sheed_node::config::DataPlaneKind::Xray => {
                 println!("xray config: {}", instance.xray_config_path().display())

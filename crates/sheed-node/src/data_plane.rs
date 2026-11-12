@@ -129,6 +129,7 @@ struct ProjectionPaths {
     openvpn_config: PathBuf,
     openvpn_ccd: PathBuf,
     openvpn_auth: PathBuf,
+    halfmt_config: PathBuf,
     xray_config: PathBuf,
     xray_workdir: PathBuf,
 }
@@ -139,6 +140,8 @@ struct CoreCommands {
     xray_args: Vec<String>,
     openvpn_binary: String,
     openvpn_args: Vec<String>,
+    halfmt_binary: String,
+    halfmt_args: Vec<String>,
 }
 
 /// Builds and persists the node's desired data-plane state.
@@ -151,6 +154,7 @@ pub struct Projection {
     openvpn_config_path: PathBuf,
     openvpn_ccd_path: PathBuf,
     openvpn_auth_path: PathBuf,
+    halfmt_config_path: PathBuf,
     xray_config_path: PathBuf,
     xray_api: String,
     routes: Vec<PolicyRoute>,
@@ -164,6 +168,8 @@ pub struct Projection {
     last_amneziawg_config: Option<String>,
     openvpn_process: Option<ProcessSupervisor>,
     last_openvpn_signature: Option<String>,
+    halfmt_process: Option<ProcessSupervisor>,
+    last_halfmt_signature: Option<String>,
     xray_process: Option<ProcessSupervisor>,
     xray_api_client: Option<XrayApi>,
     last_xray: Option<RenderedXray>,
@@ -183,6 +189,7 @@ impl Projection {
                 openvpn_config: instance.openvpn_config_path(),
                 openvpn_ccd: instance.openvpn_ccd_path(),
                 openvpn_auth: instance.openvpn_auth_path(),
+                halfmt_config: instance.halfmt_config_path(),
                 xray_config: instance.xray_config_path(),
                 xray_workdir: instance.root.clone(),
             },
@@ -192,6 +199,8 @@ impl Projection {
                 xray_args: instance.config.data_plane.xray_args.clone(),
                 openvpn_binary: instance.config.data_plane.openvpn_binary.clone(),
                 openvpn_args: instance.config.data_plane.openvpn_args.clone(),
+                halfmt_binary: instance.config.data_plane.halfmt_binary.clone(),
+                halfmt_args: instance.config.data_plane.halfmt_args.clone(),
             },
             instance.config.data_plane.apply,
         )
@@ -214,6 +223,7 @@ impl Projection {
             openvpn_config: openvpn_config_path,
             openvpn_ccd: openvpn_ccd_path,
             openvpn_auth: openvpn_auth_path,
+            halfmt_config: halfmt_config_path,
             xray_config: xray_config_path,
             xray_workdir,
         } = paths;
@@ -223,6 +233,8 @@ impl Projection {
             xray_args,
             openvpn_binary,
             openvpn_args,
+            halfmt_binary,
+            halfmt_args,
         } = commands;
         let last_good = match read_last_good(&desired_state_path) {
             Ok(Some(state)) if state.node_id == node_id.to_string() => Some(state),
@@ -269,6 +281,19 @@ impl Projection {
         } else {
             None
         };
+        let halfmt_process = if apply && kind == DataPlaneKind::Mtproto {
+            let mut spec = ProcessSpec::new(
+                "halfmt",
+                halfmt_binary.clone(),
+                halfmt_config_path.with_file_name("halfmt.log"),
+            );
+            spec.args = halfmt_args.clone();
+            spec.args.push(halfmt_config_path.display().to_string());
+            spec.workdir = Some(xray_workdir.clone());
+            Some(ProcessSupervisor::new(spec))
+        } else {
+            None
+        };
         let xray_process = if apply && kind == DataPlaneKind::Xray {
             let mut spec = ProcessSpec::new(
                 "xray",
@@ -303,6 +328,7 @@ impl Projection {
             openvpn_config_path,
             openvpn_ccd_path,
             openvpn_auth_path,
+            halfmt_config_path,
             xray_config_path,
             xray_api,
             routes: Vec::new(),
@@ -316,6 +342,8 @@ impl Projection {
             last_amneziawg_config: None,
             openvpn_process,
             last_openvpn_signature: None,
+            halfmt_process,
+            last_halfmt_signature: None,
             xray_process,
             xray_api_client,
             last_xray: None,
@@ -410,6 +438,26 @@ impl Projection {
                 let _ = fs::remove_dir_all(&projection.openvpn_ccd_path);
             } else if projection.openvpn_config_path.exists()
                 && let Some(process) = &mut projection.openvpn_process
+            {
+                process.start()?;
+            }
+        }
+        if let Some(state) = projection.last_good.clone()
+            && kind == DataPlaneKind::Mtproto
+            && projection.halfmt_process.is_some()
+        {
+            if state.inbounds_received
+                && !state
+                    .inbounds
+                    .iter()
+                    .any(|inbound| inbound.protocol == "mtproto")
+            {
+                if let Some(process) = &mut projection.halfmt_process {
+                    process.stop()?;
+                }
+                let _ = fs::remove_file(&projection.halfmt_config_path);
+            } else if projection.halfmt_config_path.exists()
+                && let Some(process) = &mut projection.halfmt_process
             {
                 process.start()?;
             }
@@ -522,6 +570,7 @@ impl Projection {
             DataPlaneKind::Wireguard => self.refresh_wireguard()?,
             DataPlaneKind::Amneziawg => self.refresh_amneziawg()?,
             DataPlaneKind::Openvpn => self.refresh_openvpn()?,
+            DataPlaneKind::Mtproto => self.refresh_halfmt()?,
             DataPlaneKind::Xray => self.refresh_xray()?,
         }
         self.last_good = Some(state);
@@ -664,6 +713,35 @@ impl Projection {
             }
         }
         self.last_openvpn_signature = Some(rendered.signature);
+        Ok(())
+    }
+
+    fn refresh_halfmt(&mut self) -> Result<()> {
+        let Some(set) = self.inbounds.as_ref() else {
+            return Ok(());
+        };
+        let inbound = set
+            .inbounds
+            .iter()
+            .find(|inbound| inbound.protocol == "mtproto");
+        let Some(inbound) = inbound else {
+            if let Some(process) = &mut self.halfmt_process {
+                process.stop()?;
+            }
+            let _ = fs::remove_file(&self.halfmt_config_path);
+            self.last_halfmt_signature = None;
+            return Ok(());
+        };
+        let rendered = render_halfmt(inbound)?;
+        write_atomic(&self.halfmt_config_path, rendered.config.as_bytes(), true)?;
+        if let Some(process) = &mut self.halfmt_process {
+            if !process.is_running() {
+                process.start()?;
+            } else if self.last_halfmt_signature.as_deref() != Some(rendered.signature.as_str()) {
+                process.restart()?;
+            }
+        }
+        self.last_halfmt_signature = Some(rendered.signature);
         Ok(())
     }
 
@@ -1129,6 +1207,76 @@ fn hex_digest(bytes: &[u8]) -> String {
     out
 }
 
+struct HalfmtRendered {
+    config: String,
+    signature: String,
+}
+
+fn render_halfmt(inbound: &InboundSpec) -> Result<HalfmtRendered> {
+    let mut value: toml::Value = serde_json::from_str(&inbound.settings)
+        .with_context(|| format!("parsing halfmt settings for inbound {}", inbound.id))?;
+    let table = value.as_table_mut().with_context(|| {
+        format!(
+            "halfmt settings for inbound {} must be an object",
+            inbound.id
+        )
+    })?;
+    let port = table
+        .get("server")
+        .and_then(|server| server.get("port"))
+        .and_then(toml::Value::as_integer)
+        .filter(|port| (1..=u16::MAX as i64).contains(port))
+        .with_context(|| format!("halfmt inbound {} needs server.port", inbound.id))?;
+    let _ = port;
+    let access = table
+        .entry("access".to_owned())
+        .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+    let access = access
+        .as_table_mut()
+        .with_context(|| format!("halfmt inbound {} access must be an object", inbound.id))?;
+    let users = access
+        .entry("users".to_owned())
+        .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+    let users = users.as_table_mut().with_context(|| {
+        format!(
+            "halfmt inbound {} access.users must be an object",
+            inbound.id
+        )
+    })?;
+    users.clear();
+    for user in inbound.users.iter().filter(|user| user.enabled) {
+        let value: serde_json::Value = serde_json::from_str(&user.credentials)
+            .with_context(|| format!("parsing halfmt credentials for {}", user.subscription_id))?;
+        let username = value
+            .get("username")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .with_context(|| format!("halfmt user {} needs a username", user.subscription_id))?;
+        if username.len() > 64
+            || !username
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || "_-@.".contains(ch))
+        {
+            bail!("halfmt username {username} contains unsupported characters");
+        }
+        let secret = value
+            .get("secret")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .with_context(|| format!("halfmt user {username} needs a secret"))?;
+        if secret.len() != 32 || !secret.chars().all(|ch| ch.is_ascii_hexdigit()) {
+            bail!("halfmt secret for {username} must be 32 hex characters");
+        }
+        users.insert(username.to_owned(), toml::Value::String(secret.to_owned()));
+    }
+    let config = toml::to_string_pretty(&value).context("encoding halfmt config")?;
+    Ok(HalfmtRendered {
+        signature: config.clone(),
+        config,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1188,6 +1336,7 @@ mod tests {
                 openvpn_config: dir.join("state/openvpn.conf"),
                 openvpn_ccd: dir.join("state/openvpn-ccd"),
                 openvpn_auth: dir.join("state/openvpn-auth.json"),
+                halfmt_config: dir.join("state/halfmt.toml"),
                 xray_config: dir.join("state/xray.json"),
                 xray_workdir: dir.to_path_buf(),
             },
@@ -1197,6 +1346,8 @@ mod tests {
                 xray_args: vec!["run".into(), "-c".into()],
                 openvpn_binary: "openvpn".into(),
                 openvpn_args: vec!["--config".into()],
+                halfmt_binary: "halfmt".into(),
+                halfmt_args: Vec::new(),
             },
             false,
         )
@@ -1217,6 +1368,7 @@ mod tests {
                 openvpn_config: dir.path().join("state/openvpn.conf"),
                 openvpn_ccd: dir.path().join("state/openvpn-ccd"),
                 openvpn_auth: dir.path().join("state/openvpn-auth.json"),
+                halfmt_config: dir.path().join("state/halfmt.toml"),
                 xray_config: dir.path().join("state/xray.json"),
                 xray_workdir: dir.path().to_path_buf(),
             },
@@ -1226,6 +1378,8 @@ mod tests {
                 xray_args: vec!["run".into(), "-c".into()],
                 openvpn_binary: "openvpn".into(),
                 openvpn_args: vec!["--config".into()],
+                halfmt_binary: "halfmt".into(),
+                halfmt_args: Vec::new(),
             },
             false,
         )
@@ -1375,6 +1529,7 @@ mod tests {
                 openvpn_config: dir.join("state/openvpn.conf"),
                 openvpn_ccd: dir.join("state/openvpn-ccd"),
                 openvpn_auth: dir.join("state/openvpn-auth.json"),
+                halfmt_config: dir.join("state/halfmt.toml"),
                 xray_config: dir.join("state/xray.json"),
                 xray_workdir: dir.to_path_buf(),
             },
@@ -1384,6 +1539,8 @@ mod tests {
                 xray_args: vec!["run".into(), "-c".into()],
                 openvpn_binary: "openvpn".into(),
                 openvpn_args: vec!["--config".into()],
+                halfmt_binary: "halfmt".into(),
+                halfmt_args: Vec::new(),
             },
             false,
         )
@@ -1402,6 +1559,7 @@ mod tests {
                 openvpn_config: dir.join("state/openvpn.conf"),
                 openvpn_ccd: dir.join("state/openvpn-ccd"),
                 openvpn_auth: dir.join("state/openvpn-auth.json"),
+                halfmt_config: dir.join("state/halfmt.toml"),
                 xray_config: dir.join("state/xray.json"),
                 xray_workdir: dir.to_path_buf(),
             },
@@ -1411,6 +1569,8 @@ mod tests {
                 xray_args: vec!["run".into(), "-c".into()],
                 openvpn_binary: "openvpn".into(),
                 openvpn_args: vec!["--config".into()],
+                halfmt_binary: "halfmt".into(),
+                halfmt_args: Vec::new(),
             },
             false,
         )
@@ -1479,6 +1639,7 @@ mod tests {
                 openvpn_config: dir.join("state/openvpn.conf"),
                 openvpn_ccd: dir.join("state/openvpn-ccd"),
                 openvpn_auth: dir.join("state/openvpn-auth.json"),
+                halfmt_config: dir.join("state/halfmt.toml"),
                 xray_config: dir.join("state/xray.json"),
                 xray_workdir: dir.to_path_buf(),
             },
@@ -1488,6 +1649,8 @@ mod tests {
                 xray_args: vec!["run".into(), "-c".into()],
                 openvpn_binary: "openvpn".into(),
                 openvpn_args: vec!["--config".into()],
+                halfmt_binary: "halfmt".into(),
+                halfmt_args: Vec::new(),
             },
             false,
         )
@@ -1539,6 +1702,73 @@ mod tests {
                 ],
             }],
         }
+    }
+
+    fn halfmt_projection(dir: &Path, node_id: sheed_id::Id) -> Projection {
+        Projection::with_paths(
+            node_id,
+            DataPlaneKind::Mtproto,
+            ProjectionPaths {
+                desired_state: dir.join("state/desired-state.json"),
+                wireguard_config: dir.join("state/wireguard.conf"),
+                amneziawg_config: dir.join("state/amneziawg.conf"),
+                openvpn_config: dir.join("state/openvpn.conf"),
+                openvpn_ccd: dir.join("state/openvpn-ccd"),
+                openvpn_auth: dir.join("state/openvpn-auth.json"),
+                halfmt_config: dir.join("state/halfmt.toml"),
+                xray_config: dir.join("state/xray.json"),
+                xray_workdir: dir.to_path_buf(),
+            },
+            CoreCommands {
+                xray_api: "127.0.0.1:10085".into(),
+                xray_binary: "xray".into(),
+                xray_args: vec!["run".into(), "-c".into()],
+                openvpn_binary: "openvpn".into(),
+                openvpn_args: vec!["--config".into()],
+                halfmt_binary: "halfmt".into(),
+                halfmt_args: Vec::new(),
+            },
+            false,
+        )
+        .unwrap()
+        .unwrap()
+    }
+
+    #[test]
+    fn halfmt_inbound_writes_toml_users() {
+        let dir = tempdir().unwrap();
+        let mut projection = halfmt_projection(dir.path(), sheed_id::Id::from(7u128));
+        let set = InboundSet {
+            node_id: sheed_id::Id::from(7u128),
+            epoch: 1,
+            generation: 1,
+            inbounds: vec![InboundSpec {
+                id: "01MT0000000000000000000000".into(),
+                name: "mt-main".into(),
+                protocol: "mtproto".into(),
+                enabled: true,
+                settings: json!({
+                    "general": {"log_level": "normal"},
+                    "server": {"port": 443},
+                    "censorship": {"tls_domain": "example.com"}
+                })
+                .to_string(),
+                users: vec![sheed_control::InboundUser {
+                    subscription_id: 1,
+                    enabled: true,
+                    credentials: json!({
+                        "username": "alice",
+                        "secret": "0123456789abcdef0123456789abcdef"
+                    })
+                    .to_string(),
+                }],
+            }],
+        };
+        projection.apply_inbounds(&set).unwrap();
+        let config = fs::read_to_string(dir.path().join("state/halfmt.toml")).unwrap();
+        assert!(config.contains("port = 443"));
+        assert!(config.contains("[access.users]"));
+        assert!(config.contains("alice = \"0123456789abcdef0123456789abcdef\""));
     }
 
     #[test]
