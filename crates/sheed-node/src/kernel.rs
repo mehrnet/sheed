@@ -454,7 +454,6 @@ pub struct MarkCounters {
 
 pub struct KernelAccounting {
     runner: Box<dyn CommandRunner>,
-    initialized: bool,
 }
 
 impl KernelAccounting {
@@ -463,10 +462,7 @@ impl KernelAccounting {
     }
 
     pub fn with_runner(runner: Box<dyn CommandRunner>) -> Self {
-        Self {
-            runner,
-            initialized: false,
-        }
+        Self { runner }
     }
 
     pub fn apply(&mut self, marks: &BTreeSet<u64>) -> Result<()> {
@@ -505,7 +501,7 @@ impl KernelAccounting {
                             &mark.to_string(),
                             "counter",
                             "comment",
-                            &format!("sheed:{mark}"),
+                            &format!("\"sheed:{mark}\""),
                         ],
                     ))?;
                 }
@@ -536,13 +532,13 @@ impl KernelAccounting {
     }
 
     fn ensure_chains(&mut self) -> Result<()> {
-        if self.initialized {
-            return Ok(());
-        }
-        self.run(CommandSpec::new(
+        let listed = self.runner.run(&CommandSpec::new(
             "nft",
             ["list", "table", "inet", NFT_TABLE],
         ))?;
+        if !listed.success {
+            self.run(CommandSpec::new("nft", ["add", "table", "inet", NFT_TABLE]))?;
+        }
         for chain in ["accounting_in", "accounting_out"] {
             let listed = self.runner.run(&CommandSpec::new(
                 "nft",
@@ -563,7 +559,6 @@ impl KernelAccounting {
                 ))?;
             }
         }
-        self.initialized = true;
         Ok(())
     }
 
@@ -832,6 +827,19 @@ table inet sheed {
                 stderr: Vec::new(),
             })
         }
+    }
+
+    #[test]
+    fn accounting_quotes_the_mark_comment() {
+        let (runner, calls) = FakeRunner::with(vec![true]);
+        let mut accounting = KernelAccounting::with_runner(Box::new(runner));
+        accounting.apply(&BTreeSet::from([1_000_000])).unwrap();
+        let all = calls.lock().unwrap().iter().map(args).collect::<Vec<_>>();
+        assert!(
+            all.iter()
+                .any(|call| call.contains("comment \"sheed:1000000\"")),
+            "{all:?}"
+        );
     }
 
     #[test]

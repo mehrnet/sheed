@@ -876,6 +876,11 @@ async fn subscription_change_carries_request_id_to_snapshot_and_journal(pool: sq
         })
         .expect("snapshot message");
     assert_eq!(snapshot.request_id.as_deref(), Some("req-credit-1"));
+    assert!(
+        out.iter()
+            .any(|(_, message)| matches!(message, Message::Policy(_))),
+        "subscription changes must refresh the node policy"
+    );
 
     let (entries, _) = service
         .store()

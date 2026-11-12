@@ -917,6 +917,12 @@ impl MasterService {
                     connection_id,
                     Message::Snapshot(self.snapshot_for(item, connection_id, request_id)),
                 ));
+                let epoch = self
+                    .sessions
+                    .get(&connection_id)
+                    .map(|session| session.epoch)
+                    .unwrap_or_default();
+                out.push((connection_id, self.policy_message(node_id, epoch).await?));
             }
         }
         Ok(out)
