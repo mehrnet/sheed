@@ -682,7 +682,7 @@ The checks currently cover:
 - WireGuard `wg-quick strip`
 - AmneziaWG `awg-quick strip`
 - OpenVPN config startup with a null TUN device
-- halfmt config startup on a high port
+- halfmt config startup on a high port, including `access.user_marks`
 
 Kernel routing, accounting, and shaping have a privileged harness:
 

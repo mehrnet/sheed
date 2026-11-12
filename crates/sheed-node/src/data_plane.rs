@@ -4249,7 +4249,7 @@ mod tests {
         };
         let dir = tempdir().unwrap();
         let mut projection = halfmt_projection(dir.path(), sheed_id::Id::from(7u128));
-        let mut set = InboundSet {
+        let set = InboundSet {
             node_id: sheed_id::Id::from(7u128),
             epoch: 1,
             generation: 1,
@@ -4283,7 +4283,27 @@ mod tests {
                 }],
             }],
         };
-        projection.apply_inbounds(&set).unwrap();
+        let policy = NodePolicy {
+            node_id: set.node_id,
+            epoch: set.epoch,
+            generation: set.generation,
+            inbounds: set.inbounds.clone(),
+            outbounds: vec![sheed_control::OutboundSpec {
+                id: "direct".into(),
+                name: "Direct".into(),
+                protocol: "direct".into(),
+                enabled: true,
+                settings: "{}".into(),
+            }],
+            routes: vec![sheed_control::PolicyRoute {
+                subscription_id: 1,
+                fwmark: 1_000_000,
+                inbound_id: None,
+                outbound_id: "direct".into(),
+                blackhole: false,
+            }],
+        };
+        projection.apply_policy(&policy).unwrap();
         let log_path = dir.path().join("halfmt.log");
         let log = std::fs::File::create(&log_path).unwrap();
         let log_err = log.try_clone().unwrap();
@@ -4304,7 +4324,11 @@ mod tests {
         }
         let _ = child.kill();
         let _ = child.wait();
-        let _ = &mut set;
+        let log = fs::read_to_string(&log_path).unwrap_or_default();
+        assert!(
+            !log.contains("Unknown config key") || !log.contains("user_marks"),
+            "halfmt build does not support per-user marks: {log}"
+        );
     }
 
     #[test]
