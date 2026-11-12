@@ -10,7 +10,7 @@ authentication failures, and protocol-specific request counts.
 - nftables per-mark accounting counters for ingress and egress.
 - `tc` police shaping per fwmark on the outbound interface, with drop and
   overlimit counters.
-- `NodeMetrics` protocol message (protocol v9) with:
+- `NodeMetrics` protocol message (protocol v11) with:
   - boot id, sequence, sampled time
   - load, memory, process RSS, uptime
   - per-core health, session count, and authentication failures
