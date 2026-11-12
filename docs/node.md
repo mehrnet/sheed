@@ -680,7 +680,17 @@ The checks currently cover:
 - OpenVPN config startup with a null TUN device
 - halfmt config startup on a high port
 
-accel-ppp and strongSwan still need live verification with their real binaries.
+Kernel routing, accounting, and shaping have a privileged harness:
+
+```bash
+sudo scripts/verify-kernel-live.sh
+```
+
+It creates a throwaway network namespace, applies `KernelRouter`,
+`KernelAccounting`, and `KernelShaper` to a test interface, reads the counters,
+and tears everything down. It needs working `nft`/`tc` netlink support and the
+netfilter/`clsact` kernel modules. accel-ppp and strongSwan still need live
+verification with their real binaries.
 
 The full checklist and acceptance criteria are in
 [`../TODO.md`](../TODO.md), starting with the panel contracts and the

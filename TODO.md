@@ -170,9 +170,9 @@ an inbound, authenticate a subscription, mark its traffic, and be updated per-us
 - [x] Validate AmneziaWG config with `awg-quick strip`.
 - [x] Start OpenVPN with the generated config and a null TUN device.
 - [x] Start halfmt with the generated config.
-- [ ] Verify accel-ppp with a real L2TP config and kernel modules.
-- [ ] Verify strongSwan `charon`/`swanctl` with the generated configs (environment: charon present, no live node).
-- [ ] Exercise live kernel routing with `ip rule`/`nft` (environment: nft netlink unsupported, tc modules missing).
+- [ ] Verify accel-ppp with a real L2TP config and kernel modules (binary absent here).
+- [ ] Verify strongSwan `charon`/`swanctl` with the generated configs (charon cannot init kernel-ipsec here).
+- [ ] Exercise live kernel routing with `ip rule`/`nft` (harness: `scripts/verify-kernel-live.sh`; blocked here by netfilter netlink and tc modules).
 
 ## Outbound adapters
 
