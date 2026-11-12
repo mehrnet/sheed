@@ -71,15 +71,25 @@
       ]
     },
     "l2tp": {
-      "kind": "pending",
-      "status": "pending",
-      "version": "xl2tpd+pppd+strongSwan",
+      "kind": "release",
+      "status": "ready",
+      "version": "1.15.0",
+      "tag": "accel-ppp-1.15.0",
+      "assets": {
+        "amd64": "accel-ppp_1.15.0_linux_amd64.tar.gz",
+        "arm64": "accel-ppp_1.15.0_linux_arm64.tar.gz"
+      },
       "binaries": [
-        "xl2tpd",
-        "pppd",
-        "ipsec"
+        "bin/accel-pppd",
+        "bin/accel-cmd"
       ],
-      "note": "accel-ppp + strongSwan static/portable build recipe is not pinned yet; Apple-native L2TP also needs IKEv1 IPsec and host kernel modules."
+      "tree": true,
+      "tree_paths": [
+        "bin",
+        "lib",
+        "share"
+      ],
+      "note": "Portable accel-ppp musl tree for raw L2TP; L2TP/IPsec also needs strongSwan charon and host L2TP/PPP/xfrm kernel modules."
     }
   }
 }

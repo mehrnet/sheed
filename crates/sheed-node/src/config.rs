@@ -172,6 +172,8 @@ pub struct DataPlaneSection {
     pub l2tp_secrets: String,
     /// accel-ppp binary used when `apply = true`.
     pub l2tp_binary: String,
+    /// Optional accel-ppp L2TP dictionary path. Empty uses the compiled path.
+    pub l2tp_dictionary: String,
     /// Arguments before the generated config path.
     pub l2tp_args: Vec<String>,
     /// Generated strongSwan swanctl config path.
@@ -228,6 +230,7 @@ impl Default for DataPlaneSection {
             l2tp_config: "state/l2tp.conf".to_owned(),
             l2tp_secrets: "state/l2tp-chap-secrets".to_owned(),
             l2tp_binary: "accel-pppd".to_owned(),
+            l2tp_dictionary: String::new(),
             l2tp_args: vec!["-c".to_owned()],
             swanctl_config: "state/swanctl.conf".to_owned(),
             strongswan_conf: "state/strongswan.conf".to_owned(),

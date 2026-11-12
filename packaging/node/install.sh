@@ -65,7 +65,7 @@ if [ -n "$NODE_DIR" ]; then
     echo "Copying prepared node directory from $NODE_DIR"
     cp -a "$NODE_DIR/." "$CONFIG/"
 elif [ ! -f "$CONFIG/sheed-node.toml" ]; then
-    cp "$HERE/etc/sheed-node.toml" "$CONFIG/sheed-node.toml"
+    sed "s|@PREFIX@|$PREFIX|g" "$HERE/etc/sheed-node.toml" > "$CONFIG/sheed-node.toml"
     echo "Installed example config at $CONFIG/sheed-node.toml"
     echo "Edit it, or re-run with --node-dir for a prepared node directory."
 fi

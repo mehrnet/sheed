@@ -36,6 +36,7 @@ openvpn_args = ["--config"]
 l2tp_config = "state/l2tp.conf"
 l2tp_secrets = "state/l2tp-chap-secrets"
 l2tp_binary = "accel-pppd"
+l2tp_dictionary = "@PREFIX@/share/accel-ppp/l2tp/dictionary"
 l2tp_args = ["-c"]
 swanctl_config = "state/swanctl.conf"
 strongswan_conf = "state/strongswan.conf"

@@ -225,6 +225,7 @@ struct CoreCommands {
     openvpn_args: Vec<String>,
     l2tp_binary: String,
     l2tp_args: Vec<String>,
+    l2tp_dictionary: String,
     strongswan_binary: String,
     swanctl_binary: String,
     halfmt_binary: String,
@@ -261,6 +262,7 @@ pub struct Projection {
     last_openvpn_signature: Option<String>,
     l2tp_process: Option<ProcessSupervisor>,
     last_l2tp_signature: Option<String>,
+    l2tp_dictionary: String,
     strongswan_process: Option<ProcessSupervisor>,
     swanctl_loader: Option<strongswan::Swanctl>,
     last_swanctl: Option<String>,
@@ -352,6 +354,7 @@ impl Projection {
                 openvpn_args: instance.config.data_plane.openvpn_args.clone(),
                 l2tp_binary: instance.config.data_plane.l2tp_binary.clone(),
                 l2tp_args: instance.config.data_plane.l2tp_args.clone(),
+                l2tp_dictionary: instance.config.data_plane.l2tp_dictionary.clone(),
                 strongswan_binary: instance.config.data_plane.strongswan_binary.clone(),
                 swanctl_binary: instance.config.data_plane.swanctl_binary.clone(),
                 halfmt_binary: instance.config.data_plane.halfmt_binary.clone(),
@@ -402,6 +405,7 @@ impl Projection {
             openvpn_args,
             l2tp_binary,
             l2tp_args,
+            l2tp_dictionary,
             strongswan_binary,
             swanctl_binary,
             halfmt_binary,
@@ -605,6 +609,7 @@ impl Projection {
             last_openvpn_signature: None,
             l2tp_process,
             last_l2tp_signature: None,
+            l2tp_dictionary,
             strongswan_process,
             swanctl_loader,
             last_swanctl: None,
@@ -1462,7 +1467,7 @@ impl Projection {
             return Ok(());
         };
         let inbound = inbound.clone();
-        let rendered = render_l2tp(&inbound, &self.l2tp_secrets_path)?;
+        let rendered = render_l2tp(&inbound, &self.l2tp_secrets_path, &self.l2tp_dictionary)?;
         write_atomic(&self.l2tp_config_path, rendered.config.as_bytes(), false)?;
         write_atomic(&self.l2tp_secrets_path, rendered.secrets.as_bytes(), true)?;
         if inbound.protocol == "l2tp-ipsec" {
@@ -2280,7 +2285,11 @@ struct L2tpRendered {
     signature: String,
 }
 
-fn render_l2tp(inbound: &InboundSpec, secrets_path: &Path) -> Result<L2tpRendered> {
+fn render_l2tp(
+    inbound: &InboundSpec,
+    secrets_path: &Path,
+    dictionary: &str,
+) -> Result<L2tpRendered> {
     let settings: L2tpSettings = serde_json::from_str(&inbound.settings)
         .with_context(|| format!("parsing L2TP settings for inbound {}", inbound.id))?;
     for (label, value) in [
@@ -2384,6 +2393,10 @@ fn render_l2tp(inbound: &InboundSpec, secrets_path: &Path) -> Result<L2tpRendere
         "\n[l2tp]\nverbose=1\nbind={}\nport={}\nifname={}\n",
         settings.bind, settings.port, settings.ifname
     ));
+    if !dictionary.trim().is_empty() {
+        validate_no_newlines("l2tp_dictionary", dictionary)?;
+        out.push_str(&format!("dictionary={dictionary}\n"));
+    }
     out.push_str(&format!(
         "\n[ip-pool]\ngw-ip-address={}\n{},name=l2tp\n",
         gateway, settings.pool
@@ -2761,6 +2774,7 @@ mod tests {
                 openvpn_args: vec!["--config".into()],
                 l2tp_binary: "accel-pppd".into(),
                 l2tp_args: vec!["-c".into()],
+                l2tp_dictionary: String::new(),
                 strongswan_binary: "charon".into(),
                 swanctl_binary: "swanctl".into(),
                 halfmt_binary: "halfmt".into(),
@@ -2802,6 +2816,7 @@ mod tests {
                 openvpn_args: vec!["--config".into()],
                 l2tp_binary: "accel-pppd".into(),
                 l2tp_args: vec!["-c".into()],
+                l2tp_dictionary: String::new(),
                 strongswan_binary: "charon".into(),
                 swanctl_binary: "swanctl".into(),
                 halfmt_binary: "halfmt".into(),
@@ -2972,6 +2987,7 @@ mod tests {
                 openvpn_args: vec!["--config".into()],
                 l2tp_binary: "accel-pppd".into(),
                 l2tp_args: vec!["-c".into()],
+                l2tp_dictionary: String::new(),
                 strongswan_binary: "charon".into(),
                 swanctl_binary: "swanctl".into(),
                 halfmt_binary: "halfmt".into(),
@@ -3011,6 +3027,7 @@ mod tests {
                 openvpn_args: vec!["--config".into()],
                 l2tp_binary: "accel-pppd".into(),
                 l2tp_args: vec!["-c".into()],
+                l2tp_dictionary: String::new(),
                 strongswan_binary: "charon".into(),
                 swanctl_binary: "swanctl".into(),
                 halfmt_binary: "halfmt".into(),
@@ -3100,6 +3117,7 @@ mod tests {
                 openvpn_args: vec!["--config".into()],
                 l2tp_binary: "accel-pppd".into(),
                 l2tp_args: vec!["-c".into()],
+                l2tp_dictionary: String::new(),
                 strongswan_binary: "charon".into(),
                 swanctl_binary: "swanctl".into(),
                 halfmt_binary: "halfmt".into(),
@@ -3185,6 +3203,7 @@ mod tests {
                 openvpn_args: vec!["--config".into()],
                 l2tp_binary: "accel-pppd".into(),
                 l2tp_args: vec!["-c".into()],
+                l2tp_dictionary: String::new(),
                 strongswan_binary: "charon".into(),
                 swanctl_binary: "swanctl".into(),
                 halfmt_binary: "halfmt".into(),
@@ -3224,6 +3243,7 @@ mod tests {
                 openvpn_args: vec!["--config".into()],
                 l2tp_binary: "accel-pppd".into(),
                 l2tp_args: vec!["-c".into()],
+                l2tp_dictionary: String::new(),
                 strongswan_binary: "charon".into(),
                 swanctl_binary: "swanctl".into(),
                 halfmt_binary: "halfmt".into(),
@@ -3263,6 +3283,7 @@ mod tests {
                 openvpn_args: vec!["--config".into()],
                 l2tp_binary: "accel-pppd".into(),
                 l2tp_args: vec!["-c".into()],
+                l2tp_dictionary: String::new(),
                 strongswan_binary: "charon".into(),
                 swanctl_binary: "swanctl".into(),
                 halfmt_binary: "halfmt".into(),
@@ -3597,6 +3618,7 @@ mod tests {
                 openvpn_args: vec!["--config".into()],
                 l2tp_binary: "accel-pppd".into(),
                 l2tp_args: vec!["-c".into()],
+                l2tp_dictionary: String::new(),
                 strongswan_binary: "charon".into(),
                 swanctl_binary: "swanctl".into(),
                 halfmt_binary: "halfmt".into(),
@@ -3871,6 +3893,17 @@ mod tests {
         let config_path = dir.path().join("state/l2tp.conf");
         let cli_port = 22_000 + (std::process::id() % 1_000) as u16;
         let mut config = fs::read_to_string(&config_path).unwrap();
+        if let Some(dictionary) = Path::new(&daemon)
+            .parent()
+            .and_then(Path::parent)
+            .map(|root| root.join("share/accel-ppp/l2tp/dictionary"))
+            .filter(|path| path.exists())
+        {
+            config = config.replace(
+                "[l2tp]\n",
+                &format!("[l2tp]\ndictionary={}\n", dictionary.display()),
+            );
+        }
         config.push_str(&format!("\n[cli]\ntcp=127.0.0.1:{cli_port}\n"));
         fs::write(&config_path, config).unwrap();
 
@@ -4567,6 +4600,7 @@ mod tests {
                 openvpn_args: vec!["--config".into()],
                 l2tp_binary: "accel-pppd".into(),
                 l2tp_args: vec!["-c".into()],
+                l2tp_dictionary: String::new(),
                 strongswan_binary: "charon".into(),
                 swanctl_binary: "swanctl".into(),
                 halfmt_binary: "halfmt".into(),

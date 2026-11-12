@@ -104,6 +104,7 @@ l2tp_config = "state/l2tp.conf"
 l2tp_secrets = "state/l2tp-chap-secrets"
 l2tp_binary = "accel-pppd"
 l2tp_args = ["-c"]
+l2tp_dictionary = "/opt/sheed-node/share/accel-ppp/l2tp/dictionary"
 swanctl_config = "state/swanctl.conf"
 strongswan_conf = "state/strongswan.conf"
 strongswan_binary = "charon"

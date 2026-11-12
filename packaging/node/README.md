@@ -13,6 +13,11 @@ bin/openvpn             OpenVPN
 bin/wg, bin/wg-quick    WireGuard tools
 bin/awg, bin/awg-quick  AmneziaWG tools
 bin/halfmt              MTProto proxy (pinned upstream + per-user SO_MARK patch)
+bin/accel-pppd          L2TP/PPP daemon (portable musl tree)
+bin/accel-cmd           accel-ppp CLI
+lib/accel-ppp/          accel-ppp plugins and libtriton
+lib/ld-musl-*.so.1      bundled musl loader for accel-ppp
+share/accel-ppp/        L2TP/PPP dictionaries
 etc/sheed-node.toml     example config
 systemd/                service template
 scripts/mirror.sh       package-aware mirror selector
@@ -27,8 +32,10 @@ pinned upstream commit. It adds `access.user_marks` and sets `SO_MARK` on
 upstream sockets so MTProto follows the same per-subscription kernel routes as
 other cores.
 
-L2TP/IPsec is listed as pending in `manifest.json`. Its userspace stack also
-depends on host kernel modules; it is not silently omitted.
+Raw L2TP ships the accel-ppp userspace tree. L2TP/IPsec additionally needs
+strongSwan `charon`, which is not bundled yet. Live L2TP sessions still need
+the host `l2tp_ppp`, `pppol2tp`, `l2tp_netlink`, `ppp_generic`, and `xfrm`
+kernel modules; `install.sh` preflights them.
 
 ## Install
 

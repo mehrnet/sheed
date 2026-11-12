@@ -142,13 +142,22 @@ def extract_release(
         temp_dir = Path(temp)
         with tarfile.open(archive, "r:gz") as tar:
             tar.extractall(temp_dir, filter="data")
-        copied = []
-        for binary in core["binaries"]:
-            matches = [path for path in temp_dir.rglob(binary) if path.is_file()]
-            if not matches:
-                fail(f"{asset} does not contain {binary}")
-            copy_executable(matches[0], bin_dir / binary)
-            copied.append(binary)
+        if core.get("tree"):
+            bundle_root = bin_dir.parent
+            for subdir in core.get("tree_paths", ["bin", "lib"]):
+                source = temp_dir / subdir
+                if not source.exists():
+                    fail(f"{asset} does not contain {subdir}/")
+                shutil.copytree(source, bundle_root / subdir, dirs_exist_ok=True)
+            copied = list(core["binaries"])
+        else:
+            copied = []
+            for binary in core["binaries"]:
+                matches = [path for path in temp_dir.rglob(binary) if path.is_file()]
+                if not matches:
+                    fail(f"{asset} does not contain {binary}")
+                copy_executable(matches[0], bin_dir / binary)
+                copied.append(binary)
     return {
         "kind": "release",
         "version": core["version"],

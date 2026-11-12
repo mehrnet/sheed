@@ -191,7 +191,8 @@ an inbound, authenticate a subscription, mark its traffic, and be updated per-us
 - [x] CI workflow for amd64/arm64 bundles and tagged release assets.
 - [x] Bundle xray, OpenVPN, WireGuard tools/daemon, AmneziaWG tools/daemon, and halfmt.
 - [ ] Pin source-built cores to exact commits instead of branches.
-- [ ] Add a portable L2TP/IPsec userland build recipe; document host kernel-module requirements.
+- [x] Add a portable accel-ppp (raw L2TP) build and bundle entry.
+- [ ] Add a portable strongSwan build for L2TP/IPsec and IKEv2.
 - [ ] Optionally bundle static `ip`, `nft`, and `conntrack` utilities for fully dependency-free kernel routing.
 - [ ] Bundle signing and signed checksums.
 
