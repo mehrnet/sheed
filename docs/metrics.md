@@ -13,6 +13,7 @@ authentication failures, and protocol-specific request counts.
 - `NodeMetrics` protocol message (protocol v9) with:
   - boot id, sequence, sampled time
   - load, memory, process RSS, uptime
+  - per-core health, session count, and authentication failures
   - per-route bytes/packets/drops
 - Node sends metrics about once per second through the existing control
   connection.
@@ -24,6 +25,8 @@ authentication failures, and protocol-specific request counts.
   Tickets come from `POST /api/v1/events/ticket`.
 - Nodes upload completed minute rollups about every 30 seconds; the master
   acknowledges whole minutes so the node can advance its upload watermark.
+- Usage billing reads the same nftables counters as live metrics, so core APIs
+  cannot disagree with the data plane.
 - Uploads are idempotent by `(node_id, boot_id, minute, scope, key, metric)`.
 - Postgres stores 1m rollups and downsamples them into 5m and 1h buckets with
   configurable retention.

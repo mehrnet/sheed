@@ -16,8 +16,9 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sheed_control::node::ThrottleSink;
-use sheed_control::{InboundSet, InboundSpec, NodePolicy, PolicyRoute};
+use sheed_control::{CoreMetrics, InboundSet, InboundSpec, NodePolicy, PolicyRoute};
 
+use crate::collectors::LogTail;
 use crate::config::{DataPlaneKind, NodeInstance};
 use crate::process::{ProcessSpec, ProcessSupervisor};
 use crate::strongswan;
@@ -191,6 +192,7 @@ pub struct Projection {
     xray_process: Option<ProcessSupervisor>,
     xray_api_client: Option<XrayApi>,
     last_xray: Option<RenderedXray>,
+    core_logs: Vec<LogTail>,
 }
 
 impl Projection {
@@ -388,6 +390,43 @@ impl Projection {
         } else {
             None
         };
+        let mut core_logs = Vec::new();
+        if apply {
+            let openvpn_log = openvpn_config_path.with_file_name("openvpn.log");
+            let l2tp_log = l2tp_config_path.with_file_name("l2tp.log");
+            let strongswan_log = strongswan_config_path.with_file_name("strongswan.log");
+            let halfmt_log = halfmt_config_path.with_file_name("halfmt.log");
+            let xray_log = xray_config_path.with_file_name("xray.log");
+            match kind {
+                DataPlaneKind::Openvpn => core_logs.push(LogTail::new(
+                    openvpn_log,
+                    vec!["auth_failed", "tls error", "verify error"],
+                )),
+                DataPlaneKind::L2tp => {
+                    core_logs.push(LogTail::new(
+                        l2tp_log,
+                        vec!["auth failed", "authentication failed", "login failed"],
+                    ));
+                    core_logs.push(LogTail::new(
+                        strongswan_log,
+                        vec!["authentication failed", "no matching peer"],
+                    ));
+                }
+                DataPlaneKind::Ikev2 => core_logs.push(LogTail::new(
+                    strongswan_log,
+                    vec!["authentication failed", "no matching peer"],
+                )),
+                DataPlaneKind::Mtproto => core_logs.push(LogTail::new(
+                    halfmt_log,
+                    vec!["auth failed", "unauthorized", "invalid user"],
+                )),
+                DataPlaneKind::Xray => core_logs.push(LogTail::new(
+                    xray_log,
+                    vec!["rejected", "invalid user", "authentication failed"],
+                )),
+                DataPlaneKind::Wireguard | DataPlaneKind::Amneziawg | DataPlaneKind::None => {}
+            }
+        }
         let mut projection = Self {
             node_id: node_id.to_string(),
             kind,
@@ -425,6 +464,7 @@ impl Projection {
             xray_process,
             xray_api_client,
             last_xray: None,
+            core_logs,
         };
         if let Some(state) = projection.last_good.clone()
             && projection.applier.is_some()
@@ -609,6 +649,83 @@ impl Projection {
             process.start()?;
         }
         Ok(Some(projection))
+    }
+
+    /// Health, session count, and authentication failures for the active core.
+    pub fn core_metrics(&mut self, now_ms: u64) -> Option<CoreMetrics> {
+        if self.kind == DataPlaneKind::None {
+            return None;
+        }
+        let now = now_ms / 1000;
+        let (running, sessions) = match self.kind {
+            DataPlaneKind::Wireguard => match self.applier.as_mut() {
+                Some(applier) => (applier.is_up(), applier.active_peers(now, 180).unwrap_or(0)),
+                None => (false, 0),
+            },
+            DataPlaneKind::Amneziawg => match self.amneziawg_applier.as_mut() {
+                Some(applier) => (applier.is_up(), applier.active_peers(now, 180).unwrap_or(0)),
+                None => (false, 0),
+            },
+            DataPlaneKind::Openvpn => (
+                self.openvpn_process
+                    .as_mut()
+                    .is_some_and(ProcessSupervisor::is_running),
+                self.configured_users(),
+            ),
+            DataPlaneKind::L2tp => (
+                self.l2tp_process
+                    .as_mut()
+                    .is_some_and(ProcessSupervisor::is_running),
+                self.configured_users(),
+            ),
+            DataPlaneKind::Ikev2 => (
+                self.strongswan_process
+                    .as_mut()
+                    .is_some_and(ProcessSupervisor::is_running),
+                self.configured_users(),
+            ),
+            DataPlaneKind::Mtproto => (
+                self.halfmt_process
+                    .as_mut()
+                    .is_some_and(ProcessSupervisor::is_running),
+                self.configured_users(),
+            ),
+            DataPlaneKind::Xray => (
+                self.xray_process
+                    .as_mut()
+                    .is_some_and(ProcessSupervisor::is_running),
+                self.configured_users(),
+            ),
+            DataPlaneKind::None => (false, 0),
+        };
+        let auth_failures = self
+            .core_logs
+            .iter_mut()
+            .map(LogTail::scan)
+            .fold(0u64, u64::saturating_add);
+        Some(CoreMetrics {
+            core: self.kind.as_str().to_owned(),
+            running,
+            sessions,
+            rx_bytes: 0,
+            tx_bytes: 0,
+            drops: 0,
+            auth_failures,
+        })
+    }
+
+    fn configured_users(&self) -> u64 {
+        self.inbounds
+            .as_ref()
+            .map(|set| {
+                set.inbounds
+                    .iter()
+                    .filter(|inbound| inbound.enabled)
+                    .flat_map(|inbound| inbound.users.iter())
+                    .filter(|user| user.enabled)
+                    .count() as u64
+            })
+            .unwrap_or(0)
     }
 
     pub fn last_good(&self) -> Option<&DesiredState> {

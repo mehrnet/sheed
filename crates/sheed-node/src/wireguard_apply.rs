@@ -146,6 +146,40 @@ impl WireGuardApplier {
         &self.interface
     }
 
+    /// Whether the kernel interface currently exists.
+    pub fn is_up(&mut self) -> bool {
+        self.runner
+            .run(&CommandSpec::new(
+                "ip",
+                ["link", "show", "dev", self.interface.as_str()],
+            ))
+            .map(|output| output.success)
+            .unwrap_or(false)
+    }
+
+    /// Count peers with a handshake inside the activity window.
+    pub fn active_peers(&mut self, now: u64, window_secs: u64) -> Result<u64> {
+        let output = self.runner.run(&CommandSpec::new(
+            self.tools.ctl(),
+            ["show", self.interface.as_str(), "latest-handshakes"],
+        ))?;
+        if !output.success {
+            return Ok(0);
+        }
+        let cutoff = now.saturating_sub(window_secs);
+        Ok(String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter(|line| {
+                line.split_whitespace()
+                    .nth(1)
+                    .and_then(|value| value.parse::<u64>().ok())
+                    .is_some_and(|handshake| handshake > cutoff)
+            })
+            .count()
+            .try_into()
+            .unwrap_or(u64::MAX))
+    }
+
     pub fn down(&mut self, config_path: &Path) -> Result<()> {
         let config = path_arg(config_path);
         let exists = self
@@ -651,6 +685,20 @@ mod tests {
         let mut applier = WireGuardApplier::with_runner(&config, Box::new(runner)).unwrap();
         let error = applier.apply(&config).unwrap_err();
         assert!(error.to_string().contains("operation not permitted"));
+    }
+
+    #[test]
+    fn counts_peers_with_recent_handshakes() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("sheed0.conf");
+        fs::write(&config, "config").unwrap();
+        let (runner, calls) = FakeRunner::with(vec![ok(b"abc 1000\ndef 500\nghi 0\n")]);
+        let mut applier = WireGuardApplier::with_runner(&config, Box::new(runner)).unwrap();
+        assert_eq!(applier.active_peers(1_000, 180).unwrap(), 1);
+        assert_eq!(
+            calls.lock().unwrap()[0].args,
+            vec!["show", "sheed0", "latest-handshakes"]
+        );
     }
 
     #[test]

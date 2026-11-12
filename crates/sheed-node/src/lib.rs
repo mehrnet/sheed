@@ -5,11 +5,13 @@
 //! receives assignments, reports usage, and applies data-plane state.
 
 pub mod adapter;
+pub mod collectors;
 pub mod config;
 pub mod data_plane;
 pub mod executor;
 pub mod init;
 pub mod kernel;
+pub mod meter;
 pub mod metrics;
 pub mod process;
 pub mod runtime;

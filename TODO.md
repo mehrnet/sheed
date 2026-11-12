@@ -156,8 +156,9 @@ an inbound, authenticate a subscription, mark its traffic, and be updated per-us
 - [x] Add live 1s collector and node `NodeMetrics` message.
 - [x] Add master in-memory ring and WebSocket metrics stream.
 - [x] Add Postgres 1m/5m/1h rollups and retention.
+- [ ] Add per-core request counters where a core exposes them.
 - [ ] Add fleet metrics UI.
-- [ ] Add core-specific identity/health/auth-failure collectors.
+- [x] Add core-specific health, session, and auth-failure collectors.
 - [x] Add offline backfill/deduplication protocol.
 
 ## Engine verification

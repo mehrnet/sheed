@@ -15,12 +15,13 @@ use serde_json::json;
 use sheed_control::node::NodeToken;
 use sheed_control::{
     InboundSet, LogSink, NodeConfig, NodeError, NodeLogEntry, NodeMetrics, NodePolicy, NodeSession,
-    NoopMeter, ThrottleSink, run_node_forever_with_logs, unix_time_ms,
+    ThrottleSink, run_node_forever_with_logs, unix_time_ms,
 };
 use sheed_transport::{client_config, connect_tls};
 
 use crate::config::{NodeInstance, control_address};
 use crate::executor::NodeExecutor;
+use crate::meter::KernelMeter;
 
 pub async fn run(instance: NodeInstance) -> Result<()> {
     let node = instance.config.node.clone();
@@ -49,9 +50,6 @@ pub async fn run(instance: NodeInstance) -> Result<()> {
     config.software_version = format!("sheed-node/{}", env!("CARGO_PKG_VERSION"));
     let mut session = NodeSession::new(config, 0)?;
 
-    // The Xray/WireGuard meter and throttle adapter replace these two values.
-    // For now the node proves the control link and logs assignment changes.
-    let mut meter = NoopMeter;
     let log_path = instance.root.join("logs").join("node.jsonl");
     if let Some(parent) = log_path.parent() {
         std::fs::create_dir_all(parent)
@@ -59,6 +57,12 @@ pub async fn run(instance: NodeInstance) -> Result<()> {
     }
     let mut logs = LogBuffer::new(log_path);
     let executor = NodeExecutor::new(&instance, node_id)?;
+    // Usage comes from the same nftables counters that drive live metrics.
+    let mut meter = executor
+        .as_ref()
+        .and_then(NodeExecutor::meter_routes)
+        .map(KernelMeter::new)
+        .unwrap_or_else(KernelMeter::disabled);
     if let Some(executor) = &executor
         && let Some(state) = executor.last_good()
     {

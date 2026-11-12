@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
@@ -60,6 +61,7 @@ pub struct NodeExecutor {
     shaper: Option<KernelShaper>,
     metrics: Option<MetricsStore>,
     route_subscriptions: BTreeMap<u64, u64>,
+    meter_routes: Arc<Mutex<BTreeMap<u64, u64>>>,
     shape_targets: BTreeMap<u64, String>,
     shape_rates: BTreeMap<u64, u64>,
     metrics_seq: u64,
@@ -102,6 +104,7 @@ impl NodeExecutor {
             shaper,
             metrics,
             route_subscriptions: BTreeMap::new(),
+            meter_routes: Arc::new(Mutex::new(BTreeMap::new())),
             shape_targets: BTreeMap::new(),
             shape_rates: BTreeMap::new(),
             metrics_seq: 0,
@@ -111,6 +114,12 @@ impl NodeExecutor {
 
     pub fn last_good(&self) -> Option<&DesiredState> {
         self.projection.as_ref().and_then(Projection::last_good)
+    }
+
+    /// Shared fwmark-to-subscription map for kernel-derived usage metering.
+    /// `None` when this node does not manage kernel routing.
+    pub fn meter_routes(&self) -> Option<Arc<Mutex<BTreeMap<u64, u64>>>> {
+        self.router.as_ref().map(|_| self.meter_routes.clone())
     }
 
     pub fn apply_policy(&mut self, policy: &NodePolicy) -> Result<()> {
@@ -166,6 +175,9 @@ impl NodeExecutor {
                 .iter()
                 .map(|route| (route.fwmark, route.subscription_id))
                 .collect();
+            if let Ok(mut routes) = self.meter_routes.lock() {
+                *routes = self.route_subscriptions.clone();
+            }
             self.shape_targets = shape_targets(policy);
             self.shape_rates.retain(|subscription_id, _| {
                 self.route_subscriptions
@@ -258,7 +270,27 @@ impl NodeExecutor {
             })
             .collect::<Vec<_>>();
         let health = node_health();
+        let cores = self
+            .projection
+            .as_mut()
+            .and_then(|projection| projection.core_metrics(now_ms))
+            .into_iter()
+            .collect::<Vec<_>>();
         let mut samples = Vec::new();
+        for core in &cores {
+            for (metric, value) in [
+                ("running", u64::from(core.running)),
+                ("sessions", core.sessions),
+                ("auth_failures", core.auth_failures),
+            ] {
+                samples.push(MetricSample {
+                    scope: "core".into(),
+                    key: core.core.clone(),
+                    metric: metric.into(),
+                    value,
+                });
+            }
+        }
         for route in &routes {
             samples.push(MetricSample {
                 scope: "route".into(),
@@ -326,7 +358,7 @@ impl NodeExecutor {
             seq: self.metrics_seq,
             sampled_at: now_ms / 1000,
             health,
-            cores: Vec::new(),
+            cores,
             routes,
         })
     }
