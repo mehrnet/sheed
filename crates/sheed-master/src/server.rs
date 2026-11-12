@@ -24,7 +24,7 @@ use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::MissedTickBehavior;
 
-use crate::{MasterService, PeerIdentity, ServiceError, ServiceEvent};
+use crate::{LiveMetrics, MasterService, PeerIdentity, ServiceError, ServiceEvent};
 
 pub const DEFAULT_HTTP_ADDR: &str = "127.0.0.1:54330";
 pub const DEFAULT_CONTROL_ADDR: &str = "127.0.0.1:54331";
@@ -87,12 +87,18 @@ enum Command {
 pub struct ServerHandle {
     commands: mpsc::Sender<Command>,
     state: watch::Sender<LifecycleState>,
+    live: LiveMetrics,
 }
 
 impl ServerHandle {
     /// Readiness signal for the health endpoint.
     pub fn state(&self) -> watch::Receiver<LifecycleState> {
         self.state.subscribe()
+    }
+
+    /// Live per-node metrics shared with the control actor.
+    pub fn live_metrics(&self) -> LiveMetrics {
+        self.live.clone()
     }
 
     /// Begin graceful drain. The actor sends `Drain` to all nodes and exits
@@ -192,6 +198,7 @@ pub async fn spawn(
     let handle = ServerHandle {
         commands,
         state: state_tx.clone(),
+        live: service.live_metrics(),
     };
     let actor = tokio::spawn(run_actor(
         service,

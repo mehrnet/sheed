@@ -31,6 +31,7 @@ use tokio::sync::watch;
 
 use crate::actions::{self, ActionError};
 use crate::events::{ApiEvent, EventHub};
+use crate::live::{LiveMetrics, LiveSnapshot};
 use crate::metrics::Metrics;
 use crate::server::{LifecycleState, ServerHandle};
 use crate::{MasterKey, ServerError};
@@ -52,6 +53,7 @@ pub struct ApiState {
     pub server: Option<ServerHandle>,
     pub started_at: u64,
     pub events: EventHub,
+    pub live: LiveMetrics,
     pub metrics: Arc<Metrics>,
 }
 
@@ -62,6 +64,10 @@ impl ApiState {
         lifecycle: watch::Receiver<LifecycleState>,
         server: Option<ServerHandle>,
     ) -> Self {
+        let live = server
+            .as_ref()
+            .map(|server| server.live_metrics())
+            .unwrap_or_default();
         Self {
             store,
             key,
@@ -69,6 +75,7 @@ impl ApiState {
             server,
             started_at: now_secs(),
             events: EventHub::new(),
+            live,
             metrics: Arc::new(Metrics::new()),
         }
     }
@@ -256,6 +263,8 @@ pub fn router(state: ApiState) -> Router {
         .route("/api/v1/events/ticket", post(event_ticket))
         .route("/api/v1/events", get(events_socket))
         .route("/api/v1/events/poll", get(events_poll))
+        .route("/api/v1/live/metrics", get(live_metrics))
+        .route("/api/v1/live/metrics/ws", get(live_metrics_socket))
         .fallback(spa_fallback)
         .layer(middleware::from_fn(request_context))
         .with_state(state)
@@ -1153,6 +1162,54 @@ async fn event_ticket(
         ticket: state.events.ticket(),
         expires_in: 60,
     }))
+}
+
+async fn live_metrics(
+    State(state): State<ApiState>,
+    Extension(meta): Extension<RequestMeta>,
+    headers: HeaderMap,
+) -> Result<Json<LiveSnapshot>, ApiFailure> {
+    let _ = authenticate(&state, &headers, &meta).await?;
+    Ok(Json(state.live.snapshot()))
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct LiveQuery {
+    ticket: String,
+}
+
+async fn live_metrics_socket(
+    State(state): State<ApiState>,
+    Query(query): Query<LiveQuery>,
+    ws: WebSocketUpgrade,
+) -> Result<Response, ApiFailure> {
+    if !state.events.authorize(&query.ticket) {
+        return Err(ApiFailure::unauthorized());
+    }
+    Ok(ws.on_upgrade(move |socket| live_metrics_loop(state, socket)))
+}
+
+async fn live_metrics_loop(state: ApiState, mut socket: WebSocket) {
+    let mut ticker = tokio::time::interval(Duration::from_secs(1));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            _ = ticker.tick() => {
+                let snapshot = state.live.snapshot();
+                let Ok(text) = serde_json::to_string(&snapshot) else {
+                    break;
+                };
+                if socket.send(WsMessage::Text(text.into())).await.is_err() {
+                    break;
+                }
+            }
+            message = socket.recv() => match message {
+                Some(Ok(WsMessage::Close(_))) | None => break,
+                Some(Err(_)) => break,
+                Some(Ok(_)) => {}
+            },
+        }
+    }
 }
 
 #[derive(Debug, serde::Deserialize)]

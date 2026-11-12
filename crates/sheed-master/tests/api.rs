@@ -2394,3 +2394,51 @@ async fn l2tp_ipsec_and_ikev2_inbounds_are_validated(pool: sqlx::PgPool) {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
 }
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn live_metrics_endpoint_returns_node_snapshot(pool: sqlx::PgPool) {
+    let token = seed_owner(&pool).await;
+    let state = state(pool);
+    state.live.publish(
+        sheed_control::NodeMetrics {
+            node_id: sheed_id::Id::from(7u128),
+            epoch: 1,
+            boot_id: "boot-1".into(),
+            seq: 1,
+            sampled_at: 1_800_000_000,
+            health: sheed_control::NodeHealth {
+                load1_centi: 10,
+                mem_used_bytes: 20,
+                mem_total_bytes: 30,
+                process_rss_bytes: 40,
+                uptime_secs: 50,
+            },
+            cores: vec![],
+            routes: vec![sheed_control::RouteMetrics {
+                subscription_id: 42,
+                fwmark: 1000,
+                rx_bytes: 100,
+                tx_bytes: 200,
+                rx_packets: 1,
+                tx_packets: 2,
+                drops: 3,
+            }],
+        },
+        1_800_000_000,
+    );
+    let app = router(state);
+    let response = app
+        .oneshot(
+            request("GET", "/api/v1/live/metrics")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let value = body(response).await;
+    assert_eq!(value["nodes"][0]["latest"]["rx_bytes"], 100);
+    assert_eq!(value["nodes"][0]["latest"]["drops"], 3);
+    assert_eq!(value["nodes"][0]["routes"][0]["subscription_id"], 42);
+}

@@ -16,6 +16,7 @@ pub mod alerts;
 pub mod api;
 pub mod checkpoints;
 pub mod events;
+pub mod live;
 pub mod metrics;
 pub mod notifications;
 pub mod otlp;
@@ -24,6 +25,8 @@ pub mod sinks;
 pub mod telemetry;
 
 use std::collections::{BTreeMap, BTreeSet};
+
+pub use live::{LiveMetrics, LiveNode, LivePoint, LiveSnapshot};
 
 use muv::MasterKey;
 use sheed_billing::{BillingError, Package, Subscription};
@@ -109,6 +112,7 @@ pub struct MasterService {
     acks: BTreeMap<(ConnectionId, SubscriptionId), u64>,
     peers: BTreeMap<ConnectionId, PeerIdentity>,
     node_metrics: BTreeMap<NodeId, NodeMetrics>,
+    live: LiveMetrics,
     next_connection_id: ConnectionId,
     last_now: u64,
 }
@@ -136,6 +140,7 @@ impl MasterService {
             acks: BTreeMap::new(),
             peers: BTreeMap::new(),
             node_metrics: BTreeMap::new(),
+            live: LiveMetrics::new(),
             next_connection_id: 1,
             last_now: 0,
         }
@@ -211,6 +216,10 @@ impl MasterService {
         self.node_metrics.get(&node_id)
     }
 
+    pub fn live_metrics(&self) -> LiveMetrics {
+        self.live.clone()
+    }
+
     pub async fn handle(
         &mut self,
         connection_id: ConnectionId,
@@ -224,7 +233,7 @@ impl MasterService {
             Message::Heartbeat(heartbeat) => self.on_heartbeat(connection_id, heartbeat, now),
             Message::NodeLog(batch) => self.on_node_log(connection_id, batch, now).await,
             Message::NodeMetrics(metrics) => {
-                self.on_node_metrics(connection_id, *metrics)?;
+                self.on_node_metrics(connection_id, *metrics, now)?;
                 Ok(Vec::new())
             }
             Message::Error(_) => Ok(Vec::new()),
@@ -242,10 +251,12 @@ impl MasterService {
         &mut self,
         connection_id: ConnectionId,
         metrics: NodeMetrics,
+        now: u64,
     ) -> Result<(), ServiceError> {
         if self.node_connections.get(&metrics.node_id) != Some(&connection_id) {
             return Ok(());
         }
+        self.live.publish(metrics.clone(), now);
         self.node_metrics.insert(metrics.node_id, metrics);
         Ok(())
     }

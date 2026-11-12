@@ -17,7 +17,12 @@ authentication failures, and protocol-specific request counts.
 - Node sends metrics about once per second through the existing control
   connection.
 - Master retains the latest `NodeMetrics` per node in memory.
-- Master live ring buffer, WebSocket stream, and Postgres rollups are next.
+- Master keeps a ten-minute, one-second in-memory ring per node and derives
+  throughput from consecutive cumulative counters.
+- `GET /api/v1/live/metrics` returns a fleet snapshot.
+- `GET /api/v1/live/metrics/ws?ticket=...` streams the snapshot once per second.
+  Tickets come from `POST /api/v1/events/ticket`.
+- Postgres rollups and offline backfill are next.
 
 ## Pipeline
 
