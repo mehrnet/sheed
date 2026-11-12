@@ -172,7 +172,7 @@ an inbound, authenticate a subscription, mark its traffic, and be updated per-us
 - [x] Start OpenVPN with the generated config and a null TUN device.
 - [x] Start halfmt with the generated config and per-user marks.
 - [ ] Verify accel-ppp with a real L2TP config and kernel modules (binary absent here).
-- [ ] Verify strongSwan `charon`/`swanctl` with the generated configs (charon cannot init kernel-ipsec here).
+- [ ] Verify strongSwan `charon`/`swanctl` with the generated configs (CI job added; charon cannot init kernel-ipsec here).
 - [x] Exercise live kernel routing with `ip rule`/`nft` in CI (`kernel` job).
 
 ## Outbound adapters

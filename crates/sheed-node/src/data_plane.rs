@@ -3324,6 +3324,92 @@ mod tests {
     }
 
     #[test]
+    fn strongswan_loads_generated_config_when_available() {
+        let (Ok(charon), Ok(swanctl)) = (
+            std::env::var("SHEED_TEST_CHARON"),
+            std::env::var("SHEED_TEST_SWANCTL"),
+        ) else {
+            return;
+        };
+        let dir = tempdir().unwrap();
+        let mut projection = l2tp_projection(dir.path(), sheed_id::Id::from(7u128));
+        let set = InboundSet {
+            node_id: sheed_id::Id::from(7u128),
+            epoch: 1,
+            generation: 1,
+            inbounds: vec![InboundSpec {
+                id: "01L2TPIPSEC000000000000000".into(),
+                name: "l2tp-ipsec".into(),
+                protocol: "l2tp-ipsec".into(),
+                enabled: true,
+                settings: json!({
+                    "port": 1701,
+                    "gateway": "10.10.0.1",
+                    "pool": "10.10.0.2-254",
+                    "ipsec": {
+                        "server_id": "vpn.example.com",
+                        "psk": "shared-secret"
+                    }
+                })
+                .to_string(),
+                users: vec![sheed_control::InboundUser {
+                    subscription_id: 1,
+                    enabled: true,
+                    credentials: json!({
+                        "username": "alice",
+                        "password": "secret",
+                        "ip": "10.10.0.2"
+                    })
+                    .to_string(),
+                }],
+            }],
+        };
+        projection.apply_inbounds(&set).unwrap();
+        let strongswan_conf = dir.path().join("state/strongswan.conf");
+        let swanctl_conf = dir.path().join("state/swanctl.conf");
+        let log_path = dir.path().join("charon.log");
+        let log = fs::File::create(&log_path).unwrap();
+        let log_err = log.try_clone().unwrap();
+        let mut child = std::process::Command::new(charon)
+            .env("STRONGSWAN_CONF", &strongswan_conf)
+            .stdout(log)
+            .stderr(log_err)
+            .spawn()
+            .unwrap();
+
+        let mut loaded = None;
+        for _ in 0..40 {
+            if Path::new("/run/charon.vici").exists() || Path::new("/var/run/charon.vici").exists()
+            {
+                let output = std::process::Command::new(&swanctl)
+                    .args(["--load-all", "--file", swanctl_conf.to_str().unwrap()])
+                    .output()
+                    .unwrap();
+                if output.status.success() {
+                    loaded = Some(Ok(()));
+                    break;
+                }
+                loaded = Some(Err(output));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        match loaded {
+            Some(Ok(())) => {}
+            Some(Err(output)) => panic!(
+                "swanctl rejected generated config: {}\ncharon: {}",
+                String::from_utf8_lossy(&output.stderr),
+                fs::read_to_string(&log_path).unwrap_or_default()
+            ),
+            None => panic!(
+                "charon did not create a VICI socket: {}",
+                fs::read_to_string(&log_path).unwrap_or_default()
+            ),
+        }
+    }
+
+    #[test]
     fn ikev2_writes_eap_strongswan_config() {
         let dir = tempdir().unwrap();
         let mut projection = ikev2_projection(dir.path(), sheed_id::Id::from(7u128));

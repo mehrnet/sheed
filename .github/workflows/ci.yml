@@ -84,3 +84,18 @@ jobs:
           SHEED_TEST_WG_QUICK: wg-quick
           SHEED_TEST_OPENVPN: openvpn
         run: cargo test -p sheed-node --lib
+
+  strongswan:
+    name: strongSwan config load
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install strongSwan
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y strongswan strongswan-swanctl
+      - name: Load generated swanctl config into charon
+        run: |
+          sudo env "PATH=$PATH"             "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}"             "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}"             SHEED_TEST_CHARON=/usr/lib/ipsec/charon             SHEED_TEST_SWANCTL=/usr/sbin/swanctl             cargo test -p sheed-node --lib strongswan_loads_generated_config
