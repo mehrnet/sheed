@@ -22,6 +22,7 @@ use crate::kernel::{
     RouteTarget, SourceMark,
 };
 use crate::metrics::{MetricSample, MetricsStore};
+use crate::shaper::{KernelShaper, ShapeSpec, ShapeStats};
 
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(default)]
@@ -43,6 +44,7 @@ pub struct ExecutorStatus {
     pub blackholes: usize,
     pub kernel_routes: usize,
     pub kernel_sources: usize,
+    pub shaped_marks: usize,
     pub last_error: Option<String>,
 }
 
@@ -52,8 +54,11 @@ pub struct NodeExecutor {
     projection: Option<Projection>,
     router: Option<KernelRouter>,
     accounting: Option<KernelAccounting>,
+    shaper: Option<KernelShaper>,
     metrics: Option<MetricsStore>,
     route_subscriptions: BTreeMap<u64, u64>,
+    shape_targets: BTreeMap<u64, String>,
+    shape_rates: BTreeMap<u64, u64>,
     metrics_seq: u64,
     status_path: PathBuf,
 }
@@ -75,6 +80,11 @@ impl NodeExecutor {
         } else {
             None
         };
+        let shaper = if router.is_some() {
+            Some(KernelShaper::new())
+        } else {
+            None
+        };
         let metrics = if router.is_some() {
             Some(MetricsStore::open(&instance.metrics_path())?)
         } else {
@@ -86,8 +96,11 @@ impl NodeExecutor {
             projection,
             router,
             accounting,
+            shaper,
             metrics,
             route_subscriptions: BTreeMap::new(),
+            shape_targets: BTreeMap::new(),
+            shape_rates: BTreeMap::new(),
             metrics_seq: 0,
             status_path: instance.executor_status_path(),
         }))
@@ -108,6 +121,7 @@ impl NodeExecutor {
             blackholes: policy.routes.iter().filter(|route| route.blackhole).count(),
             kernel_routes: 0,
             kernel_sources: 0,
+            shaped_marks: 0,
             last_error: None,
         };
         let result = self.apply_policy_inner(policy, &mut status);
@@ -149,6 +163,20 @@ impl NodeExecutor {
                 .iter()
                 .map(|route| (route.fwmark, route.subscription_id))
                 .collect();
+            self.shape_targets = shape_targets(policy);
+            self.shape_rates.retain(|subscription_id, _| {
+                self.route_subscriptions
+                    .values()
+                    .any(|id| id == subscription_id)
+            });
+            match self.refresh_shaping() {
+                Ok(shaped) => status.shaped_marks = shaped,
+                Err(error) => {
+                    let error = format!("{error:#}");
+                    eprintln!("applying traffic shaping: {error}");
+                    status.last_error = Some(error);
+                }
+            }
         }
         Ok(())
     }
@@ -158,8 +186,53 @@ impl NodeExecutor {
         write_atomic(&self.status_path, &bytes, false)
     }
 
+    fn refresh_shaping(&mut self) -> Result<usize> {
+        let specs = self.shape_specs();
+        let count = specs.len();
+        let Some(shaper) = &mut self.shaper else {
+            return Ok(0);
+        };
+        shaper.apply(&specs).context("applying traffic shaping")?;
+        Ok(count)
+    }
+
+    fn shape_specs(&self) -> Vec<ShapeSpec> {
+        let mut specs = Vec::new();
+        for (mark, interface) in &self.shape_targets {
+            let Some(subscription_id) = self.route_subscriptions.get(mark) else {
+                continue;
+            };
+            let Some(rate_bps) = self.shape_rates.get(subscription_id).copied() else {
+                continue;
+            };
+            if rate_bps == 0 {
+                continue;
+            }
+            specs.push(ShapeSpec {
+                fwmark: *mark,
+                interface: interface.clone(),
+                rate_bps,
+                burst_bytes: burst_bytes(rate_bps),
+            });
+        }
+        specs
+    }
+
     fn sample_metrics(&mut self, now_ms: u64) -> Option<NodeMetrics> {
         let counters = self.accounting.as_mut()?.snapshot().ok()?;
+        let shape_stats: BTreeMap<u64, ShapeStats> = match self.shaper.as_mut() {
+            Some(shaper) => match shaper.stats() {
+                Ok(stats) => stats
+                    .into_iter()
+                    .map(|stats| (stats.fwmark, stats))
+                    .collect(),
+                Err(error) => {
+                    eprintln!("reading traffic shaping counters: {error:#}");
+                    BTreeMap::new()
+                }
+            },
+            None => BTreeMap::new(),
+        };
         let boot_id = self
             .metrics
             .as_ref()
@@ -169,6 +242,7 @@ impl NodeExecutor {
             .iter()
             .filter_map(|counter| {
                 let subscription_id = self.route_subscriptions.get(&counter.mark).copied()?;
+                let shaped = shape_stats.get(&counter.mark);
                 Some(RouteMetrics {
                     subscription_id,
                     fwmark: counter.mark,
@@ -176,7 +250,7 @@ impl NodeExecutor {
                     tx_bytes: counter.tx_bytes,
                     rx_packets: counter.rx_packets,
                     tx_packets: counter.tx_packets,
-                    drops: 0,
+                    drops: shaped.map(|stats| stats.drops).unwrap_or(0),
                 })
             })
             .collect::<Vec<_>>();
@@ -207,6 +281,20 @@ impl NodeExecutor {
                 metric: "tx_packets".into(),
                 value: route.tx_packets,
             });
+            samples.push(MetricSample {
+                scope: "route".into(),
+                key: route.fwmark.to_string(),
+                metric: "drops".into(),
+                value: route.drops,
+            });
+            if let Some(shaped) = shape_stats.get(&route.fwmark) {
+                samples.push(MetricSample {
+                    scope: "route".into(),
+                    key: route.fwmark.to_string(),
+                    metric: "overlimits".into(),
+                    value: shaped.overlimits,
+                });
+            }
         }
         for (metric, value) in [
             ("mem_used_bytes", health.mem_used_bytes),
@@ -246,6 +334,13 @@ impl ThrottleSink for NodeExecutor {
         if let Some(projection) = &mut self.projection {
             projection.apply(subscription_id, rate_bps, enabled);
         }
+        if self.shaper.is_some() {
+            self.shape_rates
+                .insert(subscription_id, if enabled { rate_bps } else { 0 });
+            if let Err(error) = self.refresh_shaping() {
+                eprintln!("applying traffic shaping: {error:#}");
+            }
+        }
     }
 
     fn assigned(&mut self, subscription_id: u64) {
@@ -257,6 +352,12 @@ impl ThrottleSink for NodeExecutor {
     fn unassigned(&mut self, subscription_id: u64) {
         if let Some(projection) = &mut self.projection {
             projection.unassigned(subscription_id);
+        }
+        if self.shaper.is_some()
+            && self.shape_rates.remove(&subscription_id).is_some()
+            && let Err(error) = self.refresh_shaping()
+        {
+            eprintln!("applying traffic shaping: {error:#}");
         }
     }
 
@@ -354,6 +455,39 @@ fn node_health() -> NodeHealth {
         process_rss_bytes,
         uptime_secs,
     }
+}
+
+fn shape_targets(policy: &NodePolicy) -> BTreeMap<u64, String> {
+    let devices: BTreeMap<&str, String> = policy
+        .outbounds
+        .iter()
+        .filter(|outbound| outbound.enabled && outbound.protocol != "direct")
+        .filter_map(|outbound| {
+            let settings: KernelOutboundSettings = serde_json::from_str(&outbound.settings).ok()?;
+            let device = settings.device.trim();
+            if device.is_empty() {
+                None
+            } else {
+                Some((outbound.id.as_str(), device.to_owned()))
+            }
+        })
+        .collect();
+    policy
+        .routes
+        .iter()
+        .filter(|route| !route.blackhole)
+        .filter_map(|route| {
+            devices
+                .get(route.outbound_id.as_str())
+                .map(|device| (route.fwmark, device.clone()))
+        })
+        .collect()
+}
+
+/// Burst large enough to absorb scheduler jitter: about 50ms of traffic with a
+/// 32 KiB floor.
+fn burst_bytes(rate_bps: u64) -> u64 {
+    (rate_bps / 8 / 20).max(32_000)
 }
 
 pub fn kernel_desired(policy: &NodePolicy) -> Result<KernelDesired> {
@@ -635,5 +769,24 @@ mod tests {
         let desired = kernel_desired(&next).unwrap();
         assert!(desired.routes.is_empty());
         assert!(desired.sources.is_empty());
+    }
+
+    #[test]
+    fn shaping_targets_only_devices_and_skips_blackholes() {
+        let mut next = policy();
+        next.routes[0].blackhole = true;
+        let targets = shape_targets(&next);
+        assert_eq!(targets.get(&1_000_000), None);
+        assert_eq!(targets.get(&2_000_000), None);
+        next.routes[0].blackhole = false;
+        let targets = shape_targets(&next);
+        assert_eq!(targets.get(&1_000_000).map(String::as_str), Some("wg0"));
+        assert_eq!(targets.get(&2_000_000), None);
+    }
+
+    #[test]
+    fn shaping_burst_has_a_floor() {
+        assert_eq!(burst_bytes(0), 32_000);
+        assert_eq!(burst_bytes(8_000_000), 50_000);
     }
 }

@@ -152,7 +152,7 @@ an inbound, authenticate a subscription, mark its traffic, and be updated per-us
 - [x] Add node-local SQLite rollup store with `boot_id` and upload watermark.
 - [x] Document the live/rollup/offline metrics architecture.
 - [x] Add kernel mark accounting (`nft` counters per mark).
-- [ ] Add `tc` shaping with per-mark stats.
+- [x] Add `tc` shaping with per-mark stats.
 - [x] Add live 1s collector and node `NodeMetrics` message.
 - [ ] Add master in-memory ring and WebSocket metrics stream (latest per-node snapshot exists).
 - [ ] Add Postgres 1m/5m/1h rollups and retention.

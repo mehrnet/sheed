@@ -8,10 +8,12 @@ authentication failures, and protocol-specific request counts.
 
 - SQLite rollup store on the node (`state/metrics.db`).
 - nftables per-mark accounting counters for ingress and egress.
+- `tc` police shaping per fwmark on the outbound interface, with drop and
+  overlimit counters.
 - `NodeMetrics` protocol message (protocol v9) with:
   - boot id, sequence, sampled time
   - load, memory, process RSS, uptime
-  - per-route bytes/packets
+  - per-route bytes/packets/drops
 - Node sends metrics about once per second through the existing control
   connection.
 - Master retains the latest `NodeMetrics` per node in memory.
