@@ -107,6 +107,19 @@ pub async fn serve(instance: Instance, options: ServeOptions) -> Result<()> {
     }
 
     let (handle, actor) = spawn(service).await.context("starting control actor")?;
+    if !config.control.reverse.is_empty() {
+        if let Some((cert, key, ca)) = &tls_paths {
+            crate::reverse::spawn_all(
+                handle.clone(),
+                cert.clone(),
+                key.clone(),
+                ca.clone(),
+                config.control.reverse.clone(),
+            );
+        } else {
+            eprintln!("reverse control entries ignored: control TLS is not configured");
+        }
+    }
     let api_state = ApiState::new(store, key, handle.state(), Some(handle.clone()));
     let _pid = PidGuard::create(&instance)?;
 

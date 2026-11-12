@@ -57,6 +57,11 @@ pub struct PanelSection {
     pub ca: String,
     pub cert: String,
     pub key: String,
+    /// When set, listen for panel WebSocket control connections on this
+    /// address instead of dialing `control`.
+    pub listen: String,
+    /// Bearer token the panel must present on the WebSocket handshake.
+    pub reverse_token: String,
 }
 
 impl Default for PanelSection {
@@ -67,6 +72,8 @@ impl Default for PanelSection {
             ca: "certs/ca.crt".to_owned(),
             cert: "certs/node.crt".to_owned(),
             key: "certs/node.key".to_owned(),
+            listen: String::new(),
+            reverse_token: String::new(),
         }
     }
 }

@@ -96,13 +96,37 @@ impl GeneratedCa {
         &self,
         node_id: impl core::fmt::Display,
     ) -> Result<GeneratedCert, TransportError> {
-        let mut params = CertificateParams::new(Vec::<String>::new()).map_err(cert_error)?;
-        params
-            .distinguished_name
-            .push(DnType::CommonName, format!("sheed-node-{node_id}"));
+        self.issue_node(node_id, &[])
+    }
+
+    /// Issue a node certificate that can act as both a control-protocol client
+    /// and a reverse-control TLS server.
+    ///
+    /// The certificate always carries `sheed-node-<id>` as its common name and
+    /// first SAN. Additional names (for example the node's public DNS name)
+    /// are appended so a panel can verify the node when it dials it over the
+    /// internet.
+    pub fn issue_node(
+        &self,
+        node_id: impl core::fmt::Display,
+        extra_names: &[&str],
+    ) -> Result<GeneratedCert, TransportError> {
+        let name = format!("sheed-node-{node_id}");
+        let mut san = vec![name.clone()];
+        for extra in extra_names {
+            let extra = extra.trim();
+            if !extra.is_empty() && !san.iter().any(|existing| existing == extra) {
+                san.push(extra.to_owned());
+            }
+        }
+        let mut params = CertificateParams::new(san).map_err(cert_error)?;
+        params.distinguished_name.push(DnType::CommonName, name);
         params
             .extended_key_usages
             .push(ExtendedKeyUsagePurpose::ClientAuth);
+        params
+            .extended_key_usages
+            .push(ExtendedKeyUsagePurpose::ServerAuth);
         self.issue(params)
     }
 

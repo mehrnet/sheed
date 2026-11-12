@@ -22,6 +22,8 @@ sheed-id = { path = "../sheed-id" }
 sheed-control = { path = "../sheed-control" }
 sheed-transport = { path = "../sheed-transport" }
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "time"] }
+tokio-tungstenite = "0.29"
+futures-util = "0.3"
 toml = "0.8"
 
 [dev-dependencies]

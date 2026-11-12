@@ -78,6 +78,21 @@ pub struct ControlSection {
     pub client_ca: Option<String>,
     /// Reject nodes unless their certificate and token match the store.
     pub require_node_auth: bool,
+    /// Outbound panel-to-node WebSocket control endpoints.
+    pub reverse: Vec<ReverseControl>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ReverseControl {
+    /// `wss://host:port/control`.
+    pub url: String,
+    /// SOCKS5 proxy, for example `127.0.0.1:1080`.
+    pub socks5: Option<String>,
+    /// TLS server name; matches the node certificate SAN.
+    pub server_name: String,
+    /// Bearer token the node expects on the WebSocket handshake.
+    pub token: String,
 }
 
 impl Default for ControlSection {
@@ -88,6 +103,7 @@ impl Default for ControlSection {
             tls_key: None,
             client_ca: None,
             require_node_auth: true,
+            reverse: Vec::new(),
         }
     }
 }

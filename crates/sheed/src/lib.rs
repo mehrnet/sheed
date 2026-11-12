@@ -7,6 +7,7 @@
 
 pub mod config;
 pub mod init;
+pub mod reverse;
 pub mod serve;
 pub mod service;
 

@@ -27,6 +27,11 @@ sheed-master = { path = "../sheed-master" }
 sheed-store = { path = "../sheed-store" }
 sheed-transport = { path = "../sheed-transport" }
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "sync"] }
+tokio-tungstenite = "0.29"
+tokio-socks = "0.5"
+tokio-rustls = "0.26"
+futures-util = "0.3"
+http = "1"
 toml = "0.8"
 
 [dev-dependencies]

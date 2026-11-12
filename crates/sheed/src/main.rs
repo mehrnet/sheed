@@ -139,6 +139,10 @@ enum Command {
         /// CA private key (default: this instance's certs/ca.key).
         #[arg(long, value_name = "FILE")]
         ca_key: Option<PathBuf>,
+        /// Extra DNS SAN for reverse control, for example the node's public
+        /// name. May be repeated.
+        #[arg(long = "dns-name", value_name = "NAME")]
+        dns_names: Vec<String>,
     },
 
     /// Create the owner account directly in the instance database (CLI only).
@@ -319,9 +323,10 @@ async fn run() -> Result<()> {
             output,
             ca,
             ca_key,
+            dns_names,
         } => {
             let instance = instance.require_config()?;
-            issue_node_cert(&instance, &node_id, output, ca, ca_key)?;
+            issue_node_cert(&instance, &node_id, output, ca, ca_key, &dns_names)?;
         }
         Command::Setup { username, password } => {
             let instance = instance.require_config()?;
@@ -445,6 +450,7 @@ fn issue_node_cert(
     output: Option<PathBuf>,
     ca: Option<PathBuf>,
     ca_key: Option<PathBuf>,
+    dns_names: &[String],
 ) -> Result<()> {
     let node_id = sheed_id::parse(node_id)
         .context("node id must be a machine-appointed 26-character ULID")?;
@@ -460,8 +466,9 @@ fn issue_node_cert(
         .with_context(|| format!("reading {}", key_path.display()))?;
     let ca = sheed_transport::certs::GeneratedCa::from_pem(&ca_pem, &key_pem)
         .context("loading the CA certificate/key")?;
+    let extra = dns_names.iter().map(String::as_str).collect::<Vec<&str>>();
     let cert = ca
-        .issue_client(node_id)
+        .issue_node(node_id, &extra)
         .context("issuing the node certificate")?;
 
     let output = output

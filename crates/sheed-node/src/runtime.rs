@@ -5,19 +5,32 @@
 //! usage. The actual data-plane meter and throttle sink will be replaced by
 //! Xray/WireGuard adapters; the transport and session logic are already real.
 
+use std::pin::Pin;
+use std::task::Poll;
+
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use tokio::io::ReadBuf;
+use tokio::sync::mpsc;
 
 use anyhow::{Context, Result};
+use futures_util::{SinkExt, StreamExt};
 use serde_json::json;
 use sheed_control::node::NodeToken;
 use sheed_control::{
     InboundSet, LogSink, NodeConfig, NodeError, NodeLogEntry, NodeMetrics, NodePolicy, NodeSession,
-    ThrottleSink, run_node_forever_with_logs, unix_time_ms,
+    ThrottleSink, run_node_connection_with_logs, run_node_forever_with_logs, unix_time_ms,
 };
-use sheed_transport::{client_config, connect_tls};
+use sheed_transport::{TlsAcceptor, client_config, connect_tls, server_config_no_client};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::net::TcpListener;
+use tokio::time::{Duration, timeout};
+use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::accept_hdr_async;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 
 use crate::config::{NodeInstance, control_address};
 use crate::executor::NodeExecutor;
@@ -87,6 +100,30 @@ pub async fn run(instance: NodeInstance) -> Result<()> {
     );
     let _pid = PidGuard::create(&instance)?;
 
+    if !instance.config.panel.listen.trim().is_empty() {
+        eprintln!(
+            "sheed-node {} (node {node_id}) listening for panel on {}",
+            node.name, instance.config.panel.listen
+        );
+        logs.log(
+            "info",
+            format!(
+                "node reverse control listening on {}",
+                instance.config.panel.listen
+            ),
+            json!({ "node_id": node_id.to_string(), "listen": instance.config.panel.listen }),
+        );
+        return run_reverse_listener(
+            instance,
+            node_id,
+            &mut session,
+            &mut meter,
+            &mut sink,
+            &mut logs,
+        )
+        .await;
+    }
+
     eprintln!(
         "sheed-node {} (node {node_id}) connecting to {address}",
         node.name
@@ -112,6 +149,247 @@ pub async fn run(instance: NodeInstance) -> Result<()> {
         }
     }
     Ok(())
+}
+
+// tungstenite fixes the WebSocket handshake callback error type to
+// `Response<Option<String>>`, so the large-error lint is unavoidable here.
+#[allow(clippy::result_large_err)]
+async fn run_reverse_listener(
+    instance: NodeInstance,
+    node_id: sheed_id::Id,
+    session: &mut NodeSession,
+    meter: &mut KernelMeter,
+    sink: &mut LoggingSink,
+    logs: &mut LogBuffer,
+) -> Result<()> {
+    let cert = read(&instance.cert_path(), "node certificate")?;
+    let key = read(&instance.key_path(), "node private key")?;
+    let server = server_config_no_client(&cert, &key).context("building node TLS server config")?;
+    let acceptor = TlsAcceptor::from(server);
+    let listener = TcpListener::bind(&instance.config.panel.listen)
+        .await
+        .with_context(|| format!("binding {}", instance.config.panel.listen))?;
+    let token = instance.config.panel.reverse_token.clone();
+    let (ready_tx, mut ready_rx) =
+        tokio::sync::mpsc::channel::<(std::net::SocketAddr, ChannelStream)>(8);
+    let mut shutdown = std::pin::pin!(shutdown_signal());
+    loop {
+        tokio::select! {
+            accepted = listener.accept() => {
+                let (tcp, peer) = match accepted {
+                    Ok(value) => value,
+                    Err(error) => {
+                        eprintln!("accepting panel connection: {error}");
+                        continue;
+                    }
+                };
+                let acceptor = acceptor.clone();
+                let token = token.clone();
+                let ready_tx = ready_tx.clone();
+                tokio::spawn(async move {
+                    let tls = match timeout(Duration::from_secs(10), acceptor.accept(tcp)).await {
+                        Ok(Ok(stream)) => stream,
+                        Ok(Err(error)) => {
+                            eprintln!("panel TLS handshake from {peer} failed: {error}");
+                            return;
+                        }
+                        Err(_) => {
+                            eprintln!("panel TLS handshake from {peer} timed out");
+                            return;
+                        }
+                    };
+                    let ws = accept_hdr_async(tls, move |request: &Request, response: Response| {
+                        if token.is_empty() {
+                            return Ok(response);
+                        }
+                        let presented = request
+                            .headers()
+                            .get("authorization")
+                            .and_then(|value| value.to_str().ok())
+                            .and_then(|value| value.strip_prefix("Bearer "))
+                            .unwrap_or_default();
+                        if presented == token {
+                            Ok(response)
+                        } else {
+                            Err(http_error(401, "invalid reverse control token"))
+                        }
+                    })
+                    .await;
+                    let ws = match ws {
+                        Ok(ws) => ws,
+                        Err(error) => {
+                            eprintln!("panel WebSocket handshake from {peer} failed: {error}");
+                            return;
+                        }
+                    };
+                    let _ = ready_tx.send((peer, websocket_bridge(ws))).await;
+                });
+            }
+            ready = ready_rx.recv() => {
+                let Some((peer, stream)) = ready else { break };
+                logs.log(
+                    "info",
+                    format!("panel control connected from {peer}"),
+                    json!({ "peer": peer.to_string(), "node_id": node_id.to_string() }),
+                );
+                let epoch = session.epoch().wrapping_add(1);
+                session.begin_session(epoch, unix_time_ms());
+                let result = tokio::select! {
+                    result = run_node_connection_with_logs(stream, session, meter, sink, logs) => result,
+                    _ = &mut shutdown => break,
+                };
+                if let Err(error) = result {
+                    logs.log(
+                        "warn",
+                        format!("panel control connection ended: {error}"),
+                        json!({ "node_id": node_id.to_string() }),
+                    );
+                }
+            }
+            _ = &mut shutdown => break,
+        }
+    }
+    Ok(())
+}
+
+fn http_error(status: u16, message: &str) -> ErrorResponse {
+    let body = format!("{{\"error\":\"{message}\"}}");
+    tokio_tungstenite::tungstenite::http::Response::builder()
+        .status(
+            tokio_tungstenite::tungstenite::http::StatusCode::from_u16(status)
+                .unwrap_or(tokio_tungstenite::tungstenite::http::StatusCode::BAD_REQUEST),
+        )
+        .body(Some(body))
+        .expect("static HTTP error response")
+}
+
+/// Byte stream backed by two channels.
+///
+/// Unlike `tokio::io::duplex`, dropping one direction closes it immediately:
+/// the reader observes end-of-file as soon as the writer is gone, which is what
+/// lets the control session notice a closed peer.
+struct ChannelStream {
+    inbound: mpsc::Receiver<Vec<u8>>,
+    outbound: mpsc::UnboundedSender<Vec<u8>>,
+    buffer: Vec<u8>,
+    offset: usize,
+    closed: bool,
+}
+
+impl AsyncRead for ChannelStream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        if buf.remaining() == 0 {
+            return Poll::Ready(Ok(()));
+        }
+        loop {
+            if self.offset < self.buffer.len() {
+                let remaining = &self.buffer[self.offset..];
+                let take = remaining.len().min(buf.remaining());
+                buf.put_slice(&remaining[..take]);
+                self.offset += take;
+                if self.offset == self.buffer.len() {
+                    self.buffer.clear();
+                    self.offset = 0;
+                }
+                return Poll::Ready(Ok(()));
+            }
+            if self.closed {
+                return Poll::Ready(Ok(()));
+            }
+            match self.inbound.poll_recv(cx) {
+                Poll::Ready(Some(data)) => {
+                    self.buffer = data;
+                    self.offset = 0;
+                }
+                Poll::Ready(None) => {
+                    self.closed = true;
+                    return Poll::Ready(Ok(()));
+                }
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+    }
+}
+
+impl AsyncWrite for ChannelStream {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        if buf.is_empty() {
+            return Poll::Ready(Ok(0));
+        }
+        match self.outbound.send(buf.to_vec()) {
+            Ok(()) => Poll::Ready(Ok(buf.len())),
+            Err(_) => Poll::Ready(Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))),
+        }
+    }
+
+    fn poll_flush(
+        self: Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(
+        self: Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+/// Bridge a WebSocket to a byte stream for the control protocol.
+///
+/// The socket is owned by a single task. Splitting it with
+/// `futures_util::StreamExt::split` would share a lock between the read and
+/// write halves, so a half blocked on a full pipe would starve the other and a
+/// closed peer could never be observed.
+fn websocket_bridge<S>(ws: WebSocketStream<S>) -> ChannelStream
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let (inbound_tx, inbound) = mpsc::channel::<Vec<u8>>(32);
+    let (outbound, mut outbound_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+
+    tokio::spawn(async move {
+        let mut ws = ws;
+        loop {
+            tokio::select! {
+                message = ws.next() => match message {
+                    Some(Ok(Message::Binary(data))) => {
+                        if inbound_tx.send(data.to_vec()).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                    _ => {}
+                },
+                data = outbound_rx.recv() => match data {
+                    Some(data) => {
+                        if ws.send(Message::Binary(data.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    None => break,
+                },
+            }
+        }
+    });
+
+    ChannelStream {
+        inbound,
+        outbound,
+        buffer: Vec::new(),
+        offset: 0,
+        closed: false,
+    }
 }
 
 #[derive(Clone)]

@@ -96,6 +96,20 @@ pub fn server_config(
     Ok(Arc::new(config))
 }
 
+/// Server config without client-certificate verification.
+pub fn server_config_no_client(
+    server_cert_pem: &str,
+    server_key_pem: &str,
+) -> Result<Arc<ServerConfig>, TransportError> {
+    install_provider();
+    let certs = parse_certs(server_cert_pem)?;
+    let key = parse_key(server_key_pem)?;
+    let config = ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(certs, key)?;
+    Ok(Arc::new(config))
+}
+
 /// Client config presenting `client_cert_pem`/`client_key_pem` and trusting
 /// the CA in `ca_pem`.
 pub fn client_config(
@@ -149,3 +163,37 @@ pub async fn connect_tls(
 /// Marker used by callers that accept any `AsyncRead + AsyncWrite` stream.
 pub trait TransportStream: AsyncRead + AsyncWrite + Unpin {}
 impl<T: AsyncRead + AsyncWrite + Unpin> TransportStream for T {}
+
+#[cfg(test)]
+mod tls_tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn server_without_client_auth_roundtrips() {
+        let ca = certs::GeneratedCa::generate().unwrap();
+        let server = ca.issue_server(&["node.example"]).unwrap();
+        let client = ca.issue_client("01TEST").unwrap();
+        let server_config = server_config_no_client(&server.cert_pem, &server.key_pem).unwrap();
+        let client_config = client_config(&client.cert_pem, &client.key_pem, &ca.cert_pem).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let acceptor = TlsAcceptor::from(server_config);
+        let task = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut stream = acceptor.accept(stream).await.unwrap();
+            let mut buffer = [0u8; 4];
+            stream.read_exact(&mut buffer).await.unwrap();
+            stream.write_all(&buffer).await.unwrap();
+        });
+        let mut stream = connect_tls(address, "node.example", client_config)
+            .await
+            .unwrap();
+        stream.write_all(b"ping").await.unwrap();
+        let mut buffer = [0u8; 4];
+        stream.read_exact(&mut buffer).await.unwrap();
+        assert_eq!(&buffer, b"ping");
+        task.await.unwrap();
+    }
+}

@@ -104,6 +104,15 @@ require_node_auth = true
 # tls_key = "certs/master.key"
 # client_ca = "certs/ca.crt"
 
+# Optional outbound control for a panel with no public endpoint. Each entry
+# dials a node's reverse-control listener and runs the master side of the
+# protocol over the resulting WebSocket.
+# [[control.reverse]]
+# url = "wss://node1.example.com:4443/control"
+# socks5 = "127.0.0.1:1080"      # SOCKS5h proxy, optional
+# server_name = "node1.example.com"
+# token = "reverse-control-token"
+
 [database]
 url = "postgres://sheed@127.0.0.1:5432/sheed1"
 # url_env = "SHEED_DATABASE_URL"
@@ -186,6 +195,23 @@ For production, keep `ca.key` offline and issue the master and node
 certificates separately, as described in [`security.md`](security.md). Point
 `control.tls_cert`, `control.tls_key`, and `control.client_ca` at the deployed
 files.
+
+### Reverse control
+
+A panel that is not reachable from the internet can still drive nodes: the node
+listens for a TLS WebSocket and the panel dials it.
+
+```bash
+sheed -C /srv/sheed/one node-cert --node-id 01J... \
+  --dns-name node1.example.com --output /srv/sheed/issued/node1
+```
+
+`--dns-name` adds an extra SAN so the panel can verify the node over the
+internet. The resulting certificate carries both `sheed-node-<id>` and the
+public name, and is valid for client and server authentication. Configure the
+node's `[panel] listen` and `reverse_token`, then add a `[[control.reverse]]`
+entry on the panel. The node must present the bearer token on the WebSocket
+handshake; the panel verifies the node certificate against `control.client_ca`.
 
 ---
 

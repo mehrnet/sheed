@@ -71,6 +71,9 @@ server_name = "panel.example"
 ca = "certs/ca.crt"
 cert = "certs/node.crt"
 key = "certs/node.key"
+# Reverse control: listen for the panel instead of dialing `control`.
+# listen = "127.0.0.1:15432"
+# reverse_token = "reverse-control-token"
 
 [paths]
 state = "state"
