@@ -122,10 +122,12 @@ that user's traffic; no other user's session, core process, or kernel rule is re
 - [x] Support UDP/TCP settings and username/password auth via the bundled helper.
 
 ### L2TP
-- [ ] Integrate `xl2tpd` + `pppd` + IPsec/strongSwan.
-- [ ] Generate per-subscription credentials and PPP addresses.
-- [ ] Map PPP peer IP → mark.
-- [ ] Verify kernel/nftables support for PPP interfaces.
+- [x] Integrate accel-ppp raw L2TP (own PPP, no per-session pppd).
+- [x] Generate per-subscription credentials and fixed PPP addresses.
+- [x] Map PPP peer IP → mark through the source-IP map.
+- [x] Send `SIGUSR1` for user/config reload instead of restarting all sessions.
+- [ ] Add `l2tp-ipsec` (strongSwan IKEv1) for Apple-native clients.
+- [ ] Add static accel-ppp + strongSwan build recipes and portable bundle entries.
 
 ### MTProto (`halfmt`)
 - [x] Spike halfmt config, multi-user secrets, and process control.

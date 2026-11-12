@@ -21,9 +21,9 @@ certs = "certs"
 
 [data_plane]
 # none = control-only, wireguard = WireGuard, amneziawg = AmneziaWG,
-# openvpn = OpenVPN, mtproto = halfmt MTProto, xray = VLESS inbounds. The
-# portable bundle ships every core binary; this value selects the local
-# data-plane executor for this node.
+# openvpn = OpenVPN, l2tp = accel-ppp raw L2TP, mtproto = halfmt MTProto,
+# xray = VLESS inbounds. The portable bundle ships every core binary; this
+# value selects the local data-plane executor for this node.
 kind = "wireguard"
 desired_state = "state/desired-state.json"
 wireguard_config = "state/wireguard.conf"
@@ -33,6 +33,10 @@ openvpn_ccd = "state/openvpn-ccd"
 openvpn_auth = "state/openvpn-auth.json"
 openvpn_binary = "openvpn"
 openvpn_args = ["--config"]
+l2tp_config = "state/l2tp.conf"
+l2tp_secrets = "state/l2tp-chap-secrets"
+l2tp_binary = "accel-pppd"
+l2tp_args = ["-c"]
 halfmt_config = "state/halfmt.toml"
 halfmt_binary = "halfmt"
 halfmt_args = []

@@ -96,7 +96,7 @@
         "pppd",
         "ipsec"
       ],
-      "note": "Static userland build recipe is not pinned yet; L2TP/IPsec also needs host kernel modules."
+      "note": "accel-ppp + strongSwan static/portable build recipe is not pinned yet; Apple-native L2TP also needs IKEv1 IPsec and host kernel modules."
     }
   }
 }

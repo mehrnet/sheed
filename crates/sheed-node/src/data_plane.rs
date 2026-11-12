@@ -129,6 +129,8 @@ struct ProjectionPaths {
     openvpn_config: PathBuf,
     openvpn_ccd: PathBuf,
     openvpn_auth: PathBuf,
+    l2tp_config: PathBuf,
+    l2tp_secrets: PathBuf,
     halfmt_config: PathBuf,
     xray_config: PathBuf,
     xray_workdir: PathBuf,
@@ -140,6 +142,8 @@ struct CoreCommands {
     xray_args: Vec<String>,
     openvpn_binary: String,
     openvpn_args: Vec<String>,
+    l2tp_binary: String,
+    l2tp_args: Vec<String>,
     halfmt_binary: String,
     halfmt_args: Vec<String>,
 }
@@ -154,6 +158,8 @@ pub struct Projection {
     openvpn_config_path: PathBuf,
     openvpn_ccd_path: PathBuf,
     openvpn_auth_path: PathBuf,
+    l2tp_config_path: PathBuf,
+    l2tp_secrets_path: PathBuf,
     halfmt_config_path: PathBuf,
     xray_config_path: PathBuf,
     xray_api: String,
@@ -168,6 +174,8 @@ pub struct Projection {
     last_amneziawg_config: Option<String>,
     openvpn_process: Option<ProcessSupervisor>,
     last_openvpn_signature: Option<String>,
+    l2tp_process: Option<ProcessSupervisor>,
+    last_l2tp_signature: Option<String>,
     halfmt_process: Option<ProcessSupervisor>,
     last_halfmt_signature: Option<String>,
     xray_process: Option<ProcessSupervisor>,
@@ -189,6 +197,8 @@ impl Projection {
                 openvpn_config: instance.openvpn_config_path(),
                 openvpn_ccd: instance.openvpn_ccd_path(),
                 openvpn_auth: instance.openvpn_auth_path(),
+                l2tp_config: instance.l2tp_config_path(),
+                l2tp_secrets: instance.l2tp_secrets_path(),
                 halfmt_config: instance.halfmt_config_path(),
                 xray_config: instance.xray_config_path(),
                 xray_workdir: instance.root.clone(),
@@ -199,6 +209,8 @@ impl Projection {
                 xray_args: instance.config.data_plane.xray_args.clone(),
                 openvpn_binary: instance.config.data_plane.openvpn_binary.clone(),
                 openvpn_args: instance.config.data_plane.openvpn_args.clone(),
+                l2tp_binary: instance.config.data_plane.l2tp_binary.clone(),
+                l2tp_args: instance.config.data_plane.l2tp_args.clone(),
                 halfmt_binary: instance.config.data_plane.halfmt_binary.clone(),
                 halfmt_args: instance.config.data_plane.halfmt_args.clone(),
             },
@@ -223,6 +235,8 @@ impl Projection {
             openvpn_config: openvpn_config_path,
             openvpn_ccd: openvpn_ccd_path,
             openvpn_auth: openvpn_auth_path,
+            l2tp_config: l2tp_config_path,
+            l2tp_secrets: l2tp_secrets_path,
             halfmt_config: halfmt_config_path,
             xray_config: xray_config_path,
             xray_workdir,
@@ -233,6 +247,8 @@ impl Projection {
             xray_args,
             openvpn_binary,
             openvpn_args,
+            l2tp_binary,
+            l2tp_args,
             halfmt_binary,
             halfmt_args,
         } = commands;
@@ -276,6 +292,19 @@ impl Projection {
             );
             spec.args = openvpn_args.clone();
             spec.args.push(openvpn_config_path.display().to_string());
+            spec.workdir = Some(xray_workdir.clone());
+            Some(ProcessSupervisor::new(spec))
+        } else {
+            None
+        };
+        let l2tp_process = if apply && kind == DataPlaneKind::L2tp {
+            let mut spec = ProcessSpec::new(
+                "l2tp",
+                l2tp_binary.clone(),
+                l2tp_config_path.with_file_name("l2tp.log"),
+            );
+            spec.args = l2tp_args.clone();
+            spec.args.push(l2tp_config_path.display().to_string());
             spec.workdir = Some(xray_workdir.clone());
             Some(ProcessSupervisor::new(spec))
         } else {
@@ -328,6 +357,8 @@ impl Projection {
             openvpn_config_path,
             openvpn_ccd_path,
             openvpn_auth_path,
+            l2tp_config_path,
+            l2tp_secrets_path,
             halfmt_config_path,
             xray_config_path,
             xray_api,
@@ -342,6 +373,8 @@ impl Projection {
             last_amneziawg_config: None,
             openvpn_process,
             last_openvpn_signature: None,
+            l2tp_process,
+            last_l2tp_signature: None,
             halfmt_process,
             last_halfmt_signature: None,
             xray_process,
@@ -462,6 +495,27 @@ impl Projection {
                 process.start()?;
             }
         }
+        if let Some(state) = projection.last_good.clone()
+            && kind == DataPlaneKind::L2tp
+            && projection.l2tp_process.is_some()
+        {
+            if state.inbounds_received
+                && !state
+                    .inbounds
+                    .iter()
+                    .any(|inbound| inbound.protocol == "l2tp")
+            {
+                if let Some(process) = &mut projection.l2tp_process {
+                    process.stop()?;
+                }
+                let _ = fs::remove_file(&projection.l2tp_config_path);
+                let _ = fs::remove_file(&projection.l2tp_secrets_path);
+            } else if projection.l2tp_config_path.exists()
+                && let Some(process) = &mut projection.l2tp_process
+            {
+                process.start()?;
+            }
+        }
         if kind == DataPlaneKind::Xray
             && let Some(state) = &projection.last_good
             && state.inbounds_received
@@ -570,6 +624,7 @@ impl Projection {
             DataPlaneKind::Wireguard => self.refresh_wireguard()?,
             DataPlaneKind::Amneziawg => self.refresh_amneziawg()?,
             DataPlaneKind::Openvpn => self.refresh_openvpn()?,
+            DataPlaneKind::L2tp => self.refresh_l2tp()?,
             DataPlaneKind::Mtproto => self.refresh_halfmt()?,
             DataPlaneKind::Xray => self.refresh_xray()?,
         }
@@ -713,6 +768,39 @@ impl Projection {
             }
         }
         self.last_openvpn_signature = Some(rendered.signature);
+        Ok(())
+    }
+
+    fn refresh_l2tp(&mut self) -> Result<()> {
+        let Some(set) = self.inbounds.as_ref() else {
+            return Ok(());
+        };
+        let inbound = set
+            .inbounds
+            .iter()
+            .find(|inbound| inbound.protocol == "l2tp");
+        let Some(inbound) = inbound else {
+            if let Some(process) = &mut self.l2tp_process {
+                process.stop()?;
+            }
+            let _ = fs::remove_file(&self.l2tp_config_path);
+            let _ = fs::remove_file(&self.l2tp_secrets_path);
+            self.last_l2tp_signature = None;
+            return Ok(());
+        };
+        let rendered = render_l2tp(inbound, &self.l2tp_secrets_path)?;
+        write_atomic(&self.l2tp_config_path, rendered.config.as_bytes(), false)?;
+        write_atomic(&self.l2tp_secrets_path, rendered.secrets.as_bytes(), true)?;
+        if let Some(process) = &mut self.l2tp_process {
+            if !process.is_running() {
+                process.start()?;
+            } else if self.last_l2tp_signature.as_deref() == Some(rendered.signature.as_str()) {
+                process.signal("USR1")?;
+            } else {
+                process.restart()?;
+            }
+        }
+        self.last_l2tp_signature = Some(rendered.signature);
         Ok(())
     }
 
@@ -1277,6 +1365,183 @@ fn render_halfmt(inbound: &InboundSpec) -> Result<HalfmtRendered> {
     })
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+struct L2tpSettings {
+    bind: String,
+    port: u16,
+    ifname: String,
+    min_mtu: u16,
+    mtu: u16,
+    mru: u16,
+    lcp_echo_interval: u16,
+    max_sessions: u32,
+    thread_count: u16,
+    gateway: String,
+    pool: String,
+    dns: Vec<String>,
+    extra: Vec<String>,
+}
+
+impl Default for L2tpSettings {
+    fn default() -> Self {
+        Self {
+            bind: "0.0.0.0".into(),
+            port: 1701,
+            ifname: "l2tp%d".into(),
+            min_mtu: 1280,
+            mtu: 1400,
+            mru: 1400,
+            lcp_echo_interval: 20,
+            max_sessions: 1000,
+            thread_count: 4,
+            gateway: "10.10.0.1".into(),
+            pool: "10.10.0.2-254".into(),
+            dns: vec!["1.1.1.1".into(), "8.8.8.8".into()],
+            extra: Vec::new(),
+        }
+    }
+}
+
+struct L2tpRendered {
+    config: String,
+    secrets: String,
+    signature: String,
+}
+
+fn render_l2tp(inbound: &InboundSpec, secrets_path: &Path) -> Result<L2tpRendered> {
+    let settings: L2tpSettings = serde_json::from_str(&inbound.settings)
+        .with_context(|| format!("parsing L2TP settings for inbound {}", inbound.id))?;
+    for (label, value) in [
+        ("bind", settings.bind.as_str()),
+        ("ifname", settings.ifname.as_str()),
+        ("pool", settings.pool.as_str()),
+    ] {
+        validate_no_newlines(label, value)?;
+    }
+    let gateway: std::net::Ipv4Addr = settings
+        .gateway
+        .parse()
+        .with_context(|| format!("L2TP inbound {} needs a valid gateway", inbound.id))?;
+    for dns in &settings.dns {
+        dns.parse::<std::net::IpAddr>()
+            .with_context(|| format!("L2TP DNS server {dns} is invalid"))?;
+    }
+    for line in &settings.extra {
+        validate_no_newlines("extra", line)?;
+    }
+
+    let mut secrets = String::new();
+    let mut usernames = BTreeSet::new();
+    let mut ips = BTreeSet::new();
+    for user in inbound.users.iter().filter(|user| user.enabled) {
+        let value: serde_json::Value = serde_json::from_str(&user.credentials)
+            .with_context(|| format!("parsing L2TP credentials for {}", user.subscription_id))?;
+        let username = value
+            .get("username")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .with_context(|| format!("L2TP user {} needs a username", user.subscription_id))?;
+        if username.len() > 64
+            || !username
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || "_-@.".contains(ch))
+        {
+            bail!("L2TP username {username} contains unsupported characters");
+        }
+        if !usernames.insert(username.to_owned()) {
+            bail!("L2TP repeats username {username}");
+        }
+        let password = value
+            .get("password")
+            .and_then(serde_json::Value::as_str)
+            .with_context(|| format!("L2TP user {username} needs a password"))?;
+        validate_no_newlines("password", password)?;
+        let ip = value
+            .get("ip")
+            .and_then(serde_json::Value::as_str)
+            .with_context(|| format!("L2TP user {username} needs an ip"))?;
+        let ip: std::net::Ipv4Addr = ip
+            .parse()
+            .with_context(|| format!("L2TP user {username} has an invalid ip"))?;
+        if !ips.insert(ip) {
+            bail!("L2TP repeats IP address {ip}");
+        }
+        secrets.push_str(&format!(
+            "{} * {} {}\n",
+            chap_quote(username)?,
+            chap_quote(password)?,
+            ip
+        ));
+    }
+
+    let mut out = String::from("# Generated by sheed-node. Do not edit by hand.\n");
+    out.push_str(&format!("# inbound: {}\n\n", inbound.id));
+    out.push_str("[modules]\n");
+    for module in [
+        "connlimit",
+        "chap-secrets",
+        "l2tp",
+        "auth_mschap_v2",
+        "auth_mschap_v1",
+        "auth_chap_md5",
+        "auth_pap",
+        "ippool",
+    ] {
+        out.push_str(module);
+        out.push('\n');
+    }
+    out.push_str(&format!(
+        "\n[core]\nthread-count={}\n",
+        settings.thread_count.max(1)
+    ));
+    out.push_str(&format!(
+        "\n[common]\nmax-sessions={}\n",
+        settings.max_sessions.max(1)
+    ));
+    out.push_str(&format!(
+        "\n[ppp]\nverbose=1\nmin-mtu={}\nmtu={}\nmru={}\nipv4=require\nipv6=deny\nlcp-echo-interval={}\n",
+        settings.min_mtu, settings.mtu, settings.mru, settings.lcp_echo_interval
+    ));
+    out.push_str(&format!(
+        "\n[chap-secrets]\nchap-secrets={}\ngw-ip-address={}\n",
+        openvpn_arg(&secrets_path.display().to_string())?,
+        gateway
+    ));
+    out.push_str(&format!(
+        "\n[l2tp]\nverbose=1\nbind={}\nport={}\nifname={}\n",
+        settings.bind, settings.port, settings.ifname
+    ));
+    out.push_str(&format!(
+        "\n[ip-pool]\ngw-ip-address={}\n{},name=l2tp\n",
+        gateway, settings.pool
+    ));
+    if !settings.dns.is_empty() {
+        out.push_str("\n[dns]\n");
+        for (index, dns) in settings.dns.iter().enumerate().take(2) {
+            out.push_str(&format!("dns{}= {dns}\n", index + 1));
+        }
+    }
+    for line in &settings.extra {
+        out.push_str(line);
+        out.push('\n');
+    }
+    Ok(L2tpRendered {
+        config: out,
+        secrets,
+        signature: inbound.settings.clone(),
+    })
+}
+
+fn chap_quote(value: &str) -> Result<String> {
+    validate_no_newlines("chap-secrets field", value)?;
+    Ok(format!(
+        "\"{}\"",
+        value.replace('\\', "\\\\").replace('"', "\\\"")
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1336,6 +1601,8 @@ mod tests {
                 openvpn_config: dir.join("state/openvpn.conf"),
                 openvpn_ccd: dir.join("state/openvpn-ccd"),
                 openvpn_auth: dir.join("state/openvpn-auth.json"),
+                l2tp_config: dir.join("state/l2tp.conf"),
+                l2tp_secrets: dir.join("state/l2tp-chap-secrets"),
                 halfmt_config: dir.join("state/halfmt.toml"),
                 xray_config: dir.join("state/xray.json"),
                 xray_workdir: dir.to_path_buf(),
@@ -1346,6 +1613,8 @@ mod tests {
                 xray_args: vec!["run".into(), "-c".into()],
                 openvpn_binary: "openvpn".into(),
                 openvpn_args: vec!["--config".into()],
+                l2tp_binary: "accel-pppd".into(),
+                l2tp_args: vec!["-c".into()],
                 halfmt_binary: "halfmt".into(),
                 halfmt_args: Vec::new(),
             },
@@ -1368,6 +1637,8 @@ mod tests {
                 openvpn_config: dir.path().join("state/openvpn.conf"),
                 openvpn_ccd: dir.path().join("state/openvpn-ccd"),
                 openvpn_auth: dir.path().join("state/openvpn-auth.json"),
+                l2tp_config: dir.path().join("state/l2tp.conf"),
+                l2tp_secrets: dir.path().join("state/l2tp-chap-secrets"),
                 halfmt_config: dir.path().join("state/halfmt.toml"),
                 xray_config: dir.path().join("state/xray.json"),
                 xray_workdir: dir.path().to_path_buf(),
@@ -1378,6 +1649,8 @@ mod tests {
                 xray_args: vec!["run".into(), "-c".into()],
                 openvpn_binary: "openvpn".into(),
                 openvpn_args: vec!["--config".into()],
+                l2tp_binary: "accel-pppd".into(),
+                l2tp_args: vec!["-c".into()],
                 halfmt_binary: "halfmt".into(),
                 halfmt_args: Vec::new(),
             },
@@ -1529,6 +1802,8 @@ mod tests {
                 openvpn_config: dir.join("state/openvpn.conf"),
                 openvpn_ccd: dir.join("state/openvpn-ccd"),
                 openvpn_auth: dir.join("state/openvpn-auth.json"),
+                l2tp_config: dir.join("state/l2tp.conf"),
+                l2tp_secrets: dir.join("state/l2tp-chap-secrets"),
                 halfmt_config: dir.join("state/halfmt.toml"),
                 xray_config: dir.join("state/xray.json"),
                 xray_workdir: dir.to_path_buf(),
@@ -1539,6 +1814,8 @@ mod tests {
                 xray_args: vec!["run".into(), "-c".into()],
                 openvpn_binary: "openvpn".into(),
                 openvpn_args: vec!["--config".into()],
+                l2tp_binary: "accel-pppd".into(),
+                l2tp_args: vec!["-c".into()],
                 halfmt_binary: "halfmt".into(),
                 halfmt_args: Vec::new(),
             },
@@ -1559,6 +1836,8 @@ mod tests {
                 openvpn_config: dir.join("state/openvpn.conf"),
                 openvpn_ccd: dir.join("state/openvpn-ccd"),
                 openvpn_auth: dir.join("state/openvpn-auth.json"),
+                l2tp_config: dir.join("state/l2tp.conf"),
+                l2tp_secrets: dir.join("state/l2tp-chap-secrets"),
                 halfmt_config: dir.join("state/halfmt.toml"),
                 xray_config: dir.join("state/xray.json"),
                 xray_workdir: dir.to_path_buf(),
@@ -1569,6 +1848,8 @@ mod tests {
                 xray_args: vec!["run".into(), "-c".into()],
                 openvpn_binary: "openvpn".into(),
                 openvpn_args: vec!["--config".into()],
+                l2tp_binary: "accel-pppd".into(),
+                l2tp_args: vec!["-c".into()],
                 halfmt_binary: "halfmt".into(),
                 halfmt_args: Vec::new(),
             },
@@ -1639,6 +1920,8 @@ mod tests {
                 openvpn_config: dir.join("state/openvpn.conf"),
                 openvpn_ccd: dir.join("state/openvpn-ccd"),
                 openvpn_auth: dir.join("state/openvpn-auth.json"),
+                l2tp_config: dir.join("state/l2tp.conf"),
+                l2tp_secrets: dir.join("state/l2tp-chap-secrets"),
                 halfmt_config: dir.join("state/halfmt.toml"),
                 xray_config: dir.join("state/xray.json"),
                 xray_workdir: dir.to_path_buf(),
@@ -1649,6 +1932,8 @@ mod tests {
                 xray_args: vec!["run".into(), "-c".into()],
                 openvpn_binary: "openvpn".into(),
                 openvpn_args: vec!["--config".into()],
+                l2tp_binary: "accel-pppd".into(),
+                l2tp_args: vec!["-c".into()],
                 halfmt_binary: "halfmt".into(),
                 halfmt_args: Vec::new(),
             },
@@ -1715,6 +2000,8 @@ mod tests {
                 openvpn_config: dir.join("state/openvpn.conf"),
                 openvpn_ccd: dir.join("state/openvpn-ccd"),
                 openvpn_auth: dir.join("state/openvpn-auth.json"),
+                l2tp_config: dir.join("state/l2tp.conf"),
+                l2tp_secrets: dir.join("state/l2tp-chap-secrets"),
                 halfmt_config: dir.join("state/halfmt.toml"),
                 xray_config: dir.join("state/xray.json"),
                 xray_workdir: dir.to_path_buf(),
@@ -1725,6 +2012,8 @@ mod tests {
                 xray_args: vec!["run".into(), "-c".into()],
                 openvpn_binary: "openvpn".into(),
                 openvpn_args: vec!["--config".into()],
+                l2tp_binary: "accel-pppd".into(),
+                l2tp_args: vec!["-c".into()],
                 halfmt_binary: "halfmt".into(),
                 halfmt_args: Vec::new(),
             },
@@ -1732,6 +2021,84 @@ mod tests {
         )
         .unwrap()
         .unwrap()
+    }
+
+    fn l2tp_projection(dir: &Path, node_id: sheed_id::Id) -> Projection {
+        Projection::with_paths(
+            node_id,
+            DataPlaneKind::L2tp,
+            ProjectionPaths {
+                desired_state: dir.join("state/desired-state.json"),
+                wireguard_config: dir.join("state/wireguard.conf"),
+                amneziawg_config: dir.join("state/amneziawg.conf"),
+                openvpn_config: dir.join("state/openvpn.conf"),
+                openvpn_ccd: dir.join("state/openvpn-ccd"),
+                openvpn_auth: dir.join("state/openvpn-auth.json"),
+                l2tp_config: dir.join("state/l2tp.conf"),
+                l2tp_secrets: dir.join("state/l2tp-chap-secrets"),
+                halfmt_config: dir.join("state/halfmt.toml"),
+                xray_config: dir.join("state/xray.json"),
+                xray_workdir: dir.to_path_buf(),
+            },
+            CoreCommands {
+                xray_api: "127.0.0.1:10085".into(),
+                xray_binary: "xray".into(),
+                xray_args: vec!["run".into(), "-c".into()],
+                openvpn_binary: "openvpn".into(),
+                openvpn_args: vec!["--config".into()],
+                l2tp_binary: "accel-pppd".into(),
+                l2tp_args: vec!["-c".into()],
+                halfmt_binary: "halfmt".into(),
+                halfmt_args: Vec::new(),
+            },
+            false,
+        )
+        .unwrap()
+        .unwrap()
+    }
+
+    #[test]
+    fn l2tp_inbound_writes_accel_ppp_config_and_chap_secrets() {
+        let dir = tempdir().unwrap();
+        let mut projection = l2tp_projection(dir.path(), sheed_id::Id::from(7u128));
+        let set = InboundSet {
+            node_id: sheed_id::Id::from(7u128),
+            epoch: 1,
+            generation: 1,
+            inbounds: vec![InboundSpec {
+                id: "01L2TP00000000000000000000".into(),
+                name: "l2tp-main".into(),
+                protocol: "l2tp".into(),
+                enabled: true,
+                settings: json!({
+                    "port": 1701,
+                    "gateway": "10.10.0.1",
+                    "pool": "10.10.0.2-254",
+                    "thread_count": 4
+                })
+                .to_string(),
+                users: vec![sheed_control::InboundUser {
+                    subscription_id: 1,
+                    enabled: true,
+                    credentials: json!({
+                        "username": "alice",
+                        "password": "secret",
+                        "ip": "10.10.0.2"
+                    })
+                    .to_string(),
+                }],
+            }],
+        };
+        projection.apply_inbounds(&set).unwrap();
+        let config = fs::read_to_string(dir.path().join("state/l2tp.conf")).unwrap();
+        assert!(config.contains("[l2tp]"));
+        assert!(config.contains("port=1701"));
+        assert!(config.contains("[chap-secrets]"));
+        assert!(config.contains("10.10.0.2-254,name=l2tp"));
+        let secrets = fs::read_to_string(dir.path().join("state/l2tp-chap-secrets")).unwrap();
+        assert!(secrets.contains("alice"));
+        assert!(secrets.contains("secret"));
+        assert!(secrets.contains("10.10.0.2"));
     }
 
     #[test]

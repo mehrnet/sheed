@@ -84,6 +84,7 @@ certs = "certs"
 # wireguard = render WireGuard inbounds from the panel's inbound set
 # amneziawg = render AmneziaWG inbounds with obfuscation parameters
 # openvpn   = render an OpenVPN server, auth database, and per-user CCD
+# l2tp      = render an accel-ppp raw L2TP server
 # mtproto   = render a halfmt MTProto config
 # xray      = render VLESS inbounds into an Xray config
 kind = "wireguard"
@@ -95,6 +96,10 @@ openvpn_ccd = "state/openvpn-ccd"
 openvpn_auth = "state/openvpn-auth.json"
 openvpn_binary = "openvpn"
 openvpn_args = ["--config"]
+l2tp_config = "state/l2tp.conf"
+l2tp_secrets = "state/l2tp-chap-secrets"
+l2tp_binary = "accel-pppd"
+l2tp_args = ["-c"]
 halfmt_config = "state/halfmt.toml"
 halfmt_binary = "halfmt"
 halfmt_args = []
@@ -313,6 +318,45 @@ Client certificates are not issued by the node; this adapter uses
 username/password auth with `verify-client-cert none`. Panel-side client
 config generation is a separate step.
 
+### L2TP
+
+`kind = "l2tp"` renders an accel-ppp raw L2TP server. accel-ppp has its own PPP
+implementation, so there is no `pppd` process per session.
+
+```json
+{
+  "port": 1701,
+  "bind": "0.0.0.0",
+  "gateway": "10.10.0.1",
+  "pool": "10.10.0.2-254",
+  "mtu": 1400,
+  "mru": 1400,
+  "thread_count": 4,
+  "max_sessions": 1000,
+  "dns": ["1.1.1.1", "8.8.8.8"]
+}
+```
+
+Each user supplies a username, password, and fixed tunnel IPv4:
+
+```json
+{
+  "username": "alice",
+  "password": "client-password",
+  "ip": "10.10.0.2"
+}
+```
+
+The node writes `state/l2tp.conf` and a mode-0600
+`state/l2tp-chap-secrets`. User changes rewrite the secrets file and send
+`SIGUSR1` for an accel-ppp reload; listener/settings changes restart the
+process. The assigned PPP address feeds the kernel source-IP mark map.
+
+This is raw L2TP. Apple's native client requires **L2TP over IPsec (IKEv1)**,
+which is a separate `l2tp-ipsec` inbound with strongSwan in front of accel-ppp;
+that adapter is not implemented yet. Keep raw L2TP for non-Apple/legacy clients
+and use WireGuard/AmneziaWG/OpenVPN/Xray for modern tiers.
+
 ### MTProto (halfmt)
 
 `kind = "mtproto"` renders a halfmt TOML config. Settings are the halfmt
@@ -475,6 +519,7 @@ Implemented now:
   nftables source-IP marks, rollback, scoped conntrack cleanup, and status;
 - incremental WireGuard and AmneziaWG peer updates without restarting unrelated peers;
 - OpenVPN server config, username/password auth, CCD assignment, and per-user updates;
+- accel-ppp raw L2TP config, chap-secrets, PPP address assignment, and reload;
 - halfmt MTProto config rendering and process supervision;
 - reusable core process supervisor with health checks and log files;
 - `config`/`status` reporting for the data plane and last-good generation.

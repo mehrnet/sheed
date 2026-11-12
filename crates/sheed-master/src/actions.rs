@@ -4703,7 +4703,7 @@ fn validate_inbound(
         "vless" => validate_vless(settings, users),
         "openvpn" => validate_openvpn(settings, users),
         "mtproto" => validate_mtproto(settings, users),
-        "l2tp" => Ok(()),
+        "l2tp" => validate_l2tp(settings, users),
         _ => Err(ActionError::bad_request(
             "`protocol` must be wireguard, amneziawg, vless, openvpn, l2tp, or mtproto",
         )),
@@ -4814,6 +4814,86 @@ fn validate_openvpn(settings: &Value, users: &[InboundUserInput]) -> Result<(), 
         if !has_hash && !has_password {
             return Err(ActionError::bad_request(format!(
                 "OpenVPN user {username} needs password or password_sha256"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_l2tp(settings: &Value, users: &[InboundUserInput]) -> Result<(), ActionError> {
+    if settings
+        .get("port")
+        .and_then(Value::as_u64)
+        .is_none_or(|port| !(1..=u16::MAX as u64).contains(&port))
+    {
+        return Err(ActionError::bad_request(
+            "L2TP settings need `port` between 1 and 65535",
+        ));
+    }
+    for field in ["gateway", "pool"] {
+        if settings
+            .get(field)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .is_none()
+        {
+            return Err(ActionError::bad_request(format!(
+                "L2TP settings need `{field}`"
+            )));
+        }
+    }
+    if settings
+        .get("gateway")
+        .and_then(Value::as_str)
+        .and_then(|gateway| gateway.parse::<std::net::Ipv4Addr>().ok())
+        .is_none()
+    {
+        return Err(ActionError::bad_request(
+            "L2TP settings need a valid IPv4 `gateway`",
+        ));
+    }
+    let mut usernames = std::collections::BTreeSet::new();
+    let mut ips = std::collections::BTreeSet::new();
+    for user in users {
+        let username = user
+            .credentials
+            .get("username")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                ActionError::bad_request(format!(
+                    "L2TP user {} needs a username",
+                    user.subscription_id
+                ))
+            })?;
+        if !usernames.insert(username.to_owned()) {
+            return Err(ActionError::bad_request(format!(
+                "L2TP repeats username {username}"
+            )));
+        }
+        if user
+            .credentials
+            .get("password")
+            .and_then(Value::as_str)
+            .is_none()
+        {
+            return Err(ActionError::bad_request(format!(
+                "L2TP user {username} needs a password"
+            )));
+        }
+        let ip = user
+            .credentials
+            .get("ip")
+            .and_then(Value::as_str)
+            .and_then(|ip| ip.parse::<std::net::Ipv4Addr>().ok())
+            .ok_or_else(|| {
+                ActionError::bad_request(format!("L2TP user {username} needs a valid IPv4 `ip`"))
+            })?;
+        if !ips.insert(ip) {
+            return Err(ActionError::bad_request(format!(
+                "L2TP repeats IP address {ip}"
             )));
         }
     }

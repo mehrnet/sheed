@@ -152,6 +152,32 @@ impl ProcessSupervisor {
         self.start()
     }
 
+    /// Send a signal to the running child without restarting it.
+    pub fn signal(&mut self, signal: &str) -> Result<()> {
+        let pid = match self.status() {
+            ProcessStatus {
+                running: true,
+                pid: Some(pid),
+                ..
+            } => pid,
+            _ => return Ok(()),
+        };
+        let output = Command::new("kill")
+            .arg(format!("-{signal}"))
+            .arg(pid.to_string())
+            .stdin(Stdio::null())
+            .output()
+            .with_context(|| format!("signalling {} core", self.spec.name))?;
+        if !output.status.success() {
+            bail!(
+                "signalling {} core failed: {}",
+                self.spec.name,
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        Ok(())
+    }
+
     pub fn log_path(&self) -> &Path {
         &self.spec.log_path
     }

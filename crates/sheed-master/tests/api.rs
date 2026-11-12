@@ -2239,3 +2239,68 @@ async fn mtproto_inbounds_are_validated(pool: sqlx::PgPool) {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
 }
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn l2tp_inbounds_are_validated(pool: sqlx::PgPool) {
+    let app = router(state(pool.clone()));
+    let token = seed_owner(&pool).await;
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "subscriptions.create_empty",
+        json!({"subscription_id": 1}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "nodes.provision",
+        json!({
+            "node_id": NODE_ID,
+            "token": "node-secret",
+            "cert_fingerprint": "11".repeat(32)
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "inbounds.import",
+        json!({
+            "name": "l2tp-main",
+            "protocol": "l2tp",
+            "settings": {"port": 1701, "gateway": "10.10.0.1", "pool": "10.10.0.2-254"},
+            "node_ids": [NODE_ID],
+            "users": [{
+                "subscription_id": 1,
+                "credentials": {"username": "alice", "password": "secret", "ip": "10.10.0.2"}
+            }]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["protocol"], "l2tp");
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "inbounds.import",
+        json!({
+            "name": "l2tp-broken",
+            "protocol": "l2tp",
+            "settings": {"port": 1701, "gateway": "10.10.0.1", "pool": "10.10.0.2-254"},
+            "node_ids": [NODE_ID],
+            "users": [{
+                "subscription_id": 1,
+                "credentials": {"username": "alice", "password": "secret"}
+            }]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
+}

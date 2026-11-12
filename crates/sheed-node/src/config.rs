@@ -101,6 +101,7 @@ pub enum DataPlaneKind {
     Wireguard,
     Amneziawg,
     Openvpn,
+    L2tp,
     Mtproto,
     Xray,
 }
@@ -112,6 +113,7 @@ impl DataPlaneKind {
             Self::Wireguard => "wireguard",
             Self::Amneziawg => "amneziawg",
             Self::Openvpn => "openvpn",
+            Self::L2tp => "l2tp",
             Self::Mtproto => "mtproto",
             Self::Xray => "xray",
         }
@@ -140,6 +142,14 @@ pub struct DataPlaneSection {
     pub openvpn_binary: String,
     /// Arguments before the generated config path.
     pub openvpn_args: Vec<String>,
+    /// Generated accel-ppp L2TP config path.
+    pub l2tp_config: String,
+    /// Generated accel-ppp chap-secrets path.
+    pub l2tp_secrets: String,
+    /// accel-ppp binary used when `apply = true`.
+    pub l2tp_binary: String,
+    /// Arguments before the generated config path.
+    pub l2tp_args: Vec<String>,
     /// Generated halfmt/MTProto config path.
     pub halfmt_config: String,
     /// halfmt binary used when `apply = true`.
@@ -180,6 +190,10 @@ impl Default for DataPlaneSection {
             openvpn_auth: "state/openvpn-auth.json".to_owned(),
             openvpn_binary: "openvpn".to_owned(),
             openvpn_args: vec!["--config".to_owned()],
+            l2tp_config: "state/l2tp.conf".to_owned(),
+            l2tp_secrets: "state/l2tp-chap-secrets".to_owned(),
+            l2tp_binary: "accel-pppd".to_owned(),
+            l2tp_args: vec!["-c".to_owned()],
             halfmt_config: "state/halfmt.toml".to_owned(),
             halfmt_binary: "halfmt".to_owned(),
             halfmt_args: Vec::new(),
@@ -324,6 +338,14 @@ impl NodeInstance {
 
     pub fn openvpn_auth_path(&self) -> PathBuf {
         self.path(&self.config.data_plane.openvpn_auth)
+    }
+
+    pub fn l2tp_config_path(&self) -> PathBuf {
+        self.path(&self.config.data_plane.l2tp_config)
+    }
+
+    pub fn l2tp_secrets_path(&self) -> PathBuf {
+        self.path(&self.config.data_plane.l2tp_secrets)
     }
 
     pub fn halfmt_config_path(&self) -> PathBuf {
@@ -519,6 +541,21 @@ mod tests {
         assert_eq!(parsed.node.name, "node-7");
         assert_eq!(parsed.data_plane.kind, DataPlaneKind::Wireguard);
         assert_eq!(parsed.data_plane.desired_state, "state/desired-state.json");
+    }
+
+    #[test]
+    fn l2tp_data_plane_uses_default_config_paths() {
+        let config: Config = toml::from_str(
+            r#"
+[data_plane]
+kind = "l2tp"
+"#,
+        )
+        .unwrap();
+        assert_eq!(config.data_plane.kind, DataPlaneKind::L2tp);
+        assert_eq!(config.data_plane.l2tp_config, "state/l2tp.conf");
+        assert_eq!(config.data_plane.l2tp_secrets, "state/l2tp-chap-secrets");
+        assert_eq!(config.data_plane.l2tp_binary, "accel-pppd");
     }
 
     #[test]
