@@ -12,6 +12,7 @@ pub mod init;
 pub mod kernel;
 pub mod process;
 pub mod runtime;
+pub mod strongswan;
 pub mod wireguard_apply;
 pub mod xray;
 pub mod xray_api;

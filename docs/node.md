@@ -102,6 +102,9 @@ l2tp_secrets = "state/l2tp-chap-secrets"
 l2tp_binary = "accel-pppd"
 l2tp_args = ["-c"]
 swanctl_config = "state/swanctl.conf"
+strongswan_conf = "state/strongswan.conf"
+strongswan_binary = "charon"
+swanctl_binary = "swanctl"
 halfmt_config = "state/halfmt.toml"
 halfmt_binary = "halfmt"
 halfmt_args = []
@@ -375,9 +378,10 @@ IPsec (IKEv1)**, so `protocol = "l2tp-ipsec"` adds an `ipsec` settings object:
 ```
 
 The node writes the accel-ppp config, chap-secrets, and a mode-0600
-`state/swanctl.conf` with IKEv1 transport mode. strongSwan is not started by the
-node yet; an external strongSwan service must load the swanctl file. The L2TP
-PPP address still feeds the kernel mark map.
+`state/swanctl.conf` with IKEv1 transport mode. It also writes
+`state/strongswan.conf`, starts `charon` with `STRONGSWAN_CONF`, and loads the
+swanctl file with `swanctl --load-all`. The L2TP PPP address still feeds the
+kernel mark map.
 
 ### IKEv2
 
@@ -399,9 +403,10 @@ user authentication:
 
 Users supply `username` and `password`; the node writes them into the swanctl
 `eap` secrets. The file is written to `state/swanctl.conf` with mode `0600`.
-strongSwan process supervision, certificate loading, and per-user static IP
-assignment are still pending, so IKEv2 is currently a config renderer for an
-external strongSwan service.
+The node starts `charon` and reloads the swanctl config with `swanctl
+--load-all` without restarting unrelated sessions. Certificate loading and
+per-user static IP assignment are still pending; IKEv2 currently uses a
+dynamic pool.
 
 ### MTProto (halfmt)
 
@@ -566,7 +571,7 @@ Implemented now:
 - incremental WireGuard and AmneziaWG peer updates without restarting unrelated peers;
 - OpenVPN server config, username/password auth, CCD assignment, and per-user updates;
 - accel-ppp raw L2TP config, chap-secrets, PPP address assignment, and reload;
-- L2TP/IPsec and IKEv2 swanctl config rendering for strongSwan;
+- L2TP/IPsec and IKEv2 swanctl config rendering with supervised strongSwan;
 - halfmt MTProto config rendering and process supervision;
 - reusable core process supervisor with health checks and log files;
 - `config`/`status` reporting for the data plane and last-good generation.

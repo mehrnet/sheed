@@ -154,6 +154,12 @@ pub struct DataPlaneSection {
     pub l2tp_args: Vec<String>,
     /// Generated strongSwan swanctl config path.
     pub swanctl_config: String,
+    /// Generated strongSwan daemon config path.
+    pub strongswan_conf: String,
+    /// strongSwan charon binary used when `apply = true`.
+    pub strongswan_binary: String,
+    /// swanctl binary used to load configs.
+    pub swanctl_binary: String,
     /// Generated halfmt/MTProto config path.
     pub halfmt_config: String,
     /// halfmt binary used when `apply = true`.
@@ -199,6 +205,9 @@ impl Default for DataPlaneSection {
             l2tp_binary: "accel-pppd".to_owned(),
             l2tp_args: vec!["-c".to_owned()],
             swanctl_config: "state/swanctl.conf".to_owned(),
+            strongswan_conf: "state/strongswan.conf".to_owned(),
+            strongswan_binary: "charon".to_owned(),
+            swanctl_binary: "swanctl".to_owned(),
             halfmt_config: "state/halfmt.toml".to_owned(),
             halfmt_binary: "halfmt".to_owned(),
             halfmt_args: Vec::new(),
@@ -355,6 +364,10 @@ impl NodeInstance {
 
     pub fn swanctl_config_path(&self) -> PathBuf {
         self.path(&self.config.data_plane.swanctl_config)
+    }
+
+    pub fn strongswan_config_path(&self) -> PathBuf {
+        self.path(&self.config.data_plane.strongswan_conf)
     }
 
     pub fn halfmt_config_path(&self) -> PathBuf {

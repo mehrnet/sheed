@@ -16,6 +16,7 @@ pub struct ProcessSpec {
     pub program: String,
     pub args: Vec<String>,
     pub workdir: Option<PathBuf>,
+    pub env: Vec<(String, String)>,
     pub log_path: PathBuf,
 }
 
@@ -26,6 +27,7 @@ impl ProcessSpec {
             program: program.into(),
             args: Vec::new(),
             workdir: None,
+            env: Vec::new(),
             log_path,
         }
     }
@@ -37,6 +39,11 @@ impl ProcessSpec {
 
     pub fn workdir(mut self, path: impl Into<PathBuf>) -> Self {
         self.workdir = Some(path.into());
+        self
+    }
+
+    pub fn env(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.env.push((name.into(), value.into()));
         self
     }
 }
@@ -107,6 +114,12 @@ impl ProcessSupervisor {
         let mut command = Command::new(&self.spec.program);
         command
             .args(&self.spec.args)
+            .envs(
+                self.spec
+                    .env
+                    .iter()
+                    .map(|(key, value)| (key.as_str(), value.as_str())),
+            )
             .stdin(Stdio::null())
             .stdout(Stdio::from(log))
             .stderr(Stdio::from(log_err));

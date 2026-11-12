@@ -20,6 +20,7 @@ use sheed_control::{InboundSet, InboundSpec, NodePolicy, PolicyRoute};
 
 use crate::config::{DataPlaneKind, NodeInstance};
 use crate::process::{ProcessSpec, ProcessSupervisor};
+use crate::strongswan;
 use crate::wireguard_apply::{WireGuardApplier, WireGuardTools};
 use crate::xray::{self, RenderedXray};
 use crate::xray_api::{self, XrayApi};
@@ -132,6 +133,7 @@ struct ProjectionPaths {
     l2tp_config: PathBuf,
     l2tp_secrets: PathBuf,
     swanctl_config: PathBuf,
+    strongswan_conf: PathBuf,
     halfmt_config: PathBuf,
     xray_config: PathBuf,
     xray_workdir: PathBuf,
@@ -145,6 +147,8 @@ struct CoreCommands {
     openvpn_args: Vec<String>,
     l2tp_binary: String,
     l2tp_args: Vec<String>,
+    strongswan_binary: String,
+    swanctl_binary: String,
     halfmt_binary: String,
     halfmt_args: Vec<String>,
 }
@@ -162,6 +166,7 @@ pub struct Projection {
     l2tp_config_path: PathBuf,
     l2tp_secrets_path: PathBuf,
     swanctl_config_path: PathBuf,
+    strongswan_config_path: PathBuf,
     halfmt_config_path: PathBuf,
     xray_config_path: PathBuf,
     xray_api: String,
@@ -178,6 +183,9 @@ pub struct Projection {
     last_openvpn_signature: Option<String>,
     l2tp_process: Option<ProcessSupervisor>,
     last_l2tp_signature: Option<String>,
+    strongswan_process: Option<ProcessSupervisor>,
+    swanctl_loader: Option<strongswan::Swanctl>,
+    last_swanctl: Option<String>,
     halfmt_process: Option<ProcessSupervisor>,
     last_halfmt_signature: Option<String>,
     xray_process: Option<ProcessSupervisor>,
@@ -202,6 +210,7 @@ impl Projection {
                 l2tp_config: instance.l2tp_config_path(),
                 l2tp_secrets: instance.l2tp_secrets_path(),
                 swanctl_config: instance.swanctl_config_path(),
+                strongswan_conf: instance.strongswan_config_path(),
                 halfmt_config: instance.halfmt_config_path(),
                 xray_config: instance.xray_config_path(),
                 xray_workdir: instance.root.clone(),
@@ -214,6 +223,8 @@ impl Projection {
                 openvpn_args: instance.config.data_plane.openvpn_args.clone(),
                 l2tp_binary: instance.config.data_plane.l2tp_binary.clone(),
                 l2tp_args: instance.config.data_plane.l2tp_args.clone(),
+                strongswan_binary: instance.config.data_plane.strongswan_binary.clone(),
+                swanctl_binary: instance.config.data_plane.swanctl_binary.clone(),
                 halfmt_binary: instance.config.data_plane.halfmt_binary.clone(),
                 halfmt_args: instance.config.data_plane.halfmt_args.clone(),
             },
@@ -241,6 +252,7 @@ impl Projection {
             l2tp_config: l2tp_config_path,
             l2tp_secrets: l2tp_secrets_path,
             swanctl_config: swanctl_config_path,
+            strongswan_conf: strongswan_config_path,
             halfmt_config: halfmt_config_path,
             xray_config: xray_config_path,
             xray_workdir,
@@ -253,6 +265,8 @@ impl Projection {
             openvpn_args,
             l2tp_binary,
             l2tp_args,
+            strongswan_binary,
+            swanctl_binary,
             halfmt_binary,
             halfmt_args,
         } = commands;
@@ -314,6 +328,28 @@ impl Projection {
         } else {
             None
         };
+        let strongswan_process =
+            if apply && matches!(kind, DataPlaneKind::L2tp | DataPlaneKind::Ikev2) {
+                let spec = ProcessSpec::new(
+                    "strongswan",
+                    strongswan_binary.clone(),
+                    strongswan_config_path.with_file_name("strongswan.log"),
+                )
+                .env(
+                    "STRONGSWAN_CONF",
+                    strongswan_config_path.display().to_string(),
+                )
+                .workdir(xray_workdir.clone());
+                Some(ProcessSupervisor::new(spec))
+            } else {
+                None
+            };
+        let swanctl_loader = if apply && matches!(kind, DataPlaneKind::L2tp | DataPlaneKind::Ikev2)
+        {
+            Some(strongswan::Swanctl::new(swanctl_binary.clone()))
+        } else {
+            None
+        };
         let halfmt_process = if apply && kind == DataPlaneKind::Mtproto {
             let mut spec = ProcessSpec::new(
                 "halfmt",
@@ -364,6 +400,7 @@ impl Projection {
             l2tp_config_path,
             l2tp_secrets_path,
             swanctl_config_path,
+            strongswan_config_path,
             halfmt_config_path,
             xray_config_path,
             xray_api,
@@ -380,6 +417,9 @@ impl Projection {
             last_openvpn_signature: None,
             l2tp_process,
             last_l2tp_signature: None,
+            strongswan_process,
+            swanctl_loader,
+            last_swanctl: None,
             halfmt_process,
             last_halfmt_signature: None,
             xray_process,
@@ -519,6 +559,23 @@ impl Projection {
                 && let Some(process) = &mut projection.l2tp_process
             {
                 process.start()?;
+            }
+        }
+        if matches!(kind, DataPlaneKind::L2tp | DataPlaneKind::Ikev2)
+            && apply
+            && let Some(state) = &projection.last_good
+            && state.inbounds_received
+            && state
+                .inbounds
+                .iter()
+                .any(|inbound| inbound.protocol == "l2tp-ipsec" || inbound.protocol == "ikev2")
+            && projection.swanctl_config_path.exists()
+        {
+            if let Some(process) = &mut projection.strongswan_process {
+                process.start()?;
+            }
+            if let Some(loader) = &mut projection.swanctl_loader {
+                loader.load(&projection.swanctl_config_path)?;
             }
         }
         if kind == DataPlaneKind::Xray
@@ -791,18 +848,20 @@ impl Projection {
             }
             let _ = fs::remove_file(&self.l2tp_config_path);
             let _ = fs::remove_file(&self.l2tp_secrets_path);
-            let _ = fs::remove_file(&self.swanctl_config_path);
+            self.stop_strongswan()?;
             self.last_l2tp_signature = None;
             return Ok(());
         };
-        let rendered = render_l2tp(inbound, &self.l2tp_secrets_path)?;
+        let inbound = inbound.clone();
+        let rendered = render_l2tp(&inbound, &self.l2tp_secrets_path)?;
         write_atomic(&self.l2tp_config_path, rendered.config.as_bytes(), false)?;
         write_atomic(&self.l2tp_secrets_path, rendered.secrets.as_bytes(), true)?;
         if inbound.protocol == "l2tp-ipsec" {
-            let swanctl = render_l2tp_ipsec_swanctl(inbound)?;
+            let swanctl = render_l2tp_ipsec_swanctl(&inbound)?;
             write_atomic(&self.swanctl_config_path, swanctl.as_bytes(), true)?;
-        } else if self.swanctl_config_path.exists() {
-            let _ = fs::remove_file(&self.swanctl_config_path);
+            self.apply_strongswan(&inbound, &swanctl)?;
+        } else {
+            self.stop_strongswan()?;
         }
         if let Some(process) = &mut self.l2tp_process {
             if !process.is_running() {
@@ -826,10 +885,11 @@ impl Projection {
             .iter()
             .find(|inbound| inbound.protocol == "ikev2");
         let Some(inbound) = inbound else {
-            let _ = fs::remove_file(&self.swanctl_config_path);
+            self.stop_strongswan()?;
             return Ok(());
         };
-        let swanctl = render_ikev2_swanctl(inbound)?;
+        let inbound = inbound.clone();
+        let swanctl = render_ikev2_swanctl(&inbound)?;
         if fs::read_to_string(&self.swanctl_config_path)
             .ok()
             .as_deref()
@@ -837,6 +897,33 @@ impl Projection {
         {
             write_atomic(&self.swanctl_config_path, swanctl.as_bytes(), true)?;
         }
+        self.apply_strongswan(&inbound, &swanctl)
+    }
+
+    fn apply_strongswan(&mut self, inbound: &InboundSpec, swanctl: &str) -> Result<()> {
+        let threads = strongswan_threads(inbound);
+        let conf = strongswan::render_conf(threads);
+        write_atomic(&self.strongswan_config_path, conf.as_bytes(), true)?;
+        let changed = self.last_swanctl.as_deref() != Some(swanctl);
+        if let Some(process) = &mut self.strongswan_process {
+            if !process.is_running() {
+                process.start()?;
+            }
+            if changed && let Some(loader) = &mut self.swanctl_loader {
+                loader.load(&self.swanctl_config_path)?;
+            }
+        }
+        self.last_swanctl = Some(swanctl.to_owned());
+        Ok(())
+    }
+
+    fn stop_strongswan(&mut self) -> Result<()> {
+        if let Some(process) = &mut self.strongswan_process {
+            process.stop()?;
+        }
+        let _ = fs::remove_file(&self.swanctl_config_path);
+        let _ = fs::remove_file(&self.strongswan_config_path);
+        self.last_swanctl = None;
         Ok(())
     }
 
@@ -1749,6 +1836,19 @@ fn swanctl_quote(value: &str) -> Result<String> {
     ))
 }
 
+fn strongswan_threads(inbound: &InboundSpec) -> u16 {
+    serde_json::from_str::<serde_json::Value>(&inbound.settings)
+        .ok()
+        .and_then(|settings| {
+            settings
+                .get("strongswan")
+                .and_then(|strongswan| strongswan.get("threads"))
+                .and_then(serde_json::Value::as_u64)
+        })
+        .and_then(|threads| u16::try_from(threads).ok())
+        .unwrap_or(4)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1811,6 +1911,7 @@ mod tests {
                 l2tp_config: dir.join("state/l2tp.conf"),
                 l2tp_secrets: dir.join("state/l2tp-chap-secrets"),
                 swanctl_config: dir.join("state/swanctl.conf"),
+                strongswan_conf: dir.join("state/strongswan.conf"),
                 halfmt_config: dir.join("state/halfmt.toml"),
                 xray_config: dir.join("state/xray.json"),
                 xray_workdir: dir.to_path_buf(),
@@ -1823,6 +1924,8 @@ mod tests {
                 openvpn_args: vec!["--config".into()],
                 l2tp_binary: "accel-pppd".into(),
                 l2tp_args: vec!["-c".into()],
+                strongswan_binary: "charon".into(),
+                swanctl_binary: "swanctl".into(),
                 halfmt_binary: "halfmt".into(),
                 halfmt_args: Vec::new(),
             },
@@ -1848,6 +1951,7 @@ mod tests {
                 l2tp_config: dir.path().join("state/l2tp.conf"),
                 l2tp_secrets: dir.path().join("state/l2tp-chap-secrets"),
                 swanctl_config: dir.path().join("state/swanctl.conf"),
+                strongswan_conf: dir.path().join("state/strongswan.conf"),
                 halfmt_config: dir.path().join("state/halfmt.toml"),
                 xray_config: dir.path().join("state/xray.json"),
                 xray_workdir: dir.path().to_path_buf(),
@@ -1860,6 +1964,8 @@ mod tests {
                 openvpn_args: vec!["--config".into()],
                 l2tp_binary: "accel-pppd".into(),
                 l2tp_args: vec!["-c".into()],
+                strongswan_binary: "charon".into(),
+                swanctl_binary: "swanctl".into(),
                 halfmt_binary: "halfmt".into(),
                 halfmt_args: Vec::new(),
             },
@@ -2014,6 +2120,7 @@ mod tests {
                 l2tp_config: dir.join("state/l2tp.conf"),
                 l2tp_secrets: dir.join("state/l2tp-chap-secrets"),
                 swanctl_config: dir.join("state/swanctl.conf"),
+                strongswan_conf: dir.join("state/strongswan.conf"),
                 halfmt_config: dir.join("state/halfmt.toml"),
                 xray_config: dir.join("state/xray.json"),
                 xray_workdir: dir.to_path_buf(),
@@ -2026,6 +2133,8 @@ mod tests {
                 openvpn_args: vec!["--config".into()],
                 l2tp_binary: "accel-pppd".into(),
                 l2tp_args: vec!["-c".into()],
+                strongswan_binary: "charon".into(),
+                swanctl_binary: "swanctl".into(),
                 halfmt_binary: "halfmt".into(),
                 halfmt_args: Vec::new(),
             },
@@ -2049,6 +2158,7 @@ mod tests {
                 l2tp_config: dir.join("state/l2tp.conf"),
                 l2tp_secrets: dir.join("state/l2tp-chap-secrets"),
                 swanctl_config: dir.join("state/swanctl.conf"),
+                strongswan_conf: dir.join("state/strongswan.conf"),
                 halfmt_config: dir.join("state/halfmt.toml"),
                 xray_config: dir.join("state/xray.json"),
                 xray_workdir: dir.to_path_buf(),
@@ -2061,6 +2171,8 @@ mod tests {
                 openvpn_args: vec!["--config".into()],
                 l2tp_binary: "accel-pppd".into(),
                 l2tp_args: vec!["-c".into()],
+                strongswan_binary: "charon".into(),
+                swanctl_binary: "swanctl".into(),
                 halfmt_binary: "halfmt".into(),
                 halfmt_args: Vec::new(),
             },
@@ -2134,6 +2246,7 @@ mod tests {
                 l2tp_config: dir.join("state/l2tp.conf"),
                 l2tp_secrets: dir.join("state/l2tp-chap-secrets"),
                 swanctl_config: dir.join("state/swanctl.conf"),
+                strongswan_conf: dir.join("state/strongswan.conf"),
                 halfmt_config: dir.join("state/halfmt.toml"),
                 xray_config: dir.join("state/xray.json"),
                 xray_workdir: dir.to_path_buf(),
@@ -2146,6 +2259,8 @@ mod tests {
                 openvpn_args: vec!["--config".into()],
                 l2tp_binary: "accel-pppd".into(),
                 l2tp_args: vec!["-c".into()],
+                strongswan_binary: "charon".into(),
+                swanctl_binary: "swanctl".into(),
                 halfmt_binary: "halfmt".into(),
                 halfmt_args: Vec::new(),
             },
@@ -2215,6 +2330,7 @@ mod tests {
                 l2tp_config: dir.join("state/l2tp.conf"),
                 l2tp_secrets: dir.join("state/l2tp-chap-secrets"),
                 swanctl_config: dir.join("state/swanctl.conf"),
+                strongswan_conf: dir.join("state/strongswan.conf"),
                 halfmt_config: dir.join("state/halfmt.toml"),
                 xray_config: dir.join("state/xray.json"),
                 xray_workdir: dir.to_path_buf(),
@@ -2227,6 +2343,8 @@ mod tests {
                 openvpn_args: vec!["--config".into()],
                 l2tp_binary: "accel-pppd".into(),
                 l2tp_args: vec!["-c".into()],
+                strongswan_binary: "charon".into(),
+                swanctl_binary: "swanctl".into(),
                 halfmt_binary: "halfmt".into(),
                 halfmt_args: Vec::new(),
             },
@@ -2250,6 +2368,7 @@ mod tests {
                 l2tp_config: dir.join("state/l2tp.conf"),
                 l2tp_secrets: dir.join("state/l2tp-chap-secrets"),
                 swanctl_config: dir.join("state/swanctl.conf"),
+                strongswan_conf: dir.join("state/strongswan.conf"),
                 halfmt_config: dir.join("state/halfmt.toml"),
                 xray_config: dir.join("state/xray.json"),
                 xray_workdir: dir.to_path_buf(),
@@ -2262,6 +2381,8 @@ mod tests {
                 openvpn_args: vec!["--config".into()],
                 l2tp_binary: "accel-pppd".into(),
                 l2tp_args: vec!["-c".into()],
+                strongswan_binary: "charon".into(),
+                swanctl_binary: "swanctl".into(),
                 halfmt_binary: "halfmt".into(),
                 halfmt_args: Vec::new(),
             },
@@ -2285,6 +2406,7 @@ mod tests {
                 l2tp_config: dir.join("state/l2tp.conf"),
                 l2tp_secrets: dir.join("state/l2tp-chap-secrets"),
                 swanctl_config: dir.join("state/swanctl.conf"),
+                strongswan_conf: dir.join("state/strongswan.conf"),
                 halfmt_config: dir.join("state/halfmt.toml"),
                 xray_config: dir.join("state/xray.json"),
                 xray_workdir: dir.to_path_buf(),
@@ -2297,6 +2419,8 @@ mod tests {
                 openvpn_args: vec!["--config".into()],
                 l2tp_binary: "accel-pppd".into(),
                 l2tp_args: vec!["-c".into()],
+                strongswan_binary: "charon".into(),
+                swanctl_binary: "swanctl".into(),
                 halfmt_binary: "halfmt".into(),
                 halfmt_args: Vec::new(),
             },
@@ -2348,6 +2472,8 @@ mod tests {
         assert!(swanctl.contains("version = 1"));
         assert!(swanctl.contains("mode = transport"));
         assert!(swanctl.contains("secret = \"shared-secret\""));
+        let strongswan = fs::read_to_string(dir.path().join("state/strongswan.conf")).unwrap();
+        assert!(strongswan.contains("threads = 4"));
         set.inbounds[0].protocol = "l2tp".into();
         projection.apply_inbounds(&set).unwrap();
         assert!(!dir.path().join("state/swanctl.conf").exists());
@@ -2388,6 +2514,8 @@ mod tests {
         assert!(swanctl.contains("eap-mschapv2"));
         assert!(swanctl.contains("addrs = \"10.20.0.0/24\""));
         assert!(swanctl.contains("alice"));
+        let strongswan = fs::read_to_string(dir.path().join("state/strongswan.conf")).unwrap();
+        assert!(strongswan.contains("threads = 4"));
     }
 
     #[test]
