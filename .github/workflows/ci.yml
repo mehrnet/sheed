@@ -99,3 +99,31 @@ jobs:
       - name: Load generated swanctl config into charon
         run: |
           sudo env "PATH=$PATH"             "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}"             "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}"             SHEED_TEST_CHARON=/usr/lib/ipsec/charon             SHEED_TEST_SWANCTL=/usr/sbin/swanctl             cargo test -p sheed-node --lib strongswan_loads_generated_config
+
+  accel-ppp:
+    name: accel-ppp config load
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake libpcre2-dev libssl-dev libnl-3-dev libnl-genl-3-dev
+      - name: Build accel-ppp
+        run: |
+          git init accel-ppp-src
+          git -C accel-ppp-src remote add origin https://github.com/accel-ppp/accel-ppp
+          git -C accel-ppp-src fetch --depth 1 origin f1612eaefa648a4b6d6fab3c9541647625cf3062
+          git -C accel-ppp-src checkout FETCH_HEAD
+          cmake -S accel-ppp-src -B accel-ppp-build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/accel-ppp-out"
+          cmake --build accel-ppp-build -j"$(nproc)"
+          sudo cmake --install accel-ppp-build
+      - name: Load generated accel-ppp config
+        env:
+          SHEED_TEST_ACCEL_PPPD: ${{ github.workspace }}/accel-ppp-out/sbin/accel-pppd
+          SHEED_TEST_ACCEL_CMD: ${{ github.workspace }}/accel-ppp-out/bin/accel-cmd
+        run: cargo test -p sheed-node --lib accel_ppp_accepts_generated_config

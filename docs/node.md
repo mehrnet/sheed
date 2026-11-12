@@ -673,7 +673,9 @@ scripts/verify-node-engines.sh \
   --wg-quick /usr/bin/wg-quick \
   --awg-quick /opt/sheed-node/bin/awg-quick \
   --openvpn /opt/sheed-node/bin/openvpn \
-  --halfmt /opt/sheed-node/bin/halfmt
+  --halfmt /opt/sheed-node/bin/halfmt \
+  --accel-pppd /opt/sheed-node/sbin/accel-pppd \
+  --accel-cmd /opt/sheed-node/bin/accel-cmd
 ```
 
 The checks currently cover:
@@ -683,6 +685,7 @@ The checks currently cover:
 - AmneziaWG `awg-quick strip`
 - OpenVPN config startup with a null TUN device
 - halfmt config startup on a high port, including `access.user_marks`
+- accel-ppp config/module startup and `accel-cmd show stat`
 
 Kernel routing, accounting, and shaping have a privileged harness:
 
@@ -695,8 +698,9 @@ It creates a throwaway network namespace, applies `KernelRouter`,
 and tears everything down. It needs working `nft`/`tc` netlink support and the
 netfilter/`clsact` kernel modules. CI runs it in the `kernel` job, runs the
 real Xray/WireGuard/OpenVPN engine checks in the `engines` job, and loads the
-generated swanctl config into a real `charon` in the `strongswan` job. accel-ppp
-still needs live verification with its real binary.
+generated swanctl config into a real `charon` in the `strongswan` job, and
+builds/loads accel-ppp in the `accel-ppp` job. Real L2TP sessions still need a
+host with the L2TP/PPP kernel modules.
 
 The full checklist and acceptance criteria are in
 [`../TODO.md`](../TODO.md), starting with the panel contracts and the

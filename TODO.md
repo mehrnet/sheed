@@ -171,7 +171,7 @@ an inbound, authenticate a subscription, mark its traffic, and be updated per-us
 - [x] Validate AmneziaWG config with `awg-quick strip`.
 - [x] Start OpenVPN with the generated config and a null TUN device.
 - [x] Start halfmt with the generated config and per-user marks.
-- [ ] Verify accel-ppp with a real L2TP config and kernel modules (binary absent here).
+- [x] Verify accel-ppp config/module startup in CI (`accel-ppp` job).
 - [ ] Verify strongSwan `charon`/`swanctl` with the generated configs (CI job added; charon cannot init kernel-ipsec here).
 - [x] Exercise live kernel routing with `ip rule`/`nft` in CI (`kernel` job).
 
@@ -191,7 +191,7 @@ an inbound, authenticate a subscription, mark its traffic, and be updated per-us
 - [x] CI workflow for amd64/arm64 bundles and tagged release assets.
 - [x] Bundle xray, OpenVPN, WireGuard tools/daemon, AmneziaWG tools/daemon, and halfmt.
 - [ ] Pin source-built cores to exact commits instead of branches.
-- [ ] Add a static L2TP/IPsec userland build recipe; document host kernel-module requirements.
+- [ ] Add a portable L2TP/IPsec userland build recipe; document host kernel-module requirements.
 - [ ] Optionally bundle static `ip`, `nft`, and `conntrack` utilities for fully dependency-free kernel routing.
 - [ ] Bundle signing and signed checksums.
 

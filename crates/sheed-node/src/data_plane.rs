@@ -3831,6 +3831,91 @@ mod tests {
     }
 
     #[test]
+    fn accel_ppp_accepts_generated_config_when_binary_is_available() {
+        let (Ok(daemon), Ok(cmd)) = (
+            std::env::var("SHEED_TEST_ACCEL_PPPD"),
+            std::env::var("SHEED_TEST_ACCEL_CMD"),
+        ) else {
+            return;
+        };
+        let dir = tempdir().unwrap();
+        let mut projection = l2tp_projection(dir.path(), sheed_id::Id::from(7u128));
+        let set = InboundSet {
+            node_id: sheed_id::Id::from(7u128),
+            epoch: 1,
+            generation: 1,
+            inbounds: vec![InboundSpec {
+                id: "01L2TP00000000000000000000".into(),
+                name: "l2tp-main".into(),
+                protocol: "l2tp".into(),
+                enabled: true,
+                settings: json!({
+                    "port": 1701,
+                    "gateway": "10.10.0.1",
+                    "pool": "10.10.0.2-254"
+                })
+                .to_string(),
+                users: vec![sheed_control::InboundUser {
+                    subscription_id: 1,
+                    enabled: true,
+                    credentials: json!({
+                        "username": "alice",
+                        "password": "secret",
+                        "ip": "10.10.0.2"
+                    })
+                    .to_string(),
+                }],
+            }],
+        };
+        projection.apply_inbounds(&set).unwrap();
+        let config_path = dir.path().join("state/l2tp.conf");
+        let cli_port = 22_000 + (std::process::id() % 1_000) as u16;
+        let mut config = fs::read_to_string(&config_path).unwrap();
+        config.push_str(&format!("\n[cli]\ntcp=127.0.0.1:{cli_port}\n"));
+        fs::write(&config_path, config).unwrap();
+
+        let log_path = dir.path().join("accel-pppd.log");
+        let log = fs::File::create(&log_path).unwrap();
+        let log_err = log.try_clone().unwrap();
+        let mut child = std::process::Command::new(daemon)
+            .args(["-c", config_path.to_str().unwrap()])
+            .stdout(log)
+            .stderr(log_err)
+            .spawn()
+            .unwrap();
+
+        let mut stats = None;
+        for _ in 0..50 {
+            let output = std::process::Command::new(&cmd)
+                .args([
+                    "-H",
+                    "127.0.0.1",
+                    "-p",
+                    &cli_port.to_string(),
+                    "show",
+                    "stat",
+                ])
+                .output()
+                .unwrap();
+            if output.status.success() {
+                stats = Some(String::from_utf8_lossy(&output.stdout).into_owned());
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        let stats = stats.unwrap_or_else(|| {
+            panic!(
+                "accel-pppd did not start: {}",
+                fs::read_to_string(&log_path).unwrap_or_default()
+            )
+        });
+        assert!(stats.contains("l2tp:"), "{stats}");
+        assert!(stats.contains("sessions:"), "{stats}");
+    }
+
+    #[test]
     fn halfmt_inbound_writes_toml_users() {
         let dir = tempdir().unwrap();
         let mut projection = halfmt_projection(dir.path(), sheed_id::Id::from(7u128));
