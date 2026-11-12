@@ -17,6 +17,7 @@ rand = "0.8"
 serde = { workspace = true }
 serde_json = "1"
 sha2 = "0.10"
+rusqlite = { version = "0.32", features = ["bundled"] }
 sheed-id = { path = "../sheed-id" }
 sheed-control = { path = "../sheed-control" }
 sheed-transport = { path = "../sheed-transport" }
@@ -28,4 +29,5 @@ assert_cmd = "2"
 predicates = "3"
 serde_json = "1"
 sha2 = "0.10"
+rusqlite = { version = "0.32", features = ["bundled"] }
 tempfile = "3"

@@ -10,6 +10,7 @@ pub mod data_plane;
 pub mod executor;
 pub mod init;
 pub mod kernel;
+pub mod metrics;
 pub mod process;
 pub mod runtime;
 pub mod strongswan;

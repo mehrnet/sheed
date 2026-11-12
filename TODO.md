@@ -147,6 +147,19 @@ an inbound, authenticate a subscription, mark its traffic, and be updated per-us
 
 ---
 
+## Metrics and shaping
+
+- [x] Add node-local SQLite rollup store with `boot_id` and upload watermark.
+- [x] Document the live/rollup/offline metrics architecture.
+- [ ] Add kernel mark accounting (`nft` counters per mark).
+- [ ] Add `tc` shaping with per-mark stats.
+- [ ] Add live 1s collector and node `NodeMetrics` message.
+- [ ] Add master in-memory ring and WebSocket metrics stream.
+- [ ] Add Postgres 1m/5m/1h rollups and retention.
+- [ ] Add fleet metrics UI.
+- [ ] Add core-specific identity/health/auth-failure collectors.
+- [ ] Add offline backfill/deduplication protocol.
+
 ## Engine verification
 
 - [x] Validate generated Xray config with the real Xray binary.

@@ -259,6 +259,7 @@ docs/api.md                 action-manifest API, CLI, and web shell
 docs/instances.md           installation/instance layout and multi-deployment
 docs/node.md                node binary, no-login contract, enrollment
 docs/node-bundle.md         portable offline node bundle and static cores
+docs/metrics.md             live metrics, offline rollups, and shaping
 TODO.md                     data-plane ingress/egress/routing roadmap
 ```
 
