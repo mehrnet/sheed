@@ -65,6 +65,7 @@ cancel a partially-read frame.
 | `NodeMetrics` | node → master | Live cumulative kernel counters and node health: boot id, sequence, load/memory/RSS/uptime, per-core health, and per-route bytes/packets. Sent about once per second. |
 | `MetricsBatch` | node → master | Buffered minute rollups for offline backfill. Carries the node id, boot id, and `(minute, scope, key, metric, value)` samples. Sent about every 30 seconds when completed minutes are pending. |
 | `MetricsAck` | master → node | Highest whole minute persisted from a `MetricsBatch`. The node advances its upload watermark and stops resending that minute. |
+| `NodeState` | node → master | Applied desired-state generations, the applied policy checksum, the last apply error, and the node's capabilities. Sent within a second of an apply and refreshed every 30 seconds. |
 
 `ConnectionId` is a server-local routing handle; it never appears on the wire.
 
@@ -207,6 +208,23 @@ The master's `Welcome` may override the intervals; the node clamps them.
 Throttling is advisory to the node's kernel meter. The node's `ThrottlePolicy`
 is local; different nodes may apply different rate tables to the same remaining
 bytes.
+
+### Applied-state acknowledgement
+
+`ThrottleSink::state` lets the node report what it actually applied:
+
+* `applied_policy_generation` and `applied_inbound_generation` advance only on a
+  successful apply. A failed apply leaves the last-good generation in place and
+  records `last_error`, so the panel can distinguish "online" from "converged".
+* `policy_checksum` is FNV-1a over the postcard encoding of the applied
+  `NodePolicy`. The master computes the same value when it sends the policy, and
+  `live/metrics` exposes `policy_matches` once both are known.
+* `capabilities` is static for the process: protocol version, OS, architecture,
+  kernel release, detected kernel features (`nftables`, `wireguard`, `xfrm`, …),
+  and each configured core with availability and a best-effort version string.
+
+Reports are coalesced: the sink returns `None` unless something changed or 30
+seconds have passed.
 
 ---
 

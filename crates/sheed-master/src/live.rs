@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
-use sheed_control::{NodeId, NodeMetrics};
+use sheed_control::{NodeId, NodeMetrics, NodeStateReport};
 
 /// Ten minutes of one-second samples.
 const RING_CAPACITY: usize = 600;
@@ -38,6 +38,13 @@ pub struct LiveNode {
     pub history: Vec<LivePoint>,
     pub cores: Vec<sheed_control::CoreMetrics>,
     pub routes: Vec<sheed_control::RouteMetrics>,
+    /// Last applied-state acknowledgement from the node.
+    pub state: Option<NodeStateReport>,
+    /// Generation the master last sent, when it has sent a policy.
+    pub expected_policy_generation: Option<u64>,
+    /// `Some(true)` when the node applied the generation and checksum the
+    /// master last sent. `None` until the master has sent a policy.
+    pub policy_matches: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -56,11 +63,15 @@ struct Inner {
     nodes: BTreeMap<NodeId, NodeLive>,
 }
 
+#[derive(Default)]
 struct NodeLive {
-    latest: NodeMetrics,
+    latest: Option<NodeMetrics>,
     updated_at: u64,
     point: LivePoint,
     history: VecDeque<LivePoint>,
+    state: Option<NodeStateReport>,
+    state_at: u64,
+    expected: Option<(u64, u64)>,
 }
 
 impl LiveMetrics {
@@ -73,7 +84,7 @@ impl LiveMetrics {
     pub fn publish(&self, metrics: NodeMetrics, now: u64) {
         let mut inner = self.inner.lock().expect("live metrics poisoned");
         let point = match inner.nodes.get(&metrics.node_id) {
-            Some(previous) => derive_point(previous, &metrics),
+            Some(previous) => derive_point(previous.latest.as_ref(), &metrics),
             None => {
                 let (rx_bytes, tx_bytes, drops) = totals(&metrics);
                 LivePoint {
@@ -85,16 +96,8 @@ impl LiveMetrics {
                 }
             }
         };
-        let entry = inner
-            .nodes
-            .entry(metrics.node_id)
-            .or_insert_with(|| NodeLive {
-                latest: metrics.clone(),
-                updated_at: now,
-                point: LivePoint::default(),
-                history: VecDeque::with_capacity(RING_CAPACITY),
-            });
-        entry.latest = metrics;
+        let entry = inner.nodes.entry(metrics.node_id).or_default();
+        entry.latest = Some(metrics);
         entry.updated_at = now;
         entry.point = point;
         if entry.history.len() >= RING_CAPACITY {
@@ -103,23 +106,58 @@ impl LiveMetrics {
         entry.history.push_back(point);
     }
 
+    /// Record the desired-state acknowledgement sent by a node.
+    pub fn publish_state(&self, state: NodeStateReport, now: u64) {
+        let mut inner = self.inner.lock().expect("live metrics poisoned");
+        let entry = inner.nodes.entry(state.node_id).or_default();
+        entry.state = Some(state);
+        entry.state_at = now;
+    }
+
+    /// Remember the policy generation and checksum the master last sent.
+    pub fn expect_policy(&self, node_id: NodeId, generation: u64, checksum: u64) {
+        let mut inner = self.inner.lock().expect("live metrics poisoned");
+        let entry = inner.nodes.entry(node_id).or_default();
+        entry.expected = Some((generation, checksum));
+    }
+
     pub fn snapshot(&self) -> LiveSnapshot {
         let now = now_secs();
         let inner = self.inner.lock().expect("live metrics poisoned");
         let nodes = inner
             .nodes
-            .values()
-            .map(|node| LiveNode {
-                node_id: node.latest.node_id,
-                online: now.saturating_sub(node.updated_at) <= OFFLINE_AFTER_SECS,
-                updated_at: node.updated_at,
-                boot_id: node.latest.boot_id.clone(),
-                seq: node.latest.seq,
-                health: node.latest.health.clone(),
-                latest: node.point,
-                history: node.history.iter().copied().collect(),
-                cores: node.latest.cores.clone(),
-                routes: node.latest.routes.clone(),
+            .iter()
+            .map(|(node_id, node)| {
+                let latest = node.latest.as_ref();
+                let last_seen = node.updated_at.max(node.state_at);
+                LiveNode {
+                    node_id: *node_id,
+                    online: now.saturating_sub(last_seen) <= OFFLINE_AFTER_SECS,
+                    updated_at: last_seen,
+                    boot_id: latest
+                        .map(|metrics| metrics.boot_id.clone())
+                        .unwrap_or_default(),
+                    seq: latest.map(|metrics| metrics.seq).unwrap_or(0),
+                    health: latest
+                        .map(|metrics| metrics.health.clone())
+                        .unwrap_or_default(),
+                    latest: node.point,
+                    history: node.history.iter().copied().collect(),
+                    cores: latest
+                        .map(|metrics| metrics.cores.clone())
+                        .unwrap_or_default(),
+                    routes: latest
+                        .map(|metrics| metrics.routes.clone())
+                        .unwrap_or_default(),
+                    state: node.state.clone(),
+                    expected_policy_generation: node.expected.map(|(generation, _)| generation),
+                    policy_matches: node.expected.map(|(generation, checksum)| {
+                        node.state.as_ref().is_some_and(|state| {
+                            state.applied_policy_generation == generation
+                                && state.policy_checksum == checksum
+                        })
+                    }),
+                }
             })
             .collect();
         LiveSnapshot {
@@ -144,10 +182,19 @@ impl LiveMetrics {
     }
 }
 
-fn derive_point(previous: &NodeLive, metrics: &NodeMetrics) -> LivePoint {
+fn derive_point(previous: Option<&NodeMetrics>, metrics: &NodeMetrics) -> LivePoint {
     let (rx_bytes, tx_bytes, drops) = totals(metrics);
     let at = metrics.sampled_at;
-    if previous.latest.boot_id != metrics.boot_id || at <= previous.point.at {
+    let Some(previous_metrics) = previous else {
+        return LivePoint {
+            at,
+            rx_bytes,
+            tx_bytes,
+            drops,
+            ..LivePoint::default()
+        };
+    };
+    if previous_metrics.boot_id != metrics.boot_id {
         return LivePoint {
             at,
             rx_bytes,
@@ -156,8 +203,17 @@ fn derive_point(previous: &NodeLive, metrics: &NodeMetrics) -> LivePoint {
             ..LivePoint::default()
         };
     }
-    let elapsed = at - previous.point.at;
-    let previous_totals = totals(&previous.latest);
+    let elapsed = at.saturating_sub(previous_metrics.sampled_at);
+    if elapsed == 0 {
+        return LivePoint {
+            at,
+            rx_bytes,
+            tx_bytes,
+            drops,
+            ..LivePoint::default()
+        };
+    }
+    let previous_totals = totals(previous_metrics);
     LivePoint {
         at,
         rx_bps: rx_bytes.saturating_sub(previous_totals.0) / elapsed,
@@ -218,6 +274,52 @@ mod tests {
                 drops,
             }],
         }
+    }
+
+    fn state(generation: u64, checksum: u64) -> NodeStateReport {
+        NodeStateReport {
+            node_id: sheed_id::Id::from(7u128),
+            epoch: 1,
+            sampled_at: 100,
+            applied_policy_generation: generation,
+            applied_inbound_generation: 0,
+            policy_checksum: checksum,
+            last_error: None,
+            capabilities: sheed_control::NodeCapabilities::default(),
+        }
+    }
+
+    #[test]
+    fn applied_state_drives_convergence() {
+        let live = LiveMetrics::new();
+        live.expect_policy(sheed_id::Id::from(7u128), 5, 0xabc);
+        live.publish_state(state(5, 0xabc), 100);
+        let node = live.node(sheed_id::Id::from(7u128)).unwrap();
+        assert_eq!(node.expected_policy_generation, Some(5));
+        assert_eq!(node.policy_matches, Some(true));
+
+        live.publish_state(state(4, 0xabc), 101);
+        assert_eq!(
+            live.node(sheed_id::Id::from(7u128)).unwrap().policy_matches,
+            Some(false)
+        );
+        live.publish_state(state(5, 0xdef), 102);
+        assert_eq!(
+            live.node(sheed_id::Id::from(7u128)).unwrap().policy_matches,
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn state_only_node_is_visible_and_online() {
+        let live = LiveMetrics::new();
+        let now = now_secs();
+        live.publish_state(state(1, 0), now);
+        let node = live.node(sheed_id::Id::from(7u128)).expect("node");
+        assert!(node.online);
+        assert_eq!(node.seq, 0);
+        assert_eq!(node.state.unwrap().applied_policy_generation, 1);
+        assert_eq!(node.policy_matches, None);
     }
 
     #[test]

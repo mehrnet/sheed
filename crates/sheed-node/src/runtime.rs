@@ -35,6 +35,7 @@ use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, 
 use crate::config::{NodeInstance, control_address};
 use crate::executor::NodeExecutor;
 use crate::meter::KernelMeter;
+use crate::state::{NodeStateTracker, detect};
 
 pub async fn run(instance: NodeInstance) -> Result<()> {
     let node = instance.config.node.clone();
@@ -92,7 +93,8 @@ pub async fn run(instance: NodeInstance) -> Result<()> {
             }),
         );
     }
-    let mut sink = LoggingSink::new(logs.clone(), executor);
+    let state = NodeStateTracker::new(node_id, detect(&instance));
+    let mut sink = LoggingSink::new(logs.clone(), executor, state);
     logs.log(
         "info",
         format!("node runtime starting for {}", node.name),
@@ -555,14 +557,16 @@ struct LoggingSink {
     last: BTreeMap<u64, (u64, bool)>,
     logs: LogBuffer,
     executor: Option<NodeExecutor>,
+    state: NodeStateTracker,
 }
 
 impl LoggingSink {
-    fn new(logs: LogBuffer, executor: Option<NodeExecutor>) -> Self {
+    fn new(logs: LogBuffer, executor: Option<NodeExecutor>, state: NodeStateTracker) -> Self {
         Self {
             last: BTreeMap::new(),
             logs,
             executor,
+            state,
         }
     }
 }
@@ -629,22 +633,26 @@ impl ThrottleSink for LoggingSink {
                 "blackholed": policy.routes.iter().filter(|route| route.blackhole).count(),
             }),
         );
+        let mut failure = None;
         if let Some(executor) = &mut self.executor
             && let Err(error) = executor.apply_policy(policy)
         {
+            let message = format!("{error:#}");
             self.logs.log(
                 "error",
                 format!(
-                    "applying node policy generation {}: {error:#}",
+                    "applying node policy generation {}: {message}",
                     policy.generation
                 ),
                 json!({ "generation": policy.generation }),
             );
             eprintln!(
-                "applying node policy generation {}: {error:#}",
+                "applying node policy generation {}: {message}",
                 policy.generation
             );
+            failure = Some(message);
         }
+        self.state.policy_applied(policy, failure);
     }
 
     fn inbounds(&mut self, set: &InboundSet) {
@@ -668,6 +676,11 @@ impl ThrottleSink for LoggingSink {
         if let Some(executor) = &mut self.executor {
             executor.inbounds(set);
         }
+        self.state.inbounds_applied(set);
+    }
+
+    fn state(&mut self, now_ms: u64) -> Option<sheed_control::NodeStateReport> {
+        self.state.report(now_ms)
     }
 
     fn metrics(&mut self, now_ms: u64) -> Option<NodeMetrics> {

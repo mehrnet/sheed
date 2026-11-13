@@ -47,10 +47,10 @@ a deterministic route plan (marks, outbounds, blackhole state) for each assigned
   - [x] subscription routes and selected outbound
   - [x] blackhole/quota state
   - [x] policy generation
-  - [ ] policy checksum
+  - [x] policy checksum
 - [x] Send policy replay after `AssignmentsComplete` and on every node sync.
-- [ ] Add node capability reporting (installed cores, versions, kernel features).
-- [ ] Add desired-state acknowledgement: applied generation, per-core health, last error.
+- [x] Add node capability reporting (installed cores, versions, kernel features).
+- [x] Add desired-state acknowledgement: applied generation, per-core health, last error.
 - [ ] Keep last-good policy on disk, redacted where credentials are not required for replay.
 - [x] Protocol roundtrip, size-limit, and dispatch tests.
 

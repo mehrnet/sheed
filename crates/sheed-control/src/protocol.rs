@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 /// Current protocol version. Bump this whenever the message schema changes
 /// incompatibly.
-pub const PROTOCOL_VERSION: u16 = 12;
+pub const PROTOCOL_VERSION: u16 = 13;
 
 /// Hard upper bound on one encoded frame.
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
@@ -60,6 +60,12 @@ pub const MAX_ROUTE_METRICS: usize = 65_536;
 
 /// Hard upper bound on core metric entries in one node metrics message.
 pub const MAX_CORE_METRICS: usize = 64;
+
+/// Hard upper bound on core capability entries in one node state message.
+pub const MAX_CORE_CAPABILITIES: usize = 64;
+
+/// Hard upper bound on kernel feature entries in one node state message.
+pub const MAX_NODE_FEATURES: usize = 64;
 
 /// Hard upper bound on rollup samples in one backfill batch.
 pub const MAX_METRICS_BATCH: usize = 4096;
@@ -105,6 +111,11 @@ pub enum Message {
     MetricsBatch(Box<MetricsBatch>),
     /// Master acknowledgement of uploaded rollups.
     MetricsAck(MetricsAck),
+    /// The desired-state generation this node has applied, its last error, and
+    /// the capabilities it can offer.
+    ///
+    /// Appended at the end so existing variant indices remain stable.
+    NodeState(Box<NodeStateReport>),
 }
 
 /// Desired data-plane state for one node. `settings` and `credentials` are
@@ -144,7 +155,7 @@ pub struct MetricsAck {
     pub through_minute: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NodeHealth {
     pub load1_centi: u32,
     pub mem_used_bytes: u64,
@@ -176,6 +187,64 @@ pub struct RouteMetrics {
     pub rx_packets: u64,
     pub tx_packets: u64,
     pub drops: u64,
+}
+
+/// Acknowledgement of the desired state a node has applied.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeStateReport {
+    pub node_id: NodeId,
+    pub epoch: SessionEpoch,
+    pub sampled_at: u64,
+    /// Highest policy generation fully applied on the node.
+    pub applied_policy_generation: u64,
+    /// Highest inbound-set generation fully applied on the node.
+    pub applied_inbound_generation: u64,
+    /// [`policy_checksum`] of the applied policy, or 0 when none was applied.
+    pub policy_checksum: u64,
+    /// Last apply failure, cleared by the next successful apply.
+    pub last_error: Option<String>,
+    pub capabilities: NodeCapabilities,
+}
+
+/// What a node can run. Static for the lifetime of the process.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeCapabilities {
+    pub protocol_version: u16,
+    pub os: String,
+    pub arch: String,
+    pub kernel_release: String,
+    /// Kernel features the node detected, for example `nftables`, `wireguard`.
+    pub features: Vec<String>,
+    pub cores: Vec<CoreCapability>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoreCapability {
+    pub core: String,
+    pub available: bool,
+    /// Best-effort version string from the core binary.
+    pub version: Option<String>,
+}
+
+/// Stable 64-bit fingerprint of a policy's wire encoding.
+///
+/// FNV-1a over the postcard bytes: deterministic across processes and releases,
+/// unlike `DefaultHasher`. Both sides compute it from the same value so a node
+/// can prove which policy it applied.
+pub fn policy_checksum(policy: &NodePolicy) -> u64 {
+    match postcard::to_allocvec(policy) {
+        Ok(bytes) => fnv1a(&bytes),
+        Err(_) => 0,
+    }
+}
+
+fn fnv1a(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -525,6 +594,31 @@ impl Message {
             {
                 Err(ProtocolError::InvalidMessage("node metrics too large"))
             }
+            Message::NodeState(state)
+                if state.capabilities.cores.len() > MAX_CORE_CAPABILITIES
+                    || state.capabilities.features.len() > MAX_NODE_FEATURES
+                    || state
+                        .last_error
+                        .as_ref()
+                        .is_some_and(|error| error.len() > MAX_STRING_BYTES)
+                    || state.capabilities.os.len() > MAX_STRING_BYTES
+                    || state.capabilities.arch.len() > MAX_STRING_BYTES
+                    || state.capabilities.kernel_release.len() > MAX_STRING_BYTES
+                    || state.capabilities.cores.iter().any(|core| {
+                        core.core.len() > MAX_STRING_BYTES
+                            || core
+                                .version
+                                .as_ref()
+                                .is_some_and(|version| version.len() > MAX_STRING_BYTES)
+                    })
+                    || state
+                        .capabilities
+                        .features
+                        .iter()
+                        .any(|feature| feature.len() > MAX_STRING_BYTES) =>
+            {
+                Err(ProtocolError::InvalidMessage("node state too large"))
+            }
             Message::MetricsBatch(batch)
                 if batch.boot_id.len() > MAX_STRING_BYTES
                     || batch.samples.len() > MAX_METRICS_BATCH
@@ -610,6 +704,56 @@ mod tests {
             enabled: true,
             request_id: None,
         })
+    }
+
+    #[test]
+    fn node_state_rejects_oversized_capabilities() {
+        let mut state = NodeStateReport {
+            node_id: sheed_id::Id::from(7u128),
+            epoch: 11,
+            sampled_at: 0,
+            applied_policy_generation: 0,
+            applied_inbound_generation: 0,
+            policy_checksum: 0,
+            last_error: None,
+            capabilities: NodeCapabilities {
+                protocol_version: PROTOCOL_VERSION,
+                os: "linux".into(),
+                arch: "x86_64".into(),
+                kernel_release: "6.8.0".into(),
+                features: vec!["x".into(); MAX_NODE_FEATURES + 1],
+                cores: vec![],
+            },
+        };
+        assert!(
+            Message::NodeState(Box::new(state.clone()))
+                .validate()
+                .is_err()
+        );
+        state.capabilities.features.clear();
+        assert!(
+            Message::NodeState(Box::new(state.clone()))
+                .validate()
+                .is_ok()
+        );
+        state.last_error = Some("e".repeat(MAX_STRING_BYTES + 1));
+        assert!(Message::NodeState(Box::new(state)).validate().is_err());
+    }
+
+    #[test]
+    fn policy_checksum_is_deterministic() {
+        let policy = NodePolicy {
+            node_id: sheed_id::Id::from(7u128),
+            epoch: 11,
+            generation: 4,
+            inbounds: vec![],
+            outbounds: vec![],
+            routes: vec![],
+        };
+        assert_eq!(policy_checksum(&policy), policy_checksum(&policy.clone()));
+        let mut changed = policy.clone();
+        changed.generation = 5;
+        assert_ne!(policy_checksum(&policy), policy_checksum(&changed));
     }
 
     #[test]
@@ -749,6 +893,27 @@ mod tests {
                     tx_packets: 2,
                     drops: 0,
                 }],
+            })),
+            Message::NodeState(Box::new(NodeStateReport {
+                node_id: sheed_id::Id::from(7u128),
+                epoch: 11,
+                sampled_at: 1_800_000_000,
+                applied_policy_generation: 4,
+                applied_inbound_generation: 3,
+                policy_checksum: 0x1234_5678_9abc_def0,
+                last_error: None,
+                capabilities: NodeCapabilities {
+                    protocol_version: PROTOCOL_VERSION,
+                    os: "linux".into(),
+                    arch: "x86_64".into(),
+                    kernel_release: "6.8.0".into(),
+                    features: vec!["nftables".into(), "wireguard".into()],
+                    cores: vec![CoreCapability {
+                        core: "wireguard".into(),
+                        available: true,
+                        version: Some("wireguard-tools v1.0.20210914".into()),
+                    }],
+                },
             })),
         ] {
             let bytes = encode(&message).unwrap();

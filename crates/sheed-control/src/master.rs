@@ -972,6 +972,7 @@ fn kind(message: &Message) -> &'static str {
         Message::NodeMetrics(_) => "NodeMetrics",
         Message::MetricsBatch(_) => "MetricsBatch",
         Message::MetricsAck(_) => "MetricsAck",
+        Message::NodeState(_) => "NodeState",
     }
 }
 

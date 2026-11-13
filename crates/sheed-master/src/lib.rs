@@ -34,9 +34,9 @@ use sheed_billing::{BillingError, Package, Subscription};
 use sheed_control::{
     Assign, ConnectionId, ErrorCode, ErrorMessage, HeartbeatAck, Hello, InboundSpec, InboundUser,
     MAX_METRICS_BATCH, MAX_REPORTS_PER_MESSAGE, MAX_STRING_BYTES, MasterConfig, Message,
-    MetricsAck, MetricsBatch, NodeId, NodeMetrics, NodePolicy, OutboundSpec, PROTOCOL_VERSION,
-    PolicyRoute, Report, Resync, SessionEpoch, Snapshot, SubscriptionId, Unassign, UnassignReason,
-    Welcome,
+    MetricsAck, MetricsBatch, NodeId, NodeMetrics, NodePolicy, NodeStateReport, OutboundSpec,
+    PROTOCOL_VERSION, PolicyRoute, Report, Resync, SessionEpoch, Snapshot, SubscriptionId,
+    Unassign, UnassignReason, Welcome,
 };
 use sheed_store::{
     ASSIGNMENTS_CHANNEL, JournalAppend, MetricRollupRow, NODE_SYNC_CHANNEL, PersistedSubscription,
@@ -114,6 +114,7 @@ pub struct MasterService {
     acks: BTreeMap<(ConnectionId, SubscriptionId), u64>,
     peers: BTreeMap<ConnectionId, PeerIdentity>,
     node_metrics: BTreeMap<NodeId, NodeMetrics>,
+    node_state: BTreeMap<NodeId, NodeStateReport>,
     live: LiveMetrics,
     next_connection_id: ConnectionId,
     last_now: u64,
@@ -142,6 +143,7 @@ impl MasterService {
             acks: BTreeMap::new(),
             peers: BTreeMap::new(),
             node_metrics: BTreeMap::new(),
+            node_state: BTreeMap::new(),
             live: LiveMetrics::new(),
             next_connection_id: 1,
             last_now: 0,
@@ -218,6 +220,11 @@ impl MasterService {
         self.node_metrics.get(&node_id)
     }
 
+    /// Last desired-state acknowledgement received from a node.
+    pub fn node_state(&self, node_id: NodeId) -> Option<&NodeStateReport> {
+        self.node_state.get(&node_id)
+    }
+
     pub fn live_metrics(&self) -> LiveMetrics {
         self.live.clone()
     }
@@ -236,6 +243,10 @@ impl MasterService {
             Message::NodeLog(batch) => self.on_node_log(connection_id, batch, now).await,
             Message::NodeMetrics(metrics) => {
                 self.on_node_metrics(connection_id, *metrics, now)?;
+                Ok(Vec::new())
+            }
+            Message::NodeState(state) => {
+                self.on_node_state(connection_id, *state, now);
                 Ok(Vec::new())
             }
             Message::MetricsBatch(batch) => self.on_metrics_batch(connection_id, *batch, now).await,
@@ -262,6 +273,14 @@ impl MasterService {
         self.live.publish(metrics.clone(), now);
         self.node_metrics.insert(metrics.node_id, metrics);
         Ok(())
+    }
+
+    fn on_node_state(&mut self, connection_id: ConnectionId, state: NodeStateReport, now: u64) {
+        if self.node_connections.get(&state.node_id) != Some(&connection_id) {
+            return;
+        }
+        self.live.publish_state(state.clone(), now);
+        self.node_state.insert(state.node_id, state);
     }
 
     async fn on_metrics_batch(
@@ -1052,14 +1071,20 @@ impl MasterService {
                 outbound_id: route.outbound_id,
             }));
         }
-        Ok(Message::Policy(Box::new(NodePolicy {
+        let policy = NodePolicy {
             node_id,
             epoch,
             generation,
             inbounds,
             outbounds,
             routes,
-        })))
+        };
+        self.live.expect_policy(
+            node_id,
+            policy.generation,
+            sheed_control::policy_checksum(&policy),
+        );
+        Ok(Message::Policy(Box::new(policy)))
     }
 
     async fn on_assignments_changed(
@@ -1327,5 +1352,6 @@ fn message_kind(message: &Message) -> &'static str {
         Message::NodeMetrics(_) => "NodeMetrics",
         Message::MetricsBatch(_) => "MetricsBatch",
         Message::MetricsAck(_) => "MetricsAck",
+        Message::NodeState(_) => "NodeState",
     }
 }

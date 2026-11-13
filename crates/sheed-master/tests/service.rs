@@ -6,8 +6,8 @@ use muv::MasterKey;
 use sheed_billing::{Amount, GB, Package, Schedule};
 use sheed_control::{
     Assign, ConnectionId, ErrorCode, Hello, MasterConfig, Message, MetricRollup, MetricsAck,
-    MetricsBatch, NodeHealth, NodeId, NodeMetrics, PROTOCOL_VERSION, Report, ReportEntry,
-    RouteMetrics, Snapshot,
+    MetricsBatch, NodeCapabilities, NodeHealth, NodeId, NodeMetrics, NodeStateReport,
+    PROTOCOL_VERSION, Report, ReportEntry, RouteMetrics, Snapshot,
 };
 use sheed_master::{MasterService, PeerIdentity, ServiceEvent};
 use sheed_store::{
@@ -350,6 +350,52 @@ async fn node_metrics_are_retained_in_memory(pool: sqlx::PgPool) {
     let metrics = service.node_metrics(node_a()).expect("node metrics");
     assert_eq!(metrics.seq, 1);
     assert_eq!(metrics.routes[0].subscription_id, SUB);
+}
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn node_state_is_retained_and_matches_the_sent_policy(pool: sqlx::PgPool) {
+    let mut service = make_service(pool.clone(), key());
+    let conn = service.connect();
+    let out = service
+        .handle(conn, hello(node_a(), EPOCH_A), T0)
+        .await
+        .unwrap();
+    let policy = out
+        .iter()
+        .find_map(|(_, message)| match message {
+            Message::Policy(policy) => Some(policy.as_ref().clone()),
+            _ => None,
+        })
+        .expect("desired policy");
+    service
+        .handle(
+            conn,
+            Message::NodeState(Box::new(NodeStateReport {
+                node_id: node_a(),
+                epoch: EPOCH_A,
+                sampled_at: T0,
+                applied_policy_generation: policy.generation,
+                applied_inbound_generation: 0,
+                policy_checksum: sheed_control::policy_checksum(&policy),
+                last_error: None,
+                capabilities: NodeCapabilities {
+                    protocol_version: PROTOCOL_VERSION,
+                    os: "linux".into(),
+                    arch: "x86_64".into(),
+                    kernel_release: "6.8.0".into(),
+                    features: vec!["nftables".into()],
+                    cores: vec![],
+                },
+            })),
+            T0 + 1,
+        )
+        .await
+        .unwrap();
+    let state = service.node_state(node_a()).expect("node state");
+    assert_eq!(state.applied_policy_generation, policy.generation);
+    let live = service.live_metrics().node(node_a()).expect("live node");
+    assert_eq!(live.policy_matches, Some(true));
+    assert_eq!(live.expected_policy_generation, Some(policy.generation));
 }
 
 #[sqlx::test(migrations = "../sheed-store/migrations")]

@@ -59,6 +59,12 @@ pub trait ThrottleSink {
         None
     }
 
+    /// Report applied desired-state generation, last error, and capabilities.
+    /// `None` skips this interval.
+    fn state(&mut self, _now_ms: u64) -> Option<crate::protocol::NodeStateReport> {
+        None
+    }
+
     /// Take buffered minute rollups for backfill. `None` skips this interval.
     fn metrics_batch(&mut self, _now_ms: u64) -> Option<crate::protocol::MetricsBatch> {
         None
@@ -201,6 +207,7 @@ pub struct NodeSession {
     inbound_generation: u64,
     policy_generation: u64,
     next_metrics_ms: u64,
+    next_state_ms: u64,
     next_metrics_upload_ms: u64,
     metrics_seq: u64,
 }
@@ -225,6 +232,7 @@ impl NodeSession {
             inbound_generation: 0,
             policy_generation: 0,
             next_metrics_ms: 0,
+            next_state_ms: 0,
             next_metrics_upload_ms: 0,
             metrics_seq: 0,
         })
@@ -454,6 +462,16 @@ impl NodeSession {
             metrics.sampled_at = now_ms / 1000;
             out.push(Message::NodeMetrics(Box::new(metrics)));
             self.next_metrics_ms = now_ms.saturating_add(1_000);
+        }
+
+        if now_ms >= self.next_state_ms
+            && let Some(mut state) = sink.state(now_ms)
+        {
+            state.node_id = self.config.node_id;
+            state.epoch = self.epoch;
+            state.sampled_at = now_ms / 1000;
+            out.push(Message::NodeState(Box::new(state)));
+            self.next_state_ms = now_ms.saturating_add(1_000);
         }
 
         if now_ms >= self.next_metrics_upload_ms
@@ -787,6 +805,7 @@ fn kind(message: &Message) -> &'static str {
         Message::NodeMetrics(_) => "NodeMetrics",
         Message::MetricsBatch(_) => "MetricsBatch",
         Message::MetricsAck(_) => "MetricsAck",
+        Message::NodeState(_) => "NodeState",
     }
 }
 
@@ -876,6 +895,7 @@ mod tests_support {
         pub(super) inbounds: Option<InboundSet>,
         pub(super) policy: Option<NodePolicy>,
         pub(super) metrics: Option<NodeMetrics>,
+        pub(super) state: Option<crate::protocol::NodeStateReport>,
         pub(super) batch: Option<MetricsBatch>,
         pub(super) uploaded: Option<u64>,
     }
@@ -903,6 +923,10 @@ mod tests_support {
 
         fn metrics(&mut self, _now_ms: u64) -> Option<NodeMetrics> {
             self.metrics.clone()
+        }
+
+        fn state(&mut self, _now_ms: u64) -> Option<crate::protocol::NodeStateReport> {
+            self.state.take()
         }
 
         fn metrics_batch(&mut self, _now_ms: u64) -> Option<MetricsBatch> {
@@ -1105,6 +1129,47 @@ mod tests {
         assert_eq!(metrics.epoch, session.epoch());
         assert_eq!(metrics.seq, 1);
         assert_eq!(metrics.sampled_at, 1);
+    }
+
+    #[test]
+    fn on_tick_sends_applied_state_with_session_fields() {
+        let mut session = test_session();
+        let mut meter = FakeMeter::default();
+        let mut sink = FakeSink::default();
+        register(&mut session, &mut meter, &mut sink);
+        sink.state = Some(crate::protocol::NodeStateReport {
+            node_id: sheed_id::Id::from(9u128),
+            epoch: 99,
+            sampled_at: 0,
+            applied_policy_generation: 12,
+            applied_inbound_generation: 4,
+            policy_checksum: 0xdead_beef,
+            last_error: None,
+            capabilities: crate::protocol::NodeCapabilities {
+                protocol_version: crate::protocol::PROTOCOL_VERSION,
+                os: "linux".into(),
+                arch: "x86_64".into(),
+                kernel_release: "test".into(),
+                features: vec!["nftables".into()],
+                cores: vec![],
+            },
+        });
+        let out = session.on_tick(1_000, &mut meter, &mut sink);
+        let state = out
+            .iter()
+            .find_map(|message| match message {
+                Message::NodeState(state) => Some(state.clone()),
+                _ => None,
+            })
+            .expect("node state");
+        assert_eq!(state.node_id, session.config.node_id);
+        assert_eq!(state.epoch, session.epoch());
+        assert_eq!(state.sampled_at, 1);
+        assert_eq!(state.applied_policy_generation, 12);
+        assert_eq!(state.capabilities.features, vec!["nftables".to_owned()]);
+        // The sink returns `None` afterwards, so no duplicate is queued.
+        let out = session.on_tick(2_000, &mut meter, &mut sink);
+        assert!(!out.iter().any(|m| matches!(m, Message::NodeState(_))));
     }
 
     #[test]
