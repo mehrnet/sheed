@@ -211,6 +211,26 @@ stream {
 does terminate TLS, it must forward the verified client certificate to the
 master via a trusted mechanism; that adapter is not implemented.)
 
+### Reverse control
+
+When the panel has no public endpoint, the direction is inverted: the node
+listens and the panel dials it.
+
+* The node serves TLS WebSocket on `[panel] listen` using its own certificate.
+  It does not request a client certificate.
+* The panel verifies the node certificate against `control.client_ca` and
+  records the leaf fingerprint as the peer identity, exactly as it would for a
+  dial-in node.
+* The node requires `Authorization: Bearer <reverse_token>` on the WebSocket
+  handshake; a wrong or missing token gets `401` and no session.
+* The node certificate needs a SAN the panel can verify (its public DNS name),
+  issued with `sheed node-cert --dns-name`. `sheed-node-<id>` remains the
+  common name and first SAN.
+
+The panel still authenticates the node's `Hello` token and certificate
+fingerprint against the node record, so the bearer token alone is not enough to
+impersonate a node.
+
 ---
 
 ## 7. Panel authentication

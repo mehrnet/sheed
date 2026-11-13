@@ -172,6 +172,8 @@ async fn run_reverse_listener(
     let token = instance.config.panel.reverse_token.clone();
     let (ready_tx, mut ready_rx) =
         tokio::sync::mpsc::channel::<(std::net::SocketAddr, ChannelStream)>(8);
+    // Bound concurrent handshakes so a flood cannot spawn unbounded tasks.
+    let handshake_limit = Arc::new(tokio::sync::Semaphore::new(16));
     let mut shutdown = std::pin::pin!(shutdown_signal());
     loop {
         tokio::select! {
@@ -183,10 +185,18 @@ async fn run_reverse_listener(
                         continue;
                     }
                 };
+                let permit = match handshake_limit.clone().try_acquire_owned() {
+                    Ok(permit) => permit,
+                    Err(_) => {
+                        eprintln!("dropping panel connection from {peer}: too many pending handshakes");
+                        continue;
+                    }
+                };
                 let acceptor = acceptor.clone();
                 let token = token.clone();
                 let ready_tx = ready_tx.clone();
                 tokio::spawn(async move {
+                    let _permit = permit;
                     let tls = match timeout(Duration::from_secs(10), acceptor.accept(tcp)).await {
                         Ok(Ok(stream)) => stream,
                         Ok(Err(error)) => {

@@ -504,6 +504,10 @@ fn issue_node_cert(
         cert_path.display(),
         node_key_path.display()
     );
+    println!();
+    println!("  # reverse control instead of dialing the panel:");
+    println!("  # set [panel] listen and reverse_token, then point the panel at");
+    println!("  # [[control.reverse]] url = wss://<this-cert-SAN>:<port>/control");
     Ok(())
 }
 
