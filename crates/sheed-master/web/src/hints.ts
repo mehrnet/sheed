@@ -268,6 +268,32 @@ export function outboundsHintDetails(): HintDetails {
   };
 }
 
+export function productsHintDetails(): HintDetails {
+  return {
+    sections: [
+      {
+        title: t("products.doc.title"),
+        body: t("products.doc.body"),
+        items: [
+          t("products.doc.itemAuthority"),
+          t("products.doc.itemSync"),
+          t("products.doc.itemGrants"),
+        ],
+      },
+    ],
+    flow: {
+      title: t("products.doc.flowTitle"),
+      steps: [
+        t("products.doc.flow1"),
+        t("products.doc.flow2"),
+        t("products.doc.flow3"),
+        t("products.doc.flow4"),
+      ],
+    },
+    note: t("products.doc.note"),
+  };
+}
+
 export function apiTokensHintDetails(): HintDetails {
   return {
     sections: [

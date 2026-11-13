@@ -152,6 +152,17 @@ export interface OutboundDetail extends OutboundSummary {
   settings: unknown;
 }
 
+export interface ProductSummary {
+  product_id: string;
+  name: string;
+  description: string | null;
+  enabled: boolean;
+  inbound_ids: string[];
+  outbound_ids: string[];
+  created_at: number;
+  updated_at: number;
+}
+
 export interface NavItem {
   id: string;
   label: string;
