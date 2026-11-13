@@ -157,6 +157,10 @@ export interface PackageSummary {
   name: string;
   description: string | null;
   enabled: boolean;
+  quota_gb: number;
+  duration_h: number;
+  device_limit: number;
+  burnable: boolean;
   inbound_ids: string[];
   outbound_ids: string[];
   created_at: number;

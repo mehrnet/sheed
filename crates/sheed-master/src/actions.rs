@@ -1332,6 +1332,18 @@ pub fn specs() -> Vec<ActionSpec> {
                 Field::new("package_id", "Package ID", FieldKind::String).advanced(),
                 Field::new("name", "Name", FieldKind::String).required(),
                 Field::new("description", "Description", FieldKind::Text),
+                Field::new("quota_gb", "Quota (GiB)", FieldKind::Integer)
+                    .default_value(0)
+                    .description("Data allowance in GiB; 0 means access-only."),
+                Field::new("duration_h", "Validity (hours)", FieldKind::Integer)
+                    .default_value(0)
+                    .description("Default validity in hours; 0 means no default."),
+                Field::new("device_limit", "Device limit", FieldKind::Integer)
+                    .default_value(0)
+                    .description("Concurrent devices; 0 means unlimited."),
+                Field::new("burnable", "Burnable", FieldKind::Boolean)
+                    .default_value(false)
+                    .description("Allow the holder to burn the allowance early."),
                 Field::new("inbound_ids", "Inbounds (JSON)", FieldKind::Json)
                     .required()
                     .description("JSON array of inbound IDs."),
@@ -4195,6 +4207,10 @@ fn package_json(package: sheed_store::PackageRecord) -> Value {
         "name": package.name,
         "description": package.description,
         "enabled": package.enabled,
+        "quota_gb": package.quota_gb,
+        "duration_h": package.duration_h,
+        "device_limit": package.device_limit,
+        "burnable": package.burnable,
         "inbound_ids": package.inbound_ids,
         "outbound_ids": package.outbound_ids,
         "created_at": package.created_at,
@@ -4428,6 +4444,28 @@ async fn import_package(
                     .get("enabled")
                     .and_then(Value::as_bool)
                     .unwrap_or(true),
+                quota_gb: input
+                    .get("quota_gb")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0),
+                duration_h: u16::try_from(
+                    input
+                        .get("duration_h")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0),
+                )
+                .map_err(|_| ActionError::bad_request("duration_h is out of range"))?,
+                device_limit: u8::try_from(
+                    input
+                        .get("device_limit")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0),
+                )
+                .map_err(|_| ActionError::bad_request("device_limit is out of range"))?,
+                burnable: input
+                    .get("burnable")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
                 inbound_ids,
                 outbound_ids,
             },

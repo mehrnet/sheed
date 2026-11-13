@@ -337,6 +337,13 @@ pub struct PackageRecord {
     pub name: String,
     pub description: String,
     pub enabled: bool,
+    /// Data allowance in GiB; 0 means the package is access-only.
+    pub quota_gb: u64,
+    /// Validity in hours; 0 means the package has no default duration.
+    pub duration_h: u16,
+    /// Concurrent device limit; 0 means unlimited.
+    pub device_limit: u8,
+    pub burnable: bool,
     pub inbound_ids: Vec<String>,
     pub outbound_ids: Vec<String>,
     pub created_at: u64,
@@ -349,6 +356,10 @@ pub struct PackageInput {
     pub name: String,
     pub description: String,
     pub enabled: bool,
+    pub quota_gb: u64,
+    pub duration_h: u16,
+    pub device_limit: u8,
+    pub burnable: bool,
     pub inbound_ids: Vec<String>,
     pub outbound_ids: Vec<String>,
 }
@@ -1432,7 +1443,8 @@ impl PgStore {
 
     pub async fn list_packages(&self) -> Result<Vec<PackageRecord>, StoreError> {
         let rows = sqlx::query(
-            "SELECT id, name, description, enabled, created_at, updated_at
+            "SELECT id, name, description, enabled, quota_gb, duration_h, device_limit,
+                    burnable, created_at, updated_at
              FROM packages ORDER BY created_at, id",
         )
         .fetch_all(&self.pool)
@@ -1470,6 +1482,12 @@ impl PgStore {
                     name: row.try_get("name")?,
                     description: row.try_get("description")?,
                     enabled: row.try_get("enabled")?,
+                    quota_gb: u64_from_i64(row.try_get("quota_gb")?)?,
+                    duration_h: u16::try_from(row.try_get::<i32, _>("duration_h")?)
+                        .map_err(|_| StoreError::Corrupt("package duration out of range"))?,
+                    device_limit: u8::try_from(row.try_get::<i32, _>("device_limit")?)
+                        .map_err(|_| StoreError::Corrupt("package device limit out of range"))?,
+                    burnable: row.try_get("burnable")?,
                     created_at: u64_from_i64(row.try_get("created_at")?)?,
                     updated_at: u64_from_i64(row.try_get("updated_at")?)?,
                 })
@@ -1489,12 +1507,17 @@ impl PgStore {
         let mut tx = self.pool.begin().await?;
         let now = i64::try_from(now).map_err(|_| StoreError::Corrupt("timestamp overflow"))?;
         let row = sqlx::query(
-            "INSERT INTO packages (id, name, description, enabled, created_at, updated_at)
-             VALUES ($1, $2, $3, $4, $5, $5)
+            "INSERT INTO packages (id, name, description, enabled, quota_gb, duration_h,
+                                   device_limit, burnable, created_at, updated_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)
              ON CONFLICT (id) DO UPDATE SET
                 name = EXCLUDED.name,
                 description = EXCLUDED.description,
                 enabled = EXCLUDED.enabled,
+                quota_gb = EXCLUDED.quota_gb,
+                duration_h = EXCLUDED.duration_h,
+                device_limit = EXCLUDED.device_limit,
+                burnable = EXCLUDED.burnable,
                 updated_at = EXCLUDED.updated_at
              RETURNING created_at, updated_at",
         )
@@ -1502,6 +1525,10 @@ impl PgStore {
         .bind(&input.name)
         .bind(&input.description)
         .bind(input.enabled)
+        .bind(i64::try_from(input.quota_gb).unwrap_or(i64::MAX))
+        .bind(i32::from(input.duration_h))
+        .bind(i32::from(input.device_limit))
+        .bind(input.burnable)
         .bind(now)
         .fetch_one(&mut *tx)
         .await?;
@@ -1543,6 +1570,10 @@ impl PgStore {
             name: input.name,
             description: input.description,
             enabled: input.enabled,
+            quota_gb: input.quota_gb,
+            duration_h: input.duration_h,
+            device_limit: input.device_limit,
+            burnable: input.burnable,
             inbound_ids: input.inbound_ids,
             outbound_ids: input.outbound_ids,
             created_at: u64_from_i64(row.try_get("created_at")?)?,

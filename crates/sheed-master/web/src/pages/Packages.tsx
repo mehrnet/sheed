@@ -85,6 +85,10 @@ export function Packages(props: { manifest: Manifest; refresh: number }) {
         package_id: detail.package_id,
         name: detail.name,
         description: detail.description,
+        quota_gb: detail.quota_gb,
+        duration_h: detail.duration_h,
+        device_limit: detail.device_limit,
+        burnable: detail.burnable,
         inbound_ids: detail.inbound_ids,
         outbound_ids: detail.outbound_ids,
         enabled: detail.enabled,
@@ -153,6 +157,7 @@ export function Packages(props: { manifest: Manifest; refresh: number }) {
                   <tr>
                     <th class="sticky-identity">{t("catalog.colName")}</th>
                     <th>{t("catalog.colStatus")}</th>
+                    <th>{t("catalog.colQuota")}</th>
                     <th>{t("catalog.colInbounds")}</th>
                     <th>{t("catalog.colOutbounds")}</th>
                     <th>{t("catalog.colUpdated")}</th>
@@ -179,6 +184,16 @@ export function Packages(props: { manifest: Manifest; refresh: number }) {
                               ? t("catalog.enabled")
                               : t("catalog.disabled")}
                           </span>
+                        </td>
+                        <td>
+                          <Show
+                            when={pkg.quota_gb > 0}
+                            fallback={<span class="subtle">{t("catalog.noQuota")}</span>}
+                          >
+                            <span class="mono">
+                              {num(pkg.quota_gb)} {t("catalog.gib")}
+                            </span>
+                          </Show>
                         </td>
                         <td>
                           <Show
