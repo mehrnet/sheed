@@ -137,6 +137,21 @@ export interface InboundDetail extends Omit<InboundSummary, "users" | "enabled_u
   users: InboundUser[];
 }
 
+export interface OutboundSummary {
+  outbound_id: string;
+  name: string;
+  protocol: string;
+  enabled: boolean;
+  generation: number;
+  nodes: string[];
+  created_at: number;
+  updated_at: number;
+}
+
+export interface OutboundDetail extends OutboundSummary {
+  settings: unknown;
+}
+
 export interface NavItem {
   id: string;
   label: string;

@@ -14,6 +14,7 @@ import { Subscriptions } from "./pages/Subscriptions";
 import { Nodes } from "./pages/Nodes";
 import { Fleet } from "./pages/Fleet";
 import { Inbounds } from "./pages/Inbounds";
+import { Outbounds } from "./pages/Outbounds";
 import { Routing } from "./pages/Routing";
 import { Vouchers } from "./pages/Vouchers";
 import { Logs } from "./pages/Logs";
@@ -132,6 +133,8 @@ export default function App() {
         return <Nodes manifest={current} refresh={refreshTick()} />;
       case "inbounds":
         return <Inbounds manifest={current} refresh={refreshTick()} />;
+      case "outbounds":
+        return <Outbounds manifest={current} refresh={refreshTick()} />;
       case "vouchers":
         return <Vouchers manifest={current} />;
       case "routing":

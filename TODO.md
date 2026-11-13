@@ -215,7 +215,7 @@ all enforcement paths fail closed.
 
 ## Phase 6 — panel surface
 
-- [ ] Outbounds page.
+- [x] Outbounds page.
 - [ ] Products/access page with inbound/outbound grant selection.
 - [ ] Subscription route selector (allowed outbound locations).
 - [ ] Inbound page shows core, users, route default, and outbound health.
