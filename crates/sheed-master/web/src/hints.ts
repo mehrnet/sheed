@@ -5,32 +5,32 @@ export function packageHintDetails(): HintDetails {
   return {
     sections: [
       {
-        title: t("packages.doc.whatTitle"),
-        body: t("packages.doc.whatBody"),
+        title: t("catalog.doc.whatTitle"),
+        body: t("catalog.doc.whatBody"),
         items: [
-          t("packages.doc.itemQuota"),
-          t("packages.doc.itemRoaming"),
-          t("packages.doc.itemBurnable"),
-          t("packages.doc.itemMultiple"),
+          t("catalog.doc.itemQuota"),
+          t("catalog.doc.itemRoaming"),
+          t("catalog.doc.itemBurnable"),
+          t("catalog.doc.itemMultiple"),
         ],
       },
     ],
     flow: {
-      title: t("packages.doc.flowTitle"),
+      title: t("catalog.doc.flowTitle"),
       steps: [
-        t("packages.doc.flow1"),
-        t("packages.doc.flow2"),
-        t("packages.doc.flow3"),
-        t("packages.doc.flow4"),
+        t("catalog.doc.flow1"),
+        t("catalog.doc.flow2"),
+        t("catalog.doc.flow3"),
+        t("catalog.doc.flow4"),
       ],
     },
     examples: [
       {
-        title: t("packages.doc.exampleTitle"),
-        body: t("packages.doc.exampleBody"),
+        title: t("catalog.doc.exampleTitle"),
+        body: t("catalog.doc.exampleBody"),
       },
     ],
-    note: t("packages.doc.note"),
+    note: t("catalog.doc.note"),
   };
 }
 
@@ -268,29 +268,29 @@ export function outboundsHintDetails(): HintDetails {
   };
 }
 
-export function productsHintDetails(): HintDetails {
+export function packagesHintDetails(): HintDetails {
   return {
     sections: [
       {
-        title: t("products.doc.title"),
-        body: t("products.doc.body"),
+        title: t("catalog.doc.title"),
+        body: t("catalog.doc.body"),
         items: [
-          t("products.doc.itemAuthority"),
-          t("products.doc.itemSync"),
-          t("products.doc.itemGrants"),
+          t("catalog.doc.itemAuthority"),
+          t("catalog.doc.itemSync"),
+          t("catalog.doc.itemGrants"),
         ],
       },
     ],
     flow: {
-      title: t("products.doc.flowTitle"),
+      title: t("catalog.doc.flowTitle"),
       steps: [
-        t("products.doc.flow1"),
-        t("products.doc.flow2"),
-        t("products.doc.flow3"),
-        t("products.doc.flow4"),
+        t("catalog.doc.flow1"),
+        t("catalog.doc.flow2"),
+        t("catalog.doc.flow3"),
+        t("catalog.doc.flow4"),
       ],
     },
-    note: t("products.doc.note"),
+    note: t("catalog.doc.note"),
   };
 }
 
@@ -351,10 +351,10 @@ export function userTableHintDetails(): HintDetails {
         body: t("remaining.info"),
       },
       {
-        title: t("packages.infoTitle"),
-        body: t("packages.info"),
+        title: t("catalog.infoTitle"),
+        body: t("catalog.info"),
       },
     ],
-    note: t("packages.doc.note"),
+    note: t("catalog.doc.note"),
   };
 }

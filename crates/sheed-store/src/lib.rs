@@ -332,7 +332,7 @@ pub struct OutboundInput {
 }
 
 #[derive(Debug, Clone)]
-pub struct ProductRecord {
+pub struct PackageRecord {
     pub id: String,
     pub name: String,
     pub description: String,
@@ -344,7 +344,7 @@ pub struct ProductRecord {
 }
 
 #[derive(Debug, Clone)]
-pub struct ProductInput {
+pub struct PackageInput {
     pub id: Option<String>,
     pub name: String,
     pub description: String,
@@ -380,7 +380,7 @@ pub struct AssignedMark {
 pub struct SubscriptionAccess {
     pub subscription_id: u64,
     pub fwmark: u64,
-    pub product_ids: Vec<String>,
+    pub package_ids: Vec<String>,
     pub inbound_ids: Vec<String>,
     pub outbound_ids: Vec<String>,
     pub routes: Vec<SubscriptionRoute>,
@@ -1430,40 +1430,40 @@ impl PgStore {
         Ok(())
     }
 
-    pub async fn list_products(&self) -> Result<Vec<ProductRecord>, StoreError> {
+    pub async fn list_packages(&self) -> Result<Vec<PackageRecord>, StoreError> {
         let rows = sqlx::query(
             "SELECT id, name, description, enabled, created_at, updated_at
-             FROM products ORDER BY created_at, id",
+             FROM packages ORDER BY created_at, id",
         )
         .fetch_all(&self.pool)
         .await?;
         let inbound_rows =
-            sqlx::query("SELECT product_id, inbound_id FROM product_inbounds ORDER BY inbound_id")
+            sqlx::query("SELECT package_id, inbound_id FROM package_inbounds ORDER BY inbound_id")
                 .fetch_all(&self.pool)
                 .await?;
         let outbound_rows = sqlx::query(
-            "SELECT product_id, outbound_id FROM product_outbounds ORDER BY outbound_id",
+            "SELECT package_id, outbound_id FROM package_outbounds ORDER BY outbound_id",
         )
         .fetch_all(&self.pool)
         .await?;
         let mut inbounds: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for row in inbound_rows {
             inbounds
-                .entry(row.try_get("product_id")?)
+                .entry(row.try_get("package_id")?)
                 .or_default()
                 .push(row.try_get("inbound_id")?);
         }
         let mut outbounds: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for row in outbound_rows {
             outbounds
-                .entry(row.try_get("product_id")?)
+                .entry(row.try_get("package_id")?)
                 .or_default()
                 .push(row.try_get("outbound_id")?);
         }
         rows.iter()
             .map(|row| {
                 let id: String = row.try_get("id")?;
-                Ok(ProductRecord {
+                Ok(PackageRecord {
                     inbound_ids: inbounds.remove(&id).unwrap_or_default(),
                     outbound_ids: outbounds.remove(&id).unwrap_or_default(),
                     id,
@@ -1477,11 +1477,11 @@ impl PgStore {
             .collect()
     }
 
-    pub async fn upsert_product(
+    pub async fn upsert_package(
         &self,
-        input: ProductInput,
+        input: PackageInput,
         now: u64,
-    ) -> Result<ProductRecord, StoreError> {
+    ) -> Result<PackageRecord, StoreError> {
         let id = input
             .id
             .clone()
@@ -1489,7 +1489,7 @@ impl PgStore {
         let mut tx = self.pool.begin().await?;
         let now = i64::try_from(now).map_err(|_| StoreError::Corrupt("timestamp overflow"))?;
         let row = sqlx::query(
-            "INSERT INTO products (id, name, description, enabled, created_at, updated_at)
+            "INSERT INTO packages (id, name, description, enabled, created_at, updated_at)
              VALUES ($1, $2, $3, $4, $5, $5)
              ON CONFLICT (id) DO UPDATE SET
                 name = EXCLUDED.name,
@@ -1505,13 +1505,13 @@ impl PgStore {
         .bind(now)
         .fetch_one(&mut *tx)
         .await?;
-        sqlx::query("DELETE FROM product_inbounds WHERE product_id = $1")
+        sqlx::query("DELETE FROM package_inbounds WHERE package_id = $1")
             .bind(&id)
             .execute(&mut *tx)
             .await?;
         for inbound in &input.inbound_ids {
             sqlx::query(
-                "INSERT INTO product_inbounds (product_id, inbound_id) VALUES ($1, $2)
+                "INSERT INTO package_inbounds (package_id, inbound_id) VALUES ($1, $2)
                  ON CONFLICT DO NOTHING",
             )
             .bind(&id)
@@ -1519,13 +1519,13 @@ impl PgStore {
             .execute(&mut *tx)
             .await?;
         }
-        sqlx::query("DELETE FROM product_outbounds WHERE product_id = $1")
+        sqlx::query("DELETE FROM package_outbounds WHERE package_id = $1")
             .bind(&id)
             .execute(&mut *tx)
             .await?;
         for outbound in &input.outbound_ids {
             sqlx::query(
-                "INSERT INTO product_outbounds (product_id, outbound_id) VALUES ($1, $2)
+                "INSERT INTO package_outbounds (package_id, outbound_id) VALUES ($1, $2)
                  ON CONFLICT DO NOTHING",
             )
             .bind(&id)
@@ -1533,12 +1533,12 @@ impl PgStore {
             .execute(&mut *tx)
             .await?;
         }
-        for subscription_id in product_subscriptions(&mut tx, &id).await? {
+        for subscription_id in package_subscriptions(&mut tx, &id).await? {
             prune_subscription_routes(&mut tx, subscription_id).await?;
         }
-        notify_product_nodes(&mut tx, &id).await?;
+        notify_package_nodes(&mut tx, &id).await?;
         tx.commit().await?;
-        Ok(ProductRecord {
+        Ok(PackageRecord {
             id,
             name: input.name,
             description: input.description,
@@ -1550,21 +1550,21 @@ impl PgStore {
         })
     }
 
-    pub async fn set_product_access(
+    pub async fn set_package_access(
         &self,
         id: &str,
         inbound_ids: &[String],
         outbound_ids: &[String],
         now: u64,
-    ) -> Result<ProductRecord, StoreError> {
+    ) -> Result<PackageRecord, StoreError> {
         let mut tx = self.pool.begin().await?;
-        sqlx::query("DELETE FROM product_inbounds WHERE product_id = $1")
+        sqlx::query("DELETE FROM package_inbounds WHERE package_id = $1")
             .bind(id)
             .execute(&mut *tx)
             .await?;
         for inbound in inbound_ids {
             sqlx::query(
-                "INSERT INTO product_inbounds (product_id, inbound_id) VALUES ($1, $2)
+                "INSERT INTO package_inbounds (package_id, inbound_id) VALUES ($1, $2)
                  ON CONFLICT DO NOTHING",
             )
             .bind(id)
@@ -1572,13 +1572,13 @@ impl PgStore {
             .execute(&mut *tx)
             .await?;
         }
-        sqlx::query("DELETE FROM product_outbounds WHERE product_id = $1")
+        sqlx::query("DELETE FROM package_outbounds WHERE package_id = $1")
             .bind(id)
             .execute(&mut *tx)
             .await?;
         for outbound in outbound_ids {
             sqlx::query(
-                "INSERT INTO product_outbounds (product_id, outbound_id) VALUES ($1, $2)
+                "INSERT INTO package_outbounds (package_id, outbound_id) VALUES ($1, $2)
                  ON CONFLICT DO NOTHING",
             )
             .bind(id)
@@ -1586,32 +1586,32 @@ impl PgStore {
             .execute(&mut *tx)
             .await?;
         }
-        sqlx::query("UPDATE products SET updated_at = $2 WHERE id = $1")
+        sqlx::query("UPDATE packages SET updated_at = $2 WHERE id = $1")
             .bind(id)
             .bind(i64::try_from(now).map_err(|_| StoreError::Corrupt("timestamp overflow"))?)
             .execute(&mut *tx)
             .await?;
-        for subscription_id in product_subscriptions(&mut tx, id).await? {
+        for subscription_id in package_subscriptions(&mut tx, id).await? {
             prune_subscription_routes(&mut tx, subscription_id).await?;
         }
-        notify_product_nodes(&mut tx, id).await?;
+        notify_package_nodes(&mut tx, id).await?;
         tx.commit().await?;
-        self.list_products()
+        self.list_packages()
             .await?
             .into_iter()
-            .find(|product| product.id == id)
-            .ok_or(StoreError::Conflict("product not found"))
+            .find(|package| package.id == id)
+            .ok_or(StoreError::Conflict("package not found"))
     }
 
-    pub async fn delete_product(&self, id: &str) -> Result<(), StoreError> {
+    pub async fn delete_package(&self, id: &str) -> Result<(), StoreError> {
         let mut tx = self.pool.begin().await?;
         let subscriptions: Vec<i64> = sqlx::query_scalar(
-            "SELECT subscription_id FROM subscription_products WHERE product_id = $1",
+            "SELECT subscription_id FROM subscription_packages WHERE package_id = $1",
         )
         .bind(id)
         .fetch_all(&mut *tx)
         .await?;
-        sqlx::query("DELETE FROM products WHERE id = $1")
+        sqlx::query("DELETE FROM packages WHERE id = $1")
             .bind(id)
             .execute(&mut *tx)
             .await?;
@@ -1624,24 +1624,24 @@ impl PgStore {
         Ok(())
     }
 
-    pub async fn set_subscription_products(
+    pub async fn set_subscription_packages(
         &self,
         subscription_id: u64,
-        product_ids: &[String],
+        package_ids: &[String],
         now: u64,
     ) -> Result<SubscriptionAccess, StoreError> {
         let mut tx = self.pool.begin().await?;
-        sqlx::query("DELETE FROM subscription_products WHERE subscription_id = $1")
+        sqlx::query("DELETE FROM subscription_packages WHERE subscription_id = $1")
             .bind(id_i64(subscription_id)?)
             .execute(&mut *tx)
             .await?;
-        for product_id in product_ids {
+        for package_id in package_ids {
             sqlx::query(
-                "INSERT INTO subscription_products (subscription_id, product_id) VALUES ($1, $2)
+                "INSERT INTO subscription_packages (subscription_id, package_id) VALUES ($1, $2)
                  ON CONFLICT DO NOTHING",
             )
             .bind(id_i64(subscription_id)?)
-            .bind(product_id)
+            .bind(package_id)
             .execute(&mut *tx)
             .await?;
         }
@@ -1793,29 +1793,29 @@ impl PgStore {
             .await?
             .ok_or(StoreError::Conflict("subscription not found"))?;
         let fwmark = u64_from_i64(row.try_get("fwmark")?)?;
-        let product_ids: Vec<String> = sqlx::query_scalar(
-            "SELECT product_id FROM subscription_products
-             WHERE subscription_id = $1 ORDER BY product_id",
+        let package_ids: Vec<String> = sqlx::query_scalar(
+            "SELECT package_id FROM subscription_packages
+             WHERE subscription_id = $1 ORDER BY package_id",
         )
         .bind(id_i64(subscription_id)?)
         .fetch_all(&self.pool)
         .await?;
-        let product_inbounds: Vec<String> = sqlx::query_scalar(
+        let package_inbounds: Vec<String> = sqlx::query_scalar(
             "SELECT DISTINCT pi.inbound_id
-             FROM subscription_products sp
-             JOIN products p ON p.id = sp.product_id AND p.enabled
-             JOIN product_inbounds pi ON pi.product_id = sp.product_id
+             FROM subscription_packages sp
+             JOIN packages p ON p.id = sp.package_id AND p.enabled
+             JOIN package_inbounds pi ON pi.package_id = sp.package_id
              WHERE sp.subscription_id = $1
              ORDER BY pi.inbound_id",
         )
         .bind(id_i64(subscription_id)?)
         .fetch_all(&self.pool)
         .await?;
-        let product_outbounds: Vec<String> = sqlx::query_scalar(
+        let package_outbounds: Vec<String> = sqlx::query_scalar(
             "SELECT DISTINCT po.outbound_id
-             FROM subscription_products sp
-             JOIN products p ON p.id = sp.product_id AND p.enabled
-             JOIN product_outbounds po ON po.product_id = sp.product_id
+             FROM subscription_packages sp
+             JOIN packages p ON p.id = sp.package_id AND p.enabled
+             JOIN package_outbounds po ON po.package_id = sp.package_id
              WHERE sp.subscription_id = $1
              ORDER BY po.outbound_id",
         )
@@ -1836,11 +1836,11 @@ impl PgStore {
         .bind(id_i64(subscription_id)?)
         .fetch_all(&self.pool)
         .await?;
-        let inbound_ids: BTreeSet<String> = product_inbounds
+        let inbound_ids: BTreeSet<String> = package_inbounds
             .into_iter()
             .chain(explicit_inbounds)
             .collect();
-        let outbound_ids: BTreeSet<String> = product_outbounds
+        let outbound_ids: BTreeSet<String> = package_outbounds
             .into_iter()
             .chain(explicit_outbounds)
             .collect();
@@ -1869,7 +1869,7 @@ impl PgStore {
         Ok(SubscriptionAccess {
             subscription_id,
             fwmark,
-            product_ids,
+            package_ids,
             inbound_ids: inbound_ids.into_iter().collect(),
             outbound_ids: outbound_ids.into_iter().collect(),
             routes,
@@ -4776,14 +4776,14 @@ async fn record_control_request(
     Ok(())
 }
 
-async fn product_subscriptions(
+async fn package_subscriptions(
     tx: &mut Transaction<'_, Postgres>,
-    product_id: &str,
+    package_id: &str,
 ) -> Result<Vec<u64>, StoreError> {
     let ids: Vec<i64> = sqlx::query_scalar(
-        "SELECT subscription_id FROM subscription_products WHERE product_id = $1",
+        "SELECT subscription_id FROM subscription_packages WHERE package_id = $1",
     )
-    .bind(product_id)
+    .bind(package_id)
     .fetch_all(&mut **tx)
     .await?;
     ids.into_iter().map(u64_from_i64).collect()
@@ -4803,9 +4803,9 @@ async fn prune_subscription_routes(
                  AND so.outbound_id = r.outbound_id
                UNION ALL
                SELECT 1
-               FROM subscription_products sp
-               JOIN products p ON p.id = sp.product_id AND p.enabled
-               JOIN product_outbounds po ON po.product_id = sp.product_id
+               FROM subscription_packages sp
+               JOIN packages p ON p.id = sp.package_id AND p.enabled
+               JOIN package_outbounds po ON po.package_id = sp.package_id
                WHERE sp.subscription_id = r.subscription_id
                  AND po.outbound_id = r.outbound_id
              )
@@ -4817,9 +4817,9 @@ async fn prune_subscription_routes(
                    AND si.inbound_id = r.inbound_id
                  UNION ALL
                  SELECT 1
-                 FROM subscription_products sp
-                 JOIN products p ON p.id = sp.product_id AND p.enabled
-                 JOIN product_inbounds pi ON pi.product_id = sp.product_id
+                 FROM subscription_packages sp
+                 JOIN packages p ON p.id = sp.package_id AND p.enabled
+                 JOIN package_inbounds pi ON pi.package_id = sp.package_id
                  WHERE sp.subscription_id = r.subscription_id
                    AND pi.inbound_id = r.inbound_id
                )
@@ -4847,17 +4847,17 @@ async fn notify_subscription_nodes(
     Ok(())
 }
 
-async fn notify_product_nodes(
+async fn notify_package_nodes(
     tx: &mut Transaction<'_, Postgres>,
-    product_id: &str,
+    package_id: &str,
 ) -> Result<(), StoreError> {
     let nodes: Vec<String> = sqlx::query_scalar(
         "SELECT DISTINCT a.node_id
-         FROM subscription_products sp
+         FROM subscription_packages sp
          JOIN assignments a ON a.subscription_id = sp.subscription_id
-         WHERE sp.product_id = $1",
+         WHERE sp.package_id = $1",
     )
-    .bind(product_id)
+    .bind(package_id)
     .fetch_all(&mut **tx)
     .await?;
     for node in nodes {

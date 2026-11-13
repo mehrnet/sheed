@@ -11,7 +11,7 @@ fn nid(n: u128) -> sheed_id::Id {
 use sheed_billing::{Amount, BillingError, GB, Package, Subscription};
 use sheed_store::{
     InboundInput, InboundUserInput, JournalAppend, MetricRollupRow, NotificationCursor,
-    NotificationFilter, NotificationInput, OutboundInput, PgStore, ProductInput, RedeemOutcome,
+    NotificationFilter, NotificationInput, OutboundInput, PgStore, PackageInput, RedeemOutcome,
     RedeemTarget, ReportApply, ReportUpdate, RequestContext, SUBSCRIPTION_CHANNEL, StoreError,
     with_request_context,
 };
@@ -606,7 +606,7 @@ async fn inbounds_roundtrip_and_reassign(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test]
-async fn outbounds_products_and_subscription_routes_roundtrip(pool: sqlx::PgPool) {
+async fn outbounds_packages_and_subscription_routes_roundtrip(pool: sqlx::PgPool) {
     let store = PgStore::from_pool(pool);
     store
         .upsert_node(nid(5), "token", [5u8; 32], NOW)
@@ -665,9 +665,9 @@ async fn outbounds_products_and_subscription_routes_roundtrip(pool: sqlx::PgPool
     assert_eq!(store.outbounds_for_node(nid(5)).await.unwrap().len(), 2);
     assert_eq!(direct.generation, 1);
 
-    let product = store
-        .upsert_product(
-            ProductInput {
+    let package = store
+        .upsert_package(
+            PackageInput {
                 id: None,
                 name: "tier-a".into(),
                 description: "WireGuard and direct".into(),
@@ -679,14 +679,14 @@ async fn outbounds_products_and_subscription_routes_roundtrip(pool: sqlx::PgPool
         )
         .await
         .unwrap();
-    assert_eq!(product.inbound_ids, vec![inbound.id.clone()]);
+    assert_eq!(package.inbound_ids, vec![inbound.id.clone()]);
 
     let access = store
-        .set_subscription_products(1, std::slice::from_ref(&product.id), NOW)
+        .set_subscription_packages(1, std::slice::from_ref(&package.id), NOW)
         .await
         .unwrap();
     assert!(access.fwmark >= 1000);
-    assert_eq!(access.product_ids, vec![product.id.clone()]);
+    assert_eq!(access.package_ids, vec![package.id.clone()]);
     assert_eq!(access.inbound_ids, vec![inbound.id.clone()]);
     assert_eq!(access.outbound_ids, vec![direct.id.clone()]);
 
@@ -730,7 +730,7 @@ async fn outbounds_products_and_subscription_routes_roundtrip(pool: sqlx::PgPool
         .unwrap();
     assert!(access.outbound_ids.contains(&tunnel.id));
     let access = store
-        .set_subscription_products(1, &[], NOW + 2)
+        .set_subscription_packages(1, &[], NOW + 2)
         .await
         .unwrap();
     assert!(access.outbound_ids.iter().all(|id| id != &direct.id));

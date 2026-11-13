@@ -1888,7 +1888,7 @@ async fn vless_inbounds_are_validated_and_roundtrip(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test(migrations = "../sheed-store/migrations")]
-async fn outbounds_products_and_routes_are_validated(pool: sqlx::PgPool) {
+async fn outbounds_packages_and_routes_are_validated(pool: sqlx::PgPool) {
     let app = router(state(pool.clone()));
     let token = seed_owner(&pool).await;
 
@@ -1991,7 +1991,7 @@ async fn outbounds_products_and_routes_are_validated(pool: sqlx::PgPool) {
     let (status, value) = action(
         &app,
         &token,
-        "products.import",
+        "packages.import",
         json!({
             "name": "tier-a",
             "description": "WG and direct",
@@ -2001,13 +2001,13 @@ async fn outbounds_products_and_routes_are_validated(pool: sqlx::PgPool) {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{value}");
-    let product_id = value["product_id"].as_str().unwrap().to_owned();
+    let package_id = value["package_id"].as_str().unwrap().to_owned();
     assert_eq!(value["inbound_ids"], json!([inbound_id]));
 
     let (status, value) = action(
         &app,
         &token,
-        "products.import",
+        "packages.import",
         json!({
             "name": "broken",
             "inbound_ids": ["missing"],
@@ -2020,8 +2020,8 @@ async fn outbounds_products_and_routes_are_validated(pool: sqlx::PgPool) {
     let (status, value) = action(
         &app,
         &token,
-        "subscriptions.set_products",
-        json!({"subscription_id": 1, "product_ids": [product_id]}),
+        "subscriptions.set_packages",
+        json!({"subscription_id": 1, "package_ids": [package_id]}),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{value}");
@@ -2092,7 +2092,7 @@ async fn outbounds_products_and_routes_are_validated(pool: sqlx::PgPool) {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{value}");
-    assert_eq!(value["product_ids"], json!([product_id]));
+    assert_eq!(value["package_ids"], json!([package_id]));
 }
 
 #[sqlx::test(migrations = "../sheed-store/migrations")]

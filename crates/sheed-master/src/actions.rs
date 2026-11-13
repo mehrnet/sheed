@@ -14,7 +14,7 @@ use sheed_control::DrainReason;
 use sheed_store::{
     InboundInput, InboundUserInput, Job, JobLog, JournalAppend, JournalEntry, JournalFilter,
     NotificationCursor, NotificationFilter, NotificationInput, OutboundInput,
-    PersistedSubscription, ProductInput, RedeemOutcome, RedeemTarget, StoreError,
+    PersistedSubscription, PackageInput, RedeemOutcome, RedeemTarget, StoreError,
 };
 
 use crate::api::{ApiState, redacted_value};
@@ -1037,7 +1037,7 @@ pub fn specs() -> Vec<ActionSpec> {
         ActionSpec::new(
             "subscriptions.access",
             "User access and route",
-            "Read a user's fwmark, product grants, allowed inbounds/outbounds, and routes.",
+            "Read a user's fwmark, package grants, allowed inbounds/outbounds, and routes.",
             "subscriptions",
             vec!["subscriptions.read".into()],
             vec![sub_id()],
@@ -1046,16 +1046,16 @@ pub fn specs() -> Vec<ActionSpec> {
         .audit_read()
         .result("Access grants and route plan."),
         ActionSpec::new(
-            "subscriptions.set_products",
-            "Set user products",
-            "Replace the products that grant access to this user.",
+            "subscriptions.set_packages",
+            "Set user packages",
+            "Replace the packages that grant access to this user.",
             "subscriptions",
             vec!["subscriptions.write".into()],
             vec![
                 sub_id(),
-                Field::new("product_ids", "Products (JSON)", FieldKind::Json)
+                Field::new("package_ids", "Packages (JSON)", FieldKind::Json)
                     .required()
-                    .description("JSON array of product IDs."),
+                    .description("JSON array of package IDs."),
             ],
         )
         .result("Updated access grants."),
@@ -1299,37 +1299,37 @@ pub fn specs() -> Vec<ActionSpec> {
         )
         .danger(DangerLevel::Danger),
         ActionSpec::new(
-            "products.list",
-            "List products",
+            "packages.list",
+            "List packages",
             "List sellable access bundles of inbounds and outbounds.",
-            "products",
+            "packages",
             vec!["subscriptions.read".into()],
             vec![],
         )
         .safe()
         .audit_read()
-        .result("Product summaries."),
+        .result("Package summaries."),
         ActionSpec::new(
-            "products.get",
-            "Product details",
-            "Read one product with its allowed inbounds and outbounds.",
-            "products",
+            "packages.get",
+            "Package details",
+            "Read one package with its allowed inbounds and outbounds.",
+            "packages",
             vec!["subscriptions.read".into()],
             vec![
-                Field::new("product_id", "Product ID", FieldKind::String).required(),
+                Field::new("package_id", "Package ID", FieldKind::String).required(),
             ],
         )
         .safe()
         .audit_read()
-        .result("Product definition and access sets."),
+        .result("Package definition and access sets."),
         ActionSpec::new(
-            "products.import",
-            "Import product",
-            "Create or fully replace a product and its access bundles.",
-            "products",
+            "packages.import",
+            "Import package",
+            "Create or fully replace a package and its access bundles.",
+            "packages",
             vec!["subscriptions.write".into()],
             vec![
-                Field::new("product_id", "Product ID", FieldKind::String).advanced(),
+                Field::new("package_id", "Package ID", FieldKind::String).advanced(),
                 Field::new("name", "Name", FieldKind::String).required(),
                 Field::new("description", "Description", FieldKind::Text),
                 Field::new("inbound_ids", "Inbounds (JSON)", FieldKind::Json)
@@ -1343,21 +1343,21 @@ pub fn specs() -> Vec<ActionSpec> {
         )
         .confirm(
             Confirm::new(
-                "Import this product?",
-                "The product name, description, and access bundles are replaced.",
+                "Import this package?",
+                "The package name, description, and access bundles are replaced.",
             )
             .confirm_label("Import")
             .danger(DangerLevel::Warning),
         )
         .danger(DangerLevel::Warning),
         ActionSpec::new(
-            "products.set_access",
-            "Set product access",
-            "Replace the inbounds and outbounds granted by a product.",
-            "products",
+            "packages.set_access",
+            "Set package access",
+            "Replace the inbounds and outbounds granted by a package.",
+            "packages",
             vec!["subscriptions.write".into()],
             vec![
-                Field::new("product_id", "Product ID", FieldKind::String).required(),
+                Field::new("package_id", "Package ID", FieldKind::String).required(),
                 Field::new("inbound_ids", "Inbounds (JSON)", FieldKind::Json)
                     .required()
                     .description("JSON array of inbound IDs."),
@@ -1366,21 +1366,21 @@ pub fn specs() -> Vec<ActionSpec> {
                     .description("JSON array of outbound IDs."),
             ],
         )
-        .result("Updated product."),
+        .result("Updated package."),
         ActionSpec::new(
-            "products.delete",
-            "Delete product",
-            "Remove a product. Subscriptions lose its derived access.",
-            "products",
+            "packages.delete",
+            "Delete package",
+            "Remove a package. Subscriptions lose its derived access.",
+            "packages",
             vec!["subscriptions.write".into()],
             vec![
-                Field::new("product_id", "Product ID", FieldKind::String).required(),
+                Field::new("package_id", "Package ID", FieldKind::String).required(),
             ],
         )
         .confirm(
             Confirm::new(
-                "Delete this product?",
-                "Subscriptions using this product lose its inbound and outbound grants.",
+                "Delete this package?",
+                "Subscriptions using this package lose its inbound and outbound grants.",
             )
             .confirm_label("Delete")
             .danger(DangerLevel::Danger),
@@ -1617,8 +1617,8 @@ pub fn manifest(principal: &Principal, now: u64) -> Manifest {
             actions: Vec::new(),
         },
         NavItem {
-            id: "products".into(),
-            label: "Products".into(),
+            id: "packages".into(),
+            label: "Packages".into(),
             icon: "package".into(),
             order: 25,
             actions: Vec::new(),
@@ -1719,7 +1719,7 @@ pub async fn execute(
         "subscriptions.list" => list_subscriptions(state, input).await,
         "subscriptions.get" => get_subscription(state, input).await,
         "subscriptions.access" => get_subscription_access(state, input).await,
-        "subscriptions.set_products" => set_subscription_products(state, input, now).await,
+        "subscriptions.set_packages" => set_subscription_packages(state, input, now).await,
         "subscriptions.set_access" => set_subscription_access(state, input, now).await,
         "subscriptions.set_route" => set_subscription_route(state, input, now).await,
         "subscriptions.create" => create(state, input, now).await,
@@ -1761,11 +1761,11 @@ pub async fn execute(
         "outbounds.assign" => assign_outbound(state, input, now).await,
         "outbounds.set_enabled" => set_outbound_enabled(state, input, now).await,
         "outbounds.delete" => delete_outbound(state, input).await,
-        "products.list" => list_products(state).await,
-        "products.get" => get_product(state, input).await,
-        "products.import" => import_product(state, input, now).await,
-        "products.set_access" => set_product_access(state, input, now).await,
-        "products.delete" => delete_product(state, input).await,
+        "packages.list" => list_packages(state).await,
+        "packages.get" => get_package(state, input).await,
+        "packages.import" => import_package(state, input, now).await,
+        "packages.set_access" => set_package_access(state, input, now).await,
+        "packages.delete" => delete_package(state, input).await,
         "inbounds.list" => list_inbounds(state).await,
         "inbounds.get" => get_inbound(state, input).await,
         "inbounds.import" => import_inbound(state, input, now).await,
@@ -4189,16 +4189,16 @@ fn outbound_detail_json(outbound: sheed_store::OutboundRecord) -> Value {
     })
 }
 
-fn product_json(product: sheed_store::ProductRecord) -> Value {
+fn package_json(package: sheed_store::PackageRecord) -> Value {
     json!({
-        "product_id": product.id,
-        "name": product.name,
-        "description": product.description,
-        "enabled": product.enabled,
-        "inbound_ids": product.inbound_ids,
-        "outbound_ids": product.outbound_ids,
-        "created_at": product.created_at,
-        "updated_at": product.updated_at,
+        "package_id": package.id,
+        "name": package.name,
+        "description": package.description,
+        "enabled": package.enabled,
+        "inbound_ids": package.inbound_ids,
+        "outbound_ids": package.outbound_ids,
+        "created_at": package.created_at,
+        "updated_at": package.updated_at,
     })
 }
 
@@ -4206,7 +4206,7 @@ fn subscription_access_json(access: sheed_store::SubscriptionAccess) -> Value {
     json!({
         "subscription_id": access.subscription_id,
         "fwmark": access.fwmark,
-        "product_ids": access.product_ids,
+        "package_ids": access.package_ids,
         "inbound_ids": access.inbound_ids,
         "outbound_ids": access.outbound_ids,
         "routes": access.routes.into_iter().map(|route| json!({
@@ -4388,27 +4388,27 @@ async fn delete_outbound(
     Ok(json!({ "outbound_id": id, "deleted": true }))
 }
 
-async fn list_products(state: &ApiState) -> Result<Value, ActionError> {
-    let products = state.store.list_products().await.map_err(store_error)?;
+async fn list_packages(state: &ApiState) -> Result<Value, ActionError> {
+    let packages = state.store.list_packages().await.map_err(store_error)?;
     Ok(json!({
-        "products": products.into_iter().map(product_json).collect::<Vec<_>>()
+        "packages": packages.into_iter().map(package_json).collect::<Vec<_>>()
     }))
 }
 
-async fn get_product(state: &ApiState, input: &Map<String, Value>) -> Result<Value, ActionError> {
-    let id = get_str(input, "product_id")?;
-    let product = state
+async fn get_package(state: &ApiState, input: &Map<String, Value>) -> Result<Value, ActionError> {
+    let id = get_str(input, "package_id")?;
+    let package = state
         .store
-        .list_products()
+        .list_packages()
         .await
         .map_err(store_error)?
         .into_iter()
-        .find(|product| product.id == id)
-        .ok_or_else(|| ActionError::not_found("product not found"))?;
-    Ok(product_json(product))
+        .find(|package| package.id == id)
+        .ok_or_else(|| ActionError::not_found("package not found"))?;
+    Ok(package_json(package))
 }
 
-async fn import_product(
+async fn import_package(
     state: &ApiState,
     input: &Map<String, Value>,
     now: u64,
@@ -4417,11 +4417,11 @@ async fn import_product(
     let outbound_ids = get_string_ids(input, "outbound_ids")?;
     ensure_known_inbounds(state, &inbound_ids).await?;
     ensure_known_outbounds(state, &outbound_ids).await?;
-    let product = state
+    let package = state
         .store
-        .upsert_product(
-            ProductInput {
-                id: get_optional_string(input, "product_id")?,
+        .upsert_package(
+            PackageInput {
+                id: get_optional_string(input, "package_id")?,
                 name: get_str(input, "name")?.to_owned(),
                 description: get_optional_string(input, "description")?.unwrap_or_default(),
                 enabled: input
@@ -4435,34 +4435,34 @@ async fn import_product(
         )
         .await
         .map_err(store_error)?;
-    Ok(product_json(product))
+    Ok(package_json(package))
 }
 
-async fn set_product_access(
+async fn set_package_access(
     state: &ApiState,
     input: &Map<String, Value>,
     now: u64,
 ) -> Result<Value, ActionError> {
-    let id = get_str(input, "product_id")?;
+    let id = get_str(input, "package_id")?;
     let inbound_ids = get_string_ids(input, "inbound_ids")?;
     let outbound_ids = get_string_ids(input, "outbound_ids")?;
     ensure_known_inbounds(state, &inbound_ids).await?;
     ensure_known_outbounds(state, &outbound_ids).await?;
-    let product = state
+    let package = state
         .store
-        .set_product_access(id, &inbound_ids, &outbound_ids, now)
+        .set_package_access(id, &inbound_ids, &outbound_ids, now)
         .await
         .map_err(store_error)?;
-    Ok(product_json(product))
+    Ok(package_json(package))
 }
 
-async fn delete_product(
+async fn delete_package(
     state: &ApiState,
     input: &Map<String, Value>,
 ) -> Result<Value, ActionError> {
-    let id = get_str(input, "product_id")?;
-    state.store.delete_product(id).await.map_err(store_error)?;
-    Ok(json!({ "product_id": id, "deleted": true }))
+    let id = get_str(input, "package_id")?;
+    state.store.delete_package(id).await.map_err(store_error)?;
+    Ok(json!({ "package_id": id, "deleted": true }))
 }
 
 async fn get_subscription_access(
@@ -4479,26 +4479,26 @@ async fn get_subscription_access(
     Ok(subscription_access_json(access))
 }
 
-async fn set_subscription_products(
+async fn set_subscription_packages(
     state: &ApiState,
     input: &Map<String, Value>,
     now: u64,
 ) -> Result<Value, ActionError> {
     let id = get_u64(input, "subscription_id")?;
     ensure_subscription(state, id).await?;
-    let product_ids = get_string_ids(input, "product_ids")?;
+    let package_ids = get_string_ids(input, "package_ids")?;
     let known: std::collections::BTreeSet<String> = state
         .store
-        .list_products()
+        .list_packages()
         .await
         .map_err(store_error)?
         .into_iter()
-        .map(|product| product.id)
+        .map(|package| package.id)
         .collect();
-    ensure_known(&product_ids, &known, "product")?;
+    ensure_known(&package_ids, &known, "package")?;
     let access = state
         .store
-        .set_subscription_products(id, &product_ids, now)
+        .set_subscription_packages(id, &package_ids, now)
         .await
         .map_err(store_error)?;
     Ok(subscription_access_json(access))

@@ -42,9 +42,9 @@ stored outside the billing snapshot:
 
 * inbounds (`inbounds`, `inbound_nodes`, `inbound_users`) and outbounds
   (`outbounds`, `outbound_nodes`);
-* products and bundles (`products`, `product_inbounds`,
-  `product_outbounds`);
-* subscription grants and routes (`subscription_products`,
+* packages and bundles (`packages`, `package_inbounds`,
+  `package_outbounds`);
+* subscription grants and routes (`subscription_packages`,
   `subscription_inbounds`, `subscription_outbounds`, `subscription_routes`);
 * a stable per-subscription `fwmark` in `subscriptions` for kernel policy
   routing.

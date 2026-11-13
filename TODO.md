@@ -4,7 +4,7 @@ Tracks the ingress → kernel routing → egress executor.
 
 Principles:
 
-- The panel owns access: subscriptions, products, credentials, inbounds, outbounds, and routes.
+- The panel owns access: subscriptions, packages, credentials, inbounds, outbounds, and routes.
 - Nodes are executors. Operators configure inbounds/outbounds, never cores or system services directly.
 - Cores only authenticate users and apply a stable per-subscription mark. They do not route destinations.
 - All destination selection, multi-hop, blackholing, and quota enforcement happens in the kernel.
@@ -19,16 +19,16 @@ Principles:
 ## Phase 1 — panel contracts and storage
 
 - [x] Add first-class **outbounds** (`outbounds`, `outbound_nodes`) with protocol settings and enabled state.
-- [x] Add **products** and access grants:
-  - [x] `products`
-  - [x] `product_inbounds(product_id, inbound_id)`
-  - [x] `product_outbounds(product_id, outbound_id)`
-  - [x] subscription grants derived from products and explicit overrides.
+- [x] Add **packages** and access grants:
+  - [x] `packages`
+  - [x] `package_inbounds(package_id, inbound_id)`
+  - [x] `package_outbounds(package_id, outbound_id)`
+  - [x] subscription grants derived from packages and explicit overrides.
 - [x] Store the selected outbound per subscription, with optional per-inbound override.
 - [x] Add inbound/outbound assignment actions:
   - [x] `outbounds.list/get/import/assign/set_enabled/delete`
-  - [x] `products.list/get/import/set_access/delete`
-  - [x] `subscriptions.set_access` / `subscriptions.set_route` / `subscriptions.set_products`
+  - [x] `packages.list/get/import/set_access/delete`
+  - [x] `subscriptions.set_access` / `subscriptions.set_route` / `subscriptions.set_packages`
 - [x] Validate every subscription route against its granted inbounds and outbounds, and prune invalid routes on grant changes.
 - [x] Allocate and persist a stable **fwmark** per subscription route.
 - [ ] Classify cores as built-in capabilities, not user-managed services.
@@ -196,9 +196,9 @@ an inbound, authenticate a subscription, mark its traffic, and be updated per-us
 - [ ] Optionally bundle static `ip`, `nft`, and `conntrack` utilities for fully dependency-free kernel routing.
 - [ ] Bundle signing and signed checksums.
 
-## Phase 5 — product and enforcement flows
+## Phase 5 — package and enforcement flows
 
-- [ ] Product tiers: e.g. WireGuard-only B-tier outbounds vs full inbound set with one premium location.
+- [ ] Package tiers: e.g. WireGuard-only B-tier outbounds vs full inbound set with one premium location.
 - [ ] Generate per-subscription client configs/links only for granted inbounds.
 - [ ] Enforce allowed outbound selection in the panel and on nodes.
 - [x] Quota exhaustion switches route marks to blackhole; no core restart.
@@ -208,7 +208,7 @@ an inbound, authenticate a subscription, mark its traffic, and be updated per-us
 - [ ] Multi-user isolation tests covering quota, rotation, outbound switch, and core restart.
 - [ ] Node and panel metrics for routes, blackholes, adapter health, and apply latency.
 
-Acceptance: a product-level entitlement change is applied without affecting unrelated subscriptions, and
+Acceptance: a package-level entitlement change is applied without affecting unrelated subscriptions, and
 all enforcement paths fail closed.
 
 ---
@@ -216,11 +216,11 @@ all enforcement paths fail closed.
 ## Phase 6 — panel surface
 
 - [x] Outbounds page.
-- [x] Products/access page with inbound/outbound grant selection.
+- [x] Packages/access page with inbound/outbound grant selection.
 - [ ] Subscription route selector (allowed outbound locations).
 - [ ] Inbound page shows core, users, route default, and outbound health.
 - [x] Node page shows executor generation, core health, and applied policy.
-- [ ] Path-based deep links for outbounds/products/routes.
+- [ ] Path-based deep links for outbounds/packages/routes.
 - [ ] English/Persian strings and RTL coverage for every new page.
 
 ---

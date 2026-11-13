@@ -15,7 +15,7 @@ import { Nodes } from "./pages/Nodes";
 import { Fleet } from "./pages/Fleet";
 import { Inbounds } from "./pages/Inbounds";
 import { Outbounds } from "./pages/Outbounds";
-import { Products } from "./pages/Products";
+import { Packages } from "./pages/Packages";
 import { Routing } from "./pages/Routing";
 import { Vouchers } from "./pages/Vouchers";
 import { Logs } from "./pages/Logs";
@@ -136,8 +136,8 @@ export default function App() {
         return <Inbounds manifest={current} refresh={refreshTick()} />;
       case "outbounds":
         return <Outbounds manifest={current} refresh={refreshTick()} />;
-      case "products":
-        return <Products manifest={current} refresh={refreshTick()} />;
+      case "packages":
+        return <Packages manifest={current} refresh={refreshTick()} />;
       case "vouchers":
         return <Vouchers manifest={current} />;
       case "routing":

@@ -5,48 +5,48 @@ import type {
   InboundSummary,
   Manifest,
   OutboundSummary,
-  ProductSummary,
+  PackageSummary,
 } from "../types";
 import { Icon } from "../components/Icon";
 import { Menu } from "../components/Menu";
 import { ActionModal } from "../components/ActionModal";
 import { ErrorPanel, Loading } from "../components/ui";
 import { PageHeader } from "../components/PageHeader";
-import { productsHintDetails } from "../hints";
+import { packagesHintDetails } from "../hints";
 import { dateTime, num, t, tOr } from "../i18n";
 import { showToast } from "../toast";
 import { isTopModal, modalDepth, newModalId, registerModal } from "../modalStack";
 
-export function Products(props: { manifest: Manifest; refresh: number }) {
-  const [products, setProducts] = createSignal<ProductSummary[]>([]);
+export function Packages(props: { manifest: Manifest; refresh: number }) {
+  const [packages, setPackages] = createSignal<PackageSummary[]>([]);
   const [loading, setLoading] = createSignal(true);
   const [error, setError] = createSignal<string | null>(null);
   const [selectedAction, setSelectedAction] = createSignal<ActionSpec | null>(null);
   const [initial, setInitial] = createSignal<Record<string, unknown> | undefined>();
   const [editing, setEditing] = createSignal<string | null>(null);
-  const [granting, setGranting] = createSignal<ProductSummary | null>(null);
+  const [granting, setGranting] = createSignal<PackageSummary | null>(null);
 
-  const importAction = () => props.manifest.actions.find((action) => action.id === "products.import");
-  const accessAction = () => props.manifest.actions.find((action) => action.id === "products.set_access");
-  const deleteAction = () => props.manifest.actions.find((action) => action.id === "products.delete");
+  const importAction = () => props.manifest.actions.find((action) => action.id === "packages.import");
+  const accessAction = () => props.manifest.actions.find((action) => action.id === "packages.set_access");
+  const deleteAction = () => props.manifest.actions.find((action) => action.id === "packages.delete");
 
   let inFlight = false;
 
   async function load() {
     if (inFlight) return;
     inFlight = true;
-    const showSkeleton = products().length === 0;
+    const showSkeleton = packages().length === 0;
     if (showSkeleton) setLoading(true);
     setError(null);
     try {
-      const response = await runAction<{ products: ProductSummary[] }>("products.list", {});
-      setProducts((current) => {
-        const byId = new Map(current.map((product) => [product.product_id, product]));
-        return response.products.map((product) => byId.get(product.product_id) ?? product);
+      const response = await runAction<{ packages: PackageSummary[] }>("packages.list", {});
+      setPackages((current) => {
+        const byId = new Map(current.map((pkg) => [pkg.package_id, pkg]));
+        return response.packages.map((pkg) => byId.get(pkg.package_id) ?? pkg);
       });
     } catch (cause) {
       setError(errorMessage(cause));
-      if (products().length === 0) setProducts([]);
+      if (packages().length === 0) setPackages([]);
     } finally {
       inFlight = false;
       setLoading(false);
@@ -67,22 +67,22 @@ export function Products(props: { manifest: Manifest; refresh: number }) {
     setSelectedAction(action);
   }
 
-  function createProduct() {
+  function createPackage() {
     const action = importAction();
     if (action) openAction(action);
   }
 
-  async function editProduct(product: ProductSummary) {
+  async function editPackage(pkg: PackageSummary) {
     const action = importAction();
     if (!action) return;
-    setEditing(product.product_id);
+    setEditing(pkg.package_id);
     setError(null);
     try {
-      const detail = await runAction<ProductSummary>("products.get", {
-        product_id: product.product_id,
+      const detail = await runAction<PackageSummary>("packages.get", {
+        package_id: pkg.package_id,
       });
       openAction(action, {
-        product_id: detail.product_id,
+        package_id: detail.package_id,
         name: detail.name,
         description: detail.description,
         inbound_ids: detail.inbound_ids,
@@ -96,21 +96,21 @@ export function Products(props: { manifest: Manifest; refresh: number }) {
     }
   }
 
-  function removeProduct(product: ProductSummary) {
+  function removePackage(pkg: PackageSummary) {
     const action = deleteAction();
-    if (action) openAction(action, { product_id: product.product_id });
+    if (action) openAction(action, { package_id: pkg.package_id });
   }
 
   return (
     <div class="stack">
       <PageHeader
-        title={t("nav.products")}
-        info={t("products.subtitle")}
-        details={productsHintDetails()}
+        title={t("nav.packages")}
+        info={t("catalog.subtitle")}
+        details={packagesHintDetails()}
       >
         <Show when={importAction()}>
           {(action) => (
-            <button class="primary" onClick={createProduct}>
+            <button class="primary" onClick={createPackage}>
               <Icon name="plus" size={16} />
               {tOr(`actions.${action().id}.title`, action().title)}
             </button>
@@ -128,17 +128,17 @@ export function Products(props: { manifest: Manifest; refresh: number }) {
       </Show>
 
       <Show when={loading()}>
-        <Loading label={t("products.loading")} rows={5} />
+        <Loading label={t("catalog.loading")} rows={5} />
       </Show>
 
       <Show when={!loading() && !error()}>
         <Show
-          when={products().length > 0}
+          when={packages().length > 0}
           fallback={
             <div class="empty-state">
               <div class="empty-icon"><Icon name="package" size={28} /></div>
-              <h3>{t("products.emptyTitle")}</h3>
-              <p>{t("products.emptyBody")}</p>
+              <h3>{t("catalog.emptyTitle")}</h3>
+              <p>{t("catalog.emptyBody")}</p>
             </div>
           }
         >
@@ -151,68 +151,68 @@ export function Products(props: { manifest: Manifest; refresh: number }) {
               <table>
                 <thead>
                   <tr>
-                    <th class="sticky-identity">{t("products.colName")}</th>
-                    <th>{t("products.colStatus")}</th>
-                    <th>{t("products.colInbounds")}</th>
-                    <th>{t("products.colOutbounds")}</th>
-                    <th>{t("products.colUpdated")}</th>
+                    <th class="sticky-identity">{t("catalog.colName")}</th>
+                    <th>{t("catalog.colStatus")}</th>
+                    <th>{t("catalog.colInbounds")}</th>
+                    <th>{t("catalog.colOutbounds")}</th>
+                    <th>{t("catalog.colUpdated")}</th>
                     <th />
                   </tr>
                 </thead>
                 <tbody>
-                  <For each={products()}>
-                    {(product) => (
+                  <For each={packages()}>
+                    {(pkg) => (
                       <tr>
                         <td class="sticky-identity">
                           <div class="user-cell-copy">
-                            <span class="strong">{product.name}</span>
-                            <span class="user-cell-name mono">{product.product_id}</span>
-                            <Show when={product.description}>
-                              <span class="subtle small">{product.description}</span>
+                            <span class="strong">{pkg.name}</span>
+                            <span class="user-cell-name mono">{pkg.package_id}</span>
+                            <Show when={pkg.description}>
+                              <span class="subtle small">{pkg.description}</span>
                             </Show>
                           </div>
                         </td>
                         <td>
-                          <span class={`node-status ${product.enabled ? "ok" : "bad"}`}>
+                          <span class={`node-status ${pkg.enabled ? "ok" : "bad"}`}>
                             <span class="status-dot" />
-                            {product.enabled
-                              ? t("products.enabled")
-                              : t("products.disabled")}
+                            {pkg.enabled
+                              ? t("catalog.enabled")
+                              : t("catalog.disabled")}
                           </span>
                         </td>
                         <td>
                           <Show
-                            when={product.inbound_ids.length > 0}
+                            when={pkg.inbound_ids.length > 0}
                             fallback={<span class="subtle">—</span>}
                           >
-                            <span class="mono" title={product.inbound_ids.join(", ")}>
-                              {num(product.inbound_ids.length)}
+                            <span class="mono" title={pkg.inbound_ids.join(", ")}>
+                              {num(pkg.inbound_ids.length)}
                             </span>
                           </Show>
                         </td>
                         <td>
                           <Show
-                            when={product.outbound_ids.length > 0}
+                            when={pkg.outbound_ids.length > 0}
                             fallback={<span class="subtle">—</span>}
                           >
-                            <span class="mono" title={product.outbound_ids.join(", ")}>
-                              {num(product.outbound_ids.length)}
+                            <span class="mono" title={pkg.outbound_ids.join(", ")}>
+                              {num(pkg.outbound_ids.length)}
                             </span>
                           </Show>
                         </td>
-                        <td>{dateTime(product.updated_at)}</td>
+                        <td>{dateTime(pkg.updated_at)}</td>
                         <td class="row-action">
                           <div class="row-actions">
                             <Show when={importAction()}>
                               <button
                                 class="icon-button"
-                                onClick={() => void editProduct(product)}
-                                disabled={editing() === product.product_id}
-                                title={t("products.edit")}
-                                aria-label={t("products.edit")}
+                                onClick={() => void editPackage(pkg)}
+                                disabled={editing() === pkg.package_id}
+                                title={t("catalog.edit")}
+                                aria-label={t("catalog.edit")}
                               >
                                 <Show
-                                  when={editing() === product.product_id}
+                                  when={editing() === pkg.package_id}
                                   fallback={<Icon name="code" size={16} />}
                                 >
                                   <span class="spinner" />
@@ -222,9 +222,9 @@ export function Products(props: { manifest: Manifest; refresh: number }) {
                             <Show when={accessAction()}>
                               <button
                                 class="icon-button"
-                                onClick={() => setGranting(product)}
-                                title={t("products.grants")}
-                                aria-label={t("products.grants")}
+                                onClick={() => setGranting(pkg)}
+                                title={t("catalog.grants")}
+                                aria-label={t("catalog.grants")}
                               >
                                 <Icon name="shield" size={17} />
                               </button>
@@ -232,9 +232,9 @@ export function Products(props: { manifest: Manifest; refresh: number }) {
                             <Show when={deleteAction()}>
                               <button
                                 class="icon-button danger-hover"
-                                onClick={() => removeProduct(product)}
-                                title={t("products.delete")}
-                                aria-label={t("products.delete")}
+                                onClick={() => removePackage(pkg)}
+                                title={t("catalog.delete")}
+                                aria-label={t("catalog.delete")}
                               >
                                 <Icon name="x" size={17} />
                               </button>
@@ -263,9 +263,9 @@ export function Products(props: { manifest: Manifest; refresh: number }) {
       </Show>
 
       <Show when={granting()}>
-        {(product) => (
+        {(pkg) => (
           <GrantModal
-            product={product()}
+            pkg={pkg()}
             onClose={() => setGranting(null)}
             onSaved={() => void load()}
           />
@@ -276,11 +276,11 @@ export function Products(props: { manifest: Manifest; refresh: number }) {
 }
 
 /**
- * Picks the inbounds and outbounds a product grants. Uses `products.set_access`
+ * Picks the inbounds and outbounds a pkg grants. Uses `packages.set_access`
  * so the panel stays the single source of truth.
  */
 function GrantModal(props: {
-  product: ProductSummary;
+  pkg: PackageSummary;
   onClose: () => void;
   onSaved: () => void;
 }) {
@@ -288,10 +288,10 @@ function GrantModal(props: {
   const [inbounds, setInbounds] = createSignal<InboundSummary[]>([]);
   const [outbounds, setOutbounds] = createSignal<OutboundSummary[]>([]);
   const [selectedInbounds, setSelectedInbounds] = createSignal<string[]>([
-    ...props.product.inbound_ids,
+    ...props.pkg.inbound_ids,
   ]);
   const [selectedOutbounds, setSelectedOutbounds] = createSignal<string[]>([
-    ...props.product.outbound_ids,
+    ...props.pkg.outbound_ids,
   ]);
   const [loading, setLoading] = createSignal(true);
   const [saving, setSaving] = createSignal(false);
@@ -331,12 +331,12 @@ function GrantModal(props: {
     setSaving(true);
     setError(null);
     try {
-      await runAction("products.set_access", {
-        product_id: props.product.product_id,
+      await runAction("packages.set_access", {
+        package_id: props.pkg.package_id,
         inbound_ids: selectedInbounds(),
         outbound_ids: selectedOutbounds(),
       });
-      showToast(t("products.grantsSaved"), { duration: 3_000 });
+      showToast(t("catalog.grantsSaved"), { duration: 3_000 });
       props.onSaved();
       props.onClose();
     } catch (cause) {
@@ -357,8 +357,8 @@ function GrantModal(props: {
         <header class="modal-bar">
           <span class="modal-bar-icon"><Icon name="shield" size={22} /></span>
           <div class="modal-bar-copy">
-            <h2>{t("products.grantsTitle", { name: props.product.name })}</h2>
-            <p>{t("products.grantsHint")}</p>
+            <h2>{t("catalog.grantsTitle", { name: props.pkg.name })}</h2>
+            <p>{t("catalog.grantsHint")}</p>
           </div>
           <div class="modal-bar-actions">
             <button
@@ -386,10 +386,10 @@ function GrantModal(props: {
           <Show when={loading()} fallback={
             <div class="grant-columns">
               <section>
-                <h3 class="grant-heading">{t("products.inboundsHeading")}</h3>
+                <h3 class="grant-heading">{t("catalog.inboundsHeading")}</h3>
                 <Show
                   when={inbounds().length > 0}
-                  fallback={<p class="muted small">{t("products.noInbounds")}</p>}
+                  fallback={<p class="muted small">{t("catalog.noInbounds")}</p>}
                 >
                   <For each={inbounds()}>
                     {(inbound) => (
@@ -413,10 +413,10 @@ function GrantModal(props: {
                 </Show>
               </section>
               <section>
-                <h3 class="grant-heading">{t("products.outboundsHeading")}</h3>
+                <h3 class="grant-heading">{t("catalog.outboundsHeading")}</h3>
                 <Show
                   when={outbounds().length > 0}
-                  fallback={<p class="muted small">{t("products.noOutbounds")}</p>}
+                  fallback={<p class="muted small">{t("catalog.noOutbounds")}</p>}
                 >
                   <For each={outbounds()}>
                     {(outbound) => (
@@ -441,7 +441,7 @@ function GrantModal(props: {
               </section>
             </div>
           }>
-            <Loading label={t("products.loadingGrants")} rows={3} />
+            <Loading label={t("catalog.loadingGrants")} rows={3} />
           </Show>
         </div>
       </div>
