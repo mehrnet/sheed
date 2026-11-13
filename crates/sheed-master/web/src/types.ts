@@ -218,6 +218,15 @@ export interface NodeSummary {
   created_at: number;
   last_seen_at: number | null;
   cert_fingerprint: string;
+  online?: boolean;
+  applied_policy_generation?: number | null;
+  applied_inbound_generation?: number | null;
+  expected_policy_generation?: number | null;
+  policy_matches?: boolean | null;
+  last_error?: string | null;
+  cores?: CoreCapability[];
+  core_health?: CoreMetrics[];
+  features?: string[];
 }
 
 export type JobStatus = "pending" | "applied" | "failed";
@@ -352,6 +361,32 @@ export interface LivePoint {
   drops: number;
 }
 
+export interface CoreCapability {
+  core: string;
+  available: boolean;
+  version: string | null;
+}
+
+export interface NodeCapabilities {
+  protocol_version: number;
+  os: string;
+  arch: string;
+  kernel_release: string;
+  features: string[];
+  cores: CoreCapability[];
+}
+
+export interface NodeStateReport {
+  node_id: string;
+  epoch: number;
+  sampled_at: number;
+  applied_policy_generation: number;
+  applied_inbound_generation: number;
+  policy_checksum: number;
+  last_error: string | null;
+  capabilities: NodeCapabilities;
+}
+
 export interface LiveNode {
   node_id: string;
   online: boolean;
@@ -363,6 +398,9 @@ export interface LiveNode {
   history: LivePoint[];
   cores: CoreMetrics[];
   routes: RouteMetrics[];
+  state: NodeStateReport | null;
+  expected_policy_generation: number | null;
+  policy_matches: boolean | null;
 }
 
 export interface LiveSnapshot {

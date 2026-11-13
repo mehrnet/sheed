@@ -5117,14 +5117,34 @@ fn inbound_json(inbound: sheed_store::InboundRecord) -> Value {
 
 async fn list_nodes(state: &ApiState) -> Result<Value, ActionError> {
     let nodes = state.store.list_nodes().await.map_err(store_error)?;
+    let live: std::collections::BTreeMap<_, _> = state
+        .live
+        .snapshot()
+        .nodes
+        .into_iter()
+        .map(|node| (node.node_id, node))
+        .collect();
     Ok(json!({
-        "nodes": nodes.into_iter().map(|node| json!({
-            "node_id": node.id.to_string(),
-            "revoked": node.revoked,
-            "created_at": node.created_at,
-            "last_seen_at": node.last_seen_at,
-            "cert_fingerprint": node.cert_fingerprint,
-        })).collect::<Vec<_>>()
+        "nodes": nodes.into_iter().map(|node| {
+            let live = live.get(&node.id);
+            let applied = live.and_then(|node| node.state.as_ref());
+            json!({
+                "node_id": node.id.to_string(),
+                "revoked": node.revoked,
+                "created_at": node.created_at,
+                "last_seen_at": node.last_seen_at,
+                "cert_fingerprint": node.cert_fingerprint,
+                "online": live.is_some_and(|node| node.online),
+                "applied_policy_generation": applied.map(|state| state.applied_policy_generation),
+                "applied_inbound_generation": applied.map(|state| state.applied_inbound_generation),
+                "expected_policy_generation": live.and_then(|node| node.expected_policy_generation),
+                "policy_matches": live.and_then(|node| node.policy_matches),
+                "last_error": applied.and_then(|state| state.last_error.clone()),
+                "cores": applied.map(|state| state.capabilities.cores.clone()).unwrap_or_default(),
+                "core_health": live.map(|node| node.cores.clone()).unwrap_or_default(),
+                "features": applied.map(|state| state.capabilities.features.clone()).unwrap_or_default(),
+            })
+        }).collect::<Vec<_>>()
     }))
 }
 

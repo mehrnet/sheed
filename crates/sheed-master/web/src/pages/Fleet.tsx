@@ -171,6 +171,8 @@ function NodeCard(props: { node: LiveNode }) {
         </span>
       </header>
 
+      <Convergence node={props.node} />
+
       <div class="fleet-rates">
         <div>
           <span class="muted small">{t("fleet.rx")}</span>
@@ -211,6 +213,38 @@ function NodeCard(props: { node: LiveNode }) {
         </div>
       </Show>
     </article>
+  );
+}
+
+/** Applied-state badge for one node. */
+function Convergence(props: { node: LiveNode }) {
+  const tone = () => {
+    if (!props.node.online) return "bad";
+    if (props.node.state?.last_error) return "bad";
+    if (props.node.policy_matches === true) return "ok";
+    if (props.node.policy_matches === false) return "warn";
+    return "idle";
+  };
+  const label = () => {
+    if (!props.node.online) return t("fleet.offline");
+    if (props.node.state?.last_error) return t("fleet.applyError");
+    if (props.node.policy_matches === true) {
+      return `${t("fleet.converged")} · ${t("fleet.generation")} ${
+        props.node.state?.applied_policy_generation ?? 0
+      }`;
+    }
+    if (props.node.policy_matches === false) {
+      return `${t("fleet.drift")} · ${
+        props.node.state?.applied_policy_generation ?? "—"
+      }/${props.node.expected_policy_generation ?? "—"}`;
+    }
+    return t("fleet.pending");
+  };
+  return (
+    <div class={`fleet-convergence ${tone()}`} title={props.node.state?.last_error ?? undefined}>
+      <span class="status-dot" />
+      <span>{label()}</span>
+    </div>
   );
 }
 

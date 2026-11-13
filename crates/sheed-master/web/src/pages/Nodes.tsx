@@ -143,6 +143,7 @@ export function Nodes(props: { manifest: Manifest; refresh: number }) {
                   <tr>
                     <th class="sticky-identity">{t("nodes.colNode")}</th>
                     <th>{t("nodes.colStatus")}</th>
+                    <th>{t("nodes.colConvergence")}</th>
                     <th>{t("nodes.colLastSeen")}</th>
                     <th>{t("nodes.colCreated")}</th>
                     <th>{t("nodes.colFingerprint")}</th>
@@ -172,6 +173,9 @@ export function Nodes(props: { manifest: Manifest; refresh: number }) {
                             <span class="status-dot" />
                             {node.revoked ? t("nodes.revoked") : t("nodes.active")}
                           </span>
+                        </td>
+                        <td>
+                          <Convergence node={node} />
                         </td>
                         <td>{node.last_seen_at ? relative(node.last_seen_at) : "—"}</td>
                         <td>{dateTime(node.created_at)}</td>
@@ -233,5 +237,68 @@ export function Nodes(props: { manifest: Manifest; refresh: number }) {
         )}
       </Show>
     </div>
+  );
+}
+
+/**
+ * Shows whether the node has applied the policy the panel last sent. A node can
+ * be online and still not converged, or online with a failed apply.
+ */
+function Convergence(props: { node: NodeSummary }) {
+  const tone = () => {
+    if (!props.node.online) return "idle";
+    if (props.node.last_error) return "bad";
+    if (props.node.policy_matches === true) return "ok";
+    if (props.node.policy_matches === false) return "warn";
+    return "idle";
+  };
+  const label = () => {
+    if (!props.node.online) return t("nodes.state.offline");
+    if (props.node.last_error) return t("nodes.state.error");
+    if (props.node.policy_matches === true) {
+      return t("nodes.state.converged", {
+        generation: props.node.applied_policy_generation ?? 0,
+      });
+    }
+    if (props.node.policy_matches === false) {
+      return t("nodes.state.drift", {
+        applied: props.node.applied_policy_generation ?? "—",
+        expected: props.node.expected_policy_generation ?? "—",
+      });
+    }
+    return t("nodes.state.pending");
+  };
+  const title = () => {
+    const parts: string[] = [];
+    if (props.node.last_error) parts.push(props.node.last_error);
+    const cores = props.node.cores ?? [];
+    if (cores.length > 0) {
+      parts.push(
+        cores
+          .map((core) => `${core.core} ${core.available ? core.version ?? "ok" : "unavailable"}`)
+          .join("\n"),
+      );
+    }
+    const health = props.node.core_health ?? [];
+    if (health.length > 0) {
+      parts.push(
+        health
+          .map(
+            (core) =>
+              `${core.core}: ${core.running ? "running" : "stopped"} · ${core.sessions} sessions`,
+          )
+          .join("\n"),
+      );
+    }
+    return parts.join("\n");
+  };
+  return (
+    <span class={`node-status ${tone()}`} title={title() || undefined}>
+      <span class="status-dot" />
+      {label()}
+      <Show when={props.node.last_error}>
+        <Icon name="alert" size={13} />
+      </Show>
+    </span>
   );
 }

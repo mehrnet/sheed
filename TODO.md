@@ -219,7 +219,7 @@ all enforcement paths fail closed.
 - [ ] Products/access page with inbound/outbound grant selection.
 - [ ] Subscription route selector (allowed outbound locations).
 - [ ] Inbound page shows core, users, route default, and outbound health.
-- [ ] Node page shows executor generation, core health, and applied policy.
+- [x] Node page shows executor generation, core health, and applied policy.
 - [ ] Path-based deep links for outbounds/products/routes.
 - [ ] English/Persian strings and RTL coverage for every new page.
 

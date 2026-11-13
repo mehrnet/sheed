@@ -153,9 +153,6 @@ pub async fn run(instance: NodeInstance) -> Result<()> {
     Ok(())
 }
 
-// tungstenite fixes the WebSocket handshake callback error type to
-// `Response<Option<String>>`, so the large-error lint is unavoidable here.
-#[allow(clippy::result_large_err)]
 async fn run_reverse_listener(
     instance: NodeInstance,
     node_id: sheed_id::Id,
@@ -177,91 +174,136 @@ async fn run_reverse_listener(
     // Bound concurrent handshakes so a flood cannot spawn unbounded tasks.
     let handshake_limit = Arc::new(tokio::sync::Semaphore::new(16));
     let mut shutdown = std::pin::pin!(shutdown_signal());
+    let mut pending: Option<(std::net::SocketAddr, ChannelStream)> = None;
+
     loop {
-        tokio::select! {
-            accepted = listener.accept() => {
-                let (tcp, peer) = match accepted {
-                    Ok(value) => value,
-                    Err(error) => {
-                        eprintln!("accepting panel connection: {error}");
-                        continue;
+        // Wait for a session that finished its handshake, accepting and
+        // spawning new handshakes meanwhile.
+        if pending.is_none() {
+            tokio::select! {
+                accepted = listener.accept() => {
+                    match accepted {
+                        Ok((tcp, peer)) => match handshake_limit.clone().try_acquire_owned() {
+                            Ok(permit) => spawn_handshake(
+                                tcp,
+                                peer,
+                                acceptor.clone(),
+                                token.clone(),
+                                ready_tx.clone(),
+                                permit,
+                            ),
+                            Err(_) => eprintln!(
+                                "dropping panel connection from {peer}: too many pending handshakes"
+                            ),
+                        },
+                        Err(error) => eprintln!("accepting panel connection: {error}"),
                     }
-                };
-                let permit = match handshake_limit.clone().try_acquire_owned() {
-                    Ok(permit) => permit,
-                    Err(_) => {
-                        eprintln!("dropping panel connection from {peer}: too many pending handshakes");
-                        continue;
-                    }
-                };
-                let acceptor = acceptor.clone();
-                let token = token.clone();
-                let ready_tx = ready_tx.clone();
-                tokio::spawn(async move {
-                    let _permit = permit;
-                    let tls = match timeout(Duration::from_secs(10), acceptor.accept(tcp)).await {
-                        Ok(Ok(stream)) => stream,
-                        Ok(Err(error)) => {
-                            eprintln!("panel TLS handshake from {peer} failed: {error}");
-                            return;
-                        }
-                        Err(_) => {
-                            eprintln!("panel TLS handshake from {peer} timed out");
-                            return;
-                        }
-                    };
-                    let ws = accept_hdr_async(tls, move |request: &Request, response: Response| {
-                        if token.is_empty() {
-                            return Ok(response);
-                        }
-                        let presented = request
-                            .headers()
-                            .get("authorization")
-                            .and_then(|value| value.to_str().ok())
-                            .and_then(|value| value.strip_prefix("Bearer "))
-                            .unwrap_or_default();
-                        if presented == token {
-                            Ok(response)
-                        } else {
-                            Err(http_error(401, "invalid reverse control token"))
-                        }
-                    })
-                    .await;
-                    let ws = match ws {
-                        Ok(ws) => ws,
-                        Err(error) => {
-                            eprintln!("panel WebSocket handshake from {peer} failed: {error}");
-                            return;
-                        }
-                    };
-                    let _ = ready_tx.send((peer, websocket_bridge(ws))).await;
-                });
-            }
-            ready = ready_rx.recv() => {
-                let Some((peer, stream)) = ready else { break };
-                logs.log(
-                    "info",
-                    format!("panel control connected from {peer}"),
-                    json!({ "peer": peer.to_string(), "node_id": node_id.to_string() }),
-                );
-                let epoch = session.epoch().wrapping_add(1);
-                session.begin_session(epoch, unix_time_ms());
-                let result = tokio::select! {
-                    result = run_node_connection_with_logs(stream, session, meter, sink, logs) => result,
-                    _ = &mut shutdown => break,
-                };
-                if let Err(error) = result {
-                    logs.log(
-                        "warn",
-                        format!("panel control connection ended: {error}"),
-                        json!({ "node_id": node_id.to_string() }),
-                    );
+                    continue;
                 }
+                ready = ready_rx.recv() => match ready {
+                    Some(value) => pending = Some(value),
+                    None => break,
+                },
+                _ = &mut shutdown => break,
             }
-            _ = &mut shutdown => break,
         }
+
+        let Some((peer, stream)) = pending.take() else {
+            continue;
+        };
+        logs.log(
+            "info",
+            format!("panel control connected from {peer}"),
+            json!({ "peer": peer.to_string(), "node_id": node_id.to_string() }),
+        );
+        let epoch = session.epoch().wrapping_add(1);
+        session.begin_session(epoch, unix_time_ms());
+        let mut replaced = None;
+        let result = {
+            let running = run_node_connection_with_logs(stream, session, meter, sink, logs);
+            tokio::pin!(running);
+            tokio::select! {
+                result = &mut running => result,
+                ready = ready_rx.recv() => {
+                    // A newer panel connection supersedes this one. The old
+                    // session may be half-open behind a proxy that never
+                    // forwards the peer's close, so replacing it is the only
+                    // way a reconnecting panel can make progress.
+                    replaced = ready;
+                    Ok(())
+                }
+                _ = &mut shutdown => break,
+            }
+        };
+        if let Some((peer, _)) = &replaced {
+            logs.log(
+                "info",
+                format!("panel control session replaced by {peer}"),
+                json!({ "peer": peer.to_string(), "node_id": node_id.to_string() }),
+            );
+        }
+        if let Err(error) = result {
+            logs.log(
+                "warn",
+                format!("panel control connection ended: {error}"),
+                json!({ "node_id": node_id.to_string() }),
+            );
+        }
+        pending = replaced;
     }
     Ok(())
+}
+
+// tungstenite fixes the WebSocket handshake callback error type to
+// `Response<Option<String>>`, so the large-error lint is unavoidable here.
+#[allow(clippy::result_large_err)]
+fn spawn_handshake(
+    tcp: tokio::net::TcpStream,
+    peer: std::net::SocketAddr,
+    acceptor: TlsAcceptor,
+    token: String,
+    ready_tx: tokio::sync::mpsc::Sender<(std::net::SocketAddr, ChannelStream)>,
+    permit: tokio::sync::OwnedSemaphorePermit,
+) {
+    tokio::spawn(async move {
+        let _permit = permit;
+        let tls = match timeout(Duration::from_secs(10), acceptor.accept(tcp)).await {
+            Ok(Ok(stream)) => stream,
+            Ok(Err(error)) => {
+                eprintln!("panel TLS handshake from {peer} failed: {error}");
+                return;
+            }
+            Err(_) => {
+                eprintln!("panel TLS handshake from {peer} timed out");
+                return;
+            }
+        };
+        let ws = accept_hdr_async(tls, move |request: &Request, response: Response| {
+            if token.is_empty() {
+                return Ok(response);
+            }
+            let presented = request
+                .headers()
+                .get("authorization")
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.strip_prefix("Bearer "))
+                .unwrap_or_default();
+            if presented == token {
+                Ok(response)
+            } else {
+                Err(http_error(401, "invalid reverse control token"))
+            }
+        })
+        .await;
+        let ws = match ws {
+            Ok(ws) => ws,
+            Err(error) => {
+                eprintln!("panel WebSocket handshake from {peer} failed: {error}");
+                return;
+            }
+        };
+        let _ = ready_tx.send((peer, websocket_bridge(ws))).await;
+    });
 }
 
 fn http_error(status: u16, message: &str) -> ErrorResponse {
