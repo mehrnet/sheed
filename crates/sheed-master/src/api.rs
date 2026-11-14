@@ -55,6 +55,8 @@ pub struct ApiState {
     pub events: EventHub,
     pub live: LiveMetrics,
     pub metrics: Arc<Metrics>,
+    /// Base URL used to build public subscription links.
+    pub public_url: String,
 }
 
 impl ApiState {
@@ -77,7 +79,15 @@ impl ApiState {
             events: EventHub::new(),
             live,
             metrics: Arc::new(Metrics::new()),
+            public_url: "http://127.0.0.1:54330".to_owned(),
         }
+    }
+
+    pub fn with_public_url(mut self, url: Option<String>) -> Self {
+        if let Some(url) = url.filter(|url| !url.trim().is_empty()) {
+            self.public_url = url.trim_end_matches('/').to_owned();
+        }
+        self
     }
 }
 
@@ -264,6 +274,7 @@ pub fn router(state: ApiState) -> Router {
         .route("/api/v1/events", get(events_socket))
         .route("/api/v1/events/poll", get(events_poll))
         .route("/api/v1/live/metrics", get(live_metrics))
+        .route("/sub/{grant_id}/{token}", get(subscription_grant))
         .route("/api/v1/live/metrics/ws", get(live_metrics_socket))
         .fallback(spa_fallback)
         .layer(middleware::from_fn(request_context))
@@ -1163,6 +1174,88 @@ async fn event_ticket(
         ticket: state.events.ticket(),
         expires_in: 60,
     }))
+}
+
+/// Public per-grant subscription endpoint.
+///
+/// The grant id and token together are the bearer secret. A revoked grant, a
+/// wrong token, and an unknown id all return the same 404 so the endpoint
+/// cannot be used to enumerate grants.
+async fn subscription_grant(
+    State(state): State<ApiState>,
+    Path((grant_id, token)): Path<(String, String)>,
+) -> Result<Json<serde_json::Value>, ApiFailure> {
+    let grant = state
+        .store
+        .package_grant(&grant_id)
+        .await
+        .map_err(|error| ApiFailure::internal(format!("reading grant: {error}")))?
+        .filter(|grant| !grant.revoked && token_matches(&grant.token, &token))
+        .ok_or_else(|| ApiFailure::not_found("unknown subscription"))?;
+    let package = state
+        .store
+        .list_packages()
+        .await
+        .map_err(|error| ApiFailure::internal(format!("reading packages: {error}")))?
+        .into_iter()
+        .find(|package| package.id == grant.package_id);
+    let access = state
+        .store
+        .subscription_access(grant.subscription_id)
+        .await
+        .map_err(|error| ApiFailure::internal(format!("reading access: {error}")))?;
+    let inbounds = state
+        .store
+        .list_inbounds()
+        .await
+        .map_err(|error| ApiFailure::internal(format!("reading inbounds: {error}")))?
+        .into_iter()
+        .filter(|inbound| access.inbound_ids.contains(&inbound.id))
+        .map(|inbound| {
+            serde_json::json!({
+                "id": inbound.id,
+                "name": inbound.name,
+                "protocol": inbound.protocol,
+            })
+        })
+        .collect::<Vec<_>>();
+    let outbounds = state
+        .store
+        .list_outbounds()
+        .await
+        .map_err(|error| ApiFailure::internal(format!("reading outbounds: {error}")))?
+        .into_iter()
+        .filter(|outbound| access.outbound_ids.contains(&outbound.id))
+        .map(|outbound| {
+            serde_json::json!({
+                "id": outbound.id,
+                "name": outbound.name,
+                "protocol": outbound.protocol,
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(Json(serde_json::json!({
+        "grant_id": grant.grant_id,
+        "package": package.map(|package| serde_json::json!({
+            "id": package.id,
+            "name": package.name,
+            "quota_gb": package.quota_gb,
+            "duration_h": package.duration_h,
+            "device_limit": package.device_limit,
+        })),
+        "inbounds": inbounds,
+        "outbounds": outbounds,
+    })))
+}
+
+/// Constant-time comparison for the subscription token.
+fn token_matches(expected: &str, presented: &str) -> bool {
+    expected.len() == presented.len()
+        && expected
+            .bytes()
+            .zip(presented.bytes())
+            .fold(0u8, |acc, (left, right)| acc | (left ^ right))
+            == 0
 }
 
 async fn live_metrics(

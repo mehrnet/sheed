@@ -247,6 +247,8 @@ Infrastructure identifiers (`node_id`) are machine-appointed ULIDs: 26-character
 | `subscriptions.batch_assign` / `batch_unassign` | `subscriptions.write` | `subscriptions`, `node_id` (ULID) | Assigns or removes the whole selection from one node. |
 | `subscriptions.access` | `subscriptions.read` | `subscription_id` | Stable fwmark, package grants, explicit inbound/outbound grants, and route plan. Safe. |
 | `subscriptions.set_packages` | `subscriptions.write` | `subscription_id`, `package_ids` (JSON) | Replaces the packages that grant access. Invalid routes are pruned. |
+| `subscriptions.grant_package` | `subscriptions.write` | `subscription_id`, `package_id` | Activates a package: mints a billing package from the catalog defaults and issues a grant id plus subscription URL. |
+| `subscriptions.revoke_grant` | `subscriptions.write` | `grant_id` | Revokes one grant, removes its access, and invalidates its URL. Danger. |
 | `subscriptions.set_access` | `subscriptions.write` | `subscription_id`, `inbound_ids` (JSON), `outbound_ids` (JSON) | Replaces explicit access grants. Invalid routes are pruned. |
 | `subscriptions.set_route` | `subscriptions.write` | `subscription_id`, `outbound_id`, `inbound_id` (advanced) | Selects the route; omitted `inbound_id` is the subscription-wide default. The outbound and optional inbound must already be granted. |
 | `vouchers.redeem` | `vouchers.write` | `token` (secret), `target` (`bootstrap`/`topup`), `subscription_id` for top-up | Atomic and single-use. |
@@ -686,3 +688,21 @@ library for embedding the same API and control actor.
   tests.
 - `crates/sheed-cli/tests/cli.rs`: compatibility `sheedctl` `actions`, `show`,
   and `run` against a wiremock manifest, including missing-field behavior.
+
+---
+
+## Public subscription endpoint
+
+`GET /sub/{grant_id}/{token}` is the only unauthenticated route. The grant id
+and token together are the bearer secret.
+
+* A valid, non-revoked grant returns its package, granted inbounds, and granted
+  outbounds.
+* An unknown id, a wrong token, and a revoked grant all return the same `404`,
+  so the route cannot be used to enumerate grants.
+* The token is generated when the grant is created and rotated on re-grant; the
+  grant id stays stable so the URL survives quota top-ups.
+
+The response is currently the grant descriptor. Rendering protocol-specific
+client configs (v2rayNG links, WireGuard profiles) is the next step; it needs a
+decision on whether the panel or the client owns the keypair.

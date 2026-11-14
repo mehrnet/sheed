@@ -2442,3 +2442,88 @@ async fn live_metrics_endpoint_returns_node_snapshot(pool: sqlx::PgPool) {
     assert_eq!(value["nodes"][0]["latest"]["drops"], 3);
     assert_eq!(value["nodes"][0]["routes"][0]["subscription_id"], 42);
 }
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn package_grants_issue_and_serve_a_subscription_url(pool: sqlx::PgPool) {
+    let app = router(state(pool.clone()));
+    let token = seed_owner(&pool).await;
+
+    let (status, created) = action(
+        &app,
+        &token,
+        "subscriptions.create",
+        json!({ "name": "grantee" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let subscription_id = created["subscription_id"].as_u64().unwrap();
+
+    let (status, package) = action(
+        &app,
+        &token,
+        "packages.import",
+        json!({
+            "name": "VIP",
+            "description": "one location",
+            "quota_gb": 10,
+            "duration_h": 720,
+            "device_limit": 3,
+            "burnable": false,
+            "inbound_ids": [],
+            "outbound_ids": [],
+            "enabled": true,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{package}");
+    let package_id = package["package_id"].as_str().unwrap().to_owned();
+
+    let (status, granted) = action(
+        &app,
+        &token,
+        "subscriptions.grant_package",
+        json!({ "subscription_id": subscription_id, "package_id": package_id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{granted}");
+    let grant_id = granted["grant"]["grant_id"].as_str().unwrap().to_owned();
+    let url = granted["subscription_url"].as_str().unwrap().to_owned();
+    assert!(url.contains(&grant_id), "{url}");
+    assert!(granted["grant"]["billing_package_id"].as_u64().is_some());
+
+    // The public URL is the path part of the issued link.
+    let path = url.splitn(4, '/').nth(3).unwrap_or_default();
+    let path = format!("/{}", path.trim_start_matches('/'));
+    let response = app
+        .clone()
+        .oneshot(request("GET", &path).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let served = body(response).await;
+    assert_eq!(served["grant_id"], grant_id);
+    assert_eq!(served["package"]["name"], "VIP");
+
+    // A wrong token must look exactly like an unknown grant.
+    let tampered = path.rsplit_once('/').map(|(head, _)| format!("{head}/wrong")).unwrap();
+    let response = app
+        .clone()
+        .oneshot(request("GET", &tampered).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    let (status, revoked) = action(
+        &app,
+        &token,
+        "subscriptions.revoke_grant",
+        json!({ "grant_id": grant_id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{revoked}");
+    let response = app
+        .oneshot(request("GET", &path).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}

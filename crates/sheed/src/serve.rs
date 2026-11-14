@@ -120,7 +120,8 @@ pub async fn serve(instance: Instance, options: ServeOptions) -> Result<()> {
             eprintln!("reverse control entries ignored: control TLS is not configured");
         }
     }
-    let api_state = ApiState::new(store, key, handle.state(), Some(handle.clone()));
+    let api_state = ApiState::new(store, key, handle.state(), Some(handle.clone()))
+        .with_public_url(Some(instance.api_url()));
     let _pid = PidGuard::create(&instance)?;
 
     let api_display = if config.api.public_url.is_some() {

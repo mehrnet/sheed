@@ -242,6 +242,25 @@ export interface SubscriptionSnapshot {
   packages: PackageSnapshot[];
 }
 
+export interface PackageGrant {
+  grant_id: string;
+  package_id: string;
+  billing_package_id: number | null;
+  created_at: number;
+  revoked: boolean;
+  subscription_url: string;
+}
+
+export interface SubscriptionAccess {
+  subscription_id: number;
+  fwmark: number;
+  package_ids: string[];
+  grants: PackageGrant[];
+  inbound_ids: string[];
+  outbound_ids: string[];
+  routes: Array<{ inbound_id: string | null; outbound_id: string; fwmark: number }>;
+}
+
 export interface NodeSummary {
   node_id: string;
   revoked: boolean;

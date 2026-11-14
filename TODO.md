@@ -203,6 +203,7 @@ an inbound, authenticate a subscription, mark its traffic, and be updated per-us
 - [ ] Enforce allowed outbound selection in the panel and on nodes.
 - [x] Quota exhaustion switches route marks to blackhole; no core restart.
 - [x] Per-package quota: usage from route rollups; an exhausted package blackholes only its own routes.
+- [x] Package grants: one activated package per subscription with its own id, quota instance, and subscription URL.
 - [ ] Credential rotation updates only the affected user.
 - [x] Outbound location change updates only the affected route table/rule.
 - [ ] Fail-closed behavior if policy application fails.

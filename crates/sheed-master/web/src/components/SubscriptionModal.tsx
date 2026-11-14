@@ -5,7 +5,10 @@ import type {
   Job,
   Manifest,
   NodeSummary,
+  PackageGrant,
   PackageSnapshot,
+  PackageSummary,
+  SubscriptionAccess,
   SubscriptionSnapshot,
   SubscriptionSummary,
 } from "../types";
@@ -18,6 +21,7 @@ import { ErrorPanel, Loading, bytes, centi } from "./ui";
 import { JsonView } from "./JsonView";
 import { dateTime, num, t, tOr } from "../i18n";
 import { showToast } from "../toast";
+import { copyText } from "../clipboard";
 import { isTopModal, modalDepth, newModalId, registerModal } from "../modalStack";
 
 interface Detail {
@@ -46,6 +50,9 @@ export function SubscriptionModal(props: {
   const [assignmentBusy, setAssignmentBusy] = createSignal(false);
   const [assignmentError, setAssignmentError] = createSignal<string | null>(null);
   const [pendingJob, setPendingJob] = createSignal<number | null>(null);
+  const [grants, setGrants] = createSignal<PackageGrant[]>([]);
+  const [catalog, setCatalog] = createSignal<PackageSummary[]>([]);
+  const [grantsError, setGrantsError] = createSignal<string | null>(null);
   const [selectedAction, setSelectedAction] = createSignal<ActionSpec | null>(null);
   const [actionInitial, setActionInitial] = createSignal<Record<string, unknown>>({});
   const [actionUndo, setActionUndo] = createSignal<
@@ -82,6 +89,22 @@ export function SubscriptionModal(props: {
       if (initialLoad) setData(null);
     } finally {
       if (initialLoad) setLoading(false);
+    }
+  }
+
+  async function loadGrants() {
+    setGrantsError(null);
+    try {
+      const [access, packages] = await Promise.all([
+        runAction<SubscriptionAccess>("subscriptions.access", {
+          subscription_id: props.id,
+        }),
+        runAction<{ packages: PackageSummary[] }>("packages.list", {}),
+      ]);
+      setGrants(access.grants);
+      setCatalog(packages.packages);
+    } catch (cause) {
+      setGrantsError(errorMessage(cause));
     }
   }
 
@@ -176,6 +199,7 @@ export function SubscriptionModal(props: {
   onMount(() => {
     void load(true);
     void loadNodes();
+    void loadGrants();
     const unregister = registerModal(modalId);
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape" && isTopModal(modalId)) props.onClose();
@@ -190,7 +214,10 @@ export function SubscriptionModal(props: {
   createEffect(
     on(
       () => props.refresh,
-      () => void load(false),
+      () => {
+        void load(false);
+        void loadGrants();
+      },
       { defer: true },
     ),
   );
@@ -410,6 +437,91 @@ export function SubscriptionModal(props: {
                 <div class="packages-head">
                   <div>
                     <h3 class="title-with-info">
+                      {t("subscription.grants")}
+                      <InfoHint
+                        title={t("grants.infoTitle")}
+                        info={t("grants.info")}
+                        class="table-info-button"
+                      />
+                    </h3>
+                    <p class="muted">
+                      {num(grants().length)} {t("common.grants")}
+                    </p>
+                  </div>
+                  <Menu
+                    label={t("subscription.grantPackage")}
+                    icon="plus"
+                    title={t("subscription.grantPackage")}
+                  >
+                    <For each={catalog().filter((item) => item.enabled)}>
+                      {(item) => (
+                        <button
+                          class="menu-item"
+                          onClick={() =>
+                            openAction(action("subscriptions.grant_package"), {
+                              package_id: item.package_id,
+                            })
+                          }
+                        >
+                          <Icon name="package-plus" size={15} />
+                          {item.name}
+                        </button>
+                      )}
+                    </For>
+                  </Menu>
+                </div>
+
+                <Show when={grantsError()}>
+                  <div class="inline-error">{grantsError()}</div>
+                </Show>
+                <Show
+                  when={grants().length > 0}
+                  fallback={<p class="muted">{t("subscription.noGrants")}</p>}
+                >
+                  <div class="grant-list">
+                    <For each={grants()}>
+                      {(grant) => (
+                        <div class={`grant-card ${grant.revoked ? "revoked" : ""}`}>
+                          <div class="grant-copy">
+                            <strong>{packageName(catalog(), grant.package_id)}</strong>
+                            <span class="mono subtle">{grant.grant_id}</span>
+                            <span class="mono small grant-url">{grant.subscription_url}</span>
+                          </div>
+                          <div class="row-actions">
+                            <button
+                              class="icon-button"
+                              onClick={() => void copyText(grant.subscription_url)}
+                              title={t("common.copy")}
+                              aria-label={t("common.copy")}
+                            >
+                              <Icon name="copy" size={14} />
+                            </button>
+                            <Show when={!grant.revoked}>
+                              <button
+                                class="icon-button danger-hover"
+                                onClick={() =>
+                                  openAction(action("subscriptions.revoke_grant"), {
+                                    grant_id: grant.grant_id,
+                                  })
+                                }
+                                title={t("subscription.revokeGrant")}
+                                aria-label={t("subscription.revokeGrant")}
+                              >
+                                <Icon name="shield-off" size={15} />
+                              </button>
+                            </Show>
+                          </div>
+                        </div>
+                      )}
+                    </For>
+                  </div>
+                </Show>
+              </section>
+
+              <section class="packages-section">
+                <div class="packages-head">
+                  <div>
+                    <h3 class="title-with-info">
                       {t("subscription.packages")}
                       <InfoHint
                         title={t("packages.infoTitle")}
@@ -510,4 +622,8 @@ function PackageCard(props: { pkg: PackageSnapshot; onBurn: () => void }) {
 
 function shortId(value: string): string {
   return value.length > 12 ? `${value.slice(0, 8)}…${value.slice(-3)}` : value;
+}
+
+function packageName(catalog: PackageSummary[], packageId: string): string {
+  return catalog.find((item) => item.package_id === packageId)?.name ?? packageId;
 }

@@ -364,6 +364,20 @@ pub struct PackageInput {
     pub outbound_ids: Vec<String>,
 }
 
+/// One activated package on one subscription.
+#[derive(Debug, Clone)]
+pub struct PackageGrant {
+    pub grant_id: String,
+    pub subscription_id: u64,
+    pub package_id: String,
+    /// Billing package instance holding this grant's quota.
+    pub billing_package_id: Option<u64>,
+    /// Bearer token for the public subscription URL.
+    pub token: String,
+    pub created_at: u64,
+    pub revoked: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct SubscriptionRoute {
     /// `None` is the subscription-wide default route.
@@ -395,6 +409,7 @@ pub struct SubscriptionAccess {
     pub subscription_id: u64,
     pub fwmark: u64,
     pub package_ids: Vec<String>,
+    pub grants: Vec<PackageGrant>,
     pub inbound_ids: Vec<String>,
     pub outbound_ids: Vec<String>,
     pub routes: Vec<SubscriptionRoute>,
@@ -1764,6 +1779,150 @@ impl PgStore {
         self.subscription_access(subscription_id).await
     }
 
+    /// Create or re-activate the grant for one package on one subscription.
+    ///
+    /// The grant id is stable across re-grants so the public URL does not
+    /// change; the token is rotated and a fresh billing package is linked.
+    pub async fn grant_package(
+        &self,
+        subscription_id: u64,
+        package_id: &str,
+        billing_package_id: Option<u64>,
+        token: &str,
+        now: u64,
+    ) -> Result<PackageGrant, StoreError> {
+        let mut tx = self.pool.begin().await?;
+        let grant_id = sheed_id::new().to_string();
+        let row = sqlx::query(
+            "INSERT INTO package_grants
+                (grant_id, subscription_id, package_id, billing_package_id, token, created_at)
+             VALUES ($1, $2, $3, $4, $5, $6)
+             ON CONFLICT (subscription_id, package_id) DO UPDATE SET
+                billing_package_id = EXCLUDED.billing_package_id,
+                token = EXCLUDED.token,
+                revoked = FALSE
+             RETURNING grant_id, created_at",
+        )
+        .bind(&grant_id)
+        .bind(id_i64(subscription_id)?)
+        .bind(package_id)
+        .bind(billing_package_id.map(id_i64).transpose()?)
+        .bind(token)
+        .bind(i64::try_from(now).map_err(|_| StoreError::Corrupt("timestamp overflow"))?)
+        .fetch_one(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO subscription_packages (subscription_id, package_id)
+             VALUES ($1, $2) ON CONFLICT DO NOTHING",
+        )
+        .bind(id_i64(subscription_id)?)
+        .bind(package_id)
+        .execute(&mut *tx)
+        .await?;
+        notify_subscription_nodes(&mut tx, subscription_id).await?;
+        tx.commit().await?;
+        Ok(PackageGrant {
+            grant_id: row.try_get("grant_id")?,
+            subscription_id,
+            package_id: package_id.to_owned(),
+            billing_package_id,
+            token: token.to_owned(),
+            created_at: u64_from_i64(row.try_get("created_at")?)?,
+            revoked: false,
+        })
+    }
+
+    pub async fn package_grant(&self, grant_id: &str) -> Result<Option<PackageGrant>, StoreError> {
+        let row = sqlx::query(
+            "SELECT grant_id, subscription_id, package_id, billing_package_id, token,
+                    created_at, revoked
+             FROM package_grants WHERE grant_id = $1",
+        )
+        .bind(grant_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        Ok(Some(PackageGrant {
+            grant_id: row.try_get("grant_id")?,
+            subscription_id: u64_from_i64(row.try_get("subscription_id")?)?,
+            package_id: row.try_get("package_id")?,
+            billing_package_id: row
+                .try_get::<Option<i64>, _>("billing_package_id")?
+                .map(u64_from_i64)
+                .transpose()?,
+            token: row.try_get("token")?,
+            created_at: u64_from_i64(row.try_get("created_at")?)?,
+            revoked: row.try_get("revoked")?,
+        }))
+    }
+
+    pub async fn list_package_grants(
+        &self,
+        subscription_id: u64,
+    ) -> Result<Vec<PackageGrant>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT grant_id, package_id, billing_package_id, token, created_at, revoked
+             FROM package_grants WHERE subscription_id = $1 ORDER BY created_at, grant_id",
+        )
+        .bind(id_i64(subscription_id)?)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                Ok(PackageGrant {
+                    grant_id: row.try_get("grant_id")?,
+                    subscription_id,
+                    package_id: row.try_get("package_id")?,
+                    billing_package_id: row
+                        .try_get::<Option<i64>, _>("billing_package_id")?
+                        .map(u64_from_i64)
+                        .transpose()?,
+                    token: row.try_get("token")?,
+                    created_at: u64_from_i64(row.try_get("created_at")?)?,
+                    revoked: row.try_get("revoked")?,
+                })
+            })
+            .collect()
+    }
+
+    /// Revoke a grant and remove its access binding.
+    pub async fn revoke_package_grant(
+        &self,
+        grant_id: &str,
+        now: u64,
+    ) -> Result<Option<u64>, StoreError> {
+        let mut tx = self.pool.begin().await?;
+        let row = sqlx::query(
+            "UPDATE package_grants SET revoked = TRUE
+             WHERE grant_id = $1
+             RETURNING subscription_id, package_id",
+        )
+        .bind(grant_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(row) = row else {
+            tx.commit().await?;
+            return Ok(None);
+        };
+        let subscription_id = u64_from_i64(row.try_get("subscription_id")?)?;
+        let package_id: String = row.try_get("package_id")?;
+        sqlx::query(
+            "DELETE FROM subscription_packages
+             WHERE subscription_id = $1 AND package_id = $2",
+        )
+        .bind(id_i64(subscription_id)?)
+        .bind(&package_id)
+        .execute(&mut *tx)
+        .await?;
+        let _ = now;
+        prune_subscription_routes(&mut tx, subscription_id).await?;
+        notify_subscription_nodes(&mut tx, subscription_id).await?;
+        tx.commit().await?;
+        Ok(Some(subscription_id))
+    }
+
     pub async fn assigned_marks_for_node(
         &self,
         node_id: Id,
@@ -1946,10 +2105,12 @@ impl PgStore {
                 })
             })
             .collect::<Result<Vec<_>, StoreError>>()?;
+        let grants = self.list_package_grants(subscription_id).await?;
         Ok(SubscriptionAccess {
             subscription_id,
             fwmark,
             package_ids,
+            grants,
             inbound_ids: inbound_ids.into_iter().collect(),
             outbound_ids: outbound_ids.into_iter().collect(),
             routes,

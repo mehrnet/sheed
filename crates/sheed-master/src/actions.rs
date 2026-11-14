@@ -1060,6 +1060,47 @@ pub fn specs() -> Vec<ActionSpec> {
         )
         .result("Updated access grants."),
         ActionSpec::new(
+            "subscriptions.grant_package",
+            "Grant package",
+            "Activate a package on this user with its own quota and subscription URL.",
+            "subscriptions",
+            vec!["subscriptions.write".into()],
+            vec![
+                sub_id(),
+                Field::new("package_id", "Package ID", FieldKind::String)
+                    .required()
+                    .description("Catalog package to activate for this user."),
+            ],
+        )
+        .confirm(
+            Confirm::new(
+                "Grant this package?",
+                "A package grant is created with its own quota and public subscription URL.",
+            )
+            .confirm_label("Grant")
+            .danger(DangerLevel::Warning),
+        )
+        .result("Package grant and its subscription URL."),
+        ActionSpec::new(
+            "subscriptions.revoke_grant",
+            "Revoke package grant",
+            "Revoke one package grant and invalidate its subscription URL.",
+            "subscriptions",
+            vec!["subscriptions.write".into()],
+            vec![
+                Field::new("grant_id", "Grant ID", FieldKind::String).required(),
+            ],
+        )
+        .confirm(
+            Confirm::new(
+                "Revoke this grant?",
+                "The package's access is removed and its subscription URL stops working.",
+            )
+            .confirm_label("Revoke")
+            .danger(DangerLevel::Danger),
+        )
+        .danger(DangerLevel::Danger),
+        ActionSpec::new(
             "subscriptions.set_access",
             "Set direct access",
             "Replace explicit inbound and outbound grants for this user.",
@@ -1758,6 +1799,8 @@ pub async fn execute(
         "subscriptions.set_devices" => set_devices(state, input, now).await,
         "subscriptions.assign" => assign(state, input).await,
         "subscriptions.unassign" => unassign(state, input).await,
+        "subscriptions.grant_package" => grant_package(state, input, now).await,
+        "subscriptions.revoke_grant" => revoke_grant(state, input, now).await,
         "subscriptions.set_assignments" => {
             set_assignments(state, principal, input, request_id, now).await
         }
@@ -4218,11 +4261,35 @@ fn package_json(package: sheed_store::PackageRecord) -> Value {
     })
 }
 
-fn subscription_access_json(access: sheed_store::SubscriptionAccess) -> Value {
+fn grant_json(state: &ApiState, grant: &sheed_store::PackageGrant) -> Value {
+    json!({
+        "grant_id": grant.grant_id,
+        "package_id": grant.package_id,
+        "billing_package_id": grant.billing_package_id,
+        "created_at": grant.created_at,
+        "revoked": grant.revoked,
+        "subscription_url": subscription_url(state, grant),
+    })
+}
+
+fn subscription_url(state: &ApiState, grant: &sheed_store::PackageGrant) -> String {
+    format!(
+        "{}/sub/{}/{}",
+        state.public_url, grant.grant_id, grant.token
+    )
+}
+
+fn subscription_access_json(state: &ApiState, access: sheed_store::SubscriptionAccess) -> Value {
+    let grants = access
+        .grants
+        .iter()
+        .map(|grant| grant_json(state, grant))
+        .collect::<Vec<_>>();
     json!({
         "subscription_id": access.subscription_id,
         "fwmark": access.fwmark,
         "package_ids": access.package_ids,
+        "grants": grants,
         "inbound_ids": access.inbound_ids,
         "outbound_ids": access.outbound_ids,
         "routes": access.routes.into_iter().map(|route| json!({
@@ -4514,7 +4581,7 @@ async fn get_subscription_access(
         .subscription_access(id)
         .await
         .map_err(store_error)?;
-    Ok(subscription_access_json(access))
+    Ok(subscription_access_json(state, access))
 }
 
 async fn set_subscription_packages(
@@ -4539,7 +4606,110 @@ async fn set_subscription_packages(
         .set_subscription_packages(id, &package_ids, now)
         .await
         .map_err(store_error)?;
-    Ok(subscription_access_json(access))
+    Ok(subscription_access_json(state, access))
+}
+
+/// Activate a catalog package on a subscription.
+///
+/// The catalog carries access bindings plus default terms; granting mints a
+/// billing package from those defaults so this grant has its own quota, and
+/// issues a stable grant id with a fresh subscription token.
+async fn grant_package(
+    state: &ApiState,
+    input: &Map<String, Value>,
+    now: u64,
+) -> Result<Value, ActionError> {
+    let subscription_id = get_u64(input, "subscription_id")?;
+    ensure_subscription(state, subscription_id).await?;
+    let package_id = get_str(input, "package_id")?.to_owned();
+    let package = state
+        .store
+        .list_packages()
+        .await
+        .map_err(store_error)?
+        .into_iter()
+        .find(|package| package.id == package_id)
+        .ok_or_else(|| ActionError::not_found("package not found"))?;
+    if !package.enabled {
+        return Err(ActionError::bad_request("package is disabled"));
+    }
+
+    let billing_package_id = if package.quota_gb > 0 {
+        let gb = u32::try_from(package.quota_gb)
+            .map_err(|_| ActionError::bad_request("package quota is too large"))?;
+        let duration_h = if package.duration_h == 0 {
+            720
+        } else {
+            package.duration_h
+        };
+        let terms = Package {
+            amount: Amount::Quota { gb },
+            schedule: None,
+            duration_h,
+            device_limit: package.device_limit,
+            priority: 0,
+            burnable: package.burnable,
+        };
+        let persisted = state
+            .store
+            .activate(subscription_id, terms, now)
+            .await
+            .map_err(store_error)?
+            .ok_or_else(|| ActionError::not_found("subscription not found"))?;
+        persisted
+            .subscription
+            .packages()
+            .last()
+            .map(|package| package.id())
+    } else {
+        None
+    };
+
+    // Two ULIDs give roughly 260 bits of entropy for the URL bearer token.
+    let token = format!("{}{}", sheed_id::new(), sheed_id::new());
+    let grant = state
+        .store
+        .grant_package(subscription_id, &package_id, billing_package_id, &token, now)
+        .await
+        .map_err(store_error)?;
+    notify_subscription(
+        state,
+        subscription_id,
+        "subscription.package_granted",
+        "info",
+        format!("User #{subscription_id} granted {}", package.name),
+        Some(format!("Grant {}", grant.grant_id)),
+        json!({
+            "subscription_id": subscription_id,
+            "grant_id": grant.grant_id,
+            "package_id": package_id,
+        }),
+        now,
+    )
+    .await;
+    Ok(json!({
+        "grant": grant_json(state, &grant),
+        "subscription_url": subscription_url(state, &grant),
+    }))
+}
+
+async fn revoke_grant(
+    state: &ApiState,
+    input: &Map<String, Value>,
+    now: u64,
+) -> Result<Value, ActionError> {
+    let grant_id = get_str(input, "grant_id")?.to_owned();
+    let subscription_id = state
+        .store
+        .revoke_package_grant(&grant_id, now)
+        .await
+        .map_err(store_error)?
+        .ok_or_else(|| ActionError::not_found("grant not found"))?;
+    Ok(json!({
+        "grant_id": grant_id,
+        "subscription_id": subscription_id,
+        "revoked": true,
+    }))
 }
 
 async fn set_subscription_access(
@@ -4558,7 +4728,7 @@ async fn set_subscription_access(
         .set_subscription_access(id, &inbound_ids, &outbound_ids, now)
         .await
         .map_err(store_error)?;
-    Ok(subscription_access_json(access))
+    Ok(subscription_access_json(state, access))
 }
 
 async fn set_subscription_route(
@@ -4592,7 +4762,7 @@ async fn set_subscription_route(
         .set_subscription_route(id, inbound_id.as_deref(), &outbound_id, now)
         .await
         .map_err(store_error)?;
-    Ok(subscription_access_json(access))
+    Ok(subscription_access_json(state, access))
 }
 
 async fn list_inbounds(state: &ApiState) -> Result<Value, ActionError> {
