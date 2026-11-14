@@ -88,6 +88,9 @@ impl ServiceEvent {
     }
 }
 
+/// Bytes in one GiB, matching the package quota unit.
+const GIB: u64 = 1024 * 1024 * 1024;
+
 /// Identity established by the transport before the application handshake.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PeerIdentity {
@@ -319,13 +322,31 @@ impl MasterService {
             })
             .collect::<Vec<_>>();
         self.store.insert_node_metrics(&rows, now).await?;
-        Ok(vec![(
+        let mut out = vec![(
             connection_id,
             Message::MetricsAck(MetricsAck {
                 node_id: batch.node_id,
                 through_minute,
             }),
-        )])
+        )];
+        // Rollups are the usage source for package quotas, so re-plan after
+        // storing them. Only push when the resulting policy changed, otherwise
+        // the node would re-apply the same policy every upload.
+        if let Some(epoch) = self.sessions.get(&connection_id).map(|session| session.epoch) {
+            let previous = self
+                .live
+                .expected_policy(batch.node_id)
+                .map(|(_, checksum)| checksum);
+            let policy = self.policy_message(batch.node_id, epoch).await?;
+            let checksum = match &policy {
+                Message::Policy(policy) => sheed_control::policy_checksum(policy),
+                _ => 0,
+            };
+            if previous != Some(checksum) {
+                out.push((connection_id, policy));
+            }
+        }
+        Ok(out)
     }
 
     /// Advance due subscriptions. `FOR UPDATE SKIP LOCKED` in the store makes
@@ -1030,6 +1051,17 @@ impl MasterService {
                 .or_default()
                 .push(route);
         }
+        // Per-route usage comes from the node's uploaded rollups. A package is
+        // charged for the marks of the routes it grants, and only those routes
+        // are blackholed when its quota runs out.
+        let route_usage = self.store.route_usage_for_node(node_id).await?;
+        let package_quota: BTreeMap<String, u64> = self
+            .store
+            .list_packages()
+            .await?
+            .into_iter()
+            .map(|package| (package.id, package.quota_gb))
+            .collect();
         let assigned_marks = self.store.assigned_marks_for_node(node_id).await?;
         let ids = assigned_marks
             .iter()
@@ -1061,14 +1093,23 @@ impl MasterService {
                     blackhole: true,
                 });
             }
-            routes.extend(entries.into_iter().map(|route| PolicyRoute {
-                subscription_id: route.subscription_id,
-                fwmark: route.fwmark,
-                inbound_id: route.inbound_id,
-                blackhole: exhausted
-                    || !route.outbound_enabled
-                    || !outbound_ids.contains(&route.outbound_id),
-                outbound_id: route.outbound_id,
+            routes.extend(entries.into_iter().map(|route| {
+                let package_exhausted = route.package_id.as_ref().is_some_and(|package_id| {
+                    let quota_gb = package_quota.get(package_id).copied().unwrap_or(0);
+                    quota_gb > 0
+                        && route_usage.get(&route.fwmark).copied().unwrap_or(0)
+                            >= quota_gb.saturating_mul(GIB)
+                });
+                PolicyRoute {
+                    subscription_id: route.subscription_id,
+                    fwmark: route.fwmark,
+                    inbound_id: route.inbound_id,
+                    blackhole: exhausted
+                        || package_exhausted
+                        || !route.outbound_enabled
+                        || !outbound_ids.contains(&route.outbound_id),
+                    outbound_id: route.outbound_id,
+                }
             }));
         }
         let policy = NodePolicy {

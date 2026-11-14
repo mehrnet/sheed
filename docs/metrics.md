@@ -126,3 +126,17 @@ pipeline:
 
 A rate of zero or disabled maps to blackhole/block. Changing a rate touches
 only that mark.
+
+## Package quota enforcement
+
+A subscription can hold several packages, each granting its own outbounds and
+carrying its own quota. A route is charged to the package that grants its
+outbound (the earliest-created enabled package when several do).
+
+Usage comes from the node's uploaded route rollups: `node_metrics_1m` stores
+the last cumulative counter for each boot and minute, so a route's usage is the
+sum of the per-boot maxima for its fwmark. The master re-plans a node after each
+`MetricsBatch`; when a package's usage reaches `quota_gb`, only the routes it
+grants are blackholed and the new policy is pushed. Enforcement therefore lags
+the data plane by the rollup upload interval (about 30 seconds), while the
+subscription-level quota in the billing ledger still applies immediately.

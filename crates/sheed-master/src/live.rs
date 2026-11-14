@@ -114,6 +114,16 @@ impl LiveMetrics {
         entry.state_at = now;
     }
 
+    /// Generation and checksum the master last sent to a node.
+    pub fn expected_policy(&self, node_id: NodeId) -> Option<(u64, u64)> {
+        self.inner
+            .lock()
+            .expect("live metrics poisoned")
+            .nodes
+            .get(&node_id)
+            .and_then(|node| node.expected)
+    }
+
     /// Remember the policy generation and checksum the master last sent.
     pub fn expect_policy(&self, node_id: NodeId, generation: u64, checksum: u64) {
         let mut inner = self.inner.lock().expect("live metrics poisoned");

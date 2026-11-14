@@ -379,6 +379,9 @@ pub struct NodeRoute {
     pub inbound_id: Option<String>,
     pub outbound_id: String,
     pub outbound_enabled: bool,
+    /// Package whose quota this route is charged to, when exactly one enabled
+    /// package grants the outbound. `None` for explicit grants.
+    pub package_id: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -1785,7 +1788,17 @@ impl PgStore {
 
     pub async fn routes_for_node(&self, node_id: Id) -> Result<Vec<NodeRoute>, StoreError> {
         let rows = sqlx::query(
-            "SELECT a.subscription_id, r.fwmark, r.inbound_id, r.outbound_id, o.enabled
+            "SELECT a.subscription_id, r.fwmark, r.inbound_id, r.outbound_id, o.enabled,
+                    (
+                        SELECT sp.package_id
+                        FROM subscription_packages sp
+                        JOIN packages p ON p.id = sp.package_id AND p.enabled
+                        JOIN package_outbounds po ON po.package_id = sp.package_id
+                        WHERE sp.subscription_id = r.subscription_id
+                          AND po.outbound_id = r.outbound_id
+                        ORDER BY p.created_at, p.id
+                        LIMIT 1
+                    ) AS package_id
              FROM assignments a
              JOIN subscriptions s ON s.id = a.subscription_id
              JOIN subscription_routes r ON r.subscription_id = a.subscription_id
@@ -1809,7 +1822,43 @@ impl PgStore {
                     },
                     outbound_id: row.try_get("outbound_id")?,
                     outbound_enabled: row.try_get("enabled")?,
+                    package_id: row.try_get("package_id")?,
                 })
+            })
+            .collect()
+    }
+
+    /// Bytes attributed to each route mark on a node, from uploaded rollups.
+    ///
+    /// Rollups store the last cumulative counter for each boot and minute, so a
+    /// boot's usage is the maximum of its samples and a route's total is the
+    /// sum across boots.
+    pub async fn route_usage_for_node(
+        &self,
+        node_id: Id,
+    ) -> Result<BTreeMap<u64, u64>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT r.fwmark, COALESCE(SUM(t.value), 0)::BIGINT AS used
+             FROM assignments a
+             JOIN subscription_routes r ON r.subscription_id = a.subscription_id
+             LEFT JOIN (
+                 SELECT key, node_id, boot_id, metric, MAX(value) AS value
+                 FROM node_metrics_1m
+                 WHERE scope = 'route' AND metric IN ('rx_bytes', 'tx_bytes')
+                 GROUP BY key, node_id, boot_id, metric
+             ) t ON t.key = r.fwmark::text
+             WHERE a.node_id = $1
+             GROUP BY r.fwmark",
+        )
+        .bind(node_id.to_string())
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                Ok((
+                    u64_from_i64(row.try_get("fwmark")?)?,
+                    u64_from_i64(row.try_get("used")?)?,
+                ))
             })
             .collect()
     }

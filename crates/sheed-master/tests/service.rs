@@ -11,8 +11,8 @@ use sheed_control::{
 };
 use sheed_master::{MasterService, PeerIdentity, ServiceEvent};
 use sheed_store::{
-    InboundInput, InboundUserInput, OutboundInput, PgStore, RedeemOutcome, RedeemTarget,
-    RequestContext,
+    InboundInput, InboundUserInput, OutboundInput, PackageInput, PgStore, RedeemOutcome,
+    RedeemTarget, RequestContext,
 };
 
 const T0: u64 = 1_800_000_000;
@@ -952,4 +952,200 @@ async fn subscription_change_carries_request_id_to_snapshot_and_journal(pool: sq
                 .and_then(|value| value.get("subscription_id"))
                 == Some(&serde_json::json!(SUB))
     }));
+}
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn exhausted_package_blackholes_only_its_routes(pool: sqlx::PgPool) {
+    let mut service = make_service(pool.clone(), key());
+    service.insert_empty_subscription(SUB, T0).await.unwrap();
+    service.activate(SUB, quota(100, 720, 0), T0).await.unwrap();
+    service
+        .store()
+        .upsert_node(node_a(), "token", [5u8; 32], T0)
+        .await
+        .unwrap();
+
+    let inbound = service
+        .store()
+        .upsert_inbound(
+            InboundInput {
+                id: None,
+                name: "wg".into(),
+                protocol: "wireguard".into(),
+                settings: serde_json::json!({}),
+                enabled: true,
+                nodes: vec![node_a().to_string()],
+                users: vec![],
+            },
+            T0,
+        )
+        .await
+        .unwrap();
+    let vip_out = service
+        .store()
+        .upsert_outbound(
+            OutboundInput {
+                id: None,
+                name: "vip".into(),
+                protocol: "direct".into(),
+                settings: serde_json::json!({}),
+                enabled: true,
+                nodes: vec![node_a().to_string()],
+            },
+            T0,
+        )
+        .await
+        .unwrap();
+    let std_out = service
+        .store()
+        .upsert_outbound(
+            OutboundInput {
+                id: None,
+                name: "standard".into(),
+                protocol: "direct".into(),
+                settings: serde_json::json!({}),
+                enabled: true,
+                nodes: vec![node_a().to_string()],
+            },
+            T0,
+        )
+        .await
+        .unwrap();
+    let package = |name: &str, outbound: &str| PackageInput {
+        id: None,
+        name: name.into(),
+        description: String::new(),
+        enabled: true,
+        quota_gb: 1,
+        duration_h: 0,
+        device_limit: 0,
+        burnable: false,
+        inbound_ids: vec![inbound.id.clone()],
+        outbound_ids: vec![outbound.to_owned()],
+    };
+    let vip = service
+        .store()
+        .upsert_package(package("vip", &vip_out.id), T0)
+        .await
+        .unwrap();
+    let standard = service
+        .store()
+        .upsert_package(package("standard", &std_out.id), T0)
+        .await
+        .unwrap();
+    service.assign(node_a(), SUB, T0).await.unwrap();
+    service
+        .store()
+        .set_subscription_packages(SUB, &[vip.id.clone(), standard.id.clone()], T0)
+        .await
+        .unwrap();
+    service
+        .store()
+        .set_subscription_route(SUB, None, &vip_out.id, T0)
+        .await
+        .unwrap();
+    service
+        .store()
+        .set_subscription_route(SUB, Some(&inbound.id), &std_out.id, T0)
+        .await
+        .unwrap();
+
+    let routes = service.store().routes_for_node(node_a()).await.unwrap();
+    let vip_mark = routes
+        .iter()
+        .find(|route| route.outbound_id == vip_out.id)
+        .unwrap()
+        .fwmark;
+    let std_mark = routes
+        .iter()
+        .find(|route| route.outbound_id == std_out.id)
+        .unwrap()
+        .fwmark;
+    assert_eq!(
+        routes
+            .iter()
+            .find(|route| route.outbound_id == vip_out.id)
+            .unwrap()
+            .package_id
+            .as_deref(),
+        Some(vip.id.as_str())
+    );
+
+    let conn = service.connect();
+    let out = service
+        .handle(conn, hello(node_a(), EPOCH_A), T0 + 10)
+        .await
+        .unwrap();
+    let policy = out
+        .iter()
+        .find_map(|(_, message)| match message {
+            Message::Policy(policy) => Some(policy.as_ref()),
+            _ => None,
+        })
+        .expect("desired policy");
+    assert!(
+        !policy
+            .routes
+            .iter()
+            .find(|route| route.fwmark == vip_mark)
+            .unwrap()
+            .blackhole,
+        "fresh package must stay routed"
+    );
+
+    // Two GiB on the VIP mark exceeds its one GiB quota; the other mark stays
+    // well under its own quota.
+    for (mark, value) in [(vip_mark, 2i64 * 1024 * 1024 * 1024), (std_mark, 1024)] {
+        sqlx::query(
+            "INSERT INTO node_metrics_1m
+                (node_id, boot_id, minute, scope, key, metric, value, received_at)
+             VALUES ($1, 'boot-1', 1, 'route', $2, 'rx_bytes', $3, $4)",
+        )
+        .bind(node_a().to_string())
+        .bind(mark.to_string())
+        .bind(value)
+        .bind(T0 as i64)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    // Uploading rollups re-plans the node and pushes the blackhole.
+    let out = service
+        .handle(
+            conn,
+            Message::MetricsBatch(Box::new(MetricsBatch {
+                node_id: node_a(),
+                boot_id: "boot-1".into(),
+                samples: vec![MetricRollup {
+                    minute: 2,
+                    scope: "route".into(),
+                    key: vip_mark.to_string(),
+                    metric: "rx_packets".into(),
+                    value: 1,
+                }],
+            })),
+            T0 + 20,
+        )
+        .await
+        .unwrap();
+    let policy = out
+        .iter()
+        .find_map(|(_, message)| match message {
+            Message::Policy(policy) => Some(policy.as_ref()),
+            _ => None,
+        })
+        .expect("re-planned policy");
+    let vip_route = policy
+        .routes
+        .iter()
+        .find(|route| route.fwmark == vip_mark)
+        .expect("vip route");
+    let std_route = policy
+        .routes
+        .iter()
+        .find(|route| route.fwmark == std_mark)
+        .expect("standard route");
+    assert!(vip_route.blackhole, "exhausted package must blackhole");
+    assert!(!std_route.blackhole, "other package must stay routed");
 }

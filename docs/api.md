@@ -265,9 +265,9 @@ Infrastructure identifiers (`node_id`) are machine-appointed ULIDs: 26-character
 | `outbounds.assign` | `nodes.write` | `outbound_id`, `node_ids` (JSON) | Replaces the nodes that receive the outbound. |
 | `outbounds.set_enabled` | `nodes.write` | `outbound_id`, `enabled` | Enables/disables the outbound on assigned nodes. |
 | `outbounds.delete` | `nodes.write` | `outbound_id` | Danger; removes the outbound and subscription routes that use it. |
-| `packages.list` | `subscriptions.read` | — | Sellable bundles of allowed inbounds and outbounds. Safe. |
+| `packages.list` | `subscriptions.read` | — | Sellable bundles of allowed inbounds and outbounds, with quota/validity/device defaults. Safe. |
 | `packages.get` | `subscriptions.read` | `package_id` | One package and its access sets. Safe. |
-| `packages.import` | `subscriptions.write` | `package_id` (advanced), `name`, `description`, `inbound_ids` (JSON), `outbound_ids` (JSON), `enabled` | Creates or fully replaces a package. |
+| `packages.import` | `subscriptions.write` | `package_id` (advanced), `name`, `description`, `quota_gb`, `duration_h`, `device_limit`, `burnable`, `inbound_ids` (JSON), `outbound_ids` (JSON), `enabled` | Creates or fully replaces a package. `quota_gb = 0` means access-only. |
 | `packages.set_access` | `subscriptions.write` | `package_id`, `inbound_ids` (JSON), `outbound_ids` (JSON) | Replaces the package's access bundles. |
 | `packages.delete` | `subscriptions.write` | `package_id` | Danger; subscriptions lose the package's derived access. |
 | `nodes.revoke` | `nodes.write` | `node_id` (ULID), `revoked` (default true) | Danger. Missing node is `404`. |
