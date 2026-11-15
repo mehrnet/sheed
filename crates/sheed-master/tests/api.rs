@@ -2505,7 +2505,10 @@ async fn package_grants_issue_and_serve_a_subscription_url(pool: sqlx::PgPool) {
     assert_eq!(served["package"]["name"], "VIP");
 
     // A wrong token must look exactly like an unknown grant.
-    let tampered = path.rsplit_once('/').map(|(head, _)| format!("{head}/wrong")).unwrap();
+    let tampered = path
+        .rsplit_once('/')
+        .map(|(head, _)| format!("{head}/wrong"))
+        .unwrap();
     let response = app
         .clone()
         .oneshot(request("GET", &tampered).body(Body::empty()).unwrap())
@@ -2526,4 +2529,105 @@ async fn package_grants_issue_and_serve_a_subscription_url(pool: sqlx::PgPool) {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn granting_a_package_provisions_inbound_credentials(pool: sqlx::PgPool) {
+    let app = router(state(pool.clone()));
+    let token = seed_owner(&pool).await;
+
+    let (status, created) = action(
+        &app,
+        &token,
+        "subscriptions.create_empty",
+        json!({ "subscription_id": 1 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+
+    let (status, inbound) = action(
+        &app,
+        &token,
+        "inbounds.import",
+        json!({
+            "name": "wg-grant",
+            "protocol": "wireguard",
+            "settings": {
+                "interface": {
+                    "private_key": "private-key",
+                    "address": "10.77.0.1/24",
+                    "listen_port": 51820
+                }
+            },
+            "node_ids": [],
+            "users": [],
+            "enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{inbound}");
+    let inbound_id = inbound["inbound_id"].as_str().unwrap().to_owned();
+
+    let (status, package) = action(
+        &app,
+        &token,
+        "packages.import",
+        json!({
+            "name": "WG access",
+            "description": "",
+            "quota_gb": 0,
+            "duration_h": 0,
+            "device_limit": 0,
+            "burnable": false,
+            "inbound_ids": [inbound_id],
+            "outbound_ids": [],
+            "enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{package}");
+    let package_id = package["package_id"].as_str().unwrap().to_owned();
+
+    let (status, granted) = action(
+        &app,
+        &token,
+        "subscriptions.grant_package",
+        json!({ "subscription_id": 1, "package_id": package_id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{granted}");
+    let grant_id = granted["grant"]["grant_id"].as_str().unwrap().to_owned();
+
+    let (status, detail) = action(
+        &app,
+        &token,
+        "inbounds.get",
+        json!({ "inbound_id": inbound_id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    let users = detail["users"].as_array().unwrap();
+    assert_eq!(users.len(), 1, "{detail}");
+    assert_eq!(users[0]["subscription_id"], 1);
+    assert_eq!(users[0]["credentials"]["allowed_ips"], "10.77.0.2/32");
+    assert!(users[0]["credentials"]["private_key"].as_str().is_some());
+
+    let (status, _) = action(
+        &app,
+        &token,
+        "subscriptions.revoke_grant",
+        json!({ "grant_id": grant_id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, detail) = action(
+        &app,
+        &token,
+        "inbounds.get",
+        json!({ "inbound_id": inbound_id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    assert!(detail["users"].as_array().unwrap().is_empty(), "{detail}");
 }

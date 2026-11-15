@@ -13,8 +13,8 @@ use sheed_billing::{Amount, Package, Schedule, Subscription};
 use sheed_control::DrainReason;
 use sheed_store::{
     InboundInput, InboundUserInput, Job, JobLog, JournalAppend, JournalEntry, JournalFilter,
-    NotificationCursor, NotificationFilter, NotificationInput, OutboundInput,
-    PersistedSubscription, PackageInput, RedeemOutcome, RedeemTarget, StoreError,
+    NotificationCursor, NotificationFilter, NotificationInput, OutboundInput, PackageInput,
+    PersistedSubscription, RedeemOutcome, RedeemTarget, StoreError,
 };
 
 use crate::api::{ApiState, redacted_value};
@@ -4511,15 +4511,9 @@ async fn import_package(
                     .get("enabled")
                     .and_then(Value::as_bool)
                     .unwrap_or(true),
-                quota_gb: input
-                    .get("quota_gb")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0),
+                quota_gb: input.get("quota_gb").and_then(Value::as_u64).unwrap_or(0),
                 duration_h: u16::try_from(
-                    input
-                        .get("duration_h")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0),
+                    input.get("duration_h").and_then(Value::as_u64).unwrap_or(0),
                 )
                 .map_err(|_| ActionError::bad_request("duration_h is out of range"))?,
                 device_limit: u8::try_from(
@@ -4669,9 +4663,51 @@ async fn grant_package(
     let token = format!("{}{}", sheed_id::new(), sheed_id::new());
     let grant = state
         .store
-        .grant_package(subscription_id, &package_id, billing_package_id, &token, now)
+        .grant_package(
+            subscription_id,
+            &package_id,
+            billing_package_id,
+            &token,
+            now,
+        )
         .await
         .map_err(store_error)?;
+
+    // Provision credentials for inbounds the package allows. Protocols the
+    // panel can own get generated credentials; the rest stay operator-managed.
+    let inbounds = state.store.list_inbounds().await.map_err(store_error)?;
+    for inbound_id in &package.inbound_ids {
+        let Some(inbound) = inbounds.iter().find(|inbound| &inbound.id == inbound_id) else {
+            continue;
+        };
+        if inbound
+            .users
+            .iter()
+            .any(|user| user.subscription_id == subscription_id)
+        {
+            continue;
+        }
+        let used = state
+            .store
+            .inbound_user_credentials(inbound_id)
+            .await
+            .map_err(store_error)?;
+        if let Some(credentials) =
+            crate::provision::generate(&inbound.protocol, &inbound.settings, &used)
+        {
+            state
+                .store
+                .ensure_inbound_user(
+                    inbound_id,
+                    subscription_id,
+                    &credentials,
+                    &grant.grant_id,
+                    now,
+                )
+                .await
+                .map_err(store_error)?;
+        }
+    }
     notify_subscription(
         state,
         subscription_id,
@@ -4699,12 +4735,44 @@ async fn revoke_grant(
     now: u64,
 ) -> Result<Value, ActionError> {
     let grant_id = get_str(input, "grant_id")?.to_owned();
+    let grant = state
+        .store
+        .package_grant(&grant_id)
+        .await
+        .map_err(store_error)?
+        .ok_or_else(|| ActionError::not_found("grant not found"))?;
     let subscription_id = state
         .store
         .revoke_package_grant(&grant_id, now)
         .await
         .map_err(store_error)?
         .ok_or_else(|| ActionError::not_found("grant not found"))?;
+
+    // Drop credentials for inbounds this subscription no longer has through
+    // any grant or explicit grant.
+    let access = state
+        .store
+        .subscription_access(subscription_id)
+        .await
+        .map_err(store_error)?;
+    if let Some(package) = state
+        .store
+        .list_packages()
+        .await
+        .map_err(store_error)?
+        .into_iter()
+        .find(|package| package.id == grant.package_id)
+    {
+        for inbound_id in &package.inbound_ids {
+            if !access.inbound_ids.contains(inbound_id) {
+                state
+                    .store
+                    .delete_inbound_user(inbound_id, subscription_id, now)
+                    .await
+                    .map_err(store_error)?;
+            }
+        }
+    }
     Ok(json!({
         "grant_id": grant_id,
         "subscription_id": subscription_id,

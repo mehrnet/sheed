@@ -1037,6 +1037,81 @@ impl PgStore {
             .collect())
     }
 
+    /// Credentials of every user on an inbound, used for address allocation.
+    pub async fn inbound_user_credentials(
+        &self,
+        inbound_id: &str,
+    ) -> Result<Vec<serde_json::Value>, StoreError> {
+        let rows: Vec<serde_json::Value> =
+            sqlx::query_scalar("SELECT credentials FROM inbound_users WHERE inbound_id = $1")
+                .bind(inbound_id)
+                .fetch_all(&self.pool)
+                .await?;
+        Ok(rows)
+    }
+
+    /// Add a user to an inbound if it is not already present.
+    ///
+    /// Returns whether a row was inserted. Bumps the inbound generation and
+    /// notifies its nodes so the new credentials reach the data plane.
+    pub async fn ensure_inbound_user(
+        &self,
+        inbound_id: &str,
+        subscription_id: u64,
+        credentials: &serde_json::Value,
+        provisioned_by: &str,
+        now: u64,
+    ) -> Result<bool, StoreError> {
+        let mut tx = self.pool.begin().await?;
+        let inserted = sqlx::query(
+            "INSERT INTO inbound_users
+                (inbound_id, subscription_id, credentials, enabled, provisioned_by)
+             VALUES ($1, $2, $3, TRUE, $4)
+             ON CONFLICT (inbound_id, subscription_id) DO NOTHING",
+        )
+        .bind(inbound_id)
+        .bind(id_i64(subscription_id)?)
+        .bind(credentials)
+        .bind(provisioned_by)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected()
+            > 0;
+        if inserted {
+            bump_inbound(&mut tx, inbound_id, now).await?;
+        }
+        tx.commit().await?;
+        Ok(inserted)
+    }
+
+    /// Remove a grant-provisioned user from an inbound.
+    ///
+    /// Operator-added rows (`provisioned_by IS NULL`) are left alone. Returns
+    /// whether a row was removed.
+    pub async fn delete_inbound_user(
+        &self,
+        inbound_id: &str,
+        subscription_id: u64,
+        now: u64,
+    ) -> Result<bool, StoreError> {
+        let mut tx = self.pool.begin().await?;
+        let removed = sqlx::query(
+            "DELETE FROM inbound_users
+             WHERE inbound_id = $1 AND subscription_id = $2 AND provisioned_by IS NOT NULL",
+        )
+        .bind(inbound_id)
+        .bind(id_i64(subscription_id)?)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected()
+            > 0;
+        if removed {
+            bump_inbound(&mut tx, inbound_id, now).await?;
+        }
+        tx.commit().await?;
+        Ok(removed)
+    }
+
     pub async fn upsert_inbound(
         &self,
         input: InboundInput,
@@ -5028,6 +5103,27 @@ async fn package_subscriptions(
     .fetch_all(&mut **tx)
     .await?;
     ids.into_iter().map(u64_from_i64).collect()
+}
+
+async fn bump_inbound(
+    tx: &mut Transaction<'_, Postgres>,
+    inbound_id: &str,
+    now: u64,
+) -> Result<(), StoreError> {
+    sqlx::query("UPDATE inbounds SET generation = generation + 1, updated_at = $2 WHERE id = $1")
+        .bind(inbound_id)
+        .bind(i64::try_from(now).map_err(|_| StoreError::Corrupt("timestamp overflow"))?)
+        .execute(&mut **tx)
+        .await?;
+    let nodes: Vec<String> =
+        sqlx::query_scalar("SELECT node_id FROM inbound_nodes WHERE inbound_id = $1")
+            .bind(inbound_id)
+            .fetch_all(&mut **tx)
+            .await?;
+    for node in nodes {
+        notify(tx, NODE_SYNC_CHANNEL, &node).await?;
+    }
+    Ok(())
 }
 
 async fn prune_subscription_routes(

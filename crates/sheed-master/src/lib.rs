@@ -20,6 +20,7 @@ pub mod live;
 pub mod metrics;
 pub mod notifications;
 pub mod otlp;
+pub mod provision;
 pub mod rollups;
 pub mod server;
 pub mod sinks;
@@ -332,7 +333,11 @@ impl MasterService {
         // Rollups are the usage source for package quotas, so re-plan after
         // storing them. Only push when the resulting policy changed, otherwise
         // the node would re-apply the same policy every upload.
-        if let Some(epoch) = self.sessions.get(&connection_id).map(|session| session.epoch) {
+        if let Some(epoch) = self
+            .sessions
+            .get(&connection_id)
+            .map(|session| session.epoch)
+        {
             let previous = self
                 .live
                 .expected_policy(batch.node_id)

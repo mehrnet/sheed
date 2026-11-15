@@ -11,7 +11,7 @@ fn nid(n: u128) -> sheed_id::Id {
 use sheed_billing::{Amount, BillingError, GB, Package, Subscription};
 use sheed_store::{
     InboundInput, InboundUserInput, JournalAppend, MetricRollupRow, NotificationCursor,
-    NotificationFilter, NotificationInput, OutboundInput, PgStore, PackageInput, RedeemOutcome,
+    NotificationFilter, NotificationInput, OutboundInput, PackageInput, PgStore, RedeemOutcome,
     RedeemTarget, ReportApply, ReportUpdate, RequestContext, SUBSCRIPTION_CHANNEL, StoreError,
     with_request_context,
 };
@@ -1514,7 +1514,11 @@ async fn package_routes_carry_their_package_and_usage(pool: sqlx::PgPool) {
 
     // Rollups store the last cumulative counter per boot and minute; usage is
     // the sum of per-boot maxima.
-    for (boot, minute, value) in [("boot-1", 1i64, 100i64), ("boot-1", 2, 400), ("boot-2", 1, 50)] {
+    for (boot, minute, value) in [
+        ("boot-1", 1i64, 100i64),
+        ("boot-1", 2, 400),
+        ("boot-2", 1, 50),
+    ] {
         sqlx::query(
             "INSERT INTO node_metrics_1m
                 (node_id, boot_id, minute, scope, key, metric, value, received_at)
@@ -1535,4 +1539,80 @@ async fn package_routes_carry_their_package_and_usage(pool: sqlx::PgPool) {
 
     let usage = store.route_usage_for_node(nid(5)).await.unwrap();
     assert_eq!(usage.get(&mark).copied(), Some(450));
+}
+
+#[sqlx::test]
+async fn revoking_a_grant_only_removes_provisioned_users(pool: sqlx::PgPool) {
+    let store = PgStore::from_pool(pool);
+    store
+        .insert_subscription(&Subscription::new(1), 1, NOW)
+        .await
+        .unwrap();
+    store
+        .insert_subscription(&Subscription::new(2), 1, NOW)
+        .await
+        .unwrap();
+    let inbound = store
+        .upsert_inbound(
+            InboundInput {
+                id: None,
+                name: "wg".into(),
+                protocol: "wireguard".into(),
+                settings: serde_json::json!({"interface": {"address": "10.88.0.1/24"}}),
+                enabled: true,
+                nodes: vec![],
+                users: vec![InboundUserInput {
+                    subscription_id: 1,
+                    credentials: serde_json::json!({
+                        "public_key": "operator-key",
+                        "allowed_ips": "10.88.0.2/32",
+                    }),
+                    enabled: true,
+                }],
+            },
+            NOW,
+        )
+        .await
+        .unwrap();
+
+    let inserted = store
+        .ensure_inbound_user(
+            &inbound.id,
+            2,
+            &serde_json::json!({
+                "public_key": "panel-key",
+                "private_key": "panel-secret",
+                "allowed_ips": "10.88.0.3/32",
+            }),
+            "grant-1",
+            NOW,
+        )
+        .await
+        .unwrap();
+    assert!(inserted);
+    assert_eq!(
+        store
+            .inbound_user_credentials(&inbound.id)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+
+    // Operator-added rows survive; only grant-provisioned rows are removed.
+    assert!(
+        !store
+            .delete_inbound_user(&inbound.id, 1, NOW)
+            .await
+            .unwrap()
+    );
+    assert!(
+        store
+            .delete_inbound_user(&inbound.id, 2, NOW)
+            .await
+            .unwrap()
+    );
+    let remaining = store.inbound_user_credentials(&inbound.id).await.unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0]["public_key"], "operator-key");
 }

@@ -17,6 +17,8 @@ sheed-transport = { path = "../sheed-transport" }
 axum = { version = "0.8", features = ["ws"] }
 hex = "0.4"
 rand = "0.8"
+base64 = "0.22"
+curve25519-dalek = "4"
 sha2 = "0.10"
 hmac = "0.12"
 serde = { workspace = true }
