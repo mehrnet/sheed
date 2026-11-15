@@ -31,7 +31,7 @@ Principles:
   - [x] `subscriptions.set_access` / `subscriptions.set_route` / `subscriptions.set_packages`
 - [x] Validate every subscription route against its granted inbounds and outbounds, and prune invalid routes on grant changes.
 - [x] Allocate and persist a stable **fwmark** per subscription route.
-- [ ] Classify cores as built-in capabilities, not user-managed services.
+- [x] Classify cores as built-in capabilities, not user-managed services.
 - [x] Document the panel-side ingress/egress/routing model.
 
 Acceptance: a subscription can be granted a set of inbounds and outbounds, and the panel can produce
@@ -51,7 +51,7 @@ a deterministic route plan (marks, outbounds, blackhole state) for each assigned
 - [x] Send policy replay after `AssignmentsComplete` and on every node sync.
 - [x] Add node capability reporting (installed cores, versions, kernel features).
 - [x] Add desired-state acknowledgement: applied generation, per-core health, last error.
-- [ ] Keep last-good policy on disk, redacted where credentials are not required for replay.
+- [x] Keep last-good policy on disk, redacted where credentials are not required for replay.
 - [x] Protocol roundtrip, size-limit, and dispatch tests.
 
 Acceptance: a node can apply and acknowledge a full ingress/egress/routing plan without reconnecting.

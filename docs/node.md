@@ -739,3 +739,15 @@ in its `NodeState` acknowledgement.
 The failed policy is retried every 30 seconds from the metrics tick until it
 applies, so a transient `nft`/`ip` error does not leave the node blackholed
 until the panel happens to resend.
+
+## Cores are built-in capabilities
+
+Protocol cores (WireGuard, AmneziaWG, Xray, OpenVPN, accel-ppp, strongSwan,
+halfmt) are capabilities the node image provides, not user-managed services.
+Operators configure inbounds and outbounds; they never install, enable, or
+restart a core directly. The panel only ever sees core kinds, and the node
+reports which ones are available in its capability acknowledgement.
+
+The last-good desired state written to `state/desired-state.json` contains only
+subscription ids and enabled flags — never credentials or keys — so it can be
+replayed after a restart without persisting secrets on disk.
