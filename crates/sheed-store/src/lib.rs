@@ -2044,6 +2044,28 @@ impl PgStore {
         Ok(Some(subscription_id))
     }
 
+    /// Remove a route (default when `inbound_id` is `None`).
+    pub async fn delete_subscription_route(
+        &self,
+        subscription_id: u64,
+        inbound_id: Option<&str>,
+        now: u64,
+    ) -> Result<SubscriptionAccess, StoreError> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query(
+            "DELETE FROM subscription_routes
+             WHERE subscription_id = $1 AND inbound_id = $2",
+        )
+        .bind(id_i64(subscription_id)?)
+        .bind(inbound_id.unwrap_or(""))
+        .execute(&mut *tx)
+        .await?;
+        let _ = now;
+        notify_subscription_nodes(&mut tx, subscription_id).await?;
+        tx.commit().await?;
+        self.subscription_access(subscription_id).await
+    }
+
     pub async fn assigned_marks_for_node(
         &self,
         node_id: Id,

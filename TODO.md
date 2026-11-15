@@ -220,7 +220,7 @@ all enforcement paths fail closed.
 
 - [x] Outbounds page.
 - [x] Packages/access page with inbound/outbound grant selection.
-- [ ] Subscription route selector (allowed outbound locations).
+- [x] Subscription route selector (allowed outbound locations).
 - [ ] Inbound page shows core, users, route default, and outbound health.
 - [x] Node page shows executor generation, core health, and applied policy.
 - [ ] Path-based deep links for outbounds/packages/routes.

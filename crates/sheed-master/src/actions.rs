@@ -1133,6 +1133,19 @@ pub fn specs() -> Vec<ActionSpec> {
         )
         .result("Updated route plan."),
         ActionSpec::new(
+            "subscriptions.clear_route",
+            "Clear user route",
+            "Remove a route override so the subscription-wide default applies.",
+            "subscriptions",
+            vec!["subscriptions.write".into()],
+            vec![
+                sub_id(),
+                Field::new("inbound_id", "Inbound ID", FieldKind::String)
+                    .description("Omit to clear the subscription-wide default route."),
+            ],
+        )
+        .result("Updated route plan."),
+        ActionSpec::new(
             "nodes.list",
             "List nodes",
             "List registered nodes and their revocation state.",
@@ -1788,6 +1801,7 @@ pub async fn execute(
         "subscriptions.set_packages" => set_subscription_packages(state, input, now).await,
         "subscriptions.set_access" => set_subscription_access(state, input, now).await,
         "subscriptions.set_route" => set_subscription_route(state, input, now).await,
+        "subscriptions.clear_route" => clear_subscription_route(state, input, now).await,
         "subscriptions.create" => create(state, input, now).await,
         "subscriptions.create_empty" => create_empty(state, input, now).await,
         "subscriptions.activate_quota" => activate(state, input, now, quota_package(input)?).await,
@@ -4819,6 +4833,22 @@ async fn set_subscription_access(
     let access = state
         .store
         .set_subscription_access(id, &inbound_ids, &outbound_ids, now)
+        .await
+        .map_err(store_error)?;
+    Ok(subscription_access_json(state, access))
+}
+
+async fn clear_subscription_route(
+    state: &ApiState,
+    input: &Map<String, Value>,
+    now: u64,
+) -> Result<Value, ActionError> {
+    let id = get_u64(input, "subscription_id")?;
+    ensure_subscription(state, id).await?;
+    let inbound_id = get_optional_string(input, "inbound_id")?;
+    let access = state
+        .store
+        .delete_subscription_route(id, inbound_id.as_deref(), now)
         .await
         .map_err(store_error)?;
     Ok(subscription_access_json(state, access))

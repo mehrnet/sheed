@@ -2,9 +2,11 @@ import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Sh
 import { errorMessage, getSubscription, runAction } from "../api";
 import type {
   ActionSpec,
+  InboundSummary,
   Job,
   Manifest,
   NodeSummary,
+  OutboundSummary,
   PackageGrant,
   PackageSnapshot,
   PackageSummary,
@@ -50,6 +52,9 @@ export function SubscriptionModal(props: {
   const [assignmentBusy, setAssignmentBusy] = createSignal(false);
   const [assignmentError, setAssignmentError] = createSignal<string | null>(null);
   const [pendingJob, setPendingJob] = createSignal<number | null>(null);
+  const [access, setAccess] = createSignal<SubscriptionAccess | null>(null);
+  const [catalogInbounds, setCatalogInbounds] = createSignal<InboundSummary[]>([]);
+  const [catalogOutbounds, setCatalogOutbounds] = createSignal<OutboundSummary[]>([]);
   const [grants, setGrants] = createSignal<PackageGrant[]>([]);
   const [catalog, setCatalog] = createSignal<PackageSummary[]>([]);
   const [grantsError, setGrantsError] = createSignal<string | null>(null);
@@ -95,14 +100,50 @@ export function SubscriptionModal(props: {
   async function loadGrants() {
     setGrantsError(null);
     try {
-      const [access, packages] = await Promise.all([
+      const [granted, packages, inbounds, outbounds] = await Promise.all([
         runAction<SubscriptionAccess>("subscriptions.access", {
           subscription_id: props.id,
         }),
         runAction<{ packages: PackageSummary[] }>("packages.list", {}),
+        runAction<{ inbounds: InboundSummary[] }>("inbounds.list", {}),
+        runAction<{ outbounds: OutboundSummary[] }>("outbounds.list", {}),
       ]);
-      setGrants(access.grants);
+      setAccess(granted);
+      setGrants(granted.grants);
       setCatalog(packages.packages);
+      setCatalogInbounds(inbounds.inbounds);
+      setCatalogOutbounds(outbounds.outbounds);
+    } catch (cause) {
+      setGrantsError(errorMessage(cause));
+    }
+  }
+
+  const defaultOutbound = () =>
+    access()?.routes.find((route) => route.inbound_id === null)?.outbound_id ?? "";
+  const inboundOutbound = (inboundId: string) =>
+    access()?.routes.find((route) => route.inbound_id === inboundId)?.outbound_id ?? "";
+  const outboundName = (outboundId: string) =>
+    catalogOutbounds().find((outbound) => outbound.outbound_id === outboundId)?.name ??
+    outboundId;
+  const inboundName = (inboundId: string) =>
+    catalogInbounds().find((inbound) => inbound.inbound_id === inboundId)?.name ?? inboundId;
+
+  async function setRoute(inboundId: string | null, outboundId: string) {
+    setGrantsError(null);
+    try {
+      if (outboundId === "") {
+        await runAction("subscriptions.clear_route", {
+          subscription_id: props.id,
+          ...(inboundId ? { inbound_id: inboundId } : {}),
+        });
+      } else {
+        await runAction("subscriptions.set_route", {
+          subscription_id: props.id,
+          outbound_id: outboundId,
+          ...(inboundId ? { inbound_id: inboundId } : {}),
+        });
+      }
+      await loadGrants();
     } catch (cause) {
       setGrantsError(errorMessage(cause));
     }
@@ -430,6 +471,63 @@ export function SubscriptionModal(props: {
                 </Show>
                 <Show when={nodesError()}>
                   <div class="inline-error">{nodesError()}</div>
+                </Show>
+              </section>
+
+              <section class="packages-section">
+                <div class="packages-head">
+                  <div>
+                    <h3 class="title-with-info">
+                      {t("subscription.routing")}
+                      <InfoHint
+                        title={t("routing.infoTitle")}
+                        info={t("routing.info")}
+                        class="table-info-button"
+                      />
+                    </h3>
+                    <p class="muted">{t("subscription.routeHint")}</p>
+                  </div>
+                </div>
+                <Show
+                  when={(access()?.outbound_ids.length ?? 0) > 0}
+                  fallback={<p class="muted">{t("subscription.noOutbounds")}</p>}
+                >
+                  <div class="route-list">
+                    <label class="route-row">
+                      <span class="strong">{t("subscription.defaultRoute")}</span>
+                      <select
+                        value={defaultOutbound()}
+                        onChange={(event) => void setRoute(null, event.currentTarget.value)}
+                      >
+                        <option value="">{t("subscription.blackhole")}</option>
+                        <For each={access()?.outbound_ids ?? []}>
+                          {(outboundId) => (
+                            <option value={outboundId}>{outboundName(outboundId)}</option>
+                          )}
+                        </For>
+                      </select>
+                    </label>
+                    <For each={access()?.inbound_ids ?? []}>
+                      {(inboundId) => (
+                        <label class="route-row">
+                          <span>{inboundName(inboundId)}</span>
+                          <select
+                            value={inboundOutbound(inboundId)}
+                            onChange={(event) =>
+                              void setRoute(inboundId, event.currentTarget.value)
+                            }
+                          >
+                            <option value="">{t("subscription.useDefault")}</option>
+                            <For each={access()?.outbound_ids ?? []}>
+                              {(outboundId) => (
+                                <option value={outboundId}>{outboundName(outboundId)}</option>
+                              )}
+                            </For>
+                          </select>
+                        </label>
+                      )}
+                    </For>
+                  </div>
                 </Show>
               </section>
 

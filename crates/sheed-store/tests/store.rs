@@ -1616,3 +1616,70 @@ async fn revoking_a_grant_only_removes_provisioned_users(pool: sqlx::PgPool) {
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0]["public_key"], "operator-key");
 }
+
+#[sqlx::test]
+async fn clearing_a_route_restores_the_default(pool: sqlx::PgPool) {
+    let store = PgStore::from_pool(pool);
+    store
+        .insert_subscription(&Subscription::new(1), 1, NOW)
+        .await
+        .unwrap();
+    let direct = store
+        .upsert_outbound(
+            OutboundInput {
+                id: None,
+                name: "direct".into(),
+                protocol: "direct".into(),
+                settings: serde_json::json!({}),
+                enabled: true,
+                nodes: vec![],
+            },
+            NOW,
+        )
+        .await
+        .unwrap();
+    let inbound = store
+        .upsert_inbound(
+            InboundInput {
+                id: None,
+                name: "wg".into(),
+                protocol: "wireguard".into(),
+                settings: serde_json::json!({}),
+                enabled: true,
+                nodes: vec![],
+                users: vec![],
+            },
+            NOW,
+        )
+        .await
+        .unwrap();
+    store
+        .set_subscription_access(
+            1,
+            std::slice::from_ref(&inbound.id),
+            std::slice::from_ref(&direct.id),
+            NOW,
+        )
+        .await
+        .unwrap();
+    let access = store
+        .set_subscription_route(1, None, &direct.id, NOW)
+        .await
+        .unwrap();
+    assert_eq!(access.routes.len(), 1);
+    let access = store
+        .set_subscription_route(1, Some(&inbound.id), &direct.id, NOW)
+        .await
+        .unwrap();
+    assert_eq!(access.routes.len(), 2);
+
+    let access = store
+        .delete_subscription_route(1, Some(&inbound.id), NOW)
+        .await
+        .unwrap();
+    assert_eq!(access.routes.len(), 1);
+    assert!(access.routes.iter().all(|route| route.inbound_id.is_none()));
+
+    let access = store.delete_subscription_route(1, None, NOW).await.unwrap();
+    assert!(access.routes.is_empty());
+}
