@@ -390,6 +390,56 @@ mod tests {
     }
 
     #[test]
+    fn rotating_one_credential_only_touches_that_user() {
+        fn subscriber(subscription_id: u64, id: &str) -> InboundUser {
+            InboundUser {
+                subscription_id,
+                enabled: true,
+                credentials: json!({ "id": id }).to_string(),
+            }
+        }
+        fn route_for(subscription_id: u64, mark: u64) -> PolicyRoute {
+            PolicyRoute {
+                subscription_id,
+                fwmark: mark,
+                inbound_id: None,
+                outbound_id: "outbound-1".into(),
+                blackhole: false,
+            }
+        }
+        let spec = inbound(vec![
+            subscriber(1, "11111111-1111-1111-1111-111111111111"),
+            subscriber(2, "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"),
+        ]);
+        let routes = [route_for(1, 1_000_000), route_for(2, 2_000_000)];
+        let old = crate::xray::render(&[&spec], &routes, "127.0.0.1:10085").unwrap();
+
+        let mut rotated = spec.clone();
+        rotated.users[0].credentials =
+            json!({ "id": "22222222-2222-2222-2222-222222222222" }).to_string();
+        let new = crate::xray::render(&[&rotated], &routes, "127.0.0.1:10085").unwrap();
+
+        let ops = plan(&old, &new);
+        assert_eq!(ops.len(), 2, "{ops:?}");
+        assert!(ops.iter().any(|op| matches!(
+            op,
+            ApiOp::RemoveUser { email, .. } if email == "sheed-1-1000000"
+        )));
+        assert!(ops.iter().any(|op| matches!(
+            op,
+            ApiOp::AddUser { email, .. } if email == "sheed-1-1000000"
+        )));
+        assert!(
+            !ops.iter().any(|op| matches!(
+                op,
+                ApiOp::RemoveUser { email, .. } | ApiOp::AddUser { email, .. }
+                    if email == "sheed-2-2000000"
+            )),
+            "the other subscriber must not be touched: {ops:?}"
+        );
+    }
+
+    #[test]
     fn unchanged_render_has_no_api_ops() {
         let state = rendered(
             vec![user("11111111-1111-1111-1111-111111111111")],

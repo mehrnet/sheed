@@ -205,7 +205,7 @@ an inbound, authenticate a subscription, mark its traffic, and be updated per-us
 - [x] Per-package quota: usage from route rollups; an exhausted package blackholes only its own routes.
 - [x] Package grants: one activated package per subscription with its own id, quota instance, and subscription URL.
 - [x] Granting provisions WireGuard keypairs/addresses and VLESS UUIDs in the granted inbounds; revoking removes them when no grant remains.
-- [ ] Credential rotation updates only the affected user.
+- [x] Credential rotation updates only the affected user (Xray API user diff).
 - [x] Outbound location change updates only the affected route table/rule.
 - [x] Fail-closed behavior if policy application fails.
 - [ ] Multi-user isolation tests covering quota, rotation, outbound switch, and core restart.
