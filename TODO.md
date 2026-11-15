@@ -110,7 +110,7 @@ that user's traffic; no other user's session, core process, or kernel rule is re
 - [x] Generate one marked outbound per subscription route.
 - [x] Use the Xray API for hot user/outbound/rule changes; no full restarts for user changes.
 - [x] Pass through XHTTP/REALITY/TLS stream settings.
-- [ ] Validate XHTTP-specific fields and add a UI preset.
+- [x] Validate XHTTP-specific fields and add a UI preset.
 - [x] Map quota/secret changes to blackhole or user removal without touching other users.
 - [x] Spike: confirm the minimum Xray version and API surface for rules/outbounds/users.
 

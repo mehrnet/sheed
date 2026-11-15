@@ -70,6 +70,11 @@ export function Inbounds(props: { manifest: Manifest; refresh: number }) {
     if (action) openAction(action);
   }
 
+  function createFromPreset(preset: Record<string, unknown>) {
+    const action = importAction();
+    if (action) openAction(action, preset);
+  }
+
   async function editInbound(inbound: InboundSummary) {
     const action = importAction();
     if (!action) return;
@@ -127,6 +132,14 @@ export function Inbounds(props: { manifest: Manifest; refresh: number }) {
             </button>
           )}
         </Show>
+        <Menu title={t("inbounds.templates")} icon="code">
+          <button class="menu-item" onClick={() => createFromPreset(xhttpPreset())}>
+            <Icon name="globe" size={15} /> {t("inbounds.presetXhttp")}
+          </button>
+          <button class="menu-item" onClick={() => createFromPreset(wireguardPreset())}>
+            <Icon name="shield" size={15} /> {t("inbounds.presetWireguard")}
+          </button>
+        </Menu>
         <Menu title={t("common.moreActions")}>
           <button class="menu-item" onClick={() => void load()}>
             <Icon name="refresh" size={15} /> {t("common.refresh")}
@@ -280,6 +293,42 @@ export function Inbounds(props: { manifest: Manifest; refresh: number }) {
       </Show>
     </div>
   );
+}
+
+function xhttpPreset(): Record<string, unknown> {
+  return {
+    name: "vless-xhttp",
+    protocol: "vless",
+    settings: {
+      port: 443,
+      streamSettings: {
+        network: "xhttp",
+        security: "tls",
+        tlsSettings: { serverName: "example.com", alpn: ["h2", "http/1.1"] },
+        xhttpSettings: { path: "/xhttp", mode: "auto" },
+      },
+    },
+    node_ids: [],
+    users: [],
+    enabled: true,
+  };
+}
+
+function wireguardPreset(): Record<string, unknown> {
+  return {
+    name: "wireguard",
+    protocol: "wireguard",
+    settings: {
+      interface: {
+        private_key: "",
+        address: "10.66.0.1/24",
+        listen_port: 51820,
+      },
+    },
+    node_ids: [],
+    users: [],
+    enabled: true,
+  };
 }
 
 /** Outbounds the inbound's users currently route through. */

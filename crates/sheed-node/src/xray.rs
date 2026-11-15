@@ -120,6 +120,7 @@ pub fn render_with_access_log(
         if !ports.insert(port) {
             bail!("VLESS inbounds share port {port}");
         }
+        validate_stream_settings(&inbound.id, object)?;
 
         let tag = match object.get("tag").and_then(Value::as_str) {
             Some(tag) if !tag.trim().is_empty() => tag.to_owned(),
@@ -265,6 +266,47 @@ fn split_api(api: &str) -> Result<(String, u16)> {
         bail!("Xray API address needs a host");
     }
     Ok((host.trim_matches(['[', ']']).to_owned(), port))
+}
+
+/// Reject XHTTP stream settings a client could not import.
+fn validate_stream_settings(
+    inbound_id: &str,
+    object: &serde_json::Map<String, Value>,
+) -> Result<()> {
+    let Some(stream) = object.get("streamSettings").and_then(Value::as_object) else {
+        return Ok(());
+    };
+    let network = stream
+        .get("network")
+        .and_then(Value::as_str)
+        .unwrap_or("tcp");
+    if network != "xhttp" {
+        return Ok(());
+    }
+    let xhttp = stream
+        .get("xhttpSettings")
+        .and_then(Value::as_object)
+        .with_context(|| {
+            format!("XHTTP inbound {inbound_id} needs streamSettings.xhttpSettings")
+        })?;
+    let path = xhttp.get("path").and_then(Value::as_str).unwrap_or("");
+    if !path.starts_with('/') {
+        bail!("XHTTP inbound {inbound_id} needs a path starting with `/`");
+    }
+    if path.contains('\n') || path.contains('\r') {
+        bail!("XHTTP inbound {inbound_id} path must be one line");
+    }
+    if let Some(mode) = xhttp.get("mode").and_then(Value::as_str)
+        && !["auto", "packet-up", "stream-up", "stream-one"].contains(&mode)
+    {
+        bail!("XHTTP inbound {inbound_id} has unknown mode `{mode}`");
+    }
+    if let Some(host) = xhttp.get("host").and_then(Value::as_str)
+        && (host.contains('\n') || host.contains('\r'))
+    {
+        bail!("XHTTP inbound {inbound_id} host must be one line");
+    }
+    Ok(())
 }
 
 fn render_clients(
@@ -461,6 +503,53 @@ mod tests {
                     rule["inboundTag"] == json!(["api"]) && rule["outboundTag"] == "api"
                 })
         );
+    }
+
+    #[test]
+    fn xhttp_stream_settings_are_validated() {
+        fn spec(settings: Value) -> InboundSpec {
+            InboundSpec {
+                id: "inbound-1".into(),
+                name: "xhttp".into(),
+                protocol: "vless".into(),
+                enabled: true,
+                settings: settings.to_string(),
+                users: vec![],
+            }
+        }
+        let valid = spec(json!({
+            "port": 443,
+            "streamSettings": {
+                "network": "xhttp",
+                "security": "tls",
+                "xhttpSettings": { "path": "/xhttp", "mode": "auto", "host": "cdn.test" }
+            }
+        }));
+        assert!(render(&[&valid], &[]).is_ok());
+
+        let missing = spec(json!({
+            "port": 443,
+            "streamSettings": { "network": "xhttp", "security": "tls" }
+        }));
+        assert!(render(&[&missing], &[]).is_err());
+
+        let bad_path = spec(json!({
+            "port": 443,
+            "streamSettings": {
+                "network": "xhttp",
+                "xhttpSettings": { "path": "xhttp" }
+            }
+        }));
+        assert!(render(&[&bad_path], &[]).is_err());
+
+        let bad_mode = spec(json!({
+            "port": 443,
+            "streamSettings": {
+                "network": "xhttp",
+                "xhttpSettings": { "path": "/x", "mode": "sideways" }
+            }
+        }));
+        assert!(render(&[&bad_mode], &[]).is_err());
     }
 
     #[test]
