@@ -267,6 +267,8 @@ pub struct NodeSummary {
     pub created_at: u64,
     pub last_seen_at: Option<u64>,
     pub cert_fingerprint: String,
+    /// Public address clients dial, for example `vpn.example.com` or `1.2.3.4`.
+    pub address: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -632,6 +634,21 @@ impl PgStore {
     }
 
     /// Revoke or restore a node. Returns whether the node exists.
+    pub async fn set_node_address(
+        &self,
+        node_id: Id,
+        address: Option<&str>,
+    ) -> Result<bool, StoreError> {
+        let updated = sqlx::query("UPDATE nodes SET address = $2 WHERE id = $1")
+            .bind(node_id.to_string())
+            .bind(address.map(str::trim).filter(|value| !value.is_empty()))
+            .execute(&self.pool)
+            .await?
+            .rows_affected()
+            > 0;
+        Ok(updated)
+    }
+
     pub async fn set_node_revoked(&self, node_id: Id, revoked: bool) -> Result<bool, StoreError> {
         let result = sqlx::query("UPDATE nodes SET revoked = $2 WHERE id = $1")
             .bind(node_id.to_string())
@@ -944,7 +961,7 @@ impl PgStore {
 
     pub async fn list_nodes(&self) -> Result<Vec<NodeSummary>, StoreError> {
         let rows = sqlx::query(
-            "SELECT id, revoked, created_at, last_seen_at, cert_fingerprint
+            "SELECT id, revoked, created_at, last_seen_at, cert_fingerprint, address
              FROM nodes ORDER BY id",
         )
         .fetch_all(&self.pool)
@@ -962,6 +979,7 @@ impl PgStore {
                     created_at: u64_from_i64(created_at)?,
                     last_seen_at: last_seen_at.map(u64_from_i64).transpose()?,
                     cert_fingerprint: hex::encode(fingerprint),
+                    address: row.try_get("address")?,
                 })
             })
             .collect()
@@ -1048,6 +1066,34 @@ impl PgStore {
                 .fetch_all(&self.pool)
                 .await?;
         Ok(rows)
+    }
+
+    /// Private key already used by this subscription for WireGuard, if any.
+    ///
+    /// A client keypair is shared across a subscription's WireGuard inbounds so
+    /// one generated config can hold every peer.
+    pub async fn subscription_wireguard_private(
+        &self,
+        subscription_id: u64,
+    ) -> Result<Option<String>, StoreError> {
+        let credentials: Option<serde_json::Value> = sqlx::query_scalar(
+            "SELECT iu.credentials
+             FROM inbound_users iu
+             JOIN inbounds i ON i.id = iu.inbound_id
+             WHERE iu.subscription_id = $1
+               AND i.protocol = 'wireguard'
+               AND iu.credentials ? 'private_key'
+             LIMIT 1",
+        )
+        .bind(id_i64(subscription_id)?)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(credentials.and_then(|credentials| {
+            credentials
+                .get("private_key")
+                .and_then(|value| value.as_str())
+                .map(str::to_owned)
+        }))
     }
 
     /// Add a user to an inbound if it is not already present.

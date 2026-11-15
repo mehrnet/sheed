@@ -253,6 +253,7 @@ Infrastructure identifiers (`node_id`) are machine-appointed ULIDs: 26-character
 | `subscriptions.set_route` | `subscriptions.write` | `subscription_id`, `outbound_id`, `inbound_id` (advanced) | Selects the route; omitted `inbound_id` is the subscription-wide default. The outbound and optional inbound must already be granted. |
 | `vouchers.redeem` | `vouchers.write` | `token` (secret), `target` (`bootstrap`/`topup`), `subscription_id` for top-up | Atomic and single-use. |
 | `nodes.list` | `nodes.read` | — | Safe. |
+| `nodes.set_address` | `nodes.write` | `node_id`, `address` | Public host clients dial in generated configs. Empty clears it. |
 | `nodes.provision` | `nodes.write` | `node_id` (ULID), `token` (secret), `cert_fingerprint` (64 hex) | Rotates token/cert and clears revocation. |
 | `nodes.sync` | `nodes.write` | `node_id` (ULID) | Queues a full assignment/snapshot replay for one node. |
 | `inbounds.list` | `nodes.read` | — | Panel-owned inbounds with protocol, enabled state, assigned nodes, and user counts. Safe. |
@@ -703,6 +704,16 @@ and token together are the bearer secret.
 * The token is generated when the grant is created and rotated on re-grant; the
   grant id stays stable so the URL survives quota top-ups.
 
-The response is currently the grant descriptor. Rendering protocol-specific
-client configs (v2rayNG links, WireGuard profiles) is the next step; it needs a
-decision on whether the panel or the client owns the keypair.
+Without a format the response is the grant descriptor. `?format=wireguard`
+returns a WireGuard profile instead:
+
+* One `[Interface]` per grant, because a subscription shares one client keypair
+  across its WireGuard inbounds.
+* One `[Peer]` per granted WireGuard inbound and node that has an address, using
+  the server public key derived from the inbound's private key.
+* `404` when the grant has no provisioned WireGuard inbound or no serving node
+  has an address.
+
+VLESS links (`vless://…`) and the base64 list v2rayNG expects are the next
+format; they need the advertised endpoint and stream settings, which are already
+in the inbound settings.

@@ -1184,6 +1184,19 @@ pub fn specs() -> Vec<ActionSpec> {
         )
         .result("Queued node sync job."),
         ActionSpec::new(
+            "nodes.set_address",
+            "Set node address",
+            "Set the public host clients dial for configs generated from this node.",
+            "nodes",
+            vec!["nodes.write".into()],
+            vec![
+                Field::new("node_id", "Node ID", FieldKind::String).required(),
+                Field::new("address", "Address", FieldKind::String)
+                    .description("Hostname or IP; empty clears it."),
+            ],
+        )
+        .result("Updated node."),
+        ActionSpec::new(
             "nodes.revoke",
             "Revoke node",
             "Reject a node at its next Hello.",
@@ -1808,6 +1821,7 @@ pub async fn execute(
         "nodes.list" => list_nodes(state).await,
         "nodes.provision" => provision_node(state, input, now).await,
         "nodes.sync" => sync_node(state, principal, input, request_id, now).await,
+        "nodes.set_address" => set_node_address(state, input).await,
         "nodes.revoke" => revoke_node(state, input).await,
         "nodes.drain" => drain(state, input, now).await,
         "outbounds.list" => list_outbounds(state).await,
@@ -4676,6 +4690,11 @@ async fn grant_package(
     // Provision credentials for inbounds the package allows. Protocols the
     // panel can own get generated credentials; the rest stay operator-managed.
     let inbounds = state.store.list_inbounds().await.map_err(store_error)?;
+    let mut wireguard_private = state
+        .store
+        .subscription_wireguard_private(subscription_id)
+        .await
+        .map_err(store_error)?;
     for inbound_id in &package.inbound_ids {
         let Some(inbound) = inbounds.iter().find(|inbound| &inbound.id == inbound_id) else {
             continue;
@@ -4692,9 +4711,15 @@ async fn grant_package(
             .inbound_user_credentials(inbound_id)
             .await
             .map_err(store_error)?;
-        if let Some(credentials) =
-            crate::provision::generate(&inbound.protocol, &inbound.settings, &used)
-        {
+        if let Some(credentials) = crate::provision::generate(
+            &inbound.protocol,
+            &inbound.settings,
+            &used,
+            wireguard_private.as_deref(),
+        ) {
+            if let Some(private) = credentials.get("private_key").and_then(Value::as_str) {
+                wireguard_private = Some(private.to_owned());
+            }
             state
                 .store
                 .ensure_inbound_user(
@@ -5410,6 +5435,7 @@ async fn list_nodes(state: &ApiState) -> Result<Value, ActionError> {
                 "created_at": node.created_at,
                 "last_seen_at": node.last_seen_at,
                 "cert_fingerprint": node.cert_fingerprint,
+                "address": node.address,
                 "online": live.is_some_and(|node| node.online),
                 "applied_policy_generation": applied.map(|state| state.applied_policy_generation),
                 "applied_inbound_generation": applied.map(|state| state.applied_inbound_generation),
@@ -5443,6 +5469,23 @@ async fn provision_node(
         .await
         .map_err(store_error)?;
     Ok(json!({ "node_id": node_id, "provisioned": true }))
+}
+
+async fn set_node_address(
+    state: &ApiState,
+    input: &Map<String, Value>,
+) -> Result<Value, ActionError> {
+    let node_id = get_id(input, "node_id")?;
+    let address = input.get("address").and_then(Value::as_str);
+    if !state
+        .store
+        .set_node_address(node_id, address)
+        .await
+        .map_err(store_error)?
+    {
+        return Err(ActionError::not_found("node not found"));
+    }
+    Ok(json!({ "node_id": node_id, "address": address }))
 }
 
 async fn revoke_node(state: &ApiState, input: &Map<String, Value>) -> Result<Value, ActionError> {

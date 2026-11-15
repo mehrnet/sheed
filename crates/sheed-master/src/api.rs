@@ -1181,10 +1181,17 @@ async fn event_ticket(
 /// The grant id and token together are the bearer secret. A revoked grant, a
 /// wrong token, and an unknown id all return the same 404 so the endpoint
 /// cannot be used to enumerate grants.
+#[derive(Debug, Deserialize)]
+struct GrantQuery {
+    #[serde(default)]
+    format: Option<String>,
+}
+
 async fn subscription_grant(
     State(state): State<ApiState>,
     Path((grant_id, token)): Path<(String, String)>,
-) -> Result<Json<serde_json::Value>, ApiFailure> {
+    Query(query): Query<GrantQuery>,
+) -> Result<Response, ApiFailure> {
     let grant = state
         .store
         .package_grant(&grant_id)
@@ -1234,6 +1241,21 @@ async fn subscription_grant(
             })
         })
         .collect::<Vec<_>>();
+    if query.format.as_deref() == Some("wireguard") {
+        let config = wireguard_config(&state, &access).await?;
+        return Ok((
+            [
+                (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+                (
+                    header::CONTENT_DISPOSITION,
+                    "attachment; filename=\"sheed.conf\"",
+                ),
+            ],
+            config,
+        )
+            .into_response());
+    }
+
     Ok(Json(serde_json::json!({
         "grant_id": grant.grant_id,
         "package": package.map(|package| serde_json::json!({
@@ -1245,7 +1267,100 @@ async fn subscription_grant(
         })),
         "inbounds": inbounds,
         "outbounds": outbounds,
-    })))
+    }))
+    .into_response())
+}
+
+/// Render one WireGuard profile for a grant.
+///
+/// A subscription shares one client keypair across its WireGuard inbounds, so
+/// the profile has a single `[Interface]` with every assigned address and one
+/// `[Peer]` per inbound/node that has an advertised address.
+async fn wireguard_config(
+    state: &ApiState,
+    access: &sheed_store::SubscriptionAccess,
+) -> Result<String, ApiFailure> {
+    let inbounds = state
+        .store
+        .list_inbounds()
+        .await
+        .map_err(|error| ApiFailure::internal(format!("reading inbounds: {error}")))?;
+    let nodes = state
+        .store
+        .list_nodes()
+        .await
+        .map_err(|error| ApiFailure::internal(format!("reading nodes: {error}")))?;
+    let mut private_key = None;
+    let mut addresses = Vec::new();
+    let mut peers = Vec::new();
+    for inbound in inbounds.iter().filter(|inbound| {
+        inbound.protocol == "wireguard"
+            && inbound.enabled
+            && access.inbound_ids.contains(&inbound.id)
+    }) {
+        let interface = inbound.settings.get("interface");
+        let Some(server_private) = interface
+            .and_then(|interface| interface.get("private_key"))
+            .and_then(Value::as_str)
+        else {
+            continue;
+        };
+        let Some(server_public) = crate::provision::wireguard_public_key(server_private) else {
+            continue;
+        };
+        let Some(port) = interface
+            .and_then(|interface| interface.get("listen_port"))
+            .and_then(Value::as_u64)
+        else {
+            continue;
+        };
+        let Some(user) = inbound
+            .users
+            .iter()
+            .find(|user| user.subscription_id == access.subscription_id)
+        else {
+            continue;
+        };
+        let Some(client_private) = user.credentials.get("private_key").and_then(Value::as_str)
+        else {
+            continue;
+        };
+        let Some(allowed) = user.credentials.get("allowed_ips").and_then(Value::as_str) else {
+            continue;
+        };
+        private_key.get_or_insert_with(|| client_private.to_owned());
+        addresses.push(allowed.to_owned());
+        for node_id in &inbound.nodes {
+            let Some(node) = nodes.iter().find(|node| node.id.to_string() == *node_id) else {
+                continue;
+            };
+            let Some(address) = node
+                .address
+                .as_deref()
+                .filter(|value| !value.trim().is_empty())
+            else {
+                continue;
+            };
+            peers.push(format!(
+                "[Peer]\nPublicKey = {server_public}\nEndpoint = {address}:{port}\nAllowedIPs = 0.0.0.0/0, ::/0\nPersistentKeepalive = 25\n"
+            ));
+        }
+    }
+    let Some(private_key) = private_key else {
+        return Err(ApiFailure::not_found(
+            "this grant has no provisioned WireGuard inbound",
+        ));
+    };
+    if peers.is_empty() {
+        return Err(ApiFailure::not_found(
+            "no node with an advertised address serves this grant",
+        ));
+    }
+    Ok(format!(
+        "[Interface]\nPrivateKey = {private_key}\nAddress = {}\nDNS = 1.1.1.1\n\n{}",
+        addresses.join(", "),
+        peers.join("\n")
+    ))
 }
 
 /// Constant-time comparison for the subscription token.

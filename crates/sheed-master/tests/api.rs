@@ -31,6 +31,11 @@ async fn body(response: axum::response::Response) -> Value {
         .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).to_string()))
 }
 
+async fn body_text(response: axum::response::Response) -> String {
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
 fn request(method: &str, path: &str) -> axum::http::request::Builder {
     Request::builder().method(method).uri(path)
 }
@@ -2545,6 +2550,27 @@ async fn granting_a_package_provisions_inbound_credentials(pool: sqlx::PgPool) {
     .await;
     assert_eq!(status, StatusCode::OK, "{created}");
 
+    let (status, node) = action(
+        &app,
+        &token,
+        "nodes.provision",
+        json!({
+            "node_id": NODE_ID,
+            "token": "node-secret",
+            "cert_fingerprint": "22".repeat(32)
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{node}");
+    let (status, node) = action(
+        &app,
+        &token,
+        "nodes.set_address",
+        json!({ "node_id": NODE_ID, "address": "vpn.test" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{node}");
+
     let (status, inbound) = action(
         &app,
         &token,
@@ -2554,12 +2580,12 @@ async fn granting_a_package_provisions_inbound_credentials(pool: sqlx::PgPool) {
             "protocol": "wireguard",
             "settings": {
                 "interface": {
-                    "private_key": "private-key",
+                    "private_key": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
                     "address": "10.77.0.1/24",
                     "listen_port": 51820
                 }
             },
-            "node_ids": [],
+            "node_ids": [NODE_ID],
             "users": [],
             "enabled": true
         }),
@@ -2611,6 +2637,20 @@ async fn granting_a_package_provisions_inbound_credentials(pool: sqlx::PgPool) {
     assert_eq!(users[0]["subscription_id"], 1);
     assert_eq!(users[0]["credentials"]["allowed_ips"], "10.77.0.2/32");
     assert!(users[0]["credentials"]["private_key"].as_str().is_some());
+
+    let url = granted["subscription_url"].as_str().unwrap();
+    let path = url.splitn(4, '/').nth(3).unwrap_or_default();
+    let path = format!("/{}?format=wireguard", path.trim_start_matches('/'));
+    let response = app
+        .clone()
+        .oneshot(request("GET", &path).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let config = body_text(response).await;
+    assert!(config.contains("Address = 10.77.0.2/32"), "{config}");
+    assert!(config.contains("Endpoint = vpn.test:51820"), "{config}");
+    assert!(config.contains("PrivateKey = "), "{config}");
 
     let (status, _) = action(
         &app,
