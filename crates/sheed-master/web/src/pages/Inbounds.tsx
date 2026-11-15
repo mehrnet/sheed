@@ -1,6 +1,12 @@
 import { createEffect, createSignal, For, on, onMount, Show } from "solid-js";
 import { errorMessage, runAction } from "../api";
-import type { ActionSpec, InboundDetail, InboundSummary, Manifest } from "../types";
+import type {
+  ActionSpec,
+  InboundDetail,
+  InboundOutbound,
+  InboundSummary,
+  Manifest,
+} from "../types";
 import { Icon } from "../components/Icon";
 import { Menu } from "../components/Menu";
 import { ActionModal } from "../components/ActionModal";
@@ -160,6 +166,7 @@ export function Inbounds(props: { manifest: Manifest; refresh: number }) {
                     <th>{t("inbounds.colProtocol")}</th>
                     <th>{t("inbounds.colStatus")}</th>
                     <th>{t("inbounds.colNodes")}</th>
+                    <th>{t("inbounds.colOutbounds")}</th>
                     <th>{t("inbounds.colUsers")}</th>
                     <th>{t("inbounds.colUpdated")}</th>
                     <th />
@@ -190,6 +197,9 @@ export function Inbounds(props: { manifest: Manifest; refresh: number }) {
                               {num(inbound.nodes.length)}
                             </span>
                           </Show>
+                        </td>
+                        <td>
+                          <OutboundHealth outbounds={inbound.outbounds ?? []} />
                         </td>
                         <td>
                           {t("inbounds.usersCount", {
@@ -269,6 +279,35 @@ export function Inbounds(props: { manifest: Manifest; refresh: number }) {
         )}
       </Show>
     </div>
+  );
+}
+
+/** Outbounds the inbound's users currently route through. */
+function OutboundHealth(props: { outbounds: InboundOutbound[] }) {
+  const disabled = () =>
+    props.outbounds.filter((outbound) => !outbound.enabled).length;
+  return (
+    <Show
+      when={props.outbounds.length > 0}
+      fallback={<span class="subtle">—</span>}
+    >
+      <span
+        class={`node-status ${disabled() > 0 ? "warn" : "ok"}`}
+        title={props.outbounds
+          .map(
+            (outbound) =>
+              `${outbound.outbound_id}${outbound.enabled ? "" : " (disabled)"}`,
+          )
+          .join("\n")}
+      >
+        <span class="status-dot" />
+        {num(props.outbounds.length)}
+        <Show when={disabled() > 0}>
+          {" · "}
+          {t("inbounds.outboundsDown", { count: num(disabled()) })}
+        </Show>
+      </span>
+    </Show>
   );
 }
 

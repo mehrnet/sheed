@@ -113,6 +113,11 @@ export interface JournalCounts {
   errors: number;
 }
 
+export interface InboundOutbound {
+  outbound_id: string;
+  enabled: boolean;
+}
+
 export interface InboundSummary {
   inbound_id: string;
   name: string;
@@ -122,6 +127,7 @@ export interface InboundSummary {
   nodes: string[];
   users: number;
   enabled_users: number;
+  outbounds?: InboundOutbound[];
   created_at: number;
   updated_at: number;
 }

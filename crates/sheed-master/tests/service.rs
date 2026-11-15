@@ -1151,3 +1151,129 @@ async fn exhausted_package_blackholes_only_its_routes(pool: sqlx::PgPool) {
     assert!(vip_route.blackhole, "exhausted package must blackhole");
     assert!(!std_route.blackhole, "other package must stay routed");
 }
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn exhausting_one_package_leaves_other_subscriptions_routed(pool: sqlx::PgPool) {
+    let mut service = make_service(pool.clone(), key());
+    for subscription in [SUB, 43] {
+        service
+            .insert_empty_subscription(subscription, T0)
+            .await
+            .unwrap();
+        service
+            .activate(subscription, quota(100, 720, 0), T0)
+            .await
+            .unwrap();
+    }
+    service
+        .store()
+        .upsert_node(node_a(), "token", [5u8; 32], T0)
+        .await
+        .unwrap();
+
+    let mut routes = Vec::new();
+    for (subscription, name) in [(SUB, "vip"), (43, "standard")] {
+        let outbound = service
+            .store()
+            .upsert_outbound(
+                OutboundInput {
+                    id: None,
+                    name: name.into(),
+                    protocol: "direct".into(),
+                    settings: serde_json::json!({}),
+                    enabled: true,
+                    nodes: vec![node_a().to_string()],
+                },
+                T0,
+            )
+            .await
+            .unwrap();
+        let package = service
+            .store()
+            .upsert_package(
+                PackageInput {
+                    id: None,
+                    name: format!("{name}-package"),
+                    description: String::new(),
+                    enabled: true,
+                    quota_gb: 1,
+                    duration_h: 0,
+                    device_limit: 0,
+                    burnable: false,
+                    inbound_ids: vec![],
+                    outbound_ids: vec![outbound.id.clone()],
+                },
+                T0,
+            )
+            .await
+            .unwrap();
+        service.assign(node_a(), subscription, T0).await.unwrap();
+        service
+            .store()
+            .set_subscription_packages(subscription, std::slice::from_ref(&package.id), T0)
+            .await
+            .unwrap();
+        service
+            .store()
+            .set_subscription_route(subscription, None, &outbound.id, T0)
+            .await
+            .unwrap();
+        routes.push(outbound.id);
+    }
+
+    let routes = service.store().routes_for_node(node_a()).await.unwrap();
+    let vip_mark = routes
+        .iter()
+        .find(|route| route.subscription_id == SUB)
+        .unwrap()
+        .fwmark;
+    let standard_mark = routes
+        .iter()
+        .find(|route| route.subscription_id == 43)
+        .unwrap()
+        .fwmark;
+
+    // Only the first subscription's package exceeds its quota.
+    sqlx::query(
+        "INSERT INTO node_metrics_1m
+            (node_id, boot_id, minute, scope, key, metric, value, received_at)
+         VALUES ($1, 'boot-1', 1, 'route', $2, 'rx_bytes', $3, $4)",
+    )
+    .bind(node_a().to_string())
+    .bind(vip_mark.to_string())
+    .bind(2i64 * 1024 * 1024 * 1024)
+    .bind(T0 as i64)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let conn = service.connect();
+    let out = service
+        .handle(conn, hello(node_a(), EPOCH_A), T0 + 10)
+        .await
+        .unwrap();
+    let policy = out
+        .iter()
+        .find_map(|(_, message)| match message {
+            Message::Policy(policy) => Some(policy.as_ref()),
+            _ => None,
+        })
+        .expect("desired policy");
+    assert!(
+        policy
+            .routes
+            .iter()
+            .find(|route| route.fwmark == vip_mark)
+            .unwrap()
+            .blackhole
+    );
+    assert!(
+        !policy
+            .routes
+            .iter()
+            .find(|route| route.fwmark == standard_mark)
+            .unwrap()
+            .blackhole,
+        "an unrelated subscription must stay routed"
+    );
+}

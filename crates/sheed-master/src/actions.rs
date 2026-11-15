@@ -4890,8 +4890,24 @@ async fn set_subscription_route(
 
 async fn list_inbounds(state: &ApiState) -> Result<Value, ActionError> {
     let inbounds = state.store.list_inbounds().await.map_err(store_error)?;
+    let mut outbounds: std::collections::BTreeMap<String, Vec<(String, bool)>> =
+        std::collections::BTreeMap::new();
+    for (inbound_id, outbound_id, enabled) in state
+        .store
+        .inbound_route_outbounds()
+        .await
+        .map_err(store_error)?
+    {
+        outbounds
+            .entry(inbound_id)
+            .or_default()
+            .push((outbound_id, enabled));
+    }
     Ok(json!({
-        "inbounds": inbounds.into_iter().map(inbound_json).collect::<Vec<_>>()
+        "inbounds": inbounds.into_iter().map(|inbound| {
+            let routes = outbounds.remove(&inbound.id).unwrap_or_default();
+            inbound_json_with_outbounds(inbound, &routes)
+        }).collect::<Vec<_>>()
     }))
 }
 
@@ -5432,7 +5448,18 @@ fn inbound_detail_json(inbound: sheed_store::InboundRecord) -> Value {
 }
 
 fn inbound_json(inbound: sheed_store::InboundRecord) -> Value {
+    inbound_json_with_outbounds(inbound, &[])
+}
+
+fn inbound_json_with_outbounds(
+    inbound: sheed_store::InboundRecord,
+    outbounds: &[(String, bool)],
+) -> Value {
     json!({
+        "outbounds": outbounds.iter().map(|(id, enabled)| json!({
+            "outbound_id": id,
+            "enabled": enabled,
+        })).collect::<Vec<_>>(),
         "inbound_id": inbound.id,
         "name": inbound.name,
         "protocol": inbound.protocol,

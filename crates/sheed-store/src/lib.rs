@@ -1055,6 +1055,30 @@ impl PgStore {
             .collect())
     }
 
+    /// Outbounds that subscriptions using an inbound currently route through.
+    ///
+    /// Returns `(inbound_id, outbound_id, enabled)` for every distinct pair.
+    pub async fn inbound_route_outbounds(&self) -> Result<Vec<(String, String, bool)>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT DISTINCT iu.inbound_id, r.outbound_id, o.enabled
+             FROM inbound_users iu
+             JOIN subscription_routes r ON r.subscription_id = iu.subscription_id
+             JOIN outbounds o ON o.id = r.outbound_id
+             ORDER BY iu.inbound_id, r.outbound_id",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                Ok((
+                    row.try_get("inbound_id")?,
+                    row.try_get("outbound_id")?,
+                    row.try_get("enabled")?,
+                ))
+            })
+            .collect()
+    }
+
     /// Credentials of every user on an inbound, used for address allocation.
     pub async fn inbound_user_credentials(
         &self,

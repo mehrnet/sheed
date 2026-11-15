@@ -208,7 +208,7 @@ an inbound, authenticate a subscription, mark its traffic, and be updated per-us
 - [x] Credential rotation updates only the affected user (Xray API user diff).
 - [x] Outbound location change updates only the affected route table/rule.
 - [x] Fail-closed behavior if policy application fails.
-- [ ] Multi-user isolation tests covering quota, rotation, outbound switch, and core restart.
+- [x] Multi-user isolation tests covering quota, rotation, outbound switch, and core restart.
 - [x] Node and panel metrics for routes, blackholes, adapter health, and apply latency.
 
 Acceptance: a package-level entitlement change is applied without affecting unrelated subscriptions, and
@@ -221,7 +221,7 @@ all enforcement paths fail closed.
 - [x] Outbounds page.
 - [x] Packages/access page with inbound/outbound grant selection.
 - [x] Subscription route selector (allowed outbound locations).
-- [ ] Inbound page shows core, users, route default, and outbound health.
+- [x] Inbound page shows core, users, route default, and outbound health.
 - [x] Node page shows executor generation, core health, and applied policy.
 - [ ] Path-based deep links for outbounds/packages/routes.
 - [ ] English/Persian strings and RTL coverage for every new page.

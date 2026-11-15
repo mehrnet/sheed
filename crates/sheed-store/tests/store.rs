@@ -1683,3 +1683,66 @@ async fn clearing_a_route_restores_the_default(pool: sqlx::PgPool) {
     let access = store.delete_subscription_route(1, None, NOW).await.unwrap();
     assert!(access.routes.is_empty());
 }
+
+#[sqlx::test]
+async fn inbound_outbound_health_lists_routed_outbounds(pool: sqlx::PgPool) {
+    let store = PgStore::from_pool(pool);
+    store
+        .insert_subscription(&Subscription::new(1), 1, NOW)
+        .await
+        .unwrap();
+    let inbound = store
+        .upsert_inbound(
+            InboundInput {
+                id: None,
+                name: "wg".into(),
+                protocol: "wireguard".into(),
+                settings: serde_json::json!({}),
+                enabled: true,
+                nodes: vec![],
+                users: vec![InboundUserInput {
+                    subscription_id: 1,
+                    credentials: serde_json::json!({"allowed_ips": "10.66.0.2/32"}),
+                    enabled: true,
+                }],
+            },
+            NOW,
+        )
+        .await
+        .unwrap();
+    let outbound = store
+        .upsert_outbound(
+            OutboundInput {
+                id: None,
+                name: "direct".into(),
+                protocol: "direct".into(),
+                settings: serde_json::json!({}),
+                enabled: true,
+                nodes: vec![],
+            },
+            NOW,
+        )
+        .await
+        .unwrap();
+    store
+        .set_subscription_access(1, &[], std::slice::from_ref(&outbound.id), NOW)
+        .await
+        .unwrap();
+    store
+        .set_subscription_route(1, None, &outbound.id, NOW)
+        .await
+        .unwrap();
+
+    let health = store.inbound_route_outbounds().await.unwrap();
+    assert_eq!(
+        health,
+        vec![(inbound.id.clone(), outbound.id.clone(), true)]
+    );
+
+    store
+        .set_outbound_enabled(&outbound.id, false, NOW)
+        .await
+        .unwrap();
+    let health = store.inbound_route_outbounds().await.unwrap();
+    assert_eq!(health, vec![(inbound.id, outbound.id, false)]);
+}
