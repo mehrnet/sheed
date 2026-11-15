@@ -200,7 +200,7 @@ an inbound, authenticate a subscription, mark its traffic, and be updated per-us
 
 - [ ] Package tiers: e.g. WireGuard-only B-tier outbounds vs full inbound set with one premium location.
 - [x] Generate per-subscription client configs/links only for granted inbounds (WireGuard profiles, VLESS links).
-- [ ] Enforce allowed outbound selection in the panel and on nodes.
+- [x] Enforce allowed outbound selection in the panel and on nodes.
 - [x] Quota exhaustion switches route marks to blackhole; no core restart.
 - [x] Per-package quota: usage from route rollups; an exhausted package blackholes only its own routes.
 - [x] Package grants: one activated package per subscription with its own id, quota instance, and subscription URL.
