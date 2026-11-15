@@ -223,8 +223,8 @@ all enforcement paths fail closed.
 - [x] Subscription route selector (allowed outbound locations).
 - [x] Inbound page shows core, users, route default, and outbound health.
 - [x] Node page shows executor generation, core health, and applied policy.
-- [ ] Path-based deep links for outbounds/packages/routes.
-- [ ] English/Persian strings and RTL coverage for every new page.
+- [x] Path-based deep links for outbounds/packages/routes (`/outbounds/<id>`, `/packages/<id>`).
+- [x] English/Persian strings and RTL coverage for every new page.
 
 ---
 

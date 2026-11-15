@@ -58,6 +58,10 @@ export function matchRoute(value: string): Route {
   if (parts.length === 1 || category === "subscriptions" || category === "logs") {
     return { name: "category", params: { category } };
   }
+  // /outbounds/<id> and /packages/<id> open that row's editor.
+  if ((category === "outbounds" || category === "packages") && parts[1]) {
+    return { name: "category", params: { category, id: parts[1] } };
+  }
   return { name: "not-found", params: {} };
 }
 

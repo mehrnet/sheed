@@ -1,4 +1,5 @@
 import { createEffect, createSignal, For, on, onMount, Show } from "solid-js";
+import { navigate } from "../router";
 import { errorMessage, runAction } from "../api";
 import type { ActionSpec, Manifest, OutboundDetail, OutboundSummary } from "../types";
 import { Icon } from "../components/Icon";
@@ -9,7 +10,7 @@ import { PageHeader } from "../components/PageHeader";
 import { outboundsHintDetails } from "../hints";
 import { dateTime, num, t, tOr } from "../i18n";
 
-export function Outbounds(props: { manifest: Manifest; refresh: number }) {
+export function Outbounds(props: { manifest: Manifest; refresh: number; focus?: string }) {
   const [outbounds, setOutbounds] = createSignal<OutboundSummary[]>([]);
   const [loading, setLoading] = createSignal(true);
   const [error, setError] = createSignal<string | null>(null);
@@ -56,6 +57,14 @@ export function Outbounds(props: { manifest: Manifest; refresh: number }) {
       { defer: true },
     ),
   );
+
+  // Deep link: /outbounds/<id> opens that row's editor once it is loaded.
+  createEffect(() => {
+    const id = props.focus;
+    if (!id || selectedAction()) return;
+    const match = outbounds().find((item) => item.outbound_id === id);
+    if (match) void editOutbound(match);
+  });
 
   function openAction(action: ActionSpec, values?: Record<string, unknown>) {
     setInitial(values);
@@ -273,7 +282,10 @@ export function Outbounds(props: { manifest: Manifest; refresh: number }) {
           <ActionModal
             action={action()}
             initial={initial()}
-            onClose={() => setSelectedAction(null)}
+            onClose={() => {
+              setSelectedAction(null);
+              if (props.focus) navigate("/outbounds", true);
+            }}
             onExecuted={() => void load()}
           />
         )}

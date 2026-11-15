@@ -1,5 +1,6 @@
 import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import { errorMessage, runAction } from "../api";
+import { navigate } from "../router";
 import type {
   ActionSpec,
   InboundSummary,
@@ -17,7 +18,7 @@ import { dateTime, num, t, tOr } from "../i18n";
 import { showToast } from "../toast";
 import { isTopModal, modalDepth, newModalId, registerModal } from "../modalStack";
 
-export function Packages(props: { manifest: Manifest; refresh: number }) {
+export function Packages(props: { manifest: Manifest; refresh: number; focus?: string }) {
   const [packages, setPackages] = createSignal<PackageSummary[]>([]);
   const [loading, setLoading] = createSignal(true);
   const [error, setError] = createSignal<string | null>(null);
@@ -61,6 +62,14 @@ export function Packages(props: { manifest: Manifest; refresh: number }) {
       { defer: true },
     ),
   );
+
+  // Deep link: /packages/<id> opens that row's editor once it is loaded.
+  createEffect(() => {
+    const id = props.focus;
+    if (!id || selectedAction()) return;
+    const match = packages().find((item) => item.package_id === id);
+    if (match) void editPackage(match);
+  });
 
   function openAction(action: ActionSpec, values?: Record<string, unknown>) {
     setInitial(values);
@@ -271,7 +280,10 @@ export function Packages(props: { manifest: Manifest; refresh: number }) {
           <ActionModal
             action={action()}
             initial={initial()}
-            onClose={() => setSelectedAction(null)}
+            onClose={() => {
+              setSelectedAction(null);
+              if (props.focus) navigate("/packages", true);
+            }}
             onExecuted={() => void load()}
           />
         )}

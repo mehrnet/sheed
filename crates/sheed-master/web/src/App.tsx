@@ -94,6 +94,10 @@ export default function App() {
   });
 
   const route = () => matchRoute(path());
+  const routeId = () => {
+    const current = route();
+    return current.name === "category" ? (current.params.id ?? "") : "";
+  };
   const routeKey = () => {
     const current = route();
     if (current.name === "not-found") return "__not-found";
@@ -135,9 +139,13 @@ export default function App() {
       case "inbounds":
         return <Inbounds manifest={current} refresh={refreshTick()} />;
       case "outbounds":
-        return <Outbounds manifest={current} refresh={refreshTick()} />;
+        return (
+          <Outbounds manifest={current} refresh={refreshTick()} focus={routeId()} />
+        );
       case "packages":
-        return <Packages manifest={current} refresh={refreshTick()} />;
+        return (
+          <Packages manifest={current} refresh={refreshTick()} focus={routeId()} />
+        );
       case "vouchers":
         return <Vouchers manifest={current} />;
       case "routing":
