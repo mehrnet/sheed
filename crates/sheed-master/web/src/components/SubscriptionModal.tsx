@@ -496,6 +496,26 @@ export function SubscriptionModal(props: {
                             >
                               <Icon name="copy" size={14} />
                             </button>
+                            <button
+                              class="icon-button"
+                              onClick={() =>
+                                void copyText(`${grant.subscription_url}?format=links`)
+                              }
+                              title={t("subscription.copyLinks")}
+                              aria-label={t("subscription.copyLinks")}
+                            >
+                              <Icon name="link" size={14} />
+                            </button>
+                            <button
+                              class="icon-button"
+                              onClick={() =>
+                                void copyText(`${grant.subscription_url}?format=wireguard`)
+                              }
+                              title={t("subscription.copyWireguard")}
+                              aria-label={t("subscription.copyWireguard")}
+                            >
+                              <Icon name="shield" size={14} />
+                            </button>
                             <Show when={!grant.revoked}>
                               <button
                                 class="icon-button danger-hover"

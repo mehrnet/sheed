@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 
 use base64::Engine;
-use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::engine::general_purpose::{STANDARD as BASE64, URL_SAFE_NO_PAD};
 use curve25519_dalek::montgomery::MontgomeryPoint;
 use rand::RngCore;
 use rand::rngs::OsRng;
@@ -72,6 +72,17 @@ pub fn wireguard_public_key(private_key: &str) -> Option<String> {
     let bytes = BASE64.decode(private_key.trim()).ok()?;
     let secret: [u8; 32] = bytes.try_into().ok()?;
     Some(BASE64.encode(MontgomeryPoint::mul_base_clamped(secret).to_bytes()))
+}
+
+/// Derive the REALITY public key (`pbk`) from Xray's base64url private key.
+pub fn reality_public_key(private_key: &str) -> Option<String> {
+    let key = private_key.trim();
+    let bytes = URL_SAFE_NO_PAD
+        .decode(key)
+        .or_else(|_| BASE64.decode(key))
+        .ok()?;
+    let secret: [u8; 32] = bytes.try_into().ok()?;
+    Some(URL_SAFE_NO_PAD.encode(MontgomeryPoint::mul_base_clamped(secret).to_bytes()))
 }
 
 fn uuid_v4() -> String {

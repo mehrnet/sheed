@@ -2671,3 +2671,111 @@ async fn granting_a_package_provisions_inbound_credentials(pool: sqlx::PgPool) {
     assert_eq!(status, StatusCode::OK, "{detail}");
     assert!(detail["users"].as_array().unwrap().is_empty(), "{detail}");
 }
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn grant_subscription_url_serves_vless_links(pool: sqlx::PgPool) {
+    let app = router(state(pool.clone()));
+    let token = seed_owner(&pool).await;
+
+    let (status, created) = action(
+        &app,
+        &token,
+        "subscriptions.create_empty",
+        json!({ "subscription_id": 1 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+
+    let (status, node) = action(
+        &app,
+        &token,
+        "nodes.provision",
+        json!({
+            "node_id": NODE_ID,
+            "token": "node-secret",
+            "cert_fingerprint": "33".repeat(32)
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{node}");
+    let (status, _) = action(
+        &app,
+        &token,
+        "nodes.set_address",
+        json!({ "node_id": NODE_ID, "address": "edge.test" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, inbound) = action(
+        &app,
+        &token,
+        "inbounds.import",
+        json!({
+            "name": "vless-eu",
+            "protocol": "vless",
+            "settings": {
+                "port": 443,
+                "streamSettings": {
+                    "network": "tcp",
+                    "security": "tls",
+                    "tlsSettings": { "serverName": "sni.test" }
+                }
+            },
+            "node_ids": [NODE_ID],
+            "users": [],
+            "enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{inbound}");
+    let inbound_id = inbound["inbound_id"].as_str().unwrap().to_owned();
+
+    let (status, package) = action(
+        &app,
+        &token,
+        "packages.import",
+        json!({
+            "name": "VLESS access",
+            "description": "",
+            "quota_gb": 0,
+            "duration_h": 0,
+            "device_limit": 0,
+            "burnable": false,
+            "inbound_ids": [inbound_id],
+            "outbound_ids": [],
+            "enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{package}");
+    let package_id = package["package_id"].as_str().unwrap().to_owned();
+
+    let (status, granted) = action(
+        &app,
+        &token,
+        "subscriptions.grant_package",
+        json!({ "subscription_id": 1, "package_id": package_id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{granted}");
+    let url = granted["subscription_url"].as_str().unwrap();
+    let path = url.splitn(4, '/').nth(3).unwrap_or_default();
+    let path = format!("/{}?format=links", path.trim_start_matches('/'));
+
+    let response = app
+        .oneshot(request("GET", &path).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let encoded = body_text(response).await;
+    let decoded = String::from_utf8(
+        base64::Engine::decode(&base64::engine::general_purpose::STANDARD, encoded.trim()).unwrap(),
+    )
+    .unwrap();
+    assert!(decoded.starts_with("vless://"), "{decoded}");
+    assert!(decoded.contains("@edge.test:443"), "{decoded}");
+    assert!(decoded.contains("security=tls"), "{decoded}");
+    assert!(decoded.contains("sni=sni.test"), "{decoded}");
+    assert!(decoded.ends_with("#vless-eu"), "{decoded}");
+}

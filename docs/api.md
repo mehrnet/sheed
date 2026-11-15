@@ -714,6 +714,12 @@ returns a WireGuard profile instead:
 * `404` when the grant has no provisioned WireGuard inbound or no serving node
   has an address.
 
-VLESS links (`vless://…`) and the base64 list v2rayNG expects are the next
-format; they need the advertised endpoint and stream settings, which are already
-in the inbound settings.
+`?format=links` (or `?format=base64`) returns the base64 list of `vless://`
+links that v2rayNG imports: one link per granted VLESS inbound and serving node.
+The link carries `encryption`, `security`, `type`, plus TLS (`sni`, `alpn`, `fp`),
+REALITY (`pbk`, `sni`, `sid`, `spx`), WebSocket (`path`, `host`), gRPC
+(`serviceName`), or XHTTP (`path`, `mode`) parameters from the inbound settings.
+REALITY `pbk` is derived from the inbound's private key.
+
+`?format=auto` returns the WireGuard profile when the grant has one, otherwise
+the link list. The subscription modal copies all three variants.

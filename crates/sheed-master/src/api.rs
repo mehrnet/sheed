@@ -1241,19 +1241,55 @@ async fn subscription_grant(
             })
         })
         .collect::<Vec<_>>();
-    if query.format.as_deref() == Some("wireguard") {
-        let config = wireguard_config(&state, &access).await?;
-        return Ok((
-            [
-                (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
-                (
-                    header::CONTENT_DISPOSITION,
-                    "attachment; filename=\"sheed.conf\"",
-                ),
-            ],
-            config,
-        )
-            .into_response());
+    match query.format.as_deref() {
+        Some("wireguard") => {
+            let config = wireguard_config(&state, &access).await?;
+            return Ok((
+                [
+                    (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+                    (
+                        header::CONTENT_DISPOSITION,
+                        "attachment; filename=\"sheed.conf\"",
+                    ),
+                ],
+                config,
+            )
+                .into_response());
+        }
+        Some("links" | "base64") => {
+            let links = subscription_links(&state, &access).await?;
+            if links.is_empty() {
+                return Err(ApiFailure::not_found(
+                    "this grant has no link-compatible inbound",
+                ));
+            }
+            return Ok((
+                [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+                crate::links::encode_subscription(&links),
+            )
+                .into_response());
+        }
+        Some("auto") => {
+            if let Ok(config) = wireguard_config(&state, &access).await {
+                return Ok((
+                    [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+                    config,
+                )
+                    .into_response());
+            }
+            let links = subscription_links(&state, &access).await?;
+            if links.is_empty() {
+                return Err(ApiFailure::not_found(
+                    "this grant has no renderable inbound",
+                ));
+            }
+            return Ok((
+                [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+                crate::links::encode_subscription(&links),
+            )
+                .into_response());
+        }
+        _ => {}
     }
 
     Ok(Json(serde_json::json!({
@@ -1269,6 +1305,45 @@ async fn subscription_grant(
         "outbounds": outbounds,
     }))
     .into_response())
+}
+
+/// Links for every granted inbound and node that has an advertised address.
+async fn subscription_links(
+    state: &ApiState,
+    access: &sheed_store::SubscriptionAccess,
+) -> Result<Vec<String>, ApiFailure> {
+    let inbounds = state
+        .store
+        .list_inbounds()
+        .await
+        .map_err(|error| ApiFailure::internal(format!("reading inbounds: {error}")))?;
+    let nodes = state
+        .store
+        .list_nodes()
+        .await
+        .map_err(|error| ApiFailure::internal(format!("reading nodes: {error}")))?;
+    let mut links = Vec::new();
+    for inbound in inbounds
+        .iter()
+        .filter(|inbound| access.inbound_ids.contains(&inbound.id))
+    {
+        for node_id in &inbound.nodes {
+            let Some(node) = nodes.iter().find(|node| node.id.to_string() == *node_id) else {
+                continue;
+            };
+            let Some(address) = node
+                .address
+                .as_deref()
+                .filter(|value| !value.trim().is_empty())
+            else {
+                continue;
+            };
+            if let Some(link) = crate::links::vless_link(inbound, access.subscription_id, address) {
+                links.push(link);
+            }
+        }
+    }
+    Ok(links)
 }
 
 /// Render one WireGuard profile for a grant.

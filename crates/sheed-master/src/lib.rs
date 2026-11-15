@@ -16,6 +16,7 @@ pub mod alerts;
 pub mod api;
 pub mod checkpoints;
 pub mod events;
+pub mod links;
 pub mod live;
 pub mod metrics;
 pub mod notifications;
