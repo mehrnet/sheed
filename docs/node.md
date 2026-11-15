@@ -725,3 +725,17 @@ transport crates.
   next `Hello`.
 - The node has no inbound panel API. Only the outbound control connection.
 - The node token file and private key are mode `0600`.
+
+## Fail-closed policy application
+
+If a policy cannot be applied, the node must not keep running the previous,
+possibly more permissive plan. On any apply failure it immediately re-applies
+the last good kernel state with every known mark pointed at the blackhole
+table, keeping the installed source marks so packets are still marked and then
+dropped. The executor status records `fail-closed applied` (or
+`fail-closed failed` when even that apply fails) and the node reports the error
+in its `NodeState` acknowledgement.
+
+The failed policy is retried every 30 seconds from the metrics tick until it
+applies, so a transient `nft`/`ip` error does not leave the node blackholed
+until the panel happens to resend.

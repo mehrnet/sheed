@@ -207,7 +207,7 @@ an inbound, authenticate a subscription, mark its traffic, and be updated per-us
 - [x] Granting provisions WireGuard keypairs/addresses and VLESS UUIDs in the granted inbounds; revoking removes them when no grant remains.
 - [ ] Credential rotation updates only the affected user.
 - [x] Outbound location change updates only the affected route table/rule.
-- [ ] Fail-closed behavior if policy application fails.
+- [x] Fail-closed behavior if policy application fails.
 - [ ] Multi-user isolation tests covering quota, rotation, outbound switch, and core restart.
 - [ ] Node and panel metrics for routes, blackholes, adapter health, and apply latency.
 

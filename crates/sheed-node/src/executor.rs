@@ -66,6 +66,11 @@ pub struct NodeExecutor {
     shape_rates: BTreeMap<u64, u64>,
     metrics_seq: u64,
     status_path: PathBuf,
+    /// Last kernel state that applied successfully, used to fail closed.
+    last_desired: Option<KernelDesired>,
+    /// Policy to retry after a failed apply, and when (Unix seconds).
+    retry_policy: Option<NodePolicy>,
+    retry_at: u64,
 }
 
 impl NodeExecutor {
@@ -109,6 +114,9 @@ impl NodeExecutor {
             shape_rates: BTreeMap::new(),
             metrics_seq: 0,
             status_path: instance.executor_status_path(),
+            last_desired: None,
+            retry_policy: None,
+            retry_at: 0,
         }))
     }
 
@@ -137,8 +145,20 @@ impl NodeExecutor {
             last_error: None,
         };
         let result = self.apply_policy_inner(policy, &mut status);
-        if let Err(error) = &result {
-            status.last_error = Some(format!("{error:#}"));
+        match &result {
+            Ok(()) => self.retry_policy = None,
+            Err(error) => {
+                let error = format!("{error:#}");
+                status.last_error = Some(match self.engage_fail_closed(policy) {
+                    Ok(true) => format!("{error}; fail-closed applied"),
+                    Ok(false) => error,
+                    Err(close) => format!("{error}; fail-closed failed: {close:#}"),
+                });
+                // Keep trying: a transient kernel failure must not leave the
+                // node blackholed until the panel happens to resend.
+                self.retry_policy = Some(policy.clone());
+                self.retry_at = unix_time().saturating_add(30);
+            }
         }
         if let Err(error) = self.write_status(&status) {
             eprintln!(
@@ -164,6 +184,7 @@ impl NodeExecutor {
             router
                 .apply(&desired)
                 .context("applying kernel routing policy")?;
+            self.last_desired = Some(desired.clone());
             let marks: BTreeSet<u64> = desired.routes.iter().map(|route| route.fwmark).collect();
             if let Some(accounting) = &mut self.accounting {
                 accounting
@@ -194,6 +215,30 @@ impl NodeExecutor {
             }
         }
         Ok(())
+    }
+
+    /// Drop every known mark to the blackhole table.
+    ///
+    /// A failed apply must not leave the previous, more permissive policy in
+    /// place. Sources from the last good state are kept so packets still get
+    /// marked and therefore dropped.
+    fn engage_fail_closed(&mut self, policy: &NodePolicy) -> Result<bool> {
+        let Some(last) = self.last_desired.clone() else {
+            return Ok(false);
+        };
+        let Some(router) = &mut self.router else {
+            return Ok(false);
+        };
+        let desired = fail_closed_desired(&last, policy);
+        router
+            .apply(&desired)
+            .context("applying fail-closed policy")?;
+        self.last_desired = Some(desired);
+        self.route_subscriptions.clear();
+        if let Ok(mut routes) = self.meter_routes.lock() {
+            routes.clear();
+        }
+        Ok(true)
     }
 
     fn write_status(&self, status: &ExecutorStatus) -> Result<()> {
@@ -234,6 +279,11 @@ impl NodeExecutor {
     }
 
     fn sample_metrics(&mut self, now_ms: u64) -> Option<NodeMetrics> {
+        if let Some(policy) = self.retry_policy.clone()
+            && now_ms / 1000 >= self.retry_at
+        {
+            let _ = self.apply_policy(&policy);
+        }
         let counters = self.accounting.as_mut()?.snapshot().ok()?;
         let shape_stats: BTreeMap<u64, ShapeStats> = match self.shaper.as_mut() {
             Some(shaper) => match shaper.stats() {
@@ -562,6 +612,25 @@ fn burst_bytes(rate_bps: u64) -> u64 {
     (rate_bps / 8 / 20).max(32_000)
 }
 
+/// Every mark the node knows about, pointed at the blackhole table.
+fn fail_closed_desired(last: &KernelDesired, policy: &NodePolicy) -> KernelDesired {
+    let mut marks: BTreeSet<u64> = last.routes.iter().map(|route| route.fwmark).collect();
+    if let Ok(desired) = kernel_desired(policy) {
+        marks.extend(desired.routes.iter().map(|route| route.fwmark));
+    }
+    KernelDesired {
+        outbounds: Vec::new(),
+        routes: marks
+            .into_iter()
+            .map(|fwmark| MarkRoute {
+                fwmark,
+                target: RouteTarget::Blackhole,
+            })
+            .collect(),
+        sources: last.sources.clone(),
+    }
+}
+
 pub fn kernel_desired(policy: &NodePolicy) -> Result<KernelDesired> {
     let mut enabled: Vec<_> = policy
         .outbounds
@@ -771,6 +840,38 @@ mod tests {
                 },
             ],
         }
+    }
+
+    #[test]
+    fn fail_closed_blackholes_every_known_mark_and_keeps_sources() {
+        let policy = policy();
+        let last = kernel_desired(&policy).unwrap();
+        let mut failed = policy.clone();
+        failed.routes.push(PolicyRoute {
+            subscription_id: 42,
+            fwmark: 3_000_000,
+            inbound_id: None,
+            outbound_id: "wg-eu".into(),
+            blackhole: false,
+        });
+
+        let closed = fail_closed_desired(&last, &failed);
+        assert!(closed.outbounds.is_empty());
+        assert!(
+            closed
+                .routes
+                .iter()
+                .all(|route| route.target == RouteTarget::Blackhole)
+        );
+        assert_eq!(
+            closed
+                .routes
+                .iter()
+                .map(|route| route.fwmark)
+                .collect::<Vec<_>>(),
+            vec![1_000_000, 2_000_000, 3_000_000]
+        );
+        assert_eq!(closed.sources, last.sources);
     }
 
     #[test]
