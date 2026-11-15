@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 /// Current protocol version. Bump this whenever the message schema changes
 /// incompatibly.
-pub const PROTOCOL_VERSION: u16 = 13;
+pub const PROTOCOL_VERSION: u16 = 14;
 
 /// Hard upper bound on one encoded frame.
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
@@ -203,6 +203,10 @@ pub struct NodeStateReport {
     pub policy_checksum: u64,
     /// Last apply failure, cleared by the next successful apply.
     pub last_error: Option<String>,
+    /// Duration of the last policy apply, in milliseconds.
+    pub apply_ms: u32,
+    /// Routes currently pointed at the blackhole table.
+    pub blackholed_routes: u32,
     pub capabilities: NodeCapabilities,
 }
 
@@ -716,6 +720,8 @@ mod tests {
             applied_inbound_generation: 0,
             policy_checksum: 0,
             last_error: None,
+            apply_ms: 0,
+            blackholed_routes: 0,
             capabilities: NodeCapabilities {
                 protocol_version: PROTOCOL_VERSION,
                 os: "linux".into(),
@@ -902,6 +908,8 @@ mod tests {
                 applied_inbound_generation: 3,
                 policy_checksum: 0x1234_5678_9abc_def0,
                 last_error: None,
+                apply_ms: 0,
+                blackholed_routes: 0,
                 capabilities: NodeCapabilities {
                     protocol_version: PROTOCOL_VERSION,
                     os: "linux".into(),

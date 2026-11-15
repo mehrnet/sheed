@@ -676,23 +676,31 @@ impl ThrottleSink for LoggingSink {
             }),
         );
         let mut failure = None;
-        if let Some(executor) = &mut self.executor
-            && let Err(error) = executor.apply_policy(policy)
-        {
-            let message = format!("{error:#}");
-            self.logs.log(
-                "error",
-                format!(
-                    "applying node policy generation {}: {message}",
-                    policy.generation
-                ),
-                json!({ "generation": policy.generation }),
-            );
-            eprintln!(
-                "applying node policy generation {}: {message}",
-                policy.generation
-            );
-            failure = Some(message);
+        let mut stats = None;
+        if let Some(executor) = &mut self.executor {
+            match executor.apply_policy(policy) {
+                Ok(()) => {}
+                Err(error) => {
+                    let message = format!("{error:#}");
+                    self.logs.log(
+                        "error",
+                        format!(
+                            "applying node policy generation {}: {message}",
+                            policy.generation
+                        ),
+                        json!({ "generation": policy.generation }),
+                    );
+                    eprintln!(
+                        "applying node policy generation {}: {message}",
+                        policy.generation
+                    );
+                    failure = Some(message);
+                }
+            }
+            stats = Some(executor.last_apply());
+        }
+        if let Some((apply_ms, blackholed)) = stats {
+            self.state.apply_stats(apply_ms, blackholed);
         }
         self.state.policy_applied(policy, failure);
     }

@@ -1145,6 +1145,8 @@ mod tests {
             applied_inbound_generation: 4,
             policy_checksum: 0xdead_beef,
             last_error: None,
+            apply_ms: 0,
+            blackholed_routes: 0,
             capabilities: crate::protocol::NodeCapabilities {
                 protocol_version: crate::protocol::PROTOCOL_VERSION,
                 os: "linux".into(),

@@ -279,6 +279,12 @@ function Convergence(props: { node: NodeSummary }) {
           .join("\n"),
       );
     }
+    if (props.node.blackholed_routes != null) {
+      parts.push(`${t("fleet.blackholed")}: ${num(props.node.blackholed_routes)}`);
+    }
+    if (props.node.apply_ms != null) {
+      parts.push(`${t("fleet.apply")}: ${num(props.node.apply_ms)} ms`);
+    }
     const health = props.node.core_health ?? [];
     if (health.length > 0) {
       parts.push(

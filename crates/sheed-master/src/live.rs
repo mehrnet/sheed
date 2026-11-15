@@ -295,6 +295,8 @@ mod tests {
             applied_inbound_generation: 0,
             policy_checksum: checksum,
             last_error: None,
+            apply_ms: 0,
+            blackholed_routes: 0,
             capabilities: sheed_control::NodeCapabilities::default(),
         }
     }

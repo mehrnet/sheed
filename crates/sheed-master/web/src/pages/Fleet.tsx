@@ -192,6 +192,16 @@ function NodeCard(props: { node: LiveNode }) {
         <div><dt>{t("fleet.uptime")}</dt><dd>{duration(props.node.health.uptime_secs)}</dd></div>
         <div><dt>{t("fleet.routes")}</dt><dd>{num(props.node.routes.length)}</dd></div>
         <div><dt>{t("fleet.drops")}</dt><dd>{num(props.node.latest.drops)}</dd></div>
+        <div>
+          <dt>{t("fleet.blackholed")}</dt>
+          <dd>{num(props.node.state?.blackholed_routes ?? 0)}</dd>
+        </div>
+        <div>
+          <dt>{t("fleet.apply")}</dt>
+          <dd>
+            {props.node.state ? `${num(props.node.state.apply_ms)} ms` : "—"}
+          </dd>
+        </div>
       </dl>
 
       <Show when={props.node.cores.length > 0}>

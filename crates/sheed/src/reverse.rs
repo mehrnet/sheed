@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::Poll;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::io::ReadBuf;
 use tokio::sync::mpsc;
@@ -351,16 +351,28 @@ where
 
     tokio::spawn(async move {
         let mut ws = ws;
+        // The node reports metrics about once a second. If nothing arrives for
+        // this long the peer is gone even if the socket was never closed (a
+        // proxy can keep a half-open connection alive forever).
+        let mut last_rx = Instant::now();
+        let mut idle = tokio::time::interval(Duration::from_secs(15));
+        idle.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tokio::select! {
                 message = ws.next() => match message {
                     Some(Ok(Message::Binary(data))) => {
+                        last_rx = Instant::now();
                         if inbound_tx.send(data.to_vec()).await.is_err() {
                             break;
                         }
                     }
                     Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
                     _ => {}
+                },
+                _ = idle.tick() => {
+                    if last_rx.elapsed() > Duration::from_secs(90) {
+                        break;
+                    }
                 },
                 data = outbound_rx.recv() => match data {
                     Some(data) => {

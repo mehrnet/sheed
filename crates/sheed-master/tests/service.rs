@@ -378,6 +378,8 @@ async fn node_state_is_retained_and_matches_the_sent_policy(pool: sqlx::PgPool) 
                 applied_inbound_generation: 0,
                 policy_checksum: sheed_control::policy_checksum(&policy),
                 last_error: None,
+                apply_ms: 0,
+                blackholed_routes: 0,
                 capabilities: NodeCapabilities {
                     protocol_version: PROTOCOL_VERSION,
                     os: "linux".into(),

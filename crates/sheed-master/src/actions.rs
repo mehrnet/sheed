@@ -5472,6 +5472,8 @@ async fn list_nodes(state: &ApiState) -> Result<Value, ActionError> {
                 "expected_policy_generation": live.and_then(|node| node.expected_policy_generation),
                 "policy_matches": live.and_then(|node| node.policy_matches),
                 "last_error": applied.and_then(|state| state.last_error.clone()),
+                "apply_ms": applied.map(|state| state.apply_ms),
+                "blackholed_routes": applied.map(|state| state.blackholed_routes),
                 "cores": applied.map(|state| state.capabilities.cores.clone()).unwrap_or_default(),
                 "core_health": live.map(|node| node.cores.clone()).unwrap_or_default(),
                 "features": applied.map(|state| state.capabilities.features.clone()).unwrap_or_default(),

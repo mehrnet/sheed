@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -71,6 +71,8 @@ pub struct NodeExecutor {
     /// Policy to retry after a failed apply, and when (Unix seconds).
     retry_policy: Option<NodePolicy>,
     retry_at: u64,
+    last_apply_ms: u32,
+    last_blackholed: u32,
 }
 
 impl NodeExecutor {
@@ -117,6 +119,8 @@ impl NodeExecutor {
             last_desired: None,
             retry_policy: None,
             retry_at: 0,
+            last_apply_ms: 0,
+            last_blackholed: 0,
         }))
     }
 
@@ -130,7 +134,13 @@ impl NodeExecutor {
         self.router.as_ref().map(|_| self.meter_routes.clone())
     }
 
+    /// Duration of the last apply and the number of blackholed routes.
+    pub fn last_apply(&self) -> (u32, u32) {
+        (self.last_apply_ms, self.last_blackholed)
+    }
+
     pub fn apply_policy(&mut self, policy: &NodePolicy) -> Result<()> {
+        let started = Instant::now();
         let mut status = ExecutorStatus {
             node_id: self.node_id.clone(),
             policy_generation: policy.generation,
@@ -166,6 +176,18 @@ impl NodeExecutor {
                 self.status_path.display()
             );
         }
+        self.last_apply_ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
+        self.last_blackholed = self
+            .last_desired
+            .as_ref()
+            .map(|desired| {
+                desired
+                    .routes
+                    .iter()
+                    .filter(|route| route.target == RouteTarget::Blackhole)
+                    .count() as u32
+            })
+            .unwrap_or(0);
         result
     }
 

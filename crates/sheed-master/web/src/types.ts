@@ -273,6 +273,8 @@ export interface NodeSummary {
   expected_policy_generation?: number | null;
   policy_matches?: boolean | null;
   last_error?: string | null;
+  apply_ms?: number | null;
+  blackholed_routes?: number | null;
   cores?: CoreCapability[];
   core_health?: CoreMetrics[];
   features?: string[];
@@ -433,6 +435,8 @@ export interface NodeStateReport {
   applied_inbound_generation: number;
   policy_checksum: number;
   last_error: string | null;
+  apply_ms: number;
+  blackholed_routes: number;
   capabilities: NodeCapabilities;
 }
 

@@ -172,6 +172,8 @@ pub struct NodeStateTracker {
     applied_inbound_generation: u64,
     policy_checksum: u64,
     last_error: Option<String>,
+    apply_ms: u32,
+    blackholed_routes: u32,
     dirty: bool,
     last_report_ms: u64,
 }
@@ -185,6 +187,8 @@ impl NodeStateTracker {
             applied_inbound_generation: 0,
             policy_checksum: 0,
             last_error: None,
+            apply_ms: 0,
+            blackholed_routes: 0,
             dirty: true,
             last_report_ms: 0,
         }
@@ -199,6 +203,16 @@ impl NodeStateTracker {
                 self.last_error = None;
             }
         }
+        self.dirty = true;
+    }
+
+    /// Record how long the last apply took and how many routes are blackholed.
+    pub fn apply_stats(&mut self, apply_ms: u32, blackholed_routes: u32) {
+        if self.apply_ms == apply_ms && self.blackholed_routes == blackholed_routes {
+            return;
+        }
+        self.apply_ms = apply_ms;
+        self.blackholed_routes = blackholed_routes;
         self.dirty = true;
     }
 
@@ -222,6 +236,8 @@ impl NodeStateTracker {
             applied_inbound_generation: self.applied_inbound_generation,
             policy_checksum: self.policy_checksum,
             last_error: self.last_error.clone(),
+            apply_ms: self.apply_ms,
+            blackholed_routes: self.blackholed_routes,
             capabilities: self.capabilities.clone(),
         })
     }
