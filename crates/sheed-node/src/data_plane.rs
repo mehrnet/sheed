@@ -489,7 +489,9 @@ impl Projection {
         let swanctl_loader = if apply
             && (kinds.contains(&DataPlaneKind::L2tp) || kinds.contains(&DataPlaneKind::Ikev2))
         {
-            Some(strongswan::Swanctl::new(swanctl_binary.clone()))
+            Some(
+                strongswan::Swanctl::new(swanctl_binary.clone()).with_conf(&strongswan_config_path),
+            )
         } else {
             None
         };
@@ -3456,15 +3458,29 @@ mod tests {
         for _ in 0..40 {
             if Path::new("/run/charon.vici").exists() || Path::new("/var/run/charon.vici").exists()
             {
-                let output = std::process::Command::new(&swanctl)
+                let mut command = std::process::Command::new(&swanctl);
+                command
+                    .env("STRONGSWAN_CONF", &strongswan_conf)
                     .args(["--load-all", "--file", swanctl_conf.to_str().unwrap()])
-                    .output()
-                    .unwrap();
-                if output.status.success() {
-                    loaded = Some(Ok(()));
-                    break;
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped());
+                match run_with_timeout(command, std::time::Duration::from_secs(10)) {
+                    Some(output) if output.status.success() => {
+                        loaded = Some(Ok(()));
+                        break;
+                    }
+                    Some(output) => loaded = Some(Err(output)),
+                    None => {
+                        loaded = Some(Err(std::process::Output {
+                            status: std::process::ExitStatus::default(),
+                            stdout: Vec::new(),
+                            stderr:
+                                b"swanctl did not respond within 10s (charon VICI unresponsive)"
+                                    .to_vec(),
+                        }));
+                        break;
+                    }
                 }
-                loaded = Some(Err(output));
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
@@ -3481,6 +3497,29 @@ mod tests {
                 "charon did not create a VICI socket: {}",
                 fs::read_to_string(&log_path).unwrap_or_default()
             ),
+        }
+    }
+
+    /// Run a command with a deadline so a wedged daemon fails the test instead
+    /// of hanging the suite.
+    fn run_with_timeout(
+        mut command: std::process::Command,
+        timeout: std::time::Duration,
+    ) -> Option<std::process::Output> {
+        let mut child = command.spawn().ok()?;
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => return child.wait_with_output().ok(),
+                Ok(None) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+            }
         }
     }
 

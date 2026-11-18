@@ -23,6 +23,7 @@ pub fn render_conf(threads: u16) -> String {
 
 pub struct Swanctl {
     program: String,
+    conf: Option<String>,
     runner: Box<dyn CommandRunner>,
 }
 
@@ -34,17 +35,30 @@ impl Swanctl {
     pub fn with_runner(program: impl Into<String>, runner: Box<dyn CommandRunner>) -> Self {
         Self {
             program: program.into(),
+            conf: None,
             runner,
         }
     }
 
+    /// Point `swanctl` at the same `strongswan.conf` charon was started with.
+    /// Without it the portable build looks in its compiled sysconfdir and
+    /// aborts.
+    pub fn with_conf(mut self, path: &Path) -> Self {
+        self.conf = Some(path.display().to_string());
+        self
+    }
+
     pub fn load(&mut self, config_path: &Path) -> Result<()> {
+        let mut spec = CommandSpec::new(
+            &self.program,
+            ["--load-all", "--file", &config_path.display().to_string()],
+        );
+        if let Some(conf) = &self.conf {
+            spec = spec.env("STRONGSWAN_CONF", conf.clone());
+        }
         let output = self
             .runner
-            .run(&CommandSpec::new(
-                &self.program,
-                ["--load-all", "--file", &config_path.display().to_string()],
-            ))
+            .run(&spec)
             .with_context(|| format!("running {} --load-all", self.program))?;
         if !output.success {
             bail!("swanctl load-all failed: {}", output.detail());
@@ -99,6 +113,22 @@ mod tests {
         assert_eq!(
             calls[0].args,
             vec!["--load-all", "--file", "/tmp/swanctl.conf"]
+        );
+    }
+
+    #[test]
+    fn load_passes_the_strongswan_conf() {
+        let (runner, calls) = FakeRunner::with(vec![true]);
+        let mut swanctl = Swanctl::with_runner("swanctl", Box::new(runner))
+            .with_conf(Path::new("/tmp/strongswan.conf"));
+        swanctl.load(Path::new("/tmp/swanctl.conf")).unwrap();
+        let calls = calls.lock().unwrap();
+        assert_eq!(
+            calls[0].env,
+            vec![(
+                "STRONGSWAN_CONF".to_owned(),
+                "/tmp/strongswan.conf".to_owned()
+            )]
         );
     }
 

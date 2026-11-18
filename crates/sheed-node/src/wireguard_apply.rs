@@ -17,6 +17,9 @@ use anyhow::{Context, Result, bail};
 pub struct CommandSpec {
     pub program: String,
     pub args: Vec<String>,
+    /// Environment overrides, for tools that cannot take a config path as an
+    /// argument (for example `swanctl` reads `STRONGSWAN_CONF`).
+    pub env: Vec<(String, String)>,
 }
 
 impl CommandSpec {
@@ -24,7 +27,13 @@ impl CommandSpec {
         Self {
             program: program.to_owned(),
             args: args.into_iter().map(Into::into).collect(),
+            env: Vec::new(),
         }
+    }
+
+    pub(crate) fn env(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.env.push((key.into(), value.into()));
+        self
     }
 }
 
@@ -60,6 +69,7 @@ impl CommandRunner for SystemRunner {
     fn run(&mut self, spec: &CommandSpec) -> Result<CommandOutput> {
         let mut command = Command::new(&spec.program);
         command
+            .envs(spec.env.iter().map(|(key, value)| (key, value)))
             .args(&spec.args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
