@@ -22,7 +22,9 @@ fn key() -> MasterKey {
 
 fn state(pool: sqlx::PgPool) -> ApiState {
     let (_tx, rx) = watch::channel(LifecycleState::Serving);
-    ApiState::new(PgStore::from_pool(pool), key(), rx, None)
+    // Keep generated material (for example the OpenVPN CA) out of the repo.
+    let certs = std::env::temp_dir().join(format!("sheed-api-certs-{}", sheed_id::new()));
+    ApiState::new(PgStore::from_pool(pool), key(), rx, None).with_certs_dir(certs)
 }
 
 async fn body(response: axum::response::Response) -> Value {
@@ -2778,4 +2780,135 @@ async fn grant_subscription_url_serves_vless_links(pool: sqlx::PgPool) {
     assert!(decoded.contains("security=tls"), "{decoded}");
     assert!(decoded.contains("sni=sni.test"), "{decoded}");
     assert!(decoded.ends_with("#vless-eu"), "{decoded}");
+}
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn openvpn_inbounds_get_panel_certificates_and_a_client_profile(pool: sqlx::PgPool) {
+    let app = router(state(pool.clone()));
+    let token = seed_owner(&pool).await;
+
+    let (status, created) = action(
+        &app,
+        &token,
+        "subscriptions.create_empty",
+        json!({ "subscription_id": 1 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+
+    let (status, node) = action(
+        &app,
+        &token,
+        "nodes.provision",
+        json!({
+            "node_id": NODE_ID,
+            "token": "node-secret",
+            "cert_fingerprint": "44".repeat(32)
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{node}");
+    let (status, _) = action(
+        &app,
+        &token,
+        "nodes.set_address",
+        json!({ "node_id": NODE_ID, "address": "vpn.test" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // No ca/cert/key paths: the panel issues them.
+    let (status, inbound) = action(
+        &app,
+        &token,
+        "inbounds.import",
+        json!({
+            "name": "ovpn",
+            "protocol": "openvpn",
+            "settings": {
+                "port": 1194,
+                "proto": "udp",
+                "dev": "tun0",
+                "server": "10.8.0.0 255.255.255.0"
+            },
+            "node_ids": [NODE_ID],
+            "users": [],
+            "enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{inbound}");
+    let inbound_id = inbound["inbound_id"].as_str().unwrap().to_owned();
+
+    let (status, detail) = action(
+        &app,
+        &token,
+        "inbounds.get",
+        json!({ "inbound_id": inbound_id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    assert!(
+        detail["settings"]["ca_pem"]
+            .as_str()
+            .unwrap()
+            .contains("BEGIN CERTIFICATE")
+    );
+    assert!(
+        detail["settings"]["cert_pem"]
+            .as_str()
+            .unwrap()
+            .contains("BEGIN CERTIFICATE")
+    );
+    assert!(
+        detail["settings"]["key_pem"]
+            .as_str()
+            .unwrap()
+            .contains("PRIVATE KEY")
+    );
+    assert_eq!(detail["settings"]["client_cert"], true);
+
+    let (status, package) = action(
+        &app,
+        &token,
+        "packages.import",
+        json!({
+            "name": "OVPN access",
+            "description": "",
+            "quota_gb": 0,
+            "duration_h": 0,
+            "device_limit": 0,
+            "burnable": false,
+            "inbound_ids": [inbound_id],
+            "outbound_ids": [],
+            "enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{package}");
+    let package_id = package["package_id"].as_str().unwrap().to_owned();
+
+    let (status, granted) = action(
+        &app,
+        &token,
+        "subscriptions.grant_package",
+        json!({ "subscription_id": 1, "package_id": package_id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{granted}");
+    let url = granted["subscription_url"].as_str().unwrap();
+    let path = url.splitn(4, '/').nth(3).unwrap_or_default();
+    let path = format!("/{}?format=openvpn", path.trim_start_matches('/'));
+
+    let response = app
+        .oneshot(request("GET", &path).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let profile = body_text(response).await;
+    assert!(profile.contains("remote vpn.test 1194"), "{profile}");
+    assert!(profile.contains("auth-user-pass"), "{profile}");
+    assert!(profile.contains("<ca>"), "{profile}");
+    assert!(profile.contains("<cert>"), "{profile}");
+    assert!(profile.contains("username: u1"), "{profile}");
 }

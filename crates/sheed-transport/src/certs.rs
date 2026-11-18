@@ -53,6 +53,12 @@ impl GeneratedCa {
     }
 
     pub fn generate() -> Result<Self, TransportError> {
+        Self::generate_named("sheed node CA")
+    }
+
+    /// Generate a CA with an explicit common name, for a separate trust domain
+    /// such as OpenVPN clients.
+    pub fn generate_named(common_name: &str) -> Result<Self, TransportError> {
         let mut params = CertificateParams::new(Vec::<String>::new()).map_err(cert_error)?;
         params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         params.key_usages = vec![
@@ -62,7 +68,7 @@ impl GeneratedCa {
         ];
         params
             .distinguished_name
-            .push(DnType::CommonName, "sheed node CA");
+            .push(DnType::CommonName, common_name);
 
         let key = KeyPair::generate().map_err(cert_error)?;
         let key_pem = key.serialize_pem();
@@ -74,6 +80,27 @@ impl GeneratedCa {
             key_pem,
             issuer,
         })
+    }
+
+    /// Issue a certificate with an explicit common name.
+    ///
+    /// Used for OpenVPN, where the common name is the identity clients see and
+    /// `remote-cert-tls` checks the extended key usage.
+    pub fn issue_named(
+        &self,
+        common_name: &str,
+        server: bool,
+    ) -> Result<GeneratedCert, TransportError> {
+        let mut params = CertificateParams::new(Vec::<String>::new()).map_err(cert_error)?;
+        params
+            .distinguished_name
+            .push(DnType::CommonName, common_name);
+        params.extended_key_usages.push(if server {
+            ExtendedKeyUsagePurpose::ServerAuth
+        } else {
+            ExtendedKeyUsagePurpose::ClientAuth
+        });
+        self.issue(params)
     }
 
     pub fn issue_server(&self, names: &[&str]) -> Result<GeneratedCert, TransportError> {
@@ -147,4 +174,22 @@ impl GeneratedCa {
 
 fn cert_error(error: rcgen::Error) -> TransportError {
     TransportError::Certificate(error.to_string())
+}
+
+#[cfg(test)]
+mod named_tests {
+    use super::*;
+
+    #[test]
+    fn issues_certificates_with_an_explicit_common_name() {
+        let ca = GeneratedCa::generate_named("sheed OpenVPN CA").unwrap();
+        let server = ca.issue_named("openvpn-server", true).unwrap();
+        let client = ca.issue_named("user-42", false).unwrap();
+        assert!(server.cert_pem.contains("BEGIN CERTIFICATE"));
+        assert!(client.key_pem.contains("PRIVATE KEY"));
+        assert_ne!(server.fingerprint, client.fingerprint);
+        let reopened = GeneratedCa::from_pem(&ca.cert_pem, &ca.key_pem).unwrap();
+        let again = reopened.issue_named("user-43", false).unwrap();
+        assert!(again.cert_pem.contains("BEGIN CERTIFICATE"));
+    }
 }

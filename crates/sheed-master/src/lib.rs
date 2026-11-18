@@ -20,6 +20,7 @@ pub mod links;
 pub mod live;
 pub mod metrics;
 pub mod notifications;
+pub mod openvpn;
 pub mod otlp;
 pub mod provision;
 pub mod rollups;

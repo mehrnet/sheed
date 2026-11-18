@@ -121,7 +121,8 @@ pub async fn serve(instance: Instance, options: ServeOptions) -> Result<()> {
         }
     }
     let api_state = ApiState::new(store, key, handle.state(), Some(handle.clone()))
-        .with_public_url(Some(instance.api_url()));
+        .with_public_url(Some(instance.api_url()))
+        .with_certs_dir(instance.certs_dir());
     let _pid = PidGuard::create(&instance)?;
 
     let api_display = if config.api.public_url.is_some() {

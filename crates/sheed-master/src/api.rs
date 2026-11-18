@@ -57,6 +57,8 @@ pub struct ApiState {
     pub metrics: Arc<Metrics>,
     /// Base URL used to build public subscription links.
     pub public_url: String,
+    /// Instance certificate directory, used for panel-owned CAs.
+    pub certs_dir: std::path::PathBuf,
 }
 
 impl ApiState {
@@ -80,7 +82,13 @@ impl ApiState {
             live,
             metrics: Arc::new(Metrics::new()),
             public_url: "http://127.0.0.1:54330".to_owned(),
+            certs_dir: std::path::PathBuf::from("certs"),
         }
+    }
+
+    pub fn with_certs_dir(mut self, dir: std::path::PathBuf) -> Self {
+        self.certs_dir = dir;
+        self
     }
 
     pub fn with_public_url(mut self, url: Option<String>) -> Self {
@@ -1269,6 +1277,20 @@ async fn subscription_grant(
             )
                 .into_response());
         }
+        Some("openvpn") => {
+            let profile = openvpn_profile(&state, &access).await?;
+            return Ok((
+                [
+                    (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+                    (
+                        header::CONTENT_DISPOSITION,
+                        "attachment; filename=\"sheed.ovpn\"",
+                    ),
+                ],
+                profile,
+            )
+                .into_response());
+        }
         Some("auto") => {
             if let Ok(config) = wireguard_config(&state, &access).await {
                 return Ok((
@@ -1344,6 +1366,99 @@ async fn subscription_links(
         }
     }
     Ok(links)
+}
+
+/// Render an OpenVPN client profile with the panel CA and the client
+/// certificate embedded.
+async fn openvpn_profile(
+    state: &ApiState,
+    access: &sheed_store::SubscriptionAccess,
+) -> Result<String, ApiFailure> {
+    let inbounds = state
+        .store
+        .list_inbounds()
+        .await
+        .map_err(|error| ApiFailure::internal(format!("reading inbounds: {error}")))?;
+    let nodes = state
+        .store
+        .list_nodes()
+        .await
+        .map_err(|error| ApiFailure::internal(format!("reading nodes: {error}")))?;
+    for inbound in inbounds.iter().filter(|inbound| {
+        inbound.protocol == "openvpn" && inbound.enabled && access.inbound_ids.contains(&inbound.id)
+    }) {
+        let settings = &inbound.settings;
+        let Some(port) = settings.get("port").and_then(Value::as_u64) else {
+            continue;
+        };
+        let Some(ca_pem) = settings
+            .get("ca_pem")
+            .and_then(Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+        else {
+            continue;
+        };
+        let Some(user) = inbound
+            .users
+            .iter()
+            .find(|user| user.subscription_id == access.subscription_id && user.enabled)
+        else {
+            continue;
+        };
+        let Some(username) = user.credentials.get("username").and_then(Value::as_str) else {
+            continue;
+        };
+        let password = user
+            .credentials
+            .get("password")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let cert = user
+            .credentials
+            .get("client_cert_pem")
+            .and_then(Value::as_str);
+        let key = user
+            .credentials
+            .get("client_key_pem")
+            .and_then(Value::as_str);
+        let Some(address) = inbound.nodes.iter().find_map(|node_id| {
+            nodes
+                .iter()
+                .find(|node| node.id.to_string() == *node_id)
+                .and_then(|node| node.address.clone())
+                .filter(|address| !address.trim().is_empty())
+        }) else {
+            continue;
+        };
+        let proto = settings
+            .get("proto")
+            .and_then(Value::as_str)
+            .unwrap_or("udp");
+        let dev = settings.get("dev").and_then(Value::as_str).unwrap_or("tun");
+        let mut profile = String::new();
+        profile.push_str(&format!("# sheed grant {}\n", access.subscription_id));
+        profile.push_str(&format!("# username: {username}\n"));
+        profile.push_str(&format!("# password: {password}\n"));
+        profile.push_str("client\n");
+        profile.push_str(&format!("dev {dev}\n"));
+        profile.push_str(&format!("proto {proto}\n"));
+        profile.push_str(&format!("remote {address} {port}\n"));
+        profile.push_str("resolv-retry infinite\n");
+        profile.push_str("nobind\n");
+        profile.push_str("persist-key\n");
+        profile.push_str("persist-tun\n");
+        profile.push_str("remote-cert-tls server\n");
+        profile.push_str("auth-user-pass\n");
+        profile.push_str(&format!("<ca>\n{} </ca>\n", ca_pem.trim()));
+        if let (Some(cert), Some(key)) = (cert, key) {
+            profile.push_str(&format!("<cert>\n{} </cert>\n", cert.trim()));
+            profile.push_str(&format!("<key>\n{} </key>\n", key.trim()));
+        }
+        return Ok(profile);
+    }
+    Err(ApiFailure::not_found(
+        "this grant has no provisioned OpenVPN inbound",
+    ))
 }
 
 /// Render one WireGuard profile for a grant.

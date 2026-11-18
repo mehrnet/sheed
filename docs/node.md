@@ -751,3 +751,17 @@ reports which ones are available in its capability acknowledgement.
 The last-good desired state written to `state/desired-state.json` contains only
 subscription ids and enabled flags — never credentials or keys — so it can be
 replayed after a restart without persisting secrets on disk.
+
+## OpenVPN certificates
+
+The panel owns the OpenVPN trust domain. On `inbounds.import` for an OpenVPN
+inbound it creates the instance CA (`certs/openvpn-ca.crt`/`.key`) on first use,
+issues the server certificate, and injects `ca_pem`, `cert_pem`, `key_pem`, and
+`client_cert: true` into the settings. The node writes that material to
+`state/openvpn-*.crt|key` and renders `verify-client-cert require`; the operator
+never handles certificate files.
+
+Granting a package with an OpenVPN inbound provisions `username`, `password`,
+and a client certificate issued with the username as common name. The public
+subscription URL renders an `.ovpn` profile with the CA and client certificate
+embedded.

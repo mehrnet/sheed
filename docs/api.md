@@ -721,5 +721,9 @@ REALITY (`pbk`, `sni`, `sid`, `spx`), WebSocket (`path`, `host`), gRPC
 (`serviceName`), or XHTTP (`path`, `mode`) parameters from the inbound settings.
 REALITY `pbk` is derived from the inbound's private key.
 
+`?format=openvpn` returns an `.ovpn` profile: the panel CA, the subscription's
+client certificate/key, `remote` pointing at the node address, and
+`auth-user-pass` with the generated username and password in leading comments.
+
 `?format=auto` returns the WireGuard profile when the grant has one, otherwise
-the link list. The subscription modal copies all three variants.
+the link list. The subscription modal copies all variants.

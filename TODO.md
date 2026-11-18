@@ -116,7 +116,7 @@ that user's traffic; no other user's session, core process, or kernel rule is re
 
 ### OpenVPN
 - [x] Generate server config, per-user auth database, and CCD assignment.
-- [ ] Panel-side CA/client certificate issuance and client config generation.
+- [x] Panel-side CA/client certificate issuance and client config generation.
 - [x] Map assigned client IP → mark.
 - [x] Add/remove clients without restarting the server.
 - [x] Support UDP/TCP settings and username/password auth via the bundled helper.

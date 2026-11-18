@@ -14,6 +14,7 @@ sheed-control = { path = "../sheed-control" }
 sheed-api = { path = "../sheed-api" }
 sheed-store = { path = "../sheed-store" }
 sheed-transport = { path = "../sheed-transport" }
+anyhow = "1"
 axum = { version = "0.8", features = ["ws"] }
 hex = "0.4"
 rand = "0.8"

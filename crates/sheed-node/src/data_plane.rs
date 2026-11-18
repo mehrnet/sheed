@@ -1415,8 +1415,9 @@ impl Projection {
                     .map(|parent| parent.join("sheed-openvpn-auth"))
             })
             .unwrap_or_else(|| PathBuf::from("sheed-openvpn-auth"));
+        let inbound = materialize_openvpn_pems(inbound, &self.openvpn_config_path)?;
         let rendered = render_openvpn(
-            inbound,
+            &inbound,
             &self.openvpn_config_path,
             &self.openvpn_ccd_path,
             &self.openvpn_auth_path,
@@ -1964,6 +1965,12 @@ struct OpenVpnSettings {
     ca: String,
     cert: String,
     key: String,
+    /// PEM material issued by the panel; when present it wins over the paths.
+    ca_pem: Option<String>,
+    cert_pem: Option<String>,
+    key_pem: Option<String>,
+    /// Require a client certificate (panel-issued) in addition to credentials.
+    client_cert: bool,
     dh: Option<String>,
     cipher: Option<String>,
     auth: String,
@@ -1982,6 +1989,10 @@ impl Default for OpenVpnSettings {
             ca: String::new(),
             cert: String::new(),
             key: String::new(),
+            ca_pem: None,
+            cert_pem: None,
+            key_pem: None,
+            client_cert: false,
             dh: None,
             cipher: None,
             auth: "SHA256".into(),
@@ -1997,6 +2008,45 @@ struct OpenVpnRendered {
     auth: String,
     ccd: BTreeMap<String, String>,
     signature: String,
+}
+
+/// Write panel-issued PEM material next to the config and point the settings at
+/// those files, so the rest of the renderer keeps working with paths.
+fn materialize_openvpn_pems(inbound: &InboundSpec, config_path: &Path) -> Result<InboundSpec> {
+    let mut settings: serde_json::Value = serde_json::from_str(&inbound.settings)
+        .with_context(|| format!("parsing OpenVPN settings for inbound {}", inbound.id))?;
+    let Some(object) = settings.as_object_mut() else {
+        return Ok(inbound.clone());
+    };
+    let mut changed = false;
+    for (field, file) in [
+        ("ca_pem", "openvpn-ca.crt"),
+        ("cert_pem", "openvpn-server.crt"),
+        ("key_pem", "openvpn-server.key"),
+    ] {
+        let Some(pem) = object
+            .get(field)
+            .and_then(serde_json::Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+            .map(str::to_owned)
+        else {
+            continue;
+        };
+        let path = config_path.with_file_name(file);
+        write_atomic(&path, pem.as_bytes(), true)?;
+        object.insert(
+            field.trim_end_matches("_pem").into(),
+            serde_json::Value::String(path.display().to_string()),
+        );
+        changed = true;
+    }
+    if !changed {
+        return Ok(inbound.clone());
+    }
+    Ok(InboundSpec {
+        settings: settings.to_string(),
+        ..inbound.clone()
+    })
 }
 
 fn render_openvpn(
@@ -2043,8 +2093,12 @@ fn render_openvpn(
     out.push_str(&format!("keepalive {}\n", settings.keepalive));
     out.push_str("persist-key\npersist-tun\n");
     out.push_str("script-security 2\n");
-    out.push_str("verify-client-cert none\n");
-    out.push_str("username-as-common-name\n");
+    if settings.client_cert {
+        out.push_str("verify-client-cert require\n");
+    } else {
+        out.push_str("verify-client-cert none\n");
+        out.push_str("username-as-common-name\n");
+    }
     out.push_str(&format!(
         "auth-user-pass-verify {} via-file\n",
         openvpn_arg(&auth_helper.display().to_string())?
@@ -4050,6 +4104,34 @@ mod tests {
         assert!(auth.contains("\"sha256\""));
         let alice = fs::read_to_string(dir.path().join("state/openvpn-ccd/alice")).unwrap();
         assert_eq!(alice, "ifconfig-push 10.8.0.2 255.255.255.0\n");
+    }
+
+    #[test]
+    fn openvpn_uses_panel_issued_pem_material_and_client_certs() {
+        let dir = tempdir().unwrap();
+        let mut projection = openvpn_projection(dir.path(), sheed_id::Id::from(7u128));
+        let mut set = openvpn_set();
+        set.inbounds[0].settings = json!({
+            "port": 1194,
+            "proto": "udp",
+            "dev": "tun0",
+            "server": "10.8.0.0 255.255.255.0",
+            "ca_pem": "-----BEGIN CERTIFICATE-----\nCA\n-----END CERTIFICATE-----",
+            "cert_pem": "-----BEGIN CERTIFICATE-----\nSERVER\n-----END CERTIFICATE-----",
+            "key_pem": "-----BEGIN PRIVATE KEY-----\nKEY\n-----END PRIVATE KEY-----",
+            "client_cert": true
+        })
+        .to_string();
+        projection.apply_inbounds(&set).unwrap();
+
+        let state = dir.path().join("state");
+        let config = fs::read_to_string(state.join("openvpn.conf")).unwrap();
+        assert!(config.contains("verify-client-cert require"), "{config}");
+        assert!(!config.contains("username-as-common-name"), "{config}");
+        assert!(config.contains("openvpn-ca.crt"), "{config}");
+        assert!(state.join("openvpn-ca.crt").exists());
+        assert!(state.join("openvpn-server.crt").exists());
+        assert!(state.join("openvpn-server.key").exists());
     }
 
     #[test]

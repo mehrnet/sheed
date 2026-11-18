@@ -4725,12 +4725,17 @@ async fn grant_package(
             .inbound_user_credentials(inbound_id)
             .await
             .map_err(store_error)?;
-        if let Some(credentials) = crate::provision::generate(
-            &inbound.protocol,
-            &inbound.settings,
-            &used,
-            wireguard_private.as_deref(),
-        ) {
+        let generated = if inbound.protocol == "openvpn" {
+            openvpn_credentials(state, subscription_id, &inbound.settings)
+        } else {
+            crate::provision::generate(
+                &inbound.protocol,
+                &inbound.settings,
+                &used,
+                wireguard_private.as_deref(),
+            )
+        };
+        if let Some(credentials) = generated {
             if let Some(private) = credentials.get("private_key").and_then(Value::as_str) {
                 wireguard_private = Some(private.to_owned());
             }
@@ -4766,6 +4771,27 @@ async fn grant_package(
         "grant": grant_json(state, &grant),
         "subscription_url": subscription_url(state, &grant),
     }))
+}
+
+/// Username, password, and (when the inbound requires it) a client certificate
+/// issued from the panel's OpenVPN CA.
+fn openvpn_credentials(state: &ApiState, subscription_id: u64, settings: &Value) -> Option<Value> {
+    let username = format!("u{subscription_id}");
+    let password = format!("{}{}", sheed_id::new(), sheed_id::new());
+    let mut credentials = json!({ "username": username, "password": password });
+    let client_cert = settings
+        .get("client_cert")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if client_cert {
+        let ca = crate::openvpn::OpenVpnCa::load_or_generate(&state.certs_dir).ok()?;
+        let cert = ca.issue_client(&username).ok()?;
+        if let Some(object) = credentials.as_object_mut() {
+            object.insert("client_cert_pem".into(), json!(cert.cert_pem));
+            object.insert("client_key_pem".into(), json!(cert.key_pem));
+        }
+    }
+    Some(credentials)
 }
 
 async fn revoke_grant(
@@ -4942,6 +4968,13 @@ async fn import_inbound(
         .collect();
     let users = parse_inbound_users(input)?;
     let protocol = get_str(input, "protocol")?;
+    // The panel owns the OpenVPN trust domain: create the CA on first use and
+    // issue the server certificate here.
+    let settings = if protocol == "openvpn" {
+        ensure_openvpn_certificates(state, settings, get_str(input, "name")?)?
+    } else {
+        settings
+    };
     validate_inbound(protocol, &settings, &users)?;
     let inbound = state
         .store
@@ -5049,6 +5082,33 @@ fn parse_inbound_users(input: &Map<String, Value>) -> Result<Vec<InboundUserInpu
     Ok(users)
 }
 
+fn ensure_openvpn_certificates(
+    state: &ApiState,
+    mut settings: Value,
+    name: &str,
+) -> Result<Value, ActionError> {
+    let object = settings
+        .as_object_mut()
+        .ok_or_else(|| ActionError::bad_request("`settings` must be a JSON object"))?;
+    if object
+        .get("ca_pem")
+        .and_then(Value::as_str)
+        .is_some_and(|value| !value.trim().is_empty())
+    {
+        return Ok(settings);
+    }
+    let ca = crate::openvpn::OpenVpnCa::load_or_generate(&state.certs_dir)
+        .map_err(|error| ActionError::unavailable(format!("loading the OpenVPN CA: {error:#}")))?;
+    let server = ca.issue_server(name).map_err(|error| {
+        ActionError::unavailable(format!("issuing the OpenVPN server certificate: {error:#}"))
+    })?;
+    object.insert("ca_pem".into(), json!(ca.cert_pem()));
+    object.insert("cert_pem".into(), json!(server.cert_pem));
+    object.insert("key_pem".into(), json!(server.key_pem));
+    object.entry("client_cert").or_insert(json!(true));
+    Ok(settings)
+}
+
 fn validate_inbound(
     protocol: &str,
     settings: &Value,
@@ -5116,16 +5176,31 @@ fn validate_openvpn(settings: &Value, users: &[InboundUserInput]) -> Result<(), 
             "OpenVPN settings need `port` between 1 and 65535",
         ));
     }
-    for field in ["server", "ca", "cert", "key"] {
-        if settings
+    if settings
+        .get("server")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .is_none()
+    {
+        return Err(ActionError::bad_request("OpenVPN settings need `server`"));
+    }
+    // Material can be a path on the node (`ca`) or PEM issued by the panel
+    // (`ca_pem`); at least one is required for each.
+    for field in ["ca", "cert", "key"] {
+        let path = settings
             .get(field)
             .and_then(Value::as_str)
             .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .is_none()
-        {
+            .is_some_and(|value| !value.is_empty());
+        let pem = settings
+            .get(format!("{field}_pem"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .is_some_and(|value| !value.is_empty());
+        if !path && !pem {
             return Err(ActionError::bad_request(format!(
-                "OpenVPN settings need `{field}`"
+                "OpenVPN settings need `{field}` or `{field}_pem`"
             )));
         }
     }

@@ -2706,6 +2706,7 @@ dependencies = [
 name = "sheed-master"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "axum",
  "base64 0.22.1",
  "curve25519-dalek",
