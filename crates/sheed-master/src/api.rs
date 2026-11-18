@@ -1300,16 +1300,23 @@ async fn subscription_grant(
                     .into_response());
             }
             let links = subscription_links(&state, &access).await?;
-            if links.is_empty() {
-                return Err(ApiFailure::not_found(
-                    "this grant has no renderable inbound",
-                ));
+            if !links.is_empty() {
+                return Ok((
+                    [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+                    crate::links::encode_subscription(&links),
+                )
+                    .into_response());
             }
-            return Ok((
-                [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
-                crate::links::encode_subscription(&links),
-            )
-                .into_response());
+            if let Ok(profile) = openvpn_profile(&state, &access).await {
+                return Ok((
+                    [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+                    profile,
+                )
+                    .into_response());
+            }
+            return Err(ApiFailure::not_found(
+                "this grant has no renderable inbound",
+            ));
         }
         _ => {}
     }

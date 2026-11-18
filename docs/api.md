@@ -738,5 +738,6 @@ REALITY `pbk` is derived from the inbound's private key.
 client certificate/key, `remote` pointing at the node address, and
 `auth-user-pass` with the generated username and password in leading comments.
 
-`?format=auto` returns the WireGuard profile when the grant has one, otherwise
-the link list. The subscription modal copies all variants.
+`?format=auto` picks the first renderable format: WireGuard profile, then the
+link list, then an OpenVPN profile. The subscription modal copies all four
+variants (bare URL, v2rayNG links, WireGuard, OpenVPN).

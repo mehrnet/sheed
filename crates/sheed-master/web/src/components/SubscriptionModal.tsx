@@ -614,6 +614,16 @@ export function SubscriptionModal(props: {
                             >
                               <Icon name="shield" size={14} />
                             </button>
+                            <button
+                              class="icon-button"
+                              onClick={() =>
+                                void copyText(`${grant.subscription_url}?format=openvpn`)
+                              }
+                              title={t("subscription.copyOpenvpn")}
+                              aria-label={t("subscription.copyOpenvpn")}
+                            >
+                              <Icon name="globe" size={14} />
+                            </button>
                             <Show when={!grant.revoked}>
                               <button
                                 class="icon-button danger-hover"
