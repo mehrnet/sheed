@@ -1599,7 +1599,7 @@ async fn revoking_a_grant_only_removes_provisioned_users(pool: sqlx::PgPool) {
         2
     );
 
-    // Operator-added rows survive; only grant-provisioned rows are removed.
+    // Admin-added rows survive; only grant-provisioned rows are removed.
     assert!(
         !store
             .delete_inbound_user(&inbound.id, 1, NOW)

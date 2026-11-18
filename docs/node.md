@@ -744,9 +744,9 @@ until the panel happens to resend.
 
 Protocol cores (WireGuard, AmneziaWG, Xray, OpenVPN, accel-ppp, strongSwan,
 halfmt) are capabilities the node image provides, not user-managed services.
-Operators configure inbounds and outbounds; they never install, enable, or
-restart a core directly. The panel only ever sees core kinds, and the node
-reports which ones are available in its capability acknowledgement.
+Admins configure inbounds and outbounds through the panel; nobody installs,
+enables, or restarts a core directly. The panel only ever sees core kinds, and
+the node reports which ones are available in its capability acknowledgement.
 
 The last-good desired state written to `state/desired-state.json` contains only
 subscription ids and enabled flags — never credentials or keys — so it can be
@@ -758,8 +758,8 @@ The panel owns the OpenVPN trust domain. On `inbounds.import` for an OpenVPN
 inbound it creates the instance CA (`certs/openvpn-ca.crt`/`.key`) on first use,
 issues the server certificate, and injects `ca_pem`, `cert_pem`, `key_pem`, and
 `client_cert: true` into the settings. The node writes that material to
-`state/openvpn-*.crt|key` and renders `verify-client-cert require`; the operator
-never handles certificate files.
+`state/openvpn-*.crt|key` and renders `verify-client-cert require`; certificate
+files never leave the panel and node.
 
 Granting a package with an OpenVPN inbound provisions `username`, `password`,
 and a client certificate issued with the username as common name. The public

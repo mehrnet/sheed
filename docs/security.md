@@ -19,7 +19,7 @@ listener remains a separate local HTTP port behind the proxy.
 
 | Secret | Holder | Stored at rest |
 |---|---|---|
-| Node CA private key | Offline operator | Offline; never on the master |
+| Node CA private key | Panel instance (`certs/ca.key`) | Move offline for production; never on a node |
 | Node CA certificate | Master, nodes | Public |
 | Master server cert/key | Master | PEM files, `0600` key |
 | Node client cert/key | One node | PEM files, `0600` key |
@@ -76,7 +76,7 @@ with `ErrorCode::Unauthorized` and never registers the session.
    ```
 
 3. **For each node**:
-   * generate a high-entropy token with the operator's CSPRNG;
+   * generate a high-entropy token with the panel's CSPRNG;
    * issue a client certificate for the node's machine-appointed ULID
      (`ca.issue_client(node_id)?`);
    * store the node record with the token and `client.fingerprint`;

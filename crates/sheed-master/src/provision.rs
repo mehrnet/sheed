@@ -1,8 +1,10 @@
 //! Credential provisioning for granted inbounds.
 //!
 //! When a package is granted, the subscription needs a user record in every
-//! inbound the package allows. Protocols whose credentials the panel can own
-//! are generated here; others stay operator-provisioned.
+//! inbound the package allows. The panel owns every record; this module
+//! generates the credentials it can derive (WireGuard keypairs and addresses,
+//! VLESS UUIDs). Protocols the panel cannot derive are still stored by the
+//! panel, with the values an admin enters through a panel action.
 
 use std::collections::BTreeSet;
 

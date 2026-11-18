@@ -4701,8 +4701,9 @@ async fn grant_package(
         .await
         .map_err(store_error)?;
 
-    // Provision credentials for inbounds the package allows. Protocols the
-    // panel can own get generated credentials; the rest stay operator-managed.
+    // Provision credentials for inbounds the package allows. The panel owns the
+    // record either way: it generates what it can derive and otherwise stores
+    // the values an admin supplied through the panel.
     let inbounds = state.store.list_inbounds().await.map_err(store_error)?;
     let mut wireguard_private = state
         .store

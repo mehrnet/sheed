@@ -1156,7 +1156,8 @@ impl PgStore {
 
     /// Remove a grant-provisioned user from an inbound.
     ///
-    /// Operator-added rows (`provisioned_by IS NULL`) are left alone. Returns
+    /// Rows an admin added through the panel (`provisioned_by IS NULL`) are
+    /// left alone. Returns
     /// whether a row was removed.
     pub async fn delete_inbound_user(
         &self,

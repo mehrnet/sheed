@@ -12,6 +12,19 @@ whatever the authenticated principal is allowed to see. Adding an action to
 This API belongs to **panels only**. `sheed-node` has no HTTP API, no login, and
 no action manifest; see [`node.md`](node.md).
 
+### Ownership and attribution
+
+The panel owns every piece of state: nodes, inbounds, outbounds, packages,
+grants, routes, credentials, and certificates. There is no out-of-band
+configuration that an outside party manages — every change goes through a panel
+action, which validates it against the current grants.
+
+Actions are **attributed**, not owned. The journal records the authenticated
+principal (owner/admin/viewer), client IP, user agent, request id, and outcome
+for every action, so an audit can answer "who did this" without implying that
+the actor owns the record. The same rule applies to generated material: the
+panel issues it, and the journal records which action caused the issuance.
+
 ---
 
 ## 1. Listeners

@@ -71,7 +71,7 @@ sudo ./install.sh ... --auto-mirror
 
 `--allow-stale` permits expired apt metadata for a mirror fallback; signature
 verification is still required. `--skip-kernel-check` is available for
-operators who manage modules themselves.
+host administrators who manage kernel modules themselves.
 
 For a node already prepared on the panel, pass its directory:
 
