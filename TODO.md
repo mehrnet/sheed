@@ -194,11 +194,11 @@ an inbound, authenticate a subscription, mark its traffic, and be updated per-us
 - [x] Add a portable accel-ppp (raw L2TP) build and bundle entry.
 - [x] Add a portable strongSwan build for L2TP/IPsec and IKEv2.
 - [ ] Optionally bundle static `ip`, `nft`, and `conntrack` utilities for fully dependency-free kernel routing.
-- [ ] Bundle signing and signed checksums.
+- [x] Bundle signing and signed checksums.
 
 ## Phase 5 — package and enforcement flows
 
-- [ ] Package tiers: e.g. WireGuard-only B-tier outbounds vs full inbound set with one premium location.
+- [x] Package tiers: e.g. WireGuard-only B-tier outbounds vs full inbound set with one premium location.
 - [x] Generate per-subscription client configs/links only for granted inbounds (WireGuard profiles, VLESS links).
 - [x] Enforce allowed outbound selection in the panel and on nodes.
 - [x] Quota exhaustion switches route marks to blackhole; no core restart.

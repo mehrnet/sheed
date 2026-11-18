@@ -15,6 +15,8 @@ Options:
   --skip-kernel-check  Do not check or install kernel modules
   --auto-mirror     On kernel package failure, run scripts/mirror.sh and retry
   --allow-stale     Allow expired apt metadata in the mirror fallback
+  --pubkey FILE     Public key used to verify a signed bundle
+                    (default: $SHEED_BUNDLE_PUBKEY)
   --systemd         Install and enable the systemd unit
   --no-systemd      Do not install a systemd unit
   -h, --help        Show this help
@@ -32,6 +34,7 @@ SKIP_KERNEL_CHECK=no
 AUTO_MIRROR=no
 ALLOW_STALE=no
 SYSTEMD=ask
+PUBKEY=${SHEED_BUNDLE_PUBKEY:-}
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -42,6 +45,7 @@ while [ $# -gt 0 ]; do
         --skip-kernel-check) SKIP_KERNEL_CHECK=yes; shift ;;
         --auto-mirror) AUTO_MIRROR=yes; shift ;;
         --allow-stale) ALLOW_STALE=yes; shift ;;
+        --pubkey) PUBKEY=$2; shift 2 ;;
         --systemd) SYSTEMD=yes; shift ;;
         --no-systemd) SYSTEMD=no; shift ;;
         -h|--help) usage; exit 0 ;;
@@ -56,6 +60,32 @@ if [ "$(id -u)" -ne 0 ]; then
         /opt/*|/usr/*|/etc/*) echo "run as root for system installation" >&2; exit 1 ;;
     esac
 fi
+
+verify_bundle() {
+    if [ ! -f "$HERE/SHA256SUMS" ]; then
+        echo "bundle has no SHA256SUMS" >&2
+        exit 1
+    fi
+    if ! ( cd "$HERE" && sha256sum -c SHA256SUMS --quiet ); then
+        echo "bundle checksum verification failed" >&2
+        exit 1
+    fi
+    echo "Bundle checksums verified"
+    if [ -f "$HERE/SHA256SUMS.sig" ]; then
+        if [ -z "$PUBKEY" ] || [ ! -f "$PUBKEY" ]; then
+            echo "bundle is signed; pass --pubkey FILE or set SHEED_BUNDLE_PUBKEY" >&2
+            exit 1
+        fi
+        if ! openssl dgst -sha256 -verify "$PUBKEY" \
+            -signature "$HERE/SHA256SUMS.sig" "$HERE/SHA256SUMS" >/dev/null; then
+            echo "bundle signature verification failed" >&2
+            exit 1
+        fi
+        echo "Bundle signature verified"
+    fi
+}
+
+verify_bundle
 
 echo "Installing sheed-node bundle to $PREFIX"
 mkdir -p "$PREFIX" "$CONFIG"

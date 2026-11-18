@@ -107,11 +107,37 @@ later releases.
 Stale mirrors are rejected by default. `--allow-stale` permits expired
 `Valid-Until` metadata, but does not disable package signatures.
 
+## Signed bundles
+
+Every bundle ships `SHA256SUMS`; the installer verifies it before copying
+anything. To prove authenticity rather than only integrity, sign the checksum
+file:
+
+```bash
+python3 scripts/build-node-bundle.py --cores all \
+  --sign-key /secure/bundle-signing-key.pem
+```
+
+This writes `SHA256SUMS.sig` with `openssl dgst -sha256 -sign`. A signed bundle
+installs only when the matching public key is supplied:
+
+```bash
+SHEED_BUNDLE_PUBKEY=/secure/bundle-signing-key.pub ./install.sh --systemd
+# or
+./install.sh --pubkey /secure/bundle-signing-key.pub
+```
+
+The installer fails with a distinct message when the checksum is wrong, when the
+bundle is signed but no key was given, and when the signature does not verify.
+`SHEED_BUNDLE_SIGNING_KEY` in CI enables signing; without it bundles are built
+unsigned.
+
 ## CI
 
 `.github/workflows/node-bundle.yml` builds amd64 and arm64 bundles on
-`workflow_dispatch` and on `node-v*` tags, verifies their checksums, uploads
-artifacts, and attaches tagged builds to the GitHub release.
+`workflow_dispatch` and on `node-v*` tags, verifies their checksums, signs them
+when `SHEED_BUNDLE_SIGNING_KEY` is set, uploads artifacts, and attaches tagged
+builds to the GitHub release.
 
 ## Notes
 

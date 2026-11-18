@@ -332,6 +332,11 @@ def main() -> None:
         action="store_true",
         help="continue when a selected core is marked pending",
     )
+    parser.add_argument(
+        "--sign-key",
+        type=Path,
+        help="PEM private key used to sign SHA256SUMS (openssl dgst)",
+    )
     args = parser.parse_args()
 
     manifest = json.loads((PACKAGING / "cores.json").read_text())
@@ -429,6 +434,25 @@ def main() -> None:
         if path.is_file() and path.name != "SHA256SUMS":
             checksums.append(f"{sha256(path)}  {path.relative_to(bundle)}")
     (bundle / "SHA256SUMS").write_text("\n".join(checksums) + "\n")
+    if args.sign_key:
+        sign_key = args.sign_key.resolve()
+        if not sign_key.is_file():
+            fail(f"signing key not found: {sign_key}")
+        signature = bundle / "SHA256SUMS.sig"
+        subprocess.run(
+            [
+                "openssl",
+                "dgst",
+                "-sha256",
+                "-sign",
+                str(sign_key),
+                "-out",
+                str(signature),
+                str(bundle / "SHA256SUMS"),
+            ],
+            check=True,
+        )
+        log(f"signed SHA256SUMS with {sign_key}")
 
     archive = Path(args.out_dir) / f"{bundle_name}.tar.gz"
     log(f"creating {archive}")
