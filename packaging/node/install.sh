@@ -284,6 +284,17 @@ Installed.
   binaries: $PREFIX/bin
   config:   $CONFIG
   manifest: $PREFIX/manifest.json
+EOF
+
+if [ "$KIND" = amneziawg ]; then
+    cat <<EOF
+
+AmneziaWG also needs the out-of-tree kernel module:
+  sudo "$PREFIX/scripts/install-amneziawg-module.sh" --rev <commit>
+EOF
+fi
+
+cat <<EOF
 
 Verify the bundle with:
   cd "$PREFIX" && sha256sum -c "$PREFIX/SHA256SUMS"

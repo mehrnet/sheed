@@ -142,13 +142,17 @@ builds to the GitHub release.
 ## Notes
 
 - Static-builds assets are verified against their published `checksums.txt`.
-- Source-built cores record their git revision in `manifest.json`.
+- Source-built cores are pinned to a commit or tag in `packaging/cores.json`;
+  the build refuses moving branch refs. The resolved short commit is recorded in
+  `manifest.json`.
 - `wg-quick`/`awg-quick` need host `ip`; kernel routing needs host `ip` and
   `nft`.
 - WireGuard and AmneziaWG are kernel-only. The bundle does not ship
   `wireguard-go` or `amneziawg-go`.
 - The host must provide the `wireguard` kernel module. AmneziaWG requires the
   out-of-tree `amneziawg` module, which is not in standard Debian/Ubuntu
-  repositories; it needs a DKMS or vendor module package.
+  repositories. Install it with `scripts/install-amneziawg-module.sh --rev
+  <commit>`, which uses DKMS when available and otherwise builds directly
+  against the running kernel; branches are refused so the build is reproducible.
 - L2TP/IPsec and IKEv2 still require their host kernel modules and cannot be
   made userspace-portable.

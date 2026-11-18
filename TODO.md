@@ -132,7 +132,7 @@ that user's traffic; no other user's session, core process, or kernel rule is re
 - [x] Add IKEv2 per-user static IP assignment and kernel marks.
 - [x] Add static accel-ppp + strongSwan build recipes and portable bundle entries.
 - [x] Add kernel-module preflight for `wireguard`, `amneziawg`, L2TP/PPP, and XFRM.
-- [ ] Provide a DKMS/vendor package path for the out-of-tree AmneziaWG module.
+- [x] Provide a DKMS/vendor package path for the out-of-tree AmneziaWG module.
 - [x] Add package-aware `mirror.sh` with freshness and package availability checks.
 - [x] Integrate mirror fallback into the offline installer.
 
@@ -190,7 +190,7 @@ an inbound, authenticate a subscription, mark its traffic, and be updated per-us
 - [x] Offline installer, systemd unit, config template, and bundle checksums.
 - [x] CI workflow for amd64/arm64 bundles and tagged release assets.
 - [x] Bundle xray, OpenVPN, WireGuard tools/daemon, AmneziaWG tools/daemon, and halfmt.
-- [ ] Pin source-built cores to exact commits instead of branches.
+- [x] Pin source-built cores to exact commits instead of branches.
 - [x] Add a portable accel-ppp (raw L2TP) build and bundle entry.
 - [x] Add a portable strongSwan build for L2TP/IPsec and IKEv2.
 - [ ] Optionally bundle static `ip`, `nft`, and `conntrack` utilities for fully dependency-free kernel routing.

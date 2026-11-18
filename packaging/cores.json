@@ -46,7 +46,7 @@
       "kind": "alpine-make",
       "status": "ready",
       "repo": "https://git.zx2c4.com/wireguard-tools",
-      "ref": "master",
+      "ref": "ba8556ce45c230906041a1a04450b7b638057917",
       "image": "alpine:3.20",
       "packages": [
         "build-base",

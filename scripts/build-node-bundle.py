@@ -79,6 +79,18 @@ def release_checksums(base: str, tag: str, cache: Path) -> dict[str, str]:
     return checksums
 
 
+BRANCH_REFS = {"master", "main", "HEAD", "develop", "trunk"}
+
+
+def require_pinned_ref(core_name: str, ref: str) -> None:
+    """Source builds must pin a commit or tag, never a moving branch."""
+    if ref in BRANCH_REFS:
+        fail(
+            f"core {core_name} uses moving branch '{ref}'; "
+            "pin a commit or tag in packaging/cores.json"
+        )
+
+
 def clone(repo: str, ref: str, destination: Path) -> Path:
     if destination.exists():
         return destination
@@ -405,8 +417,10 @@ def main() -> None:
         elif core["kind"] == "git-make":
             info = build_git_make(name, core, arch, args.cache, bin_dir)
         elif core["kind"] == "alpine-make":
+            require_pinned_ref(name, core["ref"])
             info = build_alpine_make(name, core, arch, args.cache, bin_dir)
         elif core["kind"] == "git-cargo":
+            require_pinned_ref(name, core["ref"])
             info = build_git_cargo(name, core, rust_target, args.cache, bin_dir)
         else:
             fail(f"unsupported core kind {core['kind']}")
