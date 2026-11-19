@@ -9,7 +9,52 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
+use serde_json::Value;
 use sheed_transport::certs::{GeneratedCa, GeneratedCert};
+
+/// How OpenVPN clients authenticate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthMode {
+    /// Username/password only.
+    UserPass,
+    /// Client certificate only.
+    Cert,
+    /// Client certificate and username/password.
+    Both,
+    /// No client authentication.
+    None,
+}
+
+impl AuthMode {
+    /// Read `auth_mode`, falling back to `client_cert` for older inbounds.
+    pub fn from_settings(settings: &Value) -> Self {
+        match settings.get("auth_mode").and_then(Value::as_str) {
+            Some("user_pass") => Self::UserPass,
+            Some("cert") => Self::Cert,
+            Some("both") => Self::Both,
+            Some("none") => Self::None,
+            _ => {
+                if settings
+                    .get("client_cert")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+                {
+                    Self::Both
+                } else {
+                    Self::UserPass
+                }
+            }
+        }
+    }
+
+    pub fn needs_user_pass(self) -> bool {
+        matches!(self, Self::UserPass | Self::Both)
+    }
+
+    pub fn needs_client_cert(self) -> bool {
+        matches!(self, Self::Cert | Self::Both)
+    }
+}
 
 pub struct OpenVpnCa {
     ca: GeneratedCa,
@@ -85,5 +130,37 @@ mod tests {
         let second = OpenVpnCa::load_or_generate(&dir).unwrap();
         assert_eq!(first.cert_pem(), second.cert_pem());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn auth_mode_reads_settings_and_falls_back_to_client_cert() {
+        use serde_json::json;
+        assert_eq!(
+            AuthMode::from_settings(&json!({ "auth_mode": "user_pass" })),
+            AuthMode::UserPass
+        );
+        assert_eq!(
+            AuthMode::from_settings(&json!({ "auth_mode": "cert" })),
+            AuthMode::Cert
+        );
+        assert_eq!(
+            AuthMode::from_settings(&json!({ "auth_mode": "both" })),
+            AuthMode::Both
+        );
+        assert_eq!(
+            AuthMode::from_settings(&json!({ "auth_mode": "none" })),
+            AuthMode::None
+        );
+        assert_eq!(
+            AuthMode::from_settings(&json!({ "client_cert": true })),
+            AuthMode::Both
+        );
+        assert_eq!(AuthMode::from_settings(&json!({})), AuthMode::UserPass);
+        assert!(AuthMode::Both.needs_user_pass());
+        assert!(AuthMode::Both.needs_client_cert());
+        assert!(AuthMode::Cert.needs_client_cert());
+        assert!(!AuthMode::Cert.needs_user_pass());
+        assert!(!AuthMode::None.needs_user_pass());
+        assert!(!AuthMode::None.needs_client_cert());
     }
 }

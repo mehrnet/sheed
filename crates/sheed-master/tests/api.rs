@@ -2923,3 +2923,132 @@ async fn openvpn_inbounds_get_panel_certificates_and_a_client_profile(pool: sqlx
     assert!(!profile.contains(" </ca>"), "{profile}");
     assert!(profile.contains("username: u1"), "{profile}");
 }
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn openvpn_cert_mode_profile_embeds_a_client_certificate(pool: sqlx::PgPool) {
+    let app = router(state(pool.clone()));
+    let token = seed_owner(&pool).await;
+
+    let (status, created) = action(
+        &app,
+        &token,
+        "subscriptions.create_empty",
+        json!({ "subscription_id": 1 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+
+    let (status, node) = action(
+        &app,
+        &token,
+        "nodes.provision",
+        json!({
+            "node_id": NODE_ID,
+            "token": "node-secret",
+            "cert_fingerprint": "44".repeat(32)
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{node}");
+    let (status, _) = action(
+        &app,
+        &token,
+        "nodes.set_address",
+        json!({ "node_id": NODE_ID, "address": "vpn.test" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // The panel issues the client certificate for the supplied user.
+    let (status, inbound) = action(
+        &app,
+        &token,
+        "inbounds.import",
+        json!({
+            "name": "ovpn-cert",
+            "protocol": "openvpn",
+            "settings": {
+                "port": 1194,
+                "proto": "udp",
+                "dev": "tun0",
+                "server": "10.8.0.0 255.255.255.0",
+                "cipher": "AES-256-GCM",
+                "auth": "SHA256",
+                "auth_mode": "cert",
+                "client_cert": true
+            },
+            "node_ids": [NODE_ID],
+            "users": [{
+                "subscription_id": 1,
+                "credentials": { "username": "u1", "ip": "10.8.0.2" },
+                "enabled": true
+            }],
+            "enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{inbound}");
+    let inbound_id = inbound["inbound_id"].as_str().unwrap().to_owned();
+
+    let (status, detail) = action(
+        &app,
+        &token,
+        "inbounds.get",
+        json!({ "inbound_id": inbound_id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    assert!(
+        detail["users"][0]["credentials"]["client_cert_pem"]
+            .as_str()
+            .is_some_and(|value| value.contains("BEGIN CERTIFICATE")),
+        "{detail}"
+    );
+
+    let (status, package) = action(
+        &app,
+        &token,
+        "packages.import",
+        json!({
+            "name": "OVPN cert access",
+            "description": "",
+            "quota_gb": 0,
+            "duration_h": 0,
+            "device_limit": 0,
+            "burnable": false,
+            "inbound_ids": [inbound_id],
+            "outbound_ids": [],
+            "enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{package}");
+    let package_id = package["package_id"].as_str().unwrap().to_owned();
+
+    let (status, granted) = action(
+        &app,
+        &token,
+        "subscriptions.grant_package",
+        json!({ "subscription_id": 1, "package_id": package_id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{granted}");
+    let url = granted["subscription_url"].as_str().unwrap();
+    let path = url.splitn(4, '/').nth(3).unwrap_or_default();
+    let path = format!("/{}?format=openvpn", path.trim_start_matches('/'));
+
+    let response = app
+        .oneshot(request("GET", &path).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let profile = body_text(response).await;
+    assert!(profile.contains("remote vpn.test 1194"), "{profile}");
+    assert!(profile.contains("<cert>"), "{profile}");
+    assert!(profile.contains("<key>"), "{profile}");
+    assert!(profile.contains("\n</cert>"), "{profile}");
+    assert!(profile.contains("\n</key>"), "{profile}");
+    assert!(!profile.contains("auth-user-pass"), "{profile}");
+    assert!(!profile.contains("setenv CLIENT_CERT 0"), "{profile}");
+    assert!(profile.contains("username: u1"), "{profile}");
+}

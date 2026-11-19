@@ -1962,6 +1962,34 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8], private: bool) -> Result<(
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum OpenVpnAuthMode {
+    UserPass,
+    Cert,
+    Both,
+    None,
+}
+
+impl OpenVpnAuthMode {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::UserPass => "user_pass",
+            Self::Cert => "cert",
+            Self::Both => "both",
+            Self::None => "none",
+        }
+    }
+
+    fn needs_user_pass(self) -> bool {
+        matches!(self, Self::UserPass | Self::Both)
+    }
+
+    fn needs_client_cert(self) -> bool {
+        matches!(self, Self::Cert | Self::Both)
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 struct OpenVpnSettings {
@@ -1976,14 +2004,27 @@ struct OpenVpnSettings {
     ca_pem: Option<String>,
     cert_pem: Option<String>,
     key_pem: Option<String>,
-    /// Require a client certificate (panel-issued) in addition to credentials.
+    /// Require a client certificate (panel-issued).
     client_cert: bool,
+    /// How clients authenticate. When absent, `client_cert` selects `both`
+    /// (certificate + credentials) or `user_pass`.
+    auth_mode: Option<OpenVpnAuthMode>,
     dh: Option<String>,
     cipher: Option<String>,
     auth: String,
     keepalive: String,
     ccd_netmask: String,
     extra: Vec<String>,
+}
+
+impl OpenVpnSettings {
+    fn auth_mode(&self) -> OpenVpnAuthMode {
+        self.auth_mode.unwrap_or(if self.client_cert {
+            OpenVpnAuthMode::Both
+        } else {
+            OpenVpnAuthMode::UserPass
+        })
+    }
 }
 
 impl Default for OpenVpnSettings {
@@ -2000,6 +2041,7 @@ impl Default for OpenVpnSettings {
             cert_pem: None,
             key_pem: None,
             client_cert: false,
+            auth_mode: None,
             dh: None,
             cipher: None,
             auth: "SHA256".into(),
@@ -2100,20 +2142,31 @@ fn render_openvpn(
     out.push_str(&format!("keepalive {}\n", settings.keepalive));
     out.push_str("persist-key\npersist-tun\n");
     out.push_str("script-security 2\n");
-    if settings.client_cert {
+    let mode = settings.auth_mode();
+    if mode.needs_client_cert() && !settings.client_cert {
+        bail!(
+            "OpenVPN auth_mode `{}` requires client_cert = true",
+            mode.as_str()
+        );
+    }
+    if mode.needs_client_cert() {
         out.push_str("verify-client-cert require\n");
     } else {
         out.push_str("verify-client-cert none\n");
+    }
+    if matches!(mode, OpenVpnAuthMode::UserPass) {
         out.push_str("username-as-common-name\n");
     }
-    out.push_str(&format!(
-        "auth-user-pass-verify {} via-file\n",
-        openvpn_arg(&auth_helper.display().to_string())?
-    ));
-    out.push_str(&format!(
-        "setenv SHEED_OPENVPN_AUTH {}\n",
-        openvpn_arg(&auth_path.display().to_string())?
-    ));
+    if mode.needs_user_pass() {
+        out.push_str(&format!(
+            "auth-user-pass-verify {} via-file\n",
+            openvpn_arg(&auth_helper.display().to_string())?
+        ));
+        out.push_str(&format!(
+            "setenv SHEED_OPENVPN_AUTH {}\n",
+            openvpn_arg(&auth_path.display().to_string())?
+        ));
+    }
     out.push_str(&format!(
         "client-config-dir {}\n",
         openvpn_arg(&ccd_path.display().to_string())?
@@ -2134,52 +2187,62 @@ fn render_openvpn(
     let mut users = serde_json::Map::new();
     let mut ccd = BTreeMap::new();
     let mut usernames = BTreeSet::new();
-    for user in inbound.users.iter().filter(|user| user.enabled) {
-        let value: serde_json::Value = serde_json::from_str(&user.credentials)
-            .with_context(|| format!("parsing OpenVPN credentials for {}", user.subscription_id))?;
-        let username = value
-            .get("username")
-            .and_then(serde_json::Value::as_str)
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-            .with_context(|| format!("OpenVPN user {} needs a username", user.subscription_id))?;
-        if username.len() > 64
-            || !username
-                .chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || "_-@.".contains(ch))
-        {
-            bail!("OpenVPN username {username} contains unsupported characters");
-        }
-        if !usernames.insert(username.to_owned()) {
-            bail!("OpenVPN repeats username {username}");
-        }
-        let hash = if let Some(hash) = value
-            .get("password_sha256")
-            .and_then(serde_json::Value::as_str)
-        {
-            let hash = hash.trim().to_ascii_lowercase();
-            if hash.len() != 64 || !hash.chars().all(|ch| ch.is_ascii_hexdigit()) {
-                bail!("OpenVPN password_sha256 for {username} must be 64 hex characters");
+    if !matches!(mode, OpenVpnAuthMode::None) {
+        for user in inbound.users.iter().filter(|user| user.enabled) {
+            let value: serde_json::Value =
+                serde_json::from_str(&user.credentials).with_context(|| {
+                    format!("parsing OpenVPN credentials for {}", user.subscription_id)
+                })?;
+            let username = value
+                .get("username")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .with_context(|| {
+                    format!("OpenVPN user {} needs a username", user.subscription_id)
+                })?;
+            if username.len() > 64
+                || !username
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || "_-@.".contains(ch))
+            {
+                bail!("OpenVPN username {username} contains unsupported characters");
             }
-            hash
-        } else if let Some(password) = value.get("password").and_then(serde_json::Value::as_str) {
-            hex_digest(password.as_bytes())
-        } else {
-            bail!("OpenVPN user {username} needs password or password_sha256");
-        };
-        users.insert(username.to_owned(), serde_json::json!({ "sha256": hash }));
-        let ip = value
-            .get("ip")
-            .and_then(serde_json::Value::as_str)
-            .with_context(|| format!("OpenVPN user {username} needs an ip"))?;
-        let ip: std::net::Ipv4Addr = ip
-            .parse()
-            .with_context(|| format!("OpenVPN user {username} has an invalid ip"))?;
-        validate_no_newlines("ccd_netmask", &settings.ccd_netmask)?;
-        ccd.insert(
-            username.to_owned(),
-            format!("ifconfig-push {ip} {}\n", settings.ccd_netmask),
-        );
+            if !usernames.insert(username.to_owned()) {
+                bail!("OpenVPN repeats username {username}");
+            }
+            if mode.needs_user_pass() {
+                let hash = if let Some(hash) = value
+                    .get("password_sha256")
+                    .and_then(serde_json::Value::as_str)
+                {
+                    let hash = hash.trim().to_ascii_lowercase();
+                    if hash.len() != 64 || !hash.chars().all(|ch| ch.is_ascii_hexdigit()) {
+                        bail!("OpenVPN password_sha256 for {username} must be 64 hex characters");
+                    }
+                    hash
+                } else if let Some(password) =
+                    value.get("password").and_then(serde_json::Value::as_str)
+                {
+                    hex_digest(password.as_bytes())
+                } else {
+                    bail!("OpenVPN user {username} needs password or password_sha256");
+                };
+                users.insert(username.to_owned(), serde_json::json!({ "sha256": hash }));
+            }
+            let ip = value
+                .get("ip")
+                .and_then(serde_json::Value::as_str)
+                .with_context(|| format!("OpenVPN user {username} needs an ip"))?;
+            let ip: std::net::Ipv4Addr = ip
+                .parse()
+                .with_context(|| format!("OpenVPN user {username} has an invalid ip"))?;
+            validate_no_newlines("ccd_netmask", &settings.ccd_netmask)?;
+            ccd.insert(
+                username.to_owned(),
+                format!("ifconfig-push {ip} {}\n", settings.ccd_netmask),
+            );
+        }
     }
     let auth = serde_json::to_string_pretty(&serde_json::json!({ "users": users }))
         .context("encoding OpenVPN credentials")?;
@@ -4171,6 +4234,55 @@ mod tests {
         assert!(auth.contains("\"sha256\""));
         let alice = fs::read_to_string(dir.path().join("state/openvpn-ccd/alice")).unwrap();
         assert_eq!(alice, "ifconfig-push 10.8.0.2 255.255.255.0\n");
+    }
+
+    #[test]
+    fn openvpn_auth_modes_control_config() {
+        // (mode, client_cert, require_cert, auth_helper)
+        let cases = [
+            ("user_pass", false, false, true),
+            ("cert", true, true, false),
+            ("both", true, true, true),
+            ("none", false, false, false),
+        ];
+        for (mode, client_cert, require_cert, auth_helper) in cases {
+            let dir = tempdir().unwrap();
+            let mut projection = openvpn_projection(dir.path(), sheed_id::Id::from(7u128));
+            let mut set = openvpn_set();
+            set.inbounds[0].settings = json!({
+                "port": 1194,
+                "proto": "udp",
+                "dev": "tun0",
+                "server": "10.8.0.0 255.255.255.0",
+                "ca": "certs/openvpn/ca.crt",
+                "cert": "certs/openvpn/server.crt",
+                "key": "certs/openvpn/server.key",
+                "auth_mode": mode,
+                "client_cert": client_cert
+            })
+            .to_string();
+            projection.apply_inbounds(&set).unwrap();
+            let config = fs::read_to_string(dir.path().join("state/openvpn.conf")).unwrap();
+            assert_eq!(
+                config.contains("verify-client-cert require"),
+                require_cert,
+                "{mode}: {config}"
+            );
+            assert_eq!(
+                config.contains("auth-user-pass-verify"),
+                auth_helper,
+                "{mode}: {config}"
+            );
+            assert_eq!(
+                config.contains("username-as-common-name"),
+                mode == "user_pass",
+                "{mode}: {config}"
+            );
+            let auth = fs::read_to_string(dir.path().join("state/openvpn-auth.json")).unwrap();
+            assert_eq!(auth.contains("\"alice\""), auth_helper, "{mode}: {auth}");
+            let ccd = dir.path().join("state/openvpn-ccd/alice");
+            assert_eq!(ccd.exists(), mode != "none", "{mode}");
+        }
     }
 
     #[test]

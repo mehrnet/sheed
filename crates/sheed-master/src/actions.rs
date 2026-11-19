@@ -4727,7 +4727,7 @@ async fn grant_package(
             .await
             .map_err(store_error)?;
         let generated = if inbound.protocol == "openvpn" {
-            openvpn_credentials(state, subscription_id, &inbound.settings)
+            openvpn_credentials(state, subscription_id, &inbound.settings, &used)
         } else {
             crate::provision::generate(
                 &inbound.protocol,
@@ -4774,17 +4774,25 @@ async fn grant_package(
     }))
 }
 
-/// Username, password, and (when the inbound requires it) a client certificate
-/// issued from the panel's OpenVPN CA.
-fn openvpn_credentials(state: &ApiState, subscription_id: u64, settings: &Value) -> Option<Value> {
+/// Credentials for a granted OpenVPN user. The panel issues the client
+/// certificate when the inbound's auth mode needs one and allocates the next
+/// free tunnel address.
+fn openvpn_credentials(
+    state: &ApiState,
+    subscription_id: u64,
+    settings: &Value,
+    used: &[Value],
+) -> Option<Value> {
+    let mode = crate::openvpn::AuthMode::from_settings(settings);
+    if mode == crate::openvpn::AuthMode::None {
+        return None;
+    }
     let username = format!("u{subscription_id}");
-    let password = format!("{}{}", sheed_id::new(), sheed_id::new());
-    let mut credentials = json!({ "username": username, "password": password });
-    let client_cert = settings
-        .get("client_cert")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    if client_cert {
+    let mut credentials = json!({ "username": username });
+    if mode.needs_user_pass() {
+        credentials["password"] = json!(format!("{}{}", sheed_id::new(), sheed_id::new()));
+    }
+    if mode.needs_client_cert() {
         let ca = crate::openvpn::OpenVpnCa::load_or_generate(&state.certs_dir).ok()?;
         let cert = ca.issue_client(&username).ok()?;
         if let Some(object) = credentials.as_object_mut() {
@@ -4792,7 +4800,29 @@ fn openvpn_credentials(state: &ApiState, subscription_id: u64, settings: &Value)
             object.insert("client_key_pem".into(), json!(cert.key_pem));
         }
     }
+    credentials["ip"] = json!(openvpn_next_ip(settings, used)?);
     Some(credentials)
+}
+
+/// Allocate the next free host in the OpenVPN server's /24 pool.
+fn openvpn_next_ip(settings: &Value, used: &[Value]) -> Option<String> {
+    let server = settings.get("server")?.as_str()?;
+    let mut parts = server.split_whitespace();
+    let network: std::net::Ipv4Addr = parts.next()?.parse().ok()?;
+    let netmask: std::net::Ipv4Addr = parts.next()?.parse().ok()?;
+    if netmask != std::net::Ipv4Addr::new(255, 255, 255, 0) {
+        return None;
+    }
+    let taken: std::collections::BTreeSet<std::net::Ipv4Addr> = used
+        .iter()
+        .filter_map(|credentials| credentials.get("ip")?.as_str()?.parse().ok())
+        .collect();
+    let start = u32::from(network).checked_add(2)?;
+    let end = u32::from(network).checked_add(254)?;
+    (start..=end)
+        .map(std::net::Ipv4Addr::from)
+        .find(|ip| !taken.contains(ip))
+        .map(|ip| ip.to_string())
 }
 
 async fn revoke_grant(
@@ -4969,12 +4999,14 @@ async fn import_inbound(
         .collect();
     let users = parse_inbound_users(input)?;
     let protocol = get_str(input, "protocol")?;
-    // The panel owns the OpenVPN trust domain: create the CA on first use and
-    // issue the server certificate here.
-    let settings = if protocol == "openvpn" {
-        ensure_openvpn_certificates(state, settings, get_str(input, "name")?)?
+    // The panel owns the OpenVPN trust domain: create the CA on first use,
+    // issue the server certificate, and issue any missing client certificates.
+    let (settings, users) = if protocol == "openvpn" {
+        let settings = ensure_openvpn_certificates(state, settings, get_str(input, "name")?)?;
+        let users = ensure_openvpn_user_certificates(state, &settings, users)?;
+        (settings, users)
     } else {
-        settings
+        (settings, users)
     };
     validate_inbound(protocol, &settings, &users)?;
     let inbound = state
@@ -5088,9 +5120,16 @@ fn ensure_openvpn_certificates(
     mut settings: Value,
     name: &str,
 ) -> Result<Value, ActionError> {
+    let mode = crate::openvpn::AuthMode::from_settings(&settings);
     let object = settings
         .as_object_mut()
         .ok_or_else(|| ActionError::bad_request("`settings` must be a JSON object"))?;
+    if object.contains_key("auth_mode") {
+        object.insert("client_cert".into(), json!(mode.needs_client_cert()));
+    } else {
+        // Backward compatible default for inbounds that predate auth_mode.
+        object.entry("client_cert").or_insert(json!(true));
+    }
     if object
         .get("ca_pem")
         .and_then(Value::as_str)
@@ -5106,8 +5145,61 @@ fn ensure_openvpn_certificates(
     object.insert("ca_pem".into(), json!(ca.cert_pem()));
     object.insert("cert_pem".into(), json!(server.cert_pem));
     object.insert("key_pem".into(), json!(server.key_pem));
-    object.entry("client_cert").or_insert(json!(true));
     Ok(settings)
+}
+
+/// Issue panel-owned client certificates for OpenVPN users that need one.
+fn ensure_openvpn_user_certificates(
+    state: &ApiState,
+    settings: &Value,
+    users: Vec<InboundUserInput>,
+) -> Result<Vec<InboundUserInput>, ActionError> {
+    let mode = crate::openvpn::AuthMode::from_settings(settings);
+    if !mode.needs_client_cert() {
+        return Ok(users);
+    }
+    let ca = crate::openvpn::OpenVpnCa::load_or_generate(&state.certs_dir)
+        .map_err(|error| ActionError::unavailable(format!("loading the OpenVPN CA: {error:#}")))?;
+    let mut out = Vec::with_capacity(users.len());
+    for mut user in users {
+        let username = user
+            .credentials
+            .get("username")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                ActionError::bad_request(format!(
+                    "OpenVPN user {} needs a username",
+                    user.subscription_id
+                ))
+            })?
+            .to_owned();
+        let has_cert = user
+            .credentials
+            .get("client_cert_pem")
+            .and_then(Value::as_str)
+            .is_some_and(|value| !value.trim().is_empty());
+        let has_key = user
+            .credentials
+            .get("client_key_pem")
+            .and_then(Value::as_str)
+            .is_some_and(|value| !value.trim().is_empty());
+        if !(has_cert && has_key) {
+            let cert = ca.issue_client(&username).map_err(|error| {
+                ActionError::unavailable(format!(
+                    "issuing the OpenVPN client certificate for {username}: {error:#}"
+                ))
+            })?;
+            let object = user.credentials.as_object_mut().ok_or_else(|| {
+                ActionError::bad_request("OpenVPN user credentials must be an object")
+            })?;
+            object.insert("client_cert_pem".into(), json!(cert.cert_pem));
+            object.insert("client_key_pem".into(), json!(cert.key_pem));
+        }
+        out.push(user);
+    }
+    Ok(out)
 }
 
 fn validate_inbound(
@@ -5205,6 +5297,20 @@ fn validate_openvpn(settings: &Value, users: &[InboundUserInput]) -> Result<(), 
             )));
         }
     }
+    let mode = crate::openvpn::AuthMode::from_settings(settings);
+    if mode.needs_client_cert()
+        && !settings
+            .get("client_cert")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    {
+        return Err(ActionError::bad_request(
+            "OpenVPN auth_mode `cert`/`both` needs `client_cert: true`",
+        ));
+    }
+    if mode == crate::openvpn::AuthMode::None {
+        return Ok(());
+    }
     let mut usernames = std::collections::BTreeSet::new();
     for user in users {
         let username = user
@@ -5235,20 +5341,41 @@ fn validate_openvpn(settings: &Value, users: &[InboundUserInput]) -> Result<(), 
                 "OpenVPN user {username} needs a valid IPv4 `ip`"
             )));
         }
-        let has_hash = user
-            .credentials
-            .get("password_sha256")
-            .and_then(Value::as_str)
-            .is_some_and(|hash| hash.len() == 64 && hash.chars().all(|ch| ch.is_ascii_hexdigit()));
-        let has_password = user
-            .credentials
-            .get("password")
-            .and_then(Value::as_str)
-            .is_some();
-        if !has_hash && !has_password {
-            return Err(ActionError::bad_request(format!(
-                "OpenVPN user {username} needs password or password_sha256"
-            )));
+        if mode.needs_user_pass() {
+            let has_hash = user
+                .credentials
+                .get("password_sha256")
+                .and_then(Value::as_str)
+                .is_some_and(|hash| {
+                    hash.len() == 64 && hash.chars().all(|ch| ch.is_ascii_hexdigit())
+                });
+            let has_password = user
+                .credentials
+                .get("password")
+                .and_then(Value::as_str)
+                .is_some();
+            if !has_hash && !has_password {
+                return Err(ActionError::bad_request(format!(
+                    "OpenVPN user {username} needs password or password_sha256"
+                )));
+            }
+        }
+        if mode.needs_client_cert() {
+            let has_cert = user
+                .credentials
+                .get("client_cert_pem")
+                .and_then(Value::as_str)
+                .is_some_and(|value| !value.trim().is_empty());
+            let has_key = user
+                .credentials
+                .get("client_key_pem")
+                .and_then(Value::as_str)
+                .is_some_and(|value| !value.trim().is_empty());
+            if !(has_cert && has_key) {
+                return Err(ActionError::bad_request(format!(
+                    "OpenVPN user {username} needs a client certificate"
+                )));
+            }
         }
     }
     Ok(())
@@ -5892,5 +6019,25 @@ fn action_billing_error(error: sheed_billing::BillingError) -> ActionError {
         }
         BillingError::AlreadyRedeemed => ActionError::conflict("voucher already redeemed"),
         other => ActionError::bad_request(format!("voucher rejected: {other}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn openvpn_allocates_the_next_free_address() {
+        let settings = json!({ "server": "10.8.0.0 255.255.255.0" });
+        let used = vec![json!({ "ip": "10.8.0.2" }), json!({ "ip": "10.8.0.3" })];
+        assert_eq!(
+            openvpn_next_ip(&settings, &used),
+            Some("10.8.0.4".to_owned())
+        );
+        assert_eq!(
+            openvpn_next_ip(&json!({ "server": "10.9.0.0 255.255.0.0" }), &[]),
+            None
+        );
     }
 }

@@ -1405,29 +1405,35 @@ async fn openvpn_profile(
         else {
             continue;
         };
-        let Some(user) = inbound
-            .users
-            .iter()
-            .find(|user| user.subscription_id == access.subscription_id && user.enabled)
-        else {
-            continue;
+        let mode = crate::openvpn::AuthMode::from_settings(settings);
+        let (username, password, cert, key) = if mode == crate::openvpn::AuthMode::None {
+            (None, None, None, None)
+        } else {
+            let Some(user) = inbound
+                .users
+                .iter()
+                .find(|user| user.subscription_id == access.subscription_id && user.enabled)
+            else {
+                continue;
+            };
+            let username = user.credentials.get("username").and_then(Value::as_str);
+            let password = user.credentials.get("password").and_then(Value::as_str);
+            let cert = user
+                .credentials
+                .get("client_cert_pem")
+                .and_then(Value::as_str);
+            let key = user
+                .credentials
+                .get("client_key_pem")
+                .and_then(Value::as_str);
+            if mode.needs_user_pass() && (username.is_none() || password.is_none()) {
+                continue;
+            }
+            if mode.needs_client_cert() && (cert.is_none() || key.is_none()) {
+                continue;
+            }
+            (username, password, cert, key)
         };
-        let Some(username) = user.credentials.get("username").and_then(Value::as_str) else {
-            continue;
-        };
-        let password = user
-            .credentials
-            .get("password")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let cert = user
-            .credentials
-            .get("client_cert_pem")
-            .and_then(Value::as_str);
-        let key = user
-            .credentials
-            .get("client_key_pem")
-            .and_then(Value::as_str);
         let Some(address) = inbound.nodes.iter().find_map(|node_id| {
             nodes
                 .iter()
@@ -1444,8 +1450,12 @@ async fn openvpn_profile(
         let dev = settings.get("dev").and_then(Value::as_str).unwrap_or("tun");
         let mut profile = String::new();
         profile.push_str(&format!("# sheed grant {}\n", access.subscription_id));
-        profile.push_str(&format!("# username: {username}\n"));
-        profile.push_str(&format!("# password: {password}\n"));
+        if let Some(username) = username {
+            profile.push_str(&format!("# username: {username}\n"));
+        }
+        if let Some(password) = password {
+            profile.push_str(&format!("# password: {password}\n"));
+        }
         profile.push_str("client\n");
         profile.push_str(&format!("dev {dev}\n"));
         profile.push_str(&format!("proto {proto}\n"));
@@ -1463,7 +1473,9 @@ async fn openvpn_profile(
         if let Some(auth) = settings.get("auth").and_then(Value::as_str) {
             profile.push_str(&format!("auth {auth}\n"));
         }
-        profile.push_str("auth-user-pass\n");
+        if mode.needs_user_pass() {
+            profile.push_str("auth-user-pass\n");
+        }
         if cert.is_none() || key.is_none() {
             // OpenVPN Connect otherwise asks for a client certificate even
             // when the server is configured with `verify-client-cert none`.

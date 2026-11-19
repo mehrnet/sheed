@@ -319,11 +319,23 @@ certificate material:
   "dh": "certs/openvpn/dh.pem",
   "cipher": "AES-256-GCM",
   "auth": "SHA256",
+  "auth_mode": "user_pass",
   "keepalive": "10 60",
   "ccd_netmask": "255.255.255.0",
   "extra": []
 }
 ```
+
+`auth_mode` selects how clients authenticate:
+
+* `user_pass` (default) — `verify-client-cert none` plus the auth helper.
+* `cert` — `verify-client-cert require`; no username/password.
+* `both` — a client certificate plus username/password.
+* `none` — no client authentication. The server's address pool assigns
+  addresses, so per-user routing and accounting cannot identify the client.
+
+When `auth_mode` is absent, `client_cert: true` selects `both` and `false`
+selects `user_pass`, which keeps older inbounds working.
 
 Each user supplies a username, password material, and tunnel IPv4 address:
 
@@ -335,16 +347,16 @@ Each user supplies a username, password material, and tunnel IPv4 address:
 }
 ```
 
-`password_sha256` may be supplied instead of `password`. The node writes
-`state/openvpn-auth.json` and invokes the bundled `sheed-openvpn-auth` helper
-through `auth-user-pass-verify`. CCD files under `state/openvpn-ccd/` assign
-the user's address. Auth/CCD changes do not restart OpenVPN; listener or
+`password_sha256` may be supplied instead of `password`; it is required only
+for `user_pass` and `both`. The node writes `state/openvpn-auth.json` and
+invokes the bundled `sheed-openvpn-auth` helper through
+`auth-user-pass-verify` for those modes. CCD files under `state/openvpn-ccd/`
+assign the user's address. Auth/CCD changes do not restart OpenVPN; listener or
 certificate changes do. The assigned address is used by the kernel source-IP
 mark map.
 
-Client certificates are not issued by the node; this adapter uses
-username/password auth with `verify-client-cert none`. Panel-side client
-config generation is a separate step.
+The node does not issue client certificates; the panel issues them from its
+OpenVPN CA and embeds them in the subscription profile.
 
 ### L2TP
 
