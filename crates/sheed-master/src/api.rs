@@ -1417,7 +1417,11 @@ async fn openvpn_profile(
                 continue;
             };
             let username = user.credentials.get("username").and_then(Value::as_str);
-            let password = user.credentials.get("password").and_then(Value::as_str);
+            let password = if mode.needs_user_pass() {
+                user.credentials.get("password").and_then(Value::as_str)
+            } else {
+                None
+            };
             let cert = user
                 .credentials
                 .get("client_cert_pem")

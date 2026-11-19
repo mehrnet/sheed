@@ -3051,4 +3051,5 @@ async fn openvpn_cert_mode_profile_embeds_a_client_certificate(pool: sqlx::PgPoo
     assert!(!profile.contains("auth-user-pass"), "{profile}");
     assert!(!profile.contains("setenv CLIENT_CERT 0"), "{profile}");
     assert!(profile.contains("username: u1"), "{profile}");
+    assert!(!profile.contains("# password:"), "{profile}");
 }
