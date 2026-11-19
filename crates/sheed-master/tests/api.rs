@@ -2831,7 +2831,8 @@ async fn openvpn_inbounds_get_panel_certificates_and_a_client_profile(pool: sqlx
                 "dev": "tun0",
                 "server": "10.8.0.0 255.255.255.0",
                 "cipher": "AES-256-GCM",
-                "auth": "SHA256"
+                "auth": "SHA256",
+                "client_cert": false
             },
             "node_ids": [NODE_ID],
             "users": [],
@@ -2868,7 +2869,7 @@ async fn openvpn_inbounds_get_panel_certificates_and_a_client_profile(pool: sqlx
             .unwrap()
             .contains("PRIVATE KEY")
     );
-    assert_eq!(detail["settings"]["client_cert"], true);
+    assert_eq!(detail["settings"]["client_cert"], false);
 
     let (status, package) = action(
         &app,
@@ -2913,10 +2914,12 @@ async fn openvpn_inbounds_get_panel_certificates_and_a_client_profile(pool: sqlx
     assert!(profile.contains("data-ciphers AES-256-GCM"), "{profile}");
     assert!(profile.contains("auth SHA256"), "{profile}");
     assert!(profile.contains("<ca>"), "{profile}");
-    assert!(profile.contains("<cert>"), "{profile}");
+    // Without a client certificate the profile must tell OpenVPN Connect not
+    // to look for one in the OS keychain.
+    assert!(profile.contains("setenv CLIENT_CERT 0"), "{profile}");
+    assert!(!profile.contains("<cert>"), "{profile}");
     // OpenVPN only accepts the closing tag on its own line.
     assert!(profile.contains("\n</ca>"), "{profile}");
     assert!(!profile.contains(" </ca>"), "{profile}");
-    assert!(profile.contains("\n</cert>"), "{profile}");
     assert!(profile.contains("username: u1"), "{profile}");
 }

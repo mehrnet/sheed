@@ -740,6 +740,9 @@ REALITY `pbk` is derived from the inbound's private key.
 `?format=openvpn` returns an `.ovpn` profile: the panel CA, the subscription's
 client certificate/key, `remote` pointing at the node address, and
 `auth-user-pass` with the generated username and password in leading comments.
+When the inbound has `client_cert: false` the profile omits the client
+certificate and adds `setenv CLIENT_CERT 0`, which stops OpenVPN Connect from
+prompting for one.
 
 `?format=auto` picks the first renderable format: WireGuard profile, then the
 link list, then an OpenVPN profile. The subscription modal copies all four

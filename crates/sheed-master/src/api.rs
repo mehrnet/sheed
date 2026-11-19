@@ -1464,6 +1464,11 @@ async fn openvpn_profile(
             profile.push_str(&format!("auth {auth}\n"));
         }
         profile.push_str("auth-user-pass\n");
+        if cert.is_none() || key.is_none() {
+            // OpenVPN Connect otherwise asks for a client certificate even
+            // when the server is configured with `verify-client-cert none`.
+            profile.push_str("setenv CLIENT_CERT 0\n");
+        }
         profile.push_str(&format!("<ca>\n{}\n</ca>\n", ca_pem.trim()));
         if let (Some(cert), Some(key)) = (cert, key) {
             profile.push_str(&format!("<cert>\n{}\n</cert>\n", cert.trim()));
