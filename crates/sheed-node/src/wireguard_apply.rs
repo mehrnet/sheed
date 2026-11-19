@@ -343,6 +343,7 @@ impl WireGuardApplier {
             if !sync.success {
                 bail!("wg syncconf failed: {}", sync.detail());
             }
+            self.apply_mtu(config_path)?;
             Ok(ApplyOutcome::Synced)
         } else {
             let up = self.runner.run(&CommandSpec::new(
@@ -352,9 +353,45 @@ impl WireGuardApplier {
             if !up.success {
                 bail!("wg-quick up failed: {}", up.detail());
             }
+            self.apply_mtu(config_path)?;
             Ok(ApplyOutcome::BroughtUp)
         }
     }
+
+    /// `syncconf` does not change the interface MTU, so apply it explicitly.
+    fn apply_mtu(&mut self, config_path: &Path) -> Result<()> {
+        let Ok(text) = fs::read_to_string(config_path) else {
+            return Ok(());
+        };
+        let Some(mtu) = interface_mtu(&text) else {
+            return Ok(());
+        };
+        let mtu = mtu.to_string();
+        let set = self.runner.run(&CommandSpec::new(
+            "ip",
+            [
+                "link",
+                "set",
+                "mtu",
+                mtu.as_str(),
+                "dev",
+                self.interface.as_str(),
+            ],
+        ))?;
+        if !set.success {
+            bail!("setting {} MTU failed: {}", self.interface, set.detail());
+        }
+        Ok(())
+    }
+}
+
+/// Parse `MTU = <n>` from an interface config.
+fn interface_mtu(text: &str) -> Option<u32> {
+    text.lines().map(str::trim).find_map(|line| {
+        line.strip_prefix("MTU")
+            .and_then(|rest| rest.trim_start().strip_prefix('='))
+            .and_then(|value| value.trim().parse().ok())
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -718,5 +755,12 @@ mod tests {
             let path = dir.path().join(name);
             assert!(WireGuardApplier::for_config(&path).is_err(), "{name}");
         }
+    }
+
+    #[test]
+    fn parses_interface_mtu() {
+        assert_eq!(interface_mtu("[Interface]\nMTU = 1280\n"), Some(1280));
+        assert_eq!(interface_mtu("[Interface]\nMTU=1420\n"), Some(1420));
+        assert_eq!(interface_mtu("[Interface]\nAddress = 10.0.0.1/24\n"), None);
     }
 }

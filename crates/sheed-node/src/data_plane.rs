@@ -39,6 +39,8 @@ struct WireGuardInterface {
     private_key: String,
     address: String,
     listen_port: Option<u16>,
+    /// Tunnel MTU. Mobile networks often need 1280 or lower.
+    mtu: Option<u16>,
     dns: Option<String>,
     post_up: Option<String>,
     post_down: Option<String>,
@@ -1783,6 +1785,9 @@ fn render_wireguard_config(node_id: &str, inbound: &InboundSpec, amnezia: bool) 
     out.push_str(&format!("Address = {}\n", settings.interface.address));
     if let Some(port) = settings.interface.listen_port {
         out.push_str(&format!("ListenPort = {port}\n"));
+    }
+    if let Some(mtu) = settings.interface.mtu {
+        out.push_str(&format!("MTU = {mtu}\n"));
     }
     if let Some(dns) = &settings.interface.dns {
         validate_no_newlines("interface.dns", dns)?;

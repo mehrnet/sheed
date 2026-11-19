@@ -1585,8 +1585,20 @@ async fn wireguard_config(
             }
         }
     }
+    // Mobile networks commonly need a smaller MTU than the 1420 default.
+    let mtu = inbounds
+        .iter()
+        .find(|inbound| {
+            matches!(inbound.protocol.as_str(), "wireguard" | "amneziawg")
+                && inbound.enabled
+                && access.inbound_ids.contains(&inbound.id)
+        })
+        .and_then(|inbound| inbound.settings.get("interface"))
+        .and_then(|interface| interface.get("mtu"))
+        .and_then(Value::as_u64)
+        .unwrap_or(1280);
     Ok(format!(
-        "[Interface]\nPrivateKey = {private_key}\nAddress = {}\nDNS = 1.1.1.1\n{extra}\n{}",
+        "[Interface]\nPrivateKey = {private_key}\nAddress = {}\nMTU = {mtu}\nDNS = 1.1.1.1\n{extra}\n{}",
         addresses.join(", "),
         peers.join("\n")
     ))
