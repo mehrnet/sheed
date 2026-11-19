@@ -2757,6 +2757,29 @@ mod tests {
     use serde_json::json;
     use tempfile::tempdir;
 
+    #[test]
+    fn renders_mtu_and_post_up() {
+        let inbound = InboundSpec {
+            id: "01INBOUND000000000000000000".into(),
+            name: "lab".into(),
+            protocol: "amneziawg".into(),
+            enabled: true,
+            settings: json!({
+                "interface": {
+                    "private_key": "private-key",
+                    "address": "10.66.0.1/24",
+                    "mtu": 1280,
+                    "post_up": "nft insert rule ip filter FORWARD iifname \"amneziawg\" accept"
+                }
+            })
+            .to_string(),
+            users: vec![],
+        };
+        let rendered = render_wireguard_config("node", &inbound, true).unwrap();
+        assert!(rendered.contains("MTU = 1280"));
+        assert!(rendered.contains("PostUp = nft insert rule ip filter FORWARD"));
+    }
+
     fn inbound_set(generation: u64) -> InboundSet {
         InboundSet {
             node_id: sheed_id::Id::from(7u128),

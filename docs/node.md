@@ -231,6 +231,16 @@ For WireGuard, the inbound settings JSON is:
 }
 ```
 
+`post_up` and `post_down` run through `awg-quick`, so they are the place for
+host-specific setup such as enabling forwarding. If another firewall sets the
+`FORWARD` policy to `drop` (Docker does), also accept traffic in and out of the
+tunnel interface there, for example:
+
+```text
+nft insert rule ip filter FORWARD iifname "amneziawg" accept
+nft insert rule ip filter FORWARD oifname "amneziawg" ct state established,related accept
+```
+
 Each user's credentials JSON is:
 
 ```json
