@@ -1997,6 +1997,10 @@ struct OpenVpnSettings {
     proto: String,
     dev: String,
     server: String,
+    /// Push a default route through the tunnel.
+    redirect_gateway: bool,
+    /// DNS servers pushed to clients.
+    dns: Vec<String>,
     ca: String,
     cert: String,
     key: String,
@@ -2038,6 +2042,8 @@ impl Default for OpenVpnSettings {
             proto: "udp".into(),
             dev: "tun0".into(),
             server: String::new(),
+            redirect_gateway: true,
+            dns: vec!["1.1.1.1".into()],
             ca: String::new(),
             cert: String::new(),
             key: String::new(),
@@ -2136,6 +2142,15 @@ fn render_openvpn(
     out.push_str(&format!("dev {}\n", settings.dev));
     out.push_str("topology subnet\n");
     out.push_str(&format!("server {}\n", settings.server));
+    if settings.redirect_gateway {
+        out.push_str("push \"redirect-gateway def1 bypass-dhcp\"\n");
+    }
+    for dns in &settings.dns {
+        validate_no_newlines("dns", dns)?;
+        if !dns.trim().is_empty() {
+            out.push_str(&format!("push \"dhcp-option DNS {}\"\n", dns.trim()));
+        }
+    }
     out.push_str(&format!("ca {}\n", openvpn_arg(&settings.ca)?));
     out.push_str(&format!("cert {}\n", openvpn_arg(&settings.cert)?));
     out.push_str(&format!("key {}\n", openvpn_arg(&settings.key)?));
@@ -4235,6 +4250,8 @@ mod tests {
         projection.apply_inbounds(&openvpn_set()).unwrap();
         let config = fs::read_to_string(dir.path().join("state/openvpn.conf")).unwrap();
         assert!(config.contains("server 10.8.0.0 255.255.255.0"));
+        assert!(config.contains("push \"redirect-gateway def1 bypass-dhcp\""));
+        assert!(config.contains("push \"dhcp-option DNS 1.1.1.1\""));
         assert!(config.contains("username-as-common-name"));
         assert!(config.contains("auth-user-pass-verify"));
         assert!(config.contains("client-config-dir"));
