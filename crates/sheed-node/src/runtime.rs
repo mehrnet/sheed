@@ -733,6 +733,16 @@ impl ThrottleSink for LoggingSink {
         self.state.report(now_ms)
     }
 
+    fn metrics_batch(&mut self, now_ms: u64) -> Option<sheed_control::MetricsBatch> {
+        self.executor.as_mut()?.metrics_batch(now_ms)
+    }
+
+    fn metrics_uploaded(&mut self, through_minute: u64) {
+        if let Some(executor) = &mut self.executor {
+            executor.metrics_uploaded(through_minute);
+        }
+    }
+
     fn metrics(&mut self, now_ms: u64) -> Option<NodeMetrics> {
         self.executor.as_mut()?.metrics(now_ms)
     }
