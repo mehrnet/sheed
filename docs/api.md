@@ -724,8 +724,11 @@ returns a WireGuard profile instead:
   across its WireGuard inbounds.
 * One `[Peer]` per granted WireGuard inbound and node that has an address, using
   the server public key derived from the inbound's private key.
-* `404` when the grant has no provisioned WireGuard inbound or no serving node
-  has an address.
+* AmneziaWG inbounds add their `Jc`, `Jmin`, `Jmax`, `S1`, `S2`, and `H1`-`H4`
+  obfuscation parameters to `[Interface]`, so the same URL works for the
+  AmneziaWG client.
+* `404` when the grant has no provisioned WireGuard/AmneziaWG inbound or no
+  serving node has an address.
 
 `?format=links` (or `?format=base64`) returns the base64 list of `vless://`
 links that v2rayNG imports: one link per granted VLESS inbound and serving node.

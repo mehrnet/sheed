@@ -77,14 +77,20 @@ else
 fi
 run git -C "$WORKDIR" checkout --detach "$REV"
 
+# Upstream keeps the module sources in `src/`.
+BUILD_DIR=$WORKDIR
+if [ -f "$WORKDIR/src/Makefile" ]; then
+    BUILD_DIR=$WORKDIR/src
+fi
+
 if command -v dkms >/dev/null 2>&1; then
     echo "Using DKMS"
     if [ "$DRY_RUN" = no ]; then
         # Upstream ships dkms.conf; keep the DKMS name stable across rebuilds.
-        NAME=$(sed -n 's/^PACKAGE_NAME="\(.*\)"/\1/p' "$WORKDIR/dkms.conf" 2>/dev/null | head -1)
-        VERSION=$(sed -n 's/^PACKAGE_VERSION="\(.*\)"/\1/p' "$WORKDIR/dkms.conf" 2>/dev/null | head -1)
-        [ -n "$NAME" ] || fail "no PACKAGE_NAME in $WORKDIR/dkms.conf"
-        [ -n "$VERSION" ] || fail "no PACKAGE_VERSION in $WORKDIR/dkms.conf"
+        NAME=$(sed -n 's/^PACKAGE_NAME="\(.*\)"/\1/p' "$BUILD_DIR/dkms.conf" 2>/dev/null | head -1)
+        VERSION=$(sed -n 's/^PACKAGE_VERSION="\(.*\)"/\1/p' "$BUILD_DIR/dkms.conf" 2>/dev/null | head -1)
+        [ -n "$NAME" ] || fail "no PACKAGE_NAME in $BUILD_DIR/dkms.conf"
+        [ -n "$VERSION" ] || fail "no PACKAGE_VERSION in $BUILD_DIR/dkms.conf"
         dkms remove -m "$NAME" -v "$VERSION" --all >/dev/null 2>&1 || true
         dkms install -m "$NAME" -v "$VERSION" --force
     else
@@ -92,8 +98,8 @@ if command -v dkms >/dev/null 2>&1; then
     fi
 else
     echo "DKMS not found; building directly against $KERNEL"
-    run make -C "$HEADERS" M="$WORKDIR" modules
-    run make -C "$HEADERS" M="$WORKDIR" modules_install
+    run make -C "$HEADERS" M="$BUILD_DIR" modules
+    run make -C "$HEADERS" M="$BUILD_DIR" modules_install
     run depmod -a "$KERNEL"
 fi
 

@@ -152,7 +152,8 @@ builds to the GitHub release.
 - The host must provide the `wireguard` kernel module. AmneziaWG requires the
   out-of-tree `amneziawg` module, which is not in standard Debian/Ubuntu
   repositories. Install it with `scripts/install-amneziawg-module.sh --rev
-  <commit>`, which uses DKMS when available and otherwise builds directly
-  against the running kernel; branches are refused so the build is reproducible.
+  <commit>`, which uses DKMS when available and otherwise builds the module from
+  the repository's `src/` tree directly against the running kernel; branches are
+  refused so the build is reproducible.
 - L2TP/IPsec and IKEv2 still require their host kernel modules and cannot be
   made userspace-portable.

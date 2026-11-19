@@ -1491,7 +1491,7 @@ async fn wireguard_config(
     let mut addresses = Vec::new();
     let mut peers = Vec::new();
     for inbound in inbounds.iter().filter(|inbound| {
-        inbound.protocol == "wireguard"
+        matches!(inbound.protocol.as_str(), "wireguard" | "amneziawg")
             && inbound.enabled
             && access.inbound_ids.contains(&inbound.id)
     }) {
@@ -1553,8 +1553,40 @@ async fn wireguard_config(
             "no node with an advertised address serves this grant",
         ));
     }
+    // AmneziaWG clients need the same obfuscation parameters as the server.
+    let mut extra = String::new();
+    if let Some(interface) = inbounds
+        .iter()
+        .find(|inbound| {
+            inbound.protocol == "amneziawg"
+                && inbound.enabled
+                && access.inbound_ids.contains(&inbound.id)
+        })
+        .and_then(|inbound| inbound.settings.get("interface"))
+        .and_then(Value::as_object)
+    {
+        for (key, label) in [
+            ("jc", "Jc"),
+            ("jmin", "Jmin"),
+            ("jmax", "Jmax"),
+            ("s1", "S1"),
+            ("s2", "S2"),
+            ("h1", "H1"),
+            ("h2", "H2"),
+            ("h3", "H3"),
+            ("h4", "H4"),
+        ] {
+            if let Some(value) = interface.get(key) {
+                match value {
+                    Value::Number(number) => extra.push_str(&format!("{label} = {number}\n")),
+                    Value::String(text) => extra.push_str(&format!("{label} = {text}\n")),
+                    _ => {}
+                }
+            }
+        }
+    }
     Ok(format!(
-        "[Interface]\nPrivateKey = {private_key}\nAddress = {}\nDNS = 1.1.1.1\n\n{}",
+        "[Interface]\nPrivateKey = {private_key}\nAddress = {}\nDNS = 1.1.1.1\n{extra}\n{}",
         addresses.join(", "),
         peers.join("\n")
     ))
