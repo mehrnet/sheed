@@ -2829,7 +2829,9 @@ async fn openvpn_inbounds_get_panel_certificates_and_a_client_profile(pool: sqlx
                 "port": 1194,
                 "proto": "udp",
                 "dev": "tun0",
-                "server": "10.8.0.0 255.255.255.0"
+                "server": "10.8.0.0 255.255.255.0",
+                "cipher": "AES-256-GCM",
+                "auth": "SHA256"
             },
             "node_ids": [NODE_ID],
             "users": [],
@@ -2908,7 +2910,13 @@ async fn openvpn_inbounds_get_panel_certificates_and_a_client_profile(pool: sqlx
     let profile = body_text(response).await;
     assert!(profile.contains("remote vpn.test 1194"), "{profile}");
     assert!(profile.contains("auth-user-pass"), "{profile}");
+    assert!(profile.contains("data-ciphers AES-256-GCM"), "{profile}");
+    assert!(profile.contains("auth SHA256"), "{profile}");
     assert!(profile.contains("<ca>"), "{profile}");
     assert!(profile.contains("<cert>"), "{profile}");
+    // OpenVPN only accepts the closing tag on its own line.
+    assert!(profile.contains("\n</ca>"), "{profile}");
+    assert!(!profile.contains(" </ca>"), "{profile}");
+    assert!(profile.contains("\n</cert>"), "{profile}");
     assert!(profile.contains("username: u1"), "{profile}");
 }

@@ -1455,11 +1455,19 @@ async fn openvpn_profile(
         profile.push_str("persist-key\n");
         profile.push_str("persist-tun\n");
         profile.push_str("remote-cert-tls server\n");
+        // Match the server so negotiation cannot fall back to a different
+        // cipher or digest.
+        if let Some(cipher) = settings.get("cipher").and_then(Value::as_str) {
+            profile.push_str(&format!("data-ciphers {cipher}\n"));
+        }
+        if let Some(auth) = settings.get("auth").and_then(Value::as_str) {
+            profile.push_str(&format!("auth {auth}\n"));
+        }
         profile.push_str("auth-user-pass\n");
-        profile.push_str(&format!("<ca>\n{} </ca>\n", ca_pem.trim()));
+        profile.push_str(&format!("<ca>\n{}\n</ca>\n", ca_pem.trim()));
         if let (Some(cert), Some(key)) = (cert, key) {
-            profile.push_str(&format!("<cert>\n{} </cert>\n", cert.trim()));
-            profile.push_str(&format!("<key>\n{} </key>\n", key.trim()));
+            profile.push_str(&format!("<cert>\n{}\n</cert>\n", cert.trim()));
+            profile.push_str(&format!("<key>\n{}\n</key>\n", key.trim()));
         }
         return Ok(profile);
     }

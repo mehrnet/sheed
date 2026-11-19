@@ -100,6 +100,16 @@ impl GeneratedCa {
         } else {
             ExtendedKeyUsagePurpose::ClientAuth
         });
+        // OpenVPN's `remote-cert-tls` rejects certificates without a keyUsage
+        // extension, even when extendedKeyUsage is present.
+        params.key_usages = if server {
+            vec![
+                KeyUsagePurpose::DigitalSignature,
+                KeyUsagePurpose::KeyEncipherment,
+            ]
+        } else {
+            vec![KeyUsagePurpose::DigitalSignature]
+        };
         self.issue(params)
     }
 
