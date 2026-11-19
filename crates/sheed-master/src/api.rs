@@ -1405,6 +1405,10 @@ async fn openvpn_profile(
         else {
             continue;
         };
+        let tls_crypt = settings
+            .get("tls_crypt_key")
+            .and_then(Value::as_str)
+            .filter(|value| !value.trim().is_empty());
         let mode = crate::openvpn::AuthMode::from_settings(settings);
         let (username, password, cert, key) = if mode == crate::openvpn::AuthMode::None {
             (None, None, None, None)
@@ -1451,7 +1455,12 @@ async fn openvpn_profile(
             .get("proto")
             .and_then(Value::as_str)
             .unwrap_or("udp");
-        let dev = settings.get("dev").and_then(Value::as_str).unwrap_or("tun");
+        // The client does not need to match the server's device name, and
+        // `tun` is the portable choice across desktop and mobile clients.
+        let dev = settings
+            .get("client_dev")
+            .and_then(Value::as_str)
+            .unwrap_or("tun");
         let mut profile = String::new();
         profile.push_str(&format!("# sheed grant {}\n", access.subscription_id));
         if let Some(username) = username {
@@ -1468,7 +1477,14 @@ async fn openvpn_profile(
         profile.push_str("nobind\n");
         profile.push_str("persist-key\n");
         profile.push_str("persist-tun\n");
+        if proto.eq_ignore_ascii_case("udp") {
+            profile.push_str("explicit-exit-notify\n");
+        }
         profile.push_str("remote-cert-tls server\n");
+        profile.push_str(&format!(
+            "verify-x509-name \"{}\" name\n",
+            inbound.name.replace('"', "")
+        ));
         // Match the server so negotiation cannot fall back to a different
         // cipher or digest.
         if let Some(cipher) = settings.get("cipher").and_then(Value::as_str) {
@@ -1489,6 +1505,12 @@ async fn openvpn_profile(
         if let (Some(cert), Some(key)) = (cert, key) {
             profile.push_str(&format!("<cert>\n{}\n</cert>\n", cert.trim()));
             profile.push_str(&format!("<key>\n{}\n</key>\n", key.trim()));
+        }
+        if let Some(tls_crypt) = tls_crypt {
+            profile.push_str(&format!(
+                "<tls-crypt>\n{}\n</tls-crypt>\n",
+                tls_crypt.trim()
+            ));
         }
         return Ok(profile);
     }

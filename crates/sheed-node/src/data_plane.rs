@@ -2004,6 +2004,10 @@ struct OpenVpnSettings {
     ca_pem: Option<String>,
     cert_pem: Option<String>,
     key_pem: Option<String>,
+    /// OpenVPN `tls-crypt` static key issued by the panel.
+    tls_crypt_key: Option<String>,
+    /// Path to the materialized `tls-crypt` key.
+    tls_crypt: Option<String>,
     /// Require a client certificate (panel-issued).
     client_cert: bool,
     /// How clients authenticate. When absent, `client_cert` selects `both`
@@ -2040,6 +2044,8 @@ impl Default for OpenVpnSettings {
             ca_pem: None,
             cert_pem: None,
             key_pem: None,
+            tls_crypt_key: None,
+            tls_crypt: None,
             client_cert: false,
             auth_mode: None,
             dh: None,
@@ -2068,10 +2074,11 @@ fn materialize_openvpn_pems(inbound: &InboundSpec, config_path: &Path) -> Result
         return Ok(inbound.clone());
     };
     let mut changed = false;
-    for (field, file) in [
-        ("ca_pem", "openvpn-ca.crt"),
-        ("cert_pem", "openvpn-server.crt"),
-        ("key_pem", "openvpn-server.key"),
+    for (field, target, file) in [
+        ("ca_pem", "ca", "openvpn-ca.crt"),
+        ("cert_pem", "cert", "openvpn-server.crt"),
+        ("key_pem", "key", "openvpn-server.key"),
+        ("tls_crypt_key", "tls_crypt", "openvpn-tls-crypt.key"),
     ] {
         let Some(pem) = object
             .get(field)
@@ -2084,7 +2091,7 @@ fn materialize_openvpn_pems(inbound: &InboundSpec, config_path: &Path) -> Result
         let path = config_path.with_file_name(file);
         write_atomic(&path, pem.as_bytes(), true)?;
         object.insert(
-            field.trim_end_matches("_pem").into(),
+            target.into(),
             serde_json::Value::String(path.display().to_string()),
         );
         changed = true;
@@ -2141,6 +2148,9 @@ fn render_openvpn(
     }
     out.push_str(&format!("keepalive {}\n", settings.keepalive));
     out.push_str("persist-key\npersist-tun\n");
+    if let Some(tls_crypt) = &settings.tls_crypt {
+        out.push_str(&format!("tls-crypt {}\n", openvpn_arg(tls_crypt)?));
+    }
     out.push_str("script-security 2\n");
     let mode = settings.auth_mode();
     if mode.needs_client_cert() && !settings.client_cert {
@@ -4298,6 +4308,7 @@ mod tests {
             "ca_pem": "-----BEGIN CERTIFICATE-----\nCA\n-----END CERTIFICATE-----",
             "cert_pem": "-----BEGIN CERTIFICATE-----\nSERVER\n-----END CERTIFICATE-----",
             "key_pem": "-----BEGIN PRIVATE KEY-----\nKEY\n-----END PRIVATE KEY-----",
+            "tls_crypt_key": "-----BEGIN OpenVPN Static key V1-----\n00112233445566778899aabbccddeeff\n-----END OpenVPN Static key V1-----",
             "client_cert": true
         })
         .to_string();
@@ -4307,10 +4318,12 @@ mod tests {
         let config = fs::read_to_string(state.join("openvpn.conf")).unwrap();
         assert!(config.contains("verify-client-cert require"), "{config}");
         assert!(!config.contains("username-as-common-name"), "{config}");
+        assert!(config.contains("tls-crypt"), "{config}");
         assert!(config.contains("openvpn-ca.crt"), "{config}");
         assert!(state.join("openvpn-ca.crt").exists());
         assert!(state.join("openvpn-server.crt").exists());
         assert!(state.join("openvpn-server.key").exists());
+        assert!(state.join("openvpn-tls-crypt.key").exists());
     }
 
     #[test]

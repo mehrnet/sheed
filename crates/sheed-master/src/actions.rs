@@ -5131,6 +5131,16 @@ fn ensure_openvpn_certificates(
         object.entry("client_cert").or_insert(json!(true));
     }
     if object
+        .get("tls_crypt_key")
+        .and_then(Value::as_str)
+        .is_none_or(|value| value.trim().is_empty())
+    {
+        object.insert(
+            "tls_crypt_key".into(),
+            json!(crate::openvpn::generate_tls_crypt_key()),
+        );
+    }
+    if object
         .get("ca_pem")
         .and_then(Value::as_str)
         .is_some_and(|value| !value.trim().is_empty())

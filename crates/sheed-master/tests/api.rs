@@ -2921,6 +2921,13 @@ async fn openvpn_inbounds_get_panel_certificates_and_a_client_profile(pool: sqlx
     // OpenVPN only accepts the closing tag on its own line.
     assert!(profile.contains("\n</ca>"), "{profile}");
     assert!(!profile.contains(" </ca>"), "{profile}");
+    assert!(profile.contains("<tls-crypt>"), "{profile}");
+    assert!(profile.contains("</tls-crypt>"), "{profile}");
+    assert!(profile.contains("dev tun\n"), "{profile}");
+    assert!(
+        profile.contains("verify-x509-name \"ovpn\" name"),
+        "{profile}"
+    );
     assert!(profile.contains("username: u1"), "{profile}");
 }
 
@@ -3050,6 +3057,13 @@ async fn openvpn_cert_mode_profile_embeds_a_client_certificate(pool: sqlx::PgPoo
     assert!(profile.contains("\n</key>"), "{profile}");
     assert!(!profile.contains("auth-user-pass"), "{profile}");
     assert!(!profile.contains("setenv CLIENT_CERT 0"), "{profile}");
+    assert!(profile.contains("<tls-crypt>"), "{profile}");
+    assert!(profile.contains("</tls-crypt>"), "{profile}");
+    assert!(profile.contains("dev tun\n"), "{profile}");
+    assert!(
+        profile.contains("verify-x509-name \"ovpn-cert\" name"),
+        "{profile}"
+    );
     assert!(profile.contains("username: u1"), "{profile}");
     assert!(!profile.contains("# password:"), "{profile}");
 }

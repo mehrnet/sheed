@@ -56,6 +56,27 @@ impl AuthMode {
     }
 }
 
+/// Generate an OpenVPN `tls-crypt` static key (2048 bits).
+///
+/// The key is shared by the server and every client of the inbound and hides
+/// the control channel from protocol fingerprinting.
+pub fn generate_tls_crypt_key() -> String {
+    use rand::RngCore;
+    let mut key = [0u8; 256];
+    rand::rngs::OsRng.fill_bytes(&mut key);
+    let mut out = String::from(
+        "#\n# 2048 bit OpenVPN static key\n#\n-----BEGIN OpenVPN Static key V1-----\n",
+    );
+    for line in key.chunks(16) {
+        for byte in line {
+            out.push_str(&format!("{byte:02x}"));
+        }
+        out.push('\n');
+    }
+    out.push_str("-----END OpenVPN Static key V1-----\n");
+    out
+}
+
 pub struct OpenVpnCa {
     ca: GeneratedCa,
 }
@@ -162,5 +183,18 @@ mod tests {
         assert!(!AuthMode::Cert.needs_user_pass());
         assert!(!AuthMode::None.needs_user_pass());
         assert!(!AuthMode::None.needs_client_cert());
+    }
+
+    #[test]
+    fn generates_a_valid_tls_crypt_key() {
+        let key = generate_tls_crypt_key();
+        assert!(key.starts_with("#\n# 2048 bit OpenVPN static key\n#\n"));
+        assert!(key.contains("-----BEGIN OpenVPN Static key V1-----"));
+        assert!(key.contains("-----END OpenVPN Static key V1-----"));
+        let lines = key
+            .lines()
+            .filter(|line| line.len() == 32 && line.chars().all(|ch| ch.is_ascii_hexdigit()))
+            .count();
+        assert_eq!(lines, 16);
     }
 }
