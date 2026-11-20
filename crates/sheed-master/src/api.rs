@@ -1617,12 +1617,17 @@ async fn subscription_grant(
             .and_then(|persisted| persisted.subscription.package(id))
     };
 
-    // A subscription can hold several packages (for example economy and VIP)
-    // with completely different quotas and configs. Group grants by package so
-    // each package gets one card, one unified quota ring, and its own set of
-    // profiles/links.
+    // A grant URL is scoped to the grant's package. A subscription can hold
+    // several packages (for example economy and VIP), each with its own URL,
+    // quota ring, and set of profiles/links. Grants of the same package are
+    // grouped so a package with multiple top-ups still shows one card.
+    let current_package_id = grant.package_id.clone();
     let mut groups: Vec<(String, Vec<&sheed_store::PackageGrant>)> = Vec::new();
-    for grant in access.grants.iter().filter(|grant| !grant.revoked) {
+    for grant in access
+        .grants
+        .iter()
+        .filter(|grant| !grant.revoked && grant.package_id == current_package_id)
+    {
         if let Some((_, grants)) = groups
             .iter_mut()
             .find(|(package_id, _)| package_id == &grant.package_id)

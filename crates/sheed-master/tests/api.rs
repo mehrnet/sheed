@@ -3538,6 +3538,7 @@ async fn subscription_json_scopes_profiles_and_links_to_each_package(pool: sqlx:
     .await;
     assert_eq!(status, StatusCode::OK, "{vip_grant}");
     let vip_grant_id = vip_grant["grant"]["grant_id"].as_str().unwrap().to_owned();
+    let vip_url = vip_grant["subscription_url"].as_str().unwrap().to_owned();
 
     for (inbound_id, outbound_id) in [
         (economy_inbound_id.clone(), economy_outbound_id.clone()),
@@ -3574,17 +3575,33 @@ async fn subscription_json_scopes_profiles_and_links_to_each_package(pool: sqlx:
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    let view: serde_json::Value = serde_json::from_str(&body_text(response).await).unwrap();
-    let packages = view["packages"].as_array().unwrap();
-    assert_eq!(packages.len(), 2, "{view}");
-    let economy = packages
-        .iter()
-        .find(|package| package["name"] == "Economy")
+    let economy_view: serde_json::Value = serde_json::from_str(&body_text(response).await).unwrap();
+    let economy_packages = economy_view["packages"].as_array().unwrap();
+    assert_eq!(economy_packages.len(), 1, "{economy_view}");
+    let economy = &economy_packages[0];
+    assert_eq!(economy["name"], "Economy");
+
+    let vip_path = vip_url
+        .splitn(4, '/')
+        .nth(3)
+        .unwrap_or_default()
+        .trim_start_matches('/');
+    let vip_base = format!("/{vip_path}");
+    let response = app
+        .clone()
+        .oneshot(
+            request("GET", &format!("{vip_base}?format=json"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
         .unwrap();
-    let vip = packages
-        .iter()
-        .find(|package| package["name"] == "VIP")
-        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let vip_view: serde_json::Value = serde_json::from_str(&body_text(response).await).unwrap();
+    let vip_packages = vip_view["packages"].as_array().unwrap();
+    assert_eq!(vip_packages.len(), 1, "{vip_view}");
+    let vip = &vip_packages[0];
+    assert_eq!(vip["name"], "VIP");
 
     assert_eq!(economy["total_bytes"].as_u64(), Some(5 * 1_073_741_824));
     assert_eq!(vip["total_bytes"].as_u64(), Some(50 * 1_073_741_824));
@@ -3656,7 +3673,7 @@ async fn subscription_json_scopes_profiles_and_links_to_each_package(pool: sqlx:
     assert!(!decoded.contains("vip"), "{decoded}");
 
     let vip_links = format!(
-        "{base}?format=links&package={}",
+        "{vip_base}?format=links&package={}",
         vip["package_id"].as_str().unwrap()
     );
     let response = app
