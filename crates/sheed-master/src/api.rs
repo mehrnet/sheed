@@ -1325,12 +1325,13 @@ async fn subscription_grant(
                 "protocol": outbound.protocol,
                 "display_name": outbound.settings.get("display_name"),
                 "country": outbound.settings.get("country"),
+                "country_name": outbound.settings.get("country_name"),
             })
         })
         .collect::<Vec<_>>();
     // Group the subscription's reachable inbounds/nodes by their exit
-    // outbound. This is the end-user view: a named location with one or more
-    // protocol/entry options, not the inbound/outbound plumbing.
+    // outbound and then by endpoint. This is the end-user view: one file per
+    // endpoint, labeled by the exit country/name.
     let mut profile_map: std::collections::BTreeMap<String, serde_json::Map<String, Value>> =
         std::collections::BTreeMap::new();
     for inbound in &inbounds {
@@ -1380,10 +1381,14 @@ async fn subscription_grant(
                     "country".into(),
                     outbound.get("country").cloned().unwrap_or(Value::Null),
                 );
-                profile.insert("options".into(), serde_json::json!([]));
+                profile.insert(
+                    "country_name".into(),
+                    outbound.get("country_name").cloned().unwrap_or(Value::Null),
+                );
+                profile.insert("endpoints".into(), serde_json::json!([]));
                 profile
             });
-        let Some(options) = entry.get_mut("options").and_then(Value::as_array_mut) else {
+        let Some(endpoints) = entry.get_mut("endpoints").and_then(Value::as_array_mut) else {
             continue;
         };
         let nodes = inbound
@@ -1398,18 +1403,33 @@ async fn subscription_grant(
             let Some(address) = node.get("address").and_then(Value::as_str) else {
                 continue;
             };
+            let position = endpoints.iter().position(|endpoint| {
+                endpoint.get("node_id").and_then(Value::as_str) == Some(node_id)
+            });
+            let endpoint = match position {
+                Some(index) => &mut endpoints[index],
+                None => {
+                    endpoints.push(serde_json::json!({
+                        "node_id": node_id,
+                        "address": address,
+                        "options": [],
+                    }));
+                    endpoints.last_mut().expect("endpoint was just pushed")
+                }
+            };
+            let Some(options) = endpoint.get_mut("options").and_then(Value::as_array_mut) else {
+                continue;
+            };
+            let url = format!("?format={format}&inbound={inbound_id}&node={node_id}");
             if options.iter().any(|option| {
-                option.get("inbound_id").and_then(Value::as_str) == Some(inbound_id)
-                    && option.get("node_id").and_then(Value::as_str) == Some(node_id)
+                option.get("protocol").and_then(Value::as_str) == Some(protocol)
+                    && option.get("url").and_then(Value::as_str) == Some(url.as_str())
             }) {
                 continue;
             }
             options.push(serde_json::json!({
                 "protocol": protocol,
-                "inbound_id": inbound_id,
-                "node_id": node_id,
-                "address": address,
-                "url": format!("?format={format}&inbound={inbound_id}&node={node_id}"),
+                "url": url,
             }));
         }
     }
@@ -1417,9 +1437,9 @@ async fn subscription_grant(
         .into_values()
         .filter(|profile| {
             profile
-                .get("options")
+                .get("endpoints")
                 .and_then(Value::as_array)
-                .is_some_and(|options| !options.is_empty())
+                .is_some_and(|endpoints| !endpoints.is_empty())
         })
         .map(Value::Object)
         .collect::<Vec<_>>();

@@ -3142,7 +3142,8 @@ async fn subscription_url_serves_a_page_and_json(pool: sqlx::PgPool) {
             "protocol": "direct",
             "settings": {
                 "display_name": "Germany · Frankfurt",
-                "country": "DE"
+                "country": "DE",
+                "country_name": "Germany"
             },
             "node_ids": [NODE_ID],
             "enabled": true
@@ -3213,12 +3214,16 @@ async fn subscription_url_serves_a_page_and_json(pool: sqlx::PgPool) {
         Some(10 * 1_073_741_824)
     );
     assert_eq!(view["packages"][0]["name"], "Test package");
-    assert_eq!(view["profiles"][0]["options"][0]["address"], "vpn.test");
     assert_eq!(view["profiles"][0]["display_name"], "Germany · Frankfurt");
     assert_eq!(view["profiles"][0]["country"], "DE");
-    assert_eq!(view["profiles"][0]["options"][0]["protocol"], "wireguard");
+    assert_eq!(view["profiles"][0]["country_name"], "Germany");
+    assert_eq!(view["profiles"][0]["endpoints"][0]["address"], "vpn.test");
+    assert_eq!(
+        view["profiles"][0]["endpoints"][0]["options"][0]["protocol"],
+        "wireguard"
+    );
     assert!(
-        view["profiles"][0]["options"][0]["url"]
+        view["profiles"][0]["endpoints"][0]["options"][0]["url"]
             .as_str()
             .unwrap()
             .contains("format=wireguard")

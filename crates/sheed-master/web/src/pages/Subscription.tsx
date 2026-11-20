@@ -1,9 +1,8 @@
 // Public subscription page.
 //
-// The page is intentionally about the end user's view: packages, quota, and
-// named exit profiles. Inbound/outbound plumbing stays in the panel; a profile
-// is labeled by its exit location (name/country) and exposes the protocols and
-// endpoints available for it.
+// End users see packages, a quota ring, and named exit endpoints. Each
+// endpoint is its own config file; the inbound/outbound plumbing stays in the
+// panel.
 import {
   createEffect,
   createResource,
@@ -15,6 +14,7 @@ import {
 } from "solid-js";
 import qrcode from "qrcode-generator";
 import type {
+  SubscriptionEndpoint,
   SubscriptionPackageView,
   SubscriptionProfile,
   SubscriptionProfileOption,
@@ -29,10 +29,14 @@ type Viewer =
   | { kind: "url" }
   | { kind: "profile"; label: string; url: string; filename: string };
 
-interface ProtocolGroup {
-  protocol: string;
-  options: SubscriptionProfileOption[];
+interface EndpointCard {
+  profile: SubscriptionProfile;
+  endpoint: SubscriptionEndpoint;
+  index: number;
+  base: string;
 }
+
+const SUPERSCRIPTS = "⁰¹²³⁴⁵⁶⁷⁸⁹";
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
@@ -93,6 +97,48 @@ function countryFlag(code: string | null): string {
   );
 }
 
+function superscript(value: number): string {
+  return String(value)
+    .split("")
+    .map((digit) => SUPERSCRIPTS[Number(digit)] ?? digit)
+    .join("");
+}
+
+function slug(value: string): string {
+  return (
+    value
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "profile"
+  );
+}
+
+function profileBase(profile: SubscriptionProfile): string {
+  return (
+    profile.country_name ??
+    profile.display_name?.split("·")[0]?.trim() ??
+    profile.name
+  ).trim();
+}
+
+function profileDetail(profile: SubscriptionProfile): string {
+  const display = profile.display_name;
+  if (!display) return "";
+  const parts = display.split("·");
+  return parts.length > 1 ? parts.slice(1).join("·").trim() : "";
+}
+
+function configFilename(
+  profile: SubscriptionProfile,
+  index: number,
+  option: SubscriptionProfileOption,
+): string {
+  const openvpn = option.protocol === "openvpn";
+  const kind = openvpn ? "openvpn" : "wireguard";
+  const ext = openvpn ? "ovpn" : "conf";
+  return `${slug(profileBase(profile))}-${index}-${kind}.${ext}`;
+}
+
 function downloadText(text: string, filename: string) {
   const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
   const url = URL.createObjectURL(blob);
@@ -101,19 +147,6 @@ function downloadText(text: string, filename: string) {
   anchor.download = filename;
   anchor.click();
   URL.revokeObjectURL(url);
-}
-
-function groupOptions(options: SubscriptionProfileOption[]): ProtocolGroup[] {
-  const groups = new Map<string, SubscriptionProfileOption[]>();
-  for (const option of options) {
-    const list = groups.get(option.protocol) ?? [];
-    list.push(option);
-    groups.set(option.protocol, list);
-  }
-  return [...groups.entries()].map(([protocol, options]) => ({
-    protocol,
-    options,
-  }));
 }
 
 export function SubscriptionPage(props: { grantId: string; token: string }) {
@@ -136,33 +169,19 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
   const [configError, setConfigError] = createSignal<string | null>(null);
   const [qrSvg, setQrSvg] = createSignal<string | null>(null);
   const [qrError, setQrError] = createSignal<string | null>(null);
-  const [endpointChoice, setEndpointChoice] = createSignal<Record<string, string>>(
-    {},
-  );
 
-  const choiceKey = (profile: SubscriptionProfile, group: ProtocolGroup) =>
-    `${profile.id}:${group.protocol}`;
-
-  const selectedOption = (
-    profile: SubscriptionProfile,
-    group: ProtocolGroup,
-  ): SubscriptionProfileOption => {
-    const selected = endpointChoice()[choiceKey(profile, group)];
-    return (
-      group.options.find((option) => option.node_id === selected) ??
-      group.options[0]
-    );
-  };
-
-  const chooseEndpoint = (
-    profile: SubscriptionProfile,
-    group: ProtocolGroup,
-    nodeId: string,
-  ) => {
-    setEndpointChoice((current) => ({
-      ...current,
-      [choiceKey(profile, group)]: nodeId,
-    }));
+  const endpointCards = (): EndpointCard[] => {
+    const counters = new Map<string, number>();
+    const cards: EndpointCard[] = [];
+    for (const profile of data()?.profiles ?? []) {
+      const base = profileBase(profile);
+      for (const endpoint of profile.endpoints) {
+        const index = (counters.get(base) ?? 0) + 1;
+        counters.set(base, index);
+        cards.push({ profile, endpoint, index, base });
+      }
+    }
+    return cards;
   };
 
   const viewerTitle = () => {
@@ -176,45 +195,7 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
     return current?.kind === "profile" ? current.filename : "sheed.conf";
   };
 
-  async function openViewer(
-    kind: "url" | "profile",
-    profile?: SubscriptionProfile,
-    group?: ProtocolGroup,
-  ) {
-    const view = data();
-    if (!view) return;
-    setConfig(null);
-    setConfigError(null);
-    setQrSvg(null);
-    setQrError(null);
-    let text: string;
-    if (kind === "url") {
-      setViewer({ kind: "url" });
-      text = `${window.location.origin}${view.subscription_url}`;
-    } else if (profile && group) {
-      const option = selectedOption(profile, group);
-      setViewer({
-        kind: "profile",
-        label: `${profile.display_name ?? profile.name} · ${protocolLabel(group.protocol)}`,
-        url: option.url,
-        filename: group.protocol === "openvpn" ? "sheed.ovpn" : "sheed.conf",
-      });
-      setConfigLoading(true);
-      try {
-        const response = await fetch(option.url);
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        text = await response.text();
-        setConfig(text);
-      } catch (error) {
-        setConfigError(error instanceof Error ? error.message : String(error));
-        setConfigLoading(false);
-        return;
-      } finally {
-        setConfigLoading(false);
-      }
-    } else {
-      return;
-    }
+  function makeQr(text: string) {
     try {
       const qr = qrcode(0, "L");
       qr.addData(text);
@@ -227,6 +208,48 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
     }
   }
 
+  async function openProfile(
+    card: EndpointCard,
+    option: SubscriptionProfileOption,
+  ) {
+    setViewer({
+      kind: "profile",
+      label: `${card.base}${superscript(card.index)} · ${protocolLabel(option.protocol)}`,
+      url: option.url,
+      filename: configFilename(card.profile, card.index, option),
+    });
+    setConfig(null);
+    setConfigError(null);
+    setQrSvg(null);
+    setQrError(null);
+    setConfigLoading(true);
+    let text: string;
+    try {
+      const response = await fetch(option.url);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      text = await response.text();
+      setConfig(text);
+    } catch (error) {
+      setConfigError(error instanceof Error ? error.message : String(error));
+      setConfigLoading(false);
+      return;
+    } finally {
+      setConfigLoading(false);
+    }
+    makeQr(text);
+  }
+
+  function openUrl() {
+    const view = data();
+    if (!view) return;
+    setViewer({ kind: "url" });
+    setConfig(null);
+    setConfigError(null);
+    setQrSvg(null);
+    setQrError(null);
+    makeQr(`${window.location.origin}${view.subscription_url}`);
+  }
+
   createEffect(() => {
     if (!viewer()) return;
     const onKey = (event: KeyboardEvent) => {
@@ -236,14 +259,15 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
     onCleanup(() => window.removeEventListener("keydown", onKey));
   });
 
-  const quotaPercent = () => {
+  const remainingPercent = () => {
     const quota = data()?.quota;
-    if (!quota || quota.total_bytes <= 0) return 0;
+    if (!quota || quota.total_bytes <= 0) return 100;
     return Math.min(
       100,
-      Math.max(0, (quota.used_bytes / quota.total_bytes) * 100),
+      Math.max(0, (quota.remaining_bytes / quota.total_bytes) * 100),
     );
   };
+  const ringCircumference = 2 * Math.PI * 52;
 
   const copyUrl = () => {
     const view = data();
@@ -301,22 +325,45 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
                 </div>
               </div>
               <div class="sub-quota">
-                <p class="sub-eyebrow">Remaining</p>
-                <p class="sub-quota-value">
-                  {view().quota.total_bytes > 0
-                    ? formatBytes(view().quota.remaining_bytes)
-                    : "Unlimited"}
-                </p>
-                <Show when={view().quota.total_bytes > 0}>
-                  <div
-                    class="sub-bar"
-                    role="progressbar"
-                    aria-valuenow={quotaPercent()}
-                    aria-valuemin={0}
-                    aria-valuemax={100}
+                <div class="quota-ring-wrap">
+                  <svg
+                    class="quota-ring"
+                    viewBox="0 0 120 120"
+                    role="img"
+                    aria-label="Remaining quota"
                   >
-                    <span style={{ width: `${quotaPercent()}%` }} />
+                    <defs>
+                      <linearGradient
+                        id="quota-gradient"
+                        x1="0%"
+                        y1="0%"
+                        x2="100%"
+                        y2="100%"
+                      >
+                        <stop offset="0%" stop-color="#4f46e5" />
+                        <stop offset="100%" stop-color="#e879f9" />
+                      </linearGradient>
+                    </defs>
+                    <circle class="quota-ring-track" cx="60" cy="60" r="52" />
+                    <circle
+                      class="quota-ring-value"
+                      cx="60"
+                      cy="60"
+                      r="52"
+                      stroke-dasharray={`${ringCircumference}`}
+                      stroke-dashoffset={`${ringCircumference * (1 - remainingPercent() / 100)}`}
+                    />
+                  </svg>
+                  <div class="quota-ring-center">
+                    <span class="quota-ring-value-text">
+                      {view().quota.total_bytes > 0
+                        ? formatBytes(view().quota.remaining_bytes)
+                        : "Unlimited"}
+                    </span>
+                    <span class="muted small">remaining</span>
                   </div>
+                </div>
+                <Show when={view().quota.total_bytes > 0}>
                   <p class="muted small">
                     {formatBytes(view().quota.used_bytes)} used of{" "}
                     {formatBytes(view().quota.total_bytes)}
@@ -370,85 +417,63 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
                 <div>
                   <h2>Profiles</h2>
                   <p class="muted small">
-                    Choose an exit location and protocol.
+                    Each endpoint is a separate config file.
                   </p>
                 </div>
-                <span class="sub-count">{view().profiles.length}</span>
+                <span class="sub-count">{endpointCards().length}</span>
               </div>
               <div class="sub-list">
-                <For each={view().profiles}>
-                  {(profile) => (
+                <For each={endpointCards()}>
+                  {(card) => (
                     <article class="sub-item">
                       <div class="sub-item-head">
                         <strong>
-                          <Show when={countryFlag(profile.country)}>
-                            {countryFlag(profile.country)}{" "}
+                          <Show when={countryFlag(card.profile.country)}>
+                            {countryFlag(card.profile.country)}{" "}
                           </Show>
-                          {profile.display_name ?? profile.name}
+                          {card.base}
+                          {superscript(card.index)}
                         </strong>
-                        <Show when={profile.country}>
-                          <span class="sub-badge">{profile.country}</span>
+                        <Show when={card.profile.country}>
+                          <span class="sub-badge">{card.profile.country}</span>
                         </Show>
                       </div>
+                      <Show when={profileDetail(card.profile)}>
+                        <p class="muted small">{profileDetail(card.profile)}</p>
+                      </Show>
                       <div class="sub-list">
-                        <For each={groupOptions(profile.options)}>
-                          {(group) => {
-                            const option = () => selectedOption(profile, group);
-                            return (
-                              <div class="sub-option">
-                                <span class="sub-option-label">
-                                  {protocolLabel(group.protocol)}
-                                </span>
-                                <Show when={group.options.length > 1}>
-                                  <select
-                                    aria-label={`${protocolLabel(group.protocol)} endpoint`}
-                                    value={option().node_id}
-                                    onChange={(event) =>
-                                      chooseEndpoint(
-                                        profile,
-                                        group,
-                                        event.currentTarget.value,
-                                      )
-                                    }
-                                  >
-                                    <For each={group.options}>
-                                      {(entry, index) => (
-                                        <option value={entry.node_id}>
-                                          Endpoint {index() + 1}
-                                        </option>
-                                      )}
-                                    </For>
-                                  </select>
-                                </Show>
-                                <a
-                                  class="sub-action"
-                                  href={option().url}
-                                  download={
-                                    group.protocol === "openvpn"
-                                      ? "sheed.ovpn"
-                                      : "sheed.conf"
-                                  }
-                                >
-                                  <Icon name="download" size={15} /> Download
-                                </a>
-                                <button
-                                  type="button"
-                                  class="sub-action"
-                                  onClick={() =>
-                                    void openViewer("profile", profile, group)
-                                  }
-                                >
-                                  <Icon name="eye" size={15} /> View / QR
-                                </button>
-                              </div>
-                            );
-                          }}
+                        <For each={card.endpoint.options}>
+                          {(option) => (
+                            <div class="sub-option">
+                              <span class="sub-option-label">
+                                {protocolLabel(option.protocol)}
+                              </span>
+                              <a
+                                class="sub-action"
+                                href={option.url}
+                                download={configFilename(
+                                  card.profile,
+                                  card.index,
+                                  option,
+                                )}
+                              >
+                                <Icon name="download" size={15} /> Download
+                              </a>
+                              <button
+                                type="button"
+                                class="sub-action"
+                                onClick={() => void openProfile(card, option)}
+                              >
+                                <Icon name="eye" size={15} /> View / QR
+                              </button>
+                            </div>
+                          )}
                         </For>
                       </div>
                     </article>
                   )}
                 </For>
-                <Show when={view().profiles.length === 0}>
+                <Show when={endpointCards().length === 0}>
                   <p class="muted small">No profiles available yet.</p>
                 </Show>
               </div>
@@ -471,11 +496,7 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
                 <button type="button" class="sub-action" onClick={copyUrl}>
                   <Icon name="copy" size={15} /> Copy
                 </button>
-                <button
-                  type="button"
-                  class="sub-action"
-                  onClick={() => void openViewer("url")}
-                >
+                <button type="button" class="sub-action" onClick={openUrl}>
                   <Icon name="eye" size={15} /> QR
                 </button>
               </div>

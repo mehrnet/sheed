@@ -495,10 +495,13 @@ export interface SubscriptionQuotaView {
 
 export interface SubscriptionProfileOption {
   protocol: string;
-  inbound_id: string;
+  url: string;
+}
+
+export interface SubscriptionEndpoint {
   node_id: string;
   address: string;
-  url: string;
+  options: SubscriptionProfileOption[];
 }
 
 export interface SubscriptionProfile {
@@ -506,7 +509,8 @@ export interface SubscriptionProfile {
   name: string;
   display_name: string | null;
   country: string | null;
-  options: SubscriptionProfileOption[];
+  country_name: string | null;
+  endpoints: SubscriptionEndpoint[];
 }
 
 export interface SubscriptionView {

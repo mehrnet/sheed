@@ -2179,3 +2179,21 @@ body.modal-open .toast { bottom: auto; top: 1rem; }
   background: var(--panel-2); font-family: var(--mono); font-size: 0.7rem;
 }
 
+
+/* Circular remaining-quota ring */
+.sub-quota {
+  display: flex; flex-direction: column; align-items: center;
+  gap: 0.35rem; text-align: center;
+}
+.quota-ring-wrap { position: relative; width: 10rem; height: 10rem; margin: 0 auto; }
+.quota-ring { width: 100%; height: 100%; transform: rotate(-90deg); }
+.quota-ring-track { fill: none; stroke: rgba(255, 255, 255, 0.14); stroke-width: 10; }
+.quota-ring-value {
+  fill: none; stroke: url(#quota-gradient); stroke-width: 10;
+  stroke-linecap: round; transition: stroke-dashoffset 0.6s ease;
+}
+.quota-ring-center {
+  position: absolute; inset: 0; display: grid; place-content: center;
+  text-align: center; gap: 0.1rem;
+}
+.quota-ring-value-text { font-size: 1.35rem; font-weight: 800; letter-spacing: -0.02em; }
