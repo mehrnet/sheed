@@ -532,9 +532,6 @@ export interface SubscriptionPackageView {
   expired: boolean;
   grants: SubscriptionGrantView[];
   profiles: SubscriptionProfile[];
-  links: string;
-  subscription_url: string;
-  has_links: boolean;
 }
 
 export interface SubscriptionView {
@@ -542,5 +539,6 @@ export interface SubscriptionView {
   grant_id: string;
   name: string | null;
   subscription_url: string;
+  links: string;
   packages: SubscriptionPackageView[];
 }

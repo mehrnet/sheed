@@ -3233,17 +3233,12 @@ async fn subscription_url_serves_a_page_and_json(pool: sqlx::PgPool) {
         Some(10 * 1_073_741_824)
     );
     assert!(
-        view["packages"][0]["subscription_url"]
+        view["subscription_url"]
             .as_str()
             .unwrap()
-            .contains("?package=")
+            .starts_with("/sub/")
     );
-    assert!(
-        view["packages"][0]["links"]
-            .as_str()
-            .unwrap()
-            .contains("format=links&package=")
-    );
+    assert!(view["links"].as_str().unwrap().contains("format=links"));
     assert_eq!(
         view["packages"][0]["profiles"][0]["display_name"],
         "Germany · Frankfurt"
@@ -3310,7 +3305,7 @@ async fn subscription_url_serves_a_page_and_json(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test(migrations = "../sheed-store/migrations")]
-async fn subscription_json_scopes_profiles_and_links_to_each_package(pool: sqlx::PgPool) {
+async fn subscription_urls_show_all_packages_and_share_the_canonical_url(pool: sqlx::PgPool) {
     let app = router(state(pool.clone()));
     let token = seed_owner(&pool).await;
 
@@ -3577,9 +3572,33 @@ async fn subscription_json_scopes_profiles_and_links_to_each_package(pool: sqlx:
     assert_eq!(response.status(), StatusCode::OK);
     let economy_view: serde_json::Value = serde_json::from_str(&body_text(response).await).unwrap();
     let economy_packages = economy_view["packages"].as_array().unwrap();
-    assert_eq!(economy_packages.len(), 1, "{economy_view}");
-    let economy = &economy_packages[0];
-    assert_eq!(economy["name"], "Economy");
+    assert_eq!(economy_packages.len(), 2, "{economy_view}");
+    let economy = economy_packages
+        .iter()
+        .find(|package| package["name"] == "Economy")
+        .unwrap();
+    let vip = economy_packages
+        .iter()
+        .find(|package| package["name"] == "VIP")
+        .unwrap();
+    assert!(
+        economy_view["subscription_url"]
+            .as_str()
+            .unwrap()
+            .contains(&economy_grant_id)
+    );
+    assert!(
+        !economy_view["subscription_url"]
+            .as_str()
+            .unwrap()
+            .contains(&vip_grant_id)
+    );
+    assert!(
+        economy_view["links"]
+            .as_str()
+            .unwrap()
+            .contains(&economy_grant_id)
+    );
 
     let vip_path = vip_url
         .splitn(4, '/')
@@ -3598,25 +3617,15 @@ async fn subscription_json_scopes_profiles_and_links_to_each_package(pool: sqlx:
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let vip_view: serde_json::Value = serde_json::from_str(&body_text(response).await).unwrap();
-    let vip_packages = vip_view["packages"].as_array().unwrap();
-    assert_eq!(vip_packages.len(), 1, "{vip_view}");
-    let vip = &vip_packages[0];
-    assert_eq!(vip["name"], "VIP");
+    assert_eq!(vip_view["packages"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        vip_view["subscription_url"],
+        economy_view["subscription_url"]
+    );
+    assert_eq!(vip_view["links"], economy_view["links"]);
 
     assert_eq!(economy["total_bytes"].as_u64(), Some(5 * 1_073_741_824));
     assert_eq!(vip["total_bytes"].as_u64(), Some(50 * 1_073_741_824));
-    assert!(
-        economy["subscription_url"]
-            .as_str()
-            .unwrap()
-            .contains(&economy_grant_id)
-    );
-    assert!(
-        vip["subscription_url"]
-            .as_str()
-            .unwrap()
-            .contains(&vip_grant_id)
-    );
     assert_eq!(economy["profiles"].as_array().unwrap().len(), 1);
     assert_eq!(vip["profiles"].as_array().unwrap().len(), 1);
     assert_eq!(
@@ -3627,40 +3636,21 @@ async fn subscription_json_scopes_profiles_and_links_to_each_package(pool: sqlx:
         vip["profiles"][0]["display_name"],
         "United States · New York"
     );
-    assert!(
-        economy["profiles"][0]["endpoints"][0]["options"][0]["url"]
-            .as_str()
-            .unwrap()
-            .contains(&economy_inbound_id)
-    );
-    assert!(
-        economy["profiles"][0]["endpoints"][0]["options"][0]["url"]
-            .as_str()
-            .unwrap()
-            .contains(&economy_grant_id)
-    );
-    assert!(
-        vip["profiles"][0]["endpoints"][0]["options"][0]["url"]
-            .as_str()
-            .unwrap()
-            .contains(&vip_inbound_id)
-    );
-    assert!(
-        vip["profiles"][0]["endpoints"][0]["options"][0]["url"]
-            .as_str()
-            .unwrap()
-            .contains(&vip_grant_id)
-    );
-    assert_eq!(economy["has_links"], true);
-    assert_eq!(vip["has_links"], false);
+    let economy_config = economy["profiles"][0]["endpoints"][0]["options"][0]["url"]
+        .as_str()
+        .unwrap();
+    assert!(economy_config.contains(&economy_inbound_id));
+    assert!(economy_config.contains(&economy_grant_id));
+    let vip_config = vip["profiles"][0]["endpoints"][0]["options"][0]["url"]
+        .as_str()
+        .unwrap();
+    assert!(vip_config.contains(&vip_inbound_id));
+    assert!(vip_config.contains(&economy_grant_id));
+    assert!(!vip_config.contains(&vip_grant_id));
 
-    let economy_links = format!(
-        "{base}?format=links&package={}",
-        economy["package_id"].as_str().unwrap()
-    );
+    let links_url = economy_view["links"].as_str().unwrap().to_owned();
     let response = app
-        .clone()
-        .oneshot(request("GET", &economy_links).body(Body::empty()).unwrap())
+        .oneshot(request("GET", &links_url).body(Body::empty()).unwrap())
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
@@ -3671,16 +3661,6 @@ async fn subscription_json_scopes_profiles_and_links_to_each_package(pool: sqlx:
     .unwrap();
     assert!(decoded.contains("#economy-vless"), "{decoded}");
     assert!(!decoded.contains("vip"), "{decoded}");
-
-    let vip_links = format!(
-        "{vip_base}?format=links&package={}",
-        vip["package_id"].as_str().unwrap()
-    );
-    let response = app
-        .oneshot(request("GET", &vip_links).body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
 
 #[sqlx::test(migrations = "../sheed-store/migrations")]
@@ -4051,17 +4031,18 @@ async fn grants_of_the_same_package_brand_share_one_package_card(pool: sqlx::PgP
         Some(15 * 1_073_741_824)
     );
     assert!(
-        package["subscription_url"]
+        view["subscription_url"]
             .as_str()
             .unwrap()
             .contains(&older_grant_id)
     );
     assert!(
-        !package["subscription_url"]
+        !view["subscription_url"]
             .as_str()
             .unwrap()
             .contains(&newer_grant_id)
     );
+    assert!(view["links"].as_str().unwrap().contains(&older_grant_id));
     let plans = package["grants"]
         .as_array()
         .unwrap()

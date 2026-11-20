@@ -27,7 +27,7 @@ import { IconSprite } from "../components/IconSprite";
 import { copyText } from "../clipboard";
 
 type Viewer =
-  | { kind: "url"; package: SubscriptionPackageView }
+  | { kind: "url" }
   | { kind: "profile"; label: string; url: string; filename: string }
   | { kind: "details"; package: SubscriptionPackageView };
 
@@ -358,15 +358,10 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
     return current?.kind === "details" ? current.package : null;
   };
 
-  const urlPackage = () => {
-    const current = viewer();
-    return current?.kind === "url" ? current.package : null;
-  };
-
   const viewerTitle = () => {
     const current = viewer();
     if (!current) return "";
-    if (current.kind === "url") return "Package link";
+    if (current.kind === "url") return "Subscription URL";
     if (current.kind === "details") {
       return `${current.package.name ?? current.package.package_id} details`;
     }
@@ -419,13 +414,15 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
     makeQr(text);
   }
 
-  function openPackageUrl(pkg: SubscriptionPackageView) {
-    setViewer({ kind: "url", package: pkg });
+  function openUrl() {
+    const view = data();
+    if (!view) return;
+    setViewer({ kind: "url" });
     setConfig(null);
     setConfigError(null);
     setQrSvg(null);
     setQrError(null);
-    makeQr(packageShareUrl(pkg));
+    makeQr(`${window.location.origin}${view.subscription_url}`);
   }
 
   function openDetails(pkg: SubscriptionPackageView) {
@@ -448,18 +445,6 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
   const copyUrl = () => {
     const view = data();
     if (view) void copyText(`${window.location.origin}${view.subscription_url}`);
-  };
-
-  // A package's shareable link is the client subscription (base64 links) when
-  // the package has link-compatible inbounds; otherwise it is the package page.
-  // `pkg.links` is a query string, so resolve it against the current page.
-  const packageShareUrl = (pkg: SubscriptionPackageView) =>
-    pkg.has_links
-      ? new URL(pkg.links, window.location.href).href
-      : `${window.location.origin}${pkg.subscription_url}`;
-
-  const copyPackageUrl = (pkg: SubscriptionPackageView) => {
-    void copyText(packageShareUrl(pkg));
   };
 
   return (
@@ -505,10 +490,19 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
                 <h1 class="sub-title">
                   {view().name ?? `Subscription #${view().subscription_id}`}
                 </h1>
-                <p class="muted small mono">{view().grant_id}</p>
+                <p class="muted small mono">
+                  {window.location.origin}
+                  {view().subscription_url}
+                </p>
                 <div class="sub-actions">
                   <button type="button" class="sub-action" onClick={copyUrl}>
-                    <Icon name="copy" size={15} /> Copy this page
+                    <Icon name="copy" size={15} /> Copy sub URL
+                  </button>
+                  <a class="sub-action" href={view().links}>
+                    <Icon name="link" size={15} /> v2rayNG links
+                  </a>
+                  <button type="button" class="sub-action" onClick={openUrl}>
+                    <Icon name="eye" size={15} /> QR
                   </button>
                 </div>
               </div>
@@ -563,26 +557,6 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
                           >
                             <Icon name="eye" size={15} /> Details
                           </button>
-                          <button
-                            type="button"
-                            class="sub-action"
-                            onClick={() => copyPackageUrl(pkg)}
-                          >
-                            <Icon name="copy" size={15} />{" "}
-                            {pkg.has_links ? "Copy v2ray link" : "Copy page link"}
-                          </button>
-                          <button
-                            type="button"
-                            class="sub-action"
-                            onClick={() => openPackageUrl(pkg)}
-                          >
-                            <Icon name="eye" size={15} /> QR
-                          </button>
-                          <Show when={pkg.has_links}>
-                            <a class="sub-action" href={pkg.links}>
-                              <Icon name="link" size={15} /> v2rayNG links
-                            </a>
-                          </Show>
                         </div>
                       </div>
                       <div class="sub-package-quota">
@@ -814,19 +788,16 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
               )}
             </Show>
 
-            <Show when={urlPackage()}>
-              {(pkg) => (
-                <div class="sub-url">
-                  <code class="mono">{packageShareUrl(pkg())}</code>
-                  <button
-                    type="button"
-                    class="sub-action"
-                    onClick={() => copyPackageUrl(pkg())}
-                  >
-                    <Icon name="copy" size={15} /> Copy
-                  </button>
-                </div>
-              )}
+            <Show when={viewer()?.kind === "url"}>
+              <div class="sub-url">
+                <code class="mono">
+                  {window.location.origin}
+                  {data()?.subscription_url}
+                </code>
+                <button type="button" class="sub-action" onClick={copyUrl}>
+                  <Icon name="copy" size={15} /> Copy
+                </button>
+              </div>
             </Show>
 
             <Show when={config()}>

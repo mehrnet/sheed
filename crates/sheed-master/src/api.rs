@@ -1617,10 +1617,10 @@ async fn subscription_grant(
             .and_then(|persisted| persisted.subscription.package(id))
     };
 
-    // A grant URL is scoped to the grant's package brand. Plan rows in the
-    // catalog can share a brand (Eco, Pro, Max); grants for any plan of that
-    // brand are shown as quotas on one package card. The oldest grant is the
-    // package's canonical link, so adding a quota does not change the URL.
+    // One subscription URL per user. Plan rows in the catalog can share a
+    // brand (Eco, Pro, Max); grants for any plan of that brand are shown as
+    // quotas on one package card. The oldest grant is the subscription's
+    // canonical link, so adding a quota does not change the user's URL.
     let brand_of = |package_id: &str| -> String {
         catalogs
             .iter()
@@ -1629,13 +1629,18 @@ async fn subscription_grant(
             .unwrap_or_else(|| package_id.to_owned())
     };
     let current_package_id = grant.package_id.clone();
-    let current_brand = brand_of(&current_package_id);
+    let canonical_grant = access
+        .grants
+        .iter()
+        .filter(|grant| !grant.revoked)
+        .min_by_key(|grant| (grant.created_at, grant.grant_id.clone()));
+    let (canonical_grant_id, canonical_token) = canonical_grant
+        .map(|grant| (grant.grant_id.as_str(), grant.token.as_str()))
+        .unwrap_or((grant_id.as_str(), token.as_str()));
+    let canonical_url = format!("/sub/{canonical_grant_id}/{canonical_token}");
     let mut groups: Vec<(String, Vec<&sheed_store::PackageGrant>)> = Vec::new();
     for grant in access.grants.iter().filter(|grant| !grant.revoked) {
         let brand = brand_of(&grant.package_id);
-        if brand != current_brand {
-            continue;
-        }
         if let Some((_, grants)) = groups.iter_mut().find(|(key, _)| key == &brand) {
             grants.push(grant);
         } else {
@@ -1767,25 +1772,13 @@ async fn subscription_grant(
         let exhausted = !revoked && !burned && !expired && total_bytes > 0 && remaining_bytes == 0;
         let active = any_active
             || (!revoked && !burned && !expired && !exhausted && total_bytes == 0 && any_live);
-        let (package_grant_id, package_token) = primary
-            .map(|grant| (grant.grant_id.as_str(), grant.token.as_str()))
-            .unwrap_or((grant_id.as_str(), token.as_str()));
-        let base_path = format!("/sub/{package_grant_id}/{package_token}");
-        let has_links = inbounds.iter().any(|inbound| {
-            inbound.get("id").and_then(Value::as_str).is_some_and(|id| {
-                inbound_ids
-                    .iter()
-                    .any(|package_inbound| package_inbound == id)
-            }) && inbound.get("enabled").and_then(Value::as_bool) == Some(true)
-                && inbound.get("protocol").and_then(Value::as_str) == Some("vless")
-        });
         let profiles = build_profiles(
             &inbounds,
             &outbounds,
             &access.routes,
             &inbound_ids,
             &outbound_ids,
-            &base_path,
+            &canonical_url,
         );
         packages.push(serde_json::json!({
             "package_id": canonical_package_id,
@@ -1806,16 +1799,14 @@ async fn subscription_grant(
             "expired": expired,
             "grants": grant_views,
             "profiles": profiles,
-            "links": format!("{base_path}?format=links&package={canonical_package_id}"),
-            "subscription_url": format!("{base_path}?package={canonical_package_id}"),
-            "has_links": has_links,
         }));
     }
     Ok(Json(serde_json::json!({
         "subscription_id": grant.subscription_id,
         "grant_id": grant.grant_id,
         "name": name,
-        "subscription_url": format!("/sub/{grant_id}/{token}"),
+        "subscription_url": canonical_url,
+        "links": format!("{canonical_url}?format=links"),
         "packages": packages,
     }))
     .into_response())

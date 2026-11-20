@@ -1178,6 +1178,14 @@ button.compact { min-height: 2.125rem; padding: 0.3125rem 0.625rem; font-size: 0
 .package-card.queued .package-icon { color: var(--muted); background: var(--panel-2); }
 .grant-card.queued { border-style: dashed; background: transparent; }
 .grant-groups { display: flex; flex-direction: column; gap: 0.75rem; }
+.grant-url-block {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 0.75rem; padding: 0.625rem 0.75rem;
+  border: 0.0625rem solid var(--line); border-radius: 0.625rem;
+  background: var(--bg-soft); margin-bottom: 0.5rem;
+}
+.grant-url-block .grant-copy { flex: 1 1 auto; }
+.grant-url-block .grant-url { max-width: none; }
 .grant-group { display: flex; flex-direction: column; gap: 0.35rem; }
 .grant-group-head {
   display: flex; align-items: center; justify-content: space-between;

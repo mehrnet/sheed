@@ -74,6 +74,14 @@ export function SubscriptionModal(props: {
   const snapshot = () => data()?.snapshot;
   const assigned = () => data()?.assignments ?? [];
   const activePackageId = () => data()?.summary.active_package_id ?? null;
+  const canonicalGrant = createMemo(() => {
+    const candidates = grants().filter((grant) => !grant.revoked);
+    candidates.sort(
+      (left, right) =>
+        left.created_at - right.created_at || left.grant_id.localeCompare(right.grant_id),
+    );
+    return candidates[0] ?? grants()[0];
+  });
   const grantGroups = createMemo<GrantGroup[]>(() => {
     const groups = new Map<string, GrantGroup>();
     for (const grant of grants()) {
@@ -593,6 +601,58 @@ export function SubscriptionModal(props: {
                 <Show when={grantsError()}>
                   <div class="inline-error">{grantsError()}</div>
                 </Show>
+                <Show when={canonicalGrant()}>
+                  {(grant) => (
+                    <div class="grant-url-block">
+                      <div class="grant-copy">
+                        <strong>{t("subscription.subscriptionUrl")}</strong>
+                        <span class="mono small grant-url">
+                          {grant().subscription_url}
+                        </span>
+                      </div>
+                      <div class="row-actions">
+                        <button
+                          class="icon-button"
+                          onClick={() => void copyText(grant().subscription_url)}
+                          title={t("common.copy")}
+                          aria-label={t("common.copy")}
+                        >
+                          <Icon name="copy" size={14} />
+                        </button>
+                        <button
+                          class="icon-button"
+                          onClick={() =>
+                            void copyText(`${grant().subscription_url}?format=links`)
+                          }
+                          title={t("subscription.copyLinks")}
+                          aria-label={t("subscription.copyLinks")}
+                        >
+                          <Icon name="link" size={14} />
+                        </button>
+                        <button
+                          class="icon-button"
+                          onClick={() =>
+                            void copyText(`${grant().subscription_url}?format=wireguard`)
+                          }
+                          title={t("subscription.copyWireguard")}
+                          aria-label={t("subscription.copyWireguard")}
+                        >
+                          <Icon name="shield" size={14} />
+                        </button>
+                        <button
+                          class="icon-button"
+                          onClick={() =>
+                            void copyText(`${grant().subscription_url}?format=openvpn`)
+                          }
+                          title={t("subscription.copyOpenvpn")}
+                          aria-label={t("subscription.copyOpenvpn")}
+                        >
+                          <Icon name="globe" size={14} />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </Show>
                 <Show
                   when={grants().length > 0}
                   fallback={<p class="muted">{t("subscription.noGrants")}</p>}
@@ -630,57 +690,8 @@ export function SubscriptionModal(props: {
                                         <span class="dot-sep">·</span>
                                         {grantExpiry(billing())}
                                       </span>
-                                      <span class="mono small grant-url">
-                                        {grant.subscription_url}
-                                      </span>
                                     </div>
                                     <div class="row-actions">
-                                      <button
-                                        class="icon-button"
-                                        onClick={() =>
-                                          void copyText(grant.subscription_url)
-                                        }
-                                        title={t("common.copy")}
-                                        aria-label={t("common.copy")}
-                                      >
-                                        <Icon name="copy" size={14} />
-                                      </button>
-                                      <button
-                                        class="icon-button"
-                                        onClick={() =>
-                                          void copyText(
-                                            `${grant.subscription_url}?format=links`,
-                                          )
-                                        }
-                                        title={t("subscription.copyLinks")}
-                                        aria-label={t("subscription.copyLinks")}
-                                      >
-                                        <Icon name="link" size={14} />
-                                      </button>
-                                      <button
-                                        class="icon-button"
-                                        onClick={() =>
-                                          void copyText(
-                                            `${grant.subscription_url}?format=wireguard`,
-                                          )
-                                        }
-                                        title={t("subscription.copyWireguard")}
-                                        aria-label={t("subscription.copyWireguard")}
-                                      >
-                                        <Icon name="shield" size={14} />
-                                      </button>
-                                      <button
-                                        class="icon-button"
-                                        onClick={() =>
-                                          void copyText(
-                                            `${grant.subscription_url}?format=openvpn`,
-                                          )
-                                        }
-                                        title={t("subscription.copyOpenvpn")}
-                                        aria-label={t("subscription.copyOpenvpn")}
-                                      >
-                                        <Icon name="globe" size={14} />
-                                      </button>
                                       <Show when={!grant.revoked}>
                                         <button
                                           class="icon-button danger-hover"
