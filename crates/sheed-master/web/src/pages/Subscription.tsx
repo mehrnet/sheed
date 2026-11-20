@@ -121,10 +121,11 @@ function grantStatus(grant: SubscriptionGrantView): {
 } {
   if (grant.revoked) return { label: "revoked", tone: "bad" };
   if (grant.burned) return { label: "burned", tone: "bad" };
-  if (grant.expired) return { label: "expired", tone: "bad" };
   if (grant.exhausted) return { label: "exhausted", tone: "bad" };
+  if (grant.queued) return { label: "queued", tone: "" };
+  if (grant.expired) return { label: "expired", tone: "bad" };
   if (grant.active) return { label: "active", tone: "ok" };
-  return { label: "queued", tone: "" };
+  return { label: "paused", tone: "" };
 }
 
 function grantRemaining(grant: SubscriptionGrantView): number {
@@ -543,7 +544,14 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
                           </Show>
                           <span>{packageDuration(pkg)}</span>
                           <span>{packageDevices(pkg)}</span>
-                          <Show when={pkg.expires_at}>
+                          <Show
+                            when={pkg.expires_at}
+                            fallback={
+                              <Show when={pkg.total_bytes > 0}>
+                                <span>Starts when active</span>
+                              </Show>
+                            }
+                          >
                             <span>Expires {formatDate(pkg.expires_at)}</span>
                           </Show>
                         </div>
@@ -741,7 +749,9 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
                     {(grant) => {
                       const status = grantStatus(grant);
                       return (
-                        <article class="sub-item sub-grant-item">
+                        <article
+                          class={`sub-item sub-grant-item ${grant.queued ? "queued" : ""}`}
+                        >
                           <div class="sub-grant-body">
                             <div class="sub-item-head">
                               <strong class="mono">{grant.grant_id}</strong>
@@ -766,9 +776,16 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
                                   remaining
                                 </span>
                               </Show>
-                              <span>
-                                Expires {formatDate(grant.expires_at)}
-                              </span>
+                              <Show
+                                when={grant.queued}
+                                fallback={
+                                  <span>
+                                    Expires {formatDate(grant.expires_at)}
+                                  </span>
+                                }
+                              >
+                                <span>Starts when active</span>
+                              </Show>
                               <span>
                                 Created {formatDate(grant.created_at)}
                               </span>
@@ -786,7 +803,7 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
                                   grant.total_bytes ?? 0,
                                 ),
                               )}%`}
-                              caption="remaining"
+                              caption={grant.queued ? "queued" : "remaining"}
                             />
                           </Show>
                         </article>

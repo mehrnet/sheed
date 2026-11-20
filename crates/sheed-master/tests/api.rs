@@ -4070,6 +4070,25 @@ async fn grants_of_the_same_package_brand_share_one_package_card(pool: sqlx::PgP
         .collect::<Vec<_>>();
     assert!(plans.contains(&"5 GB · 7 days"), "{plans:?}");
     assert!(plans.contains(&"10 GB · 30 days"), "{plans:?}");
+    let older_grant_view = package["grants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|grant| grant["grant_id"] == older_grant_id.as_str())
+        .unwrap();
+    let newer_grant_view = package["grants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|grant| grant["grant_id"] == newer_grant_id.as_str())
+        .unwrap();
+    assert_eq!(older_grant_view["queued"], false);
+    assert_eq!(older_grant_view["active"], true);
+    assert!(older_grant_view["expires_at"].as_u64().is_some());
+    assert_eq!(newer_grant_view["queued"], true);
+    assert_eq!(newer_grant_view["active"], false);
+    assert!(newer_grant_view["expires_at"].is_null());
+    assert_eq!(package["expires_at"], older_grant_view["expires_at"]);
 
     let older_path = older_url
         .splitn(4, '/')

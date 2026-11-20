@@ -1174,6 +1174,24 @@ button.compact { min-height: 2.125rem; padding: 0.3125rem 0.625rem; font-size: 0
   border: 0.0625rem solid var(--line); border-radius: 0.625rem; background: var(--panel);
 }
 .package-card.spent { opacity: .62; }
+.package-card.queued { border-style: dashed; background: transparent; }
+.package-card.queued .package-icon { color: var(--muted); background: var(--panel-2); }
+.grant-card.queued { border-style: dashed; background: transparent; }
+.grant-groups { display: flex; flex-direction: column; gap: 0.75rem; }
+.grant-group { display: flex; flex-direction: column; gap: 0.35rem; }
+.grant-group-head {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 0.75rem; padding: 0 0.1rem;
+}
+.grant-title { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+.grant-badge {
+  font-size: 0.65rem; font-weight: 700; text-transform: uppercase;
+  letter-spacing: 0.04em; border-radius: 999px;
+  padding: 0.15rem 0.45rem; background: var(--panel-2); color: var(--muted);
+}
+.grant-badge.ok { color: var(--ok); background: var(--ok-soft); }
+.grant-badge.danger { color: var(--danger); background: var(--danger-soft); }
+.grant-badge.muted { color: var(--muted); background: var(--panel-2); }
 .package-icon { width: 2.125rem; height: 2.125rem; display: grid; place-items: center; border-radius: 0.625rem; color: var(--accent-text); background: var(--accent-soft); flex: none; }
 .package-copy { display: flex; flex-direction: column; gap: 0.125rem; flex: 1; min-width: 0; }
 .package-copy strong { font-size: 0.8125rem; }
@@ -2187,6 +2205,8 @@ body.modal-open .toast { bottom: auto; top: 1rem; }
   display: flex; align-items: center; justify-content: space-between;
   gap: 1rem;
 }
+.sub-grant-item.queued { border-style: dashed; background: transparent; }
+.sub-grant-item.queued .quota-ring { opacity: 0.55; }
 .sub-grant-body { min-width: 0; flex: 1 1 auto; }
 .sub-modal-backdrop {
   position: fixed; inset: 0; z-index: 50; display: grid; place-items: center;

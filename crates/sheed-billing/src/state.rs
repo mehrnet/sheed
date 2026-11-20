@@ -27,22 +27,40 @@ pub struct PackageState {
 }
 
 impl PackageState {
-    fn new(id: u64, terms: Package, now: u64, seq: u64) -> Result<Self, BillingError> {
+    fn new(id: u64, terms: Package, seq: u64) -> Result<Self, BillingError> {
         terms.validate()?;
-        let seconds = u64::from(terms.duration_h) * 3600;
-        let expires_at = now.checked_add(seconds).ok_or(BillingError::Overflow)?;
         let remaining_bytes = terms.quota_bytes().unwrap_or(0);
         Ok(PackageState {
             id,
             terms,
-            activated_at: now,
-            expires_at,
+            // Queued packages have no validity clock until they are selected.
+            activated_at: 0,
+            expires_at: u64::MAX,
             activation_seq: seq,
             remaining_bytes,
             roam_remainder_num: 0,
             burned: false,
             exhausted: false,
         })
+    }
+
+    /// Whether this package is still waiting for its first activation.
+    pub fn queued(&self) -> bool {
+        self.expires_at == u64::MAX
+    }
+
+    pub fn started(&self) -> bool {
+        !self.queued()
+    }
+
+    /// Start the validity clock. No-op for a package that already started.
+    fn start(&mut self, now: u64) {
+        if !self.queued() {
+            return;
+        }
+        let seconds = u64::from(self.terms.duration_h) * 3600;
+        self.activated_at = now;
+        self.expires_at = now.saturating_add(seconds);
     }
 
     pub fn id(&self) -> u64 {
@@ -104,7 +122,7 @@ impl PackageState {
         if self.burned || self.exhausted {
             return false;
         }
-        if now < self.activated_at || now >= self.expires_at {
+        if self.started() && (now < self.activated_at || now >= self.expires_at) {
             return false;
         }
         if let Some(s) = &self.terms.schedule
@@ -126,7 +144,19 @@ impl PackageState {
 
     /// Next time the selection *could* change because of this package.
     pub fn next_event(&self, now: u64) -> Option<u64> {
-        if self.burned || self.exhausted || now >= self.expires_at {
+        if self.burned || self.exhausted {
+            return None;
+        }
+        if self.queued() {
+            // No validity clock yet. A schedule can still change whether the
+            // package is eligible to start.
+            return self
+                .terms
+                .schedule
+                .as_ref()
+                .and_then(|schedule| schedule.next_transition(now));
+        }
+        if now >= self.expires_at {
             return None;
         }
         if now < self.activated_at {
@@ -265,7 +295,7 @@ impl Subscription {
             .next_activation_seq
             .checked_add(1)
             .ok_or(BillingError::Overflow)?;
-        let state = PackageState::new(id, terms, now, seq)?;
+        let state = PackageState::new(id, terms, seq)?;
         self.packages.push(state);
         self.on_event(now)?;
         Ok(id)
@@ -395,7 +425,7 @@ impl Subscription {
             let old = self.active;
             // Re-select at the interval start. If the selection does not
             // change, no further package can make progress.
-            self.active = self.select(self.last_event_at);
+            self.active = self.select_and_start(self.last_event_at);
             if self.active == old {
                 break;
             }
@@ -405,7 +435,7 @@ impl Subscription {
         // leave `active` pointing at a package that was just exhausted.
         // Canonicalize the selection so `active()` is always either an
         // eligible package or `None`.
-        self.active = self.select(self.last_event_at);
+        self.active = self.select_and_start(self.last_event_at);
         report
     }
 
@@ -426,17 +456,39 @@ impl Subscription {
             return Err(BillingError::ClockWentBackwards);
         }
         self.last_event_at = now;
-        self.active = self.select(now);
+        self.active = self.select_and_start(now);
         Ok(())
     }
 
+    /// Select the next package and start its validity clock if it was queued.
+    fn select_and_start(&mut self, now: u64) -> Option<usize> {
+        let index = self.select(now)?;
+        if self.packages[index].queued() {
+            self.packages[index].start(now);
+        }
+        Some(index)
+    }
+
     /// Highest-priority eligible package: `(priority, expires_at, activation_seq)`.
+    /// Queued packages have `expires_at = u64::MAX`, so a started package is
+    /// preferred; when only queued packages remain, the oldest one starts.
     pub fn select(&self, now: u64) -> Option<usize> {
         self.packages
             .iter()
             .enumerate()
             .filter(|(_, p)| p.is_eligible(now, self.balance_centi, self.active_devices))
             .min_by_key(|(_, p)| (p.terms.priority, p.expires_at, p.activation_seq))
+            .map(|(i, _)| i)
+    }
+
+    /// Oldest eligible package by priority/activation sequence, ignoring
+    /// expiry. Used to migrate v1 snapshots to the queued model.
+    fn select_oldest(&self, now: u64) -> Option<usize> {
+        self.packages
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.is_eligible(now, self.balance_centi, self.active_devices))
+            .min_by_key(|(_, p)| (p.terms.priority, p.activation_seq))
             .map(|(i, _)| i)
     }
 
@@ -484,7 +536,7 @@ impl Subscription {
     /// the one canonical case of a quota package at zero that was persisted
     /// without the `exhausted` bit.
     pub fn from_snapshot(snapshot: SubscriptionSnapshot) -> Result<Self, BillingError> {
-        if snapshot.version != SNAPSHOT_VERSION {
+        if snapshot.version != 1 && snapshot.version != SNAPSHOT_VERSION {
             return Err(BillingError::UnsupportedSnapshotVersion(snapshot.version));
         }
 
@@ -502,20 +554,29 @@ impl Subscription {
                     "duplicate activation sequence",
                 ));
             }
-            if package.activated_at > snapshot.last_event_at {
-                return Err(BillingError::InvalidSnapshot(
-                    "package activated after the last event",
-                ));
-            }
-            let seconds = u64::from(package.terms.duration_h) * 3600;
-            let expected = package
-                .activated_at
-                .checked_add(seconds)
-                .ok_or(BillingError::Overflow)?;
-            if package.expires_at != expected {
-                return Err(BillingError::InvalidSnapshot(
-                    "expiry does not match activation plus duration",
-                ));
+            let queued = package.activated_at == 0 || package.expires_at == u64::MAX;
+            if queued {
+                if package.activated_at != 0 || package.expires_at != u64::MAX {
+                    return Err(BillingError::InvalidSnapshot(
+                        "incomplete queued package state",
+                    ));
+                }
+            } else {
+                if package.activated_at > snapshot.last_event_at {
+                    return Err(BillingError::InvalidSnapshot(
+                        "package activated after the last event",
+                    ));
+                }
+                let seconds = u64::from(package.terms.duration_h) * 3600;
+                let expected = package
+                    .activated_at
+                    .checked_add(seconds)
+                    .ok_or(BillingError::Overflow)?;
+                if package.expires_at != expected {
+                    return Err(BillingError::InvalidSnapshot(
+                        "expiry does not match activation plus duration",
+                    ));
+                }
             }
             if package.burned && package.exhausted {
                 return Err(BillingError::InvalidSnapshot(
@@ -605,7 +666,19 @@ impl Subscription {
             next_package_id: snapshot.next_package_id,
             next_activation_seq: snapshot.next_activation_seq,
         };
-        subscription.active = subscription.select(subscription.last_event_at);
+        if snapshot.version == 1 {
+            // v1 started every package's clock at grant time. Keep the oldest
+            // eligible package active and queue the rest so their validity
+            // starts only when they are actually selected.
+            let active = subscription.select_oldest(subscription.last_event_at);
+            for (index, package) in subscription.packages.iter_mut().enumerate() {
+                if Some(index) != active {
+                    package.activated_at = 0;
+                    package.expires_at = u64::MAX;
+                }
+            }
+        }
+        subscription.active = subscription.select_and_start(subscription.last_event_at);
         Ok(subscription)
     }
 }
@@ -668,16 +741,17 @@ mod tests {
     }
 
     #[test]
-    fn selection_priority_then_expiry() {
+    fn selection_priority_then_activation_order() {
         let mut s = Subscription::new(1);
         let a = s.activate(quota(10, 30, 5), T0).unwrap();
         let b = s.activate(quota(10, 10, 5), T0).unwrap();
         let c = s.activate(quota(10, 20, 0), T0).unwrap();
         assert_eq!(s.active().unwrap().id(), c);
         s.burn(c, T0).unwrap();
-        assert_eq!(s.active().unwrap().id(), b);
-        s.burn(b, T0).unwrap();
+        // a was already started, b is still queued with no expiry.
         assert_eq!(s.active().unwrap().id(), a);
+        s.burn(a, T0).unwrap();
+        assert_eq!(s.active().unwrap().id(), b);
     }
 
     #[test]

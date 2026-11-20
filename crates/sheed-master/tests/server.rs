@@ -192,7 +192,9 @@ async fn a_second_process_receives_the_notification(pool: sqlx::PgPool) {
             _ => None,
         })
         .unwrap();
-    assert_eq!(snapshot.remaining_bytes, 11 * GB);
+    // The 11 GiB top-up is queued behind the active 10 GiB package, so the
+    // snapshot still reports the active package's remaining allowance.
+    assert_eq!(snapshot.remaining_bytes, 10 * GB);
 }
 
 async fn read_until_drain<S: AsyncRead + Unpin>(stream: &mut S) -> Drain {

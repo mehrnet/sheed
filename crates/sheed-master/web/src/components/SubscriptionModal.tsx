@@ -35,6 +35,12 @@ interface Detail {
   assignments: string[];
 }
 
+interface GrantGroup {
+  key: string;
+  name: string;
+  grants: PackageGrant[];
+}
+
 export function SubscriptionModal(props: {
   id: number;
   refresh: number;
@@ -67,6 +73,18 @@ export function SubscriptionModal(props: {
   const action = (id: string) => props.manifest.actions.find((candidate) => candidate.id === id);
   const snapshot = () => data()?.snapshot;
   const assigned = () => data()?.assignments ?? [];
+  const activePackageId = () => data()?.summary.active_package_id ?? null;
+  const grantGroups = createMemo<GrantGroup[]>(() => {
+    const groups = new Map<string, GrantGroup>();
+    for (const grant of grants()) {
+      const item = catalog().find((candidate) => candidate.package_id === grant.package_id);
+      const name = item?.name ?? grant.package_id;
+      const group = groups.get(name) ?? { key: name, name, grants: [] };
+      group.grants.push(grant);
+      groups.set(name, group);
+    }
+    return [...groups.values()];
+  });
   const hasChanges = createMemo(() => {
     const current = [...assigned()].sort().join(",");
     const next = [...selectedNodes()].sort().join(",");
@@ -579,68 +597,110 @@ export function SubscriptionModal(props: {
                   when={grants().length > 0}
                   fallback={<p class="muted">{t("subscription.noGrants")}</p>}
                 >
-                  <div class="grant-list">
-                    <For each={grants()}>
-                      {(grant) => (
-                        <div class={`grant-card ${grant.revoked ? "revoked" : ""}`}>
-                          <div class="grant-copy">
-                            <strong>{packageName(catalog(), grant.package_id)}</strong>
-                            <span class="mono subtle">{grant.grant_id}</span>
-                            <span class="mono small grant-url">{grant.subscription_url}</span>
+                  <div class="grant-groups">
+                    <For each={grantGroups()}>
+                      {(group) => (
+                        <div class="grant-group">
+                          <div class="grant-group-head">
+                            <strong>{group.name}</strong>
+                            <span class="subtle small">
+                              {num(group.grants.length)} {t("subscription.quotas")}
+                            </span>
                           </div>
-                          <div class="row-actions">
-                            <button
-                              class="icon-button"
-                              onClick={() => void copyText(grant.subscription_url)}
-                              title={t("common.copy")}
-                              aria-label={t("common.copy")}
-                            >
-                              <Icon name="copy" size={14} />
-                            </button>
-                            <button
-                              class="icon-button"
-                              onClick={() =>
-                                void copyText(`${grant.subscription_url}?format=links`)
-                              }
-                              title={t("subscription.copyLinks")}
-                              aria-label={t("subscription.copyLinks")}
-                            >
-                              <Icon name="link" size={14} />
-                            </button>
-                            <button
-                              class="icon-button"
-                              onClick={() =>
-                                void copyText(`${grant.subscription_url}?format=wireguard`)
-                              }
-                              title={t("subscription.copyWireguard")}
-                              aria-label={t("subscription.copyWireguard")}
-                            >
-                              <Icon name="shield" size={14} />
-                            </button>
-                            <button
-                              class="icon-button"
-                              onClick={() =>
-                                void copyText(`${grant.subscription_url}?format=openvpn`)
-                              }
-                              title={t("subscription.copyOpenvpn")}
-                              aria-label={t("subscription.copyOpenvpn")}
-                            >
-                              <Icon name="globe" size={14} />
-                            </button>
-                            <Show when={!grant.revoked}>
-                              <button
-                                class="icon-button danger-hover"
-                                onClick={() =>
-                                  openAction(action("subscriptions.revoke_grant"), {
-                                    grant_id: grant.grant_id,
-                                  })
-                                }
-                                title={t("subscription.revokeGrant")}
-                                aria-label={t("subscription.revokeGrant")}
-                              >
-                                <Icon name="shield-off" size={15} />
-                              </button>
-                            </Show>
+                          <div class="grant-list">
+                            <For each={group.grants}>
+                              {(grant) => {
+                                const billing = () => grantBilling(snapshot(), grant);
+                                const state = () =>
+                                  grantState(grant, billing(), activePackageId());
+                                return (
+                                  <div
+                                    class={`grant-card ${grant.revoked ? "revoked" : ""} ${billing()?.activated_at === 0 ? "queued" : ""}`}
+                                  >
+                                    <div class="grant-copy">
+                                      <div class="grant-title">
+                                        <strong>{grantPlan(catalog(), grant)}</strong>
+                                        <span class={`grant-badge ${state().tone}`}>
+                                          {state().label}
+                                        </span>
+                                      </div>
+                                      <span class="mono subtle">{grant.grant_id}</span>
+                                      <span class="small">
+                                        {grantQuota(billing())}
+                                        <span class="dot-sep">·</span>
+                                        {grantExpiry(billing())}
+                                      </span>
+                                      <span class="mono small grant-url">
+                                        {grant.subscription_url}
+                                      </span>
+                                    </div>
+                                    <div class="row-actions">
+                                      <button
+                                        class="icon-button"
+                                        onClick={() =>
+                                          void copyText(grant.subscription_url)
+                                        }
+                                        title={t("common.copy")}
+                                        aria-label={t("common.copy")}
+                                      >
+                                        <Icon name="copy" size={14} />
+                                      </button>
+                                      <button
+                                        class="icon-button"
+                                        onClick={() =>
+                                          void copyText(
+                                            `${grant.subscription_url}?format=links`,
+                                          )
+                                        }
+                                        title={t("subscription.copyLinks")}
+                                        aria-label={t("subscription.copyLinks")}
+                                      >
+                                        <Icon name="link" size={14} />
+                                      </button>
+                                      <button
+                                        class="icon-button"
+                                        onClick={() =>
+                                          void copyText(
+                                            `${grant.subscription_url}?format=wireguard`,
+                                          )
+                                        }
+                                        title={t("subscription.copyWireguard")}
+                                        aria-label={t("subscription.copyWireguard")}
+                                      >
+                                        <Icon name="shield" size={14} />
+                                      </button>
+                                      <button
+                                        class="icon-button"
+                                        onClick={() =>
+                                          void copyText(
+                                            `${grant.subscription_url}?format=openvpn`,
+                                          )
+                                        }
+                                        title={t("subscription.copyOpenvpn")}
+                                        aria-label={t("subscription.copyOpenvpn")}
+                                      >
+                                        <Icon name="globe" size={14} />
+                                      </button>
+                                      <Show when={!grant.revoked}>
+                                        <button
+                                          class="icon-button danger-hover"
+                                          onClick={() =>
+                                            openAction(
+                                              action("subscriptions.revoke_grant"),
+                                              { grant_id: grant.grant_id },
+                                            )
+                                          }
+                                          title={t("subscription.revokeGrant")}
+                                          aria-label={t("subscription.revokeGrant")}
+                                        >
+                                          <Icon name="shield-off" size={15} />
+                                        </button>
+                                      </Show>
+                                    </div>
+                                  </div>
+                                );
+                              }}
+                            </For>
                           </div>
                         </div>
                       )}
@@ -678,7 +738,17 @@ export function SubscriptionModal(props: {
                 <Show when={detail().snapshot.packages.length > 0} fallback={<p class="muted">{t("subscription.noPackages")}</p>}>
                   <div class="package-list">
                     <For each={detail().snapshot.packages}>
-                      {(pkg) => <PackageCard pkg={pkg} onBurn={() => openAction(action("subscriptions.burn"), { package_id: pkg.id })} />}
+                      {(pkg) => (
+                        <PackageCard
+                          pkg={pkg}
+                          active={pkg.id === activePackageId()}
+                          onBurn={() =>
+                            openAction(action("subscriptions.burn"), {
+                              package_id: pkg.id,
+                            })
+                          }
+                        />
+                      )}
                     </For>
                   </div>
                 </Show>
@@ -713,20 +783,25 @@ export function SubscriptionModal(props: {
   );
 }
 
-function PackageCard(props: { pkg: PackageSnapshot; onBurn: () => void }) {
+function PackageCard(props: { pkg: PackageSnapshot; active: boolean; onBurn: () => void }) {
   const amount = () => {
     const value = props.pkg.terms.amount;
     if ("Quota" in value) return `${num(value.Quota.gb)} GiB`;
     return `${num(value.Roaming.centi_per_gb)} centi/GiB`;
   };
+  const queued = () => props.pkg.activated_at === 0;
   const icon = () => ("Quota" in props.pkg.terms.amount ? "package" : "globe");
   return (
-    <div class={`package-card ${props.pkg.burned || props.pkg.exhausted ? "spent" : ""}`}>
+    <div
+      class={`package-card ${props.pkg.burned || props.pkg.exhausted ? "spent" : ""} ${queued() ? "queued" : ""}`}
+    >
       <span class="package-icon"><Icon name={icon()} size={18} /></span>
       <div class="package-copy">
         <strong>{amount()}</strong>
         <span>
-          {t("subscription.expires")}: {dateTime(props.pkg.expires_at)}
+          {queued()
+            ? t("subscription.startsWhenActive")
+            : `${t("subscription.expires")}: ${dateTime(props.pkg.expires_at)}`}
           <span class="dot-sep">·</span>
           {t("subscription.priority")}: {props.pkg.terms.priority}
         </span>
@@ -739,6 +814,12 @@ function PackageCard(props: { pkg: PackageSnapshot; onBurn: () => void }) {
       <div class="package-state">
         <Show when={props.pkg.burned}><span class="package-state-text danger">{t("subscription.burned")}</span></Show>
         <Show when={props.pkg.exhausted}><span class="package-state-text">{t("subscription.exhausted")}</span></Show>
+        <Show when={!props.pkg.burned && !props.pkg.exhausted && props.active}>
+          <span class="grant-badge ok">{t("subscription.active")}</span>
+        </Show>
+        <Show when={!props.pkg.burned && !props.pkg.exhausted && queued() && !props.active}>
+          <span class="grant-badge muted">{t("subscription.queued")}</span>
+        </Show>
         <Show when={props.pkg.terms.burnable && !props.pkg.burned && !props.pkg.exhausted}>
           <Menu title={t("subscription.burn")}>
             <button class="menu-item danger" onClick={props.onBurn}>
@@ -762,7 +843,45 @@ function packagePlan(pkg: PackageSummary): string {
   return `${quota} · ${duration}`;
 }
 
-function packageName(catalog: PackageSummary[], packageId: string): string {
-  const pkg = catalog.find((item) => item.package_id === packageId);
-  return pkg ? `${pkg.name} · ${packagePlan(pkg)}` : packageId;
+function grantPlan(catalog: PackageSummary[], grant: PackageGrant): string {
+  const pkg = catalog.find((item) => item.package_id === grant.package_id);
+  return pkg?.description || (pkg ? packagePlan(pkg) : grant.package_id);
+}
+
+function grantBilling(
+  snapshot: SubscriptionSnapshot | undefined,
+  grant: PackageGrant,
+): PackageSnapshot | undefined {
+  if (grant.billing_package_id === null) return undefined;
+  return snapshot?.packages.find((pkg) => pkg.id === grant.billing_package_id);
+}
+
+function grantState(
+  grant: PackageGrant,
+  billing: PackageSnapshot | undefined,
+  activePackageId: number | null,
+): { label: string; tone: string } {
+  if (grant.revoked) return { label: t("subscription.revoked"), tone: "danger" };
+  if (!billing) return { label: t("subscription.active"), tone: "ok" };
+  if (billing.burned) return { label: t("subscription.burned"), tone: "danger" };
+  if (billing.exhausted) return { label: t("subscription.exhausted"), tone: "muted" };
+  if (billing.id === activePackageId) return { label: t("subscription.active"), tone: "ok" };
+  if (billing.activated_at === 0) {
+    return { label: t("subscription.queued"), tone: "muted" };
+  }
+  return { label: t("subscription.paused"), tone: "muted" };
+}
+
+function grantExpiry(billing: PackageSnapshot | undefined): string {
+  if (!billing) return "—";
+  if (billing.activated_at === 0) return t("subscription.startsWhenActive");
+  return dateTime(billing.expires_at);
+}
+
+function grantQuota(billing: PackageSnapshot | undefined): string {
+  if (!billing) return "—";
+  const amount = billing.terms.amount;
+  if (!("Quota" in amount)) return bytes(billing.remaining_bytes);
+  const total = amount.Quota.gb * 1024 ** 3;
+  return `${bytes(billing.remaining_bytes)} / ${bytes(total)}`;
 }

@@ -55,23 +55,26 @@ fn priority_zero_preempts_and_restores() {
 }
 
 #[test]
-fn same_priority_earliest_expiry_wins() {
+fn same_priority_queues_until_active_ends() {
     let mut s = Subscription::new(1);
     let long = s.activate(quota(100, 30 * 24, 5), T0).unwrap();
     let short = s.activate(quota(100, 10 * 24, 5), T0).unwrap();
-    assert_eq!(s.active().unwrap().id(), short);
-    s.burn(short, T0).unwrap();
     assert_eq!(s.active().unwrap().id(), long);
+    assert!(s.package(short).unwrap().queued());
+    s.burn(long, T0).unwrap();
+    assert_eq!(s.active().unwrap().id(), short);
+    assert!(s.package(short).unwrap().started());
 }
 
 #[test]
-fn later_package_with_earlier_expiry_preempts() {
+fn later_package_queues_until_active_ends() {
     let mut s = Subscription::new(1);
     let long = s.activate(quota(100, 30 * 24, 5), T0).unwrap();
     let short = s.activate(quota(100, 10, 5), T0 + H).unwrap();
-    assert_eq!(s.active().unwrap().id(), short);
-    s.burn(short, T0 + H).unwrap();
     assert_eq!(s.active().unwrap().id(), long);
+    assert!(s.package(short).unwrap().queued());
+    s.burn(long, T0 + H).unwrap();
+    assert_eq!(s.active().unwrap().id(), short);
 }
 
 #[test]

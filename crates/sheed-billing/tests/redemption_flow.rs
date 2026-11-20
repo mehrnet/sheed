@@ -519,23 +519,30 @@ fn a_redeemed_token_replays_after_its_claim_window() {
 }
 
 #[test]
-fn a_top_up_extends_an_account_but_does_not_reset_priority_order() {
+fn a_top_up_queues_until_the_active_package_ends() {
     let t = now();
     let mut master = Master::new();
     let key = master.key.clone();
     let base = token(&key, t, 0, 1, &quota(10, 720, 5));
     master.redeem(&base, Target::Bootstrap, t).unwrap();
 
-    // A shorter-lived package at the same priority is selected first, as
-    // required by the (priority, expires_at, activation_seq) rule.
+    // A shorter top-up joins the queue; it does not preempt the active
+    // package and its validity clock does not start yet.
     let short = token(&key, t, 0, 2, &quota(1, 1, 5));
     master.redeem(&short, Target::TopUp(0), t + DAY).unwrap();
     let account = master.account(0).unwrap();
     assert_eq!(account.packages().len(), 2);
-    assert_eq!(account.active().unwrap().terms().duration_h, 1);
-
-    // Once the short package expires, the base package resumes.
-    let account = master.accounts.get_mut(&0).unwrap();
-    account.advance(t + DAY + HOUR, 0).unwrap();
     assert_eq!(account.active().unwrap().terms().duration_h, 720);
+    assert!(
+        account
+            .packages()
+            .iter()
+            .any(|package| package.terms().duration_h == 1 && package.queued())
+    );
+
+    // Once the base package expires, the queued top-up starts its clock.
+    let account = master.accounts.get_mut(&0).unwrap();
+    account.advance(t + 720 * HOUR, 0).unwrap();
+    assert_eq!(account.active().unwrap().terms().duration_h, 1);
+    assert!(account.active().unwrap().started());
 }

@@ -11,7 +11,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::package::Package;
 
-pub const SNAPSHOT_VERSION: u16 = 1;
+/// Version 2 adds queued packages: `activated_at = 0` and
+/// `expires_at = u64::MAX` mean the package has not started yet, so its
+/// validity clock begins when it becomes the active package.
+pub const SNAPSHOT_VERSION: u16 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SubscriptionSnapshot {
@@ -129,6 +132,31 @@ mod tests {
     }
 
     #[test]
+    fn v1_snapshot_keeps_the_oldest_package_active_and_queues_the_rest() {
+        let mut s = Subscription::new(1);
+        let old = s.activate(quota(10, 720, 0), T0).unwrap();
+        let new = s.activate(quota(5, 168, 0), T0 + 1).unwrap();
+        let mut snapshot = s.snapshot();
+        snapshot.version = 1;
+        snapshot.last_event_at = T0 + 1;
+        for package in &mut snapshot.packages {
+            if package.id == old {
+                package.activated_at = T0;
+                package.expires_at = T0 + 720 * 3600;
+            }
+            if package.id == new {
+                package.activated_at = T0 + 1;
+                package.expires_at = T0 + 1 + 168 * 3600;
+            }
+        }
+
+        let restored = Subscription::from_snapshot(snapshot).unwrap();
+        assert_eq!(restored.active().unwrap().id(), old);
+        assert!(restored.package(old).unwrap().started());
+        assert!(restored.package(new).unwrap().queued());
+    }
+
+    #[test]
     fn exhausted_quota_is_canonicalized() {
         let mut s = Subscription::new(1);
         s.activate(quota(1, 10, 0), T0).unwrap();
@@ -155,7 +183,7 @@ mod tests {
         let base = rich_subscription().snapshot();
 
         let mut bad_expiry = base.clone();
-        bad_expiry.packages[0].expires_at += 1;
+        bad_expiry.packages[0].expires_at = 1;
         assert!(Subscription::from_snapshot(bad_expiry).is_err());
 
         let mut over_quota = base.clone();

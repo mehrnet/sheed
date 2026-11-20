@@ -1704,7 +1704,9 @@ async fn subscription_grant(
             let billing = grant.billing_package_id.and_then(billing_package);
             let total = billing.and_then(|package| package.terms().quota_bytes());
             let remaining = billing.map(|package| package.remaining_bytes());
-            let expires = billing.map(|package| package.expires_at());
+            let queued = billing.is_some_and(|package| package.queued());
+            let expires =
+                billing.and_then(|package| (!package.queued()).then_some(package.expires_at()));
             let exhausted = billing.map(|package| package.exhausted());
             let burned = billing.map(|package| package.burned());
             let expired = expires.is_some_and(|expiry| expiry <= now);
@@ -1721,9 +1723,10 @@ async fn subscription_grant(
                     all_burned = false;
                     if let Some(quota) = total {
                         total_bytes = total_bytes.saturating_add(quota);
-                        expires_at = Some(expires_at.map_or(expires.unwrap_or(now), |expiry| {
-                            expiry.max(expires.unwrap_or(now))
-                        }));
+                        if let Some(expiry) = expires {
+                            expires_at =
+                                Some(expires_at.map_or(expiry, |current| current.max(expiry)));
+                        }
                         if !expired {
                             remaining_bytes =
                                 remaining_bytes.saturating_add(remaining.unwrap_or(0));
@@ -1741,6 +1744,7 @@ async fn subscription_grant(
                 "billing_package_id": grant.billing_package_id,
                 "created_at": grant.created_at,
                 "revoked": grant.revoked,
+                "queued": queued,
                 "plan": plan.map(|package| package.description.clone()),
                 "quota_gb": plan.map(|package| package.quota_gb),
                 "duration_h": plan.map(|package| package.duration_h),
