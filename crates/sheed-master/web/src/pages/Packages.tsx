@@ -202,6 +202,14 @@ export function Packages(props: { manifest: Manifest; refresh: number; focus?: s
                             <span class="mono">
                               {num(pkg.quota_gb)} {t("catalog.gib")}
                             </span>
+                            <Show when={pkg.duration_h > 0}>
+                              <span class="subtle small">
+                                {" · "}
+                                {t("time.days", {
+                                  count: num(Math.round(pkg.duration_h / 24)),
+                                })}
+                              </span>
+                            </Show>
                           </Show>
                         </td>
                         <td>

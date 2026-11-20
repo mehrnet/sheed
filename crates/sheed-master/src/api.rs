@@ -1622,7 +1622,7 @@ async fn subscription_grant(
     // each package gets one card, one unified quota ring, and its own set of
     // profiles/links.
     let mut groups: Vec<(String, Vec<&sheed_store::PackageGrant>)> = Vec::new();
-    for grant in &access.grants {
+    for grant in access.grants.iter().filter(|grant| !grant.revoked) {
         if let Some((_, grants)) = groups
             .iter_mut()
             .find(|(package_id, _)| package_id == &grant.package_id)

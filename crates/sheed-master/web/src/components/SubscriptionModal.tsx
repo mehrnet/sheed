@@ -562,7 +562,10 @@ export function SubscriptionModal(props: {
                           }
                         >
                           <Icon name="package-plus" size={15} />
-                          {item.name}
+                          <span>
+                            {item.name}
+                            <span class="subtle small"> {packagePlan(item)}</span>
+                          </span>
                         </button>
                       )}
                     </For>
@@ -752,6 +755,14 @@ function shortId(value: string): string {
   return value.length > 12 ? `${value.slice(0, 8)}…${value.slice(-3)}` : value;
 }
 
+function packagePlan(pkg: PackageSummary): string {
+  const quota = pkg.quota_gb > 0 ? `${pkg.quota_gb} GB` : "Access only";
+  const days = pkg.duration_h > 0 ? Math.round(pkg.duration_h / 24) : 0;
+  const duration = days > 0 ? `${days} days` : "no expiry";
+  return `${quota} · ${duration}`;
+}
+
 function packageName(catalog: PackageSummary[], packageId: string): string {
-  return catalog.find((item) => item.package_id === packageId)?.name ?? packageId;
+  const pkg = catalog.find((item) => item.package_id === packageId);
+  return pkg ? `${pkg.name} · ${packagePlan(pkg)}` : packageId;
 }

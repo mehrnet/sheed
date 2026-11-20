@@ -93,7 +93,9 @@ function protocolLabel(protocol: string): string {
 }
 
 function packageDuration(pkg: SubscriptionPackageView): string {
-  return pkg.duration_h ? `${pkg.duration_h}h` : "No expiry";
+  if (!pkg.duration_h) return "No expiry";
+  if (pkg.duration_h % 24 === 0) return `${pkg.duration_h / 24} days`;
+  return `${pkg.duration_h}h`;
 }
 
 function packageDevices(pkg: SubscriptionPackageView): string {
