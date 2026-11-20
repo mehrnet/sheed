@@ -24,7 +24,15 @@ import { Icon } from "../components/Icon";
 import { IconSprite } from "../components/IconSprite";
 import { copyText } from "../clipboard";
 
-type ViewerKind = "wireguard" | "openvpn" | "url";
+type Viewer =
+  | { kind: "url" }
+  | {
+      kind: "wireguard" | "openvpn";
+      inboundId: string;
+      nodeId: string;
+      protocol: string;
+      address: string;
+    };
 
 function downloadText(text: string, filename: string) {
   const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
@@ -121,52 +129,54 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
     document.title = "sheed · subscription";
   });
 
-  const [viewer, setViewer] = createSignal<ViewerKind | null>(null);
+  const [viewer, setViewer] = createSignal<Viewer | null>(null);
   const [config, setConfig] = createSignal<string | null>(null);
   const [configLoading, setConfigLoading] = createSignal(false);
   const [configError, setConfigError] = createSignal<string | null>(null);
   const [qrSvg, setQrSvg] = createSignal<string | null>(null);
   const [qrError, setQrError] = createSignal<string | null>(null);
-  const [node, setNode] = createSignal("");
 
-  const nodeOptions = () => {
-    const seen = new Set<string>();
-    const options: Array<{ id: string; address: string }> = [];
-    for (const inbound of data()?.inbounds ?? []) {
-      for (const endpoint of inbound.nodes) {
-        if (seen.has(endpoint.id)) continue;
-        seen.add(endpoint.id);
-        options.push(endpoint);
-      }
-    }
-    return options;
-  };
-
-  const profileUrl = (kind: "wireguard" | "openvpn") => {
+  const profileUrl = (
+    kind: "wireguard" | "openvpn",
+    inboundId: string,
+    nodeId: string,
+  ) => {
     const base = data()?.profiles[kind] ?? "";
-    const selected = node();
-    return selected ? `${base}&node=${encodeURIComponent(selected)}` : base;
+    return `${base}&inbound=${encodeURIComponent(inboundId)}&node=${encodeURIComponent(nodeId)}`;
   };
 
   const viewerTitle = () => {
-    switch (viewer()) {
-      case "wireguard":
-        return "WireGuard / AmneziaWG profile";
-      case "openvpn":
-        return "OpenVPN profile";
-      case "url":
-        return "Subscription URL";
-      default:
-        return "";
-    }
+    const current = viewer();
+    if (!current) return "";
+    if (current.kind === "url") return "Subscription URL";
+    return `${protocolLabel(current.protocol)} · ${current.address}`;
   };
 
-  const viewerFilename = () => (viewer() === "openvpn" ? "sheed.ovpn" : "sheed.conf");
+  const viewerFilename = () => {
+    const current = viewer();
+    return current?.kind === "openvpn" ? "sheed.ovpn" : "sheed.conf";
+  };
 
-  async function openViewer(kind: ViewerKind) {
+  async function openViewer(
+    kind: "wireguard" | "openvpn" | "url",
+    inbound?: SubscriptionInboundView,
+    endpoint?: { id: string; address: string },
+  ) {
     const view = data();
     if (!view) return;
-    setViewer(kind);
+    if (kind === "url") {
+      setViewer({ kind: "url" });
+    } else if (inbound && endpoint) {
+      setViewer({
+        kind,
+        inboundId: inbound.id,
+        nodeId: endpoint.id,
+        protocol: inbound.protocol,
+        address: endpoint.address,
+      });
+    } else {
+      return;
+    }
     setConfig(null);
     setConfigError(null);
     setQrSvg(null);
@@ -174,12 +184,10 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
     let text: string;
     if (kind === "url") {
       text = `${window.location.origin}${view.subscription_url}`;
-    } else {
+    } else if (inbound && endpoint) {
       setConfigLoading(true);
       try {
-        const response = await fetch(
-          kind === "wireguard" ? profileUrl("wireguard") : profileUrl("openvpn"),
-        );
+        const response = await fetch(profileUrl(kind, inbound.id, endpoint.id));
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         text = await response.text();
         setConfig(text);
@@ -190,6 +198,8 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
       } finally {
         setConfigLoading(false);
       }
+    } else {
+      return;
     }
     try {
       const qr = qrcode(0, "L");
@@ -268,20 +278,6 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
                 </h1>
                 <p class="muted small mono">{view().grant_id}</p>
                 <div class="sub-actions">
-                  <a
-                    class="sub-action"
-                    href={profileUrl("wireguard")}
-                    download="sheed.conf"
-                  >
-                    <Icon name="download" size={15} /> WireGuard / AmneziaWG
-                  </a>
-                  <a
-                    class="sub-action"
-                    href={profileUrl("openvpn")}
-                    download="sheed.ovpn"
-                  >
-                    <Icon name="download" size={15} /> OpenVPN
-                  </a>
                   <button type="button" class="sub-action" onClick={copyUrl}>
                     <Icon name="copy" size={15} /> Copy link
                   </button>
@@ -406,70 +402,48 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
                   </p>
                 </div>
               </div>
-              <div class="sub-node-select">
-                <label for="sub-node">Endpoint</label>
-                <select
-                  id="sub-node"
-                  value={node()}
-                  onChange={(event) => setNode(event.currentTarget.value)}
-                >
-                  <option value="">All / failover</option>
-                  <For each={nodeOptions()}>
-                    {(endpoint) => (
-                      <option value={endpoint.id}>{endpoint.address}</option>
-                    )}
-                  </For>
-                </select>
-              </div>
               <div class="sub-list">
-                <article class="sub-item sub-client">
-                  <div>
-                    <strong>WireGuard / AmneziaWG</strong>
-                    <p class="muted small">
-                      Full-tunnel profile for the WireGuard or AmneziaWG app.
-                    </p>
-                  </div>
-                  <div class="sub-actions">
-                    <a
-                      class="sub-action"
-                      href={profileUrl("wireguard")}
-                      download="sheed.conf"
-                    >
-                      <Icon name="download" size={15} /> Download
-                    </a>
-                    <button
-                      type="button"
-                      class="sub-action"
-                      onClick={() => void openViewer("wireguard")}
-                    >
-                      <Icon name="eye" size={15} /> View / QR
-                    </button>
-                  </div>
-                </article>
-                <article class="sub-item sub-client">
-                  <div>
-                    <strong>OpenVPN</strong>
-                    <p class="muted small">
-                      Profile for OpenVPN Connect or another OpenVPN client.
-                    </p>
-                  </div>
-                  <div class="sub-actions">
-                    <a
-                      class="sub-action"
-                      href={profileUrl("openvpn")}
-                      download="sheed.ovpn"
-                    >
-                      <Icon name="download" size={15} /> Download
-                    </a>
-                    <button
-                      type="button"
-                      class="sub-action"
-                      onClick={() => void openViewer("openvpn")}
-                    >
-                      <Icon name="eye" size={15} /> View / QR
-                    </button>
-                  </div>
-                </article>
+                <For each={view().inbounds}>
+                  {(inbound) => (
+                    <For each={inbound.nodes}>
+                      {(endpoint) => {
+                        const kind =
+                          inbound.protocol === "openvpn" ? "openvpn" : "wireguard";
+                        return (
+                          <article class="sub-item sub-client">
+                            <div>
+                              <strong>
+                                {protocolLabel(inbound.protocol)} ·{" "}
+                                {endpoint.address}
+                              </strong>
+                              <p class="muted small">{inbound.name}</p>
+                            </div>
+                            <div class="sub-actions">
+                              <a
+                                class="sub-action"
+                                href={profileUrl(kind, inbound.id, endpoint.id)}
+                                download={
+                                  kind === "openvpn" ? "sheed.ovpn" : "sheed.conf"
+                                }
+                              >
+                                <Icon name="download" size={15} /> Download
+                              </a>
+                              <button
+                                type="button"
+                                class="sub-action"
+                                onClick={() =>
+                                  void openViewer(kind, inbound, endpoint)
+                                }
+                              >
+                                <Icon name="eye" size={15} /> View / QR
+                              </button>
+                            </div>
+                          </article>
+                        );
+                      }}
+                    </For>
+                  )}
+                </For>
                 <article class="sub-item sub-client">
                   <div>
                     <strong>Subscription URL</strong>
@@ -519,7 +493,7 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
               <div>
                 <h2>{viewerTitle()}</h2>
                 <p class="muted small">
-                  {viewer() === "url"
+                  {viewer()?.kind === "url"
                     ? "Scan this to import the subscription on a device."
                     : "Scan this with the app, or use the text below."}
                 </p>
@@ -546,7 +520,7 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
             <Show when={!qrSvg() && qrError()}>
               {(error) => <p class="muted small">{error()}</p>}
             </Show>
-            <Show when={viewer() === "url"}>
+            <Show when={viewer()?.kind === "url"}>
               <div class="sub-url">
                 <code class="mono">
                   {window.location.origin}
