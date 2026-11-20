@@ -17,15 +17,15 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "fmt"] }
 
 [profile.dev]
-# Keep dev/test artifacts small on storage-constrained machines. Line tables
-# are intentionally disabled; symbols remain so backtraces still show names.
+# Keep dev/test artifacts small on storage-constrained machines. No debug
+# sections and no symbol table; backtraces are address-only.
 debug = 0
-strip = "debuginfo"
+strip = "symbols"
 incremental = false
 
 [profile.test]
 debug = 0
-strip = "debuginfo"
+strip = "symbols"
 
 [profile.release]
 opt-level = 3
