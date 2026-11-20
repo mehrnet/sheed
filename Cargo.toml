@@ -16,6 +16,17 @@ tokio = { version = "1", features = ["io-util", "macros", "rt", "sync", "time"] 
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "fmt"] }
 
+[profile.dev]
+# Keep dev/test artifacts small on storage-constrained machines. Line tables
+# are intentionally disabled; symbols remain so backtraces still show names.
+debug = 0
+strip = "debuginfo"
+incremental = false
+
+[profile.test]
+debug = 0
+strip = "debuginfo"
+
 [profile.release]
 opt-level = 3
 codegen-units = 1
