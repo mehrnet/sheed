@@ -2509,7 +2509,7 @@ async fn package_grants_issue_and_serve_a_subscription_url(pool: sqlx::PgPool) {
     assert_eq!(response.status(), StatusCode::OK);
     let served = body(response).await;
     assert_eq!(served["grant_id"], grant_id);
-    assert_eq!(served["package"]["name"], "VIP");
+    assert_eq!(served["packages"][0]["name"], "VIP");
 
     // A wrong token must look exactly like an unknown grant.
     let tampered = path
@@ -3214,6 +3214,20 @@ async fn subscription_url_serves_a_page_and_json(pool: sqlx::PgPool) {
         Some(10 * 1_073_741_824)
     );
     assert_eq!(view["packages"][0]["name"], "Test package");
+    assert_eq!(
+        view["packages"][0]["total_bytes"].as_u64(),
+        Some(10 * 1_073_741_824)
+    );
+    assert_eq!(
+        view["packages"][0]["remaining_bytes"].as_u64(),
+        Some(10 * 1_073_741_824)
+    );
+    assert_eq!(view["packages"][0]["used_bytes"].as_u64(), Some(0));
+    assert_eq!(view["packages"][0]["exhausted"], false);
+    assert_eq!(view["packages"][0]["burned"], false);
+    assert_eq!(view["packages"][0]["expired"], false);
+    assert_eq!(view["packages"][0]["active"], true);
+    assert!(view["packages"][0]["expires_at"].as_u64().unwrap() > 0);
     assert_eq!(view["profiles"][0]["display_name"], "Germany · Frankfurt");
     assert_eq!(view["profiles"][0]["country"], "DE");
     assert_eq!(view["profiles"][0]["country_name"], "Germany");

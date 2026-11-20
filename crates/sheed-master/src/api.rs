@@ -1537,13 +1537,10 @@ async fn subscription_grant(
         .subscription_name(grant.subscription_id)
         .await
         .map_err(|error| ApiFailure::internal(format!("reading subscription name: {error}")))?;
+    let now = now_secs();
     let active = persisted
         .as_ref()
         .and_then(|persisted| persisted.subscription.active());
-    let remaining_bytes = persisted
-        .as_ref()
-        .map(|persisted| persisted.subscription.estimated_remaining_bytes())
-        .unwrap_or(0);
     let balance_centi = persisted
         .as_ref()
         .map(|persisted| persisted.subscription.balance_centi())
@@ -1553,23 +1550,41 @@ async fn subscription_grant(
         .map(|persisted| persisted.subscription.packages().len())
         .unwrap_or(0);
     let active_package_id = active.map(|package| package.id());
-    let expires_at = active.map(|package| package.expires_at());
-    let total_bytes = active
-        .and_then(|package| package.terms().quota_bytes())
-        .or_else(|| {
-            let sum = access
-                .grants
-                .iter()
-                .filter_map(|grant| {
-                    catalogs
-                        .iter()
-                        .find(|package| package.id == grant.package_id)
-                        .map(|package| package.quota_gb)
-                })
-                .sum::<u64>();
-            (sum > 0).then_some(sum * 1_073_741_824)
-        })
-        .unwrap_or(0);
+    let billing_package = |id: u64| {
+        persisted
+            .as_ref()
+            .and_then(|persisted| persisted.subscription.package(id))
+    };
+
+    // Quotas belong to packages, not to the subscription as a whole. The
+    // aggregate shown in the hero is the sum of the live package quotas, so it
+    // stays consistent with the per-package rings below.
+    let mut total_bytes = 0u64;
+    let mut remaining_bytes = 0u64;
+    let mut expires_at: Option<u64> = None;
+    for grant in access.grants.iter().filter(|grant| !grant.revoked) {
+        let Some(id) = grant.billing_package_id else {
+            continue;
+        };
+        let Some(package) = billing_package(id) else {
+            continue;
+        };
+        if package.burned() {
+            continue;
+        }
+        let Some(quota) = package.terms().quota_bytes() else {
+            continue;
+        };
+        total_bytes = total_bytes.saturating_add(quota);
+        expires_at = Some(expires_at.map_or(package.expires_at(), |expiry| {
+            expiry.max(package.expires_at())
+        }));
+        // Expired packages keep their used quota in the total but no longer
+        // contribute usable bytes to the remaining balance.
+        if package.expires_at() > now {
+            remaining_bytes = remaining_bytes.saturating_add(package.remaining_bytes());
+        }
+    }
     let packages = access
         .grants
         .iter()
@@ -1577,6 +1592,9 @@ async fn subscription_grant(
             let catalog = catalogs
                 .iter()
                 .find(|package| package.id == grant.package_id);
+            let billing = grant.billing_package_id.and_then(billing_package);
+            let total = billing.and_then(|package| package.terms().quota_bytes());
+            let remaining = billing.map(|package| package.remaining_bytes());
             serde_json::json!({
                 "grant_id": grant.grant_id,
                 "package_id": grant.package_id,
@@ -1589,6 +1607,16 @@ async fn subscription_grant(
                 "billing_package_id": grant.billing_package_id,
                 "created_at": grant.created_at,
                 "revoked": grant.revoked,
+                "total_bytes": total,
+                "remaining_bytes": remaining,
+                "used_bytes": total
+                    .zip(remaining)
+                    .map(|(total, remaining)| total.saturating_sub(remaining)),
+                "expires_at": billing.map(|package| package.expires_at()),
+                "exhausted": billing.map(|package| package.exhausted()),
+                "burned": billing.map(|package| package.burned()),
+                "expired": billing.is_some_and(|package| package.expires_at() <= now),
+                "active": billing.is_some_and(|package| Some(package.id()) == active_package_id),
             })
         })
         .collect::<Vec<_>>();

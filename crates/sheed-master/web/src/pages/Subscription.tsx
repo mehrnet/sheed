@@ -1,8 +1,8 @@
 // Public subscription page.
 //
-// End users see packages, a quota ring, and named exit endpoints. Each
-// endpoint is its own config file; the inbound/outbound plumbing stays in the
-// panel.
+// End users see packages, per-package quota rings, and one section per
+// protocol. Each endpoint is its own config file; the inbound/outbound
+// plumbing stays in the panel.
 import {
   createEffect,
   createResource,
@@ -36,7 +36,19 @@ interface EndpointCard {
   base: string;
 }
 
+interface ConfigRow extends EndpointCard {
+  option: SubscriptionProfileOption;
+}
+
+interface ProtocolSection {
+  protocol: string;
+  rows: ConfigRow[];
+}
+
 const SUPERSCRIPTS = "⁰¹²³⁴⁵⁶⁷⁸⁹";
+const PROTOCOL_ORDER = ["amneziawg", "wireguard", "openvpn"];
+const RING_RADIUS = 52;
+const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
@@ -78,16 +90,40 @@ function protocolLabel(protocol: string): string {
   }
 }
 
-function packageQuota(pkg: SubscriptionPackageView): string {
-  return pkg.quota_gb ? `${pkg.quota_gb} GiB` : "Access only";
-}
-
 function packageDuration(pkg: SubscriptionPackageView): string {
   return pkg.duration_h ? `${pkg.duration_h}h` : "No expiry";
 }
 
 function packageDevices(pkg: SubscriptionPackageView): string {
   return pkg.device_limit ? `${pkg.device_limit} devices` : "Unlimited devices";
+}
+
+function packageStatus(pkg: SubscriptionPackageView): {
+  label: string;
+  tone: string;
+} {
+  if (pkg.revoked) return { label: "revoked", tone: "bad" };
+  if (pkg.burned) return { label: "burned", tone: "bad" };
+  if (pkg.exhausted) return { label: "exhausted", tone: "bad" };
+  if (pkg.expired) return { label: "expired", tone: "bad" };
+  if (pkg.active) return { label: "active", tone: "ok" };
+  return { label: "queued", tone: "" };
+}
+
+function packageTotal(pkg: SubscriptionPackageView): number {
+  return pkg.total_bytes ?? 0;
+}
+
+// Bytes the user can still spend. A revoked, burned, or expired package keeps
+// its historical usage but contributes nothing to the remaining balance.
+function packageRemaining(pkg: SubscriptionPackageView): number {
+  if (pkg.revoked || pkg.burned || pkg.expired) return 0;
+  return Math.min(pkg.remaining_bytes ?? 0, packageTotal(pkg));
+}
+
+function percent(remaining: number, total: number): number {
+  if (total <= 0) return 100;
+  return Math.min(100, Math.max(0, (remaining / total) * 100));
 }
 
 function countryFlag(code: string | null): string {
@@ -149,6 +185,59 @@ function downloadText(text: string, filename: string) {
   URL.revokeObjectURL(url);
 }
 
+function QuotaRing(props: {
+  total: number;
+  remaining: number;
+  gradientId: string;
+  center: string;
+  caption: string;
+  size?: "lg" | "sm";
+}) {
+  const ratio = () => percent(props.remaining, props.total);
+  return (
+    <div class={`quota-ring-wrap ${props.size === "sm" ? "sm" : ""}`}>
+      <svg
+        class="quota-ring"
+        viewBox="0 0 120 120"
+        role="img"
+        aria-label="Remaining quota"
+      >
+        <defs>
+          <linearGradient
+            id={props.gradientId}
+            x1="0%"
+            y1="0%"
+            x2="100%"
+            y2="100%"
+          >
+            <stop offset="0%" stop-color="#4f46e5" />
+            <stop offset="100%" stop-color="#e879f9" />
+          </linearGradient>
+        </defs>
+        <circle
+          class="quota-ring-track"
+          cx="60"
+          cy="60"
+          r={RING_RADIUS}
+        />
+        <circle
+          class="quota-ring-value"
+          cx="60"
+          cy="60"
+          r={RING_RADIUS}
+          stroke={`url(#${props.gradientId})`}
+          stroke-dasharray={`${RING_CIRCUMFERENCE}`}
+          stroke-dashoffset={`${RING_CIRCUMFERENCE * (1 - ratio() / 100)}`}
+        />
+      </svg>
+      <div class="quota-ring-center">
+        <span class="quota-ring-value-text">{props.center}</span>
+        <span class="muted small">{props.caption}</span>
+      </div>
+    </div>
+  );
+}
+
 export function SubscriptionPage(props: { grantId: string; token: string }) {
   const [data] = createResource(async () => {
     const response = await fetch(
@@ -184,6 +273,26 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
     return cards;
   };
 
+  // One section per protocol; inside a section each endpoint is one row with
+  // its own Download and View/QR actions.
+  const protocolSections = (): ProtocolSection[] => {
+    const sections = new Map<string, ConfigRow[]>();
+    for (const card of endpointCards()) {
+      for (const option of card.endpoint.options) {
+        const rows = sections.get(option.protocol) ?? [];
+        rows.push({ ...card, option });
+        sections.set(option.protocol, rows);
+      }
+    }
+    const order = (protocol: string) => {
+      const index = PROTOCOL_ORDER.indexOf(protocol);
+      return index === -1 ? PROTOCOL_ORDER.length : index;
+    };
+    return [...sections.entries()]
+      .sort(([left], [right]) => order(left) - order(right) || left.localeCompare(right))
+      .map(([protocol, rows]) => ({ protocol, rows }));
+  };
+
   const viewerTitle = () => {
     const current = viewer();
     if (!current) return "";
@@ -208,15 +317,12 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
     }
   }
 
-  async function openProfile(
-    card: EndpointCard,
-    option: SubscriptionProfileOption,
-  ) {
+  async function openProfile(row: ConfigRow) {
     setViewer({
       kind: "profile",
-      label: `${card.base}${superscript(card.index)} · ${protocolLabel(option.protocol)}`,
-      url: option.url,
-      filename: configFilename(card.profile, card.index, option),
+      label: `${row.base}${superscript(row.index)} · ${protocolLabel(row.option.protocol)}`,
+      url: row.option.url,
+      filename: configFilename(row.profile, row.index, row.option),
     });
     setConfig(null);
     setConfigError(null);
@@ -225,7 +331,7 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
     setConfigLoading(true);
     let text: string;
     try {
-      const response = await fetch(option.url);
+      const response = await fetch(row.option.url);
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       text = await response.text();
       setConfig(text);
@@ -258,16 +364,6 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
     window.addEventListener("keydown", onKey);
     onCleanup(() => window.removeEventListener("keydown", onKey));
   });
-
-  const remainingPercent = () => {
-    const quota = data()?.quota;
-    if (!quota || quota.total_bytes <= 0) return 100;
-    return Math.min(
-      100,
-      Math.max(0, (quota.remaining_bytes / quota.total_bytes) * 100),
-    );
-  };
-  const ringCircumference = 2 * Math.PI * 52;
 
   const copyUrl = () => {
     const view = data();
@@ -325,44 +421,17 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
                 </div>
               </div>
               <div class="sub-quota">
-                <div class="quota-ring-wrap">
-                  <svg
-                    class="quota-ring"
-                    viewBox="0 0 120 120"
-                    role="img"
-                    aria-label="Remaining quota"
-                  >
-                    <defs>
-                      <linearGradient
-                        id="quota-gradient"
-                        x1="0%"
-                        y1="0%"
-                        x2="100%"
-                        y2="100%"
-                      >
-                        <stop offset="0%" stop-color="#4f46e5" />
-                        <stop offset="100%" stop-color="#e879f9" />
-                      </linearGradient>
-                    </defs>
-                    <circle class="quota-ring-track" cx="60" cy="60" r="52" />
-                    <circle
-                      class="quota-ring-value"
-                      cx="60"
-                      cy="60"
-                      r="52"
-                      stroke-dasharray={`${ringCircumference}`}
-                      stroke-dashoffset={`${ringCircumference * (1 - remainingPercent() / 100)}`}
-                    />
-                  </svg>
-                  <div class="quota-ring-center">
-                    <span class="quota-ring-value-text">
-                      {view().quota.total_bytes > 0
-                        ? formatBytes(view().quota.remaining_bytes)
-                        : "Unlimited"}
-                    </span>
-                    <span class="muted small">remaining</span>
-                  </div>
-                </div>
+                <QuotaRing
+                  total={view().quota.total_bytes}
+                  remaining={view().quota.remaining_bytes}
+                  gradientId="quota-gradient"
+                  center={
+                    view().quota.total_bytes > 0
+                      ? formatBytes(view().quota.remaining_bytes)
+                      : "Unlimited"
+                  }
+                  caption="remaining"
+                />
                 <Show when={view().quota.total_bytes > 0}>
                   <p class="muted small">
                     {formatBytes(view().quota.used_bytes)} used of{" "}
@@ -379,32 +448,57 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
               <div class="card-head">
                 <div>
                   <h2>Packages</h2>
-                  <p class="muted small">Access currently attached to you.</p>
+                  <p class="muted small">
+                    Each package has its own quota and expiry.
+                  </p>
                 </div>
                 <span class="sub-count">{view().packages.length}</span>
               </div>
               <div class="sub-list">
                 <For each={view().packages}>
-                  {(pkg) => (
-                    <article class="sub-item">
-                      <div class="sub-item-head">
-                        <strong>{pkg.name ?? pkg.package_id}</strong>
-                        <span
-                          class={`sub-badge ${pkg.revoked ? "bad" : "ok"}`}
-                        >
-                          {pkg.revoked ? "revoked" : "active"}
-                        </span>
-                      </div>
-                      <Show when={pkg.description}>
-                        <p class="muted small">{pkg.description}</p>
-                      </Show>
-                      <div class="sub-meta">
-                        <span>{packageQuota(pkg)}</span>
-                        <span>{packageDuration(pkg)}</span>
-                        <span>{packageDevices(pkg)}</span>
-                      </div>
-                    </article>
-                  )}
+                  {(pkg) => {
+                    const status = packageStatus(pkg);
+                    return (
+                      <article class="sub-item sub-package">
+                        <div class="sub-package-body">
+                          <div class="sub-item-head">
+                            <strong>{pkg.name ?? pkg.package_id}</strong>
+                            <span class={`sub-badge ${status.tone}`}>
+                              {status.label}
+                            </span>
+                          </div>
+                          <Show when={pkg.description}>
+                            <p class="muted small">{pkg.description}</p>
+                          </Show>
+                          <div class="sub-meta">
+                            <Show when={packageTotal(pkg) > 0}>
+                              <span>
+                                {formatBytes(packageTotal(pkg) - packageRemaining(pkg))}{" "}
+                                used of {formatBytes(packageTotal(pkg))}
+                              </span>
+                            </Show>
+                            <span>{packageDuration(pkg)}</span>
+                            <span>{packageDevices(pkg)}</span>
+                            <Show when={pkg.expires_at}>
+                              <span>Expires {formatDate(pkg.expires_at)}</span>
+                            </Show>
+                          </div>
+                        </div>
+                        <Show when={packageTotal(pkg) > 0}>
+                          <QuotaRing
+                            total={packageTotal(pkg)}
+                            remaining={packageRemaining(pkg)}
+                            size="sm"
+                            gradientId={`quota-gradient-${pkg.grant_id}`}
+                            center={`${Math.round(
+                              percent(packageRemaining(pkg), packageTotal(pkg)),
+                            )}%`}
+                            caption="remaining"
+                          />
+                        </Show>
+                      </article>
+                    );
+                  }}
                 </For>
                 <Show when={view().packages.length === 0}>
                   <p class="muted small">No packages attached.</p>
@@ -412,72 +506,75 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
               </div>
             </section>
 
-            <section class="card">
-              <div class="card-head">
-                <div>
-                  <h2>Profiles</h2>
-                  <p class="muted small">
-                    Each endpoint is a separate config file.
-                  </p>
-                </div>
-                <span class="sub-count">{endpointCards().length}</span>
-              </div>
-              <div class="sub-list">
-                <For each={endpointCards()}>
-                  {(card) => (
-                    <article class="sub-item">
-                      <div class="sub-item-head">
-                        <strong>
-                          <Show when={countryFlag(card.profile.country)}>
-                            {countryFlag(card.profile.country)}{" "}
-                          </Show>
-                          {card.base}
-                          {superscript(card.index)}
-                        </strong>
-                        <Show when={card.profile.country}>
-                          <span class="sub-badge">{card.profile.country}</span>
-                        </Show>
-                      </div>
-                      <Show when={profileDetail(card.profile)}>
-                        <p class="muted small">{profileDetail(card.profile)}</p>
-                      </Show>
-                      <div class="sub-list">
-                        <For each={card.endpoint.options}>
-                          {(option) => (
-                            <div class="sub-option">
-                              <span class="sub-option-label">
-                                {protocolLabel(option.protocol)}
+            <For each={protocolSections()}>
+              {(section) => (
+                <section class="card">
+                  <div class="card-head">
+                    <div>
+                      <h2>{protocolLabel(section.protocol)}</h2>
+                      <p class="muted small">
+                        One config file per location. Pick the one closest to
+                        you.
+                      </p>
+                    </div>
+                    <span class="sub-count">{section.rows.length}</span>
+                  </div>
+                  <div class="sub-list">
+                    <For each={section.rows}>
+                      {(row) => (
+                        <div class="sub-config-row">
+                          <div class="sub-config-name">
+                            <strong>
+                              <Show when={countryFlag(row.profile.country)}>
+                                {countryFlag(row.profile.country)}{" "}
+                              </Show>
+                              {row.base}
+                              {superscript(row.index)}
+                            </strong>
+                            <Show when={profileDetail(row.profile)}>
+                              <span class="muted small">
+                                {profileDetail(row.profile)}
                               </span>
-                              <a
-                                class="sub-action"
-                                href={option.url}
-                                download={configFilename(
-                                  card.profile,
-                                  card.index,
-                                  option,
-                                )}
-                              >
-                                <Icon name="download" size={15} /> Download
-                              </a>
-                              <button
-                                type="button"
-                                class="sub-action"
-                                onClick={() => void openProfile(card, option)}
-                              >
-                                <Icon name="eye" size={15} /> View / QR
-                              </button>
-                            </div>
-                          )}
-                        </For>
-                      </div>
-                    </article>
-                  )}
-                </For>
-                <Show when={endpointCards().length === 0}>
-                  <p class="muted small">No profiles available yet.</p>
-                </Show>
-              </div>
-            </section>
+                            </Show>
+                          </div>
+                          <div class="sub-config-actions">
+                            <a
+                              class="sub-action"
+                              href={row.option.url}
+                              download={configFilename(
+                                row.profile,
+                                row.index,
+                                row.option,
+                              )}
+                            >
+                              <Icon name="download" size={15} /> Download
+                            </a>
+                            <button
+                              type="button"
+                              class="sub-action"
+                              onClick={() => void openProfile(row)}
+                            >
+                              <Icon name="eye" size={15} /> View / QR
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </For>
+                  </div>
+                </section>
+              )}
+            </For>
+
+            <Show when={protocolSections().length === 0}>
+              <section class="card">
+                <div class="card-head">
+                  <div>
+                    <h2>Configs</h2>
+                    <p class="muted small">No configs available yet.</p>
+                  </div>
+                </div>
+              </section>
+            </Show>
 
             <section class="card">
               <div class="card-head">

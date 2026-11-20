@@ -481,6 +481,14 @@ export interface SubscriptionPackageView {
   billing_package_id: number | null;
   created_at: number;
   revoked: boolean;
+  total_bytes: number | null;
+  remaining_bytes: number | null;
+  used_bytes: number | null;
+  expires_at: number | null;
+  exhausted: boolean | null;
+  burned: boolean | null;
+  expired: boolean;
+  active: boolean;
 }
 
 export interface SubscriptionQuotaView {

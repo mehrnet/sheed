@@ -2149,18 +2149,17 @@ body.modal-open .toast { bottom: auto; top: 1rem; }
   .sub-hero, .sub-grid { grid-template-columns: minmax(0, 1fr); }
 }
 
-/* Subscription profile options and viewer */
-.sub-option {
-  display: flex; align-items: center; flex-wrap: wrap; gap: 0.5rem;
+/* Subscription config rows and viewer */
+.sub-config-row {
+  display: flex; align-items: center; justify-content: space-between;
+  flex-wrap: wrap; gap: 0.5rem 0.75rem;
   padding: 0.6rem 0; border-top: 0.0625rem dashed var(--line-soft);
 }
-.sub-option:first-child { border-top: 0; }
-.sub-option-label { min-width: 7rem; font-weight: 600; }
-.sub-option select {
-  border: 0.0625rem solid var(--line); border-radius: 0.45rem;
-  background: var(--panel-2); color: var(--text);
-  padding: 0.3rem 0.45rem; font: inherit; font-size: 0.72rem;
-}
+.sub-config-row:first-child { border-top: 0; }
+.sub-config-name { display: flex; flex-direction: column; gap: 0.1rem; min-width: 0; }
+.sub-config-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; flex: none; }
+.sub-package { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.sub-package-body { min-width: 0; flex: 1 1 auto; }
 .sub-modal-backdrop {
   position: fixed; inset: 0; z-index: 50; display: grid; place-items: center;
   padding: 1rem; background: rgba(0, 0, 0, 0.65);
@@ -2186,10 +2185,11 @@ body.modal-open .toast { bottom: auto; top: 1rem; }
   gap: 0.35rem; text-align: center;
 }
 .quota-ring-wrap { position: relative; width: 10rem; height: 10rem; margin: 0 auto; }
+.quota-ring-wrap.sm { width: 5.25rem; height: 5.25rem; flex: none; }
 .quota-ring { width: 100%; height: 100%; transform: rotate(-90deg); }
 .quota-ring-track { fill: none; stroke: rgba(255, 255, 255, 0.14); stroke-width: 10; }
 .quota-ring-value {
-  fill: none; stroke: url(#quota-gradient); stroke-width: 10;
+  fill: none; stroke-width: 10;
   stroke-linecap: round; transition: stroke-dashoffset 0.6s ease;
 }
 .quota-ring-center {
@@ -2197,3 +2197,5 @@ body.modal-open .toast { bottom: auto; top: 1rem; }
   text-align: center; gap: 0.1rem;
 }
 .quota-ring-value-text { font-size: 1.35rem; font-weight: 800; letter-spacing: -0.02em; }
+.quota-ring-wrap.sm .quota-ring-value-text { font-size: 0.8rem; letter-spacing: -0.01em; }
+.quota-ring-wrap.sm .quota-ring-center .small { font-size: 0.55rem; }
