@@ -3067,3 +3067,140 @@ async fn openvpn_cert_mode_profile_embeds_a_client_certificate(pool: sqlx::PgPoo
     assert!(profile.contains("username: u1"), "{profile}");
     assert!(!profile.contains("# password:"), "{profile}");
 }
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn subscription_url_serves_a_page_and_json(pool: sqlx::PgPool) {
+    let app = router(state(pool.clone()));
+    let token = seed_owner(&pool).await;
+
+    let (status, _) = action(
+        &app,
+        &token,
+        "subscriptions.create_empty",
+        json!({ "subscription_id": 1 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, _) = action(
+        &app,
+        &token,
+        "nodes.provision",
+        json!({
+            "node_id": NODE_ID,
+            "token": "node-secret",
+            "cert_fingerprint": "44".repeat(32)
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = action(
+        &app,
+        &token,
+        "nodes.set_address",
+        json!({ "node_id": NODE_ID, "address": "vpn.test" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, inbound) = action(
+        &app,
+        &token,
+        "inbounds.import",
+        json!({
+            "name": "wg",
+            "protocol": "wireguard",
+            "settings": {
+                "interface": {
+                    "private_key": "server-private",
+                    "address": "10.66.0.1/24",
+                    "listen_port": 51820
+                }
+            },
+            "node_ids": [NODE_ID],
+            "users": [{
+                "subscription_id": 1,
+                "credentials": {
+                    "public_key": "client-public",
+                    "allowed_ips": "10.66.0.2/32"
+                },
+                "enabled": true
+            }],
+            "enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{inbound}");
+    let inbound_id = inbound["inbound_id"].as_str().unwrap().to_owned();
+
+    let (status, package) = action(
+        &app,
+        &token,
+        "packages.import",
+        json!({
+            "name": "Test package",
+            "description": "A test",
+            "quota_gb": 10,
+            "duration_h": 720,
+            "device_limit": 3,
+            "burnable": false,
+            "inbound_ids": [inbound_id],
+            "outbound_ids": [],
+            "enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{package}");
+    let package_id = package["package_id"].as_str().unwrap().to_owned();
+
+    let (status, granted) = action(
+        &app,
+        &token,
+        "subscriptions.grant_package",
+        json!({ "subscription_id": 1, "package_id": package_id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{granted}");
+    let url = granted["subscription_url"].as_str().unwrap();
+    let path = url
+        .splitn(4, '/')
+        .nth(3)
+        .unwrap_or_default()
+        .trim_start_matches('/');
+    let base = format!("/{path}");
+
+    let response = app
+        .clone()
+        .oneshot(
+            request("GET", &format!("{base}?format=json"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let view: serde_json::Value = serde_json::from_str(&body_text(response).await).unwrap();
+    assert_eq!(view["subscription_id"], 1);
+    assert_eq!(
+        view["quota"]["total_bytes"].as_u64(),
+        Some(10 * 1_073_741_824)
+    );
+    assert_eq!(view["packages"][0]["name"], "Test package");
+    assert_eq!(view["inbounds"][0]["protocol"], "wireguard");
+    assert_eq!(view["inbounds"][0]["nodes"][0]["address"], "vpn.test");
+    assert_eq!(view["profiles"]["wireguard"], "?format=wireguard");
+
+    let response = app
+        .oneshot(
+            request("GET", &base)
+                .header("accept", "text/html")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = body_text(response).await;
+    assert!(html.contains("<div id=\"root\">"), "{html}");
+    assert!(html.contains("/app.js"), "{html}");
+}

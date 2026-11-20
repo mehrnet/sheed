@@ -466,3 +466,53 @@ export interface LiveSnapshot {
   generated_at: number;
   nodes: LiveNode[];
 }
+
+// Public subscription page (`/sub/<grant>/<token>`). The shape is produced by
+// the panel's `subscription_grant` handler with `?format=json`.
+export interface SubscriptionNodeEndpoint {
+  id: string;
+  address: string;
+}
+
+export interface SubscriptionInboundView {
+  id: string;
+  name: string;
+  protocol: string;
+  nodes: SubscriptionNodeEndpoint[];
+}
+
+export interface SubscriptionPackageView {
+  grant_id: string;
+  package_id: string;
+  name: string | null;
+  description: string | null;
+  quota_gb: number | null;
+  duration_h: number | null;
+  device_limit: number | null;
+  burnable: boolean | null;
+  billing_package_id: number | null;
+  created_at: number;
+  revoked: boolean;
+}
+
+export interface SubscriptionQuotaView {
+  total_bytes: number;
+  remaining_bytes: number;
+  used_bytes: number;
+  expires_at: number | null;
+  balance_centi: number;
+  packages: number;
+  active_package_id: number | null;
+}
+
+export interface SubscriptionView {
+  subscription_id: number;
+  grant_id: string;
+  name: string | null;
+  subscription_url: string;
+  quota: SubscriptionQuotaView;
+  packages: SubscriptionPackageView[];
+  inbounds: SubscriptionInboundView[];
+  outbounds: Array<{ id: string; name: string; protocol: string }>;
+  profiles: { wireguard: string; openvpn: string; links: string };
+}

@@ -1199,6 +1199,7 @@ async fn subscription_grant(
     State(state): State<ApiState>,
     Path((grant_id, token)): Path<(String, String)>,
     Query(query): Query<GrantQuery>,
+    headers: HeaderMap,
 ) -> Result<Response, ApiFailure> {
     let grant = state
         .store
@@ -1207,18 +1208,34 @@ async fn subscription_grant(
         .map_err(|error| ApiFailure::internal(format!("reading grant: {error}")))?
         .filter(|grant| !grant.revoked && token_matches(&grant.token, &token))
         .ok_or_else(|| ApiFailure::not_found("unknown subscription"))?;
-    let package = state
+    // A browser opening the subscription URL gets the web page; subscription
+    // clients keep getting the profile/JSON they ask for via `?format=`.
+    if query.format.is_none() && wants_html(&headers) {
+        return Ok((
+            [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+            INDEX_HTML,
+        )
+            .into_response());
+    }
+    let catalogs = state
         .store
         .list_packages()
         .await
-        .map_err(|error| ApiFailure::internal(format!("reading packages: {error}")))?
-        .into_iter()
-        .find(|package| package.id == grant.package_id);
+        .map_err(|error| ApiFailure::internal(format!("reading packages: {error}")))?;
+    let package = catalogs
+        .iter()
+        .find(|package| package.id == grant.package_id)
+        .cloned();
     let access = state
         .store
         .subscription_access(grant.subscription_id)
         .await
         .map_err(|error| ApiFailure::internal(format!("reading access: {error}")))?;
+    let nodes = state
+        .store
+        .list_nodes()
+        .await
+        .map_err(|error| ApiFailure::internal(format!("reading nodes: {error}")))?;
     let inbounds = state
         .store
         .list_inbounds()
@@ -1227,10 +1244,23 @@ async fn subscription_grant(
         .into_iter()
         .filter(|inbound| access.inbound_ids.contains(&inbound.id))
         .map(|inbound| {
+            let endpoints = inbound
+                .nodes
+                .iter()
+                .filter_map(|node_id| {
+                    nodes
+                        .iter()
+                        .find(|node| node.id.to_string() == *node_id)
+                        .and_then(|node| node.address.clone())
+                        .filter(|address| !address.trim().is_empty())
+                        .map(|address| serde_json::json!({ "id": node_id, "address": address }))
+                })
+                .collect::<Vec<_>>();
             serde_json::json!({
                 "id": inbound.id,
                 "name": inbound.name,
                 "protocol": inbound.protocol,
+                "nodes": endpoints,
             })
         })
         .collect::<Vec<_>>();
@@ -1321,8 +1351,86 @@ async fn subscription_grant(
         _ => {}
     }
 
+    let persisted = state
+        .store
+        .load_subscription(grant.subscription_id)
+        .await
+        .map_err(|error| ApiFailure::internal(format!("reading subscription: {error}")))?;
+    let name = state
+        .store
+        .subscription_name(grant.subscription_id)
+        .await
+        .map_err(|error| ApiFailure::internal(format!("reading subscription name: {error}")))?;
+    let active = persisted
+        .as_ref()
+        .and_then(|persisted| persisted.subscription.active());
+    let remaining_bytes = persisted
+        .as_ref()
+        .map(|persisted| persisted.subscription.estimated_remaining_bytes())
+        .unwrap_or(0);
+    let balance_centi = persisted
+        .as_ref()
+        .map(|persisted| persisted.subscription.balance_centi())
+        .unwrap_or(0);
+    let package_count = persisted
+        .as_ref()
+        .map(|persisted| persisted.subscription.packages().len())
+        .unwrap_or(0);
+    let active_package_id = active.map(|package| package.id());
+    let expires_at = active.map(|package| package.expires_at());
+    let total_bytes = active
+        .and_then(|package| package.terms().quota_bytes())
+        .or_else(|| {
+            let sum = access
+                .grants
+                .iter()
+                .filter_map(|grant| {
+                    catalogs
+                        .iter()
+                        .find(|package| package.id == grant.package_id)
+                        .map(|package| package.quota_gb)
+                })
+                .sum::<u64>();
+            (sum > 0).then_some(sum * 1_073_741_824)
+        })
+        .unwrap_or(0);
+    let packages = access
+        .grants
+        .iter()
+        .map(|grant| {
+            let catalog = catalogs
+                .iter()
+                .find(|package| package.id == grant.package_id);
+            serde_json::json!({
+                "grant_id": grant.grant_id,
+                "package_id": grant.package_id,
+                "name": catalog.map(|package| package.name.clone()),
+                "description": catalog.map(|package| package.description.clone()),
+                "quota_gb": catalog.map(|package| package.quota_gb),
+                "duration_h": catalog.map(|package| package.duration_h),
+                "device_limit": catalog.map(|package| package.device_limit),
+                "burnable": catalog.map(|package| package.burnable),
+                "billing_package_id": grant.billing_package_id,
+                "created_at": grant.created_at,
+                "revoked": grant.revoked,
+            })
+        })
+        .collect::<Vec<_>>();
     Ok(Json(serde_json::json!({
+        "subscription_id": grant.subscription_id,
         "grant_id": grant.grant_id,
+        "name": name,
+        "subscription_url": format!("/sub/{grant_id}/{token}"),
+        "quota": {
+            "total_bytes": total_bytes,
+            "remaining_bytes": remaining_bytes,
+            "used_bytes": total_bytes.saturating_sub(remaining_bytes),
+            "expires_at": expires_at,
+            "balance_centi": balance_centi,
+            "packages": package_count,
+            "active_package_id": active_package_id,
+        },
+        "packages": packages,
         "package": package.map(|package| serde_json::json!({
             "id": package.id,
             "name": package.name,
@@ -1332,8 +1440,24 @@ async fn subscription_grant(
         })),
         "inbounds": inbounds,
         "outbounds": outbounds,
+        "profiles": {
+            "wireguard": "?format=wireguard",
+            "openvpn": "?format=openvpn",
+            "links": "?format=links",
+        },
     }))
     .into_response())
+}
+
+fn wants_html(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::ACCEPT)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            value
+                .split(',')
+                .any(|part| part.trim().to_ascii_lowercase().starts_with("text/html"))
+        })
 }
 
 /// Links for every granted inbound and node that has an advertised address.

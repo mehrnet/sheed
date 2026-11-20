@@ -1,0 +1,321 @@
+// Public subscription page.
+//
+// This is intentionally a standalone SolidJS page (not part of the admin
+// shell) so it can be restyled or restructured without touching the panel.
+// The data comes from `/sub/<grant>/<token>?format=json`; the page is served
+// for the same URL when the browser sends `Accept: text/html`.
+import { createResource, For, onMount, Show } from "solid-js";
+import type {
+  SubscriptionInboundView,
+  SubscriptionPackageView,
+  SubscriptionView,
+} from "../types";
+import { BrandMark } from "../components/BrandMark";
+import { Icon } from "../components/Icon";
+import { IconSprite } from "../components/IconSprite";
+import { copyText } from "../clipboard";
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return `${value.toFixed(value >= 10 || unit === 0 ? 0 : 2)} ${units[unit]}`;
+}
+
+function formatDate(seconds: number | null): string {
+  if (!seconds) return "No expiry";
+  return new Date(seconds * 1000).toLocaleDateString(undefined, {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+  });
+}
+
+function protocolLabel(protocol: string): string {
+  switch (protocol) {
+    case "wireguard":
+      return "WireGuard";
+    case "amneziawg":
+      return "AmneziaWG";
+    case "openvpn":
+      return "OpenVPN";
+    case "vless":
+      return "VLESS";
+    case "l2tp":
+      return "L2TP";
+    case "mtproto":
+      return "MTProto";
+    default:
+      return protocol;
+  }
+}
+
+function packageQuota(pkg: SubscriptionPackageView): string {
+  return pkg.quota_gb ? `${pkg.quota_gb} GiB` : "Access only";
+}
+
+function packageDuration(pkg: SubscriptionPackageView): string {
+  return pkg.duration_h ? `${pkg.duration_h}h` : "No expiry";
+}
+
+function packageDevices(pkg: SubscriptionPackageView): string {
+  return pkg.device_limit ? `${pkg.device_limit} devices` : "Unlimited devices";
+}
+
+function InboundRow(props: { inbound: SubscriptionInboundView }) {
+  return (
+    <article class="sub-item">
+      <div class="sub-item-head">
+        <strong>{props.inbound.name}</strong>
+        <span class="sub-badge">{protocolLabel(props.inbound.protocol)}</span>
+      </div>
+      <div class="sub-chips">
+        <For each={props.inbound.nodes}>
+          {(node) => <span class="chip mono">{node.address}</span>}
+        </For>
+        <Show when={props.inbound.nodes.length === 0}>
+          <span class="muted small">No endpoint advertised yet.</span>
+        </Show>
+      </div>
+    </article>
+  );
+}
+
+export function SubscriptionPage(props: { grantId: string; token: string }) {
+  const [data] = createResource(async () => {
+    const response = await fetch(
+      `/sub/${encodeURIComponent(props.grantId)}/${encodeURIComponent(props.token)}?format=json`,
+      { headers: { Accept: "application/json" } },
+    );
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return (await response.json()) as SubscriptionView;
+  });
+
+  onMount(() => {
+    document.title = "sheed · subscription";
+  });
+
+  const quotaPercent = () => {
+    const quota = data()?.quota;
+    if (!quota || quota.total_bytes <= 0) return 0;
+    return Math.min(100, Math.max(0, (quota.used_bytes / quota.total_bytes) * 100));
+  };
+
+  const copyUrl = () => {
+    const view = data();
+    if (view) void copyText(`${window.location.origin}${view.subscription_url}`);
+  };
+
+  return (
+    <div class="sub-page">
+      <IconSprite />
+      <header class="sub-header">
+        <div class="sub-brand">
+          <span class="brand-mark">
+            <BrandMark />
+          </span>
+          <span class="brand-name">sheed</span>
+        </div>
+        <a class="sub-header-link" href="/">
+          Panel
+        </a>
+      </header>
+
+      <Show
+        when={data()}
+        fallback={
+          <main class="sub-main">
+            <div class="card">
+              <Show
+                when={data.error}
+                fallback={<p class="muted">Loading subscription…</p>}
+              >
+                {(error) => (
+                  <p class="muted">
+                    Could not load this subscription ({String(error())}). Check
+                    that the link is complete and still active.
+                  </p>
+                )}
+              </Show>
+            </div>
+          </main>
+        }
+      >
+        {(view) => (
+          <main class="sub-main">
+            <section class="card sub-hero">
+              <div>
+                <p class="sub-eyebrow">Subscription</p>
+                <h1 class="sub-title">
+                  {view().name ?? `Subscription #${view().subscription_id}`}
+                </h1>
+                <p class="muted small mono">{view().grant_id}</p>
+                <div class="sub-actions">
+                  <a
+                    class="sub-action"
+                    href={view().profiles.wireguard}
+                    download="sheed.conf"
+                  >
+                    <Icon name="download" size={15} /> WireGuard / AmneziaWG
+                  </a>
+                  <a
+                    class="sub-action"
+                    href={view().profiles.openvpn}
+                    download="sheed.ovpn"
+                  >
+                    <Icon name="download" size={15} /> OpenVPN
+                  </a>
+                  <button type="button" class="sub-action" onClick={copyUrl}>
+                    <Icon name="copy" size={15} /> Copy link
+                  </button>
+                </div>
+              </div>
+              <div class="sub-quota">
+                <p class="sub-eyebrow">Remaining</p>
+                <p class="sub-quota-value">
+                  {view().quota.total_bytes > 0
+                    ? formatBytes(view().quota.remaining_bytes)
+                    : "Unlimited"}
+                </p>
+                <Show when={view().quota.total_bytes > 0}>
+                  <div
+                    class="sub-bar"
+                    role="progressbar"
+                    aria-valuenow={quotaPercent()}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                  >
+                    <span style={{ width: `${quotaPercent()}%` }} />
+                  </div>
+                  <p class="muted small">
+                    {formatBytes(view().quota.used_bytes)} used of{" "}
+                    {formatBytes(view().quota.total_bytes)}
+                  </p>
+                </Show>
+                <p class="muted small">
+                  Expires {formatDate(view().quota.expires_at)}
+                </p>
+              </div>
+            </section>
+
+            <section class="sub-grid">
+              <div class="card">
+                <div class="card-head">
+                  <div>
+                    <h2>Packages</h2>
+                    <p class="muted small">Access currently attached to you.</p>
+                  </div>
+                  <span class="sub-count">{view().packages.length}</span>
+                </div>
+                <div class="sub-list">
+                  <For each={view().packages}>
+                    {(pkg) => (
+                      <article class="sub-item">
+                        <div class="sub-item-head">
+                          <strong>{pkg.name ?? pkg.package_id}</strong>
+                          <span
+                            class={`sub-badge ${pkg.revoked ? "bad" : "ok"}`}
+                          >
+                            {pkg.revoked ? "revoked" : "active"}
+                          </span>
+                        </div>
+                        <Show when={pkg.description}>
+                          <p class="muted small">{pkg.description}</p>
+                        </Show>
+                        <div class="sub-meta">
+                          <span>{packageQuota(pkg)}</span>
+                          <span>{packageDuration(pkg)}</span>
+                          <span>{packageDevices(pkg)}</span>
+                        </div>
+                      </article>
+                    )}
+                  </For>
+                  <Show when={view().packages.length === 0}>
+                    <p class="muted small">No packages attached.</p>
+                  </Show>
+                </div>
+              </div>
+
+              <div class="card">
+                <div class="card-head">
+                  <div>
+                    <h2>Inbounds</h2>
+                    <p class="muted small">
+                      Protocols and endpoints available to you.
+                    </p>
+                  </div>
+                  <span class="sub-count">{view().inbounds.length}</span>
+                </div>
+                <div class="sub-list">
+                  <For each={view().inbounds}>
+                    {(inbound) => <InboundRow inbound={inbound} />}
+                  </For>
+                  <Show when={view().inbounds.length === 0}>
+                    <p class="muted small">No inbounds assigned.</p>
+                  </Show>
+                </div>
+              </div>
+            </section>
+
+            <Show when={view().outbounds.length > 0}>
+              <section class="card">
+                <div class="card-head">
+                  <div>
+                    <h2>Outbounds</h2>
+                    <p class="muted small">
+                      Where your traffic leaves the network.
+                    </p>
+                  </div>
+                  <span class="sub-count">{view().outbounds.length}</span>
+                </div>
+                <div class="sub-chips">
+                  <For each={view().outbounds}>
+                    {(outbound) => (
+                      <span class="chip">
+                        {outbound.name} · {outbound.protocol}
+                      </span>
+                    )}
+                  </For>
+                </div>
+              </section>
+            </Show>
+
+            <section class="card">
+              <div class="card-head">
+                <div>
+                  <h2>Subscription URL</h2>
+                  <p class="muted small">
+                    Use this URL in your client or share it with your devices.
+                  </p>
+                </div>
+              </div>
+              <div class="sub-url">
+                <code class="mono">
+                  {window.location.origin}
+                  {view().subscription_url}
+                </code>
+                <button type="button" class="sub-action" onClick={copyUrl}>
+                  <Icon name="copy" size={15} /> Copy
+                </button>
+              </div>
+              <div class="sub-actions">
+                <a class="sub-action" href={view().profiles.links}>
+                  <Icon name="link" size={15} /> v2rayNG links
+                </a>
+              </div>
+            </section>
+          </main>
+        )}
+      </Show>
+
+      <footer class="sub-footer muted small">
+        Powered by sheed · quota is updated as your devices report usage.
+      </footer>
+    </div>
+  );
+}
