@@ -7,6 +7,7 @@ import { ConfirmDialog } from "./ui";
 import { JsonView } from "./JsonView";
 import { t, tOr } from "../i18n";
 import { showToast } from "../toast";
+import { copyText } from "../clipboard";
 
 export function ActionForm(props: {
   action: ActionSpec;
@@ -323,12 +324,7 @@ export function ActionForm(props: {
 }
 
 async function copyToken(token: string) {
-  try {
-    await navigator.clipboard.writeText(token);
-    showToast(t("common.copied"), { duration: 1_500 });
-  } catch {
-    showToast(t("common.copyFailed"), { duration: 2_500 });
-  }
+  await copyText(token);
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
