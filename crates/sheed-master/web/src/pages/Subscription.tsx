@@ -1,8 +1,8 @@
 // Public subscription page.
 //
-// End users see packages, per-package quota rings, and one section per
-// protocol. Each endpoint is its own config file; the inbound/outbound
-// plumbing stays in the panel.
+// A subscription can hold several packages (for example economy and VIP) with
+// completely different quotas, locations, and protocols. Each package gets its
+// own card, one unified quota ring, its own link, and its own config sections.
 import {
   createEffect,
   createResource,
@@ -15,6 +15,7 @@ import {
 import qrcode from "qrcode-generator";
 import type {
   SubscriptionEndpoint,
+  SubscriptionGrantView,
   SubscriptionPackageView,
   SubscriptionProfile,
   SubscriptionProfileOption,
@@ -26,8 +27,9 @@ import { IconSprite } from "../components/IconSprite";
 import { copyText } from "../clipboard";
 
 type Viewer =
-  | { kind: "url" }
-  | { kind: "profile"; label: string; url: string; filename: string };
+  | { kind: "url"; package: SubscriptionPackageView }
+  | { kind: "profile"; label: string; url: string; filename: string }
+  | { kind: "details"; package: SubscriptionPackageView };
 
 interface EndpointCard {
   profile: SubscriptionProfile;
@@ -104,21 +106,29 @@ function packageStatus(pkg: SubscriptionPackageView): {
 } {
   if (pkg.revoked) return { label: "revoked", tone: "bad" };
   if (pkg.burned) return { label: "burned", tone: "bad" };
-  if (pkg.exhausted) return { label: "exhausted", tone: "bad" };
   if (pkg.expired) return { label: "expired", tone: "bad" };
+  if (pkg.exhausted) return { label: "exhausted", tone: "bad" };
   if (pkg.active) return { label: "active", tone: "ok" };
   return { label: "queued", tone: "" };
 }
 
-function packageTotal(pkg: SubscriptionPackageView): number {
-  return pkg.total_bytes ?? 0;
+function grantStatus(grant: SubscriptionGrantView): {
+  label: string;
+  tone: string;
+} {
+  if (grant.revoked) return { label: "revoked", tone: "bad" };
+  if (grant.burned) return { label: "burned", tone: "bad" };
+  if (grant.expired) return { label: "expired", tone: "bad" };
+  if (grant.exhausted) return { label: "exhausted", tone: "bad" };
+  if (grant.active) return { label: "active", tone: "ok" };
+  return { label: "queued", tone: "" };
 }
 
-// Bytes the user can still spend. A revoked, burned, or expired package keeps
-// its historical usage but contributes nothing to the remaining balance.
-function packageRemaining(pkg: SubscriptionPackageView): number {
-  if (pkg.revoked || pkg.burned || pkg.expired) return 0;
-  return Math.min(pkg.remaining_bytes ?? 0, packageTotal(pkg));
+function packageQuotaLabel(pkg: SubscriptionPackageView): string | null {
+  if (pkg.total_bytes > 0) return null;
+  if (pkg.revoked) return "Revoked";
+  if (pkg.burned) return "Burned";
+  return "Access only";
 }
 
 function percent(remaining: number, total: number): number {
@@ -214,12 +224,7 @@ function QuotaRing(props: {
             <stop offset="100%" stop-color="#e879f9" />
           </linearGradient>
         </defs>
-        <circle
-          class="quota-ring-track"
-          cx="60"
-          cy="60"
-          r={RING_RADIUS}
-        />
+        <circle class="quota-ring-track" cx="60" cy="60" r={RING_RADIUS} />
         <circle
           class="quota-ring-value"
           cx="60"
@@ -239,6 +244,10 @@ function QuotaRing(props: {
 }
 
 export function SubscriptionPage(props: { grantId: string; token: string }) {
+  const requestedPackage = new URLSearchParams(window.location.search).get(
+    "package",
+  );
+
   const [data] = createResource(async () => {
     const response = await fetch(
       `/sub/${encodeURIComponent(props.grantId)}/${encodeURIComponent(props.token)}?format=json`,
@@ -259,10 +268,16 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
   const [qrSvg, setQrSvg] = createSignal<string | null>(null);
   const [qrError, setQrError] = createSignal<string | null>(null);
 
-  const endpointCards = (): EndpointCard[] => {
+  const packages = (): SubscriptionPackageView[] => {
+    const all = data()?.packages ?? [];
+    if (!requestedPackage) return all;
+    return all.filter((pkg) => pkg.package_id === requestedPackage);
+  };
+
+  const endpointCards = (pkg: SubscriptionPackageView): EndpointCard[] => {
     const counters = new Map<string, number>();
     const cards: EndpointCard[] = [];
-    for (const profile of data()?.profiles ?? []) {
+    for (const profile of pkg.profiles) {
       const base = profileBase(profile);
       for (const endpoint of profile.endpoints) {
         const index = (counters.get(base) ?? 0) + 1;
@@ -275,9 +290,9 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
 
   // One section per protocol; inside a section each endpoint is one row with
   // its own Download and View/QR actions.
-  const protocolSections = (): ProtocolSection[] => {
+  const protocolSections = (pkg: SubscriptionPackageView): ProtocolSection[] => {
     const sections = new Map<string, ConfigRow[]>();
-    for (const card of endpointCards()) {
+    for (const card of endpointCards(pkg)) {
       for (const option of card.endpoint.options) {
         const rows = sections.get(option.protocol) ?? [];
         rows.push({ ...card, option });
@@ -289,14 +304,30 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
       return index === -1 ? PROTOCOL_ORDER.length : index;
     };
     return [...sections.entries()]
-      .sort(([left], [right]) => order(left) - order(right) || left.localeCompare(right))
+      .sort(
+        ([left], [right]) => order(left) - order(right) || left.localeCompare(right),
+      )
       .map(([protocol, rows]) => ({ protocol, rows }));
+  };
+
+  const detailsPackage = () => {
+    const current = viewer();
+    return current?.kind === "details" ? current.package : null;
+  };
+
+  const urlPackage = () => {
+    const current = viewer();
+    return current?.kind === "url" ? current.package : null;
   };
 
   const viewerTitle = () => {
     const current = viewer();
     if (!current) return "";
-    return current.kind === "url" ? "Subscription URL" : current.label;
+    if (current.kind === "url") return "Package link";
+    if (current.kind === "details") {
+      return `${current.package.name ?? current.package.package_id} details`;
+    }
+    return current.label;
   };
 
   const viewerFilename = () => {
@@ -345,15 +376,21 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
     makeQr(text);
   }
 
-  function openUrl() {
-    const view = data();
-    if (!view) return;
-    setViewer({ kind: "url" });
+  function openPackageUrl(pkg: SubscriptionPackageView) {
+    setViewer({ kind: "url", package: pkg });
     setConfig(null);
     setConfigError(null);
     setQrSvg(null);
     setQrError(null);
-    makeQr(`${window.location.origin}${view.subscription_url}`);
+    makeQr(packageShareUrl(pkg));
+  }
+
+  function openDetails(pkg: SubscriptionPackageView) {
+    setViewer({ kind: "details", package: pkg });
+    setConfig(null);
+    setConfigError(null);
+    setQrSvg(null);
+    setQrError(null);
   }
 
   createEffect(() => {
@@ -368,6 +405,18 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
   const copyUrl = () => {
     const view = data();
     if (view) void copyText(`${window.location.origin}${view.subscription_url}`);
+  };
+
+  // A package's shareable link is the client subscription (base64 links) when
+  // the package has link-compatible inbounds; otherwise it is the package page.
+  // `pkg.links` is a query string, so resolve it against the current page.
+  const packageShareUrl = (pkg: SubscriptionPackageView) =>
+    pkg.has_links
+      ? new URL(pkg.links, window.location.href).href
+      : `${window.location.origin}${pkg.subscription_url}`;
+
+  const copyPackageUrl = (pkg: SubscriptionPackageView) => {
+    void copyText(packageShareUrl(pkg));
   };
 
   return (
@@ -416,193 +465,181 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
                 <p class="muted small mono">{view().grant_id}</p>
                 <div class="sub-actions">
                   <button type="button" class="sub-action" onClick={copyUrl}>
-                    <Icon name="copy" size={15} /> Copy link
+                    <Icon name="copy" size={15} /> Copy page link
                   </button>
                 </div>
               </div>
-              <div class="sub-quota">
-                <QuotaRing
-                  total={view().quota.total_bytes}
-                  remaining={view().quota.remaining_bytes}
-                  gradientId="quota-gradient"
-                  center={
-                    view().quota.total_bytes > 0
-                      ? formatBytes(view().quota.remaining_bytes)
-                      : "Unlimited"
-                  }
-                  caption="remaining"
-                />
-                <Show when={view().quota.total_bytes > 0}>
-                  <p class="muted small">
-                    {formatBytes(view().quota.used_bytes)} used of{" "}
-                    {formatBytes(view().quota.total_bytes)}
-                  </p>
-                </Show>
-                <p class="muted small">
-                  Expires {formatDate(view().quota.expires_at)}
-                </p>
-              </div>
             </section>
 
-            <section class="card">
-              <div class="card-head">
-                <div>
-                  <h2>Packages</h2>
-                  <p class="muted small">
-                    Each package has its own quota and expiry.
-                  </p>
-                </div>
-                <span class="sub-count">{view().packages.length}</span>
-              </div>
-              <div class="sub-list">
-                <For each={view().packages}>
-                  {(pkg) => {
-                    const status = packageStatus(pkg);
-                    return (
-                      <article class="sub-item sub-package">
-                        <div class="sub-package-body">
-                          <div class="sub-item-head">
-                            <strong>{pkg.name ?? pkg.package_id}</strong>
+            <For each={packages()}>
+              {(pkg) => {
+                const status = packageStatus(pkg);
+                const quotaLabel = packageQuotaLabel(pkg);
+                return (
+                  <section class="card sub-package-card">
+                    <div class="sub-package-head">
+                      <div class="sub-package-title">
+                        <p class="sub-eyebrow">Package</p>
+                        <h2>{pkg.name ?? pkg.package_id}</h2>
+                        <Show when={pkg.description}>
+                          <p class="muted small">{pkg.description}</p>
+                        </Show>
+                        <div class="sub-meta">
+                          <Show
+                            when={pkg.total_bytes > 0}
+                            fallback={
+                              <span>{quotaLabel ?? "No byte quota"}</span>
+                            }
+                          >
+                            <span>
+                              {formatBytes(pkg.used_bytes)} used of{" "}
+                              {formatBytes(pkg.total_bytes)}
+                            </span>
+                            <span>
+                              {formatBytes(pkg.remaining_bytes)} remaining
+                            </span>
+                          </Show>
+                          <span>{packageDuration(pkg)}</span>
+                          <span>{packageDevices(pkg)}</span>
+                          <Show when={pkg.expires_at}>
+                            <span>Expires {formatDate(pkg.expires_at)}</span>
+                          </Show>
+                        </div>
+                        <div class="sub-actions">
+                          <button
+                            type="button"
+                            class="sub-action"
+                            onClick={() => openDetails(pkg)}
+                          >
+                            <Icon name="eye" size={15} /> Details
+                          </button>
+                          <button
+                            type="button"
+                            class="sub-action"
+                            onClick={() => copyPackageUrl(pkg)}
+                          >
+                            <Icon name="copy" size={15} />{" "}
+                            {pkg.has_links ? "Copy v2ray link" : "Copy page link"}
+                          </button>
+                          <button
+                            type="button"
+                            class="sub-action"
+                            onClick={() => openPackageUrl(pkg)}
+                          >
+                            <Icon name="eye" size={15} /> QR
+                          </button>
+                          <Show when={pkg.has_links}>
+                            <a class="sub-action" href={pkg.links}>
+                              <Icon name="link" size={15} /> v2rayNG links
+                            </a>
+                          </Show>
+                        </div>
+                      </div>
+                      <div class="sub-package-quota">
+                        <Show
+                          when={pkg.total_bytes > 0}
+                          fallback={
                             <span class={`sub-badge ${status.tone}`}>
                               {status.label}
                             </span>
-                          </div>
-                          <Show when={pkg.description}>
-                            <p class="muted small">{pkg.description}</p>
-                          </Show>
-                          <div class="sub-meta">
-                            <Show when={packageTotal(pkg) > 0}>
-                              <span>
-                                {formatBytes(packageTotal(pkg) - packageRemaining(pkg))}{" "}
-                                used of {formatBytes(packageTotal(pkg))}
-                              </span>
-                            </Show>
-                            <span>{packageDuration(pkg)}</span>
-                            <span>{packageDevices(pkg)}</span>
-                            <Show when={pkg.expires_at}>
-                              <span>Expires {formatDate(pkg.expires_at)}</span>
-                            </Show>
-                          </div>
-                        </div>
-                        <Show when={packageTotal(pkg) > 0}>
+                          }
+                        >
                           <QuotaRing
-                            total={packageTotal(pkg)}
-                            remaining={packageRemaining(pkg)}
-                            size="sm"
-                            gradientId={`quota-gradient-${pkg.grant_id}`}
+                            total={pkg.total_bytes}
+                            remaining={pkg.remaining_bytes}
+                            gradientId={`quota-gradient-${pkg.package_id}`}
                             center={`${Math.round(
-                              percent(packageRemaining(pkg), packageTotal(pkg)),
+                              percent(pkg.remaining_bytes, pkg.total_bytes),
                             )}%`}
                             caption="remaining"
                           />
+                          <span class={`sub-badge ${status.tone}`}>
+                            {status.label}
+                          </span>
                         </Show>
-                      </article>
-                    );
-                  }}
-                </For>
-                <Show when={view().packages.length === 0}>
-                  <p class="muted small">No packages attached.</p>
-                </Show>
-              </div>
-            </section>
-
-            <For each={protocolSections()}>
-              {(section) => (
-                <section class="card">
-                  <div class="card-head">
-                    <div>
-                      <h2>{protocolLabel(section.protocol)}</h2>
-                      <p class="muted small">
-                        One config file per location. Pick the one closest to
-                        you.
-                      </p>
+                      </div>
                     </div>
-                    <span class="sub-count">{section.rows.length}</span>
-                  </div>
-                  <div class="sub-list">
-                    <For each={section.rows}>
-                      {(row) => (
-                        <div class="sub-config-row">
-                          <div class="sub-config-name">
-                            <strong>
-                              <Show when={countryFlag(row.profile.country)}>
-                                {countryFlag(row.profile.country)}{" "}
-                              </Show>
-                              {row.base}
-                              {superscript(row.index)}
-                            </strong>
-                            <Show when={profileDetail(row.profile)}>
-                              <span class="muted small">
-                                {profileDetail(row.profile)}
+
+                    <Show
+                      when={protocolSections(pkg).length > 0}
+                      fallback={
+                        <p class="muted small">
+                          No configs available for this package yet.
+                        </p>
+                      }
+                    >
+                      <For each={protocolSections(pkg)}>
+                        {(section) => (
+                          <div class="sub-protocol">
+                            <div class="sub-protocol-head">
+                              <h3>{protocolLabel(section.protocol)}</h3>
+                              <span class="sub-count">
+                                {section.rows.length}
                               </span>
-                            </Show>
+                            </div>
+                            <div class="sub-list">
+                              <For each={section.rows}>
+                                {(row) => (
+                                  <div class="sub-config-row">
+                                    <div class="sub-config-name">
+                                      <strong>
+                                        <Show
+                                          when={countryFlag(row.profile.country)}
+                                        >
+                                          {countryFlag(row.profile.country)}{" "}
+                                        </Show>
+                                        {row.base}
+                                        {superscript(row.index)}
+                                      </strong>
+                                      <Show when={profileDetail(row.profile)}>
+                                        <span class="muted small">
+                                          {profileDetail(row.profile)}
+                                        </span>
+                                      </Show>
+                                    </div>
+                                    <div class="sub-config-actions">
+                                      <a
+                                        class="sub-action"
+                                        href={row.option.url}
+                                        download={configFilename(
+                                          row.profile,
+                                          row.index,
+                                          row.option,
+                                        )}
+                                      >
+                                        <Icon name="download" size={15} />{" "}
+                                        Download
+                                      </a>
+                                      <button
+                                        type="button"
+                                        class="sub-action"
+                                        onClick={() => void openProfile(row)}
+                                      >
+                                        <Icon name="eye" size={15} /> View / QR
+                                      </button>
+                                    </div>
+                                  </div>
+                                )}
+                              </For>
+                            </div>
                           </div>
-                          <div class="sub-config-actions">
-                            <a
-                              class="sub-action"
-                              href={row.option.url}
-                              download={configFilename(
-                                row.profile,
-                                row.index,
-                                row.option,
-                              )}
-                            >
-                              <Icon name="download" size={15} /> Download
-                            </a>
-                            <button
-                              type="button"
-                              class="sub-action"
-                              onClick={() => void openProfile(row)}
-                            >
-                              <Icon name="eye" size={15} /> View / QR
-                            </button>
-                          </div>
-                        </div>
-                      )}
-                    </For>
-                  </div>
-                </section>
-              )}
+                        )}
+                      </For>
+                    </Show>
+                  </section>
+                );
+              }}
             </For>
 
-            <Show when={protocolSections().length === 0}>
+            <Show when={packages().length === 0}>
               <section class="card">
-                <div class="card-head">
-                  <div>
-                    <h2>Configs</h2>
-                    <p class="muted small">No configs available yet.</p>
-                  </div>
-                </div>
+                <p class="muted">
+                  {requestedPackage
+                    ? "This package is not available on this subscription."
+                    : "No packages are attached to this subscription."}
+                </p>
               </section>
             </Show>
-
-            <section class="card">
-              <div class="card-head">
-                <div>
-                  <h2>Subscription URL</h2>
-                  <p class="muted small">
-                    Use this URL in your client or share it with your devices.
-                  </p>
-                </div>
-              </div>
-              <div class="sub-url">
-                <code class="mono">
-                  {window.location.origin}
-                  {view().subscription_url}
-                </code>
-                <button type="button" class="sub-action" onClick={copyUrl}>
-                  <Icon name="copy" size={15} /> Copy
-                </button>
-                <button type="button" class="sub-action" onClick={openUrl}>
-                  <Icon name="eye" size={15} /> QR
-                </button>
-              </div>
-              <div class="sub-actions">
-                <a class="sub-action" href={view().links}>
-                  <Icon name="link" size={15} /> v2rayNG links
-                </a>
-              </div>
-            </section>
           </main>
         )}
       </Show>
@@ -625,8 +662,10 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
                 <h2>{viewerTitle()}</h2>
                 <p class="muted small">
                   {viewer()?.kind === "url"
-                    ? "Scan this to import the subscription on a device."
-                    : "Scan this with the app, or use the text below."}
+                    ? "Scan this with your client, or copy the link."
+                    : viewer()?.kind === "details"
+                      ? "Every quota attached to this package."
+                      : "Scan this with the app, or use the text below."}
                 </p>
               </div>
               <button
@@ -651,25 +690,65 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
             <Show when={!qrSvg() && qrError()}>
               {(error) => <p class="muted small">{error()}</p>}
             </Show>
-            <Show when={viewer()?.kind === "url"}>
-              <div class="sub-url">
-                <code class="mono">
-                  {window.location.origin}
-                  {data()?.subscription_url}
-                </code>
-                <button
-                  type="button"
-                  class="sub-action"
-                  onClick={() =>
-                    void copyText(
-                      `${window.location.origin}${data()?.subscription_url ?? ""}`,
-                    )
-                  }
-                >
-                  <Icon name="copy" size={15} /> Copy
-                </button>
-              </div>
+
+            <Show when={detailsPackage()}>
+              {(pkg) => (
+                <div class="sub-list">
+                  <For each={pkg().grants}>
+                    {(grant) => {
+                      const status = grantStatus(grant);
+                      return (
+                        <article class="sub-item">
+                          <div class="sub-item-head">
+                            <strong class="mono">{grant.grant_id}</strong>
+                            <span class={`sub-badge ${status.tone}`}>
+                              {status.label}
+                            </span>
+                          </div>
+                          <div class="sub-meta">
+                            <Show
+                              when={grant.total_bytes !== null}
+                              fallback={<span>Access only</span>}
+                            >
+                              <span>
+                                {formatBytes(grant.used_bytes ?? 0)} used of{" "}
+                                {formatBytes(grant.total_bytes ?? 0)}
+                              </span>
+                              <span>
+                                {formatBytes(grant.remaining_bytes ?? 0)}{" "}
+                                remaining
+                              </span>
+                            </Show>
+                            <span>
+                              Expires {formatDate(grant.expires_at)}
+                            </span>
+                            <span>
+                              Created {formatDate(grant.created_at)}
+                            </span>
+                          </div>
+                        </article>
+                      );
+                    }}
+                  </For>
+                </div>
+              )}
             </Show>
+
+            <Show when={urlPackage()}>
+              {(pkg) => (
+                <div class="sub-url">
+                  <code class="mono">{packageShareUrl(pkg())}</code>
+                  <button
+                    type="button"
+                    class="sub-action"
+                    onClick={() => copyPackageUrl(pkg())}
+                  >
+                    <Icon name="copy" size={15} /> Copy
+                  </button>
+                </div>
+              )}
+            </Show>
+
             <Show when={config()}>
               {(text) => (
                 <>

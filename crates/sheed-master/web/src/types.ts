@@ -469,15 +469,8 @@ export interface LiveSnapshot {
 
 // Public subscription page (`/sub/<grant>/<token>`). The shape is produced by
 // the panel's `subscription_grant` handler with `?format=json`.
-export interface SubscriptionPackageView {
+export interface SubscriptionGrantView {
   grant_id: string;
-  package_id: string;
-  name: string | null;
-  description: string | null;
-  quota_gb: number | null;
-  duration_h: number | null;
-  device_limit: number | null;
-  burnable: boolean | null;
   billing_package_id: number | null;
   created_at: number;
   revoked: boolean;
@@ -489,16 +482,6 @@ export interface SubscriptionPackageView {
   burned: boolean | null;
   expired: boolean;
   active: boolean;
-}
-
-export interface SubscriptionQuotaView {
-  total_bytes: number;
-  remaining_bytes: number;
-  used_bytes: number;
-  expires_at: number | null;
-  balance_centi: number;
-  packages: number;
-  active_package_id: number | null;
 }
 
 export interface SubscriptionProfileOption {
@@ -521,13 +504,34 @@ export interface SubscriptionProfile {
   endpoints: SubscriptionEndpoint[];
 }
 
+export interface SubscriptionPackageView {
+  package_id: string;
+  name: string | null;
+  description: string | null;
+  quota_gb: number | null;
+  duration_h: number | null;
+  device_limit: number | null;
+  burnable: boolean | null;
+  total_bytes: number;
+  remaining_bytes: number;
+  used_bytes: number;
+  expires_at: number | null;
+  active: boolean;
+  revoked: boolean;
+  burned: boolean;
+  exhausted: boolean;
+  expired: boolean;
+  grants: SubscriptionGrantView[];
+  profiles: SubscriptionProfile[];
+  links: string;
+  subscription_url: string;
+  has_links: boolean;
+}
+
 export interface SubscriptionView {
   subscription_id: number;
   grant_id: string;
   name: string | null;
   subscription_url: string;
-  quota: SubscriptionQuotaView;
   packages: SubscriptionPackageView[];
-  profiles: SubscriptionProfile[];
-  links: string;
 }

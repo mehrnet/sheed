@@ -2081,8 +2081,7 @@ body.modal-open .toast { bottom: auto; top: 1rem; }
 .sub-header-link:hover { color: var(--text); }
 .sub-main { max-width: 68rem; margin: 0 auto; display: flex; flex-direction: column; gap: 1rem; }
 .sub-hero {
-  display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
-  gap: 1.5rem; align-items: center;
+  display: block;
 }
 .sub-eyebrow {
   color: var(--muted); font-size: 0.6875rem; font-weight: 700;
@@ -2146,7 +2145,8 @@ body.modal-open .toast { bottom: auto; top: 1rem; }
 .sub-footer { max-width: 68rem; margin: 1.5rem auto 0; text-align: center; }
 @media (max-width: 820px) {
   .sub-page { padding: 0.875rem; }
-  .sub-hero, .sub-grid { grid-template-columns: minmax(0, 1fr); }
+  .sub-grid { grid-template-columns: minmax(0, 1fr); }
+  .sub-package-head { flex-direction: column; }
 }
 
 /* Subscription config rows and viewer */
@@ -2158,8 +2158,29 @@ body.modal-open .toast { bottom: auto; top: 1rem; }
 .sub-config-row:first-child { border-top: 0; }
 .sub-config-name { display: flex; flex-direction: column; gap: 0.1rem; min-width: 0; }
 .sub-config-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; flex: none; }
-.sub-package { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
-.sub-package-body { min-width: 0; flex: 1 1 auto; }
+
+/* One card per package, with protocol sub-sections inside */
+.sub-package-head {
+  display: flex; align-items: flex-start; justify-content: space-between;
+  flex-wrap: wrap; gap: 1rem;
+}
+.sub-package-title { min-width: 0; flex: 1 1 20rem; }
+.sub-package-title h2 { margin: 0.1rem 0 0; }
+.sub-package-quota {
+  display: flex; flex-direction: column; align-items: center;
+  gap: 0.4rem; flex: none;
+}
+.sub-protocol {
+  margin-top: 1rem; padding-top: 0.85rem;
+  border-top: 0.0625rem solid var(--line);
+}
+.sub-protocol-head {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 0.75rem; margin-bottom: 0.35rem;
+}
+.sub-protocol-head h3 {
+  margin: 0; font-size: 0.9rem; letter-spacing: -0.01em;
+}
 .sub-modal-backdrop {
   position: fixed; inset: 0; z-index: 50; display: grid; place-items: center;
   padding: 1rem; background: rgba(0, 0, 0, 0.65);

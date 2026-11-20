@@ -3209,10 +3209,8 @@ async fn subscription_url_serves_a_page_and_json(pool: sqlx::PgPool) {
     assert_eq!(response.status(), StatusCode::OK);
     let view: serde_json::Value = serde_json::from_str(&body_text(response).await).unwrap();
     assert_eq!(view["subscription_id"], 1);
-    assert_eq!(
-        view["quota"]["total_bytes"].as_u64(),
-        Some(10 * 1_073_741_824)
-    );
+    assert!(view.get("quota").is_none());
+    assert!(view.get("profiles").is_none());
     assert_eq!(view["packages"][0]["name"], "Test package");
     assert_eq!(
         view["packages"][0]["total_bytes"].as_u64(),
@@ -3228,16 +3226,42 @@ async fn subscription_url_serves_a_page_and_json(pool: sqlx::PgPool) {
     assert_eq!(view["packages"][0]["expired"], false);
     assert_eq!(view["packages"][0]["active"], true);
     assert!(view["packages"][0]["expires_at"].as_u64().unwrap() > 0);
-    assert_eq!(view["profiles"][0]["display_name"], "Germany · Frankfurt");
-    assert_eq!(view["profiles"][0]["country"], "DE");
-    assert_eq!(view["profiles"][0]["country_name"], "Germany");
-    assert_eq!(view["profiles"][0]["endpoints"][0]["address"], "vpn.test");
+    assert_eq!(view["packages"][0]["grants"].as_array().unwrap().len(), 1);
     assert_eq!(
-        view["profiles"][0]["endpoints"][0]["options"][0]["protocol"],
+        view["packages"][0]["grants"][0]["remaining_bytes"].as_u64(),
+        Some(10 * 1_073_741_824)
+    );
+    assert!(
+        view["packages"][0]["subscription_url"]
+            .as_str()
+            .unwrap()
+            .contains("?package=")
+    );
+    assert!(
+        view["packages"][0]["links"]
+            .as_str()
+            .unwrap()
+            .contains("format=links&package=")
+    );
+    assert_eq!(
+        view["packages"][0]["profiles"][0]["display_name"],
+        "Germany · Frankfurt"
+    );
+    assert_eq!(view["packages"][0]["profiles"][0]["country"], "DE");
+    assert_eq!(
+        view["packages"][0]["profiles"][0]["country_name"],
+        "Germany"
+    );
+    assert_eq!(
+        view["packages"][0]["profiles"][0]["endpoints"][0]["address"],
+        "vpn.test"
+    );
+    assert_eq!(
+        view["packages"][0]["profiles"][0]["endpoints"][0]["options"][0]["protocol"],
         "wireguard"
     );
     assert!(
-        view["profiles"][0]["endpoints"][0]["options"][0]["url"]
+        view["packages"][0]["profiles"][0]["endpoints"][0]["options"][0]["url"]
             .as_str()
             .unwrap()
             .contains("format=wireguard")
@@ -3282,4 +3306,361 @@ async fn subscription_url_serves_a_page_and_json(pool: sqlx::PgPool) {
     let html = body_text(response).await;
     assert!(html.contains("<div id=\"root\">"), "{html}");
     assert!(html.contains("/app.js"), "{html}");
+}
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn subscription_json_scopes_profiles_and_links_to_each_package(pool: sqlx::PgPool) {
+    let app = router(state(pool.clone()));
+    let token = seed_owner(&pool).await;
+
+    let (status, _) = action(
+        &app,
+        &token,
+        "subscriptions.create_empty",
+        json!({ "subscription_id": 1 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, _) = action(
+        &app,
+        &token,
+        "nodes.provision",
+        json!({
+            "node_id": NODE_ID,
+            "token": "node-secret",
+            "cert_fingerprint": "55".repeat(32)
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = action(
+        &app,
+        &token,
+        "nodes.set_address",
+        json!({ "node_id": NODE_ID, "address": "vpn.test" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, economy_inbound) = action(
+        &app,
+        &token,
+        "inbounds.import",
+        json!({
+            "name": "economy-wg",
+            "protocol": "wireguard",
+            "settings": {
+                "interface": {
+                    "private_key": "server-private-economy",
+                    "address": "10.66.0.1/24",
+                    "listen_port": 51820
+                }
+            },
+            "node_ids": [NODE_ID],
+            "users": [{
+                "subscription_id": 1,
+                "credentials": {
+                    "public_key": "client-public-economy",
+                    "allowed_ips": "10.66.0.2/32"
+                },
+                "enabled": true
+            }],
+            "enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{economy_inbound}");
+    let economy_inbound_id = economy_inbound["inbound_id"].as_str().unwrap().to_owned();
+
+    let (status, vless_inbound) = action(
+        &app,
+        &token,
+        "inbounds.import",
+        json!({
+            "name": "economy-vless",
+            "protocol": "vless",
+            "settings": {
+                "port": 443,
+                "streamSettings": {
+                    "network": "tcp",
+                    "security": "tls",
+                    "tlsSettings": { "serverName": "sni.test" }
+                }
+            },
+            "node_ids": [NODE_ID],
+            "users": [{
+                "subscription_id": 1,
+                "credentials": { "id": "11111111-1111-1111-1111-111111111111" },
+                "enabled": true
+            }],
+            "enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{vless_inbound}");
+    let vless_inbound_id = vless_inbound["inbound_id"].as_str().unwrap().to_owned();
+
+    let (status, vip_inbound) = action(
+        &app,
+        &token,
+        "inbounds.import",
+        json!({
+            "name": "vip-wg",
+            "protocol": "wireguard",
+            "settings": {
+                "interface": {
+                    "private_key": "server-private-vip",
+                    "address": "10.67.0.1/24",
+                    "listen_port": 51821
+                }
+            },
+            "node_ids": [NODE_ID],
+            "users": [{
+                "subscription_id": 1,
+                "credentials": {
+                    "public_key": "client-public-vip",
+                    "allowed_ips": "10.67.0.2/32"
+                },
+                "enabled": true
+            }],
+            "enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{vip_inbound}");
+    let vip_inbound_id = vip_inbound["inbound_id"].as_str().unwrap().to_owned();
+
+    let (status, economy_outbound) = action(
+        &app,
+        &token,
+        "outbounds.import",
+        json!({
+            "name": "economy-exit",
+            "protocol": "direct",
+            "settings": {
+                "display_name": "Germany · Frankfurt",
+                "country": "DE",
+                "country_name": "Germany"
+            },
+            "node_ids": [NODE_ID],
+            "enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{economy_outbound}");
+    let economy_outbound_id = economy_outbound["outbound_id"].as_str().unwrap().to_owned();
+
+    let (status, vip_outbound) = action(
+        &app,
+        &token,
+        "outbounds.import",
+        json!({
+            "name": "vip-exit",
+            "protocol": "direct",
+            "settings": {
+                "display_name": "United States · New York",
+                "country": "US",
+                "country_name": "United States"
+            },
+            "node_ids": [NODE_ID],
+            "enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{vip_outbound}");
+    let vip_outbound_id = vip_outbound["outbound_id"].as_str().unwrap().to_owned();
+
+    let (status, economy_package) = action(
+        &app,
+        &token,
+        "packages.import",
+        json!({
+            "name": "Economy",
+            "description": "Everyday browsing",
+            "quota_gb": 5,
+            "duration_h": 720,
+            "device_limit": 3,
+            "burnable": false,
+            "inbound_ids": [economy_inbound_id.clone(), vless_inbound_id.clone()],
+            "outbound_ids": [economy_outbound_id.clone()],
+            "enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{economy_package}");
+    let economy_package_id = economy_package["package_id"].as_str().unwrap().to_owned();
+
+    let (status, vip_package) = action(
+        &app,
+        &token,
+        "packages.import",
+        json!({
+            "name": "VIP",
+            "description": "Fast dedicated location",
+            "quota_gb": 50,
+            "duration_h": 720,
+            "device_limit": 5,
+            "burnable": false,
+            "inbound_ids": [vip_inbound_id.clone()],
+            "outbound_ids": [vip_outbound_id.clone()],
+            "enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{vip_package}");
+    let vip_package_id = vip_package["package_id"].as_str().unwrap().to_owned();
+
+    let (status, economy_grant) = action(
+        &app,
+        &token,
+        "subscriptions.grant_package",
+        json!({ "subscription_id": 1, "package_id": economy_package_id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{economy_grant}");
+    let economy_grant_id = economy_grant["grant"]["grant_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let economy_url = economy_grant["subscription_url"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let (status, vip_grant) = action(
+        &app,
+        &token,
+        "subscriptions.grant_package",
+        json!({ "subscription_id": 1, "package_id": vip_package_id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{vip_grant}");
+    let vip_grant_id = vip_grant["grant"]["grant_id"].as_str().unwrap().to_owned();
+
+    for (inbound_id, outbound_id) in [
+        (economy_inbound_id.clone(), economy_outbound_id.clone()),
+        (vless_inbound_id.clone(), economy_outbound_id.clone()),
+        (vip_inbound_id.clone(), vip_outbound_id.clone()),
+    ] {
+        let (status, _) = action(
+            &app,
+            &token,
+            "subscriptions.set_route",
+            json!({
+                "subscription_id": 1,
+                "inbound_id": inbound_id,
+                "outbound_id": outbound_id
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    let path = economy_url
+        .splitn(4, '/')
+        .nth(3)
+        .unwrap_or_default()
+        .trim_start_matches('/');
+    let base = format!("/{path}");
+    let response = app
+        .clone()
+        .oneshot(
+            request("GET", &format!("{base}?format=json"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let view: serde_json::Value = serde_json::from_str(&body_text(response).await).unwrap();
+    let packages = view["packages"].as_array().unwrap();
+    assert_eq!(packages.len(), 2, "{view}");
+    let economy = packages
+        .iter()
+        .find(|package| package["name"] == "Economy")
+        .unwrap();
+    let vip = packages
+        .iter()
+        .find(|package| package["name"] == "VIP")
+        .unwrap();
+
+    assert_eq!(economy["total_bytes"].as_u64(), Some(5 * 1_073_741_824));
+    assert_eq!(vip["total_bytes"].as_u64(), Some(50 * 1_073_741_824));
+    assert!(
+        economy["subscription_url"]
+            .as_str()
+            .unwrap()
+            .contains(&economy_grant_id)
+    );
+    assert!(
+        vip["subscription_url"]
+            .as_str()
+            .unwrap()
+            .contains(&vip_grant_id)
+    );
+    assert_eq!(economy["profiles"].as_array().unwrap().len(), 1);
+    assert_eq!(vip["profiles"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        economy["profiles"][0]["display_name"],
+        "Germany · Frankfurt"
+    );
+    assert_eq!(
+        vip["profiles"][0]["display_name"],
+        "United States · New York"
+    );
+    assert!(
+        economy["profiles"][0]["endpoints"][0]["options"][0]["url"]
+            .as_str()
+            .unwrap()
+            .contains(&economy_inbound_id)
+    );
+    assert!(
+        economy["profiles"][0]["endpoints"][0]["options"][0]["url"]
+            .as_str()
+            .unwrap()
+            .contains(&economy_grant_id)
+    );
+    assert!(
+        vip["profiles"][0]["endpoints"][0]["options"][0]["url"]
+            .as_str()
+            .unwrap()
+            .contains(&vip_inbound_id)
+    );
+    assert!(
+        vip["profiles"][0]["endpoints"][0]["options"][0]["url"]
+            .as_str()
+            .unwrap()
+            .contains(&vip_grant_id)
+    );
+    assert_eq!(economy["has_links"], true);
+    assert_eq!(vip["has_links"], false);
+
+    let economy_links = format!(
+        "{base}?format=links&package={}",
+        economy["package_id"].as_str().unwrap()
+    );
+    let response = app
+        .clone()
+        .oneshot(request("GET", &economy_links).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let encoded = body_text(response).await;
+    let decoded = String::from_utf8(
+        base64::Engine::decode(&base64::engine::general_purpose::STANDARD, encoded.trim()).unwrap(),
+    )
+    .unwrap();
+    assert!(decoded.contains("#economy-vless"), "{decoded}");
+    assert!(!decoded.contains("vip"), "{decoded}");
+
+    let vip_links = format!(
+        "{base}?format=links&package={}",
+        vip["package_id"].as_str().unwrap()
+    );
+    let response = app
+        .oneshot(request("GET", &vip_links).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }

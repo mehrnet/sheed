@@ -1235,12 +1235,147 @@ async fn event_ticket(
 struct GrantQuery {
     #[serde(default)]
     format: Option<String>,
+    /// Optional package id to scope a link list to one package.
+    #[serde(default)]
+    package: Option<String>,
     /// Optional inbound id for a single-endpoint profile.
     #[serde(default)]
     inbound: Option<String>,
     /// Optional node id for a single-endpoint profile.
     #[serde(default)]
     node: Option<String>,
+}
+
+/// Group a package's reachable inbounds/nodes by their exit outbound and then
+/// by endpoint. This is the end-user view: one file per endpoint, labeled by
+/// the exit country/name. `inbound_ids`/`outbound_ids` scope the result to one
+/// package so two packages on the same subscription can expose different
+/// locations and protocols.
+fn build_profiles(
+    inbounds: &[Value],
+    outbounds: &[Value],
+    routes: &[sheed_store::SubscriptionRoute],
+    inbound_ids: &[String],
+    outbound_ids: &[String],
+    base_path: &str,
+) -> Vec<Value> {
+    let mut profile_map: std::collections::BTreeMap<String, serde_json::Map<String, Value>> =
+        std::collections::BTreeMap::new();
+    for inbound in inbounds {
+        let Some(inbound_id) = inbound.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        if !inbound_ids.iter().any(|id| id == inbound_id) {
+            continue;
+        }
+        if inbound.get("enabled").and_then(Value::as_bool) == Some(false) {
+            continue;
+        }
+        let Some(protocol) = inbound.get("protocol").and_then(Value::as_str) else {
+            continue;
+        };
+        let format = match protocol {
+            "openvpn" => "openvpn",
+            "wireguard" | "amneziawg" => "wireguard",
+            _ => continue,
+        };
+        let route = routes
+            .iter()
+            .find(|route| route.inbound_id.as_deref() == Some(inbound_id))
+            .or_else(|| routes.iter().find(|route| route.inbound_id.is_none()));
+        let Some(route) = route else {
+            continue;
+        };
+        // A package with its own outbounds must only show locations it can
+        // actually exit through. Packages without outbounds inherit the
+        // subscription-wide route plan.
+        if !outbound_ids.is_empty() && !outbound_ids.iter().any(|id| id == &route.outbound_id) {
+            continue;
+        }
+        let Some(outbound) = outbounds.iter().find(|outbound| {
+            outbound.get("id").and_then(Value::as_str) == Some(route.outbound_id.as_str())
+        }) else {
+            continue;
+        };
+        let entry = profile_map
+            .entry(route.outbound_id.clone())
+            .or_insert_with(|| {
+                let mut profile = serde_json::Map::new();
+                profile.insert("id".into(), serde_json::json!(route.outbound_id));
+                profile.insert(
+                    "name".into(),
+                    outbound.get("name").cloned().unwrap_or(Value::Null),
+                );
+                profile.insert(
+                    "display_name".into(),
+                    outbound.get("display_name").cloned().unwrap_or(Value::Null),
+                );
+                profile.insert(
+                    "country".into(),
+                    outbound.get("country").cloned().unwrap_or(Value::Null),
+                );
+                profile.insert(
+                    "country_name".into(),
+                    outbound.get("country_name").cloned().unwrap_or(Value::Null),
+                );
+                profile.insert("endpoints".into(), serde_json::json!([]));
+                profile
+            });
+        let Some(endpoints) = entry.get_mut("endpoints").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        let nodes = inbound
+            .get("nodes")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        for node in nodes {
+            let Some(node_id) = node.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(address) = node.get("address").and_then(Value::as_str) else {
+                continue;
+            };
+            let position = endpoints.iter().position(|endpoint| {
+                endpoint.get("node_id").and_then(Value::as_str) == Some(node_id)
+            });
+            let endpoint = match position {
+                Some(index) => &mut endpoints[index],
+                None => {
+                    endpoints.push(serde_json::json!({
+                        "node_id": node_id,
+                        "address": address,
+                        "options": [],
+                    }));
+                    endpoints.last_mut().expect("endpoint was just pushed")
+                }
+            };
+            let Some(options) = endpoint.get_mut("options").and_then(Value::as_array_mut) else {
+                continue;
+            };
+            let url = format!("{base_path}?format={format}&inbound={inbound_id}&node={node_id}");
+            if options.iter().any(|option| {
+                option.get("protocol").and_then(Value::as_str) == Some(protocol)
+                    && option.get("url").and_then(Value::as_str) == Some(url.as_str())
+            }) {
+                continue;
+            }
+            options.push(serde_json::json!({
+                "protocol": protocol,
+                "url": url,
+            }));
+        }
+    }
+    profile_map
+        .into_values()
+        .filter(|profile| {
+            profile
+                .get("endpoints")
+                .and_then(Value::as_array)
+                .is_some_and(|endpoints| !endpoints.is_empty())
+        })
+        .map(Value::Object)
+        .collect()
 }
 
 async fn subscription_grant(
@@ -1307,6 +1442,7 @@ async fn subscription_grant(
                 "id": inbound.id,
                 "name": inbound.name,
                 "protocol": inbound.protocol,
+                "enabled": inbound.enabled,
                 "nodes": endpoints,
             })
         })
@@ -1329,120 +1465,23 @@ async fn subscription_grant(
             })
         })
         .collect::<Vec<_>>();
-    // Group the subscription's reachable inbounds/nodes by their exit
-    // outbound and then by endpoint. This is the end-user view: one file per
-    // endpoint, labeled by the exit country/name.
-    let mut profile_map: std::collections::BTreeMap<String, serde_json::Map<String, Value>> =
-        std::collections::BTreeMap::new();
-    for inbound in &inbounds {
-        let Some(inbound_id) = inbound.get("id").and_then(Value::as_str) else {
-            continue;
+    let link_inbounds = |package_id: Option<&str>| -> Result<Vec<String>, ApiFailure> {
+        let Some(package_id) = package_id else {
+            return Ok(access.inbound_ids.clone());
         };
-        let Some(protocol) = inbound.get("protocol").and_then(Value::as_str) else {
-            continue;
-        };
-        let format = match protocol {
-            "openvpn" => "openvpn",
-            "wireguard" | "amneziawg" => "wireguard",
-            _ => continue,
-        };
-        let route = access
-            .routes
+        let package = catalogs
             .iter()
-            .find(|route| route.inbound_id.as_deref() == Some(inbound_id))
-            .or_else(|| {
-                access
-                    .routes
-                    .iter()
-                    .find(|route| route.inbound_id.is_none())
-            });
-        let Some(route) = route else {
-            continue;
-        };
-        let Some(outbound) = outbounds.iter().find(|outbound| {
-            outbound.get("id").and_then(Value::as_str) == Some(route.outbound_id.as_str())
-        }) else {
-            continue;
-        };
-        let entry = profile_map
-            .entry(route.outbound_id.clone())
-            .or_insert_with(|| {
-                let mut profile = serde_json::Map::new();
-                profile.insert("id".into(), serde_json::json!(route.outbound_id));
-                profile.insert(
-                    "name".into(),
-                    outbound.get("name").cloned().unwrap_or(Value::Null),
-                );
-                profile.insert(
-                    "display_name".into(),
-                    outbound.get("display_name").cloned().unwrap_or(Value::Null),
-                );
-                profile.insert(
-                    "country".into(),
-                    outbound.get("country").cloned().unwrap_or(Value::Null),
-                );
-                profile.insert(
-                    "country_name".into(),
-                    outbound.get("country_name").cloned().unwrap_or(Value::Null),
-                );
-                profile.insert("endpoints".into(), serde_json::json!([]));
-                profile
-            });
-        let Some(endpoints) = entry.get_mut("endpoints").and_then(Value::as_array_mut) else {
-            continue;
-        };
-        let nodes = inbound
-            .get("nodes")
-            .and_then(Value::as_array)
-            .map(Vec::as_slice)
-            .unwrap_or_default();
-        for node in nodes {
-            let Some(node_id) = node.get("id").and_then(Value::as_str) else {
-                continue;
-            };
-            let Some(address) = node.get("address").and_then(Value::as_str) else {
-                continue;
-            };
-            let position = endpoints.iter().position(|endpoint| {
-                endpoint.get("node_id").and_then(Value::as_str) == Some(node_id)
-            });
-            let endpoint = match position {
-                Some(index) => &mut endpoints[index],
-                None => {
-                    endpoints.push(serde_json::json!({
-                        "node_id": node_id,
-                        "address": address,
-                        "options": [],
-                    }));
-                    endpoints.last_mut().expect("endpoint was just pushed")
-                }
-            };
-            let Some(options) = endpoint.get_mut("options").and_then(Value::as_array_mut) else {
-                continue;
-            };
-            let url = format!("?format={format}&inbound={inbound_id}&node={node_id}");
-            if options.iter().any(|option| {
-                option.get("protocol").and_then(Value::as_str) == Some(protocol)
-                    && option.get("url").and_then(Value::as_str) == Some(url.as_str())
-            }) {
-                continue;
-            }
-            options.push(serde_json::json!({
-                "protocol": protocol,
-                "url": url,
-            }));
+            .find(|package| package.id == package_id)
+            .ok_or_else(|| ApiFailure::not_found("unknown package"))?;
+        if !access
+            .grants
+            .iter()
+            .any(|grant| grant.package_id == package_id && !grant.revoked)
+        {
+            return Err(ApiFailure::not_found("unknown package"));
         }
-    }
-    let profiles = profile_map
-        .into_values()
-        .filter(|profile| {
-            profile
-                .get("endpoints")
-                .and_then(Value::as_array)
-                .is_some_and(|endpoints| !endpoints.is_empty())
-        })
-        .map(Value::Object)
-        .collect::<Vec<_>>();
+        Ok(package.inbound_ids.clone())
+    };
     match query.format.as_deref() {
         Some("wireguard") => {
             let config = wireguard_config(
@@ -1465,7 +1504,9 @@ async fn subscription_grant(
                 .into_response());
         }
         Some("links" | "base64") => {
-            let links = subscription_links(&state, &access).await?;
+            let links =
+                subscription_links(&state, &access, &link_inbounds(query.package.as_deref())?)
+                    .await?;
             if links.is_empty() {
                 return Err(ApiFailure::not_found(
                     "this grant has no link-compatible inbound",
@@ -1505,7 +1546,9 @@ async fn subscription_grant(
                 )
                     .into_response());
             }
-            let links = subscription_links(&state, &access).await?;
+            let links =
+                subscription_links(&state, &access, &link_inbounds(query.package.as_deref())?)
+                    .await?;
             if !links.is_empty() {
                 return Ok((
                     [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
@@ -1538,72 +1581,84 @@ async fn subscription_grant(
         .await
         .map_err(|error| ApiFailure::internal(format!("reading subscription name: {error}")))?;
     let now = now_secs();
-    let active = persisted
+    let active_package_id = persisted
         .as_ref()
-        .and_then(|persisted| persisted.subscription.active());
-    let balance_centi = persisted
-        .as_ref()
-        .map(|persisted| persisted.subscription.balance_centi())
-        .unwrap_or(0);
-    let package_count = persisted
-        .as_ref()
-        .map(|persisted| persisted.subscription.packages().len())
-        .unwrap_or(0);
-    let active_package_id = active.map(|package| package.id());
+        .and_then(|persisted| persisted.subscription.active())
+        .map(|package| package.id());
     let billing_package = |id: u64| {
         persisted
             .as_ref()
             .and_then(|persisted| persisted.subscription.package(id))
     };
 
-    // Quotas belong to packages, not to the subscription as a whole. The
-    // aggregate shown in the hero is the sum of the live package quotas, so it
-    // stays consistent with the per-package rings below.
-    let mut total_bytes = 0u64;
-    let mut remaining_bytes = 0u64;
-    let mut expires_at: Option<u64> = None;
-    for grant in access.grants.iter().filter(|grant| !grant.revoked) {
-        let Some(id) = grant.billing_package_id else {
-            continue;
-        };
-        let Some(package) = billing_package(id) else {
-            continue;
-        };
-        if package.burned() {
-            continue;
-        }
-        let Some(quota) = package.terms().quota_bytes() else {
-            continue;
-        };
-        total_bytes = total_bytes.saturating_add(quota);
-        expires_at = Some(expires_at.map_or(package.expires_at(), |expiry| {
-            expiry.max(package.expires_at())
-        }));
-        // Expired packages keep their used quota in the total but no longer
-        // contribute usable bytes to the remaining balance.
-        if package.expires_at() > now {
-            remaining_bytes = remaining_bytes.saturating_add(package.remaining_bytes());
+    // A subscription can hold several packages (for example economy and VIP)
+    // with completely different quotas and configs. Group grants by package so
+    // each package gets one card, one unified quota ring, and its own set of
+    // profiles/links.
+    let mut groups: Vec<(String, Vec<&sheed_store::PackageGrant>)> = Vec::new();
+    for grant in &access.grants {
+        if let Some((_, grants)) = groups
+            .iter_mut()
+            .find(|(package_id, _)| package_id == &grant.package_id)
+        {
+            grants.push(grant);
+        } else {
+            groups.push((grant.package_id.clone(), vec![grant]));
         }
     }
-    let packages = access
-        .grants
-        .iter()
-        .map(|grant| {
-            let catalog = catalogs
-                .iter()
-                .find(|package| package.id == grant.package_id);
+
+    let mut packages = Vec::with_capacity(groups.len());
+    for (package_id, grants) in groups {
+        let catalog = catalogs.iter().find(|package| package.id == package_id);
+        let inbound_ids = catalog
+            .map(|package| package.inbound_ids.clone())
+            .unwrap_or_default();
+        let outbound_ids = catalog
+            .map(|package| package.outbound_ids.clone())
+            .unwrap_or_default();
+        let mut total_bytes = 0u64;
+        let mut remaining_bytes = 0u64;
+        let mut expires_at: Option<u64> = None;
+        let mut any_active = false;
+        let mut any_live = false;
+        let mut all_revoked = true;
+        let mut all_burned = true;
+        let mut grant_views = Vec::with_capacity(grants.len());
+        for grant in &grants {
             let billing = grant.billing_package_id.and_then(billing_package);
             let total = billing.and_then(|package| package.terms().quota_bytes());
             let remaining = billing.map(|package| package.remaining_bytes());
-            serde_json::json!({
+            let expires = billing.map(|package| package.expires_at());
+            let exhausted = billing.map(|package| package.exhausted());
+            let burned = billing.map(|package| package.burned());
+            let expired = expires.is_some_and(|expiry| expiry <= now);
+            let active = billing.is_some_and(|package| Some(package.id()) == active_package_id);
+            if active {
+                any_active = true;
+            }
+            if !grant.revoked {
+                all_revoked = false;
+                if !burned.unwrap_or(false) {
+                    all_burned = false;
+                    if let Some(quota) = total {
+                        total_bytes = total_bytes.saturating_add(quota);
+                        expires_at = Some(expires_at.map_or(expires.unwrap_or(now), |expiry| {
+                            expiry.max(expires.unwrap_or(now))
+                        }));
+                        if !expired {
+                            remaining_bytes =
+                                remaining_bytes.saturating_add(remaining.unwrap_or(0));
+                            any_live = true;
+                        }
+                    } else {
+                        // Access-only packages have no byte quota but are
+                        // still usable.
+                        any_live = true;
+                    }
+                }
+            }
+            grant_views.push(serde_json::json!({
                 "grant_id": grant.grant_id,
-                "package_id": grant.package_id,
-                "name": catalog.map(|package| package.name.clone()),
-                "description": catalog.map(|package| package.description.clone()),
-                "quota_gb": catalog.map(|package| package.quota_gb),
-                "duration_h": catalog.map(|package| package.duration_h),
-                "device_limit": catalog.map(|package| package.device_limit),
-                "burnable": catalog.map(|package| package.burnable),
                 "billing_package_id": grant.billing_package_id,
                 "created_at": grant.created_at,
                 "revoked": grant.revoked,
@@ -1612,31 +1667,74 @@ async fn subscription_grant(
                 "used_bytes": total
                     .zip(remaining)
                     .map(|(total, remaining)| total.saturating_sub(remaining)),
-                "expires_at": billing.map(|package| package.expires_at()),
-                "exhausted": billing.map(|package| package.exhausted()),
-                "burned": billing.map(|package| package.burned()),
-                "expired": billing.is_some_and(|package| package.expires_at() <= now),
-                "active": billing.is_some_and(|package| Some(package.id()) == active_package_id),
-            })
-        })
-        .collect::<Vec<_>>();
+                "expires_at": expires,
+                "exhausted": exhausted,
+                "burned": burned,
+                "expired": expired,
+                "active": active,
+            }));
+        }
+        let revoked = all_revoked;
+        let burned = !revoked && all_burned;
+        let expired = expires_at.is_some_and(|expiry| expiry <= now) && !any_live;
+        let exhausted = !revoked && !burned && !expired && total_bytes > 0 && remaining_bytes == 0;
+        let active = any_active
+            || (!revoked && !burned && !expired && !exhausted && total_bytes == 0 && any_live);
+        let primary = grants
+            .iter()
+            .find(|grant| !grant.revoked && grant.grant_id.as_str() == grant_id.as_str())
+            .or_else(|| grants.iter().find(|grant| !grant.revoked))
+            .or_else(|| grants.first());
+        let (package_grant_id, package_token) = primary
+            .map(|grant| (grant.grant_id.as_str(), grant.token.as_str()))
+            .unwrap_or((grant_id.as_str(), token.as_str()));
+        let base_path = format!("/sub/{package_grant_id}/{package_token}");
+        let has_links = inbounds.iter().any(|inbound| {
+            inbound.get("id").and_then(Value::as_str).is_some_and(|id| {
+                inbound_ids
+                    .iter()
+                    .any(|package_inbound| package_inbound == id)
+            }) && inbound.get("enabled").and_then(Value::as_bool) == Some(true)
+                && inbound.get("protocol").and_then(Value::as_str) == Some("vless")
+        });
+        let profiles = build_profiles(
+            &inbounds,
+            &outbounds,
+            &access.routes,
+            &inbound_ids,
+            &outbound_ids,
+            &base_path,
+        );
+        packages.push(serde_json::json!({
+            "package_id": package_id,
+            "name": catalog.map(|package| package.name.clone()),
+            "description": catalog.map(|package| package.description.clone()),
+            "quota_gb": catalog.map(|package| package.quota_gb),
+            "duration_h": catalog.map(|package| package.duration_h),
+            "device_limit": catalog.map(|package| package.device_limit),
+            "burnable": catalog.map(|package| package.burnable),
+            "total_bytes": total_bytes,
+            "remaining_bytes": remaining_bytes,
+            "used_bytes": total_bytes.saturating_sub(remaining_bytes),
+            "expires_at": expires_at,
+            "active": active,
+            "revoked": revoked,
+            "burned": burned,
+            "exhausted": exhausted,
+            "expired": expired,
+            "grants": grant_views,
+            "profiles": profiles,
+            "links": format!("{base_path}?format=links&package={package_id}"),
+            "subscription_url": format!("{base_path}?package={package_id}"),
+            "has_links": has_links,
+        }));
+    }
     Ok(Json(serde_json::json!({
         "subscription_id": grant.subscription_id,
         "grant_id": grant.grant_id,
         "name": name,
         "subscription_url": format!("/sub/{grant_id}/{token}"),
-        "quota": {
-            "total_bytes": total_bytes,
-            "remaining_bytes": remaining_bytes,
-            "used_bytes": total_bytes.saturating_sub(remaining_bytes),
-            "expires_at": expires_at,
-            "balance_centi": balance_centi,
-            "packages": package_count,
-            "active_package_id": active_package_id,
-        },
         "packages": packages,
-        "profiles": profiles,
-        "links": "?format=links",
     }))
     .into_response())
 }
@@ -1653,9 +1751,11 @@ fn wants_html(headers: &HeaderMap) -> bool {
 }
 
 /// Links for every granted inbound and node that has an advertised address.
+/// `inbound_ids` scopes the result to one package or the whole subscription.
 async fn subscription_links(
     state: &ApiState,
     access: &sheed_store::SubscriptionAccess,
+    inbound_ids: &[String],
 ) -> Result<Vec<String>, ApiFailure> {
     let inbounds = state
         .store
@@ -1668,10 +1768,9 @@ async fn subscription_links(
         .await
         .map_err(|error| ApiFailure::internal(format!("reading nodes: {error}")))?;
     let mut links = Vec::new();
-    for inbound in inbounds
-        .iter()
-        .filter(|inbound| access.inbound_ids.contains(&inbound.id))
-    {
+    for inbound in inbounds.iter().filter(|inbound| {
+        inbound_ids.contains(&inbound.id) && access.inbound_ids.contains(&inbound.id)
+    }) {
         for node_id in &inbound.nodes {
             let Some(node) = nodes.iter().find(|node| node.id.to_string() == *node_id) else {
                 continue;
