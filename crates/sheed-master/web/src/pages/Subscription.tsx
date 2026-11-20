@@ -127,6 +127,26 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
   const [configError, setConfigError] = createSignal<string | null>(null);
   const [qrSvg, setQrSvg] = createSignal<string | null>(null);
   const [qrError, setQrError] = createSignal<string | null>(null);
+  const [node, setNode] = createSignal("");
+
+  const nodeOptions = () => {
+    const seen = new Set<string>();
+    const options: Array<{ id: string; address: string }> = [];
+    for (const inbound of data()?.inbounds ?? []) {
+      for (const endpoint of inbound.nodes) {
+        if (seen.has(endpoint.id)) continue;
+        seen.add(endpoint.id);
+        options.push(endpoint);
+      }
+    }
+    return options;
+  };
+
+  const profileUrl = (kind: "wireguard" | "openvpn") => {
+    const base = data()?.profiles[kind] ?? "";
+    const selected = node();
+    return selected ? `${base}&node=${encodeURIComponent(selected)}` : base;
+  };
 
   const viewerTitle = () => {
     switch (viewer()) {
@@ -158,7 +178,7 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
       setConfigLoading(true);
       try {
         const response = await fetch(
-          kind === "wireguard" ? view.profiles.wireguard : view.profiles.openvpn,
+          kind === "wireguard" ? profileUrl("wireguard") : profileUrl("openvpn"),
         );
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         text = await response.text();
@@ -250,14 +270,14 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
                 <div class="sub-actions">
                   <a
                     class="sub-action"
-                    href={view().profiles.wireguard}
+                    href={profileUrl("wireguard")}
                     download="sheed.conf"
                   >
                     <Icon name="download" size={15} /> WireGuard / AmneziaWG
                   </a>
                   <a
                     class="sub-action"
-                    href={view().profiles.openvpn}
+                    href={profileUrl("openvpn")}
                     download="sheed.ovpn"
                   >
                     <Icon name="download" size={15} /> OpenVPN
@@ -386,6 +406,21 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
                   </p>
                 </div>
               </div>
+              <div class="sub-node-select">
+                <label for="sub-node">Endpoint</label>
+                <select
+                  id="sub-node"
+                  value={node()}
+                  onChange={(event) => setNode(event.currentTarget.value)}
+                >
+                  <option value="">All / failover</option>
+                  <For each={nodeOptions()}>
+                    {(endpoint) => (
+                      <option value={endpoint.id}>{endpoint.address}</option>
+                    )}
+                  </For>
+                </select>
+              </div>
               <div class="sub-list">
                 <article class="sub-item sub-client">
                   <div>
@@ -397,7 +432,7 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
                   <div class="sub-actions">
                     <a
                       class="sub-action"
-                      href={view().profiles.wireguard}
+                      href={profileUrl("wireguard")}
                       download="sheed.conf"
                     >
                       <Icon name="download" size={15} /> Download
@@ -421,7 +456,7 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
                   <div class="sub-actions">
                     <a
                       class="sub-action"
-                      href={view().profiles.openvpn}
+                      href={profileUrl("openvpn")}
                       download="sheed.ovpn"
                     >
                       <Icon name="download" size={15} /> Download

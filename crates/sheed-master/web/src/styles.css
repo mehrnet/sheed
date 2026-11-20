@@ -2176,3 +2176,13 @@ body.modal-open .toast { bottom: auto; top: 1rem; }
   .sub-client { flex-direction: column; align-items: flex-start; }
   .sub-client .sub-actions { margin-top: 0.5rem; }
 }
+
+.sub-node-select {
+  display: flex; align-items: center; gap: 0.5rem;
+  margin-bottom: 0.75rem; color: var(--muted); font-size: 0.75rem;
+}
+.sub-node-select select {
+  border: 0.0625rem solid var(--line); border-radius: 0.45rem;
+  background: var(--panel-2); color: var(--text);
+  padding: 0.35rem 0.5rem; font: inherit;
+}

@@ -1235,6 +1235,9 @@ async fn event_ticket(
 struct GrantQuery {
     #[serde(default)]
     format: Option<String>,
+    /// Optional node id for a single-endpoint profile.
+    #[serde(default)]
+    node: Option<String>,
 }
 
 async fn subscription_grant(
@@ -1326,7 +1329,7 @@ async fn subscription_grant(
         .collect::<Vec<_>>();
     match query.format.as_deref() {
         Some("wireguard") => {
-            let config = wireguard_config(&state, &access).await?;
+            let config = wireguard_config(&state, &access, query.node.as_deref()).await?;
             return Ok((
                 [
                     (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
@@ -1353,7 +1356,7 @@ async fn subscription_grant(
                 .into_response());
         }
         Some("openvpn") => {
-            let profile = openvpn_profile(&state, &access).await?;
+            let profile = openvpn_profile(&state, &access, query.node.as_deref()).await?;
             return Ok((
                 [
                     (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
@@ -1367,7 +1370,7 @@ async fn subscription_grant(
                 .into_response());
         }
         Some("auto") => {
-            if let Ok(config) = wireguard_config(&state, &access).await {
+            if let Ok(config) = wireguard_config(&state, &access, None).await {
                 return Ok((
                     [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
                     config,
@@ -1382,7 +1385,7 @@ async fn subscription_grant(
                 )
                     .into_response());
             }
-            if let Ok(profile) = openvpn_profile(&state, &access).await {
+            if let Ok(profile) = openvpn_profile(&state, &access, None).await {
                 return Ok((
                     [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
                     profile,
@@ -1549,6 +1552,7 @@ async fn subscription_links(
 async fn openvpn_profile(
     state: &ApiState,
     access: &sheed_store::SubscriptionAccess,
+    node_filter: Option<&str>,
 ) -> Result<String, ApiFailure> {
     let inbounds = state
         .store
@@ -1611,15 +1615,28 @@ async fn openvpn_profile(
             }
             (username, password, cert, key)
         };
-        let Some(address) = inbound.nodes.iter().find_map(|node_id| {
-            nodes
-                .iter()
-                .find(|node| node.id.to_string() == *node_id)
-                .and_then(|node| node.address.clone())
+        let mut remotes: Vec<(String, u64)> = Vec::new();
+        for node_id in &inbound.nodes {
+            if node_filter.is_some_and(|filter| filter != node_id) {
+                continue;
+            }
+            let Some(node) = nodes.iter().find(|node| node.id.to_string() == *node_id) else {
+                continue;
+            };
+            let Some(address) = node
+                .address
+                .clone()
                 .filter(|address| !address.trim().is_empty())
-        }) else {
+            else {
+                continue;
+            };
+            if !remotes.iter().any(|(existing, _)| existing == &address) {
+                remotes.push((address, port));
+            }
+        }
+        if remotes.is_empty() {
             continue;
-        };
+        }
         let proto = settings
             .get("proto")
             .and_then(Value::as_str)
@@ -1641,7 +1658,12 @@ async fn openvpn_profile(
         profile.push_str("client\n");
         profile.push_str(&format!("dev {dev}\n"));
         profile.push_str(&format!("proto {proto}\n"));
-        profile.push_str(&format!("remote {address} {port}\n"));
+        if remotes.len() > 1 {
+            profile.push_str("# Multiple remotes: OpenVPN tries them in order.\n");
+        }
+        for (address, port) in &remotes {
+            profile.push_str(&format!("remote {address} {port}\n"));
+        }
         profile.push_str("resolv-retry infinite\n");
         profile.push_str("nobind\n");
         profile.push_str("persist-key\n");
@@ -1696,6 +1718,7 @@ async fn openvpn_profile(
 async fn wireguard_config(
     state: &ApiState,
     access: &sheed_store::SubscriptionAccess,
+    node_filter: Option<&str>,
 ) -> Result<String, ApiFailure> {
     let inbounds = state
         .store
@@ -1710,6 +1733,8 @@ async fn wireguard_config(
     let mut private_key = None;
     let mut addresses = Vec::new();
     let mut peers = Vec::new();
+    let mut seen_peers = std::collections::BTreeSet::new();
+    let mut alternate_endpoints = Vec::new();
     for inbound in inbounds.iter().filter(|inbound| {
         matches!(inbound.protocol.as_str(), "wireguard" | "amneziawg")
             && inbound.enabled
@@ -1748,6 +1773,9 @@ async fn wireguard_config(
         private_key.get_or_insert_with(|| client_private.to_owned());
         addresses.push(allowed.to_owned());
         for node_id in &inbound.nodes {
+            if node_filter.is_some_and(|filter| filter != node_id) {
+                continue;
+            }
             let Some(node) = nodes.iter().find(|node| node.id.to_string() == *node_id) else {
                 continue;
             };
@@ -1758,8 +1786,16 @@ async fn wireguard_config(
             else {
                 continue;
             };
+            let endpoint = format!("{address}:{port}");
+            // A subscription shares one server key across all nodes of an
+            // inbound. WireGuard identifies peers by public key, so emitting
+            // the same key twice with different endpoints is ambiguous.
+            if !seen_peers.insert(server_public.clone()) {
+                alternate_endpoints.push(endpoint);
+                continue;
+            }
             peers.push(format!(
-                "[Peer]\nPublicKey = {server_public}\nEndpoint = {address}:{port}\nAllowedIPs = 0.0.0.0/0, ::/0\nPersistentKeepalive = 25\n"
+                "[Peer]\nPublicKey = {server_public}\nEndpoint = {endpoint}\nAllowedIPs = 0.0.0.0/0, ::/0\nPersistentKeepalive = 25\n"
             ));
         }
     }
@@ -1771,6 +1807,11 @@ async fn wireguard_config(
     if peers.is_empty() {
         return Err(ApiFailure::not_found(
             "no node with an advertised address serves this grant",
+        ));
+    }
+    for endpoint in alternate_endpoints {
+        peers.push(format!(
+            "# Alternate endpoint (same server key): {endpoint}\n"
         ));
     }
     // AmneziaWG clients need the same obfuscation parameters as the server.
