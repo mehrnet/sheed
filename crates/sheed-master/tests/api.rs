@@ -3191,6 +3191,25 @@ async fn subscription_url_serves_a_page_and_json(pool: sqlx::PgPool) {
     assert_eq!(view["profiles"]["wireguard"], "?format=wireguard");
 
     let response = app
+        .clone()
+        .oneshot(
+            request("GET", "/app.js")
+                .header("accept-encoding", "gzip")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response
+            .headers()
+            .get(header::CONTENT_ENCODING)
+            .and_then(|value| value.to_str().ok()),
+        Some("gzip")
+    );
+
+    let response = app
         .oneshot(
             request("GET", &base)
                 .header("accept", "text/html")
@@ -3200,6 +3219,13 @@ async fn subscription_url_serves_a_page_and_json(pool: sqlx::PgPool) {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response
+            .headers()
+            .get(header::CACHE_CONTROL)
+            .and_then(|value| value.to_str().ok()),
+        Some("no-cache")
+    );
     let html = body_text(response).await;
     assert!(html.contains("<div id=\"root\">"), "{html}");
     assert!(html.contains("/app.js"), "{html}");
