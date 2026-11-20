@@ -3869,3 +3869,225 @@ async fn direct_outbound_profiles_use_each_nodes_location(pool: sqlx::PgPool) {
             .contains(SECOND_NODE_ID)
     );
 }
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn grants_of_the_same_package_brand_share_one_package_card(pool: sqlx::PgPool) {
+    let app = router(state(pool.clone()));
+    let token = seed_owner(&pool).await;
+
+    let (status, _) = action(
+        &app,
+        &token,
+        "subscriptions.create_empty",
+        json!({ "subscription_id": 1 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, _) = action(
+        &app,
+        &token,
+        "nodes.provision",
+        json!({
+            "node_id": NODE_ID,
+            "token": "node-secret",
+            "cert_fingerprint": "77".repeat(32)
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = action(
+        &app,
+        &token,
+        "nodes.set_address",
+        json!({ "node_id": NODE_ID, "address": "vpn.test" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, inbound) = action(
+        &app,
+        &token,
+        "inbounds.import",
+        json!({
+            "name": "eco-wg",
+            "protocol": "wireguard",
+            "settings": {
+                "interface": {
+                    "private_key": "server-private",
+                    "address": "10.66.0.1/24",
+                    "listen_port": 51820
+                }
+            },
+            "node_ids": [NODE_ID],
+            "users": [{
+                "subscription_id": 1,
+                "credentials": {
+                    "public_key": "client-public",
+                    "allowed_ips": "10.66.0.2/32"
+                },
+                "enabled": true
+            }],
+            "enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{inbound}");
+    let inbound_id = inbound["inbound_id"].as_str().unwrap().to_owned();
+
+    let (status, outbound) = action(
+        &app,
+        &token,
+        "outbounds.import",
+        json!({
+            "name": "lab-direct",
+            "protocol": "direct",
+            "settings": { "display_name": "Direct" },
+            "node_ids": [NODE_ID],
+            "enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{outbound}");
+    let outbound_id = outbound["outbound_id"].as_str().unwrap().to_owned();
+
+    let (status, older_package) = action(
+        &app,
+        &token,
+        "packages.import",
+        json!({
+            "name": "Eco",
+            "description": "5 GB · 7 days",
+            "quota_gb": 5,
+            "duration_h": 168,
+            "device_limit": 3,
+            "burnable": true,
+            "inbound_ids": [inbound_id.clone()],
+            "outbound_ids": [outbound_id.clone()],
+            "enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{older_package}");
+    let older_package_id = older_package["package_id"].as_str().unwrap().to_owned();
+
+    let (status, newer_package) = action(
+        &app,
+        &token,
+        "packages.import",
+        json!({
+            "name": "Eco",
+            "description": "10 GB · 30 days",
+            "quota_gb": 10,
+            "duration_h": 720,
+            "device_limit": 3,
+            "burnable": true,
+            "inbound_ids": [inbound_id],
+            "outbound_ids": [outbound_id.clone()],
+            "enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{newer_package}");
+    let newer_package_id = newer_package["package_id"].as_str().unwrap().to_owned();
+
+    let (status, older_grant) = action(
+        &app,
+        &token,
+        "subscriptions.grant_package",
+        json!({ "subscription_id": 1, "package_id": older_package_id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{older_grant}");
+    let older_grant_id = older_grant["grant"]["grant_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let older_url = older_grant["subscription_url"].as_str().unwrap().to_owned();
+
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+
+    let (status, newer_grant) = action(
+        &app,
+        &token,
+        "subscriptions.grant_package",
+        json!({ "subscription_id": 1, "package_id": newer_package_id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{newer_grant}");
+    let newer_grant_id = newer_grant["grant"]["grant_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let newer_url = newer_grant["subscription_url"].as_str().unwrap().to_owned();
+
+    let newer_path = newer_url
+        .splitn(4, '/')
+        .nth(3)
+        .unwrap_or_default()
+        .trim_start_matches('/');
+    let newer_base = format!("/{newer_path}");
+    let response = app
+        .clone()
+        .oneshot(
+            request("GET", &format!("{newer_base}?format=json"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let view: serde_json::Value = serde_json::from_str(&body_text(response).await).unwrap();
+    let packages = view["packages"].as_array().unwrap();
+    assert_eq!(packages.len(), 1, "{view}");
+    let package = &packages[0];
+    assert_eq!(package["name"], "Eco");
+    assert_eq!(package["description"], "2 quotas");
+    assert_eq!(package["package_id"], older_package_id);
+    assert_eq!(package["grants"].as_array().unwrap().len(), 2);
+    assert_eq!(package["total_bytes"].as_u64(), Some(15 * 1_073_741_824));
+    assert_eq!(
+        package["remaining_bytes"].as_u64(),
+        Some(15 * 1_073_741_824)
+    );
+    assert!(
+        package["subscription_url"]
+            .as_str()
+            .unwrap()
+            .contains(&older_grant_id)
+    );
+    assert!(
+        !package["subscription_url"]
+            .as_str()
+            .unwrap()
+            .contains(&newer_grant_id)
+    );
+    let plans = package["grants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|grant| grant["plan"].as_str())
+        .collect::<Vec<_>>();
+    assert!(plans.contains(&"5 GB · 7 days"), "{plans:?}");
+    assert!(plans.contains(&"10 GB · 30 days"), "{plans:?}");
+
+    let older_path = older_url
+        .splitn(4, '/')
+        .nth(3)
+        .unwrap_or_default()
+        .trim_start_matches('/');
+    let older_base = format!("/{older_path}");
+    let response = app
+        .oneshot(
+            request("GET", &format!("{older_base}?format=json"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let older_view: serde_json::Value = serde_json::from_str(&body_text(response).await).unwrap();
+    assert_eq!(older_view["packages"].as_array().unwrap().len(), 1);
+    assert_eq!(older_view["packages"][0]["package_id"], older_package_id);
+    assert_eq!(older_view["packages"][0]["description"], "2 quotas");
+}

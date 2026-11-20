@@ -1617,36 +1617,81 @@ async fn subscription_grant(
             .and_then(|persisted| persisted.subscription.package(id))
     };
 
-    // A grant URL is scoped to the grant's package. A subscription can hold
-    // several packages (for example economy and VIP), each with its own URL,
-    // quota ring, and set of profiles/links. Grants of the same package are
-    // grouped so a package with multiple top-ups still shows one card.
+    // A grant URL is scoped to the grant's package brand. Plan rows in the
+    // catalog can share a brand (Eco, Pro, Max); grants for any plan of that
+    // brand are shown as quotas on one package card. The oldest grant is the
+    // package's canonical link, so adding a quota does not change the URL.
+    let brand_of = |package_id: &str| -> String {
+        catalogs
+            .iter()
+            .find(|package| package.id == package_id)
+            .map(|package| package.name.clone())
+            .unwrap_or_else(|| package_id.to_owned())
+    };
     let current_package_id = grant.package_id.clone();
+    let current_brand = brand_of(&current_package_id);
     let mut groups: Vec<(String, Vec<&sheed_store::PackageGrant>)> = Vec::new();
-    for grant in access
-        .grants
-        .iter()
-        .filter(|grant| !grant.revoked && grant.package_id == current_package_id)
-    {
-        if let Some((_, grants)) = groups
-            .iter_mut()
-            .find(|(package_id, _)| package_id == &grant.package_id)
-        {
+    for grant in access.grants.iter().filter(|grant| !grant.revoked) {
+        let brand = brand_of(&grant.package_id);
+        if brand != current_brand {
+            continue;
+        }
+        if let Some((_, grants)) = groups.iter_mut().find(|(key, _)| key == &brand) {
             grants.push(grant);
         } else {
-            groups.push((grant.package_id.clone(), vec![grant]));
+            groups.push((brand, vec![grant]));
         }
     }
 
     let mut packages = Vec::with_capacity(groups.len());
-    for (package_id, grants) in groups {
-        let catalog = catalogs.iter().find(|package| package.id == package_id);
+    for (_brand, grants) in groups {
+        let primary = grants
+            .iter()
+            .min_by_key(|grant| (grant.created_at, grant.grant_id.clone()))
+            .copied();
+        let canonical_package_id = primary
+            .map(|grant| grant.package_id.clone())
+            .unwrap_or_else(|| current_package_id.clone());
+        let catalog = catalogs
+            .iter()
+            .find(|package| package.id == canonical_package_id);
         let inbound_ids = catalog
             .map(|package| package.inbound_ids.clone())
             .unwrap_or_default();
         let outbound_ids = catalog
             .map(|package| package.outbound_ids.clone())
             .unwrap_or_default();
+        let plans = grants
+            .iter()
+            .filter_map(|grant| {
+                catalogs
+                    .iter()
+                    .find(|package| package.id == grant.package_id)
+            })
+            .collect::<Vec<_>>();
+        let description = match plans.first() {
+            Some(first)
+                if plans
+                    .iter()
+                    .all(|plan| plan.description == first.description) =>
+            {
+                first.description.clone()
+            }
+            Some(_) => format!("{} quotas", grants.len()),
+            None => String::new(),
+        };
+        let quota_gb = plans
+            .first()
+            .map(|plan| plan.quota_gb)
+            .filter(|quota| plans.iter().all(|plan| plan.quota_gb == *quota))
+            .unwrap_or(0);
+        let duration_h = plans
+            .first()
+            .map(|plan| plan.duration_h)
+            .filter(|duration| plans.iter().all(|plan| plan.duration_h == *duration))
+            .unwrap_or(0);
+        let device_limit = plans.first().map(|plan| plan.device_limit).unwrap_or(0);
+        let burnable = plans.first().map(|plan| plan.burnable).unwrap_or(false);
         let mut total_bytes = 0u64;
         let mut remaining_bytes = 0u64;
         let mut expires_at: Option<u64> = None;
@@ -1664,6 +1709,9 @@ async fn subscription_grant(
             let burned = billing.map(|package| package.burned());
             let expired = expires.is_some_and(|expiry| expiry <= now);
             let active = billing.is_some_and(|package| Some(package.id()) == active_package_id);
+            let plan = catalogs
+                .iter()
+                .find(|package| package.id == grant.package_id);
             if active {
                 any_active = true;
             }
@@ -1693,6 +1741,10 @@ async fn subscription_grant(
                 "billing_package_id": grant.billing_package_id,
                 "created_at": grant.created_at,
                 "revoked": grant.revoked,
+                "plan": plan.map(|package| package.description.clone()),
+                "quota_gb": plan.map(|package| package.quota_gb),
+                "duration_h": plan.map(|package| package.duration_h),
+                "device_limit": plan.map(|package| package.device_limit),
                 "total_bytes": total,
                 "remaining_bytes": remaining,
                 "used_bytes": total
@@ -1711,11 +1763,6 @@ async fn subscription_grant(
         let exhausted = !revoked && !burned && !expired && total_bytes > 0 && remaining_bytes == 0;
         let active = any_active
             || (!revoked && !burned && !expired && !exhausted && total_bytes == 0 && any_live);
-        let primary = grants
-            .iter()
-            .find(|grant| !grant.revoked && grant.grant_id.as_str() == grant_id.as_str())
-            .or_else(|| grants.iter().find(|grant| !grant.revoked))
-            .or_else(|| grants.first());
         let (package_grant_id, package_token) = primary
             .map(|grant| (grant.grant_id.as_str(), grant.token.as_str()))
             .unwrap_or((grant_id.as_str(), token.as_str()));
@@ -1737,13 +1784,13 @@ async fn subscription_grant(
             &base_path,
         );
         packages.push(serde_json::json!({
-            "package_id": package_id,
+            "package_id": canonical_package_id,
             "name": catalog.map(|package| package.name.clone()),
-            "description": catalog.map(|package| package.description.clone()),
-            "quota_gb": catalog.map(|package| package.quota_gb),
-            "duration_h": catalog.map(|package| package.duration_h),
-            "device_limit": catalog.map(|package| package.device_limit),
-            "burnable": catalog.map(|package| package.burnable),
+            "description": description,
+            "quota_gb": quota_gb,
+            "duration_h": duration_h,
+            "device_limit": device_limit,
+            "burnable": burnable,
             "total_bytes": total_bytes,
             "remaining_bytes": remaining_bytes,
             "used_bytes": total_bytes.saturating_sub(remaining_bytes),
@@ -1755,8 +1802,8 @@ async fn subscription_grant(
             "expired": expired,
             "grants": grant_views,
             "profiles": profiles,
-            "links": format!("{base_path}?format=links&package={package_id}"),
-            "subscription_url": format!("{base_path}?package={package_id}"),
+            "links": format!("{base_path}?format=links&package={canonical_package_id}"),
+            "subscription_url": format!("{base_path}?package={canonical_package_id}"),
             "has_links": has_links,
         }));
     }

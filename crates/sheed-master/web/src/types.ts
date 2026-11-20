@@ -478,6 +478,10 @@ export interface SubscriptionGrantView {
   billing_package_id: number | null;
   created_at: number;
   revoked: boolean;
+  plan: string | null;
+  quota_gb: number | null;
+  duration_h: number | null;
+  device_limit: number | null;
   total_bytes: number | null;
   remaining_bytes: number | null;
   used_bytes: number | null;

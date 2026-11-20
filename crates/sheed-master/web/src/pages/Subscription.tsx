@@ -93,6 +93,7 @@ function protocolLabel(protocol: string): string {
 }
 
 function packageDuration(pkg: SubscriptionPackageView): string {
+  if (pkg.grants.length > 1) return "Multiple plans";
   if (!pkg.duration_h) return "No expiry";
   if (pkg.duration_h % 24 === 0) return `${pkg.duration_h / 24} days`;
   return `${pkg.duration_h}h`;
@@ -293,10 +294,6 @@ function ProtocolIcon(props: { protocol: string; size?: number }) {
 }
 
 export function SubscriptionPage(props: { grantId: string; token: string }) {
-  const requestedPackage = new URLSearchParams(window.location.search).get(
-    "package",
-  );
-
   const [data] = createResource(async () => {
     const response = await fetch(
       `/sub/${encodeURIComponent(props.grantId)}/${encodeURIComponent(props.token)}?format=json`,
@@ -317,11 +314,7 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
   const [qrSvg, setQrSvg] = createSignal<string | null>(null);
   const [qrError, setQrError] = createSignal<string | null>(null);
 
-  const packages = (): SubscriptionPackageView[] => {
-    const all = data()?.packages ?? [];
-    if (!requestedPackage) return all;
-    return all.filter((pkg) => pkg.package_id === requestedPackage);
-  };
+  const packages = (): SubscriptionPackageView[] => data()?.packages ?? [];
 
   const endpointCards = (pkg: SubscriptionPackageView): EndpointCard[] => {
     const counters = new Map<string, number>();
@@ -514,7 +507,7 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
                 <p class="muted small mono">{view().grant_id}</p>
                 <div class="sub-actions">
                   <button type="button" class="sub-action" onClick={copyUrl}>
-                    <Icon name="copy" size={15} /> Copy page link
+                    <Icon name="copy" size={15} /> Copy this page
                   </button>
                 </div>
               </div>
@@ -686,9 +679,7 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
             <Show when={packages().length === 0}>
               <section class="card">
                 <p class="muted">
-                  {requestedPackage
-                    ? "This package is not available on this subscription."
-                    : "No packages are attached to this subscription."}
+                  No packages are attached to this subscription.
                 </p>
               </section>
             </Show>
@@ -758,6 +749,9 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
                                 {status.label}
                               </span>
                             </div>
+                            <Show when={grant.plan}>
+                              <p class="muted small">{grant.plan}</p>
+                            </Show>
                             <div class="sub-meta">
                               <Show
                                 when={grant.total_bytes !== null}
