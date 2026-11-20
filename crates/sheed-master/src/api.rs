@@ -1297,33 +1297,7 @@ fn build_profiles(
         }) else {
             continue;
         };
-        let entry = profile_map
-            .entry(route.outbound_id.clone())
-            .or_insert_with(|| {
-                let mut profile = serde_json::Map::new();
-                profile.insert("id".into(), serde_json::json!(route.outbound_id));
-                profile.insert(
-                    "name".into(),
-                    outbound.get("name").cloned().unwrap_or(Value::Null),
-                );
-                profile.insert(
-                    "display_name".into(),
-                    outbound.get("display_name").cloned().unwrap_or(Value::Null),
-                );
-                profile.insert(
-                    "country".into(),
-                    outbound.get("country").cloned().unwrap_or(Value::Null),
-                );
-                profile.insert(
-                    "country_name".into(),
-                    outbound.get("country_name").cloned().unwrap_or(Value::Null),
-                );
-                profile.insert("endpoints".into(), serde_json::json!([]));
-                profile
-            });
-        let Some(endpoints) = entry.get_mut("endpoints").and_then(Value::as_array_mut) else {
-            continue;
-        };
+        let direct = outbound.get("protocol").and_then(Value::as_str) == Some("direct");
         let nodes = inbound
             .get("nodes")
             .and_then(Value::as_array)
@@ -1334,6 +1308,52 @@ fn build_profiles(
                 continue;
             };
             let Some(address) = node.get("address").and_then(Value::as_str) else {
+                continue;
+            };
+            // A direct outbound exits on the node itself, so its location is
+            // the node's location. A shared direct outbound can therefore
+            // expose Germany on one node and Finland on another.
+            let (profile_key, display_name, country, country_name) = if direct {
+                (
+                    format!("{}:{}", route.outbound_id, node_id),
+                    node.get("display_name")
+                        .filter(|value| !value.is_null())
+                        .cloned()
+                        .or_else(|| outbound.get("display_name").cloned())
+                        .unwrap_or(Value::Null),
+                    node.get("country")
+                        .filter(|value| !value.is_null())
+                        .cloned()
+                        .or_else(|| outbound.get("country").cloned())
+                        .unwrap_or(Value::Null),
+                    node.get("country_name")
+                        .filter(|value| !value.is_null())
+                        .cloned()
+                        .or_else(|| outbound.get("country_name").cloned())
+                        .unwrap_or(Value::Null),
+                )
+            } else {
+                (
+                    route.outbound_id.clone(),
+                    outbound.get("display_name").cloned().unwrap_or(Value::Null),
+                    outbound.get("country").cloned().unwrap_or(Value::Null),
+                    outbound.get("country_name").cloned().unwrap_or(Value::Null),
+                )
+            };
+            let entry = profile_map.entry(profile_key.clone()).or_insert_with(|| {
+                let mut profile = serde_json::Map::new();
+                profile.insert("id".into(), Value::String(profile_key.clone()));
+                profile.insert(
+                    "name".into(),
+                    outbound.get("name").cloned().unwrap_or(Value::Null),
+                );
+                profile.insert("display_name".into(), display_name);
+                profile.insert("country".into(), country);
+                profile.insert("country_name".into(), country_name);
+                profile.insert("endpoints".into(), serde_json::json!([]));
+                profile
+            });
+            let Some(endpoints) = entry.get_mut("endpoints").and_then(Value::as_array_mut) else {
                 continue;
             };
             let position = endpoints.iter().position(|endpoint| {
@@ -1430,12 +1450,18 @@ async fn subscription_grant(
                 .nodes
                 .iter()
                 .filter_map(|node_id| {
-                    nodes
-                        .iter()
-                        .find(|node| node.id.to_string() == *node_id)
-                        .and_then(|node| node.address.clone())
-                        .filter(|address| !address.trim().is_empty())
-                        .map(|address| serde_json::json!({ "id": node_id, "address": address }))
+                    let node = nodes.iter().find(|node| node.id.to_string() == *node_id)?;
+                    let address = node
+                        .address
+                        .clone()
+                        .filter(|address| !address.trim().is_empty())?;
+                    Some(serde_json::json!({
+                        "id": node_id,
+                        "address": address,
+                        "display_name": node.display_name,
+                        "country": node.country,
+                        "country_name": node.country_name,
+                    }))
                 })
                 .collect::<Vec<_>>();
             serde_json::json!({

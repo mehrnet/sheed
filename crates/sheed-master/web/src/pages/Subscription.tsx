@@ -124,6 +124,17 @@ function grantStatus(grant: SubscriptionGrantView): {
   return { label: "queued", tone: "" };
 }
 
+function grantRemaining(grant: SubscriptionGrantView): number {
+  if (grant.revoked || grant.burned || grant.expired) return 0;
+  const total = grant.total_bytes ?? 0;
+  return Math.min(grant.remaining_bytes ?? 0, total);
+}
+
+function grantUsed(grant: SubscriptionGrantView): number {
+  const total = grant.total_bytes ?? 0;
+  return Math.max(0, total - grantRemaining(grant));
+}
+
 function packageQuotaLabel(pkg: SubscriptionPackageView): string | null {
   if (pkg.total_bytes > 0) return null;
   if (pkg.revoked) return "Revoked";
@@ -241,6 +252,42 @@ function QuotaRing(props: {
       </div>
     </div>
   );
+}
+
+function ProtocolIcon(props: { protocol: string; size?: number }) {
+  const size = () => props.size ?? 18;
+  if (props.protocol === "openvpn") {
+    return (
+      <svg
+        width={size()}
+        height={size()}
+        viewBox="0 0 32 32"
+        fill="currentColor"
+        aria-hidden="true"
+      >
+        <path d="M16 0.484c-8.818 0-16 7.109-16 15.865 0 5.813 3.146 10.87 7.859 13.604l1.026-6.766c-1.568-1.724-2.448-3.964-2.458-6.292 0-5.198 4.24-9.438 9.505-9.438s9.5 4.24 9.5 9.438c0 2.458-0.953 4.646-2.458 6.359l1.026 6.771c4.786-2.734 8-7.87 8-13.677 0-8.755-7.182-15.865-16-15.865zM15.932 11.359c-2.797-0.005-5.068 2.266-5.063 5.063-0.010 2.109 1.302 4 3.281 4.719l-1.979 10.391h7.521l-1.911-10.391c1.844-0.755 3.214-2.531 3.214-4.719 0.005-2.797-2.266-5.068-5.063-5.063z" />
+      </svg>
+    );
+  }
+  if (props.protocol === "wireguard" || props.protocol === "amneziawg") {
+    return (
+      <svg
+        width={size()}
+        height={size()}
+        viewBox="0 0 48 48"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        aria-hidden="true"
+      >
+        <path d="M30.93,28.16c2.24,1.08,3.36,3.67,3.63,5.83a8.27,8.27,0,0,1-4.43,8.55,8.38,8.38,0,1,1-5.72-15.61,8.14,8.14,0,0,0,4.5-2.39,6.61,6.61,0,0,0,1.3-1.91,5.35,5.35,0,0,0,.37-1.94,4.54,4.54,0,0,0-.4-1.66,11.31,11.31,0,0,0-2.41-2.78L24,13.31c-.13-.11-.28-.1-.6-.07a7.7,7.7,0,0,1-1.79,0c.34-.25,1.27-.63,1.67-.93-1.21-.83-2.6-.53-3.88-.77A4.6,4.6,0,0,1,22,10a12.41,12.41,0,0,0-.23-1.38,1,1,0,0,0-.44-.48c-.44-.25-.91-.46-1.41-.72A2.84,2.84,0,0,1,21.45,7,5.57,5.57,0,0,1,23,7.11c2.34.55,2.15-.26,2.89-1.06A7.27,7.27,0,0,1,23,4.61a20.83,20.83,0,0,1,2.21-.11h0a8.06,8.06,0,0,1,3.46.76c.5.24,1,.44,1.5.72a3.07,3.07,0,0,1,.58.61,2.17,2.17,0,0,0,.46.49,4.49,4.49,0,0,0,2.29.37c0-.09,0-.17,0-.27.8.26,1.71,1.18,1.7,1.86H31.3c-.14,0,2.88,0,3.06,0-.16.26-.64,1.3-.85,1.53s-.57.49-1,.11c-.09-.09-.31-.07-.48-.07-.74,0-1.49,0-2.24,0a14,14,0,0,0-1.94.2c-.12,0-.29.42-.24.57.13.35.34.43.62.65,1,.82,2.14,1.56,3.18,2.37A8.07,8.07,0,0,1,34,17.23a7.48,7.48,0,0,1,.45,4.82,10.54,10.54,0,0,1-4.16,6.64,17,17,0,0,1-3.05,1.51c-.91.42-1.85.78-2.76,1.2a4.1,4.1,0,0,0-2.29,4.38,4.25,4.25,0,0,0,3.45,3.41,4.13,4.13,0,0,0,4.66-3.06,4.07,4.07,0,0,0-3.09-5.07L26,30.74m-1.33-3.86A5.41,5.41,0,0,0,26.2,24a3.56,3.56,0,0,0-.61-2.81,3.62,3.62,0,0,0-4.14-1.26,3.58,3.58,0,0,0-2.3,3.85c.14,1.66,1.85,3,4.21,3.46m-4.09,3.3c-6.3-2.87-5.81-10.79-.64-14a8.15,8.15,0,0,1,4-1.2h0c2.95-.1,6.91,1.45,8,5.31M17.5,34c-.85.15-1.64.26-2.42.46s-1.5.48-2.27.73a6,6,0,0,1,5.45-4.68h0c.16,0,.85,0,1,0" />
+        <circle cx="28.81" cy="7.51" r="0.75" />
+      </svg>
+    );
+  }
+  return null;
 }
 
 export function SubscriptionPage(props: { grantId: string; token: string }) {
@@ -572,7 +619,10 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
                         {(section) => (
                           <div class="sub-protocol">
                             <div class="sub-protocol-head">
-                              <h3>{protocolLabel(section.protocol)}</h3>
+                              <h3>
+                                <ProtocolIcon protocol={section.protocol} />
+                                {protocolLabel(section.protocol)}
+                              </h3>
                               <span class="sub-count">
                                 {section.rows.length}
                               </span>
@@ -698,34 +748,51 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
                     {(grant) => {
                       const status = grantStatus(grant);
                       return (
-                        <article class="sub-item">
-                          <div class="sub-item-head">
-                            <strong class="mono">{grant.grant_id}</strong>
-                            <span class={`sub-badge ${status.tone}`}>
-                              {status.label}
-                            </span>
-                          </div>
-                          <div class="sub-meta">
-                            <Show
-                              when={grant.total_bytes !== null}
-                              fallback={<span>Access only</span>}
-                            >
+                        <article class="sub-item sub-grant-item">
+                          <div class="sub-grant-body">
+                            <div class="sub-item-head">
+                              <strong class="mono">{grant.grant_id}</strong>
+                              <span class={`sub-badge ${status.tone}`}>
+                                {status.label}
+                              </span>
+                            </div>
+                            <div class="sub-meta">
+                              <Show
+                                when={grant.total_bytes !== null}
+                                fallback={<span>Access only</span>}
+                              >
+                                <span>
+                                  {formatBytes(grantUsed(grant))} used of{" "}
+                                  {formatBytes(grant.total_bytes ?? 0)}
+                                </span>
+                                <span>
+                                  {formatBytes(grantRemaining(grant))}{" "}
+                                  remaining
+                                </span>
+                              </Show>
                               <span>
-                                {formatBytes(grant.used_bytes ?? 0)} used of{" "}
-                                {formatBytes(grant.total_bytes ?? 0)}
+                                Expires {formatDate(grant.expires_at)}
                               </span>
                               <span>
-                                {formatBytes(grant.remaining_bytes ?? 0)}{" "}
-                                remaining
+                                Created {formatDate(grant.created_at)}
                               </span>
-                            </Show>
-                            <span>
-                              Expires {formatDate(grant.expires_at)}
-                            </span>
-                            <span>
-                              Created {formatDate(grant.created_at)}
-                            </span>
+                            </div>
                           </div>
+                          <Show when={(grant.total_bytes ?? 0) > 0}>
+                            <QuotaRing
+                              total={grant.total_bytes ?? 0}
+                              remaining={grantRemaining(grant)}
+                              size="sm"
+                              gradientId={`quota-gradient-grant-${grant.grant_id}`}
+                              center={`${Math.round(
+                                percent(
+                                  grantRemaining(grant),
+                                  grant.total_bytes ?? 0,
+                                ),
+                              )}%`}
+                              caption="remaining"
+                            />
+                          </Show>
                         </article>
                       );
                     }}

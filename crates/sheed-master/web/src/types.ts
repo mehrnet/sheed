@@ -273,6 +273,10 @@ export interface NodeSummary {
   created_at: number;
   last_seen_at: number | null;
   cert_fingerprint: string;
+  address: string | null;
+  display_name: string | null;
+  country: string | null;
+  country_name: string | null;
   online?: boolean;
   applied_policy_generation?: number | null;
   applied_inbound_generation?: number | null;

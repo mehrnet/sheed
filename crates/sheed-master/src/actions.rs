@@ -1210,6 +1210,23 @@ pub fn specs() -> Vec<ActionSpec> {
         )
         .result("Updated node."),
         ActionSpec::new(
+            "nodes.set_location",
+            "Set node location",
+            "Set the country/city label shown for this node's exit profiles.",
+            "nodes",
+            vec!["nodes.write".into()],
+            vec![
+                Field::new("node_id", "Node ID", FieldKind::String).required(),
+                Field::new("display_name", "Display name", FieldKind::String)
+                    .description("For example `Finland · Helsinki`; empty clears it."),
+                Field::new("country", "Country code", FieldKind::String)
+                    .description("ISO 3166-1 alpha-2, for example `FI`."),
+                Field::new("country_name", "Country name", FieldKind::String)
+                    .description("For example `Finland`."),
+            ],
+        )
+        .result("Updated node."),
+        ActionSpec::new(
             "nodes.revoke",
             "Revoke node",
             "Reject a node at its next Hello.",
@@ -1836,6 +1853,7 @@ pub async fn execute(
         "nodes.provision" => provision_node(state, input, now).await,
         "nodes.sync" => sync_node(state, principal, input, request_id, now).await,
         "nodes.set_address" => set_node_address(state, input).await,
+        "nodes.set_location" => set_node_location(state, input).await,
         "nodes.revoke" => revoke_node(state, input).await,
         "nodes.drain" => drain(state, input, now).await,
         "outbounds.list" => list_outbounds(state).await,
@@ -5706,6 +5724,9 @@ async fn list_nodes(state: &ApiState) -> Result<Value, ActionError> {
                 "last_seen_at": node.last_seen_at,
                 "cert_fingerprint": node.cert_fingerprint,
                 "address": node.address,
+                "display_name": node.display_name,
+                "country": node.country,
+                "country_name": node.country_name,
                 "online": live.is_some_and(|node| node.online),
                 "applied_policy_generation": applied.map(|state| state.applied_policy_generation),
                 "applied_inbound_generation": applied.map(|state| state.applied_inbound_generation),
@@ -5758,6 +5779,30 @@ async fn set_node_address(
         return Err(ActionError::not_found("node not found"));
     }
     Ok(json!({ "node_id": node_id, "address": address }))
+}
+
+async fn set_node_location(
+    state: &ApiState,
+    input: &Map<String, Value>,
+) -> Result<Value, ActionError> {
+    let node_id = get_id(input, "node_id")?;
+    let display_name = input.get("display_name").and_then(Value::as_str);
+    let country = input.get("country").and_then(Value::as_str);
+    let country_name = input.get("country_name").and_then(Value::as_str);
+    if !state
+        .store
+        .set_node_location(node_id, display_name, country, country_name)
+        .await
+        .map_err(store_error)?
+    {
+        return Err(ActionError::not_found("node not found"));
+    }
+    Ok(json!({
+        "node_id": node_id,
+        "display_name": display_name,
+        "country": country,
+        "country_name": country_name,
+    }))
 }
 
 async fn revoke_node(state: &ApiState, input: &Map<String, Value>) -> Result<Value, ActionError> {

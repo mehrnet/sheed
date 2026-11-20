@@ -269,6 +269,12 @@ pub struct NodeSummary {
     pub cert_fingerprint: String,
     /// Public address clients dial, for example `vpn.example.com` or `1.2.3.4`.
     pub address: Option<String>,
+    /// Human-facing exit location, for example `Finland · Helsinki`.
+    pub display_name: Option<String>,
+    /// ISO 3166-1 alpha-2 country code, for example `FI`.
+    pub country: Option<String>,
+    /// Country name, for example `Finland`.
+    pub country_name: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -649,6 +655,38 @@ impl PgStore {
         Ok(updated)
     }
 
+    /// Set the human-facing location used to label this node's exit profiles.
+    pub async fn set_node_location(
+        &self,
+        node_id: Id,
+        display_name: Option<&str>,
+        country: Option<&str>,
+        country_name: Option<&str>,
+    ) -> Result<bool, StoreError> {
+        let updated = sqlx::query(
+            "UPDATE nodes
+             SET display_name = $2, country = $3, country_name = $4
+             WHERE id = $1",
+        )
+        .bind(node_id.to_string())
+        .bind(
+            display_name
+                .map(str::trim)
+                .filter(|value| !value.is_empty()),
+        )
+        .bind(country.map(str::trim).filter(|value| !value.is_empty()))
+        .bind(
+            country_name
+                .map(str::trim)
+                .filter(|value| !value.is_empty()),
+        )
+        .execute(&self.pool)
+        .await?
+        .rows_affected()
+            > 0;
+        Ok(updated)
+    }
+
     pub async fn set_node_revoked(&self, node_id: Id, revoked: bool) -> Result<bool, StoreError> {
         let result = sqlx::query("UPDATE nodes SET revoked = $2 WHERE id = $1")
             .bind(node_id.to_string())
@@ -961,7 +999,8 @@ impl PgStore {
 
     pub async fn list_nodes(&self) -> Result<Vec<NodeSummary>, StoreError> {
         let rows = sqlx::query(
-            "SELECT id, revoked, created_at, last_seen_at, cert_fingerprint, address
+            "SELECT id, revoked, created_at, last_seen_at, cert_fingerprint, address,
+                    display_name, country, country_name
              FROM nodes ORDER BY id",
         )
         .fetch_all(&self.pool)
@@ -980,6 +1019,9 @@ impl PgStore {
                     last_seen_at: last_seen_at.map(u64_from_i64).transpose()?,
                     cert_fingerprint: hex::encode(fingerprint),
                     address: row.try_get("address")?,
+                    display_name: row.try_get("display_name")?,
+                    country: row.try_get("country")?,
+                    country_name: row.try_get("country_name")?,
                 })
             })
             .collect()

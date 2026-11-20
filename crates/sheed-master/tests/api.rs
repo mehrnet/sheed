@@ -13,6 +13,7 @@ use tokio::sync::watch;
 use tower::ServiceExt;
 
 const NODE_ID: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+const SECOND_NODE_ID: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAX";
 const MISSING_NODE_ID: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
 const PASSWORD: &str = "correct horse battery staple";
 
@@ -3663,4 +3664,191 @@ async fn subscription_json_scopes_profiles_and_links_to_each_package(pool: sqlx:
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn direct_outbound_profiles_use_each_nodes_location(pool: sqlx::PgPool) {
+    let app = router(state(pool.clone()));
+    let token = seed_owner(&pool).await;
+
+    let (status, _) = action(
+        &app,
+        &token,
+        "subscriptions.create_empty",
+        json!({ "subscription_id": 1 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    for (node_id, address, display_name, country, country_name) in [
+        (NODE_ID, "de.test", "Germany · Frankfurt", "DE", "Germany"),
+        (
+            SECOND_NODE_ID,
+            "fi.test",
+            "Finland · Helsinki",
+            "FI",
+            "Finland",
+        ),
+    ] {
+        let (status, _) = action(
+            &app,
+            &token,
+            "nodes.provision",
+            json!({
+                "node_id": node_id,
+                "token": format!("node-secret-{node_id}"),
+                "cert_fingerprint": "66".repeat(32)
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = action(
+            &app,
+            &token,
+            "nodes.set_address",
+            json!({ "node_id": node_id, "address": address }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = action(
+            &app,
+            &token,
+            "nodes.set_location",
+            json!({
+                "node_id": node_id,
+                "display_name": display_name,
+                "country": country,
+                "country_name": country_name
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    let (status, inbound) = action(
+        &app,
+        &token,
+        "inbounds.import",
+        json!({
+            "name": "lab-wg",
+            "protocol": "wireguard",
+            "settings": {
+                "interface": {
+                    "private_key": "server-private",
+                    "address": "10.66.0.1/24",
+                    "listen_port": 51820
+                }
+            },
+            "node_ids": [NODE_ID, SECOND_NODE_ID],
+            "users": [{
+                "subscription_id": 1,
+                "credentials": {
+                    "public_key": "client-public",
+                    "allowed_ips": "10.66.0.2/32"
+                },
+                "enabled": true
+            }],
+            "enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{inbound}");
+    let inbound_id = inbound["inbound_id"].as_str().unwrap().to_owned();
+
+    let (status, outbound) = action(
+        &app,
+        &token,
+        "outbounds.import",
+        json!({
+            "name": "lab-direct",
+            "protocol": "direct",
+            "settings": { "display_name": "Direct" },
+            "node_ids": [NODE_ID, SECOND_NODE_ID],
+            "enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{outbound}");
+    let outbound_id = outbound["outbound_id"].as_str().unwrap().to_owned();
+
+    let (status, package) = action(
+        &app,
+        &token,
+        "packages.import",
+        json!({
+            "name": "Lab",
+            "description": "",
+            "quota_gb": 10,
+            "duration_h": 720,
+            "device_limit": 3,
+            "burnable": false,
+            "inbound_ids": [inbound_id],
+            "outbound_ids": [outbound_id.clone()],
+            "enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{package}");
+    let package_id = package["package_id"].as_str().unwrap().to_owned();
+
+    let (status, granted) = action(
+        &app,
+        &token,
+        "subscriptions.grant_package",
+        json!({ "subscription_id": 1, "package_id": package_id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{granted}");
+    let (status, _) = action(
+        &app,
+        &token,
+        "subscriptions.set_route",
+        json!({ "subscription_id": 1, "outbound_id": outbound_id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let url = granted["subscription_url"].as_str().unwrap();
+    let path = url
+        .splitn(4, '/')
+        .nth(3)
+        .unwrap_or_default()
+        .trim_start_matches('/');
+    let base = format!("/{path}");
+    let response = app
+        .oneshot(
+            request("GET", &format!("{base}?format=json"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let view: serde_json::Value = serde_json::from_str(&body_text(response).await).unwrap();
+    let profiles = view["packages"][0]["profiles"].as_array().unwrap();
+    assert_eq!(profiles.len(), 2, "{view}");
+    let germany = profiles
+        .iter()
+        .find(|profile| profile["country"] == "DE")
+        .unwrap();
+    assert_eq!(germany["display_name"], "Germany · Frankfurt");
+    assert_eq!(germany["endpoints"][0]["address"], "de.test");
+    assert!(
+        germany["endpoints"][0]["options"][0]["url"]
+            .as_str()
+            .unwrap()
+            .contains(NODE_ID)
+    );
+    let finland = profiles
+        .iter()
+        .find(|profile| profile["country"] == "FI")
+        .unwrap();
+    assert_eq!(finland["display_name"], "Finland · Helsinki");
+    assert_eq!(finland["endpoints"][0]["address"], "fi.test");
+    assert!(
+        finland["endpoints"][0]["options"][0]["url"]
+            .as_str()
+            .unwrap()
+            .contains(SECOND_NODE_ID)
+    );
 }
