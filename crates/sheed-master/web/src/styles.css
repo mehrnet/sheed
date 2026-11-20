@@ -2148,3 +2148,31 @@ body.modal-open .toast { bottom: auto; top: 1rem; }
   .sub-page { padding: 0.875rem; }
   .sub-hero, .sub-grid { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* Subscription connect rows and profile viewer */
+.sub-client { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; }
+.sub-client > div:first-child { min-width: 0; }
+.sub-client p { margin-top: 0.2rem; }
+.sub-client .sub-actions { margin-top: 0; flex: none; }
+.sub-url-text { overflow-wrap: anywhere; }
+.sub-modal-backdrop {
+  position: fixed; inset: 0; z-index: 50; display: grid; place-items: center;
+  padding: 1rem; background: rgba(0, 0, 0, 0.65);
+}
+.sub-modal {
+  width: min(42rem, 100%); max-height: 90vh; overflow: auto; padding: 1rem;
+  border: 0.0625rem solid var(--line); border-radius: var(--radius);
+  background: var(--panel-solid); box-shadow: 0 1.5rem 4rem rgba(0, 0, 0, 0.45);
+}
+.sub-modal-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; margin-bottom: 0.75rem; }
+.sub-qr { width: min(18rem, 100%); margin: 0 auto 1rem; padding: 0.75rem; border-radius: 0.75rem; background: #fff; }
+.sub-qr svg { display: block; width: 100%; height: auto; }
+.sub-config {
+  max-height: 18rem; overflow: auto; white-space: pre-wrap; word-break: break-all;
+  padding: 0.75rem; border: 0.0625rem solid var(--line); border-radius: 0.55rem;
+  background: var(--panel-2); font-family: var(--mono); font-size: 0.7rem;
+}
+@media (max-width: 640px) {
+  .sub-client { flex-direction: column; align-items: flex-start; }
+  .sub-client .sub-actions { margin-top: 0.5rem; }
+}

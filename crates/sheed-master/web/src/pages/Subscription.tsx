@@ -4,7 +4,16 @@
 // shell) so it can be restyled or restructured without touching the panel.
 // The data comes from `/sub/<grant>/<token>?format=json`; the page is served
 // for the same URL when the browser sends `Accept: text/html`.
-import { createResource, For, onMount, Show } from "solid-js";
+import {
+  createEffect,
+  createResource,
+  createSignal,
+  For,
+  onCleanup,
+  onMount,
+  Show,
+} from "solid-js";
+import qrcode from "qrcode-generator";
 import type {
   SubscriptionInboundView,
   SubscriptionPackageView,
@@ -14,6 +23,18 @@ import { BrandMark } from "../components/BrandMark";
 import { Icon } from "../components/Icon";
 import { IconSprite } from "../components/IconSprite";
 import { copyText } from "../clipboard";
+
+type ViewerKind = "wireguard" | "openvpn" | "url";
+
+function downloadText(text: string, filename: string) {
+  const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.click();
+  URL.revokeObjectURL(url);
+}
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
@@ -98,6 +119,77 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
 
   onMount(() => {
     document.title = "sheed · subscription";
+  });
+
+  const [viewer, setViewer] = createSignal<ViewerKind | null>(null);
+  const [config, setConfig] = createSignal<string | null>(null);
+  const [configLoading, setConfigLoading] = createSignal(false);
+  const [configError, setConfigError] = createSignal<string | null>(null);
+  const [qrSvg, setQrSvg] = createSignal<string | null>(null);
+  const [qrError, setQrError] = createSignal<string | null>(null);
+
+  const viewerTitle = () => {
+    switch (viewer()) {
+      case "wireguard":
+        return "WireGuard / AmneziaWG profile";
+      case "openvpn":
+        return "OpenVPN profile";
+      case "url":
+        return "Subscription URL";
+      default:
+        return "";
+    }
+  };
+
+  const viewerFilename = () => (viewer() === "openvpn" ? "sheed.ovpn" : "sheed.conf");
+
+  async function openViewer(kind: ViewerKind) {
+    const view = data();
+    if (!view) return;
+    setViewer(kind);
+    setConfig(null);
+    setConfigError(null);
+    setQrSvg(null);
+    setQrError(null);
+    let text: string;
+    if (kind === "url") {
+      text = `${window.location.origin}${view.subscription_url}`;
+    } else {
+      setConfigLoading(true);
+      try {
+        const response = await fetch(
+          kind === "wireguard" ? view.profiles.wireguard : view.profiles.openvpn,
+        );
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        text = await response.text();
+        setConfig(text);
+      } catch (error) {
+        setConfigError(error instanceof Error ? error.message : String(error));
+        setConfigLoading(false);
+        return;
+      } finally {
+        setConfigLoading(false);
+      }
+    }
+    try {
+      const qr = qrcode(0, "L");
+      qr.addData(text);
+      qr.make();
+      setQrSvg(qr.createSvgTag({ cellSize: 4, margin: 2, scalable: true }));
+    } catch {
+      setQrError(
+        "This profile is too large for a QR code. Use the download button instead.",
+      );
+    }
+  }
+
+  createEffect(() => {
+    if (!viewer()) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setViewer(null);
+    };
+    window.addEventListener("keydown", onKey);
+    onCleanup(() => window.removeEventListener("keydown", onKey));
   });
 
   const quotaPercent = () => {
@@ -288,20 +380,82 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
             <section class="card">
               <div class="card-head">
                 <div>
-                  <h2>Subscription URL</h2>
+                  <h2>Connect</h2>
                   <p class="muted small">
-                    Use this URL in your client or share it with your devices.
+                    Download a profile, inspect it, or scan its QR code.
                   </p>
                 </div>
               </div>
-              <div class="sub-url">
-                <code class="mono">
-                  {window.location.origin}
-                  {view().subscription_url}
-                </code>
-                <button type="button" class="sub-action" onClick={copyUrl}>
-                  <Icon name="copy" size={15} /> Copy
-                </button>
+              <div class="sub-list">
+                <article class="sub-item sub-client">
+                  <div>
+                    <strong>WireGuard / AmneziaWG</strong>
+                    <p class="muted small">
+                      Full-tunnel profile for the WireGuard or AmneziaWG app.
+                    </p>
+                  </div>
+                  <div class="sub-actions">
+                    <a
+                      class="sub-action"
+                      href={view().profiles.wireguard}
+                      download="sheed.conf"
+                    >
+                      <Icon name="download" size={15} /> Download
+                    </a>
+                    <button
+                      type="button"
+                      class="sub-action"
+                      onClick={() => void openViewer("wireguard")}
+                    >
+                      <Icon name="eye" size={15} /> View / QR
+                    </button>
+                  </div>
+                </article>
+                <article class="sub-item sub-client">
+                  <div>
+                    <strong>OpenVPN</strong>
+                    <p class="muted small">
+                      Profile for OpenVPN Connect or another OpenVPN client.
+                    </p>
+                  </div>
+                  <div class="sub-actions">
+                    <a
+                      class="sub-action"
+                      href={view().profiles.openvpn}
+                      download="sheed.ovpn"
+                    >
+                      <Icon name="download" size={15} /> Download
+                    </a>
+                    <button
+                      type="button"
+                      class="sub-action"
+                      onClick={() => void openViewer("openvpn")}
+                    >
+                      <Icon name="eye" size={15} /> View / QR
+                    </button>
+                  </div>
+                </article>
+                <article class="sub-item sub-client">
+                  <div>
+                    <strong>Subscription URL</strong>
+                    <p class="muted small mono sub-url-text">
+                      {window.location.origin}
+                      {view().subscription_url}
+                    </p>
+                  </div>
+                  <div class="sub-actions">
+                    <button type="button" class="sub-action" onClick={copyUrl}>
+                      <Icon name="copy" size={15} /> Copy
+                    </button>
+                    <button
+                      type="button"
+                      class="sub-action"
+                      onClick={() => void openViewer("url")}
+                    >
+                      <Icon name="eye" size={15} /> QR
+                    </button>
+                  </div>
+                </article>
               </div>
               <div class="sub-actions">
                 <a class="sub-action" href={view().profiles.links}>
@@ -311,6 +465,96 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
             </section>
           </main>
         )}
+      </Show>
+
+      <Show when={viewer()}>
+        <div
+          class="sub-modal-backdrop"
+          role="presentation"
+          onClick={() => setViewer(null)}
+        >
+          <div
+            class="sub-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label={viewerTitle()}
+            onClick={(event) => event.stopPropagation()}
+          >
+            <header class="sub-modal-head">
+              <div>
+                <h2>{viewerTitle()}</h2>
+                <p class="muted small">
+                  {viewer() === "url"
+                    ? "Scan this to import the subscription on a device."
+                    : "Scan this with the app, or use the text below."}
+                </p>
+              </div>
+              <button
+                type="button"
+                class="sub-action"
+                onClick={() => setViewer(null)}
+              >
+                <Icon name="x" size={15} /> Close
+              </button>
+            </header>
+            <Show when={configLoading()}>
+              <p class="muted small">Loading profile…</p>
+            </Show>
+            <Show when={configError()}>
+              {(error) => (
+                <p class="muted small">Could not load the profile: {error()}</p>
+              )}
+            </Show>
+            <Show when={qrSvg()}>
+              {(svg) => <div class="sub-qr" innerHTML={svg()} />}
+            </Show>
+            <Show when={!qrSvg() && qrError()}>
+              {(error) => <p class="muted small">{error()}</p>}
+            </Show>
+            <Show when={viewer() === "url"}>
+              <div class="sub-url">
+                <code class="mono">
+                  {window.location.origin}
+                  {data()?.subscription_url}
+                </code>
+                <button
+                  type="button"
+                  class="sub-action"
+                  onClick={() =>
+                    void copyText(
+                      `${window.location.origin}${data()?.subscription_url ?? ""}`,
+                    )
+                  }
+                >
+                  <Icon name="copy" size={15} /> Copy
+                </button>
+              </div>
+            </Show>
+            <Show when={config()}>
+              {(text) => (
+                <>
+                  <pre class="sub-config">{text()}</pre>
+                  <div class="sub-actions">
+                    <button
+                      type="button"
+                      class="sub-action"
+                      onClick={() => void copyText(text())}
+                    >
+                      <Icon name="copy" size={15} /> Copy
+                    </button>
+                    <button
+                      type="button"
+                      class="sub-action"
+                      onClick={() => downloadText(text(), viewerFilename())}
+                    >
+                      <Icon name="download" size={15} /> Download
+                    </button>
+                  </div>
+                </>
+              )}
+            </Show>
+          </div>
+        </div>
       </Show>
 
       <footer class="sub-footer muted small">
