@@ -3133,6 +3133,25 @@ async fn subscription_url_serves_a_page_and_json(pool: sqlx::PgPool) {
     assert_eq!(status, StatusCode::OK, "{inbound}");
     let inbound_id = inbound["inbound_id"].as_str().unwrap().to_owned();
 
+    let (status, outbound) = action(
+        &app,
+        &token,
+        "outbounds.import",
+        json!({
+            "name": "lab-direct",
+            "protocol": "direct",
+            "settings": {
+                "display_name": "Germany · Frankfurt",
+                "country": "DE"
+            },
+            "node_ids": [NODE_ID],
+            "enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{outbound}");
+    let outbound_id = outbound["outbound_id"].as_str().unwrap().to_owned();
+
     let (status, package) = action(
         &app,
         &token,
@@ -3145,7 +3164,7 @@ async fn subscription_url_serves_a_page_and_json(pool: sqlx::PgPool) {
             "device_limit": 3,
             "burnable": false,
             "inbound_ids": [inbound_id],
-            "outbound_ids": [],
+            "outbound_ids": [outbound_id.clone()],
             "enabled": true
         }),
     )
@@ -3161,6 +3180,14 @@ async fn subscription_url_serves_a_page_and_json(pool: sqlx::PgPool) {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{granted}");
+    let (status, _) = action(
+        &app,
+        &token,
+        "subscriptions.set_route",
+        json!({ "subscription_id": 1, "outbound_id": outbound_id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
     let url = granted["subscription_url"].as_str().unwrap();
     let path = url
         .splitn(4, '/')
@@ -3186,9 +3213,16 @@ async fn subscription_url_serves_a_page_and_json(pool: sqlx::PgPool) {
         Some(10 * 1_073_741_824)
     );
     assert_eq!(view["packages"][0]["name"], "Test package");
-    assert_eq!(view["inbounds"][0]["protocol"], "wireguard");
-    assert_eq!(view["inbounds"][0]["nodes"][0]["address"], "vpn.test");
-    assert_eq!(view["profiles"]["wireguard"], "?format=wireguard");
+    assert_eq!(view["profiles"][0]["options"][0]["address"], "vpn.test");
+    assert_eq!(view["profiles"][0]["display_name"], "Germany · Frankfurt");
+    assert_eq!(view["profiles"][0]["country"], "DE");
+    assert_eq!(view["profiles"][0]["options"][0]["protocol"], "wireguard");
+    assert!(
+        view["profiles"][0]["options"][0]["url"]
+            .as_str()
+            .unwrap()
+            .contains("format=wireguard")
+    );
 
     let response = app
         .clone()

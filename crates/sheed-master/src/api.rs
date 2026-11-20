@@ -1273,10 +1273,6 @@ async fn subscription_grant(
         .list_packages()
         .await
         .map_err(|error| ApiFailure::internal(format!("reading packages: {error}")))?;
-    let package = catalogs
-        .iter()
-        .find(|package| package.id == grant.package_id)
-        .cloned();
     let access = state
         .store
         .subscription_access(grant.subscription_id)
@@ -1327,8 +1323,105 @@ async fn subscription_grant(
                 "id": outbound.id,
                 "name": outbound.name,
                 "protocol": outbound.protocol,
+                "display_name": outbound.settings.get("display_name"),
+                "country": outbound.settings.get("country"),
             })
         })
+        .collect::<Vec<_>>();
+    // Group the subscription's reachable inbounds/nodes by their exit
+    // outbound. This is the end-user view: a named location with one or more
+    // protocol/entry options, not the inbound/outbound plumbing.
+    let mut profile_map: std::collections::BTreeMap<String, serde_json::Map<String, Value>> =
+        std::collections::BTreeMap::new();
+    for inbound in &inbounds {
+        let Some(inbound_id) = inbound.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(protocol) = inbound.get("protocol").and_then(Value::as_str) else {
+            continue;
+        };
+        let format = match protocol {
+            "openvpn" => "openvpn",
+            "wireguard" | "amneziawg" => "wireguard",
+            _ => continue,
+        };
+        let route = access
+            .routes
+            .iter()
+            .find(|route| route.inbound_id.as_deref() == Some(inbound_id))
+            .or_else(|| {
+                access
+                    .routes
+                    .iter()
+                    .find(|route| route.inbound_id.is_none())
+            });
+        let Some(route) = route else {
+            continue;
+        };
+        let Some(outbound) = outbounds.iter().find(|outbound| {
+            outbound.get("id").and_then(Value::as_str) == Some(route.outbound_id.as_str())
+        }) else {
+            continue;
+        };
+        let entry = profile_map
+            .entry(route.outbound_id.clone())
+            .or_insert_with(|| {
+                let mut profile = serde_json::Map::new();
+                profile.insert("id".into(), serde_json::json!(route.outbound_id));
+                profile.insert(
+                    "name".into(),
+                    outbound.get("name").cloned().unwrap_or(Value::Null),
+                );
+                profile.insert(
+                    "display_name".into(),
+                    outbound.get("display_name").cloned().unwrap_or(Value::Null),
+                );
+                profile.insert(
+                    "country".into(),
+                    outbound.get("country").cloned().unwrap_or(Value::Null),
+                );
+                profile.insert("options".into(), serde_json::json!([]));
+                profile
+            });
+        let Some(options) = entry.get_mut("options").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        let nodes = inbound
+            .get("nodes")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        for node in nodes {
+            let Some(node_id) = node.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(address) = node.get("address").and_then(Value::as_str) else {
+                continue;
+            };
+            if options.iter().any(|option| {
+                option.get("inbound_id").and_then(Value::as_str) == Some(inbound_id)
+                    && option.get("node_id").and_then(Value::as_str) == Some(node_id)
+            }) {
+                continue;
+            }
+            options.push(serde_json::json!({
+                "protocol": protocol,
+                "inbound_id": inbound_id,
+                "node_id": node_id,
+                "address": address,
+                "url": format!("?format={format}&inbound={inbound_id}&node={node_id}"),
+            }));
+        }
+    }
+    let profiles = profile_map
+        .into_values()
+        .filter(|profile| {
+            profile
+                .get("options")
+                .and_then(Value::as_array)
+                .is_some_and(|options| !options.is_empty())
+        })
+        .map(Value::Object)
         .collect::<Vec<_>>();
     match query.format.as_deref() {
         Some("wireguard") => {
@@ -1494,20 +1587,8 @@ async fn subscription_grant(
             "active_package_id": active_package_id,
         },
         "packages": packages,
-        "package": package.map(|package| serde_json::json!({
-            "id": package.id,
-            "name": package.name,
-            "quota_gb": package.quota_gb,
-            "duration_h": package.duration_h,
-            "device_limit": package.device_limit,
-        })),
-        "inbounds": inbounds,
-        "outbounds": outbounds,
-        "profiles": {
-            "wireguard": "?format=wireguard",
-            "openvpn": "?format=openvpn",
-            "links": "?format=links",
-        },
+        "profiles": profiles,
+        "links": "?format=links",
     }))
     .into_response())
 }

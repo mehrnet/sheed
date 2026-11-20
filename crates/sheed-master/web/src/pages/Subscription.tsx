@@ -1,9 +1,9 @@
 // Public subscription page.
 //
-// This is intentionally a standalone SolidJS page (not part of the admin
-// shell) so it can be restyled or restructured without touching the panel.
-// The data comes from `/sub/<grant>/<token>?format=json`; the page is served
-// for the same URL when the browser sends `Accept: text/html`.
+// The page is intentionally about the end user's view: packages, quota, and
+// named exit profiles. Inbound/outbound plumbing stays in the panel; a profile
+// is labeled by its exit location (name/country) and exposes the protocols and
+// endpoints available for it.
 import {
   createEffect,
   createResource,
@@ -15,8 +15,9 @@ import {
 } from "solid-js";
 import qrcode from "qrcode-generator";
 import type {
-  SubscriptionInboundView,
   SubscriptionPackageView,
+  SubscriptionProfile,
+  SubscriptionProfileOption,
   SubscriptionView,
 } from "../types";
 import { BrandMark } from "../components/BrandMark";
@@ -26,22 +27,11 @@ import { copyText } from "../clipboard";
 
 type Viewer =
   | { kind: "url" }
-  | {
-      kind: "wireguard" | "openvpn";
-      inboundId: string;
-      nodeId: string;
-      protocol: string;
-      address: string;
-    };
+  | { kind: "profile"; label: string; url: string; filename: string };
 
-function downloadText(text: string, filename: string) {
-  const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = filename;
-  anchor.click();
-  URL.revokeObjectURL(url);
+interface ProtocolGroup {
+  protocol: string;
+  options: SubscriptionProfileOption[];
 }
 
 function formatBytes(bytes: number): string {
@@ -96,23 +86,34 @@ function packageDevices(pkg: SubscriptionPackageView): string {
   return pkg.device_limit ? `${pkg.device_limit} devices` : "Unlimited devices";
 }
 
-function InboundRow(props: { inbound: SubscriptionInboundView }) {
-  return (
-    <article class="sub-item">
-      <div class="sub-item-head">
-        <strong>{props.inbound.name}</strong>
-        <span class="sub-badge">{protocolLabel(props.inbound.protocol)}</span>
-      </div>
-      <div class="sub-chips">
-        <For each={props.inbound.nodes}>
-          {(node) => <span class="chip mono">{node.address}</span>}
-        </For>
-        <Show when={props.inbound.nodes.length === 0}>
-          <span class="muted small">No endpoint advertised yet.</span>
-        </Show>
-      </div>
-    </article>
+function countryFlag(code: string | null): string {
+  if (!code || !/^[A-Za-z]{2}$/.test(code)) return "";
+  return String.fromCodePoint(
+    ...[...code.toUpperCase()].map((char) => 0x1f1e6 + char.charCodeAt(0) - 65),
   );
+}
+
+function downloadText(text: string, filename: string) {
+  const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.click();
+  URL.revokeObjectURL(url);
+}
+
+function groupOptions(options: SubscriptionProfileOption[]): ProtocolGroup[] {
+  const groups = new Map<string, SubscriptionProfileOption[]>();
+  for (const option of options) {
+    const list = groups.get(option.protocol) ?? [];
+    list.push(option);
+    groups.set(option.protocol, list);
+  }
+  return [...groups.entries()].map(([protocol, options]) => ({
+    protocol,
+    options,
+  }));
 }
 
 export function SubscriptionPage(props: { grantId: string; token: string }) {
@@ -135,59 +136,72 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
   const [configError, setConfigError] = createSignal<string | null>(null);
   const [qrSvg, setQrSvg] = createSignal<string | null>(null);
   const [qrError, setQrError] = createSignal<string | null>(null);
+  const [endpointChoice, setEndpointChoice] = createSignal<Record<string, string>>(
+    {},
+  );
 
-  const profileUrl = (
-    kind: "wireguard" | "openvpn",
-    inboundId: string,
+  const choiceKey = (profile: SubscriptionProfile, group: ProtocolGroup) =>
+    `${profile.id}:${group.protocol}`;
+
+  const selectedOption = (
+    profile: SubscriptionProfile,
+    group: ProtocolGroup,
+  ): SubscriptionProfileOption => {
+    const selected = endpointChoice()[choiceKey(profile, group)];
+    return (
+      group.options.find((option) => option.node_id === selected) ??
+      group.options[0]
+    );
+  };
+
+  const chooseEndpoint = (
+    profile: SubscriptionProfile,
+    group: ProtocolGroup,
     nodeId: string,
   ) => {
-    const base = data()?.profiles[kind] ?? "";
-    return `${base}&inbound=${encodeURIComponent(inboundId)}&node=${encodeURIComponent(nodeId)}`;
+    setEndpointChoice((current) => ({
+      ...current,
+      [choiceKey(profile, group)]: nodeId,
+    }));
   };
 
   const viewerTitle = () => {
     const current = viewer();
     if (!current) return "";
-    if (current.kind === "url") return "Subscription URL";
-    return `${protocolLabel(current.protocol)} · ${current.address}`;
+    return current.kind === "url" ? "Subscription URL" : current.label;
   };
 
   const viewerFilename = () => {
     const current = viewer();
-    return current?.kind === "openvpn" ? "sheed.ovpn" : "sheed.conf";
+    return current?.kind === "profile" ? current.filename : "sheed.conf";
   };
 
   async function openViewer(
-    kind: "wireguard" | "openvpn" | "url",
-    inbound?: SubscriptionInboundView,
-    endpoint?: { id: string; address: string },
+    kind: "url" | "profile",
+    profile?: SubscriptionProfile,
+    group?: ProtocolGroup,
   ) {
     const view = data();
     if (!view) return;
-    if (kind === "url") {
-      setViewer({ kind: "url" });
-    } else if (inbound && endpoint) {
-      setViewer({
-        kind,
-        inboundId: inbound.id,
-        nodeId: endpoint.id,
-        protocol: inbound.protocol,
-        address: endpoint.address,
-      });
-    } else {
-      return;
-    }
     setConfig(null);
     setConfigError(null);
     setQrSvg(null);
     setQrError(null);
     let text: string;
     if (kind === "url") {
+      setViewer({ kind: "url" });
       text = `${window.location.origin}${view.subscription_url}`;
-    } else if (inbound && endpoint) {
+    } else if (profile && group) {
+      const option = selectedOption(profile, group);
+      setViewer({
+        kind: "profile",
+        label: `${profile.display_name ?? profile.name} · ${protocolLabel(group.protocol)}`,
+        url: option.url,
+        filename: group.protocol === "openvpn" ? "sheed.ovpn" : "sheed.conf",
+      });
       setConfigLoading(true);
       try {
-        const response = await fetch(profileUrl(kind, inbound.id, endpoint.id));
+        const response = await fetch(option.url);
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         text = await response.text();
         setConfig(text);
@@ -225,7 +239,10 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
   const quotaPercent = () => {
     const quota = data()?.quota;
     if (!quota || quota.total_bytes <= 0) return 0;
-    return Math.min(100, Math.max(0, (quota.used_bytes / quota.total_bytes) * 100));
+    return Math.min(
+      100,
+      Math.max(0, (quota.used_bytes / quota.total_bytes) * 100),
+    );
   };
 
   const copyUrl = () => {
@@ -311,163 +328,159 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
               </div>
             </section>
 
-            <section class="sub-grid">
-              <div class="card">
-                <div class="card-head">
-                  <div>
-                    <h2>Packages</h2>
-                    <p class="muted small">Access currently attached to you.</p>
-                  </div>
-                  <span class="sub-count">{view().packages.length}</span>
+            <section class="card">
+              <div class="card-head">
+                <div>
+                  <h2>Packages</h2>
+                  <p class="muted small">Access currently attached to you.</p>
                 </div>
-                <div class="sub-list">
-                  <For each={view().packages}>
-                    {(pkg) => (
-                      <article class="sub-item">
-                        <div class="sub-item-head">
-                          <strong>{pkg.name ?? pkg.package_id}</strong>
-                          <span
-                            class={`sub-badge ${pkg.revoked ? "bad" : "ok"}`}
-                          >
-                            {pkg.revoked ? "revoked" : "active"}
-                          </span>
-                        </div>
-                        <Show when={pkg.description}>
-                          <p class="muted small">{pkg.description}</p>
-                        </Show>
-                        <div class="sub-meta">
-                          <span>{packageQuota(pkg)}</span>
-                          <span>{packageDuration(pkg)}</span>
-                          <span>{packageDevices(pkg)}</span>
-                        </div>
-                      </article>
-                    )}
-                  </For>
-                  <Show when={view().packages.length === 0}>
-                    <p class="muted small">No packages attached.</p>
-                  </Show>
-                </div>
+                <span class="sub-count">{view().packages.length}</span>
               </div>
-
-              <div class="card">
-                <div class="card-head">
-                  <div>
-                    <h2>Inbounds</h2>
-                    <p class="muted small">
-                      Protocols and endpoints available to you.
-                    </p>
-                  </div>
-                  <span class="sub-count">{view().inbounds.length}</span>
-                </div>
-                <div class="sub-list">
-                  <For each={view().inbounds}>
-                    {(inbound) => <InboundRow inbound={inbound} />}
-                  </For>
-                  <Show when={view().inbounds.length === 0}>
-                    <p class="muted small">No inbounds assigned.</p>
-                  </Show>
-                </div>
+              <div class="sub-list">
+                <For each={view().packages}>
+                  {(pkg) => (
+                    <article class="sub-item">
+                      <div class="sub-item-head">
+                        <strong>{pkg.name ?? pkg.package_id}</strong>
+                        <span
+                          class={`sub-badge ${pkg.revoked ? "bad" : "ok"}`}
+                        >
+                          {pkg.revoked ? "revoked" : "active"}
+                        </span>
+                      </div>
+                      <Show when={pkg.description}>
+                        <p class="muted small">{pkg.description}</p>
+                      </Show>
+                      <div class="sub-meta">
+                        <span>{packageQuota(pkg)}</span>
+                        <span>{packageDuration(pkg)}</span>
+                        <span>{packageDevices(pkg)}</span>
+                      </div>
+                    </article>
+                  )}
+                </For>
+                <Show when={view().packages.length === 0}>
+                  <p class="muted small">No packages attached.</p>
+                </Show>
               </div>
             </section>
-
-            <Show when={view().outbounds.length > 0}>
-              <section class="card">
-                <div class="card-head">
-                  <div>
-                    <h2>Outbounds</h2>
-                    <p class="muted small">
-                      Where your traffic leaves the network.
-                    </p>
-                  </div>
-                  <span class="sub-count">{view().outbounds.length}</span>
-                </div>
-                <div class="sub-chips">
-                  <For each={view().outbounds}>
-                    {(outbound) => (
-                      <span class="chip">
-                        {outbound.name} · {outbound.protocol}
-                      </span>
-                    )}
-                  </For>
-                </div>
-              </section>
-            </Show>
 
             <section class="card">
               <div class="card-head">
                 <div>
-                  <h2>Connect</h2>
+                  <h2>Profiles</h2>
                   <p class="muted small">
-                    Download a profile, inspect it, or scan its QR code.
+                    Choose an exit location and protocol.
+                  </p>
+                </div>
+                <span class="sub-count">{view().profiles.length}</span>
+              </div>
+              <div class="sub-list">
+                <For each={view().profiles}>
+                  {(profile) => (
+                    <article class="sub-item">
+                      <div class="sub-item-head">
+                        <strong>
+                          <Show when={countryFlag(profile.country)}>
+                            {countryFlag(profile.country)}{" "}
+                          </Show>
+                          {profile.display_name ?? profile.name}
+                        </strong>
+                        <Show when={profile.country}>
+                          <span class="sub-badge">{profile.country}</span>
+                        </Show>
+                      </div>
+                      <div class="sub-list">
+                        <For each={groupOptions(profile.options)}>
+                          {(group) => {
+                            const option = () => selectedOption(profile, group);
+                            return (
+                              <div class="sub-option">
+                                <span class="sub-option-label">
+                                  {protocolLabel(group.protocol)}
+                                </span>
+                                <Show when={group.options.length > 1}>
+                                  <select
+                                    aria-label={`${protocolLabel(group.protocol)} endpoint`}
+                                    value={option().node_id}
+                                    onChange={(event) =>
+                                      chooseEndpoint(
+                                        profile,
+                                        group,
+                                        event.currentTarget.value,
+                                      )
+                                    }
+                                  >
+                                    <For each={group.options}>
+                                      {(entry, index) => (
+                                        <option value={entry.node_id}>
+                                          Endpoint {index() + 1}
+                                        </option>
+                                      )}
+                                    </For>
+                                  </select>
+                                </Show>
+                                <a
+                                  class="sub-action"
+                                  href={option().url}
+                                  download={
+                                    group.protocol === "openvpn"
+                                      ? "sheed.ovpn"
+                                      : "sheed.conf"
+                                  }
+                                >
+                                  <Icon name="download" size={15} /> Download
+                                </a>
+                                <button
+                                  type="button"
+                                  class="sub-action"
+                                  onClick={() =>
+                                    void openViewer("profile", profile, group)
+                                  }
+                                >
+                                  <Icon name="eye" size={15} /> View / QR
+                                </button>
+                              </div>
+                            );
+                          }}
+                        </For>
+                      </div>
+                    </article>
+                  )}
+                </For>
+                <Show when={view().profiles.length === 0}>
+                  <p class="muted small">No profiles available yet.</p>
+                </Show>
+              </div>
+            </section>
+
+            <section class="card">
+              <div class="card-head">
+                <div>
+                  <h2>Subscription URL</h2>
+                  <p class="muted small">
+                    Use this URL in your client or share it with your devices.
                   </p>
                 </div>
               </div>
-              <div class="sub-list">
-                <For each={view().inbounds}>
-                  {(inbound) => (
-                    <For each={inbound.nodes}>
-                      {(endpoint) => {
-                        const kind =
-                          inbound.protocol === "openvpn" ? "openvpn" : "wireguard";
-                        return (
-                          <article class="sub-item sub-client">
-                            <div>
-                              <strong>
-                                {protocolLabel(inbound.protocol)} ·{" "}
-                                {endpoint.address}
-                              </strong>
-                              <p class="muted small">{inbound.name}</p>
-                            </div>
-                            <div class="sub-actions">
-                              <a
-                                class="sub-action"
-                                href={profileUrl(kind, inbound.id, endpoint.id)}
-                                download={
-                                  kind === "openvpn" ? "sheed.ovpn" : "sheed.conf"
-                                }
-                              >
-                                <Icon name="download" size={15} /> Download
-                              </a>
-                              <button
-                                type="button"
-                                class="sub-action"
-                                onClick={() =>
-                                  void openViewer(kind, inbound, endpoint)
-                                }
-                              >
-                                <Icon name="eye" size={15} /> View / QR
-                              </button>
-                            </div>
-                          </article>
-                        );
-                      }}
-                    </For>
-                  )}
-                </For>
-                <article class="sub-item sub-client">
-                  <div>
-                    <strong>Subscription URL</strong>
-                    <p class="muted small mono sub-url-text">
-                      {window.location.origin}
-                      {view().subscription_url}
-                    </p>
-                  </div>
-                  <div class="sub-actions">
-                    <button type="button" class="sub-action" onClick={copyUrl}>
-                      <Icon name="copy" size={15} /> Copy
-                    </button>
-                    <button
-                      type="button"
-                      class="sub-action"
-                      onClick={() => void openViewer("url")}
-                    >
-                      <Icon name="eye" size={15} /> QR
-                    </button>
-                  </div>
-                </article>
+              <div class="sub-url">
+                <code class="mono">
+                  {window.location.origin}
+                  {view().subscription_url}
+                </code>
+                <button type="button" class="sub-action" onClick={copyUrl}>
+                  <Icon name="copy" size={15} /> Copy
+                </button>
+                <button
+                  type="button"
+                  class="sub-action"
+                  onClick={() => void openViewer("url")}
+                >
+                  <Icon name="eye" size={15} /> QR
+                </button>
               </div>
               <div class="sub-actions">
-                <a class="sub-action" href={view().profiles.links}>
+                <a class="sub-action" href={view().links}>
                   <Icon name="link" size={15} /> v2rayNG links
                 </a>
               </div>
