@@ -664,7 +664,10 @@ export function SubscriptionModal(props: {
                           <div class="grant-group-head">
                             <strong>{group.name}</strong>
                             <span class="subtle small">
-                              {num(group.grants.length)} {t("subscription.quotas")}
+                              {num(group.grants.length)}{" "}
+                              {group.grants.length === 1
+                                ? t("subscription.quota")
+                                : t("subscription.quotas")}
                             </span>
                           </div>
                           <div class="grant-list">
