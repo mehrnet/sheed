@@ -1235,9 +1235,9 @@ async fn event_ticket(
 struct GrantQuery {
     #[serde(default)]
     format: Option<String>,
-    /// Optional package id to scope a link list to one package.
+    /// Optional channel subscription id for a multi-channel user.
     #[serde(default)]
-    package: Option<String>,
+    subscription: Option<u64>,
     /// Optional inbound id for a single-endpoint profile.
     #[serde(default)]
     inbound: Option<String>,
@@ -1258,6 +1258,7 @@ fn build_profiles(
     inbound_ids: &[String],
     outbound_ids: &[String],
     base_path: &str,
+    channel_id: u64,
 ) -> Vec<Value> {
     let mut profile_map: std::collections::BTreeMap<String, serde_json::Map<String, Value>> =
         std::collections::BTreeMap::new();
@@ -1373,7 +1374,9 @@ fn build_profiles(
             let Some(options) = endpoint.get_mut("options").and_then(Value::as_array_mut) else {
                 continue;
             };
-            let url = format!("{base_path}?format={format}&inbound={inbound_id}&node={node_id}");
+            let url = format!(
+                "{base_path}?format={format}&subscription={channel_id}&inbound={inbound_id}&node={node_id}"
+            );
             if options.iter().any(|option| {
                 option.get("protocol").and_then(Value::as_str) == Some(protocol)
                     && option.get("url").and_then(Value::as_str) == Some(url.as_str())
@@ -1398,229 +1401,45 @@ fn build_profiles(
         .collect()
 }
 
-async fn subscription_grant(
-    State(state): State<ApiState>,
-    Path((grant_id, token)): Path<(String, String)>,
-    Query(query): Query<GrantQuery>,
-    headers: HeaderMap,
-) -> Result<Response, ApiFailure> {
-    let grant = state
-        .store
-        .package_grant(&grant_id)
-        .await
-        .map_err(|error| ApiFailure::internal(format!("reading grant: {error}")))?
-        .filter(|grant| !grant.revoked && token_matches(&grant.token, &token))
-        .ok_or_else(|| ApiFailure::not_found("unknown subscription"))?;
-    // A browser opening the subscription URL gets the web page; subscription
-    // clients keep getting the profile/JSON they ask for via `?format=`.
-    if query.format.is_none() && wants_html(&headers) {
-        return Ok((
-            [
-                (header::CONTENT_TYPE, "text/html; charset=utf-8"),
-                (header::CACHE_CONTROL, "no-cache"),
-            ],
-            INDEX_HTML,
-        )
-            .into_response());
-    }
-    let catalogs = state
-        .store
-        .list_packages()
-        .await
-        .map_err(|error| ApiFailure::internal(format!("reading packages: {error}")))?;
-    let access = state
-        .store
-        .subscription_access(grant.subscription_id)
-        .await
-        .map_err(|error| ApiFailure::internal(format!("reading access: {error}")))?;
-    let nodes = state
-        .store
-        .list_nodes()
-        .await
-        .map_err(|error| ApiFailure::internal(format!("reading nodes: {error}")))?;
-    let inbounds = state
-        .store
-        .list_inbounds()
-        .await
-        .map_err(|error| ApiFailure::internal(format!("reading inbounds: {error}")))?
-        .into_iter()
-        .filter(|inbound| access.inbound_ids.contains(&inbound.id))
-        .map(|inbound| {
-            let endpoints = inbound
-                .nodes
-                .iter()
-                .filter_map(|node_id| {
-                    let node = nodes.iter().find(|node| node.id.to_string() == *node_id)?;
-                    let address = node
-                        .address
-                        .clone()
-                        .filter(|address| !address.trim().is_empty())?;
-                    Some(serde_json::json!({
-                        "id": node_id,
-                        "address": address,
-                        "display_name": node.display_name,
-                        "country": node.country,
-                        "country_name": node.country_name,
-                    }))
-                })
-                .collect::<Vec<_>>();
-            serde_json::json!({
-                "id": inbound.id,
-                "name": inbound.name,
-                "protocol": inbound.protocol,
-                "enabled": inbound.enabled,
-                "nodes": endpoints,
-            })
+fn filter_access_inbounds(all: &[Value], access: &sheed_store::SubscriptionAccess) -> Vec<Value> {
+    all.iter()
+        .filter(|inbound| {
+            inbound
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| access.inbound_ids.iter().any(|candidate| candidate == id))
         })
-        .collect::<Vec<_>>();
-    let outbounds = state
-        .store
-        .list_outbounds()
-        .await
-        .map_err(|error| ApiFailure::internal(format!("reading outbounds: {error}")))?
-        .into_iter()
-        .filter(|outbound| access.outbound_ids.contains(&outbound.id))
-        .map(|outbound| {
-            serde_json::json!({
-                "id": outbound.id,
-                "name": outbound.name,
-                "protocol": outbound.protocol,
-                "display_name": outbound.settings.get("display_name"),
-                "country": outbound.settings.get("country"),
-                "country_name": outbound.settings.get("country_name"),
-            })
+        .cloned()
+        .collect()
+}
+
+fn filter_access_outbounds(all: &[Value], access: &sheed_store::SubscriptionAccess) -> Vec<Value> {
+    all.iter()
+        .filter(|outbound| {
+            outbound
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| access.outbound_ids.iter().any(|candidate| candidate == id))
         })
-        .collect::<Vec<_>>();
-    let link_inbounds = |package_id: Option<&str>| -> Result<Vec<String>, ApiFailure> {
-        let Some(package_id) = package_id else {
-            return Ok(access.inbound_ids.clone());
-        };
-        let package = catalogs
-            .iter()
-            .find(|package| package.id == package_id)
-            .ok_or_else(|| ApiFailure::not_found("unknown package"))?;
-        if !access
-            .grants
-            .iter()
-            .any(|grant| grant.package_id == package_id && !grant.revoked)
-        {
-            return Err(ApiFailure::not_found("unknown package"));
-        }
-        Ok(package.inbound_ids.clone())
-    };
-    match query.format.as_deref() {
-        Some("wireguard") => {
-            let config = wireguard_config(
-                &state,
-                &access,
-                query.inbound.as_deref(),
-                query.node.as_deref(),
-            )
-            .await?;
-            return Ok((
-                [
-                    (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
-                    (
-                        header::CONTENT_DISPOSITION,
-                        "attachment; filename=\"sheed.conf\"",
-                    ),
-                ],
-                config,
-            )
-                .into_response());
-        }
-        Some("links" | "base64") => {
-            let links =
-                subscription_links(&state, &access, &link_inbounds(query.package.as_deref())?)
-                    .await?;
-            if links.is_empty() {
-                return Err(ApiFailure::not_found(
-                    "this grant has no link-compatible inbound",
-                ));
-            }
-            return Ok((
-                [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
-                crate::links::encode_subscription(&links),
-            )
-                .into_response());
-        }
-        Some("openvpn") => {
-            let profile = openvpn_profile(
-                &state,
-                &access,
-                query.inbound.as_deref(),
-                query.node.as_deref(),
-            )
-            .await?;
-            return Ok((
-                [
-                    (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
-                    (
-                        header::CONTENT_DISPOSITION,
-                        "attachment; filename=\"sheed.ovpn\"",
-                    ),
-                ],
-                profile,
-            )
-                .into_response());
-        }
-        Some("auto") => {
-            if let Ok(config) = wireguard_config(&state, &access, None, None).await {
-                return Ok((
-                    [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
-                    config,
-                )
-                    .into_response());
-            }
-            let links =
-                subscription_links(&state, &access, &link_inbounds(query.package.as_deref())?)
-                    .await?;
-            if !links.is_empty() {
-                return Ok((
-                    [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
-                    crate::links::encode_subscription(&links),
-                )
-                    .into_response());
-            }
-            if let Ok(profile) = openvpn_profile(&state, &access, None, None).await {
-                return Ok((
-                    [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
-                    profile,
-                )
-                    .into_response());
-            }
-            return Err(ApiFailure::not_found(
-                "this grant has no renderable inbound",
-            ));
-        }
-        _ => {}
-    }
+        .cloned()
+        .collect()
+}
 
-    let persisted = state
-        .store
-        .load_subscription(grant.subscription_id)
-        .await
-        .map_err(|error| ApiFailure::internal(format!("reading subscription: {error}")))?;
-    let name = state
-        .store
-        .subscription_name(grant.subscription_id)
-        .await
-        .map_err(|error| ApiFailure::internal(format!("reading subscription name: {error}")))?;
-    let now = now_secs();
-    let active_package_id = persisted
-        .as_ref()
-        .and_then(|persisted| persisted.subscription.active())
-        .map(|package| package.id());
-    let billing_package = |id: u64| {
-        persisted
-            .as_ref()
-            .and_then(|persisted| persisted.subscription.package(id))
-    };
-
-    // One subscription URL per user. Plan rows in the catalog can share a
-    // brand (Eco, Pro, Max); grants for any plan of that brand are shown as
-    // quotas on one package card. The oldest grant is the subscription's
-    // canonical link, so adding a quota does not change the user's URL.
+/// Build the package cards for one channel subscription. Each channel has its
+/// own billing state, so Eco/Pro/Max can each have an active quota while
+/// additional quotas of the same brand queue.
+#[allow(clippy::too_many_arguments)]
+fn build_channel_packages(
+    channel_id: u64,
+    channel_name: Option<String>,
+    access: &sheed_store::SubscriptionAccess,
+    persisted: Option<&sheed_store::PersistedSubscription>,
+    catalogs: &[sheed_store::PackageRecord],
+    inbounds: &[Value],
+    outbounds: &[Value],
+    canonical_url: &str,
+    now: u64,
+) -> Vec<Value> {
     let brand_of = |package_id: &str| -> String {
         catalogs
             .iter()
@@ -1628,16 +1447,11 @@ async fn subscription_grant(
             .map(|package| package.name.clone())
             .unwrap_or_else(|| package_id.to_owned())
     };
-    let current_package_id = grant.package_id.clone();
-    let canonical_grant = access
-        .grants
-        .iter()
-        .filter(|grant| !grant.revoked)
-        .min_by_key(|grant| (grant.created_at, grant.grant_id.clone()));
-    let (canonical_grant_id, canonical_token) = canonical_grant
-        .map(|grant| (grant.grant_id.as_str(), grant.token.as_str()))
-        .unwrap_or((grant_id.as_str(), token.as_str()));
-    let canonical_url = format!("/sub/{canonical_grant_id}/{canonical_token}");
+    let active_package_id = persisted
+        .and_then(|persisted| persisted.subscription.active())
+        .map(|package| package.id());
+    let billing_package =
+        |id: u64| persisted.and_then(|persisted| persisted.subscription.package(id));
     let mut groups: Vec<(String, Vec<&sheed_store::PackageGrant>)> = Vec::new();
     for grant in access.grants.iter().filter(|grant| !grant.revoked) {
         let brand = brand_of(&grant.package_id);
@@ -1656,7 +1470,7 @@ async fn subscription_grant(
             .copied();
         let canonical_package_id = primary
             .map(|grant| grant.package_id.clone())
-            .unwrap_or_else(|| current_package_id.clone());
+            .unwrap_or_default();
         let catalog = catalogs
             .iter()
             .find(|package| package.id == canonical_package_id);
@@ -1773,14 +1587,17 @@ async fn subscription_grant(
         let active = any_active
             || (!revoked && !burned && !expired && !exhausted && total_bytes == 0 && any_live);
         let profiles = build_profiles(
-            &inbounds,
-            &outbounds,
+            inbounds,
+            outbounds,
             &access.routes,
             &inbound_ids,
             &outbound_ids,
-            &canonical_url,
+            canonical_url,
+            channel_id,
         );
         packages.push(serde_json::json!({
+            "channel_id": channel_id,
+            "channel_name": channel_name,
             "package_id": canonical_package_id,
             "name": catalog.map(|package| package.name.clone()),
             "description": description,
@@ -1801,8 +1618,324 @@ async fn subscription_grant(
             "profiles": profiles,
         }));
     }
+    packages
+}
+
+async fn subscription_grant(
+    State(state): State<ApiState>,
+    Path((grant_id, token)): Path<(String, String)>,
+    Query(query): Query<GrantQuery>,
+    headers: HeaderMap,
+) -> Result<Response, ApiFailure> {
+    let grant = state
+        .store
+        .package_grant(&grant_id)
+        .await
+        .map_err(|error| ApiFailure::internal(format!("reading grant: {error}")))?
+        .filter(|grant| !grant.revoked && token_matches(&grant.token, &token))
+        .ok_or_else(|| ApiFailure::not_found("unknown subscription"))?;
+    // A browser opening the subscription URL gets the web page; subscription
+    // clients keep getting the profile/JSON they ask for via `?format=`.
+    if query.format.is_none() && wants_html(&headers) {
+        return Ok((
+            [
+                (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+                (header::CACHE_CONTROL, "no-cache"),
+            ],
+            INDEX_HTML,
+        )
+            .into_response());
+    }
+    let catalogs = state
+        .store
+        .list_packages()
+        .await
+        .map_err(|error| ApiFailure::internal(format!("reading packages: {error}")))?;
+    let user_id = state
+        .store
+        .user_id_for_subscription(grant.subscription_id)
+        .await
+        .map_err(|error| ApiFailure::internal(format!("reading user: {error}")))?
+        .unwrap_or(grant.subscription_id);
+    let mut channel_ids = state
+        .store
+        .subscription_ids_for_user(user_id)
+        .await
+        .map_err(|error| ApiFailure::internal(format!("reading channels: {error}")))?;
+    if channel_ids.is_empty() {
+        channel_ids.push(grant.subscription_id);
+    }
+    let current_access = state
+        .store
+        .subscription_access(grant.subscription_id)
+        .await
+        .map_err(|error| ApiFailure::internal(format!("reading access: {error}")))?;
+    let nodes = state
+        .store
+        .list_nodes()
+        .await
+        .map_err(|error| ApiFailure::internal(format!("reading nodes: {error}")))?;
+    let all_inbounds = state
+        .store
+        .list_inbounds()
+        .await
+        .map_err(|error| ApiFailure::internal(format!("reading inbounds: {error}")))?
+        .into_iter()
+        .map(|inbound| {
+            let endpoints = inbound
+                .nodes
+                .iter()
+                .filter_map(|node_id| {
+                    let node = nodes.iter().find(|node| node.id.to_string() == *node_id)?;
+                    let address = node
+                        .address
+                        .clone()
+                        .filter(|address| !address.trim().is_empty())?;
+                    Some(serde_json::json!({
+                        "id": node_id,
+                        "address": address,
+                        "display_name": node.display_name,
+                        "country": node.country,
+                        "country_name": node.country_name,
+                    }))
+                })
+                .collect::<Vec<_>>();
+            serde_json::json!({
+                "id": inbound.id,
+                "name": inbound.name,
+                "protocol": inbound.protocol,
+                "enabled": inbound.enabled,
+                "nodes": endpoints,
+            })
+        })
+        .collect::<Vec<_>>();
+    let all_outbounds = state
+        .store
+        .list_outbounds()
+        .await
+        .map_err(|error| ApiFailure::internal(format!("reading outbounds: {error}")))?
+        .into_iter()
+        .map(|outbound| {
+            serde_json::json!({
+                "id": outbound.id,
+                "name": outbound.name,
+                "protocol": outbound.protocol,
+                "display_name": outbound.settings.get("display_name"),
+                "country": outbound.settings.get("country"),
+                "country_name": outbound.settings.get("country_name"),
+            })
+        })
+        .collect::<Vec<_>>();
+    let selected_access = match query.subscription {
+        Some(channel_id) => {
+            if !channel_ids.contains(&channel_id) {
+                return Err(ApiFailure::not_found("unknown channel"));
+            }
+            if channel_id == grant.subscription_id {
+                current_access.clone()
+            } else {
+                state
+                    .store
+                    .subscription_access(channel_id)
+                    .await
+                    .map_err(|error| {
+                        ApiFailure::internal(format!("reading channel access: {error}"))
+                    })?
+            }
+        }
+        None => current_access.clone(),
+    };
+    match query.format.as_deref() {
+        Some("wireguard") => {
+            let config = wireguard_config(
+                &state,
+                &selected_access,
+                query.inbound.as_deref(),
+                query.node.as_deref(),
+            )
+            .await?;
+            return Ok((
+                [
+                    (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+                    (
+                        header::CONTENT_DISPOSITION,
+                        "attachment; filename=\"sheed.conf\"",
+                    ),
+                ],
+                config,
+            )
+                .into_response());
+        }
+        Some("links" | "base64") => {
+            let ids = match query.subscription {
+                Some(channel_id) => vec![channel_id],
+                None => channel_ids.clone(),
+            };
+            let mut links = Vec::new();
+            for channel_id in ids {
+                let access = if channel_id == grant.subscription_id {
+                    current_access.clone()
+                } else {
+                    state
+                        .store
+                        .subscription_access(channel_id)
+                        .await
+                        .map_err(|error| {
+                            ApiFailure::internal(format!("reading channel access: {error}"))
+                        })?
+                };
+                links.extend(subscription_links(&state, &access, &access.inbound_ids).await?);
+            }
+            if links.is_empty() {
+                return Err(ApiFailure::not_found(
+                    "this user has no link-compatible inbound",
+                ));
+            }
+            return Ok((
+                [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+                crate::links::encode_subscription(&links),
+            )
+                .into_response());
+        }
+        Some("openvpn") => {
+            let profile = openvpn_profile(
+                &state,
+                &selected_access,
+                query.inbound.as_deref(),
+                query.node.as_deref(),
+            )
+            .await?;
+            return Ok((
+                [
+                    (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+                    (
+                        header::CONTENT_DISPOSITION,
+                        "attachment; filename=\"sheed.ovpn\"",
+                    ),
+                ],
+                profile,
+            )
+                .into_response());
+        }
+        Some("auto") => {
+            if let Ok(config) = wireguard_config(&state, &selected_access, None, None).await {
+                return Ok((
+                    [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+                    config,
+                )
+                    .into_response());
+            }
+            let mut links = Vec::new();
+            for channel_id in &channel_ids {
+                let access = if *channel_id == grant.subscription_id {
+                    current_access.clone()
+                } else {
+                    state
+                        .store
+                        .subscription_access(*channel_id)
+                        .await
+                        .map_err(|error| {
+                            ApiFailure::internal(format!("reading channel access: {error}"))
+                        })?
+                };
+                links.extend(subscription_links(&state, &access, &access.inbound_ids).await?);
+            }
+            if !links.is_empty() {
+                return Ok((
+                    [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+                    crate::links::encode_subscription(&links),
+                )
+                    .into_response());
+            }
+            if let Ok(profile) = openvpn_profile(&state, &selected_access, None, None).await {
+                return Ok((
+                    [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+                    profile,
+                )
+                    .into_response());
+            }
+            return Err(ApiFailure::not_found(
+                "this grant has no renderable inbound",
+            ));
+        }
+        _ => {}
+    }
+
+    let now = now_secs();
+    let mut channels = Vec::with_capacity(channel_ids.len());
+    for channel_id in channel_ids {
+        let access = if channel_id == grant.subscription_id {
+            current_access.clone()
+        } else {
+            state
+                .store
+                .subscription_access(channel_id)
+                .await
+                .map_err(|error| ApiFailure::internal(format!("reading channel access: {error}")))?
+        };
+        let persisted = state
+            .store
+            .load_subscription(channel_id)
+            .await
+            .map_err(|error| {
+                ApiFailure::internal(format!("reading channel subscription: {error}"))
+            })?;
+        let channel_name = state
+            .store
+            .subscription_name(channel_id)
+            .await
+            .map_err(|error| ApiFailure::internal(format!("reading channel name: {error}")))?;
+        let inbounds = filter_access_inbounds(&all_inbounds, &access);
+        let outbounds = filter_access_outbounds(&all_outbounds, &access);
+        channels.push((
+            channel_id,
+            channel_name,
+            access,
+            persisted,
+            inbounds,
+            outbounds,
+        ));
+    }
+    let canonical = channels
+        .iter()
+        .flat_map(|(_, _, access, _, _, _)| access.grants.iter())
+        .filter(|grant| !grant.revoked)
+        .min_by_key(|grant| (grant.created_at, grant.grant_id.clone()));
+    let (canonical_grant_id, canonical_token) = canonical
+        .map(|grant| (grant.grant_id.as_str(), grant.token.as_str()))
+        .unwrap_or((grant_id.as_str(), token.as_str()));
+    let canonical_url = format!("/sub/{canonical_grant_id}/{canonical_token}");
+    let canonical_channel_id = canonical.map(|grant| grant.subscription_id);
+    let name = canonical_channel_id
+        .and_then(|id| {
+            channels
+                .iter()
+                .find(|(channel_id, _, _, _, _, _)| *channel_id == id)
+                .and_then(|(_, name, _, _, _, _)| name.clone())
+        })
+        .or_else(|| {
+            channels
+                .iter()
+                .find(|(channel_id, _, _, _, _, _)| *channel_id == grant.subscription_id)
+                .and_then(|(_, name, _, _, _, _)| name.clone())
+        });
+    let mut packages = Vec::new();
+    for (channel_id, channel_name, access, persisted, inbounds, outbounds) in &channels {
+        packages.extend(build_channel_packages(
+            *channel_id,
+            channel_name.clone(),
+            access,
+            persisted.as_ref(),
+            &catalogs,
+            inbounds,
+            outbounds,
+            &canonical_url,
+            now,
+        ));
+    }
     Ok(Json(serde_json::json!({
         "subscription_id": grant.subscription_id,
+        "user_id": user_id,
         "grant_id": grant.grant_id,
         "name": name,
         "subscription_url": canonical_url,

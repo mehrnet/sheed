@@ -4091,3 +4091,246 @@ async fn grants_of_the_same_package_brand_share_one_package_card(pool: sqlx::PgP
     assert_eq!(older_view["packages"][0]["package_id"], older_package_id);
     assert_eq!(older_view["packages"][0]["description"], "2 quotas");
 }
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn multi_channel_user_aggregates_packages_and_active_quotas(pool: sqlx::PgPool) {
+    let app = router(state(pool.clone()));
+    let token = seed_owner(&pool).await;
+
+    let (status, _) = action(
+        &app,
+        &token,
+        "subscriptions.create_empty",
+        json!({ "subscription_id": 1, "name": "Eco" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = action(
+        &app,
+        &token,
+        "subscriptions.create_empty",
+        json!({ "subscription_id": 2, "user_id": 1, "name": "Pro" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, _) = action(
+        &app,
+        &token,
+        "nodes.provision",
+        json!({
+            "node_id": NODE_ID,
+            "token": "node-secret",
+            "cert_fingerprint": "88".repeat(32)
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = action(
+        &app,
+        &token,
+        "nodes.set_address",
+        json!({ "node_id": NODE_ID, "address": "vpn.test" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, inbound) = action(
+        &app,
+        &token,
+        "inbounds.import",
+        json!({
+            "name": "shared-wg",
+            "protocol": "wireguard",
+            "settings": {
+                "interface": {
+                    "private_key": "server-private",
+                    "address": "10.66.0.1/24",
+                    "listen_port": 51820
+                }
+            },
+            "node_ids": [NODE_ID],
+            "users": [],
+            "enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{inbound}");
+    let inbound_id = inbound["inbound_id"].as_str().unwrap().to_owned();
+
+    let (status, outbound) = action(
+        &app,
+        &token,
+        "outbounds.import",
+        json!({
+            "name": "lab-direct",
+            "protocol": "direct",
+            "settings": { "display_name": "Direct" },
+            "node_ids": [NODE_ID],
+            "enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{outbound}");
+    let outbound_id = outbound["outbound_id"].as_str().unwrap().to_owned();
+
+    let (status, eco_package) = action(
+        &app,
+        &token,
+        "packages.import",
+        json!({
+            "name": "Eco",
+            "description": "5 GB · 7 days",
+            "quota_gb": 5,
+            "duration_h": 168,
+            "device_limit": 3,
+            "burnable": true,
+            "inbound_ids": [inbound_id.clone()],
+            "outbound_ids": [outbound_id.clone()],
+            "enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{eco_package}");
+    let eco_package_id = eco_package["package_id"].as_str().unwrap().to_owned();
+
+    let (status, pro_package) = action(
+        &app,
+        &token,
+        "packages.import",
+        json!({
+            "name": "Pro",
+            "description": "10 GB · 7 days",
+            "quota_gb": 10,
+            "duration_h": 168,
+            "device_limit": 5,
+            "burnable": true,
+            "inbound_ids": [inbound_id],
+            "outbound_ids": [outbound_id.clone()],
+            "enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{pro_package}");
+    let pro_package_id = pro_package["package_id"].as_str().unwrap().to_owned();
+
+    let (status, eco_grant) = action(
+        &app,
+        &token,
+        "subscriptions.grant_package",
+        json!({ "subscription_id": 1, "package_id": eco_package_id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{eco_grant}");
+    let eco_grant_id = eco_grant["grant"]["grant_id"].as_str().unwrap().to_owned();
+    let eco_url = eco_grant["subscription_url"].as_str().unwrap().to_owned();
+
+    let (status, pro_grant) = action(
+        &app,
+        &token,
+        "subscriptions.grant_package",
+        json!({ "subscription_id": 2, "package_id": pro_package_id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{pro_grant}");
+    let pro_grant_id = pro_grant["grant"]["grant_id"].as_str().unwrap().to_owned();
+    let pro_url = pro_grant["subscription_url"].as_str().unwrap().to_owned();
+
+    for subscription_id in [1, 2] {
+        let (status, _) = action(
+            &app,
+            &token,
+            "subscriptions.set_route",
+            json!({ "subscription_id": subscription_id, "outbound_id": outbound_id }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    let path = eco_url
+        .splitn(4, '/')
+        .nth(3)
+        .unwrap_or_default()
+        .trim_start_matches('/');
+    let base = format!("/{path}");
+    let response = app
+        .clone()
+        .oneshot(
+            request("GET", &format!("{base}?format=json"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let view: serde_json::Value = serde_json::from_str(&body_text(response).await).unwrap();
+    let packages = view["packages"].as_array().unwrap();
+    assert_eq!(packages.len(), 2, "{view}");
+    let eco = packages
+        .iter()
+        .find(|package| package["channel_id"] == 1)
+        .unwrap();
+    let pro = packages
+        .iter()
+        .find(|package| package["channel_id"] == 2)
+        .unwrap();
+    assert_eq!(eco["name"], "Eco");
+    assert_eq!(pro["name"], "Pro");
+    assert_eq!(eco["active"], true);
+    assert_eq!(pro["active"], true);
+    assert_eq!(eco["total_bytes"].as_u64(), Some(5 * 1_073_741_824));
+    assert_eq!(pro["total_bytes"].as_u64(), Some(10 * 1_073_741_824));
+    assert!(
+        view["subscription_url"]
+            .as_str()
+            .unwrap()
+            .contains(&eco_grant_id)
+    );
+    assert!(
+        !view["subscription_url"]
+            .as_str()
+            .unwrap()
+            .contains(&pro_grant_id)
+    );
+    let pro_config = pro["profiles"][0]["endpoints"][0]["options"][0]["url"]
+        .as_str()
+        .unwrap();
+    assert!(pro_config.contains("subscription=2"), "{pro_config}");
+
+    let pro_path = pro_url
+        .splitn(4, '/')
+        .nth(3)
+        .unwrap_or_default()
+        .trim_start_matches('/');
+    let pro_base = format!("/{pro_path}");
+    let response = app
+        .clone()
+        .oneshot(
+            request("GET", &format!("{pro_base}?format=json"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let pro_view: serde_json::Value = serde_json::from_str(&body_text(response).await).unwrap();
+    assert_eq!(pro_view["packages"].as_array().unwrap().len(), 2);
+    assert_eq!(pro_view["subscription_url"], view["subscription_url"]);
+
+    let (status, channels) = action(
+        &app,
+        &token,
+        "subscriptions.channels",
+        json!({ "subscription_id": 1 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{channels}");
+    assert_eq!(channels["user_id"], 1);
+    assert_eq!(channels["channels"].as_array().unwrap().len(), 2);
+    assert!(
+        channels["canonical_url"]
+            .as_str()
+            .unwrap()
+            .contains(&eco_grant_id)
+    );
+}

@@ -620,12 +620,30 @@ pub fn specs() -> Vec<ActionSpec> {
         .safe()
         .audit_read(),
         ActionSpec::new(
+            "subscriptions.channels",
+            "List user channels",
+            "List the channel subscriptions that share a public user URL.",
+            "subscriptions",
+            vec!["subscriptions.read".into()],
+            vec![sub_id()],
+        )
+        .safe()
+        .audit_read()
+        .result("Channels for this user."),
+        ActionSpec::new(
             "subscriptions.create_empty",
             "Create empty user",
             "Create a user with no packages and zero balance.",
             "subscriptions",
             vec!["subscriptions.write".into()],
-            vec![sub_id()],
+            vec![
+                sub_id(),
+                Field::new("user_id", "Parent user ID", FieldKind::Integer).description(
+                    "Omit to create a new user; set to add a channel under an existing user.",
+                ),
+                Field::new("name", "Name", FieldKind::String)
+                    .description("Optional channel display name."),
+            ],
         )
         .result("The created user id."),
         ActionSpec::new(
@@ -1059,6 +1077,18 @@ pub fn specs() -> Vec<ActionSpec> {
             ],
         )
         .result("Updated access grants."),
+        ActionSpec::new(
+            "subscriptions.set_user",
+            "Set public user",
+            "Move this channel subscription under a public user.",
+            "subscriptions",
+            vec!["subscriptions.write".into()],
+            vec![
+                sub_id(),
+                Field::new("user_id", "User ID", FieldKind::Integer).required(),
+            ],
+        )
+        .result("Updated user."),
         ActionSpec::new(
             "subscriptions.grant_package",
             "Grant package",
@@ -1814,6 +1844,7 @@ pub async fn execute(
         "journal.get" => get_journal_entry(state, input).await,
         "subscriptions.list" => list_subscriptions(state, input).await,
         "subscriptions.get" => get_subscription(state, input).await,
+        "subscriptions.channels" => list_channels(state, input).await,
         "subscriptions.access" => get_subscription_access(state, input).await,
         "subscriptions.set_packages" => set_subscription_packages(state, input, now).await,
         "subscriptions.set_access" => set_subscription_access(state, input, now).await,
@@ -1843,6 +1874,7 @@ pub async fn execute(
         "subscriptions.set_devices" => set_devices(state, input, now).await,
         "subscriptions.assign" => assign(state, input).await,
         "subscriptions.unassign" => unassign(state, input).await,
+        "subscriptions.set_user" => set_subscription_user(state, input).await,
         "subscriptions.grant_package" => grant_package(state, input, now).await,
         "subscriptions.revoke_grant" => revoke_grant(state, input, now).await,
         "subscriptions.set_assignments" => {
@@ -2603,6 +2635,7 @@ async fn list_subscriptions(
     Ok(json!({
         "subscriptions": page.items.into_iter().map(|item| json!({
             "subscription_id": item.id,
+            "user_id": item.user_id,
             "name": item.name,
             "control_version": item.control_version,
             "balance_centi": item.balance_centi,
@@ -2614,6 +2647,64 @@ async fn list_subscriptions(
         "next_cursor": page.next_cursor.map(|cursor| cursor.to_string()),
         "total": page.total,
         "query": query,
+    }))
+}
+
+async fn list_channels(state: &ApiState, input: &Map<String, Value>) -> Result<Value, ActionError> {
+    let id = get_u64(input, "subscription_id")?;
+    let user_id = state
+        .store
+        .user_id_for_subscription(id)
+        .await
+        .map_err(store_error)?
+        .ok_or_else(|| ActionError::not_found(format!("user {id} does not exist")))?;
+    let channels = state
+        .store
+        .channel_summaries_for_user(user_id)
+        .await
+        .map_err(store_error)?;
+    let mut entries = Vec::with_capacity(channels.len());
+    let mut canonical: Option<(u64, String, String)> = None;
+    for channel in channels {
+        let access = state
+            .store
+            .subscription_access(channel.id)
+            .await
+            .map_err(store_error)?;
+        for grant in access.grants.iter().filter(|grant| !grant.revoked) {
+            let candidate = (
+                grant.created_at,
+                grant.grant_id.clone(),
+                grant.token.clone(),
+            );
+            if canonical.as_ref().is_none_or(|current| {
+                candidate.0 < current.0 || (candidate.0 == current.0 && candidate.1 < current.1)
+            }) {
+                canonical = Some(candidate);
+            }
+        }
+        entries.push(json!({
+            "subscription_id": channel.id,
+            "name": channel.name,
+            "packages": channel.packages,
+            "active_package_id": channel.active_package_id,
+            "remaining_bytes": channel.remaining_bytes,
+            "grants": access.grants.iter().map(|grant| json!({
+                "grant_id": grant.grant_id,
+                "package_id": grant.package_id,
+                "created_at": grant.created_at,
+                "revoked": grant.revoked,
+            })).collect::<Vec<_>>(),
+        }));
+    }
+    let canonical_url = canonical
+        .map(|(_, grant_id, token)| format!("/sub/{grant_id}/{token}"))
+        .unwrap_or_default();
+    Ok(json!({
+        "user_id": user_id,
+        "subscription_id": id,
+        "canonical_url": canonical_url,
+        "channels": entries,
     }))
 }
 
@@ -2634,8 +2725,15 @@ async fn get_subscription(
         .subscription_name(id)
         .await
         .map_err(store_error)?;
+    let user_id = state
+        .store
+        .user_id_for_subscription(id)
+        .await
+        .map_err(store_error)?
+        .unwrap_or(id);
     Ok(json!({
         "subscription_id": id,
+        "user_id": user_id,
         "name": name,
         "control_version": persisted.control_version,
         "snapshot": persisted.subscription.snapshot(),
@@ -2722,10 +2820,12 @@ async fn create_empty(
     now: u64,
 ) -> Result<Value, ActionError> {
     let id = get_u64(input, "subscription_id")?;
+    let user_id = input.get("user_id").and_then(Value::as_u64).unwrap_or(id);
+    let name = get_optional_string(input, "name")?;
     let subscription = Subscription::new(id);
     state
         .store
-        .insert_subscription(&subscription, 1, now)
+        .insert_subscription_named_for_user(&subscription, name.as_deref(), user_id, 1, now)
         .await
         .map_err(|error| match error {
             StoreError::Conflict(_) => ActionError::conflict(format!("user {id} already exists")),
@@ -2738,11 +2838,28 @@ async fn create_empty(
         "info",
         format!("User #{id} created"),
         None,
-        json!({ "subscription_id": id }),
+        json!({ "subscription_id": id, "user_id": user_id, "name": name }),
         now,
     )
     .await;
-    Ok(json!({ "subscription_id": id, "created": true }))
+    Ok(json!({ "subscription_id": id, "user_id": user_id, "name": name, "created": true }))
+}
+
+async fn set_subscription_user(
+    state: &ApiState,
+    input: &Map<String, Value>,
+) -> Result<Value, ActionError> {
+    let id = get_u64(input, "subscription_id")?;
+    let user_id = get_u64(input, "user_id")?;
+    if !state
+        .store
+        .set_subscription_user(id, user_id)
+        .await
+        .map_err(store_error)?
+    {
+        return Err(ActionError::not_found(format!("user {id} does not exist")));
+    }
+    Ok(json!({ "subscription_id": id, "user_id": user_id }))
 }
 
 async fn activate(

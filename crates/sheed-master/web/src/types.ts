@@ -198,6 +198,7 @@ export interface ApiEvent {
 
 export interface SubscriptionSummary {
   subscription_id: number;
+  user_id: number;
   name: string | null;
   control_version: number;
   balance_centi: number;
@@ -205,6 +206,29 @@ export interface SubscriptionSummary {
   remaining_bytes: number;
   packages: number;
   last_event_at: number;
+}
+
+export interface SubscriptionChannelGrant {
+  grant_id: string;
+  package_id: string;
+  created_at: number;
+  revoked: boolean;
+}
+
+export interface SubscriptionChannel {
+  subscription_id: number;
+  name: string | null;
+  packages: number;
+  active_package_id: number | null;
+  remaining_bytes: number;
+  grants: SubscriptionChannelGrant[];
+}
+
+export interface SubscriptionChannels {
+  user_id: number;
+  subscription_id: number;
+  canonical_url: string;
+  channels: SubscriptionChannel[];
 }
 
 export interface SubscriptionPage {
@@ -514,6 +538,8 @@ export interface SubscriptionProfile {
 }
 
 export interface SubscriptionPackageView {
+  channel_id: number;
+  channel_name: string | null;
   package_id: string;
   name: string | null;
   description: string | null;

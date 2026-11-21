@@ -11,6 +11,7 @@ import type {
   PackageSnapshot,
   PackageSummary,
   SubscriptionAccess,
+  SubscriptionChannels,
   SubscriptionSnapshot,
   SubscriptionSummary,
 } from "../types";
@@ -69,6 +70,11 @@ export function SubscriptionModal(props: {
   const [actionUndo, setActionUndo] = createSignal<
     { label?: string; run: () => Promise<void> | void } | undefined
   >();
+  const [selectedChannel, setSelectedChannel] = createSignal(props.id);
+  const [channels, setChannels] = createSignal<SubscriptionChannels["channels"]>([]);
+  const [canonicalUrl, setCanonicalUrl] = createSignal("");
+  const [userId, setUserId] = createSignal<number | null>(null);
+  const channelId = () => selectedChannel();
 
   const action = (id: string) => props.manifest.actions.find((candidate) => candidate.id === id);
   const snapshot = () => data()?.snapshot;
@@ -82,9 +88,12 @@ export function SubscriptionModal(props: {
     );
     return candidates[0] ?? grants()[0];
   });
+  const subscriptionUrl = () =>
+    canonicalUrl() || canonicalGrant()?.subscription_url || "";
+  const activeGrants = createMemo(() => grants().filter((grant) => !grant.revoked));
   const grantGroups = createMemo<GrantGroup[]>(() => {
     const groups = new Map<string, GrantGroup>();
-    for (const grant of grants()) {
+    for (const grant of activeGrants()) {
       const item = catalog().find((candidate) => candidate.package_id === grant.package_id);
       const name = item?.name ?? grant.package_id;
       const group = groups.get(name) ?? { key: name, name, grants: [] };
@@ -112,7 +121,7 @@ export function SubscriptionModal(props: {
     }
     setError(null);
     try {
-      const detail = await getSubscription(props.id);
+      const detail = await getSubscription(channelId());
       setData(detail);
       if (!nodesDirty()) setSelectedNodes(detail.assignments);
     } catch (cause) {
@@ -128,7 +137,7 @@ export function SubscriptionModal(props: {
     try {
       const [granted, packages, inbounds, outbounds] = await Promise.all([
         runAction<SubscriptionAccess>("subscriptions.access", {
-          subscription_id: props.id,
+          subscription_id: channelId(),
         }),
         runAction<{ packages: PackageSummary[] }>("packages.list", {}),
         runAction<{ inbounds: InboundSummary[] }>("inbounds.list", {}),
@@ -142,6 +151,30 @@ export function SubscriptionModal(props: {
     } catch (cause) {
       setGrantsError(errorMessage(cause));
     }
+  }
+
+  async function loadChannels() {
+    try {
+      const response = await runAction<SubscriptionChannels>(
+        "subscriptions.channels",
+        { subscription_id: props.id },
+      );
+      setChannels(response.channels);
+      setCanonicalUrl(response.canonical_url);
+      setUserId(response.user_id);
+    } catch {
+      // Older panels may not expose this action; keep the modal usable.
+    }
+  }
+
+  function selectChannel(id: number) {
+    if (id === selectedChannel()) return;
+    setNodesDirty(false);
+    setSelectedChannel(id);
+    setData(null);
+    setGrants([]);
+    void load(true);
+    void loadGrants();
   }
 
   const defaultOutbound = () =>
@@ -159,12 +192,12 @@ export function SubscriptionModal(props: {
     try {
       if (outboundId === "") {
         await runAction("subscriptions.clear_route", {
-          subscription_id: props.id,
+          subscription_id: channelId(),
           ...(inboundId ? { inbound_id: inboundId } : {}),
         });
       } else {
         await runAction("subscriptions.set_route", {
-          subscription_id: props.id,
+          subscription_id: channelId(),
           outbound_id: outboundId,
           ...(inboundId ? { inbound_id: inboundId } : {}),
         });
@@ -210,7 +243,7 @@ export function SubscriptionModal(props: {
       const response = await runAction<{ job: Job }>(
         "subscriptions.set_assignments",
         {
-          subscription_id: props.id,
+          subscription_id: channelId(),
           node_ids: nodeIds,
         },
       );
@@ -256,7 +289,7 @@ export function SubscriptionModal(props: {
     undo?: { label?: string; run: () => Promise<void> | void },
   ) {
     if (!current) return;
-    setActionInitial({ subscription_id: props.id, ...extra });
+    setActionInitial({ subscription_id: channelId(), ...extra });
     setActionUndo(undo);
     setSelectedAction(current);
   }
@@ -267,6 +300,7 @@ export function SubscriptionModal(props: {
     void load(true);
     void loadNodes();
     void loadGrants();
+    void loadChannels();
     const unregister = registerModal(modalId);
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape" && isTopModal(modalId)) props.onClose();
@@ -301,7 +335,7 @@ export function SubscriptionModal(props: {
         <header class="modal-bar">
           <span class="modal-bar-icon"><Icon name="package" size={22} /></span>
           <div class="modal-bar-copy">
-            <h2>{t("subscription.title")} #{props.id}{data()?.name ? ` · ${data()!.name}` : ""}</h2>
+            <h2>{t("subscription.title")} #{userId() ?? props.id}{data()?.name ? ` · ${data()!.name}` : ""}</h2>
             <p>{t("subscription.snapshotSubtitle")}</p>
           </div>
           <div class="modal-bar-actions">
@@ -330,6 +364,29 @@ export function SubscriptionModal(props: {
         <Show when={!loading() && data()}>
           {(detail) => (
             <>
+              <Show when={channels().length > 1}>
+                <div class="channel-tabs">
+                  <For each={channels()}>
+                    {(channel) => (
+                      <button
+                        type="button"
+                        class={`channel-tab ${channel.subscription_id === selectedChannel() ? "active" : ""}`}
+                        onClick={() => selectChannel(channel.subscription_id)}
+                      >
+                        <span>
+                          {channel.name ?? `Channel #${channel.subscription_id}`}
+                        </span>
+                        <span class="subtle small">
+                          {num(channel.grants.filter((grant) => !grant.revoked).length)}{" "}
+                          {channel.grants.filter((grant) => !grant.revoked).length === 1
+                            ? t("subscription.quota")
+                            : t("subscription.quotas")}
+                        </span>
+                      </button>
+                    )}
+                  </For>
+                </div>
+              </Show>
               <div class="detail-stat-grid">
                 <div class="detail-stat">
                   <div class="detail-stat-top">
@@ -389,7 +446,7 @@ export function SubscriptionModal(props: {
                               label: t("common.undo"),
                               run: async () => {
                                 await runAction("subscriptions.set_devices", {
-                                  subscription_id: props.id,
+                                  subscription_id: channelId(),
                                   devices: previous,
                                 });
                               },
@@ -569,7 +626,7 @@ export function SubscriptionModal(props: {
                       />
                     </h3>
                     <p class="muted">
-                      {num(grants().length)} {t("common.grants")}
+                      {num(activeGrants().length)} {t("common.grants")}
                     </p>
                   </div>
                   <Menu
@@ -601,57 +658,55 @@ export function SubscriptionModal(props: {
                 <Show when={grantsError()}>
                   <div class="inline-error">{grantsError()}</div>
                 </Show>
-                <Show when={canonicalGrant()}>
-                  {(grant) => (
-                    <div class="grant-url-block">
-                      <div class="grant-copy">
-                        <strong>{t("subscription.subscriptionUrl")}</strong>
-                        <span class="mono small grant-url">
-                          {grant().subscription_url}
-                        </span>
-                      </div>
-                      <div class="row-actions">
-                        <button
-                          class="icon-button"
-                          onClick={() => void copyText(grant().subscription_url)}
-                          title={t("common.copy")}
-                          aria-label={t("common.copy")}
-                        >
-                          <Icon name="copy" size={14} />
-                        </button>
-                        <button
-                          class="icon-button"
-                          onClick={() =>
-                            void copyText(`${grant().subscription_url}?format=links`)
-                          }
-                          title={t("subscription.copyLinks")}
-                          aria-label={t("subscription.copyLinks")}
-                        >
-                          <Icon name="link" size={14} />
-                        </button>
-                        <button
-                          class="icon-button"
-                          onClick={() =>
-                            void copyText(`${grant().subscription_url}?format=wireguard`)
-                          }
-                          title={t("subscription.copyWireguard")}
-                          aria-label={t("subscription.copyWireguard")}
-                        >
-                          <Icon name="shield" size={14} />
-                        </button>
-                        <button
-                          class="icon-button"
-                          onClick={() =>
-                            void copyText(`${grant().subscription_url}?format=openvpn`)
-                          }
-                          title={t("subscription.copyOpenvpn")}
-                          aria-label={t("subscription.copyOpenvpn")}
-                        >
-                          <Icon name="globe" size={14} />
-                        </button>
-                      </div>
+                <Show when={subscriptionUrl()}>
+                  <div class="grant-url-block">
+                    <div class="grant-copy">
+                      <strong>{t("subscription.subscriptionUrl")}</strong>
+                      <span class="mono small grant-url">
+                        {subscriptionUrl()}
+                      </span>
                     </div>
-                  )}
+                    <div class="row-actions">
+                      <button
+                        class="icon-button"
+                        onClick={() => void copyText(subscriptionUrl())}
+                        title={t("common.copy")}
+                        aria-label={t("common.copy")}
+                      >
+                        <Icon name="copy" size={14} />
+                      </button>
+                      <button
+                        class="icon-button"
+                        onClick={() =>
+                          void copyText(`${subscriptionUrl()}?format=links`)
+                        }
+                        title={t("subscription.copyLinks")}
+                        aria-label={t("subscription.copyLinks")}
+                      >
+                        <Icon name="link" size={14} />
+                      </button>
+                      <button
+                        class="icon-button"
+                        onClick={() =>
+                          void copyText(`${subscriptionUrl()}?format=wireguard`)
+                        }
+                        title={t("subscription.copyWireguard")}
+                        aria-label={t("subscription.copyWireguard")}
+                      >
+                        <Icon name="shield" size={14} />
+                      </button>
+                      <button
+                        class="icon-button"
+                        onClick={() =>
+                          void copyText(`${subscriptionUrl()}?format=openvpn`)
+                        }
+                        title={t("subscription.copyOpenvpn")}
+                        aria-label={t("subscription.copyOpenvpn")}
+                      >
+                        <Icon name="globe" size={14} />
+                      </button>
+                    </div>
+                  </div>
                 </Show>
                 <Show
                   when={grants().length > 0}

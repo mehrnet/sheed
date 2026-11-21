@@ -433,6 +433,7 @@ pub struct SubscriptionPage {
 #[derive(Debug, Clone)]
 pub struct SubscriptionSummary {
     pub id: u64,
+    pub user_id: u64,
     pub name: Option<String>,
     pub control_version: i64,
     pub balance_centi: u64,
@@ -2360,7 +2361,7 @@ impl PgStore {
             .filter(|value| !value.is_empty())
             .map(|value| format!("%{}%", escape_like(value)));
         let rows = sqlx::query(
-            "SELECT id, name, control_version, state, next_event_at
+            "SELECT id, user_id, name, control_version, state, next_event_at
              FROM subscriptions
              WHERE ($1::text IS NULL OR id::text ILIKE $1 ESCAPE '\\' OR name ILIKE $1 ESCAPE '\\')
                AND ($2::bigint IS NULL OR id > $2)
@@ -2378,8 +2379,10 @@ impl PgStore {
             .map(|row| {
                 let item = decode_subscription(row)?;
                 let name: Option<String> = row.try_get("name")?;
+                let user_id: i64 = row.try_get("user_id")?;
                 Ok(SubscriptionSummary {
                     id: item.id,
+                    user_id: u64_from_i64(user_id)?,
                     name,
                     control_version: item.control_version,
                     balance_centi: item.subscription.balance_centi(),
@@ -2432,6 +2435,18 @@ impl PgStore {
             .await
     }
 
+    /// Insert a new subscription as its own user.
+    pub async fn insert_subscription_for_user(
+        &self,
+        subscription: &Subscription,
+        user_id: u64,
+        control_version: i64,
+        now: u64,
+    ) -> Result<(), StoreError> {
+        self.insert_subscription_named_for_user(subscription, None, user_id, control_version, now)
+            .await
+    }
+
     /// Insert a new subscription with an optional display name.
     pub async fn insert_subscription_named(
         &self,
@@ -2440,12 +2455,33 @@ impl PgStore {
         control_version: i64,
         now: u64,
     ) -> Result<(), StoreError> {
+        self.insert_subscription_named_for_user(
+            subscription,
+            name,
+            subscription.id(),
+            control_version,
+            now,
+        )
+        .await
+    }
+
+    /// Insert a new subscription as a channel of `user_id`.
+    pub async fn insert_subscription_named_for_user(
+        &self,
+        subscription: &Subscription,
+        name: Option<&str>,
+        user_id: u64,
+        control_version: i64,
+        now: u64,
+    ) -> Result<(), StoreError> {
         let blob = postcard::to_stdvec(&subscription.snapshot())?;
         sqlx::query(
-            "INSERT INTO subscriptions (id, name, control_version, state, next_event_at, updated_at)
-             VALUES ($1, $2, $3, $4, $5, $6)",
+            "INSERT INTO subscriptions
+                (id, user_id, name, control_version, state, next_event_at, updated_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
         )
         .bind(id_i64(subscription.id())?)
+        .bind(id_i64(user_id)?)
         .bind(name)
         .bind(control_version)
         .bind(blob)
@@ -2455,6 +2491,69 @@ impl PgStore {
         .await
         .map_err(map_conflict("subscription already exists"))?;
         Ok(())
+    }
+
+    /// The public user that owns a channel subscription.
+    pub async fn user_id_for_subscription(&self, id: u64) -> Result<Option<u64>, StoreError> {
+        let row = sqlx::query("SELECT user_id FROM subscriptions WHERE id = $1")
+            .bind(id_i64(id)?)
+            .fetch_optional(&self.pool)
+            .await?;
+        row.map(|row| {
+            let user_id: i64 = row.try_get("user_id")?;
+            u64_from_i64(user_id)
+        })
+        .transpose()
+    }
+
+    /// All channel subscription ids for a user, oldest first.
+    pub async fn subscription_ids_for_user(&self, user_id: u64) -> Result<Vec<u64>, StoreError> {
+        let rows = sqlx::query_scalar::<_, i64>(
+            "SELECT id FROM subscriptions WHERE user_id = $1 ORDER BY id",
+        )
+        .bind(id_i64(user_id)?)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter().map(u64_from_i64).collect()
+    }
+
+    /// Channel summaries for a public user, oldest first.
+    pub async fn channel_summaries_for_user(
+        &self,
+        user_id: u64,
+    ) -> Result<Vec<SubscriptionSummary>, StoreError> {
+        let ids = self.subscription_ids_for_user(user_id).await?;
+        let mut summaries = Vec::with_capacity(ids.len());
+        for id in ids {
+            let Some(item) = self.load_subscription(id).await? else {
+                continue;
+            };
+            let name = self.subscription_name(id).await?;
+            summaries.push(SubscriptionSummary {
+                id,
+                user_id,
+                name,
+                control_version: item.control_version,
+                balance_centi: item.subscription.balance_centi(),
+                active_package_id: item.subscription.active().map(|package| package.id()),
+                remaining_bytes: item.subscription.estimated_remaining_bytes(),
+                packages: item.subscription.packages().len(),
+                last_event_at: item.subscription.last_event_at(),
+            });
+        }
+        Ok(summaries)
+    }
+
+    /// Move a subscription under a public user.
+    pub async fn set_subscription_user(&self, id: u64, user_id: u64) -> Result<bool, StoreError> {
+        let updated = sqlx::query("UPDATE subscriptions SET user_id = $2 WHERE id = $1")
+            .bind(id_i64(id)?)
+            .bind(id_i64(user_id)?)
+            .execute(&self.pool)
+            .await?
+            .rows_affected()
+            > 0;
+        Ok(updated)
     }
 
     /// Read the display name for an existing subscription.
@@ -5173,8 +5272,9 @@ async fn upsert_subscription(
 ) -> Result<(), StoreError> {
     let blob = postcard::to_stdvec(&item.subscription.snapshot())?;
     sqlx::query(
-        "INSERT INTO subscriptions (id, control_version, state, next_event_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5)
+        "INSERT INTO subscriptions
+            (id, user_id, control_version, state, next_event_at, updated_at)
+         VALUES ($1, $1, $2, $3, $4, $5)
          ON CONFLICT (id) DO UPDATE SET
             control_version = EXCLUDED.control_version,
             state = EXCLUDED.state,

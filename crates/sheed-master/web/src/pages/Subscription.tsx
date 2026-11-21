@@ -571,7 +571,7 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
                           <QuotaRing
                             total={pkg.total_bytes}
                             remaining={pkg.remaining_bytes}
-                            gradientId={`quota-gradient-${pkg.package_id}`}
+                            gradientId={`quota-gradient-${pkg.channel_id}-${pkg.package_id}`}
                             center={`${Math.round(
                               percent(pkg.remaining_bytes, pkg.total_bytes),
                             )}%`}

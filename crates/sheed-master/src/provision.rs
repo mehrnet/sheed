@@ -26,7 +26,7 @@ pub fn generate(
     existing_private: Option<&str>,
 ) -> Option<Value> {
     match protocol {
-        "wireguard" => wireguard(settings, used, existing_private),
+        "wireguard" | "amneziawg" => wireguard(settings, used, existing_private),
         "vless" => Some(json!({ "id": uuid_v4() })),
         _ => None,
     }
