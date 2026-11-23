@@ -496,6 +496,9 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
                   <button type="button" class="sub-action" onClick={copyUrl}>
                     <Icon name="copy" size={15} /> Copy sub URL
                   </button>
+                  <a class="sub-action" href={`${view().subscription_url}?format=links`}>
+                    <Icon name="link" size={15} /> v2rayNG links
+                  </a>
                   <button type="button" class="sub-action" onClick={openUrl}>
                     <Icon name="eye" size={15} /> QR
                   </button>

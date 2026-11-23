@@ -730,13 +730,19 @@ returns a WireGuard profile instead:
 * `404` when the grant has no provisioned WireGuard/AmneziaWG inbound or no
   serving node has an address.
 
-`?format=links` (or `?format=base64`) is reserved for the v2ray-style link
-subscription. It currently returns 404 until Shadowsocks/Hysteria 2 link
-generation is added.
-The link carries `encryption`, `security`, `type`, plus TLS (`sni`, `alpn`, `fp`),
-REALITY (`pbk`, `sni`, `sid`, `spx`), WebSocket (`path`, `host`), gRPC
-(`serviceName`), or XHTTP (`path`, `mode`) parameters from the inbound settings.
-REALITY `pbk` is derived from the inbound's private key.
+`?format=links` (or `?format=base64`) returns a v2ray-style subscription: the
+base64 of one share link per granted inbound and public node, separated by
+newlines. WireGuard inbounds produce:
+
+```text
+wireguard://<client-private-key>@<host>:<port>?publickey=<server-public-key>&address=<client-address>&mtu=<mtu>[&presharedkey=…][&keepalive=…]#<name>
+```
+
+The client private key is the URL userinfo and `publickey` is derived from the
+inbound's server private key. The name combines the inbound name with the node
+display name. Nodes without an advertised address are skipped, and the endpoint
+returns `404` when no granted inbound has a share link. Shadowsocks and
+Hysteria 2 links will join the same list.
 
 `?format=openvpn` returns an `.ovpn` profile: the panel CA, `remote` pointing at
 the node address, and the credentials selected by the inbound's `auth_mode`:
@@ -750,6 +756,6 @@ the node address, and the credentials selected by the inbound's `auth_mode`:
 `setenv CLIENT_CERT 0` stops OpenVPN Connect from prompting for a certificate
 when the profile does not embed one.
 
-`?format=auto` picks the first renderable format: WireGuard profile, then the
-link list, then an OpenVPN profile. The subscription modal copies all four
-variants (bare URL, v2rayNG links, WireGuard, OpenVPN).
+`?format=auto` picks the first renderable format: WireGuard profile, then an
+OpenVPN profile. The subscription modal copies the bare URL, the v2rayNG link
+list, a WireGuard profile, and an OpenVPN profile.

@@ -2,6 +2,7 @@
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
+use base64::Engine;
 use http_body_util::BodyExt;
 use muv::MasterKey;
 use serde_json::{Value, json};
@@ -2559,6 +2560,31 @@ async fn granting_a_package_provisions_inbound_credentials(pool: sqlx::PgPool) {
     assert!(config.contains("Address = 10.77.0.2/32"), "{config}");
     assert!(config.contains("Endpoint = vpn.test:51820"), "{config}");
     assert!(config.contains("PrivateKey = "), "{config}");
+
+    // The v2ray-style link list carries a wireguard:// link for the same grant.
+    let links_path = format!(
+        "/{}?format=links",
+        url.splitn(4, '/')
+            .nth(3)
+            .unwrap_or_default()
+            .trim_start_matches('/')
+    );
+    let response = app
+        .clone()
+        .oneshot(request("GET", &links_path).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let payload = body_text(response).await;
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(payload.trim())
+        .expect("base64 subscription");
+    let decoded = String::from_utf8(decoded).expect("utf-8 subscription");
+    assert!(decoded.starts_with("wireguard://"), "{decoded}");
+    assert!(decoded.contains("@vpn.test:51820?"), "{decoded}");
+    assert!(decoded.contains("address=10.77.0.2%2F32"), "{decoded}");
+    assert!(decoded.contains("&mtu=1280"), "{decoded}");
+    assert!(decoded.contains("#"), "{decoded}");
 
     let (status, _) = action(
         &app,

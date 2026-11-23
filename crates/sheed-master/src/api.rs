@@ -1767,9 +1767,43 @@ async fn subscription_grant(
                 .into_response());
         }
         Some("links" | "base64") => {
-            return Err(ApiFailure::not_found(
-                "link subscriptions are not available yet",
-            ));
+            let ids = match query.subscription {
+                Some(channel_id) => vec![channel_id],
+                None => channel_ids.clone(),
+            };
+            let mut links = Vec::new();
+            for channel_id in ids {
+                let access = if channel_id == grant.subscription_id {
+                    current_access.clone()
+                } else {
+                    state
+                        .store
+                        .subscription_access(channel_id)
+                        .await
+                        .map_err(|error| {
+                            ApiFailure::internal(format!("reading channel access: {error}"))
+                        })?
+                };
+                links.extend(
+                    subscription_links(
+                        &state,
+                        &access,
+                        query.inbound.as_deref(),
+                        query.node.as_deref(),
+                    )
+                    .await?,
+                );
+            }
+            if links.is_empty() {
+                return Err(ApiFailure::not_found(
+                    "this grant has no shareable WireGuard inbound",
+                ));
+            }
+            return Ok((
+                [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+                crate::links::encode_subscription(&links),
+            )
+                .into_response());
         }
         Some("openvpn") => {
             let profile = openvpn_profile(
@@ -2169,6 +2203,62 @@ async fn wireguard_config(
     Err(ApiFailure::not_found(
         "no public WireGuard node serves this grant",
     ))
+}
+
+/// Collect share links for every granted inbound on every public node.
+///
+/// Only protocols with a share-link generator contribute. A node without an
+/// advertised address is private (control/testing only) and is skipped.
+async fn subscription_links(
+    state: &ApiState,
+    access: &sheed_store::SubscriptionAccess,
+    inbound_filter: Option<&str>,
+    node_filter: Option<&str>,
+) -> Result<Vec<String>, ApiFailure> {
+    let inbounds = state
+        .store
+        .list_inbounds()
+        .await
+        .map_err(|error| ApiFailure::internal(format!("reading inbounds: {error}")))?;
+    let nodes = state
+        .store
+        .list_nodes()
+        .await
+        .map_err(|error| ApiFailure::internal(format!("reading nodes: {error}")))?;
+    let mut links = Vec::new();
+    for inbound in inbounds
+        .iter()
+        .filter(|inbound| inbound.enabled && access.inbound_ids.contains(&inbound.id))
+    {
+        if inbound_filter.is_some_and(|filter| filter != inbound.id.as_str()) {
+            continue;
+        }
+        for node_id in &inbound.nodes {
+            if node_filter.is_some_and(|filter| filter != node_id.as_str()) {
+                continue;
+            }
+            let Some(node) = nodes.iter().find(|node| node.id.to_string() == *node_id) else {
+                continue;
+            };
+            let Some(address) = node
+                .address
+                .clone()
+                .filter(|address| !address.trim().is_empty())
+            else {
+                continue;
+            };
+            let remark = match node.display_name.as_deref().map(str::trim) {
+                Some(name) if !name.is_empty() => format!("{} · {name}", inbound.name),
+                _ => inbound.name.clone(),
+            };
+            if let Some(link) =
+                crate::links::wireguard_link(inbound, access.subscription_id, &address, &remark)
+            {
+                links.push(link);
+            }
+        }
+    }
+    Ok(links)
 }
 
 /// Constant-time comparison for the subscription token.

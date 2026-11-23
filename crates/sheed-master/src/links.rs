@@ -1,0 +1,209 @@
+//! Client share links generated from inbound settings and user credentials.
+//!
+//! The panel is the source of truth for inbound settings, so it can render the
+//! exact link a client should import without asking the node. Links follow the
+//! de-facto `wireguard://` format used by v2rayN/v2rayNG, Hiddify, and NekoBox:
+//!
+//! ```text
+//! wireguard://<client-private-key>@<host>:<port>?publickey=<server-public-key>&address=<client-address>&mtu=<mtu>#<name>
+//! ```
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use serde_json::Value;
+use sheed_store::InboundRecord;
+
+/// Default client MTU. Mobile networks commonly need less than WireGuard's
+/// 1420, and the rendered `.conf` uses the same default.
+const DEFAULT_MTU: u64 = 1280;
+
+/// Build a `wireguard://` share link for one subscription on one inbound.
+///
+/// `host` is the advertised node address and `remark` labels the link in the
+/// client. Returns `None` when the inbound is not WireGuard, is disabled, has
+/// no public address, or lacks the settings/credentials a client needs.
+pub fn wireguard_link(
+    inbound: &InboundRecord,
+    subscription_id: u64,
+    host: &str,
+    remark: &str,
+) -> Option<String> {
+    if inbound.protocol != "wireguard" || !inbound.enabled {
+        return None;
+    }
+    let host = host.trim();
+    if host.is_empty() {
+        return None;
+    }
+    let interface = inbound.settings.get("interface")?;
+    let server_private = interface.get("private_key")?.as_str()?;
+    let server_public = crate::provision::wireguard_public_key(server_private)?;
+    let port = interface.get("listen_port")?.as_u64()?;
+    if !(1..=u16::MAX as u64).contains(&port) {
+        return None;
+    }
+    let user = inbound
+        .users
+        .iter()
+        .find(|user| user.subscription_id == subscription_id && user.enabled)?;
+    let client_private = user.credentials.get("private_key")?.as_str()?;
+    let client_address = user.credentials.get("allowed_ips")?.as_str()?;
+    let mtu = interface
+        .get("mtu")
+        .and_then(Value::as_u64)
+        .filter(|mtu| *mtu > 0)
+        .unwrap_or(DEFAULT_MTU);
+
+    let mut link = format!(
+        "wireguard://{}@{}:{}",
+        percent_encode(client_private),
+        format_host(host),
+        port
+    );
+    link.push_str(&format!("?publickey={}", percent_encode(&server_public)));
+    link.push_str(&format!("&address={}", percent_encode(client_address)));
+    link.push_str(&format!("&mtu={mtu}"));
+    if let Some(preshared) = user
+        .credentials
+        .get("preshared_key")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+    {
+        link.push_str(&format!("&presharedkey={}", percent_encode(preshared)));
+    }
+    if let Some(keepalive) = user
+        .credentials
+        .get("persistent_keepalive")
+        .and_then(Value::as_u64)
+        .filter(|value| *value > 0)
+    {
+        link.push_str(&format!("&keepalive={keepalive}"));
+    }
+    if !remark.trim().is_empty() {
+        link.push('#');
+        link.push_str(&percent_encode(remark.trim()));
+    }
+    Some(link)
+}
+
+/// Encode a link list as a v2ray-style subscription payload.
+///
+/// Clients accept base64 of the newline-joined links. An empty list encodes to
+/// an empty string so callers can decide whether to answer 404.
+pub fn encode_subscription(links: &[String]) -> String {
+    BASE64.encode(links.join("\n"))
+}
+
+/// Wrap IPv6 literals in brackets so the authority parses correctly.
+fn format_host(host: &str) -> String {
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    if bare.contains(':') {
+        format!("[{bare}]")
+    } else {
+        bare.to_owned()
+    }
+}
+
+/// Percent-encode everything outside the RFC 3986 unreserved set.
+fn percent_encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                out.push(byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use sheed_store::InboundUserRecord;
+
+    fn inbound(protocol: &str) -> InboundRecord {
+        InboundRecord {
+            id: "inbound-1".into(),
+            name: "Germany".into(),
+            protocol: protocol.into(),
+            settings: json!({
+                "interface": {
+                    "private_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                    "listen_port": 51820,
+                    "mtu": 1380
+                }
+            }),
+            enabled: true,
+            generation: 1,
+            nodes: vec!["node-1".into()],
+            users: vec![InboundUserRecord {
+                subscription_id: 7,
+                credentials: json!({
+                    "private_key": "client+private/key=",
+                    "allowed_ips": "10.66.0.2/32",
+                    "preshared_key": "psk+value=",
+                    "persistent_keepalive": 25
+                }),
+                enabled: true,
+            }],
+            created_at: 0,
+            updated_at: 0,
+        }
+    }
+
+    #[test]
+    fn wireguard_link_carries_every_client_field() {
+        let record = inbound("wireguard");
+        let server_public =
+            crate::provision::wireguard_public_key("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+                .unwrap();
+        let link = wireguard_link(&record, 7, "wg.example.test", "Germany").unwrap();
+        assert!(link.starts_with("wireguard://client%2Bprivate%2Fkey%3D@wg.example.test:51820?"));
+        assert!(link.contains(&format!("publickey={}", percent_encode(&server_public))));
+        assert!(link.contains("address=10.66.0.2%2F32"));
+        assert!(link.contains("mtu=1380"));
+        assert!(link.contains("presharedkey=psk%2Bvalue%3D"));
+        assert!(link.contains("keepalive=25"));
+        assert!(link.ends_with("#Germany"));
+    }
+
+    #[test]
+    fn wireguard_link_brackets_ipv6_hosts() {
+        let record = inbound("wireguard");
+        let link = wireguard_link(&record, 7, "2001:db8::1", "v6").unwrap();
+        assert!(link.contains("@[2001:db8::1]:51820?"));
+    }
+
+    #[test]
+    fn wireguard_link_requires_an_enabled_matching_user() {
+        let mut record = inbound("wireguard");
+        assert!(wireguard_link(&record, 99, "host", "x").is_none());
+        record.users[0].enabled = false;
+        assert!(wireguard_link(&record, 7, "host", "x").is_none());
+    }
+
+    #[test]
+    fn wireguard_link_ignores_other_protocols() {
+        assert!(wireguard_link(&inbound("amneziawg"), 7, "host", "x").is_none());
+        assert!(wireguard_link(&inbound("openvpn"), 7, "host", "x").is_none());
+    }
+
+    #[test]
+    fn wireguard_link_rejects_missing_host() {
+        assert!(wireguard_link(&inbound("wireguard"), 7, "   ", "x").is_none());
+    }
+
+    #[test]
+    fn subscription_encodes_links_one_per_line() {
+        let links = vec!["wireguard://a".to_owned(), "wireguard://b".to_owned()];
+        let encoded = encode_subscription(&links);
+        let decoded = BASE64.decode(encoded).unwrap();
+        assert_eq!(
+            String::from_utf8(decoded).unwrap(),
+            "wireguard://a\nwireguard://b"
+        );
+    }
+}
