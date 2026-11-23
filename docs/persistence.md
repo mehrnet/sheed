@@ -464,7 +464,7 @@ Current tests cover:
 ## 11. Out of scope
 
 * SQLite metrics rollups (separate metrics subsystem);
-* data-plane protocol workers (simple-vless/WireGuard);
+* data-plane protocol workers (WireGuard/WireGuard);
 * certificate-enrollment UI/CLI and API idempotency keys;
 * multi-master/HA beyond Postgres row locking, and migrations beyond v1.
 

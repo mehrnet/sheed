@@ -90,10 +90,9 @@ certs = "certs"
 # l2tp      = render raw L2TP or L2TP/IPsec (accel-ppp + strongSwan config)
 # ikev2     = render a strongSwan IKEv2 config
 # mtproto   = render a halfmt MTProto config
-# xray      = render VLESS inbounds into an Xray config
 kind = "wireguard"
 # Optional: run several cores on one node. When set, `kind` is ignored.
-# kinds = ["wireguard", "xray"]
+# kinds = ["wireguard", "openvpn"]
 # `l2tp` and `ikev2` cannot be combined because both own strongSwan.
 desired_state = "state/desired-state.json"
 wireguard_config = "state/wireguard.conf"
@@ -115,13 +114,8 @@ swanctl_binary = "swanctl"
 halfmt_config = "state/halfmt.toml"
 halfmt_binary = "halfmt"
 halfmt_args = []
-xray_config = "state/xray.json"
-xray_api = "127.0.0.1:10085"
-xray_access_log = false
-xray_binary = "xray"
-xray_args = ["run", "-c"]
 # Apply the projected data plane. WireGuard uses wg-quick/wg and requires root
-# or CAP_NET_ADMIN. Xray starts and supervises xray with xray_binary/xray_args.
+# or CAP_NET_ADMIN. Process cores are supervised by the node.
 apply = false
 # Install fwmark rules, outbound tables, blackhole routes, and the nftables
 # source-IP map. Requires root or CAP_NET_ADMIN.
@@ -211,11 +205,6 @@ The node writes two atomic, generation-tagged artifacts:
   protocols, and enabled users. It survives panel restarts and control outages.
 * `state/wireguard.conf` — the rendered WireGuard interface config. It is
   written with mode `0600` because it contains the interface private key.
-* `state/xray.json` — the rendered Xray config for VLESS inbounds. It is
-  written with mode `0600` because stream settings may reference certificate
-  private keys.
-* `state/xray-access.log` — optional Xray access log used for per-core request
-  counters when `xray_access_log = true`.
 
 For WireGuard, the inbound settings JSON is:
 
@@ -532,29 +521,6 @@ The node writes `state/outbounds/<device>.ovpn` and a mode-0600 auth file,
 then starts OpenVPN with `--dev <device>` so the kernel route device matches
 the policy.
 
-Xray outbounds run a separate Xray process with a TUN inbound and a complete
-Xray outbound object:
-
-```json
-{
-  "device": "sheedxtun0",
-  "gateway": ["10.98.0.1/24"],
-  "mtu": 1500,
-  "outbound": {
-    "tag": "remote",
-    "protocol": "vless",
-    "settings": { "vnext": [{ "address": "vpn.example.com", "port": 443 }] },
-    "streamSettings": { "network": "tcp", "security": "tls" }
-  }
-}
-```
-
-The node writes `state/outbounds/<device>.xray.json` and runs
-`xray run -c <config>`. Kernel policy routes marked traffic into the TUN
-device. This requires `/dev/net/tun` and the host `tun` kernel module. L2TP
-and halfmt outbounds still require an externally provisioned device named by
-`device`.
-
 When `kernel_routing = true`, the node executor reconciles:
 
 * one routing table per kernel outbound (`1001`, `1002`, …);
@@ -563,8 +529,7 @@ When `kernel_routing = true`, the node executor reconciles:
 * an nftables source-IP map (`inet sheed source_marks`) for tunnel protocols.
 
 WireGuard, AmneziaWG, OpenVPN, and L2TP users are classified by their tunnel
-source address. Xray and halfmt must set the route mark on their outbound
-sockets. The executor writes only changed marks, sources, and tables; a
+source address. halfmt must set the route mark on its outbound sockets. The executor writes only changed marks, sources, and tables; a
 per-user change does not reconcile unrelated users. Route target changes run a
 scoped `conntrack -D --mark <mark>` so stale flows do not stay on the old
 outbound.
@@ -580,64 +545,6 @@ through to the host's main routing table. Missing, disabled, or unassigned
 outbounds are blackholed. Subscriptions with no remaining quota are also sent
 to the blackhole table; this changes only their marks and does not restart any
 core.
-
-### Xray/VLESS
-
-Every VLESS inbound's `settings` JSON is the Xray inbound object itself. The
-node supplies the top-level config, default `direct`/`block` outbounds, and the
-client list. For example:
-
-```json
-{
-  "listen": "0.0.0.0",
-  "port": 443,
-  "streamSettings": {
-    "network": "tcp",
-    "security": "tls",
-    "tlsSettings": { "certificates": [] }
-  },
-  "sniffing": { "enabled": true, "destOverride": ["http", "tls"] }
-}
-```
-
-Each enabled user's credentials JSON is an Xray VLESS client object:
-
-```json
-{
-  "id": "11111111-1111-1111-1111-111111111111",
-  "flow": "xtls-rprx-vision"
-}
-```
-
-The node derives `"email": "sheed-<subscription-id>-<mark>"` from the user's
-effective route mark and sets `settings.decryption` to `"none"` when omitted.
-Users without an effective route are omitted (fail closed). A disabled inbound
-keeps its listener with an empty client list; a disabled user is omitted from
-the client list. Duplicate client ids, emails, ports, or tags reject the whole
-desired set, so the previous config stays on disk.
-
-The generated config is ingress-only:
-
-* one `freedom` outbound per route mark with `streamSettings.sockopt.mark`;
-* one routing rule per mark mapping the user emails to that marked outbound;
-* a local API inbound (`xray_api`) with Handler/Routing/Stats services and the
-  single API dispatch rule required to reach it.
-
-There is no domain, IP, or geoip routing. The kernel maps each mark to the
-selected outbound table or blackhole.
-
-When `apply = true`, the node starts `xray_binary` with `xray_args` followed by
-the generated config path and captures its output in `state/xray.log`.
-Inbound listener/settings changes restart Xray. User, outbound, and routing-rule
-changes are applied through the Xray API without a restart; if an API update
-fails, the node falls back to a restart with the new config. Credential
-rotation removes and re-adds only that user, and quota/route changes update
-kernel marks without touching Xray.
-
-The panel validates VLESS settings at import time: `port` is required, every
-user needs a non-empty `id`, and `flow` must be a string when present. With
-`apply = true` the node owns the Xray process; with `apply = false` the config
-is written for an external supervisor.
 
 ## 5. Connection and reconnection
 
@@ -670,7 +577,6 @@ Implemented now:
 - generation-tagged desired-state persistence and last-good state loading;
 - WireGuard projection from panel settings/credentials into an atomic config;
 - optional in-place install with `wg-quick up` / `wg syncconf`;
-- Xray/VLESS config compiler with panel-owned client projection;
 - node executor with targeted fwmark rules, outbound tables, blackhole routing,
   nftables source-IP marks, rollback, scoped conntrack cleanup, and status;
 - incremental WireGuard and AmneziaWG peer updates without restarting unrelated peers;
@@ -685,7 +591,7 @@ Next:
 
 - the ingress → kernel routing → egress executor, starting with outbound entities,
   stable subscription marks, and the kernel policy router;
-- supervised core processes and hot per-user updates for Xray, WireGuard,
+- supervised core processes and hot per-user updates for WireGuard,
   AmneziaWG, OpenVPN, L2TP, and halfmt;
 - desired-state acknowledgement, native usage meters, and relay/forward tasks.
 
@@ -695,7 +601,6 @@ Generated configs can be checked against real engines on a build or test host:
 
 ```bash
 scripts/verify-node-engines.sh \
-  --xray /opt/sheed-node/bin/xray \
   --wg-quick /usr/bin/wg-quick \
   --awg-quick /opt/sheed-node/bin/awg-quick \
   --openvpn /opt/sheed-node/bin/openvpn \
@@ -706,7 +611,6 @@ scripts/verify-node-engines.sh \
 
 The checks currently cover:
 
-- Xray config validation and a real process/API start
 - WireGuard `wg-quick strip`
 - AmneziaWG `awg-quick strip`
 - OpenVPN config startup with a null TUN device
@@ -723,7 +627,7 @@ It creates a throwaway network namespace, applies `KernelRouter`,
 `KernelAccounting`, and `KernelShaper` to a test interface, reads the counters,
 and tears everything down. It needs working `nft`/`tc` netlink support and the
 netfilter/`clsact` kernel modules. CI runs it in the `kernel` job, runs the
-real Xray/WireGuard/OpenVPN engine checks in the `engines` job, and loads the
+real WireGuard/OpenVPN engine checks in the `engines` job, and loads the
 generated swanctl config into a real `charon` in the `strongswan` job, and
 builds/loads accel-ppp in the `accel-ppp` job. Real L2TP sessions still need a
 host with the L2TP/PPP kernel modules.
@@ -764,7 +668,7 @@ until the panel happens to resend.
 
 ## Cores are built-in capabilities
 
-Protocol cores (WireGuard, AmneziaWG, Xray, OpenVPN, accel-ppp, strongSwan,
+Protocol cores (WireGuard, AmneziaWG, OpenVPN, accel-ppp, strongSwan,
 halfmt) are capabilities the node image provides, not user-managed services.
 Admins configure inbounds and outbounds through the panel; nobody installs,
 enables, or restarts a core directly. The panel only ever sees core kinds, and

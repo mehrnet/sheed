@@ -2,9 +2,9 @@
 //!
 //! The panel is authoritative for inbounds and credentials. The control plane
 //! sends a complete [`InboundSet`] for this node; this module keeps the
-//! last-good desired state and renders protocol-specific configuration. The
-//! WireGuard and Xray/VLESS adapters share the same envelope, so a panel can
-//! assign either protocol to a node.
+//! last-good desired state and renders protocol-specific configuration. All
+//! data-plane adapters share the same envelope, so a panel can assign any
+//! supported protocol to a node.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -24,8 +24,6 @@ use crate::config::{DataPlaneKind, NodeInstance};
 use crate::process::{ProcessSpec, ProcessSupervisor};
 use crate::strongswan;
 use crate::wireguard_apply::{WireGuardApplier, WireGuardTools};
-use crate::xray::{self, RenderedXray};
-use crate::xray_api::{self, XrayApi};
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
@@ -138,19 +136,6 @@ struct OutboundOpenVpnSettings {
     password: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
-struct OutboundXraySettings {
-    device: String,
-    gateway: Vec<String>,
-    mtu: Option<u16>,
-    dns: Vec<String>,
-    /// Complete Xray outbound object, including protocol, settings, and stream
-    /// settings.
-    outbound: serde_json::Value,
-    routing: Vec<serde_json::Value>,
-}
-
 #[derive(Debug, Clone, Deserialize)]
 struct WireGuardCredentials {
     public_key: String,
@@ -214,15 +199,10 @@ struct ProjectionPaths {
     swanctl_config: PathBuf,
     strongswan_conf: PathBuf,
     halfmt_config: PathBuf,
-    xray_config: PathBuf,
-    xray_workdir: PathBuf,
+    workdir: PathBuf,
 }
 
 struct CoreCommands {
-    xray_api: String,
-    xray_access_log: bool,
-    xray_binary: String,
-    xray_args: Vec<String>,
     openvpn_binary: String,
     openvpn_args: Vec<String>,
     l2tp_binary: String,
@@ -249,8 +229,6 @@ pub struct Projection {
     swanctl_config_path: PathBuf,
     strongswan_config_path: PathBuf,
     halfmt_config_path: PathBuf,
-    xray_config_path: PathBuf,
-    xray_api: String,
     routes: Vec<PolicyRoute>,
     assignments: BTreeMap<u64, Assignment>,
     inbounds: Option<InboundSet>,
@@ -270,21 +248,13 @@ pub struct Projection {
     last_swanctl: Option<String>,
     halfmt_process: Option<ProcessSupervisor>,
     last_halfmt_signature: Option<String>,
-    xray_process: Option<ProcessSupervisor>,
-    xray_api_client: Option<XrayApi>,
-    last_xray: Option<RenderedXray>,
-    xray_access_path: Option<PathBuf>,
-    xray_access_log: Option<LogTail>,
     core_logs: BTreeMap<DataPlaneKind, Vec<LogTail>>,
     outbounds: Vec<sheed_control::OutboundSpec>,
     outbound_dir: PathBuf,
     outbound_tunnels: BTreeMap<String, OutboundTunnel>,
     outbound_openvpn: BTreeMap<String, OpenVpnOutbound>,
-    outbound_xray: BTreeMap<String, XrayOutbound>,
     openvpn_binary: String,
     openvpn_args: Vec<String>,
-    xray_binary: String,
-    xray_args: Vec<String>,
     apply: bool,
 }
 
@@ -302,13 +272,6 @@ struct OpenVpnOutbound {
     auth: Option<String>,
     path: PathBuf,
     auth_path: Option<PathBuf>,
-    process: Option<ProcessSupervisor>,
-}
-
-struct XrayOutbound {
-    device: String,
-    config: String,
-    path: PathBuf,
     process: Option<ProcessSupervisor>,
 }
 
@@ -344,14 +307,9 @@ impl Projection {
                 swanctl_config: instance.swanctl_config_path(),
                 strongswan_conf: instance.strongswan_config_path(),
                 halfmt_config: instance.halfmt_config_path(),
-                xray_config: instance.xray_config_path(),
-                xray_workdir: instance.root.clone(),
+                workdir: instance.root.clone(),
             },
             CoreCommands {
-                xray_api: instance.config.data_plane.xray_api.clone(),
-                xray_access_log: instance.config.data_plane.xray_access_log,
-                xray_binary: instance.config.data_plane.xray_binary.clone(),
-                xray_args: instance.config.data_plane.xray_args.clone(),
                 openvpn_binary: instance.config.data_plane.openvpn_binary.clone(),
                 openvpn_args: instance.config.data_plane.openvpn_args.clone(),
                 l2tp_binary: instance.config.data_plane.l2tp_binary.clone(),
@@ -395,14 +353,9 @@ impl Projection {
             swanctl_config: swanctl_config_path,
             strongswan_conf: strongswan_config_path,
             halfmt_config: halfmt_config_path,
-            xray_config: xray_config_path,
-            xray_workdir,
+            workdir,
         } = paths;
         let CoreCommands {
-            xray_api,
-            xray_access_log,
-            xray_binary,
-            xray_args,
             openvpn_binary,
             openvpn_args,
             l2tp_binary,
@@ -453,7 +406,7 @@ impl Projection {
             );
             spec.args = openvpn_args.clone();
             spec.args.push(openvpn_config_path.display().to_string());
-            spec.workdir = Some(xray_workdir.clone());
+            spec.workdir = Some(workdir.clone());
             Some(ProcessSupervisor::new(spec))
         } else {
             None
@@ -466,7 +419,7 @@ impl Projection {
             );
             spec.args = l2tp_args.clone();
             spec.args.push(l2tp_config_path.display().to_string());
-            spec.workdir = Some(xray_workdir.clone());
+            spec.workdir = Some(workdir.clone());
             Some(ProcessSupervisor::new(spec))
         } else {
             None
@@ -483,7 +436,7 @@ impl Projection {
                 "STRONGSWAN_CONF",
                 strongswan_config_path.display().to_string(),
             )
-            .workdir(xray_workdir.clone());
+            .workdir(workdir.clone());
             Some(ProcessSupervisor::new(spec))
         } else {
             None
@@ -505,48 +458,17 @@ impl Projection {
             );
             spec.args = halfmt_args.clone();
             spec.args.push(halfmt_config_path.display().to_string());
-            spec.workdir = Some(xray_workdir.clone());
+            spec.workdir = Some(workdir.clone());
             Some(ProcessSupervisor::new(spec))
         } else {
             None
         };
-        let xray_process = if apply && kinds.contains(&DataPlaneKind::Xray) {
-            let mut spec = ProcessSpec::new(
-                "xray",
-                xray_binary.clone(),
-                xray_config_path.with_file_name("xray.log"),
-            );
-            spec.args = xray_args.clone();
-            spec.args.push(xray_config_path.display().to_string());
-            spec.workdir = Some(xray_workdir.clone());
-            Some(ProcessSupervisor::new(spec))
-        } else {
-            None
-        };
-        let xray_api_client = if apply && kinds.contains(&DataPlaneKind::Xray) {
-            Some(XrayApi::new(
-                xray_binary.clone(),
-                xray_api.clone(),
-                xray_config_path
-                    .parent()
-                    .map(Path::to_path_buf)
-                    .unwrap_or_else(|| PathBuf::from(".")),
-            ))
-        } else {
-            None
-        };
-        let xray_access_path = (apply && xray_access_log && kinds.contains(&DataPlaneKind::Xray))
-            .then(|| xray_config_path.with_file_name("xray-access.log"));
-        let xray_access_tail = xray_access_path
-            .as_ref()
-            .map(|path| LogTail::count_all(path.clone()));
         let mut core_logs: BTreeMap<DataPlaneKind, Vec<LogTail>> = BTreeMap::new();
         if apply {
             let openvpn_log = openvpn_config_path.with_file_name("openvpn.log");
             let l2tp_log = l2tp_config_path.with_file_name("l2tp.log");
             let strongswan_log = strongswan_config_path.with_file_name("strongswan.log");
             let halfmt_log = halfmt_config_path.with_file_name("halfmt.log");
-            let xray_log = xray_config_path.with_file_name("xray.log");
             for kind in &kinds {
                 let logs = match kind {
                     DataPlaneKind::Openvpn => vec![LogTail::new(
@@ -571,10 +493,6 @@ impl Projection {
                         halfmt_log.clone(),
                         vec!["auth failed", "unauthorized", "invalid user"],
                     )],
-                    DataPlaneKind::Xray => vec![LogTail::new(
-                        xray_log.clone(),
-                        vec!["rejected", "invalid user", "authentication failed"],
-                    )],
                     DataPlaneKind::Wireguard | DataPlaneKind::Amneziawg | DataPlaneKind::None => {
                         Vec::new()
                     }
@@ -598,8 +516,6 @@ impl Projection {
             swanctl_config_path,
             strongswan_config_path,
             halfmt_config_path,
-            xray_config_path,
-            xray_api,
             routes: Vec::new(),
             assignments: BTreeMap::new(),
             inbounds: None,
@@ -619,21 +535,13 @@ impl Projection {
             last_swanctl: None,
             halfmt_process,
             last_halfmt_signature: None,
-            xray_process,
-            xray_api_client,
-            last_xray: None,
-            xray_access_path,
-            xray_access_log: xray_access_tail,
             core_logs,
             outbounds: Vec::new(),
-            outbound_dir: xray_workdir.join("state/outbounds"),
+            outbound_dir: workdir.join("state/outbounds"),
             outbound_tunnels: BTreeMap::new(),
             outbound_openvpn: BTreeMap::new(),
-            outbound_xray: BTreeMap::new(),
             openvpn_binary,
             openvpn_args,
-            xray_binary,
-            xray_args,
             apply,
         };
         if let Some(state) = projection.last_good.clone()
@@ -788,36 +696,6 @@ impl Projection {
                 loader.load(&projection.swanctl_config_path)?;
             }
         }
-        if kinds.contains(&DataPlaneKind::Xray)
-            && let Some(state) = &projection.last_good
-            && state.inbounds_received
-            && !state
-                .inbounds
-                .iter()
-                .any(|inbound| inbound.protocol == "vless")
-            && projection.xray_config_path.exists()
-        {
-            fs::remove_file(&projection.xray_config_path).with_context(|| {
-                format!("removing stale {}", projection.xray_config_path.display())
-            })?;
-            if let Some(process) = &mut projection.xray_process {
-                process.stop()?;
-            }
-        }
-        if kinds.contains(&DataPlaneKind::Xray)
-            && apply
-            && projection.last_good.as_ref().is_some_and(|state| {
-                state.inbounds_received
-                    && state
-                        .inbounds
-                        .iter()
-                        .any(|inbound| inbound.protocol == "vless")
-            })
-            && projection.xray_config_path.exists()
-            && let Some(process) = &mut projection.xray_process
-        {
-            process.start()?;
-        }
         Ok(Some(projection))
     }
 
@@ -827,9 +705,9 @@ impl Projection {
         let kinds = self.kinds.clone();
         let mut out = Vec::with_capacity(kinds.len());
         for kind in kinds {
-            let mut rx_bytes = 0u64;
-            let mut tx_bytes = 0u64;
-            let mut requests = 0u64;
+            let rx_bytes = 0u64;
+            let tx_bytes = 0u64;
+            let requests = 0u64;
             let (running, sessions) = match kind {
                 DataPlaneKind::Wireguard => match self.applier.as_mut() {
                     Some(applier) => (applier.is_up(), applier.active_peers(now, 180).unwrap_or(0)),
@@ -863,27 +741,6 @@ impl Projection {
                         .is_some_and(ProcessSupervisor::is_running),
                     self.configured_users(&["mtproto"]),
                 ),
-                DataPlaneKind::Xray => {
-                    if let Some(traffic) = self
-                        .xray_api_client
-                        .as_mut()
-                        .and_then(|api| api.traffic().ok())
-                    {
-                        rx_bytes = traffic.uplink;
-                        tx_bytes = traffic.downlink;
-                    }
-                    requests = self
-                        .xray_access_log
-                        .as_mut()
-                        .map(LogTail::scan)
-                        .unwrap_or(0);
-                    (
-                        self.xray_process
-                            .as_mut()
-                            .is_some_and(ProcessSupervisor::is_running),
-                        self.configured_users(&["vless"]),
-                    )
-                }
                 DataPlaneKind::None => (false, 0),
             };
             let auth_failures = self
@@ -1006,7 +863,6 @@ impl Projection {
                 DataPlaneKind::L2tp => self.refresh_l2tp()?,
                 DataPlaneKind::Ikev2 => self.refresh_ikev2()?,
                 DataPlaneKind::Mtproto => self.refresh_halfmt()?,
-                DataPlaneKind::Xray => self.refresh_xray()?,
             }
         }
         self.last_good = Some(state);
@@ -1015,8 +871,7 @@ impl Projection {
 
     fn refresh_outbounds(&mut self) -> Result<()> {
         self.refresh_tunnel_outbounds()?;
-        self.refresh_openvpn_outbounds()?;
-        self.refresh_xray_outbounds()
+        self.refresh_openvpn_outbounds()
     }
 
     fn refresh_tunnel_outbounds(&mut self) -> Result<()> {
@@ -1231,85 +1086,6 @@ impl Projection {
             }
         }
         self.outbound_openvpn = next;
-        Ok(())
-    }
-
-    fn refresh_xray_outbounds(&mut self) -> Result<()> {
-        let mut desired: BTreeMap<String, (String, PathBuf, String)> = BTreeMap::new();
-        for outbound in self.outbounds.iter().filter(|outbound| outbound.enabled) {
-            if outbound.protocol != "xray" {
-                continue;
-            }
-            let settings: OutboundXraySettings = serde_json::from_str(&outbound.settings)
-                .with_context(|| {
-                    format!(
-                        "parsing Xray outbound settings for {} ({})",
-                        outbound.id, outbound.name
-                    )
-                })?;
-            if settings.device.trim().is_empty() {
-                continue;
-            }
-            validate_no_newlines("outbound.device", &settings.device)?;
-            let config = render_xray_outbound_config(&outbound.id, &settings)?;
-            let path = self
-                .outbound_dir
-                .join(format!("{}.xray.json", settings.device));
-            desired.insert(outbound.id.clone(), (config, path, settings.device));
-        }
-
-        let mut next = BTreeMap::new();
-        for (id, (config, path, device)) in desired {
-            let existing = self.outbound_xray.remove(&id);
-            let mut entry = match existing {
-                Some(entry) if entry.path == path && entry.config == config => entry,
-                Some(mut entry) => {
-                    if let Some(process) = &mut entry.process {
-                        process.stop()?;
-                    }
-                    if entry.path != path {
-                        let _ = fs::remove_file(&entry.path);
-                    }
-                    XrayOutbound {
-                        device,
-                        config: String::new(),
-                        path,
-                        process: None,
-                    }
-                }
-                None => XrayOutbound {
-                    device,
-                    config: String::new(),
-                    path,
-                    process: None,
-                },
-            };
-            if entry.config != config {
-                write_atomic(&entry.path, config.as_bytes(), true)?;
-                if self.apply {
-                    let mut spec = ProcessSpec::new(
-                        "xray-out",
-                        self.xray_binary.clone(),
-                        entry.path.with_file_name(format!("{}.log", entry.device)),
-                    );
-                    spec.args = self.xray_args.clone();
-                    spec.args.push(entry.path.display().to_string());
-                    spec.workdir = entry.path.parent().map(Path::to_path_buf);
-                    let mut process = ProcessSupervisor::new(spec);
-                    process.start()?;
-                    entry.process = Some(process);
-                }
-                entry.config = config;
-            }
-            next.insert(id, entry);
-        }
-        for (_, mut entry) in std::mem::take(&mut self.outbound_xray) {
-            if let Some(process) = &mut entry.process {
-                process.stop()?;
-            }
-            let _ = fs::remove_file(&entry.path);
-        }
-        self.outbound_xray = next;
         Ok(())
     }
 
@@ -1574,79 +1350,6 @@ impl Projection {
         self.last_halfmt_signature = Some(rendered.signature);
         Ok(())
     }
-
-    fn refresh_xray(&mut self) -> Result<()> {
-        let Some(set) = self.inbounds.as_ref() else {
-            // Assignments can arrive before the first desired inbound set.
-            // Keep the last-good config until the panel says it is empty.
-            return Ok(());
-        };
-        let inbounds = set
-            .inbounds
-            .iter()
-            .filter(|inbound| inbound.protocol == "vless")
-            .collect::<Vec<_>>();
-        if inbounds.is_empty() {
-            if let Some(process) = &mut self.xray_process {
-                process.stop()?;
-            }
-            if self.xray_config_path.exists() {
-                fs::remove_file(&self.xray_config_path)
-                    .with_context(|| format!("removing {}", self.xray_config_path.display()))?;
-            }
-            self.last_xray = None;
-            return Ok(());
-        }
-        let next = xray::render_with_access_log(
-            &inbounds,
-            &self.routes,
-            &self.xray_api,
-            self.xray_access_path.as_deref(),
-        )?;
-        let previous = self.last_xray.clone();
-        if let Some(process) = &mut self.xray_process {
-            if !process.is_running() {
-                write_atomic(&self.xray_config_path, next.config.as_bytes(), true)?;
-                process.start()?;
-                self.last_xray = Some(next);
-                return Ok(());
-            }
-            if previous
-                .as_ref()
-                .is_some_and(|old| old.signature == next.signature)
-            {
-                let ops = previous
-                    .as_ref()
-                    .map(|old| xray_api::plan(old, &next))
-                    .unwrap_or_default();
-                if ops.is_empty() && previous.as_ref().map(|old| &old.config) == Some(&next.config)
-                {
-                    self.last_xray = Some(next);
-                    return Ok(());
-                }
-                write_atomic(&self.xray_config_path, next.config.as_bytes(), true)?;
-                if let Some(api) = &mut self.xray_api_client
-                    && let Err(error) = api.apply(&ops)
-                {
-                    eprintln!(
-                        "Xray API update failed: {error:#}; restarting Xray with the new config"
-                    );
-                    process.restart()?;
-                }
-                self.last_xray = Some(next);
-                return Ok(());
-            }
-            write_atomic(&self.xray_config_path, next.config.as_bytes(), true)?;
-            process.restart()?;
-            self.last_xray = Some(next);
-            return Ok(());
-        }
-        if previous.as_ref().map(|old| &old.config) != Some(&next.config) {
-            write_atomic(&self.xray_config_path, next.config.as_bytes(), true)?;
-        }
-        self.last_xray = Some(next);
-        Ok(())
-    }
 }
 
 fn tunnel_applier(protocol: &str, config_path: &Path) -> Result<WireGuardApplier> {
@@ -1655,46 +1358,6 @@ fn tunnel_applier(protocol: &str, config_path: &Path) -> Result<WireGuardApplier
     } else {
         WireGuardApplier::for_config(config_path)
     }
-}
-
-fn render_xray_outbound_config(
-    outbound_id: &str,
-    settings: &OutboundXraySettings,
-) -> Result<String> {
-    if settings.gateway.is_empty() {
-        bail!("Xray outbound {outbound_id} needs at least one gateway prefix");
-    }
-    if !settings.outbound.is_object() {
-        bail!("Xray outbound {outbound_id} needs an `outbound` object");
-    }
-    for gateway in &settings.gateway {
-        validate_no_newlines("gateway", gateway)?;
-    }
-    let mut tun = serde_json::json!({
-        "name": settings.device,
-        "mtu": settings.mtu.unwrap_or(1500),
-        "gateway": settings.gateway,
-        "userLevel": 0
-    });
-    if !settings.dns.is_empty() {
-        tun["dns"] = serde_json::json!(settings.dns);
-    }
-    let mut config = serde_json::json!({
-        "log": { "loglevel": "warning" },
-        "inbounds": [{
-            "tag": "tun-in",
-            "protocol": "tun",
-            "settings": tun
-        }],
-        "outbounds": [settings.outbound.clone()]
-    });
-    if !settings.routing.is_empty() {
-        config["routing"] = serde_json::json!({ "rules": settings.routing });
-    }
-    let mut encoded = serde_json::to_string_pretty(&config)
-        .with_context(|| format!("encoding Xray outbound {outbound_id}"))?;
-    encoded.push('\n');
-    Ok(encoded)
 }
 
 fn render_outbound_tunnel_config(
@@ -2934,14 +2597,9 @@ mod tests {
                 swanctl_config: dir.join("state/swanctl.conf"),
                 strongswan_conf: dir.join("state/strongswan.conf"),
                 halfmt_config: dir.join("state/halfmt.toml"),
-                xray_config: dir.join("state/xray.json"),
-                xray_workdir: dir.to_path_buf(),
+                workdir: dir.to_path_buf(),
             },
             CoreCommands {
-                xray_api: "127.0.0.1:10085".into(),
-                xray_access_log: false,
-                xray_binary: "xray".into(),
-                xray_args: vec!["run".into(), "-c".into()],
                 openvpn_binary: "openvpn".into(),
                 openvpn_args: vec!["--config".into()],
                 l2tp_binary: "accel-pppd".into(),
@@ -2976,14 +2634,9 @@ mod tests {
                 swanctl_config: dir.path().join("state/swanctl.conf"),
                 strongswan_conf: dir.path().join("state/strongswan.conf"),
                 halfmt_config: dir.path().join("state/halfmt.toml"),
-                xray_config: dir.path().join("state/xray.json"),
-                xray_workdir: dir.path().to_path_buf(),
+                workdir: dir.path().to_path_buf(),
             },
             CoreCommands {
-                xray_api: "127.0.0.1:10085".into(),
-                xray_access_log: false,
-                xray_binary: "xray".into(),
-                xray_args: vec!["run".into(), "-c".into()],
                 openvpn_binary: "openvpn".into(),
                 openvpn_args: vec!["--config".into()],
                 l2tp_binary: "accel-pppd".into(),
@@ -3065,112 +2718,6 @@ mod tests {
         );
     }
 
-    fn vless_set(generation: u64) -> InboundSet {
-        InboundSet {
-            node_id: sheed_id::Id::from(7u128),
-            epoch: 1,
-            generation,
-            inbounds: vec![InboundSpec {
-                id: "01VLESS0000000000000000000".into(),
-                name: "vless-main".into(),
-                protocol: "vless".into(),
-                enabled: true,
-                settings: json!({
-                    "listen": "0.0.0.0",
-                    "port": 443,
-                    "streamSettings": { "network": "tcp", "security": "tls" }
-                })
-                .to_string(),
-                users: vec![
-                    sheed_control::InboundUser {
-                        subscription_id: 1,
-                        enabled: true,
-                        credentials: json!({
-                            "id": "11111111-1111-1111-1111-111111111111",
-                            "flow": "xtls-rprx-vision"
-                        })
-                        .to_string(),
-                    },
-                    sheed_control::InboundUser {
-                        subscription_id: 2,
-                        enabled: false,
-                        credentials: json!({
-                            "id": "22222222-2222-2222-2222-222222222222"
-                        })
-                        .to_string(),
-                    },
-                ],
-            }],
-        }
-    }
-
-    fn vless_policy(generation: u64) -> NodePolicy {
-        let set = vless_set(generation);
-        NodePolicy {
-            node_id: set.node_id,
-            epoch: set.epoch,
-            generation: set.generation,
-            inbounds: set.inbounds,
-            outbounds: vec![],
-            routes: vec![
-                PolicyRoute {
-                    subscription_id: 1,
-                    fwmark: 1_000_000,
-                    inbound_id: None,
-                    outbound_id: "outbound-1".into(),
-                    blackhole: false,
-                },
-                PolicyRoute {
-                    subscription_id: 2,
-                    fwmark: 2_000_000,
-                    inbound_id: None,
-                    outbound_id: "outbound-1".into(),
-                    blackhole: false,
-                },
-            ],
-        }
-    }
-
-    fn xray_projection(dir: &Path, node_id: sheed_id::Id) -> Projection {
-        Projection::with_paths(
-            node_id,
-            vec![DataPlaneKind::Xray],
-            ProjectionPaths {
-                desired_state: dir.join("state/desired-state.json"),
-                wireguard_config: dir.join("state/wireguard.conf"),
-                amneziawg_config: dir.join("state/amneziawg.conf"),
-                openvpn_config: dir.join("state/openvpn.conf"),
-                openvpn_ccd: dir.join("state/openvpn-ccd"),
-                openvpn_auth: dir.join("state/openvpn-auth.json"),
-                l2tp_config: dir.join("state/l2tp.conf"),
-                l2tp_secrets: dir.join("state/l2tp-chap-secrets"),
-                swanctl_config: dir.join("state/swanctl.conf"),
-                strongswan_conf: dir.join("state/strongswan.conf"),
-                halfmt_config: dir.join("state/halfmt.toml"),
-                xray_config: dir.join("state/xray.json"),
-                xray_workdir: dir.to_path_buf(),
-            },
-            CoreCommands {
-                xray_api: "127.0.0.1:10085".into(),
-                xray_access_log: false,
-                xray_binary: "xray".into(),
-                xray_args: vec!["run".into(), "-c".into()],
-                openvpn_binary: "openvpn".into(),
-                openvpn_args: vec!["--config".into()],
-                l2tp_binary: "accel-pppd".into(),
-                l2tp_args: vec!["-c".into()],
-                l2tp_dictionary: String::new(),
-                strongswan_binary: "charon".into(),
-                swanctl_binary: "swanctl".into(),
-                halfmt_binary: "halfmt".into(),
-                halfmt_args: Vec::new(),
-            },
-            false,
-        )
-        .unwrap()
-        .unwrap()
-    }
-
     fn amneziawg_projection(dir: &Path, node_id: sheed_id::Id) -> Projection {
         Projection::with_paths(
             node_id,
@@ -3187,14 +2734,9 @@ mod tests {
                 swanctl_config: dir.join("state/swanctl.conf"),
                 strongswan_conf: dir.join("state/strongswan.conf"),
                 halfmt_config: dir.join("state/halfmt.toml"),
-                xray_config: dir.join("state/xray.json"),
-                xray_workdir: dir.to_path_buf(),
+                workdir: dir.to_path_buf(),
             },
             CoreCommands {
-                xray_api: "127.0.0.1:10085".into(),
-                xray_access_log: false,
-                xray_binary: "xray".into(),
-                xray_args: vec!["run".into(), "-c".into()],
                 openvpn_binary: "openvpn".into(),
                 openvpn_args: vec!["--config".into()],
                 l2tp_binary: "accel-pppd".into(),
@@ -3277,14 +2819,9 @@ mod tests {
                 swanctl_config: dir.join("state/swanctl.conf"),
                 strongswan_conf: dir.join("state/strongswan.conf"),
                 halfmt_config: dir.join("state/halfmt.toml"),
-                xray_config: dir.join("state/xray.json"),
-                xray_workdir: dir.to_path_buf(),
+                workdir: dir.to_path_buf(),
             },
             CoreCommands {
-                xray_api: "127.0.0.1:10085".into(),
-                xray_access_log: false,
-                xray_binary: "xray".into(),
-                xray_args: vec!["run".into(), "-c".into()],
                 openvpn_binary: "openvpn".into(),
                 openvpn_args: vec!["--config".into()],
                 l2tp_binary: "accel-pppd".into(),
@@ -3363,14 +2900,9 @@ mod tests {
                 swanctl_config: dir.join("state/swanctl.conf"),
                 strongswan_conf: dir.join("state/strongswan.conf"),
                 halfmt_config: dir.join("state/halfmt.toml"),
-                xray_config: dir.join("state/xray.json"),
-                xray_workdir: dir.to_path_buf(),
+                workdir: dir.to_path_buf(),
             },
             CoreCommands {
-                xray_api: "127.0.0.1:10085".into(),
-                xray_access_log: false,
-                xray_binary: "xray".into(),
-                xray_args: vec!["run".into(), "-c".into()],
                 openvpn_binary: "openvpn".into(),
                 openvpn_args: vec!["--config".into()],
                 l2tp_binary: "accel-pppd".into(),
@@ -3403,14 +2935,9 @@ mod tests {
                 swanctl_config: dir.join("state/swanctl.conf"),
                 strongswan_conf: dir.join("state/strongswan.conf"),
                 halfmt_config: dir.join("state/halfmt.toml"),
-                xray_config: dir.join("state/xray.json"),
-                xray_workdir: dir.to_path_buf(),
+                workdir: dir.to_path_buf(),
             },
             CoreCommands {
-                xray_api: "127.0.0.1:10085".into(),
-                xray_access_log: false,
-                xray_binary: "xray".into(),
-                xray_args: vec!["run".into(), "-c".into()],
                 openvpn_binary: "openvpn".into(),
                 openvpn_args: vec!["--config".into()],
                 l2tp_binary: "accel-pppd".into(),
@@ -3443,14 +2970,9 @@ mod tests {
                 swanctl_config: dir.join("state/swanctl.conf"),
                 strongswan_conf: dir.join("state/strongswan.conf"),
                 halfmt_config: dir.join("state/halfmt.toml"),
-                xray_config: dir.join("state/xray.json"),
-                xray_workdir: dir.to_path_buf(),
+                workdir: dir.to_path_buf(),
             },
             CoreCommands {
-                xray_api: "127.0.0.1:10085".into(),
-                xray_access_log: false,
-                xray_binary: "xray".into(),
-                xray_args: vec!["run".into(), "-c".into()],
                 openvpn_binary: "openvpn".into(),
                 openvpn_args: vec!["--config".into()],
                 l2tp_binary: "accel-pppd".into(),
@@ -3787,12 +3309,12 @@ mod tests {
         let mut projection = projection_with_kinds(
             dir.path(),
             sheed_id::Id::from(7u128),
-            vec![DataPlaneKind::Wireguard, DataPlaneKind::Xray],
+            vec![DataPlaneKind::Wireguard, DataPlaneKind::Openvpn],
         );
         let metrics = projection.core_metrics(0);
         assert_eq!(metrics.len(), 2);
         assert_eq!(metrics[0].core, "wireguard");
-        assert_eq!(metrics[1].core, "xray");
+        assert_eq!(metrics[1].core, "openvpn");
         assert!(!metrics[0].running);
         assert!(!metrics[1].running);
     }
@@ -3815,14 +3337,9 @@ mod tests {
                 swanctl_config: dir.path().join("state/swanctl.conf"),
                 strongswan_conf: dir.path().join("state/strongswan.conf"),
                 halfmt_config: dir.path().join("state/halfmt.toml"),
-                xray_config: dir.path().join("state/xray.json"),
-                xray_workdir: dir.path().to_path_buf(),
+                workdir: dir.path().to_path_buf(),
             },
             CoreCommands {
-                xray_api: "127.0.0.1:10085".into(),
-                xray_access_log: false,
-                xray_binary: "xray".into(),
-                xray_args: vec!["run".into(), "-c".into()],
                 openvpn_binary: "openvpn".into(),
                 openvpn_args: vec!["--config".into()],
                 l2tp_binary: "accel-pppd".into(),
@@ -3885,83 +3402,6 @@ mod tests {
         assert!(config.contains("PublicKey = peer-public"));
         assert!(config.contains("Endpoint = vpn.example.com:51820"));
         assert!(config.contains("AllowedIPs = 0.0.0.0/0"));
-    }
-
-    #[test]
-    fn outbound_xray_writes_tun_config() {
-        let dir = tempdir().unwrap();
-        let mut projection = projection_with_id(dir.path(), sheed_id::Id::from(7u128));
-        let policy = NodePolicy {
-            node_id: sheed_id::Id::from(7u128),
-            epoch: 1,
-            generation: 1,
-            inbounds: vec![],
-            outbounds: vec![sheed_control::OutboundSpec {
-                id: "xray-out".into(),
-                name: "Xray out".into(),
-                protocol: "xray".into(),
-                enabled: true,
-                settings: json!({
-                    "device": "sheedxtun0",
-                    "gateway": ["10.98.0.1/24"],
-                    "outbound": {
-                        "tag": "remote",
-                        "protocol": "vless",
-                        "settings": {"vnext": [{"address": "vpn.example.com", "port": 443}]}
-                    }
-                })
-                .to_string(),
-            }],
-            routes: vec![],
-        };
-        projection.apply_policy(&policy).unwrap();
-        let text =
-            fs::read_to_string(dir.path().join("state/outbounds/sheedxtun0.xray.json")).unwrap();
-        let config: serde_json::Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(config["inbounds"][0]["protocol"], "tun");
-        assert_eq!(config["inbounds"][0]["settings"]["name"], "sheedxtun0");
-        assert_eq!(
-            config["inbounds"][0]["settings"]["gateway"][0],
-            "10.98.0.1/24"
-        );
-        assert_eq!(config["outbounds"][0]["protocol"], "vless");
-    }
-
-    #[test]
-    fn xray_outbound_config_is_accepted_by_xray() {
-        let Ok(xray) = std::env::var("SHEED_TEST_XRAY") else {
-            return;
-        };
-        let dir = tempdir().unwrap();
-        let path = dir.path().join("sheedxtun0.xray.json");
-        let settings = OutboundXraySettings {
-            device: "sheedxtun0".into(),
-            gateway: vec!["10.98.0.1/24".into()],
-            outbound: json!({"tag": "direct", "protocol": "freedom"}),
-            ..OutboundXraySettings::default()
-        };
-        let config = render_xray_outbound_config("xray-out", &settings).unwrap();
-        fs::write(&path, config).unwrap();
-        let output = std::process::Command::new(xray)
-            .args(["run", "-test", "-c", path.to_str().unwrap()])
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-
-    #[test]
-    fn xray_outbound_requires_a_gateway() {
-        let settings = OutboundXraySettings {
-            device: "sheedxtun0".into(),
-            outbound: json!({"protocol": "freedom"}),
-            ..OutboundXraySettings::default()
-        };
-        let error = render_xray_outbound_config("xray-out", &settings).unwrap_err();
-        assert!(error.to_string().contains("gateway"));
     }
 
     #[test]
@@ -4357,84 +3797,6 @@ mod tests {
         assert!(!dir.path().join("state/openvpn-ccd/bob").exists());
     }
 
-    #[test]
-    fn vless_inbound_writes_an_xray_config() {
-        let dir = tempdir().unwrap();
-        let mut projection = xray_projection(dir.path(), sheed_id::Id::from(7u128));
-        projection.apply_policy(&vless_policy(5)).unwrap();
-
-        let config = fs::read_to_string(dir.path().join("state/xray.json")).unwrap();
-        let value: serde_json::Value = serde_json::from_str(&config).unwrap();
-        assert_eq!(value["inbounds"][0]["protocol"], "dokodemo-door");
-        assert_eq!(value["inbounds"][1]["protocol"], "vless");
-        assert_eq!(value["inbounds"][1]["port"], 443);
-        assert_eq!(
-            value["inbounds"][1]["settings"]["clients"]
-                .as_array()
-                .unwrap()
-                .len(),
-            1
-        );
-        assert_eq!(
-            value["inbounds"][1]["settings"]["clients"][0]["id"],
-            "11111111-1111-1111-1111-111111111111"
-        );
-        assert_eq!(
-            value["inbounds"][1]["settings"]["clients"][0]["email"],
-            "sheed-1-1000000"
-        );
-
-        let state = read_last_good(&dir.path().join("state/desired-state.json"))
-            .unwrap()
-            .unwrap();
-        assert_eq!(state.inbound_generation, 5);
-        assert_eq!(state.inbounds[0].protocol, "vless");
-    }
-
-    #[test]
-    fn disabled_vless_inbound_keeps_the_listener_without_clients() {
-        let dir = tempdir().unwrap();
-        let mut projection = xray_projection(dir.path(), sheed_id::Id::from(7u128));
-        let mut policy = vless_policy(1);
-        policy.inbounds[0].enabled = false;
-        projection.apply_policy(&policy).unwrap();
-        let config = fs::read_to_string(dir.path().join("state/xray.json")).unwrap();
-        let value: serde_json::Value = serde_json::from_str(&config).unwrap();
-        assert_eq!(value["inbounds"][1]["port"], 443);
-        assert_eq!(value["inbounds"][1]["settings"]["clients"], json!([]));
-    }
-
-    #[test]
-    fn removing_the_vless_inbound_removes_the_xray_config() {
-        let dir = tempdir().unwrap();
-        let mut projection = xray_projection(dir.path(), sheed_id::Id::from(7u128));
-        projection.apply_policy(&vless_policy(1)).unwrap();
-        assert!(dir.path().join("state/xray.json").exists());
-
-        let mut policy = vless_policy(2);
-        policy.inbounds.clear();
-        policy.routes.clear();
-        projection.apply_policy(&policy).unwrap();
-        assert!(!dir.path().join("state/xray.json").exists());
-    }
-
-    #[test]
-    fn invalid_vless_credentials_are_rejected_without_replacing_the_config() {
-        let dir = tempdir().unwrap();
-        let mut projection = xray_projection(dir.path(), sheed_id::Id::from(7u128));
-        projection.apply_policy(&vless_policy(1)).unwrap();
-        let before = fs::read_to_string(dir.path().join("state/xray.json")).unwrap();
-
-        let mut policy = vless_policy(2);
-        policy.inbounds[0].users[0].credentials = json!({}).to_string();
-        let error = projection.apply_policy(&policy).unwrap_err();
-        assert!(error.to_string().contains("non-empty id"));
-        assert_eq!(
-            fs::read_to_string(dir.path().join("state/xray.json")).unwrap(),
-            before
-        );
-    }
-
     fn generate_key(program: &str, path: Option<&str>) -> Option<String> {
         let mut command = std::process::Command::new(program);
         if let Some(path) = path {
@@ -4823,102 +4185,6 @@ mod tests {
         assert!(
             !log.contains("Unknown config key") || !log.contains("user_marks"),
             "halfmt build does not support per-user marks: {log}"
-        );
-    }
-
-    #[test]
-    fn xray_accepts_generated_config_when_binary_is_available() {
-        let Ok(binary) = std::env::var("SHEED_TEST_XRAY") else {
-            return;
-        };
-        let dir = tempdir().unwrap();
-        let mut projection = xray_projection(dir.path(), sheed_id::Id::from(7u128));
-        let mut policy = vless_policy(1);
-        policy.inbounds[0].settings = json!({
-            "listen": "127.0.0.1",
-            "port": 18443,
-            "streamSettings": { "network": "tcp" }
-        })
-        .to_string();
-        projection.apply_policy(&policy).unwrap();
-        let output = std::process::Command::new(binary)
-            .args([
-                "run",
-                "-test",
-                "-c",
-                dir.path().join("state/xray.json").to_str().unwrap(),
-            ])
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "xray rejected generated config: {}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-
-    #[test]
-    fn xray_process_starts_and_serves_api_when_binary_is_available() {
-        let Ok(binary) = std::env::var("SHEED_TEST_XRAY") else {
-            return;
-        };
-        let dir = tempdir().unwrap();
-        let mut projection = Projection::with_paths(
-            sheed_id::Id::from(7u128),
-            vec![DataPlaneKind::Xray],
-            ProjectionPaths {
-                desired_state: dir.path().join("state/desired-state.json"),
-                wireguard_config: dir.path().join("state/wireguard.conf"),
-                amneziawg_config: dir.path().join("state/amneziawg.conf"),
-                openvpn_config: dir.path().join("state/openvpn.conf"),
-                openvpn_ccd: dir.path().join("state/openvpn-ccd"),
-                openvpn_auth: dir.path().join("state/openvpn-auth.json"),
-                l2tp_config: dir.path().join("state/l2tp.conf"),
-                l2tp_secrets: dir.path().join("state/l2tp-chap-secrets"),
-                swanctl_config: dir.path().join("state/swanctl.conf"),
-                strongswan_conf: dir.path().join("state/strongswan.conf"),
-                halfmt_config: dir.path().join("state/halfmt.toml"),
-                xray_config: dir.path().join("state/xray.json"),
-                xray_workdir: dir.path().to_path_buf(),
-            },
-            CoreCommands {
-                xray_api: "127.0.0.1:19085".into(),
-                xray_access_log: false,
-                xray_binary: binary.clone(),
-                xray_args: vec!["run".into(), "-c".into()],
-                openvpn_binary: "openvpn".into(),
-                openvpn_args: vec!["--config".into()],
-                l2tp_binary: "accel-pppd".into(),
-                l2tp_args: vec!["-c".into()],
-                l2tp_dictionary: String::new(),
-                strongswan_binary: "charon".into(),
-                swanctl_binary: "swanctl".into(),
-                halfmt_binary: "halfmt".into(),
-                halfmt_args: Vec::new(),
-            },
-            true,
-        )
-        .unwrap()
-        .unwrap();
-        let mut policy = vless_policy(1);
-        policy.inbounds[0].settings = json!({
-            "listen": "127.0.0.1",
-            "port": 18443,
-            "streamSettings": { "network": "tcp" }
-        })
-        .to_string();
-        projection.apply_policy(&policy).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(500));
-        let output = std::process::Command::new(&binary)
-            .args(["api", "lso", "--server=127.0.0.1:19085"])
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "xray API was not reachable: {}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
         );
     }
 

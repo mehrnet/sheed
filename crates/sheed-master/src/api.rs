@@ -1767,35 +1767,9 @@ async fn subscription_grant(
                 .into_response());
         }
         Some("links" | "base64") => {
-            let ids = match query.subscription {
-                Some(channel_id) => vec![channel_id],
-                None => channel_ids.clone(),
-            };
-            let mut links = Vec::new();
-            for channel_id in ids {
-                let access = if channel_id == grant.subscription_id {
-                    current_access.clone()
-                } else {
-                    state
-                        .store
-                        .subscription_access(channel_id)
-                        .await
-                        .map_err(|error| {
-                            ApiFailure::internal(format!("reading channel access: {error}"))
-                        })?
-                };
-                links.extend(subscription_links(&state, &access, &access.inbound_ids).await?);
-            }
-            if links.is_empty() {
-                return Err(ApiFailure::not_found(
-                    "this user has no link-compatible inbound",
-                ));
-            }
-            return Ok((
-                [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
-                crate::links::encode_subscription(&links),
-            )
-                .into_response());
+            return Err(ApiFailure::not_found(
+                "link subscriptions are not available yet",
+            ));
         }
         Some("openvpn") => {
             let profile = openvpn_profile(
@@ -1822,28 +1796,6 @@ async fn subscription_grant(
                 return Ok((
                     [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
                     config,
-                )
-                    .into_response());
-            }
-            let mut links = Vec::new();
-            for channel_id in &channel_ids {
-                let access = if *channel_id == grant.subscription_id {
-                    current_access.clone()
-                } else {
-                    state
-                        .store
-                        .subscription_access(*channel_id)
-                        .await
-                        .map_err(|error| {
-                            ApiFailure::internal(format!("reading channel access: {error}"))
-                        })?
-                };
-                links.extend(subscription_links(&state, &access, &access.inbound_ids).await?);
-            }
-            if !links.is_empty() {
-                return Ok((
-                    [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
-                    crate::links::encode_subscription(&links),
                 )
                     .into_response());
             }
@@ -1939,7 +1891,6 @@ async fn subscription_grant(
         "grant_id": grant.grant_id,
         "name": name,
         "subscription_url": canonical_url,
-        "links": format!("{canonical_url}?format=links"),
         "packages": packages,
     }))
     .into_response())
@@ -1954,46 +1905,6 @@ fn wants_html(headers: &HeaderMap) -> bool {
                 .split(',')
                 .any(|part| part.trim().to_ascii_lowercase().starts_with("text/html"))
         })
-}
-
-/// Links for every granted inbound and node that has an advertised address.
-/// `inbound_ids` scopes the result to one package or the whole subscription.
-async fn subscription_links(
-    state: &ApiState,
-    access: &sheed_store::SubscriptionAccess,
-    inbound_ids: &[String],
-) -> Result<Vec<String>, ApiFailure> {
-    let inbounds = state
-        .store
-        .list_inbounds()
-        .await
-        .map_err(|error| ApiFailure::internal(format!("reading inbounds: {error}")))?;
-    let nodes = state
-        .store
-        .list_nodes()
-        .await
-        .map_err(|error| ApiFailure::internal(format!("reading nodes: {error}")))?;
-    let mut links = Vec::new();
-    for inbound in inbounds.iter().filter(|inbound| {
-        inbound_ids.contains(&inbound.id) && access.inbound_ids.contains(&inbound.id)
-    }) {
-        for node_id in &inbound.nodes {
-            let Some(node) = nodes.iter().find(|node| node.id.to_string() == *node_id) else {
-                continue;
-            };
-            let Some(address) = node
-                .address
-                .as_deref()
-                .filter(|value| !value.trim().is_empty())
-            else {
-                continue;
-            };
-            if let Some(link) = crate::links::vless_link(inbound, access.subscription_id, address) {
-                links.push(link);
-            }
-        }
-    }
-    Ok(links)
 }
 
 /// Render an OpenVPN client profile with the panel CA and the client

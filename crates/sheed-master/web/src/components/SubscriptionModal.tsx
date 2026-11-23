@@ -678,16 +678,6 @@ export function SubscriptionModal(props: {
                       <button
                         class="icon-button"
                         onClick={() =>
-                          void copyText(`${subscriptionUrl()}?format=links`)
-                        }
-                        title={t("subscription.copyLinks")}
-                        aria-label={t("subscription.copyLinks")}
-                      >
-                        <Icon name="link" size={14} />
-                      </button>
-                      <button
-                        class="icon-button"
-                        onClick={() =>
                           void copyText(`${subscriptionUrl()}?format=wireguard`)
                         }
                         title={t("subscription.copyWireguard")}

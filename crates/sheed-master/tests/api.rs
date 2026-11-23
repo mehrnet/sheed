@@ -1801,101 +1801,6 @@ async fn inbounds_are_imported_assigned_and_deleted(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test(migrations = "../sheed-store/migrations")]
-async fn vless_inbounds_are_validated_and_roundtrip(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
-
-    let (status, value) = action(
-        &app,
-        &token,
-        "subscriptions.create_empty",
-        json!({"subscription_id": 1}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{value}");
-
-    let (status, value) = action(
-        &app,
-        &token,
-        "nodes.provision",
-        json!({
-            "node_id": NODE_ID,
-            "token": "node-secret",
-            "cert_fingerprint": "11".repeat(32)
-        }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{value}");
-
-    let (status, value) = action(
-        &app,
-        &token,
-        "inbounds.import",
-        json!({
-            "name": "vless-main",
-            "protocol": "vless",
-            "settings": {"port": 443, "streamSettings": {"network": "tcp", "security": "tls"}},
-            "node_ids": [NODE_ID],
-            "users": [{"subscription_id": 1, "credentials": {"flow": "xtls-rprx-vision"}}]
-        }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
-
-    let (status, value) = action(
-        &app,
-        &token,
-        "inbounds.import",
-        json!({
-            "name": "vless-main",
-            "protocol": "vless",
-            "settings": {"port": 443, "streamSettings": {"network": "tcp", "security": "tls"}},
-            "node_ids": [NODE_ID],
-            "users": [{
-                "subscription_id": 1,
-                "credentials": {
-                    "id": "11111111-1111-1111-1111-111111111111",
-                    "flow": "xtls-rprx-vision"
-                }
-            }]
-        }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{value}");
-    let inbound_id = value["inbound_id"].as_str().unwrap().to_owned();
-    assert_eq!(value["protocol"], "vless");
-
-    let (status, value) = action(
-        &app,
-        &token,
-        "inbounds.get",
-        json!({"inbound_id": inbound_id}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{value}");
-    assert_eq!(value["settings"]["port"], 443);
-    assert_eq!(
-        value["users"][0]["credentials"]["id"],
-        "11111111-1111-1111-1111-111111111111"
-    );
-
-    let (status, value) = action(
-        &app,
-        &token,
-        "inbounds.import",
-        json!({
-            "name": "vmess-main",
-            "protocol": "vmess",
-            "settings": {"port": 443},
-            "node_ids": [NODE_ID],
-            "users": []
-        }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
-}
-
-#[sqlx::test(migrations = "../sheed-store/migrations")]
 async fn outbounds_packages_and_routes_are_validated(pool: sqlx::PgPool) {
     let app = router(state(pool.clone()));
     let token = seed_owner(&pool).await;
@@ -2676,114 +2581,6 @@ async fn granting_a_package_provisions_inbound_credentials(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test(migrations = "../sheed-store/migrations")]
-async fn grant_subscription_url_serves_vless_links(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
-
-    let (status, created) = action(
-        &app,
-        &token,
-        "subscriptions.create_empty",
-        json!({ "subscription_id": 1 }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{created}");
-
-    let (status, node) = action(
-        &app,
-        &token,
-        "nodes.provision",
-        json!({
-            "node_id": NODE_ID,
-            "token": "node-secret",
-            "cert_fingerprint": "33".repeat(32)
-        }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{node}");
-    let (status, _) = action(
-        &app,
-        &token,
-        "nodes.set_address",
-        json!({ "node_id": NODE_ID, "address": "edge.test" }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-
-    let (status, inbound) = action(
-        &app,
-        &token,
-        "inbounds.import",
-        json!({
-            "name": "vless-eu",
-            "protocol": "vless",
-            "settings": {
-                "port": 443,
-                "streamSettings": {
-                    "network": "tcp",
-                    "security": "tls",
-                    "tlsSettings": { "serverName": "sni.test" }
-                }
-            },
-            "node_ids": [NODE_ID],
-            "users": [],
-            "enabled": true
-        }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{inbound}");
-    let inbound_id = inbound["inbound_id"].as_str().unwrap().to_owned();
-
-    let (status, package) = action(
-        &app,
-        &token,
-        "packages.import",
-        json!({
-            "name": "VLESS access",
-            "description": "",
-            "quota_gb": 0,
-            "duration_h": 0,
-            "device_limit": 0,
-            "burnable": false,
-            "inbound_ids": [inbound_id],
-            "outbound_ids": [],
-            "enabled": true
-        }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{package}");
-    let package_id = package["package_id"].as_str().unwrap().to_owned();
-
-    let (status, granted) = action(
-        &app,
-        &token,
-        "subscriptions.grant_package",
-        json!({ "subscription_id": 1, "package_id": package_id }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{granted}");
-    let url = granted["subscription_url"].as_str().unwrap();
-    let path = url.splitn(4, '/').nth(3).unwrap_or_default();
-    let path = format!("/{}?format=links", path.trim_start_matches('/'));
-
-    let response = app
-        .oneshot(request("GET", &path).body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let encoded = body_text(response).await;
-    let decoded = String::from_utf8(
-        base64::Engine::decode(&base64::engine::general_purpose::STANDARD, encoded.trim()).unwrap(),
-    )
-    .unwrap();
-    assert!(decoded.starts_with("vless://"), "{decoded}");
-    assert!(decoded.contains("@edge.test:443"), "{decoded}");
-    assert!(decoded.contains("security=tls"), "{decoded}");
-    assert!(decoded.contains("sni=sni.test"), "{decoded}");
-    assert!(decoded.ends_with("#vless-eu"), "{decoded}");
-}
-
-#[sqlx::test(migrations = "../sheed-store/migrations")]
 async fn openvpn_inbounds_get_panel_certificates_and_a_client_profile(pool: sqlx::PgPool) {
     let app = router(state(pool.clone()));
     let token = seed_owner(&pool).await;
@@ -3238,7 +3035,6 @@ async fn subscription_url_serves_a_page_and_json(pool: sqlx::PgPool) {
             .unwrap()
             .starts_with("/sub/")
     );
-    assert!(view["links"].as_str().unwrap().contains("format=links"));
     assert_eq!(
         view["packages"][0]["profiles"][0]["display_name"],
         "Germany · Frankfurt"
@@ -3369,34 +3165,6 @@ async fn subscription_urls_show_all_packages_and_share_the_canonical_url(pool: s
     assert_eq!(status, StatusCode::OK, "{economy_inbound}");
     let economy_inbound_id = economy_inbound["inbound_id"].as_str().unwrap().to_owned();
 
-    let (status, vless_inbound) = action(
-        &app,
-        &token,
-        "inbounds.import",
-        json!({
-            "name": "economy-vless",
-            "protocol": "vless",
-            "settings": {
-                "port": 443,
-                "streamSettings": {
-                    "network": "tcp",
-                    "security": "tls",
-                    "tlsSettings": { "serverName": "sni.test" }
-                }
-            },
-            "node_ids": [NODE_ID],
-            "users": [{
-                "subscription_id": 1,
-                "credentials": { "id": "11111111-1111-1111-1111-111111111111" },
-                "enabled": true
-            }],
-            "enabled": true
-        }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{vless_inbound}");
-    let vless_inbound_id = vless_inbound["inbound_id"].as_str().unwrap().to_owned();
-
     let (status, vip_inbound) = action(
         &app,
         &token,
@@ -3478,7 +3246,7 @@ async fn subscription_urls_show_all_packages_and_share_the_canonical_url(pool: s
             "duration_h": 720,
             "device_limit": 3,
             "burnable": false,
-            "inbound_ids": [economy_inbound_id.clone(), vless_inbound_id.clone()],
+            "inbound_ids": [economy_inbound_id.clone()],
             "outbound_ids": [economy_outbound_id.clone()],
             "enabled": true
         }),
@@ -3537,7 +3305,6 @@ async fn subscription_urls_show_all_packages_and_share_the_canonical_url(pool: s
 
     for (inbound_id, outbound_id) in [
         (economy_inbound_id.clone(), economy_outbound_id.clone()),
-        (vless_inbound_id.clone(), economy_outbound_id.clone()),
         (vip_inbound_id.clone(), vip_outbound_id.clone()),
     ] {
         let (status, _) = action(
@@ -3593,13 +3360,6 @@ async fn subscription_urls_show_all_packages_and_share_the_canonical_url(pool: s
             .unwrap()
             .contains(&vip_grant_id)
     );
-    assert!(
-        economy_view["links"]
-            .as_str()
-            .unwrap()
-            .contains(&economy_grant_id)
-    );
-
     let vip_path = vip_url
         .splitn(4, '/')
         .nth(3)
@@ -3622,7 +3382,6 @@ async fn subscription_urls_show_all_packages_and_share_the_canonical_url(pool: s
         vip_view["subscription_url"],
         economy_view["subscription_url"]
     );
-    assert_eq!(vip_view["links"], economy_view["links"]);
 
     assert_eq!(economy["total_bytes"].as_u64(), Some(5 * 1_073_741_824));
     assert_eq!(vip["total_bytes"].as_u64(), Some(50 * 1_073_741_824));
@@ -3647,20 +3406,6 @@ async fn subscription_urls_show_all_packages_and_share_the_canonical_url(pool: s
     assert!(vip_config.contains(&vip_inbound_id));
     assert!(vip_config.contains(&economy_grant_id));
     assert!(!vip_config.contains(&vip_grant_id));
-
-    let links_url = economy_view["links"].as_str().unwrap().to_owned();
-    let response = app
-        .oneshot(request("GET", &links_url).body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let encoded = body_text(response).await;
-    let decoded = String::from_utf8(
-        base64::Engine::decode(&base64::engine::general_purpose::STANDARD, encoded.trim()).unwrap(),
-    )
-    .unwrap();
-    assert!(decoded.contains("#economy-vless"), "{decoded}");
-    assert!(!decoded.contains("vip"), "{decoded}");
 }
 
 #[sqlx::test(migrations = "../sheed-store/migrations")]
@@ -4042,7 +3787,6 @@ async fn grants_of_the_same_package_brand_share_one_package_card(pool: sqlx::PgP
             .unwrap()
             .contains(&newer_grant_id)
     );
-    assert!(view["links"].as_str().unwrap().contains(&older_grant_id));
     let plans = package["grants"]
         .as_array()
         .unwrap()

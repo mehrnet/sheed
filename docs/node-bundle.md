@@ -12,7 +12,6 @@ connects to its panel; that is the only network dependency.
 
 | Core | Source | Status |
 |---|---|---|
-| `xray` | `mehrnet/static-builds` release, checksum verified | ready |
 | `openvpn` | `mehrnet/static-builds` release, checksum verified | ready |
 | `amneziawg-tools` | `mehrnet/static-builds` release, checksum verified | ready |
 | `wireguard-tools` | upstream source, Alpine/musl static build | ready |
@@ -48,7 +47,7 @@ dist/sheed-node-<version>-linux-<arch>.tar.gz
 ```
 
 `--core-dir DIR` uses prebuilt binaries instead of downloading/building. This
-is useful for an air-gapped build workstation. `--cores xray,openvpn` limits
+is useful for an air-gapped build workstation. `--cores openvpn,amneziawg-tools` limits
 the bundle.
 
 ## Offline install
@@ -60,7 +59,7 @@ sudo ./install.sh   --prefix /opt/sheed-node   --config /etc/sheed-node   --kind
 ```
 
 `--kind` controls the kernel-module preflight: `wireguard`, `amneziawg`,
-`openvpn`, `l2tp`, `ikev2`, `xray`, `mtproto`, or `none`.
+`openvpn`, `l2tp`, `ikev2`, `mtproto`, or `none`.
 
 If kernel packages are missing, `install.sh` tries the normal package manager.
 On failure it offers `mirror.sh` and a retry:

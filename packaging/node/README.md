@@ -8,7 +8,6 @@ packages or core binaries.
 ```text
 bin/sheed-node          node agent
 bin/sheed-openvpn-auth  OpenVPN username/password helper
-bin/xray                Xray core
 bin/openvpn             OpenVPN
 bin/wg, bin/wg-quick    WireGuard tools
 bin/awg, bin/awg-quick  AmneziaWG tools
@@ -71,6 +70,5 @@ sha256sum -c SHA256SUMS
   userspace fallback in this bundle.
 - AmneziaWG requires the out-of-tree `amneziawg` kernel module. There is no
   userspace fallback in this bundle.
-- Xray is started by sheed-node when `data_plane.apply = true`.
 - Kernel routing requires `CAP_NET_ADMIN` and the host `ip`/`nft` tools.
 - L2TP/IPsec cannot bundle kernel modules; those remain a host prerequisite.

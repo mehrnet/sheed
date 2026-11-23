@@ -22,8 +22,8 @@ certs = "certs"
 [data_plane]
 # none = control-only, wireguard = WireGuard, amneziawg = AmneziaWG,
 # openvpn = OpenVPN, l2tp = accel-ppp L2TP/L2TP-IPsec, ikev2 = strongSwan,
-# mtproto = halfmt MTProto, xray = VLESS inbounds. The portable bundle ships
-# every core binary; this value selects the local data-plane executor.
+# mtproto = halfmt MTProto. The portable bundle ships every core binary;
+# this value selects the local data-plane executor.
 kind = "wireguard"
 desired_state = "state/desired-state.json"
 wireguard_config = "state/wireguard.conf"
@@ -45,11 +45,8 @@ swanctl_binary = "swanctl"
 halfmt_config = "state/halfmt.toml"
 halfmt_binary = "halfmt"
 halfmt_args = []
-xray_config = "state/xray.json"
-xray_api = "127.0.0.1:10085"
-xray_binary = "xray"
-xray_args = ["run", "-c"]
-# WireGuard: wg-quick/wg. Xray: supervised process. Requires CAP_NET_ADMIN.
+# WireGuard: wg-quick/wg. OpenVPN/L2TP/MTProto: supervised processes.
+# Requires CAP_NET_ADMIN.
 apply = false
 # Install fwmark rules, outbound tables, blackhole routes, and nftables maps.
 kernel_routing = false

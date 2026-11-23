@@ -1,6 +1,6 @@
 //! Core process supervision.
 //!
-//! Long-running cores (OpenVPN, L2TP helpers, Xray, halfmt) are children of
+//! Long-running cores (OpenVPN, L2TP helpers, halfmt) are children of
 //! the node process. The supervisor starts them without a shell, appends their
 //! output to a bounded-by-rotation log file, and reaps them on shutdown.
 

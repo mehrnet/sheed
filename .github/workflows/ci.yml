@@ -73,14 +73,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y openvpn wireguard-tools unzip
-      - name: Download Xray
-        run: |
-          curl -fsSL -o xray.zip https://github.com/XTLS/Xray-core/releases/download/v26.10.21/Xray-linux-64.zip
-          unzip -q -o xray.zip -d xray-bin
-          chmod +x xray-bin/xray
       - name: Verify generated configs with real engines
         env:
-          SHEED_TEST_XRAY: ${{ github.workspace }}/xray-bin/xray
           SHEED_TEST_WG_QUICK: wg-quick
           SHEED_TEST_OPENVPN: openvpn
         run: cargo test -p sheed-node --lib

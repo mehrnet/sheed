@@ -5,7 +5,7 @@ for the node↔master control stream. Billing semantics remain in
 [`billing.md`](billing.md).
 
 The protocol carries only control and accounting data. It does not carry
-WireGuard/VLESS credentials or user traffic.
+WireGuard/OpenVPN credentials or user traffic.
 
 ---
 

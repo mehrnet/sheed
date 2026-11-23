@@ -1,7 +1,7 @@
 //! Soft multi-node accounting.
 //!
 //! We deliberately do not hand a subscription's balance to a single node:
-//! WireGuard on one node and VLESS on another must both work. Instead each
+//! WireGuard on one node and OpenVPN on another must both work. Instead each
 //! node keeps the master's latest remaining snapshot, subtracts every byte it
 //! has consumed that the master has not acknowledged yet, and throttles the
 //! subscription as that estimate falls.

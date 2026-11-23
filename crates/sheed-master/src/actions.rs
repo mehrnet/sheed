@@ -1551,7 +1551,6 @@ pub fn specs() -> Vec<ActionSpec> {
                     .choices([
                         ("wireguard", "WireGuard"),
                         ("amneziawg", "AmneziaWG"),
-                        ("vless", "VLESS"),
                         ("openvpn", "OpenVPN"),
                         ("l2tp", "L2TP"),
                         ("l2tp-ipsec", "L2TP/IPsec (Apple)"),
@@ -5354,14 +5353,13 @@ fn validate_inbound(
 ) -> Result<(), ActionError> {
     match protocol {
         "wireguard" | "amneziawg" => validate_wireguard(settings, users),
-        "vless" => validate_vless(settings, users),
         "openvpn" => validate_openvpn(settings, users),
         "mtproto" => validate_mtproto(settings, users),
         "l2tp" => validate_l2tp(settings, users),
         "l2tp-ipsec" => validate_l2tp_ipsec(settings, users),
         "ikev2" => validate_ikev2(settings, users),
         _ => Err(ActionError::bad_request(
-            "`protocol` must be wireguard, amneziawg, vless, openvpn, l2tp, l2tp-ipsec, ikev2, or mtproto",
+            "`protocol` must be wireguard, amneziawg, openvpn, l2tp, l2tp-ipsec, ikev2, or mtproto",
         )),
     }
 }
@@ -5715,63 +5713,6 @@ fn validate_mtproto(settings: &Value, users: &[InboundUserInput]) -> Result<(), 
                 ActionError::bad_request(format!("MTProto user {username} needs a 32-hex secret"))
             })?;
         let _ = secret;
-    }
-    Ok(())
-}
-
-fn validate_vless(settings: &Value, users: &[InboundUserInput]) -> Result<(), ActionError> {
-    if let Some(protocol) = settings.get("protocol")
-        && protocol.as_str() != Some("vless")
-    {
-        return Err(ActionError::bad_request(
-            "VLESS settings must use `protocol: \"vless\"`",
-        ));
-    }
-    if settings
-        .get("port")
-        .and_then(Value::as_u64)
-        .is_none_or(|port| !(1..=u16::MAX as u64).contains(&port))
-    {
-        return Err(ActionError::bad_request(
-            "VLESS settings need `port` between 1 and 65535",
-        ));
-    }
-    for field in ["settings", "streamSettings", "sniffing"] {
-        if settings.get(field).is_some_and(|value| !value.is_object()) {
-            return Err(ActionError::bad_request(format!(
-                "VLESS `{field}` must be a JSON object"
-            )));
-        }
-    }
-    let mut ids = std::collections::BTreeSet::new();
-    for user in users {
-        let id = user
-            .credentials
-            .get("id")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-            .ok_or_else(|| {
-                ActionError::bad_request(format!(
-                    "VLESS user {} needs a non-empty credentials.id",
-                    user.subscription_id
-                ))
-            })?;
-        if !ids.insert(id.to_owned()) {
-            return Err(ActionError::bad_request(format!(
-                "VLESS credentials repeat id {id}"
-            )));
-        }
-        if user
-            .credentials
-            .get("flow")
-            .is_some_and(|value| !value.is_string())
-        {
-            return Err(ActionError::bad_request(format!(
-                "VLESS user {} credentials.flow must be a string",
-                user.subscription_id
-            )));
-        }
     }
     Ok(())
 }

@@ -3,7 +3,7 @@
 //! The node has no panel API, no login, and no authoritative user store. It
 //! connects to the panel over mTLS, receives assignments/snapshots, and reports
 //! usage. The actual data-plane meter and throttle sink will be replaced by
-//! Xray/WireGuard adapters; the transport and session logic are already real.
+//! WireGuard/OpenVPN adapters; the transport and session logic are already real.
 
 use std::pin::Pin;
 use std::task::Poll;

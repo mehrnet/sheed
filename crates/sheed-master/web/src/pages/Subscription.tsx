@@ -81,8 +81,6 @@ function protocolLabel(protocol: string): string {
       return "AmneziaWG";
     case "openvpn":
       return "OpenVPN";
-    case "vless":
-      return "VLESS";
     case "l2tp":
       return "L2TP";
     case "mtproto":
@@ -498,9 +496,6 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
                   <button type="button" class="sub-action" onClick={copyUrl}>
                     <Icon name="copy" size={15} /> Copy sub URL
                   </button>
-                  <a class="sub-action" href={view().links}>
-                    <Icon name="link" size={15} /> v2rayNG links
-                  </a>
                   <button type="button" class="sub-action" onClick={openUrl}>
                     <Icon name="eye" size={15} /> QR
                   </button>

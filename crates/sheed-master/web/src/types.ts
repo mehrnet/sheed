@@ -565,6 +565,5 @@ export interface SubscriptionView {
   grant_id: string;
   name: string | null;
   subscription_url: string;
-  links: string;
   packages: SubscriptionPackageView[];
 }

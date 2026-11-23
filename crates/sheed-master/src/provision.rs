@@ -2,14 +2,14 @@
 //!
 //! When a package is granted, the subscription needs a user record in every
 //! inbound the package allows. The panel owns every record; this module
-//! generates the credentials it can derive (WireGuard keypairs and addresses,
-//! VLESS UUIDs). Protocols the panel cannot derive are still stored by the
-//! panel, with the values an admin enters through a panel action.
+//! generates the credentials it can derive (WireGuard keypairs and addresses).
+//! Protocols the panel cannot derive are still stored by the panel, with the
+//! values an admin enters through a panel action.
 
 use std::collections::BTreeSet;
 
 use base64::Engine;
-use base64::engine::general_purpose::{STANDARD as BASE64, URL_SAFE_NO_PAD};
+use base64::engine::general_purpose::STANDARD as BASE64;
 use curve25519_dalek::montgomery::MontgomeryPoint;
 use rand::RngCore;
 use rand::rngs::OsRng;
@@ -27,7 +27,6 @@ pub fn generate(
 ) -> Option<Value> {
     match protocol {
         "wireguard" | "amneziawg" => wireguard(settings, used, existing_private),
-        "vless" => Some(json!({ "id": uuid_v4() })),
         _ => None,
     }
 }
@@ -74,33 +73,6 @@ pub fn wireguard_public_key(private_key: &str) -> Option<String> {
     let bytes = BASE64.decode(private_key.trim()).ok()?;
     let secret: [u8; 32] = bytes.try_into().ok()?;
     Some(BASE64.encode(MontgomeryPoint::mul_base_clamped(secret).to_bytes()))
-}
-
-/// Derive the REALITY public key (`pbk`) from Xray's base64url private key.
-pub fn reality_public_key(private_key: &str) -> Option<String> {
-    let key = private_key.trim();
-    let bytes = URL_SAFE_NO_PAD
-        .decode(key)
-        .or_else(|_| BASE64.decode(key))
-        .ok()?;
-    let secret: [u8; 32] = bytes.try_into().ok()?;
-    Some(URL_SAFE_NO_PAD.encode(MontgomeryPoint::mul_base_clamped(secret).to_bytes()))
-}
-
-fn uuid_v4() -> String {
-    let mut bytes = [0u8; 16];
-    OsRng.fill_bytes(&mut bytes);
-    bytes[6] = (bytes[6] & 0x0f) | 0x40;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    let hex = hex::encode(bytes);
-    format!(
-        "{}-{}-{}-{}-{}",
-        &hex[0..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..32]
-    )
 }
 
 #[cfg(test)]
@@ -173,14 +145,6 @@ mod tests {
             .is_none()
         );
         assert!(generate("wireguard", &json!({}), &[], None).is_none());
-    }
-
-    #[test]
-    fn vless_gets_a_uuid() {
-        let credentials = generate("vless", &json!({}), &[], None).unwrap();
-        let id = credentials["id"].as_str().unwrap();
-        assert_eq!(id.len(), 36);
-        assert_eq!(id.as_bytes()[14], b'4');
     }
 
     #[test]

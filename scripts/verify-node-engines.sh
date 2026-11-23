@@ -3,7 +3,6 @@
 #
 # Usage:
 #   scripts/verify-node-engines.sh \
-#     --xray /opt/sheed-node/bin/xray \
 #     --wg-quick /usr/bin/wg-quick \
 #     --awg-quick /opt/sheed-node/bin/awg-quick \
 #     --openvpn /opt/sheed-node/bin/openvpn \
@@ -16,7 +15,6 @@ set -eu
 
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT=$(CDPATH= cd -- "$HERE/.." && pwd)
-SHEED_TEST_XRAY=${SHEED_TEST_XRAY:-}
 SHEED_TEST_WG_QUICK=${SHEED_TEST_WG_QUICK:-}
 SHEED_TEST_AWG_QUICK=${SHEED_TEST_AWG_QUICK:-}
 SHEED_TEST_OPENVPN=${SHEED_TEST_OPENVPN:-}
@@ -26,7 +24,6 @@ SHEED_TEST_ACCEL_CMD=${SHEED_TEST_ACCEL_CMD:-}
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --xray) SHEED_TEST_XRAY=$2; shift 2 ;;
         --wg-quick) SHEED_TEST_WG_QUICK=$2; shift 2 ;;
         --awg-quick) SHEED_TEST_AWG_QUICK=$2; shift 2 ;;
         --openvpn) SHEED_TEST_OPENVPN=$2; shift 2 ;;
@@ -41,7 +38,7 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-export SHEED_TEST_XRAY SHEED_TEST_WG_QUICK SHEED_TEST_AWG_QUICK
+export SHEED_TEST_WG_QUICK SHEED_TEST_AWG_QUICK
 export SHEED_TEST_OPENVPN SHEED_TEST_HALFMT
 export SHEED_TEST_ACCEL_PPPD SHEED_TEST_ACCEL_CMD
 

@@ -10,7 +10,7 @@ Principles:
 - All destination selection, multi-hop, blackholing, and quota enforcement happens in the kernel.
 - Per-user changes must be targeted. No global reload may be required to change one user's quota,
   credentials, or outbound.
-- Never use Xray routing/geoip/domain matching. Xray rules are allowed only to map a user to a mark.
+- Cores only authenticate users and apply a stable per-subscription mark; no core-side destination routing.
 - A subscription may only receive credentials for granted inbounds and may only route through
   granted outbounds.
 
@@ -105,15 +105,6 @@ that user's traffic; no other user's session, core process, or kernel rule is re
 - [x] Reuse WireGuard peer/mark logic.
 - [x] Tests for config rendering and apply commands.
 
-### Xray / VLESS
-- [x] Keep Xray as ingress-only; no geoip/domain routing.
-- [x] Generate one marked outbound per subscription route.
-- [x] Use the Xray API for hot user/outbound/rule changes; no full restarts for user changes.
-- [x] Pass through XHTTP/REALITY/TLS stream settings.
-- [x] Validate XHTTP-specific fields and add a UI preset.
-- [x] Map quota/secret changes to blackhole or user removal without touching other users.
-- [x] Spike: confirm the minimum Xray version and API surface for rules/outbounds/users.
-
 ### OpenVPN
 - [x] Generate server config, per-user auth database, and CCD assignment.
 - [x] Panel-side CA/client certificate issuance and client config generation.
@@ -142,7 +133,7 @@ that user's traffic; no other user's session, core process, or kernel rule is re
 - [x] Apply per-user `SO_MARK` in halfmt via `access.user_marks` (packaging patch).
 - [x] Map Telegram user/secret to subscription mark and blackhole.
 
-Acceptance: every core in `xray`, `wireguard`, `amneziawg`, `openvpn`, `l2tp`, `mtproto` can be assigned
+Acceptance: every core in `wireguard`, `amneziawg`, `openvpn`, `l2tp`, `mtproto` can be assigned
 an inbound, authenticate a subscription, mark its traffic, and be updated per-user without a global reload.
 
 ---
@@ -156,17 +147,13 @@ an inbound, authenticate a subscription, mark its traffic, and be updated per-us
 - [x] Add live 1s collector and node `NodeMetrics` message.
 - [x] Add master in-memory ring and WebSocket metrics stream.
 - [x] Add Postgres 1m/5m/1h rollups and retention.
-- [x] Add per-core request counters (Xray access log, opt-in).
 - [x] Add fleet metrics UI.
 - [x] Add core-specific health, session, and auth-failure collectors.
 - [x] Add offline backfill/deduplication protocol.
 
 ## Engine verification
 
-- [x] Validate generated Xray config with the real Xray binary.
-- [x] Start a real Xray process and verify its API.
-- [x] Run real Xray/WireGuard/OpenVPN engine checks in CI.
-- [x] Validate the Xray TUN outbound config with the real Xray binary.
+- [x] Run real WireGuard/OpenVPN engine checks in CI.
 - [x] Validate WireGuard config with `wg-quick strip`.
 - [x] Validate AmneziaWG config with `awg-quick strip`.
 - [x] Start OpenVPN with the generated config and a null TUN device.
@@ -179,7 +166,6 @@ an inbound, authenticate a subscription, mark its traffic, and be updated per-us
 
 - [x] Render and apply WireGuard/AmneziaWG outbound tunnels from policy.
 - [x] Add OpenVPN outbound client adapter.
-- [x] Add Xray outbound adapter (TUN inbound + Xray outbound process).
 - [x] Allow multiple inbound core kinds on one node (except l2tp+ikev2).
 
 ## Packaging and offline node bundles
@@ -189,7 +175,7 @@ an inbound, authenticate a subscription, mark its traffic, and be updated per-us
 - [x] Verify `mehrnet/static-builds` assets against their published checksums.
 - [x] Offline installer, systemd unit, config template, and bundle checksums.
 - [x] CI workflow for amd64/arm64 bundles and tagged release assets.
-- [x] Bundle xray, OpenVPN, WireGuard tools/daemon, AmneziaWG tools/daemon, and halfmt.
+- [x] Bundle OpenVPN, WireGuard tools/daemon, AmneziaWG tools/daemon, and halfmt.
 - [x] Pin source-built cores to exact commits instead of branches.
 - [x] Add a portable accel-ppp (raw L2TP) build and bundle entry.
 - [x] Add a portable strongSwan build for L2TP/IPsec and IKEv2.
@@ -199,13 +185,12 @@ an inbound, authenticate a subscription, mark its traffic, and be updated per-us
 ## Phase 5 — package and enforcement flows
 
 - [x] Package tiers: e.g. WireGuard-only B-tier outbounds vs full inbound set with one premium location.
-- [x] Generate per-subscription client configs/links only for granted inbounds (WireGuard profiles, VLESS links).
+- [x] Generate per-subscription client configs only for granted inbounds (WireGuard/AmneziaWG/OpenVPN).
 - [x] Enforce allowed outbound selection in the panel and on nodes.
 - [x] Quota exhaustion switches route marks to blackhole; no core restart.
 - [x] Per-package quota: usage from route rollups; an exhausted package blackholes only its own routes.
 - [x] Package grants: one activated package per subscription with its own id, quota instance, and subscription URL.
-- [x] Granting provisions WireGuard keypairs/addresses and VLESS UUIDs in the granted inbounds; revoking removes them when no grant remains.
-- [x] Credential rotation updates only the affected user (Xray API user diff).
+- [x] Granting provisions WireGuard/AmneziaWG keypairs and addresses in the granted inbounds; revoking removes them when no grant remains.
 - [x] Outbound location change updates only the affected route table/rule.
 - [x] Fail-closed behavior if policy application fails.
 - [x] Multi-user isolation tests covering quota, rotation, outbound switch, and core restart.
@@ -234,4 +219,4 @@ all enforcement paths fail closed.
 2. ~~Protocol v8 `NodePolicy` types and master replay.~~
 3. ~~Node executor skeleton + `KernelRouter` with marks, tables, and blackhole.~~
 4. WireGuard as the first core using source-IP marking.
-5. Xray hot-update adapter on top of the same contract.
+5. Shadowsocks and Hysteria 2 adapters on top of the same contract.

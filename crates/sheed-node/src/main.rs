@@ -263,9 +263,6 @@ fn print_config(instance: &NodeInstance, json: bool) -> Result<()> {
         "kernel_routing": instance.config.data_plane.kernel_routing,
         "desired_state": instance.desired_state_path().display().to_string(),
         "wireguard_config": instance.wireguard_config_path().display().to_string(),
-        "xray_config": instance.xray_config_path().display().to_string(),
-        "xray_api": instance.config.data_plane.xray_api.clone(),
-        "xray_binary": instance.config.data_plane.xray_binary.clone(),
     });
     if json {
         println!("{}", serde_json::to_string_pretty(&values)?);
@@ -315,9 +312,6 @@ fn print_config(instance: &NodeInstance, json: bool) -> Result<()> {
                 }
                 sheed_node::config::DataPlaneKind::Mtproto => {
                     println!("halfmt config: {}", instance.halfmt_config_path().display())
-                }
-                sheed_node::config::DataPlaneKind::Xray => {
-                    println!("xray config: {}", instance.xray_config_path().display())
                 }
                 sheed_node::config::DataPlaneKind::None => {}
             }

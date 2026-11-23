@@ -111,7 +111,6 @@ pub enum DataPlaneKind {
     L2tp,
     Ikev2,
     Mtproto,
-    Xray,
 }
 
 impl DataPlaneKind {
@@ -124,7 +123,6 @@ impl DataPlaneKind {
             Self::L2tp => "l2tp",
             Self::Ikev2 => "ikev2",
             Self::Mtproto => "mtproto",
-            Self::Xray => "xray",
         }
     }
 }
@@ -197,24 +195,14 @@ pub struct DataPlaneSection {
     pub halfmt_binary: String,
     /// Arguments before the generated config path.
     pub halfmt_args: Vec<String>,
-    /// Generated Xray config path.
-    pub xray_config: String,
-    /// Local Xray API endpoint used for hot updates.
-    pub xray_api: String,
-    /// Write an Xray access log and use it for per-core request counters.
-    pub xray_access_log: bool,
-    /// Xray binary used when `apply = true`.
-    pub xray_binary: String,
-    /// Arguments before the generated config path.
-    pub xray_args: Vec<String>,
     /// Deprecated: peer lists are panel-owned. Accepted so existing node
     /// configs keep parsing, but ignored.
     #[serde(default, skip_serializing, rename = "wireguard_peers")]
     #[allow(dead_code)]
     pub legacy_wireguard_peers: Option<String>,
     /// Apply the projected WireGuard config with `wg-quick`/`wg`. Disabled by
-    /// default so an unprivileged node stays control-only. Xray configs are
-    /// rendered for an external supervisor in this version.
+    /// default so an unprivileged node stays control-only. Other cores are
+    /// rendered for their supervisors.
     pub apply: bool,
     /// Install fwmark rules, outbound tables, blackhole routes, and the
     /// nftables source-IP map. Requires root or `CAP_NET_ADMIN`.
@@ -246,11 +234,6 @@ impl Default for DataPlaneSection {
             halfmt_config: "state/halfmt.toml".to_owned(),
             halfmt_binary: "halfmt".to_owned(),
             halfmt_args: Vec::new(),
-            xray_config: "state/xray.json".to_owned(),
-            xray_api: "127.0.0.1:10085".to_owned(),
-            xray_access_log: false,
-            xray_binary: "xray".to_owned(),
-            xray_args: vec!["run".to_owned(), "-c".to_owned()],
             legacy_wireguard_peers: None,
             apply: false,
             kernel_routing: false,
@@ -408,10 +391,6 @@ impl NodeInstance {
 
     pub fn halfmt_config_path(&self) -> PathBuf {
         self.path(&self.config.data_plane.halfmt_config)
-    }
-
-    pub fn xray_config_path(&self) -> PathBuf {
-        self.path(&self.config.data_plane.xray_config)
     }
 
     pub fn executor_status_path(&self) -> PathBuf {
@@ -649,32 +628,18 @@ kind = "amneziawg"
     }
 
     #[test]
-    fn xray_data_plane_uses_default_config_path() {
-        let config: Config = toml::from_str(
-            r#"
-[data_plane]
-kind = "xray"
-"#,
-        )
-        .unwrap();
-        assert_eq!(config.data_plane.kind, DataPlaneKind::Xray);
-        assert_eq!(config.data_plane.xray_config, "state/xray.json");
-        assert!(!config.data_plane.apply);
-    }
-
-    #[test]
     fn kinds_run_multiple_cores_and_drop_none() {
         let config: Config = toml::from_str(
             r#"
 [data_plane]
 kind = "wireguard"
-kinds = ["wireguard", "xray", "none", "xray"]
+kinds = ["wireguard", "openvpn", "none", "openvpn"]
 "#,
         )
         .unwrap();
         assert_eq!(
             config.data_plane.effective_kinds(),
-            vec![DataPlaneKind::Wireguard, DataPlaneKind::Xray]
+            vec![DataPlaneKind::Openvpn, DataPlaneKind::Wireguard]
         );
     }
 

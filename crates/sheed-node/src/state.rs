@@ -76,7 +76,6 @@ fn core_binary(kind: DataPlaneKind, instance: &NodeInstance) -> &str {
         DataPlaneKind::L2tp => &data_plane.l2tp_binary,
         DataPlaneKind::Ikev2 => &data_plane.strongswan_binary,
         DataPlaneKind::Mtproto => &data_plane.halfmt_binary,
-        DataPlaneKind::Xray => &data_plane.xray_binary,
     }
 }
 

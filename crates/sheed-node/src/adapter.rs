@@ -10,7 +10,6 @@ use sheed_control::{InboundSpec, OutboundSpec, PolicyRoute};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CoreKind {
-    Xray,
     WireGuard,
     AmneziaWg,
     OpenVpn,
@@ -21,7 +20,6 @@ pub enum CoreKind {
 impl CoreKind {
     pub fn from_protocol(protocol: &str) -> Option<Self> {
         match protocol {
-            "vless" | "xray" => Some(Self::Xray),
             "wireguard" => Some(Self::WireGuard),
             "amneziawg" => Some(Self::AmneziaWg),
             "openvpn" => Some(Self::OpenVpn),
@@ -33,7 +31,6 @@ impl CoreKind {
 
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Xray => "xray",
             Self::WireGuard => "wireguard",
             Self::AmneziaWg => "amneziawg",
             Self::OpenVpn => "openvpn",
@@ -48,7 +45,7 @@ impl CoreKind {
             Self::WireGuard | Self::AmneziaWg | Self::OpenVpn | Self::L2tp => {
                 MarkSupport::SourceAddress
             }
-            Self::Xray | Self::Mtproto => MarkSupport::Native,
+            Self::Mtproto => MarkSupport::Native,
         }
     }
 }
@@ -185,7 +182,6 @@ mod tests {
 
     #[test]
     fn protocol_names_map_to_cores() {
-        assert_eq!(CoreKind::from_protocol("vless"), Some(CoreKind::Xray));
         assert_eq!(
             CoreKind::from_protocol("amneziawg"),
             Some(CoreKind::AmneziaWg)
@@ -196,7 +192,6 @@ mod tests {
             CoreKind::WireGuard.mark_support(),
             MarkSupport::SourceAddress
         );
-        assert_eq!(CoreKind::Xray.mark_support(), MarkSupport::Native);
     }
 
     #[test]

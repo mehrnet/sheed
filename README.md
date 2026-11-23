@@ -72,9 +72,9 @@ the next decision boundary.
   master journal, and persists generation-tagged last-good desired state. The
   panel owns data-plane inbounds and per-subscription credentials, and pushes
   a generation-tagged desired inbound set to assigned nodes. The node renders
-  WireGuard configs and Xray/VLESS configs from panel inbounds. WireGuard is
-  applied with `wg-quick`/`wg`; Xray is supervised and hot-updated through its
-  local API. With kernel routing enabled,
+  WireGuard, AmneziaWG, OpenVPN, L2TP, and MTProto configs from panel inbounds.
+  Tunnel cores are applied with their native tools and supervised processes.
+  With kernel routing enabled,
   it installs targeted fwmark rules, outbound tables, blackhole routes, and
   tunnel source-IP maps. Sampling native counters and supervised core processes
   are the next node layer.
@@ -84,10 +84,10 @@ the next decision boundary.
   schedule/backup/system producers, node log forwarding, alert rule firings, a
   tamper-evident hash chain with `journal.verify`, JSONL/CSV export, retention
   with archival, and a Prometheus `/metrics` endpoint.
-* Certificate-enrollment UI, panel-to-panel grants, and the kernel/Xray meter
-  adapters are **not** in this repository yet. Panel-owned inbound storage,
-  WireGuard projection, Xray/VLESS config rendering, and optional WireGuard
-  in-place apply are implemented.
+* Certificate-enrollment UI and panel-to-panel grants are **not** in this
+  repository yet. Panel-owned inbound storage, WireGuard/AmneziaWG projection,
+  OpenVPN/L2TP/MTProto rendering, and optional WireGuard in-place apply are
+  implemented.
 
 The frozen semantics — token layout, `order_opts` v1, priority order, schedule
 rules, roaming rounding, and soft-accounting rules — are in

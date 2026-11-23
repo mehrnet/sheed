@@ -133,9 +133,6 @@ export function Inbounds(props: { manifest: Manifest; refresh: number }) {
           )}
         </Show>
         <Menu title={t("inbounds.templates")} icon="code">
-          <button class="menu-item" onClick={() => createFromPreset(xhttpPreset())}>
-            <Icon name="globe" size={15} /> {t("inbounds.presetXhttp")}
-          </button>
           <button class="menu-item" onClick={() => createFromPreset(wireguardPreset())}>
             <Icon name="shield" size={15} /> {t("inbounds.presetWireguard")}
           </button>
@@ -295,25 +292,6 @@ export function Inbounds(props: { manifest: Manifest; refresh: number }) {
   );
 }
 
-function xhttpPreset(): Record<string, unknown> {
-  return {
-    name: "vless-xhttp",
-    protocol: "vless",
-    settings: {
-      port: 443,
-      streamSettings: {
-        network: "xhttp",
-        security: "tls",
-        tlsSettings: { serverName: "example.com", alpn: ["h2", "http/1.1"] },
-        xhttpSettings: { path: "/xhttp", mode: "auto" },
-      },
-    },
-    node_ids: [],
-    users: [],
-    enabled: true,
-  };
-}
-
 function wireguardPreset(): Record<string, unknown> {
   return {
     name: "wireguard",
@@ -364,8 +342,6 @@ function protocolLabel(protocol: string): string {
   switch (protocol) {
     case "wireguard":
       return "WireGuard";
-    case "vless":
-      return "VLESS";
     case "openvpn":
       return "OpenVPN";
     case "l2tp":

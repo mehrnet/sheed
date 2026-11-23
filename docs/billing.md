@@ -25,7 +25,7 @@ In scope:
 
 Out of scope:
 
-* account/panel UI, databases, HTTP, WireGuard/VLESS plumbing;
+* account/panel UI, databases, HTTP, WireGuard/OpenVPN plumbing;
 * a product catalog or price list — the token *is* the package;
 * per-hour pricing, proration, refunds, currency conversion;
 * DST or more than one daily window per package;
@@ -286,7 +286,7 @@ rate. Throttling is deliberately hysteretic-free and stateless.
 
 ## 13. Soft multi-node accounting
 
-There is no strict lease. WireGuard on node A and VLESS on node B may both
+There is no strict lease. WireGuard on node A and OpenVPN on node B may both
 serve the same subscription. The master ledger is authoritative; nodes keep a
 soft estimate.
 

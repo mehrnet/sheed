@@ -271,7 +271,7 @@ Infrastructure identifiers (`node_id`) are machine-appointed ULIDs: 26-character
 | `nodes.sync` | `nodes.write` | `node_id` (ULID) | Queues a full assignment/snapshot replay for one node. |
 | `inbounds.list` | `nodes.read` | — | Panel-owned inbounds with protocol, enabled state, assigned nodes, and user counts. Safe. |
 | `inbounds.get` | `nodes.write` | `inbound_id` | One inbound with its settings, assigned nodes, and per-user credentials. Safe. |
-| `inbounds.import` | `nodes.write` | `inbound_id` (advanced), `name`, `protocol` (`wireguard`/`vless`/`openvpn`/`l2tp`/`mtproto`), `settings` (JSON), `node_ids` (JSON), `users` (JSON), `enabled` | Creates or fully replaces an inbound and its user credentials, then syncs assigned nodes. |
+| `inbounds.import` | `nodes.write` | `inbound_id` (advanced), `name`, `protocol` (`wireguard`/`amneziawg`/`openvpn`/`l2tp`/`mtproto`), `settings` (JSON), `node_ids` (JSON), `users` (JSON), `enabled` | Creates or fully replaces an inbound and its user credentials, then syncs assigned nodes. |
 | `inbounds.assign` | `nodes.write` | `inbound_id`, `node_ids` (JSON) | Replaces the nodes that receive the inbound. |
 | `inbounds.set_enabled` | `nodes.write` | `inbound_id`, `enabled` | Enables/disables the inbound on all assigned nodes without deleting credentials. |
 | `inbounds.delete` | `nodes.write` | `inbound_id` | Danger; removes the inbound and credentials from assigned nodes. |
@@ -730,8 +730,9 @@ returns a WireGuard profile instead:
 * `404` when the grant has no provisioned WireGuard/AmneziaWG inbound or no
   serving node has an address.
 
-`?format=links` (or `?format=base64`) returns the base64 list of `vless://`
-links that v2rayNG imports: one link per granted VLESS inbound and serving node.
+`?format=links` (or `?format=base64`) is reserved for the v2ray-style link
+subscription. It currently returns 404 until Shadowsocks/Hysteria 2 link
+generation is added.
 The link carries `encryption`, `security`, `type`, plus TLS (`sni`, `alpn`, `fp`),
 REALITY (`pbk`, `sni`, `sid`, `spx`), WebSocket (`path`, `host`), gRPC
 (`serviceName`), or XHTTP (`path`, `mode`) parameters from the inbound settings.
