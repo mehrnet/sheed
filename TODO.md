@@ -245,7 +245,9 @@ Phases:
 
 1. Group model: migration, store allocation, `NodePolicy.groups`, master
    expansion of default/per-inbound routes into `(inbound, outbound)` groups.
-2. WireGuard group listeners + `wg show dump` per-user metering + links.
-3. OpenVPN group listeners + status-file metering + links.
-4. Hysteria 2 group listeners + stats API + links.
-5. Shadowsocks group ports on top of the same table (its stats are done).
+2. ~~WireGuard group listeners + group-aware links.~~
+3. WireGuard per-user counters from `wg show dump` (kernel marks still cover
+   quotas today).
+4. OpenVPN group listeners + status-file metering + links.
+5. Hysteria 2 group listeners + stats API + links.
+6. Shadowsocks group processes on top of the same table (its stats are done).
