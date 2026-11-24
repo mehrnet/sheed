@@ -412,6 +412,29 @@ pub struct AssignedMark {
     pub fwmark: u64,
 }
 
+/// One shared listener for a `(node, inbound, outbound)` egress group.
+#[derive(Debug, Clone)]
+pub struct ListenerGroupRecord {
+    pub node_id: String,
+    pub inbound_id: String,
+    pub outbound_id: String,
+    pub port: u16,
+    /// Server address for tunnel protocols; empty for process-global cores.
+    pub address: String,
+}
+
+/// A group the master wants to exist. The store allocates the final port and
+/// address from the inbound template.
+#[derive(Debug, Clone)]
+pub struct ListenerGroupInput {
+    pub inbound_id: String,
+    pub outbound_id: String,
+    /// First port to try for this group.
+    pub base_port: u16,
+    /// Tunnel server address template (for example `10.66.0.1/24`).
+    pub base_address: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct SubscriptionAccess {
     pub subscription_id: u64,
@@ -2196,6 +2219,132 @@ impl PgStore {
                 })
             })
             .collect()
+    }
+
+    /// Shared listener groups for a node.
+    pub async fn listener_groups_for_node(
+        &self,
+        node_id: Id,
+    ) -> Result<Vec<ListenerGroupRecord>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT node_id, inbound_id, outbound_id, port, address
+             FROM inbound_listener_groups
+             WHERE node_id = $1
+             ORDER BY inbound_id, outbound_id",
+        )
+        .bind(node_id.to_string())
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                Ok(ListenerGroupRecord {
+                    node_id: row.try_get("node_id")?,
+                    inbound_id: row.try_get("inbound_id")?,
+                    outbound_id: row.try_get("outbound_id")?,
+                    port: u16::try_from(row.try_get::<i32, _>("port")?)
+                        .map_err(|_| StoreError::Corrupt("listener group port out of range"))?,
+                    address: row.try_get("address")?,
+                })
+            })
+            .collect()
+    }
+
+    /// Allocate any missing listener groups, then return the node's groups.
+    ///
+    /// Ports start at the inbound template's port and the first free port is
+    /// used. Tunnel addresses increment the third octet of the template so two
+    /// groups on one node never share a subnet.
+    pub async fn ensure_listener_groups(
+        &self,
+        node_id: Id,
+        groups: &[ListenerGroupInput],
+        now: u64,
+    ) -> Result<Vec<ListenerGroupRecord>, StoreError> {
+        let node = node_id.to_string();
+        for group in groups {
+            let existing: Option<(i32,)> = sqlx::query_as(
+                "SELECT port FROM inbound_listener_groups
+                 WHERE node_id = $1 AND inbound_id = $2 AND outbound_id = $3",
+            )
+            .bind(&node)
+            .bind(&group.inbound_id)
+            .bind(&group.outbound_id)
+            .fetch_optional(&self.pool)
+            .await?;
+            if existing.is_some() {
+                continue;
+            }
+            let port = self.allocate_listener_port(&node, group.base_port).await?;
+            let address = match group.base_address.as_deref() {
+                Some(base) => self.allocate_listener_address(&node, base).await?,
+                None => String::new(),
+            };
+            sqlx::query(
+                "INSERT INTO inbound_listener_groups
+                 (node_id, inbound_id, outbound_id, port, address, created_at)
+                 VALUES ($1, $2, $3, $4, $5, $6)
+                 ON CONFLICT (node_id, inbound_id, outbound_id) DO NOTHING",
+            )
+            .bind(&node)
+            .bind(&group.inbound_id)
+            .bind(&group.outbound_id)
+            .bind(i32::from(port))
+            .bind(&address)
+            .bind(i64::try_from(now).unwrap_or(i64::MAX))
+            .execute(&self.pool)
+            .await?;
+        }
+        self.listener_groups_for_node(node_id).await
+    }
+
+    async fn allocate_listener_port(&self, node: &str, base: u16) -> Result<u16, StoreError> {
+        let start = base.max(1024);
+        for port in start..=u16::MAX {
+            let taken: Option<(i32,)> = sqlx::query_as(
+                "SELECT 1 FROM inbound_listener_groups WHERE node_id = $1 AND port = $2",
+            )
+            .bind(node)
+            .bind(i32::from(port))
+            .fetch_optional(&self.pool)
+            .await?;
+            if taken.is_none() {
+                return Ok(port);
+            }
+        }
+        Err(StoreError::Conflict("no free listener port"))
+    }
+
+    async fn allocate_listener_address(
+        &self,
+        node: &str,
+        base: &str,
+    ) -> Result<String, StoreError> {
+        let (address, prefix) = base.split_once('/').unwrap_or((base, "24"));
+        let address: std::net::Ipv4Addr = address
+            .parse()
+            .map_err(|_| StoreError::Corrupt("listener group base address is not IPv4"))?;
+        let octets = address.octets();
+        for offset in 0..=255u16 {
+            let third = u16::from(octets[2]) + offset;
+            if third > 255 {
+                break;
+            }
+            let candidate = format!(
+                "{}.{}.{}.{}/{}",
+                octets[0], octets[1], third, octets[3], prefix
+            );
+            let taken: Option<(i32,)> = sqlx::query_as(
+                "SELECT 1 FROM inbound_listener_groups WHERE node_id = $1 AND address = $2",
+            )
+            .bind(node)
+            .bind(&candidate)
+            .fetch_optional(&self.pool)
+            .await?;
+            if taken.is_none() {
+                return Ok(candidate);
+            }
+        }
+        Err(StoreError::Conflict("no free listener subnet"))
     }
 
     /// Bytes attributed to each route mark on a node, from uploaded rollups.

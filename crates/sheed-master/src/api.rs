@@ -2153,17 +2153,44 @@ async fn wireguard_config(
         let Some(allowed) = user.credentials.get("allowed_ips").and_then(Value::as_str) else {
             continue;
         };
-        let Some(address) = inbound.nodes.iter().find_map(|node_id| {
+        let Some((node_id, address)) = inbound.nodes.iter().find_map(|node_id| {
             if node_filter.is_some_and(|filter| filter != node_id.as_str()) {
                 return None;
             }
             nodes
                 .iter()
                 .find(|node| node.id.to_string() == *node_id)
-                .and_then(|node| node.address.clone())
-                .filter(|address| !address.trim().is_empty())
+                .and_then(|node| {
+                    node.address
+                        .clone()
+                        .filter(|address| !address.trim().is_empty())
+                        .map(|address| (node.id, address))
+                })
         }) else {
             continue;
+        };
+        let outbound = route_outbound(access, &inbound.id);
+        let groups = state
+            .store
+            .listener_groups_for_node(node_id)
+            .await
+            .map_err(|error| ApiFailure::internal(format!("reading listener groups: {error}")))?;
+        let group = groups.iter().find(|group| {
+            group.inbound_id == inbound.id && Some(group.outbound_id.as_str()) == outbound
+        });
+        let port = group.map(|group| u64::from(group.port)).unwrap_or(port);
+        let client_address = match group
+            .and_then(|group| (!group.address.trim().is_empty()).then_some(group.address.as_str()))
+        {
+            Some(group_address) => crate::links::remap_allowed_ips(
+                allowed,
+                interface
+                    .and_then(|interface| interface.get("address"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
+                group_address,
+            ),
+            None => allowed.to_owned(),
         };
         let endpoint = format!("{address}:{port}");
         // AmneziaWG clients need the same obfuscation parameters as the server.
@@ -2197,7 +2224,7 @@ async fn wireguard_config(
             .and_then(Value::as_u64)
             .unwrap_or(1280);
         return Ok(format!(
-            "[Interface]\nPrivateKey = {client_private}\nAddress = {allowed}\nMTU = {mtu}\nDNS = 1.1.1.1\n{extra}\n[Peer]\nPublicKey = {server_public}\nEndpoint = {endpoint}\nAllowedIPs = 0.0.0.0/0, ::/0\nPersistentKeepalive = 25\n"
+            "[Interface]\nPrivateKey = {client_private}\nAddress = {client_address}\nMTU = {mtu}\nDNS = 1.1.1.1\n{extra}\n[Peer]\nPublicKey = {server_public}\nEndpoint = {endpoint}\nAllowedIPs = 0.0.0.0/0, ::/0\nPersistentKeepalive = 25\n"
         ));
     }
     Err(ApiFailure::not_found(
@@ -2251,19 +2278,62 @@ async fn subscription_links(
                 Some(name) if !name.is_empty() => format!("{} · {name}", inbound.name),
                 _ => inbound.name.clone(),
             };
-            if let Some(link) =
-                crate::links::wireguard_link(inbound, access.subscription_id, &address, &remark)
-            {
+            let outbound = route_outbound(access, &inbound.id);
+            let groups = state
+                .store
+                .listener_groups_for_node(node.id)
+                .await
+                .map_err(|error| {
+                    ApiFailure::internal(format!("reading listener groups: {error}"))
+                })?;
+            let endpoint = groups
+                .iter()
+                .find(|group| {
+                    group.inbound_id == inbound.id && Some(group.outbound_id.as_str()) == outbound
+                })
+                .map(|group| crate::links::GroupEndpoint {
+                    port: group.port,
+                    address: (!group.address.trim().is_empty()).then_some(group.address.as_str()),
+                });
+            if let Some(link) = crate::links::wireguard_link_with_group(
+                inbound,
+                access.subscription_id,
+                &address,
+                &remark,
+                endpoint,
+            ) {
                 links.push(link);
             }
-            if let Some(link) =
-                crate::links::shadowsocks_link(inbound, access.subscription_id, &address, &remark)
-            {
+            if let Some(link) = crate::links::shadowsocks_link_with_group(
+                inbound,
+                access.subscription_id,
+                &address,
+                &remark,
+                endpoint,
+            ) {
                 links.push(link);
             }
         }
     }
     Ok(links)
+}
+
+/// Effective outbound for a subscription on one inbound.
+fn route_outbound<'a>(
+    access: &'a sheed_store::SubscriptionAccess,
+    inbound_id: &str,
+) -> Option<&'a str> {
+    access
+        .routes
+        .iter()
+        .find(|route| route.inbound_id.as_deref() == Some(inbound_id))
+        .or_else(|| {
+            access
+                .routes
+                .iter()
+                .find(|route| route.inbound_id.is_none())
+        })
+        .map(|route| route.outbound_id.as_str())
 }
 
 /// Constant-time comparison for the subscription token.

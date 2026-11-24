@@ -259,6 +259,19 @@ pub struct NodePolicy {
     pub inbounds: Vec<InboundSpec>,
     pub outbounds: Vec<OutboundSpec>,
     pub routes: Vec<PolicyRoute>,
+    /// Shared listener groups, keyed by `(inbound, outbound)`.
+    #[serde(default)]
+    pub groups: Vec<ListenerGroup>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListenerGroup {
+    pub inbound_id: String,
+    pub outbound_id: String,
+    pub port: u16,
+    /// Server address for tunnel protocols; empty for process-global cores.
+    #[serde(default)]
+    pub address: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -755,6 +768,8 @@ mod tests {
             inbounds: vec![],
             outbounds: vec![],
             routes: vec![],
+
+            groups: Vec::new(),
         };
         assert_eq!(policy_checksum(&policy), policy_checksum(&policy.clone()));
         let mut changed = policy.clone();
@@ -866,6 +881,8 @@ mod tests {
                     outbound_id: "outbound-1".into(),
                     blackhole: false,
                 }],
+
+                groups: Vec::new(),
             })),
             Message::NodeMetrics(Box::new(NodeMetrics {
                 node_id: sheed_id::Id::from(7u128),

@@ -36,15 +36,15 @@ use muv::MasterKey;
 use sheed_billing::{BillingError, Package, Subscription};
 use sheed_control::{
     Assign, ConnectionId, ErrorCode, ErrorMessage, HeartbeatAck, Hello, InboundSpec, InboundUser,
-    MAX_METRICS_BATCH, MAX_REPORTS_PER_MESSAGE, MAX_STRING_BYTES, MasterConfig, Message,
-    MetricsAck, MetricsBatch, NodeId, NodeMetrics, NodePolicy, NodeStateReport, OutboundSpec,
-    PROTOCOL_VERSION, PolicyRoute, Report, Resync, SessionEpoch, Snapshot, SubscriptionId,
-    Unassign, UnassignReason, Welcome,
+    ListenerGroup, MAX_METRICS_BATCH, MAX_REPORTS_PER_MESSAGE, MAX_STRING_BYTES, MasterConfig,
+    Message, MetricsAck, MetricsBatch, NodeId, NodeMetrics, NodePolicy, NodeStateReport,
+    OutboundSpec, PROTOCOL_VERSION, PolicyRoute, Report, Resync, SessionEpoch, Snapshot,
+    SubscriptionId, Unassign, UnassignReason, Welcome,
 };
 use sheed_store::{
-    ASSIGNMENTS_CHANNEL, JournalAppend, MetricRollupRow, NODE_SYNC_CHANNEL, PersistedSubscription,
-    PgStore, RedeemResult, RedeemTarget, ReportApply, ReportUpdate, RequestContext,
-    SUBSCRIPTION_CHANNEL, StoreError,
+    ASSIGNMENTS_CHANNEL, JournalAppend, ListenerGroupInput, MetricRollupRow, NODE_SYNC_CHANNEL,
+    PersistedSubscription, PgStore, RedeemResult, RedeemTarget, ReportApply, ReportUpdate,
+    RequestContext, SUBSCRIPTION_CHANNEL, StoreError,
 };
 
 const TICK_BATCH: usize = 1024;
@@ -1018,7 +1018,7 @@ impl MasterService {
             .chain(outbound_records.iter().map(|outbound| outbound.generation))
             .max()
             .unwrap_or(0);
-        let inbounds = inbound_records
+        let inbounds: Vec<InboundSpec> = inbound_records
             .into_iter()
             .map(|inbound| InboundSpec {
                 id: inbound.id,
@@ -1119,6 +1119,63 @@ impl MasterService {
                 }
             }));
         }
+        // One shared listener per (inbound, outbound) egress group. The panel
+        // allocates stable ports and tunnel subnets so links and listeners
+        // agree across reconnects.
+        let mut group_inputs: BTreeMap<(String, String), ListenerGroupInput> = BTreeMap::new();
+        for inbound in &inbounds {
+            if !inbound.enabled {
+                continue;
+            }
+            let Some(base_port) = listener_base_port(inbound) else {
+                continue;
+            };
+            let base_address = listener_base_address(inbound);
+            for user in inbound.users.iter().filter(|user| user.enabled) {
+                let route = routes
+                    .iter()
+                    .find(|route| {
+                        route.subscription_id == user.subscription_id
+                            && route.inbound_id.as_deref() == Some(inbound.id.as_str())
+                    })
+                    .or_else(|| {
+                        routes.iter().find(|route| {
+                            route.subscription_id == user.subscription_id
+                                && route.inbound_id.is_none()
+                        })
+                    });
+                let Some(route) = route else {
+                    continue;
+                };
+                if route.blackhole {
+                    continue;
+                }
+                group_inputs
+                    .entry((inbound.id.clone(), route.outbound_id.clone()))
+                    .or_insert_with(|| ListenerGroupInput {
+                        inbound_id: inbound.id.clone(),
+                        outbound_id: route.outbound_id.clone(),
+                        base_port,
+                        base_address: base_address.clone(),
+                    });
+            }
+        }
+        let groups = self
+            .store
+            .ensure_listener_groups(
+                node_id,
+                &group_inputs.into_values().collect::<Vec<_>>(),
+                self.now(),
+            )
+            .await?
+            .into_iter()
+            .map(|group| ListenerGroup {
+                inbound_id: group.inbound_id,
+                outbound_id: group.outbound_id,
+                port: group.port,
+                address: group.address,
+            })
+            .collect();
         let policy = NodePolicy {
             node_id,
             epoch,
@@ -1126,6 +1183,7 @@ impl MasterService {
             inbounds,
             outbounds,
             routes,
+            groups,
         };
         self.live.expect_policy(
             node_id,
@@ -1343,6 +1401,32 @@ impl MasterService {
             self.policy_message(node_id, session.epoch).await?,
         ));
         Ok(out)
+    }
+}
+
+/// First port to try for a shared listener group.
+fn listener_base_port(inbound: &InboundSpec) -> Option<u16> {
+    let settings: serde_json::Value = serde_json::from_str(&inbound.settings).ok()?;
+    // Only protocols whose node renderer understands groups are enabled here.
+    // Shadowsocks, OpenVPN, and Hysteria 2 join once their per-group listeners
+    // land.
+    let port = match inbound.protocol.as_str() {
+        "wireguard" => settings.get("interface")?.get("listen_port")?.as_u64()?,
+        _ => return None,
+    };
+    u16::try_from(port).ok()
+}
+
+/// Tunnel subnet template for a shared listener group.
+fn listener_base_address(inbound: &InboundSpec) -> Option<String> {
+    let settings: serde_json::Value = serde_json::from_str(&inbound.settings).ok()?;
+    match inbound.protocol.as_str() {
+        "wireguard" => settings
+            .get("interface")?
+            .get("address")?
+            .as_str()
+            .map(str::to_owned),
+        _ => None,
     }
 }
 

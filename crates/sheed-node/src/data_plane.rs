@@ -252,6 +252,8 @@ pub struct Projection {
     last_good: Option<DesiredState>,
     applier: Option<WireGuardApplier>,
     last_wireguard_config: Option<String>,
+    wireguard_groups: BTreeMap<String, WireGuardGroup>,
+    groups: Vec<sheed_control::ListenerGroup>,
     amneziawg_applier: Option<WireGuardApplier>,
     last_amneziawg_config: Option<String>,
     openvpn_process: Option<ProcessSupervisor>,
@@ -292,6 +294,12 @@ struct OpenVpnOutbound {
     path: PathBuf,
     auth_path: Option<PathBuf>,
     process: Option<ProcessSupervisor>,
+}
+
+struct WireGuardGroup {
+    path: PathBuf,
+    applier: Option<WireGuardApplier>,
+    last_config: Option<String>,
 }
 
 struct DesiredOpenVpn {
@@ -581,6 +589,8 @@ impl Projection {
             last_good,
             applier,
             last_wireguard_config: None,
+            wireguard_groups: BTreeMap::new(),
+            groups: Vec::new(),
             amneziawg_applier,
             last_amneziawg_config: None,
             openvpn_process,
@@ -892,6 +902,7 @@ impl Projection {
         });
         self.routes = policy.routes.clone();
         self.outbounds = policy.outbounds.clone();
+        self.groups = policy.groups.clone();
         self.write()?;
         self.refresh_outbounds()
     }
@@ -1187,20 +1198,29 @@ impl Projection {
         let inbound = set
             .inbounds
             .iter()
-            .find(|inbound| inbound.protocol == "wireguard");
+            .find(|inbound| inbound.protocol == "wireguard")
+            .cloned();
         let Some(inbound) = inbound else {
-            if self.wireguard_config_path.exists() {
-                if let Some(applier) = &mut self.applier {
-                    applier.down(&self.wireguard_config_path)?;
-                }
-                fs::remove_file(&self.wireguard_config_path).with_context(|| {
-                    format!("removing {}", self.wireguard_config_path.display())
-                })?;
-            }
-            self.last_wireguard_config = None;
+            self.stop_wireguard()?;
             return Ok(());
         };
-        let config = render_wireguard_config(&self.node_id, inbound, false)?;
+        let has_groups = self
+            .groups
+            .iter()
+            .any(|group| group.inbound_id == inbound.id);
+        if has_groups {
+            return self.refresh_wireguard_groups(&inbound);
+        }
+        // Legacy single listener: the panel did not send egress groups.
+        if self.wireguard_config_path.exists() {
+            if let Some(applier) = &mut self.applier {
+                applier.down(&self.wireguard_config_path)?;
+            }
+            fs::remove_file(&self.wireguard_config_path)
+                .with_context(|| format!("removing {}", self.wireguard_config_path.display()))?;
+        }
+        self.last_wireguard_config = None;
+        let config = render_wireguard_config(&self.node_id, &inbound, false)?;
         if self.last_wireguard_config.as_deref() != Some(config.as_str()) {
             let previous = self.last_wireguard_config.clone();
             write_atomic(&self.wireguard_config_path, config.as_bytes(), true)?;
@@ -1216,6 +1236,127 @@ impl Projection {
             }
             self.last_wireguard_config = Some(config);
         }
+        Ok(())
+    }
+
+    fn stop_wireguard(&mut self) -> Result<()> {
+        if self.wireguard_config_path.exists() {
+            if let Some(applier) = &mut self.applier {
+                applier.down(&self.wireguard_config_path)?;
+            }
+            fs::remove_file(&self.wireguard_config_path)
+                .with_context(|| format!("removing {}", self.wireguard_config_path.display()))?;
+        }
+        self.last_wireguard_config = None;
+        for (_, mut group) in std::mem::take(&mut self.wireguard_groups) {
+            if let Some(applier) = &mut group.applier {
+                let _ = applier.down(&group.path);
+            }
+            let _ = fs::remove_file(&group.path);
+        }
+        Ok(())
+    }
+
+    /// One WireGuard interface per `(inbound, outbound)` egress group.
+    fn refresh_wireguard_groups(&mut self, inbound: &InboundSpec) -> Result<()> {
+        // The legacy single-interface config is replaced by group interfaces.
+        if self.wireguard_config_path.exists() {
+            if let Some(applier) = &mut self.applier {
+                let _ = applier.down(&self.wireguard_config_path);
+            }
+            let _ = fs::remove_file(&self.wireguard_config_path);
+            self.last_wireguard_config = None;
+        }
+        let groups: Vec<_> = self
+            .groups
+            .iter()
+            .filter(|group| group.inbound_id == inbound.id)
+            .cloned()
+            .collect();
+        let mut next = BTreeMap::new();
+        for group in groups {
+            let users: Vec<&sheed_control::InboundUser> = inbound
+                .users
+                .iter()
+                .filter(|user| {
+                    if !user.enabled {
+                        return false;
+                    }
+                    let route = self
+                        .routes
+                        .iter()
+                        .find(|route| {
+                            route.subscription_id == user.subscription_id
+                                && route.inbound_id.as_deref() == Some(inbound.id.as_str())
+                        })
+                        .or_else(|| {
+                            self.routes.iter().find(|route| {
+                                route.subscription_id == user.subscription_id
+                                    && route.inbound_id.is_none()
+                            })
+                        });
+                    route.is_some_and(|route| {
+                        !route.blackhole && route.outbound_id == group.outbound_id
+                    })
+                })
+                .collect();
+            if users.is_empty() {
+                continue;
+            }
+            let key = format!("{}\u{0}{}", group.inbound_id, group.outbound_id);
+            let path = self
+                .wireguard_config_path
+                .with_file_name(format!("sheedwg{}.conf", group.port));
+            let config =
+                render_wireguard_config_for(&self.node_id, inbound, false, Some(&group), &users)?;
+            let mut entry = match self.wireguard_groups.remove(&key) {
+                Some(entry) if entry.path == path => entry,
+                Some(mut entry) => {
+                    if let Some(applier) = &mut entry.applier {
+                        let _ = applier.down(&entry.path);
+                    }
+                    let _ = fs::remove_file(&entry.path);
+                    WireGuardGroup {
+                        path: path.clone(),
+                        applier: if self.apply {
+                            Some(WireGuardApplier::for_config(&path)?)
+                        } else {
+                            None
+                        },
+                        last_config: None,
+                    }
+                }
+                None => WireGuardGroup {
+                    path: path.clone(),
+                    applier: if self.apply {
+                        Some(WireGuardApplier::for_config(&path)?)
+                    } else {
+                        None
+                    },
+                    last_config: None,
+                },
+            };
+            if entry.last_config.as_deref() != Some(config.as_str()) {
+                let previous = entry.last_config.clone();
+                write_atomic(&entry.path, config.as_bytes(), true)?;
+                if let Some(applier) = &mut entry.applier {
+                    applier
+                        .sync(&entry.path, previous.as_deref(), &config)
+                        .with_context(|| {
+                            format!("applying WireGuard group config {}", entry.path.display())
+                        })?;
+                }
+                entry.last_config = Some(config);
+            }
+            next.insert(key, entry);
+        }
+        for (_, mut entry) in std::mem::take(&mut self.wireguard_groups) {
+            if let Some(applier) = &mut entry.applier {
+                let _ = applier.down(&entry.path);
+            }
+            let _ = fs::remove_file(&entry.path);
+        }
+        self.wireguard_groups = next;
         Ok(())
     }
 
@@ -1698,6 +1839,17 @@ fn render_outbound_tunnel_config(
 }
 
 fn render_wireguard_config(node_id: &str, inbound: &InboundSpec, amnezia: bool) -> Result<String> {
+    let users: Vec<&sheed_control::InboundUser> = inbound.users.iter().collect();
+    render_wireguard_config_for(node_id, inbound, amnezia, None, &users)
+}
+
+fn render_wireguard_config_for(
+    node_id: &str,
+    inbound: &InboundSpec,
+    amnezia: bool,
+    group: Option<&sheed_control::ListenerGroup>,
+    users: &[&sheed_control::InboundUser],
+) -> Result<String> {
     let settings: WireGuardSettings = serde_json::from_str(&inbound.settings)
         .with_context(|| format!("parsing WireGuard settings for inbound {}", inbound.id))?;
     if settings.interface.private_key.trim().is_empty()
@@ -1719,8 +1871,15 @@ fn render_wireguard_config(node_id: &str, inbound: &InboundSpec, amnezia: bool) 
         "PrivateKey = {}\n",
         settings.interface.private_key
     ));
-    out.push_str(&format!("Address = {}\n", settings.interface.address));
-    if let Some(port) = settings.interface.listen_port {
+    let address = group
+        .map(|group| group.address.trim())
+        .filter(|address| !address.is_empty())
+        .unwrap_or_else(|| settings.interface.address.trim());
+    out.push_str(&format!("Address = {address}\n"));
+    let port = group
+        .map(|group| group.port)
+        .or(settings.interface.listen_port);
+    if let Some(port) = port {
         out.push_str(&format!("ListenPort = {port}\n"));
     }
     if let Some(mtu) = settings.interface.mtu {
@@ -1758,7 +1917,7 @@ fn render_wireguard_config(node_id: &str, inbound: &InboundSpec, amnezia: bool) 
     if !inbound.enabled {
         return Ok(out);
     }
-    for user in &inbound.users {
+    for user in users {
         if !user.enabled {
             continue;
         }
@@ -1770,7 +1929,18 @@ fn render_wireguard_config(node_id: &str, inbound: &InboundSpec, amnezia: bool) 
                 )
             })?;
         validate_no_newlines("peer.public_key", &credentials.public_key)?;
-        validate_no_newlines("peer.allowed_ips", &credentials.allowed_ips)?;
+        let allowed = match group
+            .map(|group| group.address.trim())
+            .filter(|address| !address.is_empty())
+        {
+            Some(group_address) => remap_allowed_ips(
+                &credentials.allowed_ips,
+                &settings.interface.address,
+                group_address,
+            ),
+            None => credentials.allowed_ips.clone(),
+        };
+        validate_no_newlines("peer.allowed_ips", &allowed)?;
         out.push_str(&format!(
             "\n# subscription {}\n[Peer]\n",
             user.subscription_id
@@ -1780,12 +1950,48 @@ fn render_wireguard_config(node_id: &str, inbound: &InboundSpec, amnezia: bool) 
             validate_no_newlines("peer.preshared_key", key)?;
             out.push_str(&format!("PresharedKey = {key}\n"));
         }
-        out.push_str(&format!("AllowedIPs = {}\n", credentials.allowed_ips));
+        out.push_str(&format!("AllowedIPs = {allowed}\n"));
         if let Some(keepalive) = credentials.persistent_keepalive {
             out.push_str(&format!("PersistentKeepalive = {keepalive}\n"));
         }
     }
     Ok(out)
+}
+
+/// Move a client address from the inbound's base /24 into a group's /24.
+fn remap_allowed_ips(allowed: &str, base: &str, group: &str) -> String {
+    let Some((allowed_ip, prefix)) = allowed.split_once('/') else {
+        return allowed.to_owned();
+    };
+    let Ok(allowed_ip) = allowed_ip.parse::<std::net::Ipv4Addr>() else {
+        return allowed.to_owned();
+    };
+    let Ok(base_ip) = base
+        .split('/')
+        .next()
+        .unwrap_or(base)
+        .parse::<std::net::Ipv4Addr>()
+    else {
+        return allowed.to_owned();
+    };
+    let Ok(group_ip) = group
+        .split('/')
+        .next()
+        .unwrap_or(group)
+        .parse::<std::net::Ipv4Addr>()
+    else {
+        return allowed.to_owned();
+    };
+    let base = base_ip.octets();
+    let group = group_ip.octets();
+    let host = allowed_ip.octets();
+    if group[0] != base[0] || group[1] != base[1] {
+        return allowed.to_owned();
+    }
+    format!(
+        "{}.{}.{}.{}/{}",
+        group[0], group[1], group[2], host[3], prefix
+    )
 }
 
 impl ThrottleSink for Projection {
@@ -2988,6 +3194,112 @@ mod tests {
     }
 
     #[test]
+    fn wireguard_groups_render_one_interface_per_outbound() {
+        let dir = tempdir().unwrap();
+        let mut projection = projection_with_id(dir.path(), sheed_id::Id::from(7u128));
+        let policy = NodePolicy {
+            node_id: sheed_id::Id::from(7u128),
+            epoch: 1,
+            generation: 1,
+            inbounds: vec![InboundSpec {
+                id: "inbound-wg".into(),
+                name: "wg".into(),
+                protocol: "wireguard".into(),
+                enabled: true,
+                settings: json!({
+                    "interface": {
+                        "private_key": "private-key",
+                        "address": "10.66.0.1/24",
+                        "listen_port": 51820
+                    }
+                })
+                .to_string(),
+                users: vec![
+                    sheed_control::InboundUser {
+                        subscription_id: 1,
+                        enabled: true,
+                        credentials: json!({
+                            "public_key": "peer-one",
+                            "allowed_ips": "10.66.0.2/32"
+                        })
+                        .to_string(),
+                    },
+                    sheed_control::InboundUser {
+                        subscription_id: 2,
+                        enabled: true,
+                        credentials: json!({
+                            "public_key": "peer-two",
+                            "allowed_ips": "10.66.0.3/32"
+                        })
+                        .to_string(),
+                    },
+                ],
+            }],
+            outbounds: vec![
+                sheed_control::OutboundSpec {
+                    id: "eu".into(),
+                    name: "EU".into(),
+                    protocol: "direct".into(),
+                    enabled: true,
+                    settings: "{}".into(),
+                },
+                sheed_control::OutboundSpec {
+                    id: "us".into(),
+                    name: "US".into(),
+                    protocol: "direct".into(),
+                    enabled: true,
+                    settings: "{}".into(),
+                },
+            ],
+            routes: vec![
+                PolicyRoute {
+                    subscription_id: 1,
+                    fwmark: 1_000,
+                    inbound_id: None,
+                    outbound_id: "eu".into(),
+                    blackhole: false,
+                },
+                PolicyRoute {
+                    subscription_id: 2,
+                    fwmark: 2_000,
+                    inbound_id: None,
+                    outbound_id: "us".into(),
+                    blackhole: false,
+                },
+            ],
+            groups: vec![
+                sheed_control::ListenerGroup {
+                    inbound_id: "inbound-wg".into(),
+                    outbound_id: "eu".into(),
+                    port: 51820,
+                    address: "10.66.0.1/24".into(),
+                },
+                sheed_control::ListenerGroup {
+                    inbound_id: "inbound-wg".into(),
+                    outbound_id: "us".into(),
+                    port: 51821,
+                    address: "10.66.1.1/24".into(),
+                },
+            ],
+        };
+        projection.apply_policy(&policy).unwrap();
+
+        let eu = fs::read_to_string(dir.path().join("state/sheedwg51820.conf")).unwrap();
+        assert!(eu.contains("Address = 10.66.0.1/24"), "{eu}");
+        assert!(eu.contains("ListenPort = 51820"), "{eu}");
+        assert!(eu.contains("PublicKey = peer-one"), "{eu}");
+        assert!(!eu.contains("peer-two"), "{eu}");
+        assert!(eu.contains("AllowedIPs = 10.66.0.2/32"), "{eu}");
+
+        let us = fs::read_to_string(dir.path().join("state/sheedwg51821.conf")).unwrap();
+        assert!(us.contains("Address = 10.66.1.1/24"), "{us}");
+        assert!(us.contains("ListenPort = 51821"), "{us}");
+        assert!(us.contains("PublicKey = peer-two"), "{us}");
+        assert!(!us.contains("peer-one"), "{us}");
+        assert!(us.contains("AllowedIPs = 10.66.1.3/32"), "{us}");
+    }
+
+    #[test]
     fn generation_and_last_good_survive_restart() {
         let dir = tempdir().unwrap();
         let node_id = sheed_id::Id::from(7u128);
@@ -3757,6 +4069,8 @@ mod tests {
                 },
             ],
             routes: vec![],
+
+            groups: Vec::new(),
         };
         projection.apply_policy(&policy).unwrap();
         let config = fs::read_to_string(dir.path().join("state/outbounds/sheedwg0.conf")).unwrap();
@@ -3790,6 +4104,8 @@ mod tests {
                 .to_string(),
             }],
             routes: vec![],
+
+            groups: Vec::new(),
         };
         projection.apply_policy(&policy).unwrap();
         let config =
@@ -4193,6 +4509,8 @@ mod tests {
                 outbound_id: "direct".into(),
                 blackhole: false,
             }],
+
+            groups: Vec::new(),
         };
         projection.apply_policy(&policy).unwrap();
         let config = fs::read_to_string(dir.path().join("state/halfmt.toml")).unwrap();
@@ -4676,6 +4994,8 @@ mod tests {
                 outbound_id: "direct".into(),
                 blackhole: false,
             }],
+
+            groups: Vec::new(),
         };
         projection.apply_policy(&policy).unwrap();
         let log_path = dir.path().join("halfmt.log");

@@ -221,3 +221,31 @@ all enforcement paths fail closed.
 4. ~~WireGuard as the first core using source-IP marking.~~
 5. ~~Shadowsocks 2022 via a shared shadowsocks-go listener with per-user stats.~~
 6. Hysteria 2 multi-user server with per-user traffic stats.
+
+## Shared-port egress groups
+
+Goal: one shared listener per protocol per egress group, with per-user quotas.
+
+- Group key is the **outbound**. All users routed through the same outbound
+  share one egress group.
+- **WireGuard / OpenVPN**: keep one listener per inbound and map every user in
+  the group to the group's mark/table. Per-user bytes come from `wg show dump`
+  and the OpenVPN status file, not nftables marks.
+- **Shadowsocks / Hysteria 2**: the server's egress is process-global, so run
+  one listener per `(inbound, outbound)` group. Ports come from a panel-owned
+  `inbound_listener_groups` table; WireGuard/OpenVPN subnets are allocated per
+  group from the inbound's base range.
+- `NodePolicy` gains a `groups` list so the node knows each group's port and
+  optional subnet.
+- Links use the group's port and address, not the inbound template's.
+- Kernel marks become group-level accounting only. Billing uses the
+  `CompositeMeter` fed by core-side per-user counters.
+
+Phases:
+
+1. Group model: migration, store allocation, `NodePolicy.groups`, master
+   expansion of default/per-inbound routes into `(inbound, outbound)` groups.
+2. WireGuard group listeners + `wg show dump` per-user metering + links.
+3. OpenVPN group listeners + status-file metering + links.
+4. Hysteria 2 group listeners + stats API + links.
+5. Shadowsocks group ports on top of the same table (its stats are done).

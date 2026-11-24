@@ -861,6 +861,7 @@ mod tests {
                     blackhole: false,
                 },
             ],
+            groups: Vec::new(),
         }
     }
 

@@ -17,6 +17,14 @@ use sheed_store::InboundRecord;
 /// 1420, and the rendered `.conf` uses the same default.
 const DEFAULT_MTU: u64 = 1280;
 
+/// Port and optional client subnet for a shared-port egress group.
+#[derive(Debug, Clone, Copy)]
+pub struct GroupEndpoint<'a> {
+    pub port: u16,
+    /// Server address (for example `10.66.1.1/24`) for tunnel protocols.
+    pub address: Option<&'a str>,
+}
+
 /// Build a `wireguard://` share link for one subscription on one inbound.
 ///
 /// `host` is the advertised node address and `remark` labels the link in the
@@ -28,6 +36,17 @@ pub fn wireguard_link(
     host: &str,
     remark: &str,
 ) -> Option<String> {
+    wireguard_link_with_group(inbound, subscription_id, host, remark, None)
+}
+
+/// Group-aware variant of [`wireguard_link`].
+pub fn wireguard_link_with_group(
+    inbound: &InboundRecord,
+    subscription_id: u64,
+    host: &str,
+    remark: &str,
+    group: Option<GroupEndpoint<'_>>,
+) -> Option<String> {
     if inbound.protocol != "wireguard" || !inbound.enabled {
         return None;
     }
@@ -38,7 +57,10 @@ pub fn wireguard_link(
     let interface = inbound.settings.get("interface")?;
     let server_private = interface.get("private_key")?.as_str()?;
     let server_public = crate::provision::wireguard_public_key(server_private)?;
-    let port = interface.get("listen_port")?.as_u64()?;
+    let port = match group {
+        Some(group) => u64::from(group.port),
+        None => interface.get("listen_port")?.as_u64()?,
+    };
     if !(1..=u16::MAX as u64).contains(&port) {
         return None;
     }
@@ -47,7 +69,15 @@ pub fn wireguard_link(
         .iter()
         .find(|user| user.subscription_id == subscription_id && user.enabled)?;
     let client_private = user.credentials.get("private_key")?.as_str()?;
-    let client_address = user.credentials.get("allowed_ips")?.as_str()?;
+    let stored_address = user.credentials.get("allowed_ips")?.as_str()?;
+    let client_address = match group.and_then(|group| group.address) {
+        Some(group_address) => remap_allowed_ips(
+            stored_address,
+            interface.get("address")?.as_str()?,
+            group_address,
+        ),
+        None => stored_address.to_owned(),
+    };
     let mtu = interface
         .get("mtu")
         .and_then(Value::as_u64)
@@ -61,7 +91,7 @@ pub fn wireguard_link(
         port
     );
     link.push_str(&format!("?publickey={}", percent_encode(&server_public)));
-    link.push_str(&format!("&address={}", percent_encode(client_address)));
+    link.push_str(&format!("&address={}", percent_encode(&client_address)));
     link.push_str(&format!("&mtu={mtu}"));
     if let Some(preshared) = user
         .credentials
@@ -98,6 +128,17 @@ pub fn shadowsocks_link(
     host: &str,
     remark: &str,
 ) -> Option<String> {
+    shadowsocks_link_with_group(inbound, subscription_id, host, remark, None)
+}
+
+/// Group-aware variant of [`shadowsocks_link`].
+pub fn shadowsocks_link_with_group(
+    inbound: &InboundRecord,
+    subscription_id: u64,
+    host: &str,
+    remark: &str,
+    group: Option<GroupEndpoint<'_>>,
+) -> Option<String> {
     if inbound.protocol != "shadowsocks" || !inbound.enabled {
         return None;
     }
@@ -106,7 +147,10 @@ pub fn shadowsocks_link(
         return None;
     }
     let method = inbound.settings.get("method")?.as_str()?;
-    let port = inbound.settings.get("port")?.as_u64()?;
+    let port = match group {
+        Some(group) => u64::from(group.port),
+        None => inbound.settings.get("port")?.as_u64()?,
+    };
     if !(1..=u16::MAX as u64).contains(&port) {
         return None;
     }
@@ -136,6 +180,42 @@ pub fn shadowsocks_link(
 /// an empty string so callers can decide whether to answer 404.
 pub fn encode_subscription(links: &[String]) -> String {
     BASE64.encode(links.join("\n"))
+}
+
+/// Move a client address from the inbound's base /24 into a group's /24.
+pub fn remap_allowed_ips(allowed: &str, base: &str, group: &str) -> String {
+    let Some((allowed_ip, prefix)) = allowed.split_once('/') else {
+        return allowed.to_owned();
+    };
+    let Ok(allowed_ip) = allowed_ip.parse::<std::net::Ipv4Addr>() else {
+        return allowed.to_owned();
+    };
+    let Ok(base_ip) = base
+        .split('/')
+        .next()
+        .unwrap_or(base)
+        .parse::<std::net::Ipv4Addr>()
+    else {
+        return allowed.to_owned();
+    };
+    let Ok(group_ip) = group
+        .split('/')
+        .next()
+        .unwrap_or(group)
+        .parse::<std::net::Ipv4Addr>()
+    else {
+        return allowed.to_owned();
+    };
+    let base = base_ip.octets();
+    let group = group_ip.octets();
+    let host = allowed_ip.octets();
+    if group[0] != base[0] || group[1] != base[1] {
+        return allowed.to_owned();
+    }
+    format!(
+        "{}.{}.{}.{}/{}",
+        group[0], group[1], group[2], host[3], prefix
+    )
 }
 
 /// Wrap IPv6 literals in brackets so the authority parses correctly.
@@ -176,6 +256,7 @@ mod tests {
             settings: json!({
                 "interface": {
                     "private_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                    "address": "10.66.0.1/24",
                     "listen_port": 51820,
                     "mtu": 1380
                 }
@@ -212,6 +293,28 @@ mod tests {
         assert!(link.contains("presharedkey=psk%2Bvalue%3D"));
         assert!(link.contains("keepalive=25"));
         assert!(link.ends_with("#Germany"));
+    }
+
+    #[test]
+    fn wireguard_group_link_uses_the_group_port_and_subnet() {
+        let record = inbound("wireguard");
+        let link = wireguard_link_with_group(
+            &record,
+            7,
+            "wg.example.test",
+            "Germany",
+            Some(GroupEndpoint {
+                port: 51821,
+                address: Some("10.66.1.1/24"),
+            }),
+        )
+        .unwrap();
+        assert!(link.contains("@wg.example.test:51821?"), "{link}");
+        assert!(link.contains("address=10.66.1.2%2F32"), "{link}");
+        assert_eq!(
+            remap_allowed_ips("10.66.0.9/32", "10.66.0.1/24", "10.66.4.1/24"),
+            "10.66.4.9/32"
+        );
     }
 
     #[test]

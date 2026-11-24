@@ -1082,6 +1082,8 @@ mod tests {
                 outbound_id: "outbound-1".into(),
                 blackhole: true,
             }],
+
+            groups: Vec::new(),
         };
         session
             .on_message(

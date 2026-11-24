@@ -266,6 +266,7 @@ mod tests {
             inbounds: vec![],
             outbounds: vec![],
             routes: vec![],
+            groups: Vec::new(),
         }
     }
 
