@@ -1556,6 +1556,7 @@ pub fn specs() -> Vec<ActionSpec> {
                         ("l2tp-ipsec", "L2TP/IPsec (Apple)"),
                         ("ikev2", "IKEv2"),
                         ("mtproto", "MTProto"),
+                        ("shadowsocks", "Shadowsocks"),
                     ])
                     .default_value("wireguard"),
                 Field::new("settings", "Settings (JSON)", FieldKind::Json).required(),
@@ -5139,6 +5140,8 @@ async fn import_inbound(
         let settings = ensure_openvpn_certificates(state, settings, get_str(input, "name")?)?;
         let users = ensure_openvpn_user_certificates(state, &settings, users)?;
         (settings, users)
+    } else if protocol == "shadowsocks" {
+        (ensure_shadowsocks_server_key(settings), users)
     } else {
         (settings, users)
     };
@@ -5249,6 +5252,29 @@ fn parse_inbound_users(input: &Map<String, Value>) -> Result<Vec<InboundUserInpu
     Ok(users)
 }
 
+/// Create a Shadowsocks identity key when the admin left `server_psk` empty.
+fn ensure_shadowsocks_server_key(mut settings: Value) -> Value {
+    let method = settings
+        .get("method")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let Some(key_len) = crate::provision::shadowsocks_key_len(method) else {
+        return settings;
+    };
+    let present = settings
+        .get("server_psk")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .is_some_and(|value| !value.is_empty());
+    if !present && let Some(object) = settings.as_object_mut() {
+        object.insert(
+            "server_psk".into(),
+            json!(crate::provision::random_key(key_len)),
+        );
+    }
+    settings
+}
+
 fn ensure_openvpn_certificates(
     state: &ApiState,
     mut settings: Value,
@@ -5355,11 +5381,12 @@ fn validate_inbound(
         "wireguard" | "amneziawg" => validate_wireguard(settings, users),
         "openvpn" => validate_openvpn(settings, users),
         "mtproto" => validate_mtproto(settings, users),
+        "shadowsocks" => validate_shadowsocks(settings, users),
         "l2tp" => validate_l2tp(settings, users),
         "l2tp-ipsec" => validate_l2tp_ipsec(settings, users),
         "ikev2" => validate_ikev2(settings, users),
         _ => Err(ActionError::bad_request(
-            "`protocol` must be wireguard, amneziawg, openvpn, l2tp, l2tp-ipsec, ikev2, or mtproto",
+            "`protocol` must be wireguard, amneziawg, shadowsocks, openvpn, l2tp, l2tp-ipsec, ikev2, or mtproto",
         )),
     }
 }
@@ -5713,6 +5740,104 @@ fn validate_mtproto(settings: &Value, users: &[InboundUserInput]) -> Result<(), 
                 ActionError::bad_request(format!("MTProto user {username} needs a 32-hex secret"))
             })?;
         let _ = secret;
+    }
+    Ok(())
+}
+
+fn validate_shadowsocks(settings: &Value, users: &[InboundUserInput]) -> Result<(), ActionError> {
+    let method = settings
+        .get("method")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ActionError::bad_request("Shadowsocks settings need `method`"))?;
+    let key_len = crate::provision::shadowsocks_key_len(method).ok_or_else(|| {
+        ActionError::bad_request(
+            "Shadowsocks `method` must be 2022-blake3-aes-128-gcm, 2022-blake3-aes-256-gcm, or 2022-blake3-chacha20-poly1305",
+        )
+    })?;
+    if settings
+        .get("port")
+        .and_then(Value::as_u64)
+        .is_none_or(|port| !(1..=u16::MAX as u64).contains(&port))
+    {
+        return Err(ActionError::bad_request(
+            "Shadowsocks settings need `port` between 1 and 65535",
+        ));
+    }
+    let server_psk = settings
+        .get("server_psk")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| ActionError::bad_request("Shadowsocks settings need `server_psk`"))?;
+    if !crate::provision::shadowsocks_key_valid(server_psk, key_len) {
+        return Err(ActionError::bad_request(format!(
+            "Shadowsocks `server_psk` must be base64 of {key_len} bytes"
+        )));
+    }
+    if let Some(mtu) = settings.get("mtu") {
+        let mtu = mtu
+            .as_u64()
+            .ok_or_else(|| ActionError::bad_request("Shadowsocks `mtu` must be an integer"))?;
+        if !(576..=9000).contains(&mtu) {
+            return Err(ActionError::bad_request(
+                "Shadowsocks `mtu` must be between 576 and 9000",
+            ));
+        }
+    }
+    if let Some(listen) = settings.get("listen") {
+        let listen = listen
+            .as_str()
+            .ok_or_else(|| ActionError::bad_request("Shadowsocks `listen` must be a string"))?;
+        if listen.chars().any(char::is_whitespace) {
+            return Err(ActionError::bad_request(
+                "Shadowsocks `listen` must not contain whitespace",
+            ));
+        }
+    }
+    let mut usernames = std::collections::BTreeSet::new();
+    for user in users {
+        let username = user
+            .credentials
+            .get("username")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                ActionError::bad_request(format!(
+                    "Shadowsocks user {} needs credentials.username",
+                    user.subscription_id
+                ))
+            })?;
+        if username.len() > 64
+            || !username
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || "_-@.".contains(ch))
+        {
+            return Err(ActionError::bad_request(format!(
+                "Shadowsocks username {username} contains unsupported characters"
+            )));
+        }
+        if !usernames.insert(username.to_owned()) {
+            return Err(ActionError::bad_request(format!(
+                "duplicate Shadowsocks username {username}"
+            )));
+        }
+        let u_psk = user
+            .credentials
+            .get("u_psk")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                ActionError::bad_request(format!(
+                    "Shadowsocks user {username} needs credentials.u_psk"
+                ))
+            })?;
+        if !crate::provision::shadowsocks_key_valid(u_psk, key_len) {
+            return Err(ActionError::bad_request(format!(
+                "Shadowsocks user {username} u_psk must be base64 of {key_len} bytes"
+            )));
+        }
     }
     Ok(())
 }

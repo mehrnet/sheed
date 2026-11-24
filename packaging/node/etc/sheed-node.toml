@@ -21,6 +21,7 @@ certs = "certs"
 
 [data_plane]
 # none = control-only, wireguard = WireGuard, amneziawg = AmneziaWG,
+# shadowsocks = shadowsocks-go shared-port Shadowsocks 2022,
 # openvpn = OpenVPN, l2tp = accel-ppp L2TP/L2TP-IPsec, ikev2 = strongSwan,
 # mtproto = halfmt MTProto. The portable bundle ships every core binary;
 # this value selects the local data-plane executor.
@@ -45,7 +46,13 @@ swanctl_binary = "swanctl"
 halfmt_config = "state/halfmt.toml"
 halfmt_binary = "halfmt"
 halfmt_args = []
-# WireGuard: wg-quick/wg. OpenVPN/L2TP/MTProto: supervised processes.
+shadowsocks_config = "state/shadowsocks.json"
+shadowsocks_users = "state/shadowsocks-users"
+shadowsocks_api = "127.0.0.1:6100"
+shadowsocks_api_secret = ""
+shadowsocks_binary = "shadowsocks-go"
+shadowsocks_args = ["service"]
+# WireGuard: wg-quick/wg. OpenVPN/L2TP/MTProto/Shadowsocks: supervised processes.
 # Requires CAP_NET_ADMIN.
 apply = false
 # Install fwmark rules, outbound tables, blackhole routes, and nftables maps.

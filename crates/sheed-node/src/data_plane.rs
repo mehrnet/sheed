@@ -144,6 +144,12 @@ struct WireGuardCredentials {
     persistent_keepalive: Option<u16>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+struct ShadowsocksCredentials {
+    username: String,
+    u_psk: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DesiredState {
     pub node_id: String,
@@ -199,6 +205,8 @@ struct ProjectionPaths {
     swanctl_config: PathBuf,
     strongswan_conf: PathBuf,
     halfmt_config: PathBuf,
+    shadowsocks_config: PathBuf,
+    shadowsocks_users: PathBuf,
     workdir: PathBuf,
 }
 
@@ -212,6 +220,10 @@ struct CoreCommands {
     swanctl_binary: String,
     halfmt_binary: String,
     halfmt_args: Vec<String>,
+    shadowsocks_binary: String,
+    shadowsocks_args: Vec<String>,
+    shadowsocks_api: String,
+    shadowsocks_api_secret: String,
 }
 
 /// Builds and persists the node's desired data-plane state.
@@ -229,6 +241,10 @@ pub struct Projection {
     swanctl_config_path: PathBuf,
     strongswan_config_path: PathBuf,
     halfmt_config_path: PathBuf,
+    shadowsocks_config_path: PathBuf,
+    shadowsocks_users_path: PathBuf,
+    shadowsocks_api: String,
+    shadowsocks_api_secret: String,
     routes: Vec<PolicyRoute>,
     assignments: BTreeMap<u64, Assignment>,
     inbounds: Option<InboundSet>,
@@ -248,6 +264,9 @@ pub struct Projection {
     last_swanctl: Option<String>,
     halfmt_process: Option<ProcessSupervisor>,
     last_halfmt_signature: Option<String>,
+    shadowsocks_process: Option<ProcessSupervisor>,
+    last_shadowsocks_signature: Option<String>,
+    last_shadowsocks_users_signature: Option<String>,
     core_logs: BTreeMap<DataPlaneKind, Vec<LogTail>>,
     outbounds: Vec<sheed_control::OutboundSpec>,
     outbound_dir: PathBuf,
@@ -307,6 +326,8 @@ impl Projection {
                 swanctl_config: instance.swanctl_config_path(),
                 strongswan_conf: instance.strongswan_config_path(),
                 halfmt_config: instance.halfmt_config_path(),
+                shadowsocks_config: instance.shadowsocks_config_path(),
+                shadowsocks_users: instance.shadowsocks_users_path(),
                 workdir: instance.root.clone(),
             },
             CoreCommands {
@@ -319,6 +340,10 @@ impl Projection {
                 swanctl_binary: instance.config.data_plane.swanctl_binary.clone(),
                 halfmt_binary: instance.config.data_plane.halfmt_binary.clone(),
                 halfmt_args: instance.config.data_plane.halfmt_args.clone(),
+                shadowsocks_binary: instance.config.data_plane.shadowsocks_binary.clone(),
+                shadowsocks_args: instance.config.data_plane.shadowsocks_args.clone(),
+                shadowsocks_api: instance.config.data_plane.shadowsocks_api.clone(),
+                shadowsocks_api_secret: instance.config.data_plane.shadowsocks_api_secret.clone(),
             },
             instance.config.data_plane.apply,
         )
@@ -353,6 +378,8 @@ impl Projection {
             swanctl_config: swanctl_config_path,
             strongswan_conf: strongswan_config_path,
             halfmt_config: halfmt_config_path,
+            shadowsocks_config: shadowsocks_config_path,
+            shadowsocks_users: shadowsocks_users_path,
             workdir,
         } = paths;
         let CoreCommands {
@@ -365,6 +392,10 @@ impl Projection {
             swanctl_binary,
             halfmt_binary,
             halfmt_args,
+            shadowsocks_binary,
+            shadowsocks_args,
+            shadowsocks_api,
+            shadowsocks_api_secret,
         } = commands;
         let last_good = match read_last_good(&desired_state_path) {
             Ok(Some(state)) if state.node_id == node_id.to_string() => Some(state),
@@ -463,12 +494,27 @@ impl Projection {
         } else {
             None
         };
+        let shadowsocks_process = if apply && kinds.contains(&DataPlaneKind::Shadowsocks) {
+            let mut spec = ProcessSpec::new(
+                "shadowsocks",
+                shadowsocks_binary.clone(),
+                shadowsocks_config_path.with_file_name("shadowsocks.log"),
+            );
+            spec.args = shadowsocks_args.clone();
+            spec.args
+                .push(shadowsocks_config_path.display().to_string());
+            spec.workdir = Some(workdir.clone());
+            Some(ProcessSupervisor::new(spec))
+        } else {
+            None
+        };
         let mut core_logs: BTreeMap<DataPlaneKind, Vec<LogTail>> = BTreeMap::new();
         if apply {
             let openvpn_log = openvpn_config_path.with_file_name("openvpn.log");
             let l2tp_log = l2tp_config_path.with_file_name("l2tp.log");
             let strongswan_log = strongswan_config_path.with_file_name("strongswan.log");
             let halfmt_log = halfmt_config_path.with_file_name("halfmt.log");
+            let shadowsocks_log = shadowsocks_config_path.with_file_name("shadowsocks.log");
             for kind in &kinds {
                 let logs = match kind {
                     DataPlaneKind::Openvpn => vec![LogTail::new(
@@ -493,6 +539,14 @@ impl Projection {
                         halfmt_log.clone(),
                         vec!["auth failed", "unauthorized", "invalid user"],
                     )],
+                    DataPlaneKind::Shadowsocks => vec![LogTail::new(
+                        shadowsocks_log.clone(),
+                        vec![
+                            "authentication failed",
+                            "failed to authenticate",
+                            "invalid user",
+                        ],
+                    )],
                     DataPlaneKind::Wireguard | DataPlaneKind::Amneziawg | DataPlaneKind::None => {
                         Vec::new()
                     }
@@ -516,6 +570,10 @@ impl Projection {
             swanctl_config_path,
             strongswan_config_path,
             halfmt_config_path,
+            shadowsocks_config_path,
+            shadowsocks_users_path,
+            shadowsocks_api,
+            shadowsocks_api_secret,
             routes: Vec::new(),
             assignments: BTreeMap::new(),
             inbounds: None,
@@ -535,6 +593,9 @@ impl Projection {
             last_swanctl: None,
             halfmt_process,
             last_halfmt_signature: None,
+            shadowsocks_process,
+            last_shadowsocks_signature: None,
+            last_shadowsocks_users_signature: None,
             core_logs,
             outbounds: Vec::new(),
             outbound_dir: workdir.join("state/outbounds"),
@@ -659,6 +720,26 @@ impl Projection {
             }
         }
         if let Some(state) = projection.last_good.clone()
+            && kinds.contains(&DataPlaneKind::Shadowsocks)
+            && projection.shadowsocks_process.is_some()
+        {
+            if state.inbounds_received
+                && !state
+                    .inbounds
+                    .iter()
+                    .any(|inbound| inbound.protocol == "shadowsocks")
+            {
+                if let Some(process) = &mut projection.shadowsocks_process {
+                    process.stop()?;
+                }
+                let _ = fs::remove_file(&projection.shadowsocks_config_path);
+            } else if projection.shadowsocks_config_path.exists()
+                && let Some(process) = &mut projection.shadowsocks_process
+            {
+                process.start()?;
+            }
+        }
+        if let Some(state) = projection.last_good.clone()
             && kinds.contains(&DataPlaneKind::L2tp)
             && projection.l2tp_process.is_some()
         {
@@ -740,6 +821,12 @@ impl Projection {
                         .as_mut()
                         .is_some_and(ProcessSupervisor::is_running),
                     self.configured_users(&["mtproto"]),
+                ),
+                DataPlaneKind::Shadowsocks => (
+                    self.shadowsocks_process
+                        .as_mut()
+                        .is_some_and(ProcessSupervisor::is_running),
+                    self.configured_users(&["shadowsocks"]),
                 ),
                 DataPlaneKind::None => (false, 0),
             };
@@ -863,6 +950,7 @@ impl Projection {
                 DataPlaneKind::L2tp => self.refresh_l2tp()?,
                 DataPlaneKind::Ikev2 => self.refresh_ikev2()?,
                 DataPlaneKind::Mtproto => self.refresh_halfmt()?,
+                DataPlaneKind::Shadowsocks => self.refresh_shadowsocks()?,
             }
         }
         self.last_good = Some(state);
@@ -1350,6 +1438,192 @@ impl Projection {
         self.last_halfmt_signature = Some(rendered.signature);
         Ok(())
     }
+
+    fn refresh_shadowsocks(&mut self) -> Result<()> {
+        let Some(set) = self.inbounds.as_ref() else {
+            return Ok(());
+        };
+        let rendered = render_shadowsocks(
+            set,
+            &self.shadowsocks_users_path,
+            &self.shadowsocks_api,
+            &self.shadowsocks_api_secret,
+        )?;
+        let Some(rendered) = rendered else {
+            if let Some(process) = &mut self.shadowsocks_process {
+                process.stop()?;
+            }
+            let _ = fs::remove_file(&self.shadowsocks_config_path);
+            self.last_shadowsocks_signature = None;
+            self.last_shadowsocks_users_signature = None;
+            return Ok(());
+        };
+        for (path, contents) in &rendered.users {
+            write_atomic(path, contents.as_bytes(), true)?;
+        }
+        for (path, contents) in &rendered.maps {
+            write_atomic(path, contents.as_bytes(), true)?;
+        }
+        write_atomic(
+            &self.shadowsocks_config_path,
+            rendered.config.as_bytes(),
+            true,
+        )?;
+        let config_changed =
+            self.last_shadowsocks_signature.as_deref() != Some(rendered.signature.as_str());
+        let users_changed = self.last_shadowsocks_users_signature.as_deref()
+            != Some(rendered.users_signature.as_str());
+        if let Some(process) = &mut self.shadowsocks_process {
+            if !process.is_running() {
+                process.start()?;
+            } else if config_changed {
+                process.restart()?;
+            } else if users_changed {
+                // Only the user stores changed. shadowsocks-go reloads them on
+                // SIGUSR1 without dropping established connections.
+                process.signal("USR1")?;
+            }
+        }
+        self.last_shadowsocks_signature = Some(rendered.signature);
+        self.last_shadowsocks_users_signature = Some(rendered.users_signature);
+        Ok(())
+    }
+}
+
+/// Render a shadowsocks-go config and one uPSK store per inbound.
+#[derive(Debug)]
+struct ShadowsocksRendered {
+    config: String,
+    /// `(store path, JSON contents)` for each inbound.
+    users: Vec<(PathBuf, String)>,
+    /// `(path, JSON contents)` mapping username to subscription id.
+    maps: Vec<(PathBuf, String)>,
+    /// Server settings only; a change restarts the process.
+    signature: String,
+    /// User stores only; a change reloads users with `SIGUSR1`.
+    users_signature: String,
+}
+
+fn render_shadowsocks(
+    set: &InboundSet,
+    users_dir: &Path,
+    api: &str,
+    api_secret: &str,
+) -> Result<Option<ShadowsocksRendered>> {
+    let mut servers = Vec::new();
+    let mut stores = Vec::new();
+    let mut maps = Vec::new();
+    let mut signature = String::new();
+    let mut users_signature = String::new();
+    for inbound in set
+        .inbounds
+        .iter()
+        .filter(|inbound| inbound.protocol == "shadowsocks" && inbound.enabled)
+    {
+        let settings: serde_json::Value = serde_json::from_str(&inbound.settings)
+            .with_context(|| format!("parsing Shadowsocks settings for {}", inbound.id))?;
+        let method = settings
+            .get("method")
+            .and_then(serde_json::Value::as_str)
+            .with_context(|| format!("Shadowsocks inbound {} needs a method", inbound.id))?;
+        let port = settings
+            .get("port")
+            .and_then(serde_json::Value::as_u64)
+            .filter(|port| (1..=u16::MAX as u64).contains(port))
+            .with_context(|| format!("Shadowsocks inbound {} needs a valid port", inbound.id))?;
+        let server_psk = settings
+            .get("server_psk")
+            .and_then(serde_json::Value::as_str)
+            .with_context(|| format!("Shadowsocks inbound {} needs server_psk", inbound.id))?;
+        let mtu = settings
+            .get("mtu")
+            .and_then(serde_json::Value::as_u64)
+            .filter(|mtu| *mtu > 0)
+            .unwrap_or(1500);
+        let listen = settings
+            .get("listen")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let address = if listen.is_empty() {
+            format!(":{port}")
+        } else if listen.contains(':') && !listen.starts_with('[') {
+            format!("[{listen}]:{port}")
+        } else {
+            format!("{listen}:{port}")
+        };
+
+        let store_path = users_dir.join(format!("{}.json", inbound.id));
+        let map_path = users_dir.join(format!("{}.map.json", inbound.id));
+        let mut users = serde_json::Map::new();
+        let mut user_map = serde_json::Map::new();
+        for user in inbound.users.iter().filter(|user| user.enabled) {
+            let credentials: ShadowsocksCredentials = serde_json::from_str(&user.credentials)
+                .with_context(|| {
+                    format!(
+                        "parsing Shadowsocks credentials for {}",
+                        user.subscription_id
+                    )
+                })?;
+            let username = credentials.username.trim();
+            if username.is_empty() {
+                bail!("Shadowsocks user {} needs a username", user.subscription_id);
+            }
+            if credentials.u_psk.trim().is_empty() {
+                bail!("Shadowsocks user {username} needs a u_psk");
+            }
+            users.insert(
+                username.to_owned(),
+                serde_json::Value::String(credentials.u_psk.trim().to_owned()),
+            );
+            user_map.insert(
+                username.to_owned(),
+                serde_json::Value::from(user.subscription_id),
+            );
+        }
+        let store = serde_json::to_string_pretty(&users)
+            .with_context(|| format!("encoding Shadowsocks users for {}", inbound.id))?;
+        let map = serde_json::to_string_pretty(&user_map)
+            .with_context(|| format!("encoding Shadowsocks user map for {}", inbound.id))?;
+        signature.push_str(&format!(
+            "{}|{}|{}|{}|{}",
+            inbound.id, method, address, mtu, server_psk
+        ));
+        users_signature.push_str(&format!("{}|{}|{}", inbound.id, store, map));
+        stores.push((store_path.clone(), store));
+        maps.push((map_path, map));
+        servers.push(serde_json::json!({
+            "name": inbound.id,
+            "protocol": method,
+            "tcpListeners": [{ "network": "tcp", "address": address }],
+            "udpListeners": [{ "network": "udp", "address": address }],
+            "mtu": mtu,
+            "psk": server_psk,
+            "uPSKStorePath": store_path.display().to_string(),
+        }));
+    }
+    if servers.is_empty() {
+        return Ok(None);
+    }
+    let mut api_config = serde_json::json!({
+        "enabled": true,
+        "listeners": [{ "network": "tcp", "address": api }],
+    });
+    if !api_secret.trim().is_empty() {
+        api_config["secretPath"] = serde_json::Value::String(api_secret.trim().to_owned());
+    }
+    let config = serde_json::json!({
+        "servers": servers,
+        "api": api_config,
+    });
+    let config = serde_json::to_string_pretty(&config).context("encoding shadowsocks-go config")?;
+    Ok(Some(ShadowsocksRendered {
+        config,
+        users: stores,
+        maps,
+        signature,
+        users_signature,
+    }))
 }
 
 fn tunnel_applier(protocol: &str, config_path: &Path) -> Result<WireGuardApplier> {
@@ -2597,6 +2871,8 @@ mod tests {
                 swanctl_config: dir.join("state/swanctl.conf"),
                 strongswan_conf: dir.join("state/strongswan.conf"),
                 halfmt_config: dir.join("state/halfmt.toml"),
+                shadowsocks_config: dir.join("state/shadowsocks.json"),
+                shadowsocks_users: dir.join("state/shadowsocks-users"),
                 workdir: dir.to_path_buf(),
             },
             CoreCommands {
@@ -2609,6 +2885,10 @@ mod tests {
                 swanctl_binary: "swanctl".into(),
                 halfmt_binary: "halfmt".into(),
                 halfmt_args: Vec::new(),
+                shadowsocks_binary: "shadowsocks-go".into(),
+                shadowsocks_args: vec!["service".into()],
+                shadowsocks_api: "127.0.0.1:6100".into(),
+                shadowsocks_api_secret: String::new(),
             },
             false,
         )
@@ -2634,6 +2914,8 @@ mod tests {
                 swanctl_config: dir.path().join("state/swanctl.conf"),
                 strongswan_conf: dir.path().join("state/strongswan.conf"),
                 halfmt_config: dir.path().join("state/halfmt.toml"),
+                shadowsocks_config: dir.path().join("state/shadowsocks.json"),
+                shadowsocks_users: dir.path().join("state/shadowsocks-users"),
                 workdir: dir.path().to_path_buf(),
             },
             CoreCommands {
@@ -2646,6 +2928,10 @@ mod tests {
                 swanctl_binary: "swanctl".into(),
                 halfmt_binary: "halfmt".into(),
                 halfmt_args: Vec::new(),
+                shadowsocks_binary: "shadowsocks-go".into(),
+                shadowsocks_args: vec!["service".into()],
+                shadowsocks_api: "127.0.0.1:6100".into(),
+                shadowsocks_api_secret: String::new(),
             },
             false,
         )
@@ -2734,6 +3020,8 @@ mod tests {
                 swanctl_config: dir.join("state/swanctl.conf"),
                 strongswan_conf: dir.join("state/strongswan.conf"),
                 halfmt_config: dir.join("state/halfmt.toml"),
+                shadowsocks_config: dir.join("state/shadowsocks.json"),
+                shadowsocks_users: dir.join("state/shadowsocks-users"),
                 workdir: dir.to_path_buf(),
             },
             CoreCommands {
@@ -2746,6 +3034,10 @@ mod tests {
                 swanctl_binary: "swanctl".into(),
                 halfmt_binary: "halfmt".into(),
                 halfmt_args: Vec::new(),
+                shadowsocks_binary: "shadowsocks-go".into(),
+                shadowsocks_args: vec!["service".into()],
+                shadowsocks_api: "127.0.0.1:6100".into(),
+                shadowsocks_api_secret: String::new(),
             },
             false,
         )
@@ -2819,6 +3111,8 @@ mod tests {
                 swanctl_config: dir.join("state/swanctl.conf"),
                 strongswan_conf: dir.join("state/strongswan.conf"),
                 halfmt_config: dir.join("state/halfmt.toml"),
+                shadowsocks_config: dir.join("state/shadowsocks.json"),
+                shadowsocks_users: dir.join("state/shadowsocks-users"),
                 workdir: dir.to_path_buf(),
             },
             CoreCommands {
@@ -2831,6 +3125,10 @@ mod tests {
                 swanctl_binary: "swanctl".into(),
                 halfmt_binary: "halfmt".into(),
                 halfmt_args: Vec::new(),
+                shadowsocks_binary: "shadowsocks-go".into(),
+                shadowsocks_args: vec!["service".into()],
+                shadowsocks_api: "127.0.0.1:6100".into(),
+                shadowsocks_api_secret: String::new(),
             },
             false,
         )
@@ -2900,6 +3198,8 @@ mod tests {
                 swanctl_config: dir.join("state/swanctl.conf"),
                 strongswan_conf: dir.join("state/strongswan.conf"),
                 halfmt_config: dir.join("state/halfmt.toml"),
+                shadowsocks_config: dir.join("state/shadowsocks.json"),
+                shadowsocks_users: dir.join("state/shadowsocks-users"),
                 workdir: dir.to_path_buf(),
             },
             CoreCommands {
@@ -2912,6 +3212,51 @@ mod tests {
                 swanctl_binary: "swanctl".into(),
                 halfmt_binary: "halfmt".into(),
                 halfmt_args: Vec::new(),
+                shadowsocks_binary: "shadowsocks-go".into(),
+                shadowsocks_args: vec!["service".into()],
+                shadowsocks_api: "127.0.0.1:6100".into(),
+                shadowsocks_api_secret: String::new(),
+            },
+            false,
+        )
+        .unwrap()
+        .unwrap()
+    }
+
+    fn shadowsocks_projection(dir: &Path, node_id: sheed_id::Id) -> Projection {
+        Projection::with_paths(
+            node_id,
+            vec![DataPlaneKind::Shadowsocks],
+            ProjectionPaths {
+                desired_state: dir.join("state/desired-state.json"),
+                wireguard_config: dir.join("state/wireguard.conf"),
+                amneziawg_config: dir.join("state/amneziawg.conf"),
+                openvpn_config: dir.join("state/openvpn.conf"),
+                openvpn_ccd: dir.join("state/openvpn-ccd"),
+                openvpn_auth: dir.join("state/openvpn-auth.json"),
+                l2tp_config: dir.join("state/l2tp.conf"),
+                l2tp_secrets: dir.join("state/l2tp-chap-secrets"),
+                swanctl_config: dir.join("state/swanctl.conf"),
+                strongswan_conf: dir.join("state/strongswan.conf"),
+                halfmt_config: dir.join("state/halfmt.toml"),
+                shadowsocks_config: dir.join("state/shadowsocks.json"),
+                shadowsocks_users: dir.join("state/shadowsocks-users"),
+                workdir: dir.to_path_buf(),
+            },
+            CoreCommands {
+                openvpn_binary: "openvpn".into(),
+                openvpn_args: vec!["--config".into()],
+                l2tp_binary: "accel-pppd".into(),
+                l2tp_args: vec!["-c".into()],
+                l2tp_dictionary: String::new(),
+                strongswan_binary: "charon".into(),
+                swanctl_binary: "swanctl".into(),
+                halfmt_binary: "halfmt".into(),
+                halfmt_args: Vec::new(),
+                shadowsocks_binary: "shadowsocks-go".into(),
+                shadowsocks_args: vec!["service".into()],
+                shadowsocks_api: "127.0.0.1:6100".into(),
+                shadowsocks_api_secret: "local-secret".into(),
             },
             false,
         )
@@ -2935,6 +3280,8 @@ mod tests {
                 swanctl_config: dir.join("state/swanctl.conf"),
                 strongswan_conf: dir.join("state/strongswan.conf"),
                 halfmt_config: dir.join("state/halfmt.toml"),
+                shadowsocks_config: dir.join("state/shadowsocks.json"),
+                shadowsocks_users: dir.join("state/shadowsocks-users"),
                 workdir: dir.to_path_buf(),
             },
             CoreCommands {
@@ -2947,6 +3294,10 @@ mod tests {
                 swanctl_binary: "swanctl".into(),
                 halfmt_binary: "halfmt".into(),
                 halfmt_args: Vec::new(),
+                shadowsocks_binary: "shadowsocks-go".into(),
+                shadowsocks_args: vec!["service".into()],
+                shadowsocks_api: "127.0.0.1:6100".into(),
+                shadowsocks_api_secret: String::new(),
             },
             false,
         )
@@ -2970,6 +3321,8 @@ mod tests {
                 swanctl_config: dir.join("state/swanctl.conf"),
                 strongswan_conf: dir.join("state/strongswan.conf"),
                 halfmt_config: dir.join("state/halfmt.toml"),
+                shadowsocks_config: dir.join("state/shadowsocks.json"),
+                shadowsocks_users: dir.join("state/shadowsocks-users"),
                 workdir: dir.to_path_buf(),
             },
             CoreCommands {
@@ -2982,6 +3335,10 @@ mod tests {
                 swanctl_binary: "swanctl".into(),
                 halfmt_binary: "halfmt".into(),
                 halfmt_args: Vec::new(),
+                shadowsocks_binary: "shadowsocks-go".into(),
+                shadowsocks_args: vec!["service".into()],
+                shadowsocks_api: "127.0.0.1:6100".into(),
+                shadowsocks_api_secret: String::new(),
             },
             false,
         )
@@ -3337,6 +3694,8 @@ mod tests {
                 swanctl_config: dir.path().join("state/swanctl.conf"),
                 strongswan_conf: dir.path().join("state/strongswan.conf"),
                 halfmt_config: dir.path().join("state/halfmt.toml"),
+                shadowsocks_config: dir.path().join("state/shadowsocks.json"),
+                shadowsocks_users: dir.path().join("state/shadowsocks-users"),
                 workdir: dir.path().to_path_buf(),
             },
             CoreCommands {
@@ -3349,6 +3708,10 @@ mod tests {
                 swanctl_binary: "swanctl".into(),
                 halfmt_binary: "halfmt".into(),
                 halfmt_args: Vec::new(),
+                shadowsocks_binary: "shadowsocks-go".into(),
+                shadowsocks_args: vec!["service".into()],
+                shadowsocks_api: "127.0.0.1:6100".into(),
+                shadowsocks_api_secret: String::new(),
             },
             false,
         )
@@ -3632,6 +3995,160 @@ mod tests {
         assert!(config.contains("port = 443"));
         assert!(config.contains("[access.users]"));
         assert!(config.contains("alice = \"0123456789abcdef0123456789abcdef\""));
+    }
+
+    #[test]
+    fn shadowsocks_inbound_writes_config_and_user_store() {
+        let dir = tempdir().unwrap();
+        let mut projection = shadowsocks_projection(dir.path(), sheed_id::Id::from(7u128));
+        let set = InboundSet {
+            node_id: sheed_id::Id::from(7u128),
+            epoch: 1,
+            generation: 1,
+            inbounds: vec![InboundSpec {
+                id: "01SS0000000000000000000000".into(),
+                name: "ss-main".into(),
+                protocol: "shadowsocks".into(),
+                enabled: true,
+                settings: json!({
+                    "method": "2022-blake3-aes-128-gcm",
+                    "port": 8388,
+                    "listen": "0.0.0.0",
+                    "server_psk": "qQln3GlVCZi5iJUObJVNCw==",
+                    "mtu": 1400
+                })
+                .to_string(),
+                users: vec![
+                    sheed_control::InboundUser {
+                        subscription_id: 1,
+                        enabled: true,
+                        credentials: json!({
+                            "username": "alice",
+                            "u_psk": "oE/s2z9Q8EWORAB8B3UCxw=="
+                        })
+                        .to_string(),
+                    },
+                    sheed_control::InboundUser {
+                        subscription_id: 2,
+                        enabled: false,
+                        credentials: json!({
+                            "username": "bob",
+                            "u_psk": "hWXLOSW/r/LtNKynrA3S8Q=="
+                        })
+                        .to_string(),
+                    },
+                ],
+            }],
+        };
+        projection.apply_inbounds(&set).unwrap();
+
+        let config: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(dir.path().join("state/shadowsocks.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(config["servers"][0]["name"], "01SS0000000000000000000000");
+        assert_eq!(config["servers"][0]["protocol"], "2022-blake3-aes-128-gcm");
+        assert_eq!(config["servers"][0]["mtu"], 1400);
+        assert_eq!(config["servers"][0]["psk"], "qQln3GlVCZi5iJUObJVNCw==");
+        assert_eq!(
+            config["servers"][0]["tcpListeners"][0]["address"],
+            "0.0.0.0:8388"
+        );
+        assert_eq!(
+            config["servers"][0]["udpListeners"][0]["address"],
+            "0.0.0.0:8388"
+        );
+        assert_eq!(config["api"]["enabled"], true);
+        assert_eq!(config["api"]["secretPath"], "local-secret");
+
+        let store: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(
+                dir.path()
+                    .join("state/shadowsocks-users/01SS0000000000000000000000.json"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(store["alice"], "oE/s2z9Q8EWORAB8B3UCxw==");
+        assert!(store.get("bob").is_none());
+
+        let map: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(
+                dir.path()
+                    .join("state/shadowsocks-users/01SS0000000000000000000000.map.json"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(map["alice"], 1);
+        assert!(map.get("bob").is_none());
+    }
+
+    #[test]
+    fn removing_the_shadowsocks_inbound_removes_the_config() {
+        let dir = tempdir().unwrap();
+        let mut projection = shadowsocks_projection(dir.path(), sheed_id::Id::from(7u128));
+        let set = InboundSet {
+            node_id: sheed_id::Id::from(7u128),
+            epoch: 1,
+            generation: 1,
+            inbounds: vec![InboundSpec {
+                id: "01SS0000000000000000000000".into(),
+                name: "ss-main".into(),
+                protocol: "shadowsocks".into(),
+                enabled: true,
+                settings: json!({
+                    "method": "2022-blake3-aes-128-gcm",
+                    "port": 8388,
+                    "server_psk": "qQln3GlVCZi5iJUObJVNCw=="
+                })
+                .to_string(),
+                users: vec![],
+            }],
+        };
+        projection.apply_inbounds(&set).unwrap();
+        assert!(dir.path().join("state/shadowsocks.json").exists());
+
+        let mut empty = set.clone();
+        empty.generation = 2;
+        empty.inbounds.clear();
+        projection.apply_inbounds(&empty).unwrap();
+        assert!(!dir.path().join("state/shadowsocks.json").exists());
+    }
+
+    #[test]
+    fn shadowsocks_rejects_missing_user_credentials() {
+        let dir = tempdir().unwrap();
+        let set = InboundSet {
+            node_id: sheed_id::Id::from(7u128),
+            epoch: 1,
+            generation: 1,
+            inbounds: vec![InboundSpec {
+                id: "01SS0000000000000000000000".into(),
+                name: "ss-main".into(),
+                protocol: "shadowsocks".into(),
+                enabled: true,
+                settings: json!({
+                    "method": "2022-blake3-aes-128-gcm",
+                    "port": 8388,
+                    "server_psk": "qQln3GlVCZi5iJUObJVNCw=="
+                })
+                .to_string(),
+                users: vec![sheed_control::InboundUser {
+                    subscription_id: 1,
+                    enabled: true,
+                    credentials: json!({ "username": "alice" }).to_string(),
+                }],
+            }],
+        };
+        let error = render_shadowsocks(
+            &set,
+            &dir.path().join("state/shadowsocks-users"),
+            "127.0.0.1:6100",
+            "",
+        )
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("u_psk"), "{error:#}");
     }
 
     #[test]

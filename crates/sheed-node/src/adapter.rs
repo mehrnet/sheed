@@ -15,6 +15,7 @@ pub enum CoreKind {
     OpenVpn,
     L2tp,
     Mtproto,
+    Shadowsocks,
 }
 
 impl CoreKind {
@@ -25,6 +26,7 @@ impl CoreKind {
             "openvpn" => Some(Self::OpenVpn),
             "l2tp" => Some(Self::L2tp),
             "mtproto" | "mtg" | "halfmt" => Some(Self::Mtproto),
+            "shadowsocks" | "ss" => Some(Self::Shadowsocks),
             _ => None,
         }
     }
@@ -36,6 +38,7 @@ impl CoreKind {
             Self::OpenVpn => "openvpn",
             Self::L2tp => "l2tp",
             Self::Mtproto => "mtproto",
+            Self::Shadowsocks => "shadowsocks",
         }
     }
 
@@ -46,6 +49,9 @@ impl CoreKind {
                 MarkSupport::SourceAddress
             }
             Self::Mtproto => MarkSupport::Native,
+            // shadowsocks-go serves every user on one port and marks
+            // outbound sockets per client, not per user.
+            Self::Shadowsocks => MarkSupport::Unsupported,
         }
     }
 }

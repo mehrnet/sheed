@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use sheed_control::Meter;
 
 use crate::kernel::KernelAccounting;
+use crate::shadowsocks_stats::SharedUsage;
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -93,6 +94,34 @@ impl Meter for KernelMeter {
     }
 }
 
+/// Kernel counters plus shadowsocks-go per-user counters.
+pub struct CompositeMeter {
+    kernel: KernelMeter,
+    shadowsocks: Option<SharedUsage>,
+}
+
+impl CompositeMeter {
+    pub fn new(kernel: KernelMeter, shadowsocks: Option<SharedUsage>) -> Self {
+        Self {
+            kernel,
+            shadowsocks,
+        }
+    }
+}
+
+impl Meter for CompositeMeter {
+    fn sample(&mut self, subscription_id: u64) -> u64 {
+        let kernel = self.kernel.sample(subscription_id);
+        let shadowsocks = self
+            .shadowsocks
+            .as_ref()
+            .and_then(|usage| usage.lock().ok())
+            .and_then(|usage| usage.get(&subscription_id).copied())
+            .unwrap_or(0);
+        kernel.saturating_add(shadowsocks)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -101,6 +130,14 @@ mod tests {
     fn disabled_meter_reports_zero() {
         let mut meter = KernelMeter::disabled();
         assert_eq!(meter.sample(42), 0);
+    }
+
+    #[test]
+    fn composite_meter_adds_shadowsocks_usage() {
+        let usage = Arc::new(Mutex::new(BTreeMap::from([(42, 500)])));
+        let mut meter = CompositeMeter::new(KernelMeter::disabled(), Some(usage));
+        assert_eq!(meter.sample(42), 500);
+        assert_eq!(meter.sample(7), 0);
     }
 
     #[test]

@@ -72,7 +72,8 @@ the next decision boundary.
   master journal, and persists generation-tagged last-good desired state. The
   panel owns data-plane inbounds and per-subscription credentials, and pushes
   a generation-tagged desired inbound set to assigned nodes. The node renders
-  WireGuard, AmneziaWG, OpenVPN, L2TP, and MTProto configs from panel inbounds.
+  WireGuard, AmneziaWG, Shadowsocks, OpenVPN, L2TP, and MTProto configs from
+  panel inbounds.
   Tunnel cores are applied with their native tools and supervised processes.
   With kernel routing enabled,
   it installs targeted fwmark rules, outbound tables, blackhole routes, and

@@ -20,8 +20,9 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::json;
 use sheed_control::node::NodeToken;
 use sheed_control::{
-    InboundSet, LogSink, NodeConfig, NodeError, NodeLogEntry, NodeMetrics, NodePolicy, NodeSession,
-    ThrottleSink, run_node_connection_with_logs, run_node_forever_with_logs, unix_time_ms,
+    InboundSet, LogSink, Meter, NodeConfig, NodeError, NodeLogEntry, NodeMetrics, NodePolicy,
+    NodeSession, ThrottleSink, run_node_connection_with_logs, run_node_forever_with_logs,
+    unix_time_ms,
 };
 use sheed_transport::{TlsAcceptor, client_config, connect_tls, server_config_no_client};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -32,9 +33,9 @@ use tokio_tungstenite::accept_hdr_async;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 
-use crate::config::{NodeInstance, control_address};
+use crate::config::{DataPlaneKind, NodeInstance, control_address};
 use crate::executor::NodeExecutor;
-use crate::meter::KernelMeter;
+use crate::meter::{CompositeMeter, KernelMeter};
 use crate::state::{NodeStateTracker, detect};
 
 pub async fn run(instance: NodeInstance) -> Result<()> {
@@ -72,11 +73,24 @@ pub async fn run(instance: NodeInstance) -> Result<()> {
     let mut logs = LogBuffer::new(log_path);
     let executor = NodeExecutor::new(&instance, node_id)?;
     // Usage comes from the same nftables counters that drive live metrics.
-    let mut meter = executor
+    let kernel = executor
         .as_ref()
         .and_then(NodeExecutor::meter_routes)
         .map(KernelMeter::new)
         .unwrap_or_else(KernelMeter::disabled);
+    // Shadowsocks serves every user on one port, so its per-user bytes come
+    // from the shadowsocks-go management API instead of kernel marks.
+    let shadowsocks_usage = (instance.config.data_plane.apply
+        && instance
+            .config
+            .data_plane
+            .effective_kinds()
+            .contains(&DataPlaneKind::Shadowsocks))
+    .then(crate::shadowsocks_stats::shared_usage);
+    if let Some(usage) = shadowsocks_usage.clone() {
+        tokio::spawn(crate::shadowsocks_stats::run(instance.clone(), usage));
+    }
+    let mut meter = CompositeMeter::new(kernel, shadowsocks_usage);
     if let Some(executor) = &executor
         && let Some(state) = executor.last_good()
     {
@@ -153,11 +167,11 @@ pub async fn run(instance: NodeInstance) -> Result<()> {
     Ok(())
 }
 
-async fn run_reverse_listener(
+async fn run_reverse_listener<M: Meter + Send + 'static>(
     instance: NodeInstance,
     node_id: sheed_id::Id,
     session: &mut NodeSession,
-    meter: &mut KernelMeter,
+    meter: &mut M,
     sink: &mut LoggingSink,
     logs: &mut LogBuffer,
 ) -> Result<()> {

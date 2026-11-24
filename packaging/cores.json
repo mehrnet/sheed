@@ -57,6 +57,20 @@
         "patches/halfmt-user-marks.patch"
       ]
     },
+    "shadowsocks-go": {
+      "kind": "release",
+      "status": "pending",
+      "version": "1.15.0",
+      "tag": "shadowsocks-go-v1.15.0",
+      "assets": {
+        "amd64": "shadowsocks-go_1.15.0_linux_amd64.tar.gz",
+        "arm64": "shadowsocks-go_1.15.0_linux_arm64.tar.gz"
+      },
+      "binaries": [
+        "shadowsocks-go"
+      ],
+      "note": "Shared-port Shadowsocks 2022 with per-user traffic stats. Needs a pinned mehrnet/static-builds gzip repack of database64128/shadowsocks-go v1.15.0 (AGPL-3.0-or-later)."
+    },
     "l2tp": {
       "kind": "release",
       "status": "ready",

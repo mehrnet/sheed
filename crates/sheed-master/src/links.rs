@@ -86,6 +86,50 @@ pub fn wireguard_link(
     Some(link)
 }
 
+/// Build a SIP002 `ss://` link for one subscription on one Shadowsocks inbound.
+///
+/// Shadowsocks 2022 multi-user links carry the identity key and the user key in
+/// the userinfo as `method:iPSK:uPSK`, matching v2rayN/v2rayNG, Hiddify, and
+/// NekoBox. Returns `None` when the inbound is not Shadowsocks, is disabled, or
+/// lacks the settings/credentials a client needs.
+pub fn shadowsocks_link(
+    inbound: &InboundRecord,
+    subscription_id: u64,
+    host: &str,
+    remark: &str,
+) -> Option<String> {
+    if inbound.protocol != "shadowsocks" || !inbound.enabled {
+        return None;
+    }
+    let host = host.trim();
+    if host.is_empty() {
+        return None;
+    }
+    let method = inbound.settings.get("method")?.as_str()?;
+    let port = inbound.settings.get("port")?.as_u64()?;
+    if !(1..=u16::MAX as u64).contains(&port) {
+        return None;
+    }
+    let server_psk = inbound.settings.get("server_psk")?.as_str()?;
+    let user = inbound
+        .users
+        .iter()
+        .find(|user| user.subscription_id == subscription_id && user.enabled)?;
+    let u_psk = user.credentials.get("u_psk")?.as_str()?;
+    let userinfo = format!(
+        "{}:{}:{}",
+        percent_encode(method),
+        percent_encode(server_psk),
+        percent_encode(u_psk)
+    );
+    let mut link = format!("ss://{userinfo}@{}:{}", format_host(host), port);
+    if !remark.trim().is_empty() {
+        link.push('#');
+        link.push_str(&percent_encode(remark.trim()));
+    }
+    Some(link)
+}
+
 /// Encode a link list as a v2ray-style subscription payload.
 ///
 /// Clients accept base64 of the newline-joined links. An empty list encodes to
@@ -194,6 +238,68 @@ mod tests {
     #[test]
     fn wireguard_link_rejects_missing_host() {
         assert!(wireguard_link(&inbound("wireguard"), 7, "   ", "x").is_none());
+    }
+
+    #[test]
+    fn shadowsocks_link_carries_method_identity_and_user_key() {
+        let record = InboundRecord {
+            id: "ss-1".into(),
+            name: "SS Germany".into(),
+            protocol: "shadowsocks".into(),
+            settings: json!({
+                "method": "2022-blake3-aes-128-gcm",
+                "port": 8388,
+                "server_psk": "qQln3GlVCZi5iJUObJVNCw=="
+            }),
+            enabled: true,
+            generation: 1,
+            nodes: vec!["node-1".into()],
+            users: vec![InboundUserRecord {
+                subscription_id: 7,
+                credentials: json!({
+                    "username": "u123",
+                    "u_psk": "oE/s2z9Q8EWORAB8B3UCxw=="
+                }),
+                enabled: true,
+            }],
+            created_at: 0,
+            updated_at: 0,
+        };
+        let link = shadowsocks_link(&record, 7, "ss.example.test", "SS Germany").unwrap();
+        assert_eq!(
+            link,
+            "ss://2022-blake3-aes-128-gcm:qQln3GlVCZi5iJUObJVNCw%3D%3D:oE%2Fs2z9Q8EWORAB8B3UCxw%3D%3D@ss.example.test:8388#SS%20Germany"
+        );
+    }
+
+    #[test]
+    fn shadowsocks_link_requires_an_enabled_matching_user() {
+        let mut record = InboundRecord {
+            id: "ss-1".into(),
+            name: "SS".into(),
+            protocol: "shadowsocks".into(),
+            settings: json!({
+                "method": "2022-blake3-aes-128-gcm",
+                "port": 8388,
+                "server_psk": "qQln3GlVCZi5iJUObJVNCw=="
+            }),
+            enabled: true,
+            generation: 1,
+            nodes: vec![],
+            users: vec![InboundUserRecord {
+                subscription_id: 7,
+                credentials: json!({
+                    "username": "u123",
+                    "u_psk": "oE/s2z9Q8EWORAB8B3UCxw=="
+                }),
+                enabled: true,
+            }],
+            created_at: 0,
+            updated_at: 0,
+        };
+        assert!(shadowsocks_link(&record, 99, "host", "x").is_none());
+        record.users[0].enabled = false;
+        assert!(shadowsocks_link(&record, 7, "host", "x").is_none());
     }
 
     #[test]

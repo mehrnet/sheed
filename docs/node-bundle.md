@@ -16,6 +16,7 @@ connects to its panel; that is the only network dependency.
 | `amneziawg-tools` | `mehrnet/static-builds` release, checksum verified | ready |
 | `wireguard-tools` | upstream source, Alpine/musl static build | ready |
 | `halfmt` | `MehrWizard/halfmt` source, Rust musl build | ready |
+| `shadowsocks-go` | `mehrnet/static-builds` release, checksum verified | pending |
 | `l2tp` | accel-ppp + strongSwan | ready (host kernel modules required) |
 
 L2TP/IPsec is deliberately marked pending. A static userland recipe is not

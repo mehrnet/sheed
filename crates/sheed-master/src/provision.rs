@@ -27,8 +27,59 @@ pub fn generate(
 ) -> Option<Value> {
     match protocol {
         "wireguard" | "amneziawg" => wireguard(settings, used, existing_private),
+        "shadowsocks" => shadowsocks(settings, used),
         _ => None,
     }
+}
+
+/// Key length in bytes for a Shadowsocks 2022 method.
+pub fn shadowsocks_key_len(method: &str) -> Option<usize> {
+    match method {
+        "2022-blake3-aes-128-gcm" => Some(16),
+        "2022-blake3-aes-256-gcm" | "2022-blake3-chacha20-poly1305" => Some(32),
+        _ => None,
+    }
+}
+
+/// Whether `value` is base64 that decodes to exactly `len` bytes.
+pub fn shadowsocks_key_valid(value: &str, len: usize) -> bool {
+    BASE64
+        .decode(value.trim())
+        .map(|bytes| bytes.len() == len)
+        .unwrap_or(false)
+}
+
+/// Generate a random base64 key of `len` bytes.
+pub fn random_key(len: usize) -> String {
+    let mut bytes = vec![0u8; len];
+    OsRng.fill_bytes(&mut bytes);
+    BASE64.encode(bytes)
+}
+
+fn shadowsocks(settings: &Value, used: &[Value]) -> Option<Value> {
+    let method = settings.get("method")?.as_str()?;
+    let key_len = shadowsocks_key_len(method)?;
+    let taken: BTreeSet<&str> = used
+        .iter()
+        .filter_map(|credentials| credentials.get("username")?.as_str())
+        .collect();
+    let mut username = String::new();
+    for _ in 0..8 {
+        let mut bytes = [0u8; 8];
+        OsRng.fill_bytes(&mut bytes);
+        let candidate = format!("u{}", hex::encode(bytes));
+        if !taken.contains(candidate.as_str()) {
+            username = candidate;
+            break;
+        }
+    }
+    if username.is_empty() {
+        return None;
+    }
+    Some(json!({
+        "username": username,
+        "u_psk": random_key(key_len),
+    }))
 }
 
 fn wireguard(settings: &Value, used: &[Value], existing_private: Option<&str>) -> Option<Value> {
@@ -151,5 +202,32 @@ mod tests {
     fn unknown_protocols_are_not_provisioned() {
         assert!(generate("openvpn", &json!({}), &[], None).is_none());
         assert!(generate("l2tp", &json!({}), &[], None).is_none());
+    }
+
+    #[test]
+    fn shadowsocks_gets_a_username_and_matching_key() {
+        let settings = json!({"method": "2022-blake3-aes-128-gcm"});
+        let credentials = generate("shadowsocks", &settings, &[], None).unwrap();
+        let username = credentials["username"].as_str().unwrap();
+        assert!(username.starts_with('u'));
+        let u_psk = credentials["u_psk"].as_str().unwrap();
+        assert!(shadowsocks_key_valid(u_psk, 16), "{u_psk}");
+        assert!(!shadowsocks_key_valid(u_psk, 32));
+    }
+
+    #[test]
+    fn shadowsocks_usernames_avoid_existing_users() {
+        let settings = json!({"method": "2022-blake3-aes-256-gcm"});
+        let first = generate("shadowsocks", &settings, &[], None).unwrap();
+        let used = vec![first.clone()];
+        let second = generate("shadowsocks", &settings, &used, None).unwrap();
+        assert_ne!(first["username"], second["username"]);
+        assert!(shadowsocks_key_valid(second["u_psk"].as_str().unwrap(), 32));
+    }
+
+    #[test]
+    fn shadowsocks_rejects_unknown_methods() {
+        assert!(generate("shadowsocks", &json!({"method": "aes-256-gcm"}), &[], None).is_none());
+        assert!(generate("shadowsocks", &json!({}), &[], None).is_none());
     }
 }

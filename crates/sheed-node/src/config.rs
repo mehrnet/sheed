@@ -111,6 +111,7 @@ pub enum DataPlaneKind {
     L2tp,
     Ikev2,
     Mtproto,
+    Shadowsocks,
 }
 
 impl DataPlaneKind {
@@ -123,6 +124,7 @@ impl DataPlaneKind {
             Self::L2tp => "l2tp",
             Self::Ikev2 => "ikev2",
             Self::Mtproto => "mtproto",
+            Self::Shadowsocks => "shadowsocks",
         }
     }
 }
@@ -195,6 +197,18 @@ pub struct DataPlaneSection {
     pub halfmt_binary: String,
     /// Arguments before the generated config path.
     pub halfmt_args: Vec<String>,
+    /// Generated shadowsocks-go config path.
+    pub shadowsocks_config: String,
+    /// Directory holding one shadowsocks-go uPSK store per SS inbound.
+    pub shadowsocks_users: String,
+    /// Local shadowsocks-go management/statistics API listen address.
+    pub shadowsocks_api: String,
+    /// Optional secret path prefix for the shadowsocks-go API.
+    pub shadowsocks_api_secret: String,
+    /// shadowsocks-go binary used when `apply = true`.
+    pub shadowsocks_binary: String,
+    /// Arguments before the generated config path.
+    pub shadowsocks_args: Vec<String>,
     /// Deprecated: peer lists are panel-owned. Accepted so existing node
     /// configs keep parsing, but ignored.
     #[serde(default, skip_serializing, rename = "wireguard_peers")]
@@ -234,6 +248,12 @@ impl Default for DataPlaneSection {
             halfmt_config: "state/halfmt.toml".to_owned(),
             halfmt_binary: "halfmt".to_owned(),
             halfmt_args: Vec::new(),
+            shadowsocks_config: "state/shadowsocks.json".to_owned(),
+            shadowsocks_users: "state/shadowsocks-users".to_owned(),
+            shadowsocks_api: "127.0.0.1:6100".to_owned(),
+            shadowsocks_api_secret: String::new(),
+            shadowsocks_binary: "shadowsocks-go".to_owned(),
+            shadowsocks_args: vec!["service".to_owned()],
             legacy_wireguard_peers: None,
             apply: false,
             kernel_routing: false,
@@ -391,6 +411,14 @@ impl NodeInstance {
 
     pub fn halfmt_config_path(&self) -> PathBuf {
         self.path(&self.config.data_plane.halfmt_config)
+    }
+
+    pub fn shadowsocks_config_path(&self) -> PathBuf {
+        self.path(&self.config.data_plane.shadowsocks_config)
+    }
+
+    pub fn shadowsocks_users_path(&self) -> PathBuf {
+        self.path(&self.config.data_plane.shadowsocks_users)
     }
 
     pub fn executor_status_path(&self) -> PathBuf {

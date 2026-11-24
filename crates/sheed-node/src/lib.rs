@@ -15,6 +15,7 @@ pub mod meter;
 pub mod metrics;
 pub mod process;
 pub mod runtime;
+pub mod shadowsocks_stats;
 pub mod shaper;
 pub mod state;
 pub mod strongswan;

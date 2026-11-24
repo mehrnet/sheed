@@ -738,11 +738,18 @@ newlines. WireGuard inbounds produce:
 wireguard://<client-private-key>@<host>:<port>?publickey=<server-public-key>&address=<client-address>&mtu=<mtu>[&presharedkey=…][&keepalive=…]#<name>
 ```
 
+Shadowsocks inbounds produce SIP022 `ss://` links with the method, identity key,
+and user key in the userinfo:
+
+```text
+ss://<method>:<identity-key>:<user-key>@<host>:<port>#<name>
+```
+
 The client private key is the URL userinfo and `publickey` is derived from the
 inbound's server private key. The name combines the inbound name with the node
 display name. Nodes without an advertised address are skipped, and the endpoint
-returns `404` when no granted inbound has a share link. Shadowsocks and
-Hysteria 2 links will join the same list.
+returns `404` when no granted inbound has a share link. Hysteria 2 links will
+join the same list.
 
 `?format=openvpn` returns an `.ovpn` profile: the panel CA, `remote` pointing at
 the node address, and the credentials selected by the inbound's `auth_mode`:

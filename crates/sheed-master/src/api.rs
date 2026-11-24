@@ -1796,7 +1796,7 @@ async fn subscription_grant(
             }
             if links.is_empty() {
                 return Err(ApiFailure::not_found(
-                    "this grant has no shareable WireGuard inbound",
+                    "this grant has no shareable WireGuard or Shadowsocks inbound",
                 ));
             }
             return Ok((
@@ -2253,6 +2253,11 @@ async fn subscription_links(
             };
             if let Some(link) =
                 crate::links::wireguard_link(inbound, access.subscription_id, &address, &remark)
+            {
+                links.push(link);
+            }
+            if let Some(link) =
+                crate::links::shadowsocks_link(inbound, access.subscription_id, &address, &remark)
             {
                 links.push(link);
             }

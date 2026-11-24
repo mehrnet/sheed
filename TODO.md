@@ -218,5 +218,6 @@ all enforcement paths fail closed.
 1. ~~Schema + actions for outbounds and subscription grants.~~
 2. ~~Protocol v8 `NodePolicy` types and master replay.~~
 3. ~~Node executor skeleton + `KernelRouter` with marks, tables, and blackhole.~~
-4. WireGuard as the first core using source-IP marking.
-5. Shadowsocks and Hysteria 2 adapters on top of the same contract.
+4. ~~WireGuard as the first core using source-IP marking.~~
+5. ~~Shadowsocks 2022 via a shared shadowsocks-go listener with per-user stats.~~
+6. Hysteria 2 multi-user server with per-user traffic stats.

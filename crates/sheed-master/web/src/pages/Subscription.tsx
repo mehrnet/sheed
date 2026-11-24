@@ -79,6 +79,8 @@ function protocolLabel(protocol: string): string {
       return "WireGuard";
     case "amneziawg":
       return "AmneziaWG";
+    case "shadowsocks":
+      return "Shadowsocks";
     case "openvpn":
       return "OpenVPN";
     case "l2tp":

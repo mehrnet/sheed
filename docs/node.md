@@ -86,6 +86,7 @@ certs = "certs"
 # none      = control-only node
 # wireguard = render WireGuard inbounds from the panel's inbound set
 # amneziawg = render AmneziaWG inbounds with obfuscation parameters
+# shadowsocks = render a shadowsocks-go shared-port Shadowsocks 2022 config
 # openvpn   = render an OpenVPN server, auth database, and per-user CCD
 # l2tp      = render raw L2TP or L2TP/IPsec (accel-ppp + strongSwan config)
 # ikev2     = render a strongSwan IKEv2 config
@@ -114,6 +115,12 @@ swanctl_binary = "swanctl"
 halfmt_config = "state/halfmt.toml"
 halfmt_binary = "halfmt"
 halfmt_args = []
+shadowsocks_config = "state/shadowsocks.json"
+shadowsocks_users = "state/shadowsocks-users"
+shadowsocks_api = "127.0.0.1:6100"
+shadowsocks_api_secret = ""
+shadowsocks_binary = "shadowsocks-go"
+shadowsocks_args = ["service"]
 # Apply the projected data plane. WireGuard uses wg-quick/wg and requires root
 # or CAP_NET_ADMIN. Process cores are supervised by the node.
 apply = false
@@ -468,6 +475,40 @@ the route mark for each enabled user, so MTProto traffic follows the same
 per-subscription kernel routes as other cores. Source-built halfmt binaries
 must apply `packaging/patches/halfmt-user-marks.patch`; upstream halfmt ignores
 the `user_marks` table and its traffic would bypass per-subscription routes.
+
+### Shadowsocks (shadowsocks-go)
+
+`kind = "shadowsocks"` renders a shadowsocks-go config. Every enabled
+Shadowsocks inbound becomes one `servers[]` entry with a shared AEAD-2022
+listener and a per-inbound uPSK store:
+
+```json
+{
+  "method": "2022-blake3-aes-128-gcm",
+  "port": 8388,
+  "listen": "0.0.0.0",
+  "server_psk": "<base64 identity key>",
+  "mtu": 1500
+}
+```
+
+The panel generates `server_psk` on import when it is empty. Each granted
+subscription receives a `username` and a `u_psk` of the method's key length.
+The node writes `state/shadowsocks-users/<inbound-id>.json` with mode `0600`
+and starts `shadowsocks_binary` with `shadowsocks_args` followed by the config
+path when `apply = true`.
+
+The management API listens on `shadowsocks_api` (default
+`127.0.0.1:6100`) with an optional `shadowsocks_api_secret` path prefix.
+`GET /api/ssm/v1/servers/<inbound-id>/stats?clear=true` returns per-user
+`uplinkBytes`/`downlinkBytes`, which is the basis for per-subscription usage.
+User-store changes reload the process with `SIGUSR1`; server-setting changes
+restart it.
+
+Shadowsocks serves all users on one port, and shadowsocks-go marks outbound
+sockets per client rather than per user. Kernel routing therefore treats the
+whole Shadowsocks listener as one egress group; per-user byte accounting comes
+from the management API, not nftables marks.
 
 ### Outbounds and kernel routing
 

@@ -136,6 +136,12 @@ export function Inbounds(props: { manifest: Manifest; refresh: number }) {
           <button class="menu-item" onClick={() => createFromPreset(wireguardPreset())}>
             <Icon name="shield" size={15} /> {t("inbounds.presetWireguard")}
           </button>
+          <button
+            class="menu-item"
+            onClick={() => createFromPreset(shadowsocksPreset())}
+          >
+            <Icon name="globe" size={15} /> {t("inbounds.presetShadowsocks")}
+          </button>
         </Menu>
         <Menu title={t("common.moreActions")}>
           <button class="menu-item" onClick={() => void load()}>
@@ -309,6 +315,21 @@ function wireguardPreset(): Record<string, unknown> {
   };
 }
 
+function shadowsocksPreset(): Record<string, unknown> {
+  return {
+    name: "shadowsocks",
+    protocol: "shadowsocks",
+    settings: {
+      method: "2022-blake3-aes-128-gcm",
+      port: 8388,
+      mtu: 1500,
+    },
+    node_ids: [],
+    users: [],
+    enabled: true,
+  };
+}
+
 /** Outbounds the inbound's users currently route through. */
 function OutboundHealth(props: { outbounds: InboundOutbound[] }) {
   const disabled = () =>
@@ -342,6 +363,10 @@ function protocolLabel(protocol: string): string {
   switch (protocol) {
     case "wireguard":
       return "WireGuard";
+    case "amneziawg":
+      return "AmneziaWG";
+    case "shadowsocks":
+      return "Shadowsocks";
     case "openvpn":
       return "OpenVPN";
     case "l2tp":
