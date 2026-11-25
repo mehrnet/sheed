@@ -30,7 +30,7 @@ against that root. Nothing is written to the shared installation at runtime.
 ## Panel and node are different modes
 
 This document covers **panel** instances. A panel is an authority: it has a
-database, users, subscriptions, billing, audit, and panel-to-panel control.
+database, users, subscriptions, billing, audit, and remote CLI/API control.
 
 The data plane is a separate binary, `sheed-node`:
 

@@ -9,7 +9,7 @@ kernel, and never require a per-subscription balance lease.
 The stack is split into two binaries:
 
 * **`sheed`** — the panel: UI/API, users, subscriptions, billing, grants, audit,
-  and panel-to-panel control.
+  and remote CLI/API control.
 * **`sheed-node`** — the data-plane node: no login, no panel API, no user
   database; it dials its owning panel, applies assignments, and reports usage.
 
@@ -86,8 +86,7 @@ the next decision boundary.
   tamper-evident hash chain with `journal.verify`, JSONL/CSV export, retention
   with archival, and a Prometheus `/metrics` endpoint.
 * Nodes can be enrolled from the panel: the panel CA issues the certificate,
-  writes a one-time bundle, and registers the node. Panel-to-panel grants are
-  **not** in this repository yet.
+  writes a one-time bundle, and registers the node.
 
 The frozen semantics — token layout, `order_opts` v1, priority order, schedule
 rules, roaming rounding, and soft-accounting rules — are in
