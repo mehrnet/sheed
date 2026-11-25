@@ -9,6 +9,9 @@ use crate::config::{self, Config, NodeInstance};
 
 #[derive(Debug, Clone, Default)]
 pub struct InitOptions {
+    /// Panel-issued node id. When set, the node keeps this identity instead of
+    /// generating a new one.
+    pub id: Option<String>,
     pub name: Option<String>,
     pub control: Option<String>,
     pub server_name: Option<String>,
@@ -36,8 +39,10 @@ pub struct InitReport {
 pub fn init(mut instance: NodeInstance, options: InitOptions) -> Result<InitReport> {
     let config_existed = instance.config_path.exists();
     if config_existed && !options.force {
-        let changing =
-            options.name.is_some() || options.control.is_some() || options.server_name.is_some();
+        let changing = options.id.is_some()
+            || options.name.is_some()
+            || options.control.is_some()
+            || options.server_name.is_some();
         if changing {
             anyhow::bail!(
                 "{} already exists; pass --force to change node identity or panel endpoint",
@@ -55,7 +60,14 @@ pub fn init(mut instance: NodeInstance, options: InitOptions) -> Result<InitRepo
     } else if !config_existed {
         instance.config.node.name = default_name(&instance.root);
     }
-    if instance.config.node.id.is_none() {
+    if let Some(id) = options.id.as_deref() {
+        let id =
+            sheed_id::parse(id).context("node id must be a machine-appointed 26-character ULID")?;
+        if instance.config.node.id.is_some_and(|current| current != id) && !options.force {
+            anyhow::bail!("node id already set; pass --force to change it");
+        }
+        instance.config.node.id = Some(id);
+    } else if instance.config.node.id.is_none() {
         instance.config.node.id = Some(sheed_id::new());
     }
     if let Some(control) = options.control.clone() {

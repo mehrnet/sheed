@@ -2951,6 +2951,60 @@ async fn hysteria2_inbounds_are_validated_and_serve_links(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn enrolling_a_node_issues_a_one_time_bundle(pool: sqlx::PgPool) {
+    let api = state(pool.clone());
+    let ca = sheed_transport::certs::GeneratedCa::generate().unwrap();
+    std::fs::create_dir_all(&api.certs_dir).unwrap();
+    std::fs::write(api.certs_dir.join("ca.crt"), &ca.cert_pem).unwrap();
+    std::fs::write(api.certs_dir.join("ca.key"), &ca.key_pem).unwrap();
+    let app = router(api);
+    let token = seed_owner(&pool).await;
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "nodes.enroll",
+        json!({ "name": "Germany · Frankfurt", "address": "vpn.test" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let node_id = value["node_id"].as_str().unwrap();
+    assert_eq!(node_id.len(), 26);
+    let fingerprint = value["fingerprint"].as_str().unwrap();
+    assert_eq!(fingerprint.len(), 64);
+    assert!(value.get("token").is_none(), "{value}");
+    assert!(value.get("private_key").is_none(), "{value}");
+    let bundle = std::path::Path::new(value["bundle"].as_str().unwrap());
+    for file in ["node.crt", "node.key", "ca.crt", "token", "README"] {
+        assert!(bundle.join(file).exists(), "{file}");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for file in ["node.key", "token"] {
+            let mode = std::fs::metadata(bundle.join(file))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "{file}");
+        }
+    }
+
+    let (status, list) = action(&app, &token, "nodes.list", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    let node = list["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["node_id"].as_str() == Some(node_id))
+        .expect("enrolled node");
+    assert_eq!(node["cert_fingerprint"], fingerprint);
+    assert_eq!(node["address"], "vpn.test");
+    assert_eq!(node["display_name"], "Germany · Frankfurt");
+}
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
 async fn openvpn_inbounds_get_panel_certificates_and_a_client_profile(pool: sqlx::PgPool) {
     let app = router(state(pool.clone()));
     let token = seed_owner(&pool).await;

@@ -380,6 +380,11 @@ function describe(actionId: string, body: Record<string, unknown>, result: unkno
       return t("result.nodeProvisionDetail", {
         node: shortId(data.node_id ?? body.node_id),
       });
+    case "nodes.enroll":
+      return t("result.nodeEnrolledDetail", {
+        node: shortId(data.node_id ?? body.node_id),
+        bundle: String(data.bundle ?? ""),
+      });
     case "nodes.revoke":
       return t("result.nodeRevokeDetail", {
         node: shortId(data.node_id ?? body.node_id),
@@ -435,6 +440,8 @@ function summarize(actionId: string, body: Record<string, unknown>, result: unkn
       return t("result.batchApplied", { count: String(data.removed ?? "") });
     case "nodes.provision":
       return t("result.nodeProvisioned", { node: shortId(data.node_id ?? body.node_id) });
+    case "nodes.enroll":
+      return t("result.nodeEnrolled", { node: shortId(data.node_id ?? body.node_id) });
     case "nodes.revoke":
       return t("result.nodeRevocation", { node: shortId(data.node_id ?? body.node_id) });
     case "nodes.drain":

@@ -19,6 +19,7 @@ export function Nodes(props: { manifest: Manifest; refresh: number }) {
   const [initial, setInitial] = createSignal<Record<string, unknown> | undefined>();
 
   const provisionAction = () => props.manifest.actions.find((action) => action.id === "nodes.provision");
+  const enrollAction = () => props.manifest.actions.find((action) => action.id === "nodes.enroll");
   const drainAction = () => props.manifest.actions.find((action) => action.id === "nodes.drain");
   const revokeAction = () => props.manifest.actions.find((action) => action.id === "nodes.revoke");
   const syncAction = () => props.manifest.actions.find((action) => action.id === "nodes.sync");
@@ -98,6 +99,14 @@ export function Nodes(props: { manifest: Manifest; refresh: number }) {
           )}
         </Show>
         <Menu title={t("common.moreActions")}>
+          <Show when={enrollAction()}>
+            {(action) => (
+              <button class="menu-item" onClick={() => openAction(action())}>
+                <Icon name="server-plus" size={15} />
+                {tOr(`actions.${action().id}.title`, action().title)}
+              </button>
+            )}
+          </Show>
           <Show when={drainAction()}>
             {(action) => (
               <button class="menu-item danger" onClick={() => openAction(action())}>

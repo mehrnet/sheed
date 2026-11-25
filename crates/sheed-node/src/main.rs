@@ -46,6 +46,9 @@ struct Cli {
 enum Command {
     /// Create a node directory, config, token, and optional certificate copies.
     Init {
+        /// Panel-issued node id (26-character ULID).
+        #[arg(long, value_name = "ID")]
+        id: Option<String>,
         /// Node name (default: the directory name).
         #[arg(long)]
         name: Option<String>,
@@ -102,6 +105,7 @@ async fn run() -> Result<()> {
 
     match cli.command {
         Command::Init {
+            id,
             name,
             control,
             server_name,
@@ -115,6 +119,7 @@ async fn run() -> Result<()> {
             let report = init::init(
                 instance,
                 InitOptions {
+                    id,
                     name,
                     control,
                     server_name,

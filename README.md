@@ -85,10 +85,9 @@ the next decision boundary.
   schedule/backup/system producers, node log forwarding, alert rule firings, a
   tamper-evident hash chain with `journal.verify`, JSONL/CSV export, retention
   with archival, and a Prometheus `/metrics` endpoint.
-* Certificate-enrollment UI and panel-to-panel grants are **not** in this
-  repository yet. Panel-owned inbound storage, WireGuard/AmneziaWG projection,
-  OpenVPN/L2TP/MTProto rendering, and optional WireGuard in-place apply are
-  implemented.
+* Nodes can be enrolled from the panel: the panel CA issues the certificate,
+  writes a one-time bundle, and registers the node. Panel-to-panel grants are
+  **not** in this repository yet.
 
 The frozen semantics — token layout, `order_opts` v1, priority order, schedule
 rules, roaming rounding, and soft-accounting rules — are in

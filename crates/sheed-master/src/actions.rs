@@ -1214,6 +1214,28 @@ pub fn specs() -> Vec<ActionSpec> {
         )
         .danger(DangerLevel::Warning),
         ActionSpec::new(
+            "nodes.enroll",
+            "Enroll node",
+            "Issue a node certificate from the panel CA and write a one-time enrollment bundle.",
+            "nodes",
+            vec!["nodes.write".into()],
+            vec![
+                Field::new("name", "Name", FieldKind::String).required(),
+                Field::new("address", "Public address", FieldKind::String)
+                    .description("Optional advertised address used in client links."),
+                Field::new("dns_names", "Extra DNS names (JSON)", FieldKind::Json)
+                    .description("Optional JSON array of extra certificate SANs."),
+            ],
+        )
+        .confirm(
+            Confirm::new(
+                "Issue a node certificate?",
+                "This writes a private key and token bundle on the panel. Copy it to the node and keep it private.",
+            )
+            .confirm_label("Issue"),
+        )
+        .danger(DangerLevel::Warning),
+        ActionSpec::new(
             "nodes.sync",
             "Sync node",
             "Queue a full assignment/snapshot replay for one node.",
@@ -1884,6 +1906,7 @@ pub async fn execute(
         "vouchers.redeem" => redeem(state, input, now).await,
         "nodes.list" => list_nodes(state).await,
         "nodes.provision" => provision_node(state, input, now).await,
+        "nodes.enroll" => enroll_node(state, input, now).await,
         "nodes.sync" => sync_node(state, principal, input, request_id, now).await,
         "nodes.set_address" => set_node_address(state, input).await,
         "nodes.set_location" => set_node_location(state, input).await,
@@ -6039,6 +6062,146 @@ async fn provision_node(
         .await
         .map_err(store_error)?;
     Ok(json!({ "node_id": node_id, "provisioned": true }))
+}
+
+async fn enroll_node(
+    state: &ApiState,
+    input: &Map<String, Value>,
+    now: u64,
+) -> Result<Value, ActionError> {
+    let name = get_str(input, "name")?.trim().to_owned();
+    if name.is_empty() {
+        return Err(ActionError::bad_request("`name` must not be empty"));
+    }
+    let address = get_optional_string(input, "address")?;
+    let dns_names = match input.get("dns_names") {
+        None => Vec::new(),
+        Some(value) => value
+            .as_array()
+            .ok_or_else(|| ActionError::bad_request("`dns_names` must be a JSON array"))?
+            .iter()
+            .map(|value| {
+                value
+                    .as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| ActionError::bad_request("`dns_names` entries must be strings"))
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+    };
+    let node_id = sheed_id::new();
+    let token = format!("{}{}", sheed_id::new(), sheed_id::new());
+    let ca_path = state.certs_dir.join("ca.crt");
+    let key_path = state.certs_dir.join("ca.key");
+    let ca_pem = std::fs::read_to_string(&ca_path).map_err(|error| {
+        ActionError::unavailable(format!("reading {}: {error}", ca_path.display()))
+    })?;
+    let key_pem = std::fs::read_to_string(&key_path).map_err(|error| {
+        ActionError::unavailable(format!("reading {}: {error}", key_path.display()))
+    })?;
+    let ca = sheed_transport::certs::GeneratedCa::from_pem(&ca_pem, &key_pem)
+        .map_err(|error| ActionError::unavailable(format!("loading the panel CA: {error}")))?;
+    let extra = dns_names.iter().map(String::as_str).collect::<Vec<_>>();
+    let certificate = ca.issue_node(node_id, &extra).map_err(|error| {
+        ActionError::unavailable(format!("issuing the node certificate: {error}"))
+    })?;
+    let fingerprint = hex::encode(certificate.fingerprint);
+    let bundle = state
+        .certs_dir
+        .join("issued")
+        .join(format!("node-{node_id}"));
+    let cert_path = bundle.join("node.crt");
+    let key_file = bundle.join("node.key");
+    let ca_file = bundle.join("ca.crt");
+    let token_file = bundle.join("token");
+    let readme_file = bundle.join("README");
+    write_private_file(&cert_path, certificate.cert_pem.as_bytes())?;
+    write_private_file(&key_file, certificate.key_pem.as_bytes())?;
+    write_private_file(&ca_file, ca.cert_pem.as_bytes())?;
+    write_private_file(&token_file, token.as_bytes())?;
+    let control_host = panel_control_host(&state.public_url);
+    let control = format!("tls://{control_host}:54331");
+    let readme = format!(
+        "# sheed node enrollment: {name}\n\n\
+node id: {node_id}\n\
+fingerprint: {fingerprint}\n\
+control: {control}\n\n\
+Copy this directory to the node, then:\n\n\
+  sudo install -d -m 700 /etc/sheed/node /etc/sheed/node/secrets\n\
+  sudo install -m 600 {} /etc/sheed/node/secrets/node.token\n\
+  sudo sheed-node -C /etc/sheed/node init --id {node_id} --name \"{name}\" \\\n\
+    --control {control} --server-name {control_host} \\\n\
+    --ca {} --cert {} --key {}\n\
+  sudo sheed-node -C /etc/sheed/node run\n",
+        token_file.display(),
+        ca_file.display(),
+        cert_path.display(),
+        key_file.display(),
+    );
+    write_private_file(&readme_file, readme.as_bytes())?;
+    state
+        .store
+        .upsert_node(node_id, &token, certificate.fingerprint, now)
+        .await
+        .map_err(store_error)?;
+    if let Some(address) = &address {
+        state
+            .store
+            .set_node_address(node_id, Some(address))
+            .await
+            .map_err(store_error)?;
+    }
+    let _ = state
+        .store
+        .set_node_location(node_id, Some(&name), None, None)
+        .await;
+    Ok(json!({
+        "node_id": node_id.to_string(),
+        "name": name,
+        "address": address,
+        "fingerprint": fingerprint,
+        "bundle": bundle.display().to_string(),
+        "control": control,
+        "files": {
+            "cert": cert_path.display().to_string(),
+            "key": key_file.display().to_string(),
+            "ca": ca_file.display().to_string(),
+            "token": token_file.display().to_string(),
+            "readme": readme_file.display().to_string(),
+        },
+    }))
+}
+
+fn write_private_file(path: &std::path::Path, bytes: &[u8]) -> Result<(), ActionError> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| {
+            ActionError::unavailable(format!("creating {}: {error}", parent.display()))
+        })?;
+    }
+    std::fs::write(path, bytes).map_err(|error| {
+        ActionError::unavailable(format!("writing {}: {error}", path.display()))
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(
+            |error| ActionError::unavailable(format!("restricting {}: {error}", path.display())),
+        )?;
+    }
+    Ok(())
+}
+
+fn panel_control_host(public_url: &str) -> String {
+    let rest = public_url
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(public_url);
+    let authority = rest.split('/').next().unwrap_or(rest);
+    if let Some(host) = authority.strip_prefix('[')
+        && let Some(end) = host.find(']')
+    {
+        return format!("[{}]", &host[..end]);
+    }
+    authority.split(':').next().unwrap_or(authority).to_owned()
 }
 
 async fn set_node_address(

@@ -141,6 +141,26 @@ fingerprint must be pinned on the panel.
 
 ---
 
+## 3a. Panel enrollment
+
+The panel can issue the node identity instead of the node generating a
+self-signed certificate. `nodes.enroll` generates a node id and token, signs a
+node certificate with the panel CA, registers the node, and writes:
+
+```text
+certs/issued/node-<id>/node.crt
+certs/issued/node-<id>/node.key     (0600)
+certs/issued/node-<id>/ca.crt
+certs/issued/node-<id>/token        (0600)
+certs/issued/node-<id>/README
+```
+
+Copy the directory to the node and follow the README, which runs
+`sheed-node init --id <id> ...` with the issued certificate, key, CA, and
+token. `--id` is required so the node keeps the panel-issued identity. The
+action returns only paths and the fingerprint; the token and private key never
+appear in the action result or journal.
+
 ## 4. Setup flow
 
 ### Development / self-signed CA
