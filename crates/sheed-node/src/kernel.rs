@@ -325,6 +325,15 @@ impl KernelRouter {
                 ],
             ))?;
         }
+        // `ip rule` and the nft source map survive a node restart while this
+        // process rebuilds its own view from scratch. Remove our managed
+        // rules and flush the map once so restart does not accumulate
+        // duplicates or fail on existing elements.
+        self.clear_managed_rules();
+        let _ = self.runner.run(&CommandSpec::new(
+            "nft",
+            ["flush", "map", "inet", NFT_TABLE, NFT_MAP],
+        ));
         self.run(CommandSpec::new(
             "ip",
             [
@@ -338,6 +347,41 @@ impl KernelRouter {
         ))?;
         self.initialized = true;
         Ok(())
+    }
+
+    /// Remove fwmark rules that target our reserved table range.
+    fn clear_managed_rules(&mut self) {
+        let Ok(output) = self.runner.run(&CommandSpec::new("ip", ["rule", "show"])) else {
+            return;
+        };
+        if !output.success {
+            return;
+        }
+        for line in String::from_utf8_lossy(&output.stdout).lines() {
+            if !line.contains("fwmark") {
+                continue;
+            }
+            let Some(table) = line
+                .split("lookup")
+                .nth(1)
+                .and_then(|rest| rest.split_whitespace().next())
+            else {
+                continue;
+            };
+            let Ok(table) = table.parse::<u32>() else {
+                continue;
+            };
+            if !(BLACKHOLE_TABLE..=BLACKHOLE_TABLE + 1000).contains(&table) {
+                continue;
+            }
+            let Some(index) = line.find("from ") else {
+                continue;
+            };
+            let spec = line[index..].trim();
+            let mut args = vec!["rule", "del"];
+            args.extend(spec.split_whitespace());
+            let _ = self.runner.run(&CommandSpec::new("ip", args));
+        }
     }
 
     fn desired_outbounds(&self, desired: &KernelDesired) -> Result<BTreeMap<u32, OutboundLink>> {
