@@ -373,6 +373,40 @@ def build_alpine_make(core_name: str, core: dict, arch: str, cache: Path, bin_di
     }
 
 
+def build_alpine_script(
+    core_name: str, core: dict, arch: str, cache: Path, bin_dir: Path
+) -> dict:
+    repo_dir = clone(core["repo"], core["ref"], cache / "src" / core_name)
+    apply_patches(repo_dir, core.get("patches", []))
+    version = git_version(repo_dir)
+    platform = "linux/amd64" if arch == "amd64" else "linux/arm64"
+    run(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "--platform",
+            platform,
+            "-v",
+            f"{repo_dir}:/src",
+            "-w",
+            "/src",
+            core["image"],
+            "sh",
+            "-c",
+            core["script"],
+        ]
+    )
+    binary = repo_dir / core["binary"]
+    copy_executable(binary, bin_dir / binary.name)
+    return {
+        "kind": "alpine-script",
+        "version": version,
+        "sha256": None,
+        "binaries": [binary.name],
+    }
+
+
 def build_git_cargo(
     core_name: str,
     core: dict,
@@ -505,6 +539,8 @@ def main() -> None:
             info = github_release(name, core, arch, args.cache, bin_dir)
         elif core["kind"] == "github-binary":
             info = github_binary(name, core, arch, args.cache, bin_dir)
+        elif core["kind"] == "alpine-script":
+            info = build_alpine_script(name, core, arch, args.cache, bin_dir)
         elif core["kind"] == "git-make":
             info = build_git_make(name, core, arch, args.cache, bin_dir)
         elif core["kind"] == "alpine-make":

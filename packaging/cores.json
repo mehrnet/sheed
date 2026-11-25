@@ -130,6 +130,36 @@
       "binary": "hysteria",
       "hashes": "hashes.txt",
       "note": "Pinned upstream Linux binary; verified against the release hashes.txt."
+    },
+    "iproute2": {
+      "kind": "alpine-script",
+      "status": "ready",
+      "repo": "https://git.kernel.org/pub/scm/network/iproute2/iproute2.git",
+      "ref": "v6.10.0",
+      "image": "alpine:3.20",
+      "script": "apk add --no-cache build-base linux-headers bison flex libmnl-dev libelf-dev >/dev/null && ./configure && make -C ip ip LDFLAGS=-static",
+      "binary": "ip/ip",
+      "note": "Static iproute2 ip binary for dependency-free kernel routing."
+    },
+    "nftables": {
+      "kind": "alpine-script",
+      "status": "ready",
+      "repo": "https://git.netfilter.org/nftables",
+      "ref": "v1.1.0",
+      "image": "alpine:3.20",
+      "script": "apk add --no-cache build-base linux-headers bison flex libmnl-dev libnftnl-dev readline-dev gmp-dev autoconf automake libtool pkgconf autoconf-archive >/dev/null && ./autogen.sh && ./configure --disable-shared --enable-static LDFLAGS=-static && make -j2",
+      "binary": "src/nft",
+      "note": "Static nftables nft binary for dependency-free kernel routing."
+    },
+    "conntrack-tools": {
+      "kind": "alpine-script",
+      "status": "ready",
+      "repo": "https://git.netfilter.org/conntrack-tools",
+      "ref": "conntrack-tools-1.4.8",
+      "image": "alpine:3.20",
+      "script": "apk add --no-cache build-base linux-headers libmnl-dev libnfnetlink-dev libnetfilter_conntrack-dev libnetfilter_cttimeout-dev libnetfilter_queue-dev libnetfilter_cthelper-dev libtirpc-dev autoconf automake libtool pkgconf >/dev/null && ./autogen.sh && ./configure --disable-shared --enable-static LDFLAGS=-static && make -j2",
+      "binary": "src/conntrack",
+      "note": "Static conntrack binary for scoped flow cleanup."
     }
   }
 }

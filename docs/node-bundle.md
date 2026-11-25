@@ -18,6 +18,9 @@ connects to its panel; that is the only network dependency.
 | `halfmt` | `MehrWizard/halfmt` source, Rust musl build | ready |
 | `shadowsocks-go` | pinned upstream release, checksum verified | ready |
 | `hysteria2` | pinned upstream binary, hashes.txt verified | ready |
+| `iproute2` | Alpine static build, `ip` | ready |
+| `nftables` | Alpine static build, `nft` | ready |
+| `conntrack-tools` | Alpine static build, `conntrack` | ready |
 | `l2tp` | accel-ppp + strongSwan | ready (host kernel modules required) |
 
 L2TP/IPsec is deliberately marked pending. A static userland recipe is not
