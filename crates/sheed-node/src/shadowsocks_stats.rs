@@ -45,12 +45,31 @@ pub async fn run(instance: NodeInstance, usage: SharedUsage) {
 
 async fn poll_once(instance: &NodeInstance, usage: &SharedUsage) -> Result<()> {
     let config_path = instance.shadowsocks_config_path();
-    let Ok(text) = tokio::fs::read_to_string(&config_path).await else {
+    let Some(directory) = config_path.parent() else {
+        return Ok(());
+    };
+    let Ok(mut entries) = tokio::fs::read_dir(directory).await else {
         // Shadowsocks is not configured on this node.
         return Ok(());
     };
-    let config: serde_json::Value =
-        serde_json::from_str(&text).context("parsing shadowsocks-go config")?;
+    while let Some(entry) = entries.next_entry().await? {
+        let file_name = entry.file_name();
+        let file_name = file_name.to_string_lossy();
+        if !file_name.starts_with("shadowsocks")
+            || !file_name.ends_with(".json")
+            || file_name.ends_with(".map.json")
+        {
+            continue;
+        }
+        let text = tokio::fs::read_to_string(entry.path()).await?;
+        let config: serde_json::Value = serde_json::from_str(&text)
+            .with_context(|| format!("parsing {}", entry.path().display()))?;
+        poll_config(&config, usage).await?;
+    }
+    Ok(())
+}
+
+async fn poll_config(config: &serde_json::Value, usage: &SharedUsage) -> Result<()> {
     let Some(api) = config.get("api") else {
         return Ok(());
     };

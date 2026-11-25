@@ -1169,11 +1169,21 @@ impl MasterService {
             )
             .await?
             .into_iter()
-            .map(|group| ListenerGroup {
-                inbound_id: group.inbound_id,
-                outbound_id: group.outbound_id,
-                port: group.port,
-                address: group.address,
+            .map(|group| {
+                let shadowsocks = inbounds.iter().any(|inbound| {
+                    inbound.id == group.inbound_id && inbound.protocol == "shadowsocks"
+                });
+                ListenerGroup {
+                    fwmark: if shadowsocks {
+                        group_fwmark(group.port)
+                    } else {
+                        0
+                    },
+                    inbound_id: group.inbound_id,
+                    outbound_id: group.outbound_id,
+                    port: group.port,
+                    address: group.address,
+                }
             })
             .collect();
         let policy = NodePolicy {
@@ -1408,15 +1418,19 @@ impl MasterService {
 fn listener_base_port(inbound: &InboundSpec) -> Option<u16> {
     let settings: serde_json::Value = serde_json::from_str(&inbound.settings).ok()?;
     // Only protocols whose node renderer understands groups are enabled here.
-    // Shadowsocks, OpenVPN, and Hysteria 2 join once their per-group listeners
-    // land.
     let port = match inbound.protocol.as_str() {
         "wireguard" => settings.get("interface")?.get("listen_port")?.as_u64()?,
         "openvpn" => settings.get("port")?.as_u64()?,
         "hysteria2" => settings.get("port")?.as_u64()?,
+        "shadowsocks" => settings.get("port")?.as_u64()?,
         _ => return None,
     };
     u16::try_from(port).ok()
+}
+
+/// Kernel mark for a process-global egress group (Shadowsocks).
+fn group_fwmark(port: u16) -> u64 {
+    10_000_000 + u64::from(port)
 }
 
 /// Tunnel subnet template for a shared listener group.

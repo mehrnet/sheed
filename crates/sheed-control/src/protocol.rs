@@ -272,6 +272,9 @@ pub struct ListenerGroup {
     /// Server address for tunnel protocols; empty for process-global cores.
     #[serde(default)]
     pub address: String,
+    /// Kernel mark for process-global cores (Shadowsocks); 0 when unused.
+    #[serde(default)]
+    pub fwmark: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

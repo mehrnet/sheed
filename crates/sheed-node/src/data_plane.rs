@@ -250,6 +250,8 @@ pub struct Projection {
     shadowsocks_users_path: PathBuf,
     shadowsocks_api: String,
     shadowsocks_api_secret: String,
+    shadowsocks_binary: String,
+    shadowsocks_args: Vec<String>,
     hysteria2_config_path: PathBuf,
     hysteria2_stats: String,
     hysteria2_stats_secret: String,
@@ -280,6 +282,7 @@ pub struct Projection {
     shadowsocks_process: Option<ProcessSupervisor>,
     last_shadowsocks_signature: Option<String>,
     last_shadowsocks_users_signature: Option<String>,
+    shadowsocks_groups: BTreeMap<String, ShadowsocksGroup>,
     hysteria2_groups: BTreeMap<String, Hysteria2Group>,
     core_logs: BTreeMap<DataPlaneKind, Vec<LogTail>>,
     outbounds: Vec<sheed_control::OutboundSpec>,
@@ -326,6 +329,15 @@ struct Hysteria2Group {
     config_path: PathBuf,
     process: Option<ProcessSupervisor>,
     last_signature: Option<String>,
+}
+
+struct ShadowsocksGroup {
+    config_path: PathBuf,
+    users_path: PathBuf,
+    map_path: PathBuf,
+    process: Option<ProcessSupervisor>,
+    last_signature: Option<String>,
+    last_users_signature: Option<String>,
 }
 
 struct DesiredOpenVpn {
@@ -619,6 +631,8 @@ impl Projection {
             shadowsocks_users_path,
             shadowsocks_api,
             shadowsocks_api_secret,
+            shadowsocks_binary,
+            shadowsocks_args,
             hysteria2_config_path,
             hysteria2_stats,
             hysteria2_stats_secret,
@@ -649,6 +663,7 @@ impl Projection {
             shadowsocks_process,
             last_shadowsocks_signature: None,
             last_shadowsocks_users_signature: None,
+            shadowsocks_groups: BTreeMap::new(),
             hysteria2_groups: BTreeMap::new(),
             core_logs,
             outbounds: Vec::new(),
@@ -1773,6 +1788,22 @@ impl Projection {
         let Some(set) = self.inbounds.as_ref() else {
             return Ok(());
         };
+        let inbound = set
+            .inbounds
+            .iter()
+            .find(|inbound| inbound.protocol == "shadowsocks")
+            .cloned();
+        let Some(inbound) = inbound else {
+            self.stop_shadowsocks()?;
+            return Ok(());
+        };
+        if self
+            .groups
+            .iter()
+            .any(|group| group.inbound_id == inbound.id)
+        {
+            return self.refresh_shadowsocks_grouped(&inbound);
+        }
         let rendered = render_shadowsocks(
             set,
             &self.shadowsocks_users_path,
@@ -1780,12 +1811,7 @@ impl Projection {
             &self.shadowsocks_api_secret,
         )?;
         let Some(rendered) = rendered else {
-            if let Some(process) = &mut self.shadowsocks_process {
-                process.stop()?;
-            }
-            let _ = fs::remove_file(&self.shadowsocks_config_path);
-            self.last_shadowsocks_signature = None;
-            self.last_shadowsocks_users_signature = None;
+            self.stop_shadowsocks()?;
             return Ok(());
         };
         for (path, contents) in &rendered.users {
@@ -1819,6 +1845,156 @@ impl Projection {
         Ok(())
     }
 
+    fn stop_shadowsocks(&mut self) -> Result<()> {
+        if let Some(process) = &mut self.shadowsocks_process {
+            process.stop()?;
+        }
+        self.shadowsocks_process = None;
+        let _ = fs::remove_file(&self.shadowsocks_config_path);
+        self.last_shadowsocks_signature = None;
+        self.last_shadowsocks_users_signature = None;
+        for (_, mut entry) in std::mem::take(&mut self.shadowsocks_groups) {
+            if let Some(process) = &mut entry.process {
+                process.stop()?;
+            }
+            let _ = fs::remove_file(&entry.config_path);
+            let _ = fs::remove_file(&entry.users_path);
+            let _ = fs::remove_file(&entry.map_path);
+        }
+        Ok(())
+    }
+
+    /// One shadowsocks-go process per `(inbound, outbound)` egress group.
+    fn refresh_shadowsocks_grouped(&mut self, inbound: &InboundSpec) -> Result<()> {
+        if let Some(process) = &mut self.shadowsocks_process {
+            process.stop()?;
+        }
+        self.shadowsocks_process = None;
+        let _ = fs::remove_file(&self.shadowsocks_config_path);
+        self.last_shadowsocks_signature = None;
+        self.last_shadowsocks_users_signature = None;
+
+        let groups: Vec<_> = self
+            .groups
+            .iter()
+            .filter(|group| group.inbound_id == inbound.id)
+            .cloned()
+            .collect();
+        let mut next = BTreeMap::new();
+        for (index, group) in groups.into_iter().enumerate() {
+            let users: Vec<&sheed_control::InboundUser> = inbound
+                .users
+                .iter()
+                .filter(|user| {
+                    if !user.enabled {
+                        return false;
+                    }
+                    let route = self
+                        .routes
+                        .iter()
+                        .find(|route| {
+                            route.subscription_id == user.subscription_id
+                                && route.inbound_id.as_deref() == Some(inbound.id.as_str())
+                        })
+                        .or_else(|| {
+                            self.routes.iter().find(|route| {
+                                route.subscription_id == user.subscription_id
+                                    && route.inbound_id.is_none()
+                            })
+                        });
+                    route.is_some_and(|route| {
+                        !route.blackhole && route.outbound_id == group.outbound_id
+                    })
+                })
+                .collect();
+            if users.is_empty() {
+                continue;
+            }
+            let key = format!("{}\u{0}{}", group.inbound_id, group.outbound_id);
+            let config_path = self
+                .shadowsocks_config_path
+                .with_file_name(format!("shadowsocks-{}.json", group.port));
+            let users_path = self
+                .shadowsocks_users_path
+                .join(format!("{}-{}.json", inbound.id, group.port));
+            let map_path = users_path.with_extension("map.json");
+            let api = stats_address(&self.shadowsocks_api, index);
+            let rendered = render_shadowsocks_group(
+                inbound,
+                &group,
+                &users,
+                &users_path,
+                &api,
+                &self.shadowsocks_api_secret,
+            )?;
+            write_atomic(&users_path, rendered.users.as_bytes(), true)?;
+            write_atomic(&map_path, rendered.map.as_bytes(), true)?;
+            write_atomic(&config_path, rendered.config.as_bytes(), true)?;
+            let mut entry = match self.shadowsocks_groups.remove(&key) {
+                Some(entry) if entry.config_path == config_path => entry,
+                Some(mut entry) => {
+                    if let Some(process) = &mut entry.process {
+                        process.stop()?;
+                    }
+                    let _ = fs::remove_file(&entry.config_path);
+                    let _ = fs::remove_file(&entry.users_path);
+                    let _ = fs::remove_file(&entry.map_path);
+                    ShadowsocksGroup {
+                        config_path: config_path.clone(),
+                        users_path: users_path.clone(),
+                        map_path: map_path.clone(),
+                        process: None,
+                        last_signature: None,
+                        last_users_signature: None,
+                    }
+                }
+                None => ShadowsocksGroup {
+                    config_path: config_path.clone(),
+                    users_path: users_path.clone(),
+                    map_path: map_path.clone(),
+                    process: None,
+                    last_signature: None,
+                    last_users_signature: None,
+                },
+            };
+            if self.apply && entry.process.is_none() {
+                let mut spec = ProcessSpec::new(
+                    "shadowsocks",
+                    self.shadowsocks_binary.clone(),
+                    config_path.with_file_name(format!("shadowsocks-{}.log", group.port)),
+                );
+                spec.args = self.shadowsocks_args.clone();
+                spec.args.push(config_path.display().to_string());
+                spec.workdir = config_path.parent().map(Path::to_path_buf);
+                entry.process = Some(ProcessSupervisor::new(spec));
+            }
+            if let Some(process) = &mut entry.process {
+                if !process.is_running() {
+                    process.start()?;
+                } else if entry.last_signature.as_deref() != Some(rendered.signature.as_str()) {
+                    process.restart()?;
+                } else if entry.last_users_signature.as_deref()
+                    != Some(rendered.users_signature.as_str())
+                {
+                    process.signal("USR1")?;
+                }
+            }
+            entry.last_signature = Some(rendered.signature);
+            entry.last_users_signature = Some(rendered.users_signature);
+            next.insert(key, entry);
+        }
+        for (_, mut entry) in std::mem::take(&mut self.shadowsocks_groups) {
+            if let Some(process) = &mut entry.process {
+                process.stop()?;
+            }
+            let _ = fs::remove_file(&entry.config_path);
+            let _ = fs::remove_file(&entry.users_path);
+            let _ = fs::remove_file(&entry.map_path);
+        }
+        self.shadowsocks_groups = next;
+        Ok(())
+    }
+
     /// One Hysteria 2 server per `(inbound, outbound)` egress group.
     fn refresh_hysteria2(&mut self) -> Result<()> {
         let Some(set) = self.inbounds.as_ref() else {
@@ -1845,6 +2021,8 @@ impl Projection {
                 outbound_id: String::new(),
                 port: hysteria2_template_port(&inbound)?,
                 address: String::new(),
+
+                fwmark: 0,
             });
         }
         let mut next = BTreeMap::new();
@@ -1888,7 +2066,7 @@ impl Projection {
                     } else {
                         format!("hysteria2-{}.yaml", group.port)
                     });
-            let stats = hysteria2_stats_address(&self.hysteria2_stats, index);
+            let stats = stats_address(&self.hysteria2_stats, index);
             let rendered = render_hysteria2(
                 &inbound,
                 Some(&group),
@@ -1996,7 +2174,7 @@ fn hysteria2_template_port(inbound: &InboundSpec) -> Result<u16> {
 }
 
 /// Derive a per-group stats port from the node's base stats address.
-fn hysteria2_stats_address(base: &str, index: usize) -> String {
+fn stats_address(base: &str, index: usize) -> String {
     let Some((host, port)) = base.rsplit_once(':') else {
         return base.to_owned();
     };
@@ -2245,6 +2423,124 @@ fn render_shadowsocks(
         signature,
         users_signature,
     }))
+}
+
+struct ShadowsocksGroupRendered {
+    config: String,
+    users: String,
+    map: String,
+    signature: String,
+    users_signature: String,
+}
+
+fn render_shadowsocks_group(
+    inbound: &InboundSpec,
+    group: &sheed_control::ListenerGroup,
+    users: &[&sheed_control::InboundUser],
+    users_path: &Path,
+    api: &str,
+    api_secret: &str,
+) -> Result<ShadowsocksGroupRendered> {
+    let settings: serde_json::Value = serde_json::from_str(&inbound.settings)
+        .with_context(|| format!("parsing Shadowsocks settings for {}", inbound.id))?;
+    let method = settings
+        .get("method")
+        .and_then(serde_json::Value::as_str)
+        .with_context(|| format!("Shadowsocks inbound {} needs a method", inbound.id))?;
+    let server_psk = settings
+        .get("server_psk")
+        .and_then(serde_json::Value::as_str)
+        .with_context(|| format!("Shadowsocks inbound {} needs server_psk", inbound.id))?;
+    let mtu = settings
+        .get("mtu")
+        .and_then(serde_json::Value::as_u64)
+        .filter(|mtu| *mtu > 0)
+        .unwrap_or(1500);
+    let listen = settings
+        .get("listen")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let address = shadowsocks_listen_address(listen, group.port);
+
+    let mut store = serde_json::Map::new();
+    let mut map = serde_json::Map::new();
+    for user in users.iter().filter(|user| user.enabled) {
+        let credentials: ShadowsocksCredentials = serde_json::from_str(&user.credentials)
+            .with_context(|| {
+                format!(
+                    "parsing Shadowsocks credentials for {}",
+                    user.subscription_id
+                )
+            })?;
+        let username = credentials.username.trim();
+        if username.is_empty() {
+            bail!("Shadowsocks user {} needs a username", user.subscription_id);
+        }
+        if credentials.u_psk.trim().is_empty() {
+            bail!("Shadowsocks user {username} needs a u_psk");
+        }
+        store.insert(
+            username.to_owned(),
+            serde_json::Value::String(credentials.u_psk.trim().to_owned()),
+        );
+        map.insert(
+            username.to_owned(),
+            serde_json::Value::from(user.subscription_id),
+        );
+    }
+    let users_json = serde_json::to_string_pretty(&store)
+        .with_context(|| format!("encoding Shadowsocks users for {}", inbound.id))?;
+    let map_json = serde_json::to_string_pretty(&map)
+        .with_context(|| format!("encoding Shadowsocks user map for {}", inbound.id))?;
+
+    let mut api_config = serde_json::json!({
+        "enabled": true,
+        "listeners": [{ "network": "tcp", "address": api }],
+    });
+    if !api_secret.trim().is_empty() {
+        api_config["secretPath"] = serde_json::Value::String(api_secret.trim().to_owned());
+    }
+    let config = serde_json::json!({
+        "servers": [{
+            "name": inbound.id,
+            "protocol": method,
+            "tcpListeners": [{ "network": "tcp", "address": address }],
+            "udpListeners": [{ "network": "udp", "address": address }],
+            "mtu": mtu,
+            "psk": server_psk,
+            "uPSKStorePath": users_path.display().to_string(),
+        }],
+        "clients": [{
+            "name": "sheed-egress",
+            "protocol": "direct",
+            "dialerFwmark": group.fwmark,
+        }],
+        "router": {
+            "defaultTCPClientName": "sheed-egress",
+            "defaultUDPClientName": "sheed-egress",
+        },
+        "api": api_config,
+    });
+    let config = serde_json::to_string_pretty(&config)
+        .with_context(|| format!("encoding Shadowsocks group config for {}", inbound.id))?;
+    Ok(ShadowsocksGroupRendered {
+        signature: config.clone(),
+        users_signature: format!("{users_json}|{map_json}"),
+        config,
+        users: users_json,
+        map: map_json,
+    })
+}
+
+fn shadowsocks_listen_address(listen: &str, port: u16) -> String {
+    if listen.is_empty() {
+        format!(":{port}")
+    } else if listen.contains(':') && !listen.starts_with('[') {
+        format!("[{listen}]:{port}")
+    } else {
+        format!("{listen}:{port}")
+    }
 }
 
 fn tunnel_applier(protocol: &str, config_path: &Path) -> Result<WireGuardApplier> {
@@ -3857,12 +4153,16 @@ mod tests {
                     outbound_id: "eu".into(),
                     port: 51820,
                     address: "10.66.0.1/24".into(),
+
+                    fwmark: 0,
                 },
                 sheed_control::ListenerGroup {
                     inbound_id: "inbound-wg".into(),
                     outbound_id: "us".into(),
                     port: 51821,
                     address: "10.66.1.1/24".into(),
+
+                    fwmark: 0,
                 },
             ],
         };
@@ -5098,6 +5398,143 @@ mod tests {
     }
 
     #[test]
+    fn shadowsocks_groups_render_one_process_per_outbound() {
+        let dir = tempdir().unwrap();
+        let mut projection = shadowsocks_projection(dir.path(), sheed_id::Id::from(7u128));
+        let policy = NodePolicy {
+            node_id: sheed_id::Id::from(7u128),
+            epoch: 1,
+            generation: 1,
+            inbounds: vec![InboundSpec {
+                id: "01SS0000000000000000000000".into(),
+                name: "ss".into(),
+                protocol: "shadowsocks".into(),
+                enabled: true,
+                settings: json!({
+                    "method": "2022-blake3-aes-128-gcm",
+                    "port": 8388,
+                    "server_psk": "qQln3GlVCZi5iJUObJVNCw=="
+                })
+                .to_string(),
+                users: vec![
+                    sheed_control::InboundUser {
+                        subscription_id: 1,
+                        enabled: true,
+                        credentials: json!({
+                            "username": "alice",
+                            "u_psk": "oE/s2z9Q8EWORAB8B3UCxw=="
+                        })
+                        .to_string(),
+                    },
+                    sheed_control::InboundUser {
+                        subscription_id: 2,
+                        enabled: true,
+                        credentials: json!({
+                            "username": "bob",
+                            "u_psk": "hWXLOSW/r/LtNKynrA3S8Q=="
+                        })
+                        .to_string(),
+                    },
+                ],
+            }],
+            outbounds: vec![
+                sheed_control::OutboundSpec {
+                    id: "eu".into(),
+                    name: "EU".into(),
+                    protocol: "direct".into(),
+                    enabled: true,
+                    settings: "{}".into(),
+                },
+                sheed_control::OutboundSpec {
+                    id: "us".into(),
+                    name: "US".into(),
+                    protocol: "direct".into(),
+                    enabled: true,
+                    settings: "{}".into(),
+                },
+            ],
+            routes: vec![
+                PolicyRoute {
+                    subscription_id: 1,
+                    fwmark: 1_000,
+                    inbound_id: None,
+                    outbound_id: "eu".into(),
+                    blackhole: false,
+                },
+                PolicyRoute {
+                    subscription_id: 2,
+                    fwmark: 2_000,
+                    inbound_id: None,
+                    outbound_id: "us".into(),
+                    blackhole: false,
+                },
+            ],
+            groups: vec![
+                sheed_control::ListenerGroup {
+                    inbound_id: "01SS0000000000000000000000".into(),
+                    outbound_id: "eu".into(),
+                    port: 8388,
+                    address: String::new(),
+                    fwmark: 10_000_000 + 8388,
+                },
+                sheed_control::ListenerGroup {
+                    inbound_id: "01SS0000000000000000000000".into(),
+                    outbound_id: "us".into(),
+                    port: 8389,
+                    address: String::new(),
+                    fwmark: 10_000_000 + 8389,
+                },
+            ],
+        };
+        projection.apply_policy(&policy).unwrap();
+
+        let eu: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(dir.path().join("state/shadowsocks-8388.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(eu["servers"][0]["tcpListeners"][0]["address"], ":8388");
+        assert_eq!(eu["clients"][0]["dialerFwmark"], 10_000_000 + 8388);
+        assert_eq!(eu["api"]["listeners"][0]["address"], "127.0.0.1:6100");
+        let store: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(
+                dir.path()
+                    .join("state/shadowsocks-users/01SS0000000000000000000000-8388.json"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(store["alice"], "oE/s2z9Q8EWORAB8B3UCxw==");
+        assert!(store.get("bob").is_none());
+        let map: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(
+                dir.path()
+                    .join("state/shadowsocks-users/01SS0000000000000000000000-8388.map.json"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(map["alice"], 1);
+
+        let us: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(dir.path().join("state/shadowsocks-8389.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(us["servers"][0]["tcpListeners"][0]["address"], ":8389");
+        assert_eq!(us["clients"][0]["dialerFwmark"], 10_000_000 + 8389);
+        assert_eq!(us["api"]["listeners"][0]["address"], "127.0.0.1:6101");
+        let store: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(
+                dir.path()
+                    .join("state/shadowsocks-users/01SS0000000000000000000000-8389.json"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(store["bob"], "hWXLOSW/r/LtNKynrA3S8Q==");
+        assert!(store.get("alice").is_none());
+    }
+
+    #[test]
     fn hysteria2_groups_render_one_server_per_outbound() {
         let dir = tempdir().unwrap();
         let mut projection = hysteria2_projection(dir.path(), sheed_id::Id::from(7u128));
@@ -5175,12 +5612,16 @@ mod tests {
                     outbound_id: "eu".into(),
                     port: 443,
                     address: String::new(),
+
+                    fwmark: 0,
                 },
                 sheed_control::ListenerGroup {
                     inbound_id: "01HY2000000000000000000000".into(),
                     outbound_id: "us".into(),
                     port: 444,
                     address: String::new(),
+
+                    fwmark: 0,
                 },
             ],
         };
@@ -5354,12 +5795,16 @@ mod tests {
                     outbound_id: "eu".into(),
                     port: 1194,
                     address: "10.8.0.0/24".into(),
+
+                    fwmark: 0,
                 },
                 sheed_control::ListenerGroup {
                     inbound_id: "01OVPN00000000000000000000".into(),
                     outbound_id: "us".into(),
                     port: 1195,
                     address: "10.8.1.0/24".into(),
+
+                    fwmark: 0,
                 },
             ],
         };

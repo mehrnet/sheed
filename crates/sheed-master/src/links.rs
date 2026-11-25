@@ -463,6 +463,21 @@ mod tests {
             link,
             "ss://2022-blake3-aes-128-gcm:qQln3GlVCZi5iJUObJVNCw%3D%3D:oE%2Fs2z9Q8EWORAB8B3UCxw%3D%3D@ss.example.test:8388#SS%20Germany"
         );
+        let group_link = shadowsocks_link_with_group(
+            &record,
+            7,
+            "ss.example.test",
+            "SS Germany",
+            Some(GroupEndpoint {
+                port: 8390,
+                address: None,
+            }),
+        )
+        .unwrap();
+        assert!(
+            group_link.contains("@ss.example.test:8390#"),
+            "{group_link}"
+        );
     }
 
     #[test]

@@ -724,6 +724,34 @@ pub fn kernel_desired(policy: &NodePolicy) -> Result<KernelDesired> {
         }
     }
 
+    // Process-global cores (Shadowsocks) mark their outbound sockets with a
+    // group fwmark instead of per-subscription marks.
+    for group in &policy.groups {
+        if group.fwmark == 0 {
+            continue;
+        }
+        let target = targets
+            .get(&group.outbound_id)
+            .copied()
+            .unwrap_or(RouteTarget::Blackhole);
+        match mark_targets.get(&group.fwmark) {
+            Some(existing) if existing != &target => bail!(
+                "group mark {} has conflicting targets {:?} and {:?}",
+                group.fwmark,
+                existing,
+                target
+            ),
+            Some(_) => {}
+            None => {
+                mark_targets.insert(group.fwmark, target);
+                routes.push(MarkRoute {
+                    fwmark: group.fwmark,
+                    target,
+                });
+            }
+        }
+    }
+
     let sources = source_marks(policy, &mark_targets)?;
     Ok(KernelDesired {
         outbounds: links,
@@ -895,6 +923,29 @@ mod tests {
             vec![1_000_000, 2_000_000, 3_000_000]
         );
         assert_eq!(closed.sources, last.sources);
+    }
+
+    #[test]
+    fn group_marks_route_to_their_outbound_table() {
+        let mut policy = policy();
+        policy.groups.push(sheed_control::ListenerGroup {
+            inbound_id: "ss-1".into(),
+            outbound_id: "wg-eu".into(),
+            port: 8388,
+            address: String::new(),
+            fwmark: 10_000_000 + 8388,
+        });
+        let desired = kernel_desired(&policy).unwrap();
+        assert!(desired.routes.iter().any(|route| {
+            route.fwmark == 10_000_000 + 8388
+                && route.target == RouteTarget::Table(OUTBOUND_TABLE_BASE)
+        }));
+        assert!(
+            !desired
+                .sources
+                .iter()
+                .any(|source| source.fwmark == 10_000_000 + 8388)
+        );
     }
 
     #[test]
