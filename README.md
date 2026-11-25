@@ -77,8 +77,8 @@ the next decision boundary.
   Tunnel cores are applied with their native tools and supervised processes.
   With kernel routing enabled,
   it installs targeted fwmark rules, outbound tables, blackhole routes, and
-  tunnel source-IP maps. Sampling native counters and supervised core processes
-  are the next node layer.
+  tunnel source-IP maps. WG/OpenVPN/SS/Hysteria 2 usage comes from core
+  counters; kernel marks remain for L2TP, MTProto, and per-route blackholes.
 * The unified journal is the audit and observability plane: request IDs that
   follow an action through its job, `Assign`/`Snapshot` control messages, and
   node logs; actor/IP/user-agent attribution; security/auth events; fleet/control events;
