@@ -404,6 +404,8 @@ pub struct NodeRoute {
     /// Package whose quota this route is charged to, when exactly one enabled
     /// package grants the outbound. `None` for explicit grants.
     pub package_id: Option<String>,
+    /// Billing-engine package id for the same package.
+    pub billing_package_id: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -2191,7 +2193,25 @@ impl PgStore {
                           AND po.outbound_id = r.outbound_id
                         ORDER BY p.created_at, p.id
                         LIMIT 1
-                    ) AS package_id
+                    ) AS package_id,
+                    (
+                        SELECT pg.billing_package_id
+                        FROM package_grants pg
+                        WHERE pg.subscription_id = r.subscription_id
+                          AND pg.revoked = false
+                          AND pg.package_id = (
+                              SELECT sp.package_id
+                              FROM subscription_packages sp
+                              JOIN packages p ON p.id = sp.package_id AND p.enabled
+                              JOIN package_outbounds po ON po.package_id = sp.package_id
+                              WHERE sp.subscription_id = r.subscription_id
+                                AND po.outbound_id = r.outbound_id
+                              ORDER BY p.created_at, p.id
+                              LIMIT 1
+                          )
+                        ORDER BY pg.created_at, pg.grant_id
+                        LIMIT 1
+                    ) AS billing_package_id
              FROM assignments a
              JOIN subscriptions s ON s.id = a.subscription_id
              JOIN subscription_routes r ON r.subscription_id = a.subscription_id
@@ -2216,6 +2236,10 @@ impl PgStore {
                     outbound_id: row.try_get("outbound_id")?,
                     outbound_enabled: row.try_get("enabled")?,
                     package_id: row.try_get("package_id")?,
+                    billing_package_id: row
+                        .try_get::<Option<i64>, _>("billing_package_id")?
+                        .map(u64_from_i64)
+                        .transpose()?,
                 })
             })
             .collect()
@@ -2294,6 +2318,31 @@ impl PgStore {
             .execute(&self.pool)
             .await?;
         }
+        // Remove groups that no longer have a route on this node. The
+        // port/subnet rows are stable while the group exists.
+        let inbound_ids: Vec<String> = groups
+            .iter()
+            .map(|group| group.inbound_id.clone())
+            .collect();
+        let outbound_ids: Vec<String> = groups
+            .iter()
+            .map(|group| group.outbound_id.clone())
+            .collect();
+        sqlx::query(
+            "DELETE FROM inbound_listener_groups g
+             WHERE g.node_id = $1
+               AND NOT EXISTS (
+                   SELECT 1
+                   FROM unnest($2::text[], $3::text[]) AS k(inbound_id, outbound_id)
+                   WHERE k.inbound_id = g.inbound_id
+                     AND k.outbound_id = g.outbound_id
+               )",
+        )
+        .bind(&node)
+        .bind(&inbound_ids)
+        .bind(&outbound_ids)
+        .execute(&self.pool)
+        .await?;
         self.listener_groups_for_node(node_id).await
     }
 
@@ -2345,41 +2394,6 @@ impl PgStore {
             }
         }
         Err(StoreError::Conflict("no free listener subnet"))
-    }
-
-    /// Bytes attributed to each route mark on a node, from uploaded rollups.
-    ///
-    /// Rollups store the last cumulative counter for each boot and minute, so a
-    /// boot's usage is the maximum of its samples and a route's total is the
-    /// sum across boots.
-    pub async fn route_usage_for_node(
-        &self,
-        node_id: Id,
-    ) -> Result<BTreeMap<u64, u64>, StoreError> {
-        let rows = sqlx::query(
-            "SELECT r.fwmark, COALESCE(SUM(t.value), 0)::BIGINT AS used
-             FROM assignments a
-             JOIN subscription_routes r ON r.subscription_id = a.subscription_id
-             LEFT JOIN (
-                 SELECT key, node_id, boot_id, metric, MAX(value) AS value
-                 FROM node_metrics_1m
-                 WHERE scope = 'route' AND metric IN ('rx_bytes', 'tx_bytes')
-                 GROUP BY key, node_id, boot_id, metric
-             ) t ON t.key = r.fwmark::text
-             WHERE a.node_id = $1
-             GROUP BY r.fwmark",
-        )
-        .bind(node_id.to_string())
-        .fetch_all(&self.pool)
-        .await?;
-        rows.iter()
-            .map(|row| {
-                Ok((
-                    u64_from_i64(row.try_get("fwmark")?)?,
-                    u64_from_i64(row.try_get("used")?)?,
-                ))
-            })
-            .collect()
     }
 
     pub async fn subscription_access(

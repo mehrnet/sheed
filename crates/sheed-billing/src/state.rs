@@ -494,6 +494,14 @@ impl Subscription {
 
     /// Bytes the active package can still buy (quota, or balance at the
     /// roaming rate). Used by the throttle and by lease planning.
+    /// Remaining bytes for one billing package id.
+    pub fn package_remaining_bytes(&self, package_id: u64) -> Option<u64> {
+        self.packages
+            .iter()
+            .find(|package| package.id == package_id)
+            .map(|package| package.remaining_bytes)
+    }
+
     pub fn estimated_remaining_bytes(&self) -> u64 {
         match self.active() {
             Some(p) => match p.terms.amount {

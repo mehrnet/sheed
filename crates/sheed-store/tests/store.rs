@@ -1454,7 +1454,7 @@ async fn node_metrics_are_deduplicated_and_rolled_up(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test]
-async fn package_routes_carry_their_package_and_usage(pool: sqlx::PgPool) {
+async fn package_routes_carry_their_package(pool: sqlx::PgPool) {
     let store = PgStore::from_pool(pool.clone());
     store
         .upsert_node(nid(5), "token", [5u8; 32], NOW)
@@ -1502,43 +1502,14 @@ async fn package_routes_carry_their_package_and_usage(pool: sqlx::PgPool) {
         .set_subscription_packages(1, std::slice::from_ref(&package.id), NOW)
         .await
         .unwrap();
-    let access = store
+    store
         .set_subscription_route(1, None, &direct.id, NOW)
         .await
         .unwrap();
-    let mark = access.routes[0].fwmark;
 
     let routes = store.routes_for_node(nid(5)).await.unwrap();
     assert_eq!(routes.len(), 1);
     assert_eq!(routes[0].package_id.as_deref(), Some(package.id.as_str()));
-
-    // Rollups store the last cumulative counter per boot and minute; usage is
-    // the sum of per-boot maxima.
-    for (boot, minute, value) in [
-        ("boot-1", 1i64, 100i64),
-        ("boot-1", 2, 400),
-        ("boot-2", 1, 50),
-    ] {
-        sqlx::query(
-            "INSERT INTO node_metrics_1m
-                (node_id, boot_id, minute, scope, key, metric, value, received_at)
-             VALUES ($1, $2, $3, 'route', $4, 'rx_bytes', $5, $6)
-             ON CONFLICT (node_id, boot_id, minute, scope, key, metric)
-             DO UPDATE SET value = EXCLUDED.value",
-        )
-        .bind(nid(5).to_string())
-        .bind(boot)
-        .bind(minute)
-        .bind(mark.to_string())
-        .bind(value)
-        .bind(NOW as i64)
-        .execute(&pool)
-        .await
-        .unwrap();
-    }
-
-    let usage = store.route_usage_for_node(nid(5)).await.unwrap();
-    assert_eq!(usage.get(&mark).copied(), Some(450));
 }
 
 #[sqlx::test]
