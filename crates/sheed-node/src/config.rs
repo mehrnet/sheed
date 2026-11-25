@@ -221,11 +221,6 @@ pub struct DataPlaneSection {
     pub hysteria2_binary: String,
     /// Arguments before the generated config path.
     pub hysteria2_args: Vec<String>,
-    /// Deprecated: peer lists are panel-owned. Accepted so existing node
-    /// configs keep parsing, but ignored.
-    #[serde(default, skip_serializing, rename = "wireguard_peers")]
-    #[allow(dead_code)]
-    pub legacy_wireguard_peers: Option<String>,
     /// Apply the projected WireGuard config with `wg-quick`/`wg`. Disabled by
     /// default so an unprivileged node stays control-only. Other cores are
     /// rendered for their supervisors.
@@ -271,7 +266,6 @@ impl Default for DataPlaneSection {
             hysteria2_stats_secret: String::new(),
             hysteria2_binary: "hysteria".to_owned(),
             hysteria2_args: vec!["server".to_owned(), "-c".to_owned()],
-            legacy_wireguard_peers: None,
             apply: false,
             kernel_routing: false,
         }
@@ -705,21 +699,6 @@ kind = "openvpn"
             config.data_plane.effective_kinds(),
             vec![DataPlaneKind::Openvpn]
         );
-    }
-
-    #[test]
-    fn legacy_wireguard_peer_map_key_is_accepted_and_ignored() {
-        let config: Config = toml::from_str(
-            r#"
-[data_plane]
-kind = "wireguard"
-wireguard_peers = "data-plane/wireguard-peers.toml"
-"#,
-        )
-        .unwrap();
-        assert_eq!(config.data_plane.kind, DataPlaneKind::Wireguard);
-        assert!(config.data_plane.legacy_wireguard_peers.is_some());
-        assert!(!config.to_toml().unwrap().contains("wireguard_peers"));
     }
 
     #[test]

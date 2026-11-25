@@ -11,6 +11,7 @@ use std::fs;
 use std::io::Write;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
@@ -284,6 +285,9 @@ pub struct Projection {
     last_shadowsocks_users_signature: Option<String>,
     shadowsocks_groups: BTreeMap<String, ShadowsocksGroup>,
     hysteria2_groups: BTreeMap<String, Hysteria2Group>,
+    tunnel_usage: Arc<Mutex<BTreeMap<u64, u64>>>,
+    tunnel_totals: BTreeMap<u64, u64>,
+    tunnel_last: BTreeMap<u64, u64>,
     core_logs: BTreeMap<DataPlaneKind, Vec<LogTail>>,
     outbounds: Vec<sheed_control::OutboundSpec>,
     outbound_dir: PathBuf,
@@ -665,6 +669,9 @@ impl Projection {
             last_shadowsocks_users_signature: None,
             shadowsocks_groups: BTreeMap::new(),
             hysteria2_groups: BTreeMap::new(),
+            tunnel_usage: Arc::new(Mutex::new(BTreeMap::new())),
+            tunnel_totals: BTreeMap::new(),
+            tunnel_last: BTreeMap::new(),
             core_logs,
             outbounds: Vec::new(),
             outbound_dir: workdir.join("state/outbounds"),
@@ -849,8 +856,100 @@ impl Projection {
         Ok(Some(projection))
     }
 
+    /// Shared per-subscription WG/OpenVPN usage for the node meter.
+    pub fn tunnel_usage(&self) -> Arc<Mutex<BTreeMap<u64, u64>>> {
+        self.tunnel_usage.clone()
+    }
+
+    /// Refresh per-subscription usage from WireGuard peer dumps and OpenVPN
+    /// status files. Counters reset when an interface/process restarts, so the
+    /// node accumulates deltas and keeps a monotonic total.
+    fn refresh_tunnel_usage(&mut self) {
+        let Some(set) = self.inbounds.as_ref() else {
+            return;
+        };
+        let mut wg_keys: BTreeMap<String, u64> = BTreeMap::new();
+        let mut ovpn_users: BTreeMap<String, u64> = BTreeMap::new();
+        for inbound in &set.inbounds {
+            match inbound.protocol.as_str() {
+                // AmneziaWG still uses per-subscription kernel marks, so it is
+                // intentionally excluded here to avoid double-counting.
+                "wireguard" => {
+                    for user in inbound.users.iter().filter(|user| user.enabled) {
+                        let Ok(credentials) =
+                            serde_json::from_str::<WireGuardCredentials>(&user.credentials)
+                        else {
+                            continue;
+                        };
+                        wg_keys.insert(credentials.public_key, user.subscription_id);
+                    }
+                }
+                "openvpn" => {
+                    for user in inbound.users.iter().filter(|user| user.enabled) {
+                        let Ok(value) =
+                            serde_json::from_str::<serde_json::Value>(&user.credentials)
+                        else {
+                            continue;
+                        };
+                        if let Some(username) = value
+                            .get("username")
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::trim)
+                            .filter(|name| !name.is_empty())
+                        {
+                            ovpn_users.insert(username.to_owned(), user.subscription_id);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let mut raw: BTreeMap<u64, u64> = BTreeMap::new();
+        if !wg_keys.is_empty() {
+            if let Some(applier) = &mut self.applier {
+                add_wireguard_usage(applier, &wg_keys, &mut raw);
+            }
+            for group in self.wireguard_groups.values_mut() {
+                if let Some(applier) = &mut group.applier {
+                    add_wireguard_usage(applier, &wg_keys, &mut raw);
+                }
+            }
+        }
+        if !ovpn_users.is_empty() {
+            add_openvpn_usage(
+                &self.openvpn_config_path.with_extension("status.log"),
+                &ovpn_users,
+                &mut raw,
+            );
+            for group in self.openvpn_groups.values() {
+                add_openvpn_usage(
+                    &group.config_path.with_extension("status.log"),
+                    &ovpn_users,
+                    &mut raw,
+                );
+            }
+        }
+
+        for (subscription_id, current) in raw {
+            let last = self.tunnel_last.get(&subscription_id).copied().unwrap_or(0);
+            let delta = if current >= last {
+                current - last
+            } else {
+                current
+            };
+            let entry = self.tunnel_totals.entry(subscription_id).or_insert(0);
+            *entry = entry.saturating_add(delta);
+            self.tunnel_last.insert(subscription_id, current);
+        }
+        if let Ok(mut shared) = self.tunnel_usage.lock() {
+            *shared = self.tunnel_totals.clone();
+        }
+    }
+
     /// Health, session count, and authentication failures for every active core.
     pub fn core_metrics(&mut self, now_ms: u64) -> Vec<CoreMetrics> {
+        self.refresh_tunnel_usage();
         let now = now_ms / 1000;
         let kinds = self.kinds.clone();
         let mut out = Vec::with_capacity(kinds.len());
@@ -2577,6 +2676,45 @@ fn shadowsocks_listen_address(listen: &str, port: u16) -> String {
         format!("[{listen}]:{port}")
     } else {
         format!("{listen}:{port}")
+    }
+}
+
+fn add_wireguard_usage(
+    applier: &mut WireGuardApplier,
+    keys: &BTreeMap<String, u64>,
+    raw: &mut BTreeMap<u64, u64>,
+) {
+    let Ok(transfer) = applier.peer_transfer() else {
+        return;
+    };
+    for (public_key, (rx, tx)) in transfer {
+        let Some(subscription_id) = keys.get(&public_key) else {
+            continue;
+        };
+        let entry = raw.entry(*subscription_id).or_insert(0);
+        *entry = entry.saturating_add(rx.saturating_add(tx));
+    }
+}
+
+fn add_openvpn_usage(path: &Path, users: &BTreeMap<String, u64>, raw: &mut BTreeMap<u64, u64>) {
+    let Ok(text) = fs::read_to_string(path) else {
+        return;
+    };
+    for line in text.lines() {
+        if !line.starts_with("CLIENT_LIST,") {
+            continue;
+        }
+        let fields: Vec<&str> = line.split(',').collect();
+        if fields.len() < 6 {
+            continue;
+        }
+        let Some(subscription_id) = users.get(fields[1].trim()) else {
+            continue;
+        };
+        let rx = fields[4].trim().parse::<u64>().unwrap_or(0);
+        let tx = fields[5].trim().parse::<u64>().unwrap_or(0);
+        let entry = raw.entry(*subscription_id).or_insert(0);
+        *entry = entry.saturating_add(rx.saturating_add(tx));
     }
 }
 
@@ -5826,6 +5964,24 @@ CLIENT_LIST,bob,5.6.7.8:1,10.8.0.3,300,400,now,124\n",
         let mut total = (0u64, 0u64);
         add_openvpn_status(&path, &mut total);
         assert_eq!(total, (400, 600));
+    }
+
+    #[test]
+    fn openvpn_usage_maps_usernames_to_subscriptions() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("openvpn.status.log");
+        fs::write(
+            &path,
+            "TITLE,OpenVPN\n\
+CLIENT_LIST,alice,1.2.3.4:1,10.8.0.2,100,200,now,1\n\
+CLIENT_LIST,bob,5.6.7.8:1,10.8.0.3,300,400,now,2\n",
+        )
+        .unwrap();
+        let users = BTreeMap::from([("alice".to_string(), 1), ("bob".to_string(), 2)]);
+        let mut raw = BTreeMap::new();
+        add_openvpn_usage(&path, &users, &mut raw);
+        assert_eq!(raw[&1], 300);
+        assert_eq!(raw[&2], 700);
     }
 
     #[test]

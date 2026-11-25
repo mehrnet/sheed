@@ -1119,6 +1119,37 @@ impl MasterService {
                 }
             }));
         }
+        // Expand subscription-wide routes per inbound so the node can pick the
+        // egress group mark for each inbound without a default fallback.
+        let mut inbound_ids_by_sub: BTreeMap<u64, Vec<String>> = BTreeMap::new();
+        for inbound in &inbounds {
+            for user in inbound.users.iter().filter(|user| user.enabled) {
+                let entry = inbound_ids_by_sub.entry(user.subscription_id).or_default();
+                if !entry.contains(&inbound.id) {
+                    entry.push(inbound.id.clone());
+                }
+            }
+        }
+        let mut expanded = Vec::with_capacity(routes.len());
+        for route in routes.drain(..) {
+            if route.inbound_id.is_some() {
+                expanded.push(route);
+                continue;
+            }
+            let mut emitted = false;
+            if let Some(inbound_ids) = inbound_ids_by_sub.get(&route.subscription_id) {
+                for inbound_id in inbound_ids {
+                    let mut route = route.clone();
+                    route.inbound_id = Some(inbound_id.clone());
+                    expanded.push(route);
+                    emitted = true;
+                }
+            }
+            if !emitted {
+                expanded.push(route);
+            }
+        }
+        let routes = expanded;
         // One shared listener per (inbound, outbound) egress group. The panel
         // allocates stable ports and tunnel subnets so links and listeners
         // agree across reconnects.
@@ -1170,15 +1201,15 @@ impl MasterService {
             .await?
             .into_iter()
             .map(|group| {
-                let shadowsocks = inbounds.iter().any(|inbound| {
-                    inbound.id == group.inbound_id && inbound.protocol == "shadowsocks"
+                let marked = inbounds.iter().any(|inbound| {
+                    inbound.id == group.inbound_id
+                        && matches!(
+                            inbound.protocol.as_str(),
+                            "wireguard" | "openvpn" | "shadowsocks"
+                        )
                 });
                 ListenerGroup {
-                    fwmark: if shadowsocks {
-                        group_fwmark(group.port)
-                    } else {
-                        0
-                    },
+                    fwmark: if marked { group_fwmark(group.port) } else { 0 },
                     inbound_id: group.inbound_id,
                     outbound_id: group.outbound_id,
                     port: group.port,

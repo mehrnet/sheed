@@ -134,6 +134,13 @@ impl NodeExecutor {
         self.router.as_ref().map(|_| self.meter_routes.clone())
     }
 
+    /// Per-subscription WG/OpenVPN counters for the node meter.
+    pub fn tunnel_usage(&self) -> Option<Arc<Mutex<BTreeMap<u64, u64>>>> {
+        self.projection
+            .as_ref()
+            .map(crate::data_plane::Projection::tunnel_usage)
+    }
+
     /// Duration of the last apply and the number of blackholed routes.
     pub fn last_apply(&self) -> (u32, u32) {
         (self.last_apply_ms, self.last_blackholed)
@@ -216,6 +223,7 @@ impl NodeExecutor {
             self.route_subscriptions = policy
                 .routes
                 .iter()
+                .filter(|route| !group_marked_route(policy, route))
                 .map(|route| (route.fwmark, route.subscription_id))
                 .collect();
             if let Ok(mut routes) = self.meter_routes.lock() {
@@ -698,6 +706,9 @@ pub fn kernel_desired(policy: &NodePolicy) -> Result<KernelDesired> {
     let mut routes = Vec::new();
     let mut mark_targets: BTreeMap<u64, RouteTarget> = BTreeMap::new();
     for route in &policy.routes {
+        if group_marked_route(policy, route) {
+            continue;
+        }
         let target = if route.blackhole {
             RouteTarget::Blackhole
         } else {
@@ -760,19 +771,47 @@ pub fn kernel_desired(policy: &NodePolicy) -> Result<KernelDesired> {
     })
 }
 
+/// A non-blackholed route whose users share a group mark.
+fn group_marked_route(policy: &NodePolicy, route: &sheed_control::PolicyRoute) -> bool {
+    if route.blackhole {
+        return false;
+    }
+    let Some(inbound_id) = route.inbound_id.as_deref() else {
+        return false;
+    };
+    let Some(inbound) = policy
+        .inbounds
+        .iter()
+        .find(|inbound| inbound.id == inbound_id)
+    else {
+        return false;
+    };
+    if !matches!(
+        inbound.protocol.as_str(),
+        "wireguard" | "openvpn" | "shadowsocks" | "hysteria2"
+    ) {
+        return false;
+    }
+    policy.groups.iter().any(|group| {
+        group.fwmark != 0
+            && group.inbound_id == inbound_id
+            && group.outbound_id == route.outbound_id
+    })
+}
+
 fn source_marks(
     policy: &NodePolicy,
     mark_targets: &BTreeMap<u64, RouteTarget>,
 ) -> Result<Vec<SourceMark>> {
-    let mut specific: BTreeMap<(&str, u64), u64> = BTreeMap::new();
-    let mut default: BTreeMap<u64, u64> = BTreeMap::new();
+    let mut specific: BTreeMap<(&str, u64), &sheed_control::PolicyRoute> = BTreeMap::new();
+    let mut default: BTreeMap<u64, &sheed_control::PolicyRoute> = BTreeMap::new();
     for route in &policy.routes {
         match route.inbound_id.as_deref() {
             Some(inbound_id) => {
-                specific.insert((inbound_id, route.subscription_id), route.fwmark);
+                specific.insert((inbound_id, route.subscription_id), route);
             }
             None => {
-                default.insert(route.subscription_id, route.fwmark);
+                default.insert(route.subscription_id, route);
             }
         }
     }
@@ -783,13 +822,30 @@ fn source_marks(
             continue;
         }
         for user in inbound.users.iter().filter(|user| user.enabled) {
-            let mark = specific
+            let route = specific
                 .get(&(inbound.id.as_str(), user.subscription_id))
                 .copied()
                 .or_else(|| default.get(&user.subscription_id).copied());
-            let Some(mark) = mark else {
+            let Some(route) = route else {
                 continue;
             };
+            // Process-global cores and WG/OpenVPN route every user in an
+            // egress group through one shared group mark. Per-user usage then
+            // comes from the core's own counters, not from this mark.
+            let group_mark = if route.blackhole {
+                None
+            } else {
+                policy
+                    .groups
+                    .iter()
+                    .find(|group| {
+                        group.fwmark != 0
+                            && group.inbound_id == inbound.id
+                            && group.outbound_id == route.outbound_id
+                    })
+                    .map(|group| group.fwmark)
+            };
+            let mark = group_mark.unwrap_or(route.fwmark);
             if !mark_targets.contains_key(&mark) {
                 continue;
             }
@@ -945,6 +1001,64 @@ mod tests {
                 .sources
                 .iter()
                 .any(|source| source.fwmark == 10_000_000 + 8388)
+        );
+    }
+
+    #[test]
+    fn grouped_sources_use_the_group_mark() {
+        let mut policy = policy();
+        policy.routes = vec![PolicyRoute {
+            subscription_id: 42,
+            fwmark: 1_000_000,
+            inbound_id: Some("inbound-1".into()),
+            outbound_id: "wg-eu".into(),
+            blackhole: false,
+        }];
+        policy.groups.push(sheed_control::ListenerGroup {
+            inbound_id: "inbound-1".into(),
+            outbound_id: "wg-eu".into(),
+            port: 51820,
+            address: String::new(),
+            fwmark: 10_000_000 + 51820,
+        });
+        let desired = kernel_desired(&policy).unwrap();
+        assert!(desired.sources.iter().any(|source| {
+            source.fwmark == 10_000_000 + 51820 && source.address.to_string() == "10.66.0.2"
+        }));
+        assert!(!desired.routes.iter().any(|route| route.fwmark == 1_000_000));
+        assert!(
+            desired
+                .routes
+                .iter()
+                .any(|route| route.fwmark == 10_000_000 + 51820)
+        );
+    }
+
+    #[test]
+    fn blackholed_groups_keep_a_per_subscription_mark() {
+        let mut policy = policy();
+        policy.routes = vec![PolicyRoute {
+            subscription_id: 42,
+            fwmark: 1_000_000,
+            inbound_id: Some("inbound-1".into()),
+            outbound_id: "wg-eu".into(),
+            blackhole: true,
+        }];
+        policy.groups.push(sheed_control::ListenerGroup {
+            inbound_id: "inbound-1".into(),
+            outbound_id: "wg-eu".into(),
+            port: 51820,
+            address: String::new(),
+            fwmark: 10_000_000 + 51820,
+        });
+        let desired = kernel_desired(&policy).unwrap();
+        assert!(desired.sources.iter().any(|source| {
+            source.fwmark == 1_000_000 && source.address.to_string() == "10.66.0.2"
+        }));
+        assert!(
+            desired.routes.iter().any(|route| {
+                route.fwmark == 1_000_000 && route.target == RouteTarget::Blackhole
+            })
         );
     }
 

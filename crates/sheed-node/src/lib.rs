@@ -4,7 +4,6 @@
 //! database, and no authority over subscriptions. It dials its owning panel,
 //! receives assignments, reports usage, and applies data-plane state.
 
-pub mod adapter;
 pub mod collectors;
 pub mod config;
 pub mod data_plane;
