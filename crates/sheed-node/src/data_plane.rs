@@ -855,8 +855,12 @@ impl Projection {
         let kinds = self.kinds.clone();
         let mut out = Vec::with_capacity(kinds.len());
         for kind in kinds {
-            let rx_bytes = 0u64;
-            let tx_bytes = 0u64;
+            let (rx_bytes, tx_bytes) = match kind {
+                DataPlaneKind::Wireguard => self.wireguard_peer_bytes(false),
+                DataPlaneKind::Amneziawg => self.wireguard_peer_bytes(true),
+                DataPlaneKind::Openvpn => self.openvpn_status_bytes(),
+                _ => (0, 0),
+            };
             let requests = 0u64;
             let (running, sessions) = match kind {
                 DataPlaneKind::Wireguard => match self.applier.as_mut() {
@@ -945,6 +949,39 @@ impl Projection {
                     .count() as u64
             })
             .unwrap_or(0)
+    }
+
+    /// Aggregate `rx` and `tx` bytes from OpenVPN status files.
+    fn openvpn_status_bytes(&self) -> (u64, u64) {
+        let mut total = (0u64, 0u64);
+        add_openvpn_status(
+            &self.openvpn_config_path.with_extension("status.log"),
+            &mut total,
+        );
+        for group in self.openvpn_groups.values() {
+            add_openvpn_status(&group.config_path.with_extension("status.log"), &mut total);
+        }
+        total
+    }
+
+    /// Aggregate `rx` and `tx` bytes across WireGuard/AmneziaWG peers.
+    fn wireguard_peer_bytes(&mut self, amnezia: bool) -> (u64, u64) {
+        let mut total = (0u64, 0u64);
+        if amnezia {
+            if let Some(applier) = &mut self.amneziawg_applier {
+                add_peer_bytes(applier, &mut total);
+            }
+            return total;
+        }
+        for group in self.wireguard_groups.values_mut() {
+            if let Some(applier) = &mut group.applier {
+                add_peer_bytes(applier, &mut total);
+            }
+        }
+        if let Some(applier) = &mut self.applier {
+            add_peer_bytes(applier, &mut total);
+        }
+        total
     }
 
     pub fn last_good(&self) -> Option<&DesiredState> {
@@ -2540,6 +2577,34 @@ fn shadowsocks_listen_address(listen: &str, port: u16) -> String {
         format!("[{listen}]:{port}")
     } else {
         format!("{listen}:{port}")
+    }
+}
+
+fn add_openvpn_status(path: &Path, total: &mut (u64, u64)) {
+    let Ok(text) = fs::read_to_string(path) else {
+        return;
+    };
+    for line in text.lines() {
+        if !line.starts_with("CLIENT_LIST,") {
+            continue;
+        }
+        let fields: Vec<&str> = line.split(',').collect();
+        if fields.len() < 6 {
+            continue;
+        }
+        let received = fields[4].trim().parse::<u64>().unwrap_or(0);
+        let sent = fields[5].trim().parse::<u64>().unwrap_or(0);
+        total.0 = total.0.saturating_add(received);
+        total.1 = total.1.saturating_add(sent);
+    }
+}
+
+fn add_peer_bytes(applier: &mut WireGuardApplier, total: &mut (u64, u64)) {
+    if let Ok(transfer) = applier.peer_transfer() {
+        for (rx, tx) in transfer.values() {
+            total.0 = total.0.saturating_add(*rx);
+            total.1 = total.1.saturating_add(*tx);
+        }
     }
 }
 
@@ -5745,6 +5810,22 @@ mod tests {
         assert!(auth.contains("\"sha256\""));
         let alice = fs::read_to_string(dir.path().join("state/openvpn-ccd/alice")).unwrap();
         assert_eq!(alice, "ifconfig-push 10.8.0.2 255.255.255.0\n");
+    }
+
+    #[test]
+    fn openvpn_status_bytes_sum_clients() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("openvpn.status.log");
+        fs::write(
+            &path,
+            "TITLE,OpenVPN\n\
+CLIENT_LIST,alice,1.2.3.4:1,10.8.0.2,100,200,now,123\n\
+CLIENT_LIST,bob,5.6.7.8:1,10.8.0.3,300,400,now,124\n",
+        )
+        .unwrap();
+        let mut total = (0u64, 0u64);
+        add_openvpn_status(&path, &mut total);
+        assert_eq!(total, (400, 600));
     }
 
     #[test]

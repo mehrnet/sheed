@@ -190,6 +190,38 @@ impl WireGuardApplier {
             .unwrap_or(u64::MAX))
     }
 
+    /// Cumulative `rx + tx` bytes per peer public key.
+    ///
+    /// `wg show <iface> dump` is tab-separated. The first line describes the
+    /// interface; each following line is a peer. Counters reset when the
+    /// interface is recreated, which the control layer treats as a baseline
+    /// reset.
+    pub fn peer_transfer(&mut self) -> Result<BTreeMap<String, (u64, u64)>> {
+        let output = self.runner.run(&CommandSpec::new(
+            self.tools.ctl(),
+            ["show", self.interface.as_str(), "dump"],
+        ))?;
+        if !output.success {
+            return Ok(BTreeMap::new());
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        let mut transfer = BTreeMap::new();
+        for line in text.lines().skip(1) {
+            let fields: Vec<&str> = line.split('\t').collect();
+            if fields.len() < 7 {
+                continue;
+            }
+            let public_key = fields[0].trim();
+            if public_key.is_empty() {
+                continue;
+            }
+            let rx = fields[5].trim().parse::<u64>().unwrap_or(0);
+            let tx = fields[6].trim().parse::<u64>().unwrap_or(0);
+            transfer.insert(public_key.to_owned(), (rx, tx));
+        }
+        Ok(transfer)
+    }
+
     pub fn down(&mut self, config_path: &Path) -> Result<()> {
         let config = path_arg(config_path);
         let exists = self
@@ -587,6 +619,25 @@ mod tests {
         assert_eq!(
             calls[1],
             CommandSpec::new("wg-quick", ["up", config.to_str().unwrap()])
+        );
+    }
+
+    #[test]
+    fn peer_transfer_parses_dump() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("sheed0.conf");
+        fs::write(&config, "config").unwrap();
+        let dump = b"priv\tpub\t51820\toff\n\
+peer1\t(none)\t1.2.3.4:51820\t10.66.0.2/32\t0\t100\t200\t25\n\
+peer2\t(none)\t5.6.7.8:51820\t10.66.0.3/32\t0\t300\t400\toff\n";
+        let (runner, calls) = FakeRunner::with(vec![ok(dump)]);
+        let mut applier = WireGuardApplier::with_runner(&config, Box::new(runner)).unwrap();
+        let transfer = applier.peer_transfer().unwrap();
+        assert_eq!(transfer["peer1"], (100, 200));
+        assert_eq!(transfer["peer2"], (300, 400));
+        assert_eq!(
+            calls.lock().unwrap()[0],
+            CommandSpec::new("wg", ["show", "sheed0", "dump"])
         );
     }
 

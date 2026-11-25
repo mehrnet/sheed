@@ -250,5 +250,5 @@ Phases:
    per-user quotas.
 4. ~~Hysteria 2 group listeners + traffic-stats API + links.~~
 5. ~~Shadowsocks group processes on top of the same table (its stats are done).~~
-6. Optional: WireGuard/OpenVPN core-side counters (`wg show dump`, OpenVPN
-   status file) if kernel marks are retired for those protocols.
+6. ~~WireGuard/OpenVPN core-side byte metrics (`wg show dump`, OpenVPN status
+   file).~~ Per-subscription billing still uses kernel marks.

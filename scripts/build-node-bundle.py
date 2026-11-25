@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -179,6 +180,92 @@ def extract_release(
         "binaries": copied,
     }
 
+
+
+def extract_archive(archive: Path, destination: Path) -> None:
+    """Extract a .tar.gz or .tar.zst release archive."""
+    if archive.name.endswith(".tar.zst"):
+        try:
+            import zstandard  # type: ignore
+        except ImportError:
+            run(["tar", "--zstd", "-xf", str(archive), "-C", str(destination)])
+            return
+        with archive.open("rb") as raw:
+            reader = zstandard.ZstdDecompressor().stream_reader(raw)
+            with reader, tarfile.open(fileobj=reader, mode="r|") as tar:
+                tar.extractall(destination, filter="data")
+        return
+    with tarfile.open(archive, "r:gz") as tar:
+        tar.extractall(destination, filter="data")
+
+
+def github_release(core_name: str, core: dict, arch: str, cache: Path, bin_dir: Path) -> dict:
+    tag = core["tag"]
+    asset = core["assets"][arch]
+    base = (
+        f"https://github.com/{core['repo']}/releases/download/"
+        f"{urllib.parse.quote(tag, safe='')}"
+    )
+    archive = download(
+        f"{base}/{asset}", cache / core["repo"].replace("/", "_") / tag / asset
+    )
+    expected = core.get("sha256", {}).get(arch)
+    if not expected:
+        fail(f"core {core_name} needs sha256.{arch} for {asset}")
+    actual = sha256(archive)
+    if actual != expected:
+        fail(f"checksum mismatch for {asset}: {actual} != {expected}")
+    copied = []
+    with tempfile.TemporaryDirectory() as temp:
+        temp_dir = Path(temp)
+        extract_archive(archive, temp_dir)
+        for binary in core["binaries"]:
+            matches = [path for path in temp_dir.rglob(binary) if path.is_file()]
+            if not matches:
+                fail(f"{asset} does not contain {binary}")
+            copy_executable(matches[0], bin_dir / binary)
+            copied.append(binary)
+    return {
+        "kind": "github-release",
+        "version": core["version"],
+        "tag": tag,
+        "asset": asset,
+        "sha256": expected,
+        "binaries": copied,
+    }
+
+
+def github_binary(core_name: str, core: dict, arch: str, cache: Path, bin_dir: Path) -> dict:
+    tag = core["tag"]
+    asset = core["assets"][arch]
+    base = (
+        f"https://github.com/{core['repo']}/releases/download/"
+        f"{urllib.parse.quote(tag, safe='')}"
+    )
+    cache_dir = cache / core["repo"].replace("/", "_") / tag
+    binary = download(f"{base}/{asset}", cache_dir / asset)
+    hashes_name = core.get("hashes", "hashes.txt")
+    hashes = download(f"{base}/{hashes_name}", cache_dir / hashes_name)
+    expected = None
+    for line in hashes.read_text().splitlines():
+        parts = line.split()
+        if len(parts) == 2 and Path(parts[1]).name == asset:
+            expected = parts[0].lower()
+            break
+    if not expected:
+        fail(f"{hashes.name} for {tag} does not contain {asset}")
+    actual = sha256(binary)
+    if actual != expected:
+        fail(f"checksum mismatch for {asset}: {actual} != {expected}")
+    copy_executable(binary, bin_dir / core["binary"])
+    return {
+        "kind": "github-binary",
+        "version": core["version"],
+        "tag": tag,
+        "asset": asset,
+        "sha256": expected,
+        "binaries": [core["binary"]],
+    }
 
 def core_dir_files(core: dict, core_dir: Path, bin_dir: Path) -> dict:
     binaries = list(core.get("binaries", []))
@@ -414,6 +501,10 @@ def main() -> None:
             info = core_dir_files(core, args.core_dir, bin_dir)
         elif core["kind"] == "release":
             info = extract_release(name, core, arch, manifest["static_builds"], args.cache, bin_dir)
+        elif core["kind"] == "github-release":
+            info = github_release(name, core, arch, args.cache, bin_dir)
+        elif core["kind"] == "github-binary":
+            info = github_binary(name, core, arch, args.cache, bin_dir)
         elif core["kind"] == "git-make":
             info = build_git_make(name, core, arch, args.cache, bin_dir)
         elif core["kind"] == "alpine-make":

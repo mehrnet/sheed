@@ -58,18 +58,23 @@
       ]
     },
     "shadowsocks-go": {
-      "kind": "release",
-      "status": "pending",
+      "kind": "github-release",
+      "status": "ready",
+      "repo": "database64128/shadowsocks-go",
+      "tag": "v1.15.0",
       "version": "1.15.0",
-      "tag": "shadowsocks-go-v1.15.0",
       "assets": {
-        "amd64": "shadowsocks-go_1.15.0_linux_amd64.tar.gz",
-        "arm64": "shadowsocks-go_1.15.0_linux_arm64.tar.gz"
+        "amd64": "shadowsocks-go-v1.15.0-linux-x86-64-v2.tar.zst",
+        "arm64": "shadowsocks-go-v1.15.0-linux-arm64.tar.zst"
+      },
+      "sha256": {
+        "amd64": "192837bf8398f45981998c0dd2cee8fb50af1d2b93f5d7891fdee694740f54fc",
+        "arm64": "c4da34121ac01655cabd4b344ea56c2209ae0b45e36812bbf847a44e091b3f1e"
       },
       "binaries": [
         "shadowsocks-go"
       ],
-      "note": "Shared-port Shadowsocks 2022 with per-user traffic stats. Needs a pinned mehrnet/static-builds gzip repack of database64128/shadowsocks-go v1.15.0 (AGPL-3.0-or-later)."
+      "note": "AGPL-3.0-or-later. Pinned upstream Linux release; verified against packaging/cores.json sha256."
     },
     "l2tp": {
       "kind": "release",
@@ -113,18 +118,18 @@
       "note": "Portable monolithic strongSwan charon + swanctl; host xfrm/netlink kernel support required."
     },
     "hysteria2": {
-      "kind": "release",
-      "status": "pending",
-      "version": "2.6.0",
-      "tag": "hysteria2-v2.6.0",
+      "kind": "github-binary",
+      "status": "ready",
+      "repo": "apernet/hysteria",
+      "tag": "app/v2.14.0",
+      "version": "2.14.0",
       "assets": {
-        "amd64": "hysteria2_2.6.0_linux_amd64.tar.gz",
-        "arm64": "hysteria2_2.6.0_linux_arm64.tar.gz"
+        "amd64": "hysteria-linux-amd64",
+        "arm64": "hysteria-linux-arm64"
       },
-      "binaries": [
-        "hysteria"
-      ],
-      "note": "Multi-user Hysteria 2 server with the traffic-stats API. Needs a pinned mehrnet/static-builds gzip repack of apernet/hysteria v2."
+      "binary": "hysteria",
+      "hashes": "hashes.txt",
+      "note": "Pinned upstream Linux binary; verified against the release hashes.txt."
     }
   }
 }

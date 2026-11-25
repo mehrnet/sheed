@@ -268,12 +268,16 @@ When `apply = true`, the node installs the projected file without a shell:
   `wg set <interface> peer <key> allowed-ips ... [persistent-keepalive ...]`.
   Unrelated peers are not touched.
 
-The interface name is the config file stem (default `wireguard`). The
-privileged step requires root or `CAP_NET_ADMIN`; failures are reported on the
-node stderr and the last-good config remains on disk. The host `wireguard`
+The interface name is the config file stem (default `wireguard`). With egress
+groups, the node writes one interface per `(inbound, outbound)` group
+(`state/sheedwg<port>.conf`), using the group port and subnet. `wg show
+<interface> dump` supplies aggregate peer `rx`/`tx` bytes for the node's core
+metrics; per-subscription billing still uses kernel marks.
+
+The privileged step requires root or `CAP_NET_ADMIN`; failures are reported on
+the node stderr and the last-good config remains on disk. The host `wireguard`
 kernel module is required; the node bundle does not include `wireguard-go` and
-has no userspace fallback. Sampling native counters is still a separate adapter
-step.
+has no userspace fallback.
 
 ### AmneziaWG
 
