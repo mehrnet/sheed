@@ -220,7 +220,7 @@ all enforcement paths fail closed.
 3. ~~Node executor skeleton + `KernelRouter` with marks, tables, and blackhole.~~
 4. ~~WireGuard as the first core using source-IP marking.~~
 5. ~~Shadowsocks 2022 via a shared shadowsocks-go listener with per-user stats.~~
-6. Hysteria 2 multi-user server with per-user traffic stats.
+6. ~~Hysteria 2 multi-user server with per-user traffic stats.~~
 
 ## Shared-port egress groups
 
@@ -246,8 +246,9 @@ Phases:
 1. Group model: migration, store allocation, `NodePolicy.groups`, master
    expansion of default/per-inbound routes into `(inbound, outbound)` groups.
 2. ~~WireGuard group listeners + group-aware links.~~
-3. WireGuard per-user counters from `wg show dump` (kernel marks still cover
-   quotas today).
-4. OpenVPN group listeners + status-file metering + links.
-5. Hysteria 2 group listeners + stats API + links.
-6. Shadowsocks group processes on top of the same table (its stats are done).
+3. ~~OpenVPN group listeners + group-aware profiles.~~ Kernel marks still cover
+   per-user quotas.
+4. ~~Hysteria 2 group listeners + traffic-stats API + links.~~
+5. Shadowsocks group processes on top of the same table (its stats are done).
+6. Optional: WireGuard/OpenVPN core-side counters (`wg show dump`, OpenVPN
+   status file) if kernel marks are retired for those protocols.

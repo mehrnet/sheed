@@ -112,6 +112,7 @@ pub enum DataPlaneKind {
     Ikev2,
     Mtproto,
     Shadowsocks,
+    Hysteria2,
 }
 
 impl DataPlaneKind {
@@ -125,6 +126,7 @@ impl DataPlaneKind {
             Self::Ikev2 => "ikev2",
             Self::Mtproto => "mtproto",
             Self::Shadowsocks => "shadowsocks",
+            Self::Hysteria2 => "hysteria2",
         }
     }
 }
@@ -209,6 +211,16 @@ pub struct DataPlaneSection {
     pub shadowsocks_binary: String,
     /// Arguments before the generated config path.
     pub shadowsocks_args: Vec<String>,
+    /// Generated Hysteria 2 config path (one file per egress group).
+    pub hysteria2_config: String,
+    /// Local Hysteria 2 traffic-stats base address.
+    pub hysteria2_stats: String,
+    /// Shared secret for the Hysteria 2 traffic-stats API.
+    pub hysteria2_stats_secret: String,
+    /// hysteria binary used when `apply = true`.
+    pub hysteria2_binary: String,
+    /// Arguments before the generated config path.
+    pub hysteria2_args: Vec<String>,
     /// Deprecated: peer lists are panel-owned. Accepted so existing node
     /// configs keep parsing, but ignored.
     #[serde(default, skip_serializing, rename = "wireguard_peers")]
@@ -254,6 +266,11 @@ impl Default for DataPlaneSection {
             shadowsocks_api_secret: String::new(),
             shadowsocks_binary: "shadowsocks-go".to_owned(),
             shadowsocks_args: vec!["service".to_owned()],
+            hysteria2_config: "state/hysteria2.yaml".to_owned(),
+            hysteria2_stats: "127.0.0.1:9999".to_owned(),
+            hysteria2_stats_secret: String::new(),
+            hysteria2_binary: "hysteria".to_owned(),
+            hysteria2_args: vec!["server".to_owned(), "-c".to_owned()],
             legacy_wireguard_peers: None,
             apply: false,
             kernel_routing: false,
@@ -419,6 +436,10 @@ impl NodeInstance {
 
     pub fn shadowsocks_users_path(&self) -> PathBuf {
         self.path(&self.config.data_plane.shadowsocks_users)
+    }
+
+    pub fn hysteria2_config_path(&self) -> PathBuf {
+        self.path(&self.config.data_plane.hysteria2_config)
     }
 
     pub fn executor_status_path(&self) -> PathBuf {

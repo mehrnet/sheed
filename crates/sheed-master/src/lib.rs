@@ -1412,6 +1412,8 @@ fn listener_base_port(inbound: &InboundSpec) -> Option<u16> {
     // land.
     let port = match inbound.protocol.as_str() {
         "wireguard" => settings.get("interface")?.get("listen_port")?.as_u64()?,
+        "openvpn" => settings.get("port")?.as_u64()?,
+        "hysteria2" => settings.get("port")?.as_u64()?,
         _ => return None,
     };
     u16::try_from(port).ok()
@@ -1426,8 +1428,20 @@ fn listener_base_address(inbound: &InboundSpec) -> Option<String> {
             .get("address")?
             .as_str()
             .map(str::to_owned),
+        "openvpn" => settings
+            .get("server")?
+            .as_str()
+            .and_then(openvpn_base_address),
         _ => None,
     }
+}
+
+/// Turn an OpenVPN `server` line (`10.8.0.0 255.255.255.0`) into a /24 base.
+fn openvpn_base_address(server: &str) -> Option<String> {
+    let network = server.split_whitespace().next()?;
+    let ip: std::net::Ipv4Addr = network.parse().ok()?;
+    let octets = ip.octets();
+    Some(format!("{}.{}.{}.0/24", octets[0], octets[1], octets[2]))
 }
 
 pub use api::{ApiState, router as api_router, serve_api};

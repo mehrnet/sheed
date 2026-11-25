@@ -2804,6 +2804,153 @@ async fn shadowsocks_inbounds_are_validated_and_serve_links(pool: sqlx::PgPool) 
 }
 
 #[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn hysteria2_inbounds_are_validated_and_serve_links(pool: sqlx::PgPool) {
+    let app = router(state(pool.clone()));
+    let token = seed_owner(&pool).await;
+
+    let (status, created) = action(
+        &app,
+        &token,
+        "subscriptions.create_empty",
+        json!({ "subscription_id": 1 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+
+    let (status, node) = action(
+        &app,
+        &token,
+        "nodes.provision",
+        json!({
+            "node_id": NODE_ID,
+            "token": "node-secret",
+            "cert_fingerprint": "44".repeat(32)
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{node}");
+    let (status, node) = action(
+        &app,
+        &token,
+        "nodes.set_address",
+        json!({ "node_id": NODE_ID, "address": "hy.test" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{node}");
+
+    // Missing TLS material is rejected.
+    let (status, value) = action(
+        &app,
+        &token,
+        "inbounds.import",
+        json!({
+            "name": "hy2-bad",
+            "protocol": "hysteria2",
+            "settings": { "port": 443 },
+            "node_ids": [NODE_ID],
+            "users": [],
+            "enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
+
+    let (status, inbound) = action(
+        &app,
+        &token,
+        "inbounds.import",
+        json!({
+            "name": "hy2-main",
+            "protocol": "hysteria2",
+            "settings": {
+                "port": 443,
+                "cert_pem": "CERT",
+                "key_pem": "KEY",
+                "sni": "hy.test"
+            },
+            "node_ids": [NODE_ID],
+            "users": [],
+            "enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{inbound}");
+    let inbound_id = inbound["inbound_id"].as_str().unwrap().to_owned();
+
+    let (status, package) = action(
+        &app,
+        &token,
+        "packages.import",
+        json!({
+            "name": "HY2 access",
+            "description": "",
+            "quota_gb": 0,
+            "duration_h": 0,
+            "device_limit": 0,
+            "burnable": false,
+            "inbound_ids": [inbound_id],
+            "outbound_ids": [],
+            "enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{package}");
+    let package_id = package["package_id"].as_str().unwrap().to_owned();
+
+    let (status, granted) = action(
+        &app,
+        &token,
+        "subscriptions.grant_package",
+        json!({ "subscription_id": 1, "package_id": package_id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{granted}");
+
+    let (status, detail) = action(
+        &app,
+        &token,
+        "inbounds.get",
+        json!({ "inbound_id": inbound_id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    let users = detail["users"].as_array().unwrap();
+    assert_eq!(users.len(), 1, "{detail}");
+    assert_eq!(users[0]["subscription_id"], 1);
+    let username = users[0]["credentials"]["username"].as_str().unwrap();
+    assert!(username.starts_with('h'), "{username}");
+    assert!(
+        !users[0]["credentials"]["password"]
+            .as_str()
+            .unwrap()
+            .is_empty()
+    );
+
+    let url = granted["subscription_url"].as_str().unwrap();
+    let links_path = format!(
+        "/{}?format=links",
+        url.splitn(4, '/')
+            .nth(3)
+            .unwrap_or_default()
+            .trim_start_matches('/')
+    );
+    let response = app
+        .clone()
+        .oneshot(request("GET", &links_path).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let payload = body_text(response).await;
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(payload.trim())
+        .expect("base64 subscription");
+    let decoded = String::from_utf8(decoded).expect("utf-8 subscription");
+    assert!(decoded.starts_with("hysteria2://"), "{decoded}");
+    assert!(decoded.contains("@hy.test:443/"), "{decoded}");
+    assert!(decoded.contains("sni=hy.test"), "{decoded}");
+}
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
 async fn openvpn_inbounds_get_panel_certificates_and_a_client_profile(pool: sqlx::PgPool) {
     let app = router(state(pool.clone()));
     let token = seed_owner(&pool).await;

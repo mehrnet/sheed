@@ -87,6 +87,7 @@ certs = "certs"
 # wireguard = render WireGuard inbounds from the panel's inbound set
 # amneziawg = render AmneziaWG inbounds with obfuscation parameters
 # shadowsocks = render a shadowsocks-go shared-port Shadowsocks 2022 config
+# hysteria2 = render a multi-user Hysteria 2 server per egress group
 # openvpn   = render an OpenVPN server, auth database, and per-user CCD
 # l2tp      = render raw L2TP or L2TP/IPsec (accel-ppp + strongSwan config)
 # ikev2     = render a strongSwan IKEv2 config
@@ -121,6 +122,11 @@ shadowsocks_api = "127.0.0.1:6100"
 shadowsocks_api_secret = ""
 shadowsocks_binary = "shadowsocks-go"
 shadowsocks_args = ["service"]
+hysteria2_config = "state/hysteria2.yaml"
+hysteria2_stats = "127.0.0.1:9999"
+hysteria2_stats_secret = ""
+hysteria2_binary = "hysteria"
+hysteria2_args = ["server", "-c"]
 # Apply the projected data plane. WireGuard uses wg-quick/wg and requires root
 # or CAP_NET_ADMIN. Process cores are supervised by the node.
 apply = false
@@ -509,6 +515,27 @@ Shadowsocks serves all users on one port, and shadowsocks-go marks outbound
 sockets per client rather than per user. Kernel routing therefore treats the
 whole Shadowsocks listener as one egress group; per-user byte accounting comes
 from the management API, not nftables marks.
+
+### Hysteria 2
+
+`kind = "hysteria2"` renders one Hysteria 2 server per egress group. Settings:
+
+```json
+{
+  "port": 443,
+  "cert_pem": "-----BEGIN CERTIFICATE-----...",
+  "key_pem": "-----BEGIN PRIVATE KEY-----...",
+  "sni": "hy.example.com",
+  "obfs": "salamander",
+  "obfs_password": "..."
+}
+```
+
+The node writes `state/hysteria2-<port>.yaml` with `auth.type: userpass` and a
+`trafficStats` listener. Each user supplies `username` and `password`. A
+per-listener `<config>.map.json` maps usernames to subscriptions; the node
+polls `GET /traffic?clear=1` and adds the deltas to the composite meter, so
+per-user quotas work even though Hysteria's egress is process-global.
 
 ### Outbounds and kernel routing
 

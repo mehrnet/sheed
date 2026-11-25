@@ -97,28 +97,26 @@ impl Meter for KernelMeter {
 /// Kernel counters plus shadowsocks-go per-user counters.
 pub struct CompositeMeter {
     kernel: KernelMeter,
-    shadowsocks: Option<SharedUsage>,
+    /// Core-side per-user counters (Shadowsocks, Hysteria 2, ...).
+    extra: Vec<SharedUsage>,
 }
 
 impl CompositeMeter {
-    pub fn new(kernel: KernelMeter, shadowsocks: Option<SharedUsage>) -> Self {
-        Self {
-            kernel,
-            shadowsocks,
-        }
+    pub fn new(kernel: KernelMeter, extra: Vec<SharedUsage>) -> Self {
+        Self { kernel, extra }
     }
 }
 
 impl Meter for CompositeMeter {
     fn sample(&mut self, subscription_id: u64) -> u64 {
         let kernel = self.kernel.sample(subscription_id);
-        let shadowsocks = self
-            .shadowsocks
-            .as_ref()
-            .and_then(|usage| usage.lock().ok())
-            .and_then(|usage| usage.get(&subscription_id).copied())
-            .unwrap_or(0);
-        kernel.saturating_add(shadowsocks)
+        let extra = self
+            .extra
+            .iter()
+            .filter_map(|usage| usage.lock().ok())
+            .filter_map(|usage| usage.get(&subscription_id).copied())
+            .fold(0u64, u64::saturating_add);
+        kernel.saturating_add(extra)
     }
 }
 
@@ -135,7 +133,7 @@ mod tests {
     #[test]
     fn composite_meter_adds_shadowsocks_usage() {
         let usage = Arc::new(Mutex::new(BTreeMap::from([(42, 500)])));
-        let mut meter = CompositeMeter::new(KernelMeter::disabled(), Some(usage));
+        let mut meter = CompositeMeter::new(KernelMeter::disabled(), vec![usage]);
         assert_eq!(meter.sample(42), 500);
         assert_eq!(meter.sample(7), 0);
     }

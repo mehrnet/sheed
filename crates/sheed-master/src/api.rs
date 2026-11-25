@@ -2013,19 +2013,35 @@ async fn openvpn_profile(
             }
             (username, password, cert, key)
         };
-        let Some((address, port)) = inbound.nodes.iter().find_map(|node_id| {
+        let Some((node_id, address)) = inbound.nodes.iter().find_map(|node_id| {
             if node_filter.is_some_and(|filter| filter != node_id.as_str()) {
                 return None;
             }
             nodes
                 .iter()
                 .find(|node| node.id.to_string() == *node_id)
-                .and_then(|node| node.address.clone())
-                .filter(|address| !address.trim().is_empty())
-                .map(|address| (address, port))
+                .and_then(|node| {
+                    node.address
+                        .clone()
+                        .filter(|address| !address.trim().is_empty())
+                        .map(|address| (node.id, address))
+                })
         }) else {
             continue;
         };
+        let outbound = route_outbound(access, &inbound.id);
+        let groups = state
+            .store
+            .listener_groups_for_node(node_id)
+            .await
+            .map_err(|error| ApiFailure::internal(format!("reading listener groups: {error}")))?;
+        let port = groups
+            .iter()
+            .find(|group| {
+                group.inbound_id == inbound.id && Some(group.outbound_id.as_str()) == outbound
+            })
+            .map(|group| u64::from(group.port))
+            .unwrap_or(port);
         let proto = settings
             .get("proto")
             .and_then(Value::as_str)
@@ -2305,6 +2321,15 @@ async fn subscription_links(
                 links.push(link);
             }
             if let Some(link) = crate::links::shadowsocks_link_with_group(
+                inbound,
+                access.subscription_id,
+                &address,
+                &remark,
+                endpoint,
+            ) {
+                links.push(link);
+            }
+            if let Some(link) = crate::links::hysteria2_link_with_group(
                 inbound,
                 access.subscription_id,
                 &address,

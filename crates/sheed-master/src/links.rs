@@ -174,6 +174,96 @@ pub fn shadowsocks_link_with_group(
     Some(link)
 }
 
+/// Build a `hysteria2://` link for one subscription on one inbound.
+pub fn hysteria2_link(
+    inbound: &InboundRecord,
+    subscription_id: u64,
+    host: &str,
+    remark: &str,
+) -> Option<String> {
+    hysteria2_link_with_group(inbound, subscription_id, host, remark, None)
+}
+
+/// Group-aware variant of [`hysteria2_link`].
+pub fn hysteria2_link_with_group(
+    inbound: &InboundRecord,
+    subscription_id: u64,
+    host: &str,
+    remark: &str,
+    group: Option<GroupEndpoint<'_>>,
+) -> Option<String> {
+    if inbound.protocol != "hysteria2" || !inbound.enabled {
+        return None;
+    }
+    let host = host.trim();
+    if host.is_empty() {
+        return None;
+    }
+    let port = match group {
+        Some(group) => u64::from(group.port),
+        None => inbound.settings.get("port")?.as_u64()?,
+    };
+    if !(1..=u16::MAX as u64).contains(&port) {
+        return None;
+    }
+    let user = inbound
+        .users
+        .iter()
+        .find(|user| user.subscription_id == subscription_id && user.enabled)?;
+    let username = user.credentials.get("username")?.as_str()?;
+    let password = user.credentials.get("password")?.as_str()?;
+    let auth = format!(
+        "{}:{}",
+        percent_encode(username.trim()),
+        percent_encode(password.trim())
+    );
+    let mut link = format!("hysteria2://{auth}@{}:{port}/", format_host(host));
+    let mut params = Vec::new();
+    if let Some(sni) = inbound
+        .settings
+        .get("sni")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        params.push(format!("sni={}", percent_encode(sni)));
+    }
+    if inbound
+        .settings
+        .get("insecure")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        params.push("insecure=1".into());
+    }
+    if let Some(obfs) = inbound
+        .settings
+        .get("obfs")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        params.push(format!("obfs={}", percent_encode(obfs)));
+        if let Some(password) = inbound
+            .settings
+            .get("obfs_password")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+        {
+            params.push(format!("obfs-password={}", percent_encode(password)));
+        }
+    }
+    if !params.is_empty() {
+        link.push('?');
+        link.push_str(&params.join("&"));
+    }
+    if !remark.trim().is_empty() {
+        link.push('#');
+        link.push_str(&percent_encode(remark.trim()));
+    }
+    Some(link)
+}
+
 /// Encode a link list as a v2ray-style subscription payload.
 ///
 /// Clients accept base64 of the newline-joined links. An empty list encodes to
@@ -403,6 +493,40 @@ mod tests {
         assert!(shadowsocks_link(&record, 99, "host", "x").is_none());
         record.users[0].enabled = false;
         assert!(shadowsocks_link(&record, 7, "host", "x").is_none());
+    }
+
+    #[test]
+    fn hysteria2_link_carries_userpass_and_sni() {
+        let record = InboundRecord {
+            id: "hy2-1".into(),
+            name: "HY2".into(),
+            protocol: "hysteria2".into(),
+            settings: json!({
+                "port": 443,
+                "sni": "hy.example.test",
+                "obfs": "salamander",
+                "obfs_password": "obfs-pass"
+            }),
+            enabled: true,
+            generation: 1,
+            nodes: vec![],
+            users: vec![InboundUserRecord {
+                subscription_id: 7,
+                credentials: json!({ "username": "u1", "password": "p1" }),
+                enabled: true,
+            }],
+            created_at: 0,
+            updated_at: 0,
+        };
+        let link = hysteria2_link(&record, 7, "hy.example.test", "HY2").unwrap();
+        assert!(
+            link.starts_with("hysteria2://u1:p1@hy.example.test:443/?"),
+            "{link}"
+        );
+        assert!(link.contains("sni=hy.example.test"), "{link}");
+        assert!(link.contains("obfs=salamander"), "{link}");
+        assert!(link.contains("obfs-password=obfs-pass"), "{link}");
+        assert!(link.ends_with("#HY2"), "{link}");
     }
 
     #[test]

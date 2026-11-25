@@ -78,19 +78,24 @@ pub async fn run(instance: NodeInstance) -> Result<()> {
         .and_then(NodeExecutor::meter_routes)
         .map(KernelMeter::new)
         .unwrap_or_else(KernelMeter::disabled);
-    // Shadowsocks serves every user on one port, so its per-user bytes come
-    // from the shadowsocks-go management API instead of kernel marks.
-    let shadowsocks_usage = (instance.config.data_plane.apply
-        && instance
-            .config
-            .data_plane
-            .effective_kinds()
-            .contains(&DataPlaneKind::Shadowsocks))
-    .then(crate::shadowsocks_stats::shared_usage);
-    if let Some(usage) = shadowsocks_usage.clone() {
-        tokio::spawn(crate::shadowsocks_stats::run(instance.clone(), usage));
+    // Shadowsocks and Hysteria 2 serve every user on one port, so their
+    // per-user bytes come from the core's own stats API, not kernel marks.
+    let kinds = instance.config.data_plane.effective_kinds();
+    let mut extra_usage = Vec::new();
+    if instance.config.data_plane.apply && kinds.contains(&DataPlaneKind::Shadowsocks) {
+        let usage = crate::shadowsocks_stats::shared_usage();
+        tokio::spawn(crate::shadowsocks_stats::run(
+            instance.clone(),
+            usage.clone(),
+        ));
+        extra_usage.push(usage);
     }
-    let mut meter = CompositeMeter::new(kernel, shadowsocks_usage);
+    if instance.config.data_plane.apply && kinds.contains(&DataPlaneKind::Hysteria2) {
+        let usage = crate::shadowsocks_stats::shared_usage();
+        tokio::spawn(crate::hysteria2_stats::run(instance.clone(), usage.clone()));
+        extra_usage.push(usage);
+    }
+    let mut meter = CompositeMeter::new(kernel, extra_usage);
     if let Some(executor) = &executor
         && let Some(state) = executor.last_good()
     {

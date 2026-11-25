@@ -142,6 +142,12 @@ export function Inbounds(props: { manifest: Manifest; refresh: number }) {
           >
             <Icon name="globe" size={15} /> {t("inbounds.presetShadowsocks")}
           </button>
+          <button
+            class="menu-item"
+            onClick={() => createFromPreset(hysteria2Preset())}
+          >
+            <Icon name="globe" size={15} /> {t("inbounds.presetHysteria2")}
+          </button>
         </Menu>
         <Menu title={t("common.moreActions")}>
           <button class="menu-item" onClick={() => void load()}>
@@ -315,6 +321,22 @@ function wireguardPreset(): Record<string, unknown> {
   };
 }
 
+function hysteria2Preset(): Record<string, unknown> {
+  return {
+    name: "hysteria2",
+    protocol: "hysteria2",
+    settings: {
+      port: 443,
+      cert_pem: "",
+      key_pem: "",
+      sni: "",
+    },
+    node_ids: [],
+    users: [],
+    enabled: true,
+  };
+}
+
 function shadowsocksPreset(): Record<string, unknown> {
   return {
     name: "shadowsocks",
@@ -367,6 +389,8 @@ function protocolLabel(protocol: string): string {
       return "AmneziaWG";
     case "shadowsocks":
       return "Shadowsocks";
+    case "hysteria2":
+      return "Hysteria 2";
     case "openvpn":
       return "OpenVPN";
     case "l2tp":

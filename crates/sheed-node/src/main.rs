@@ -319,6 +319,12 @@ fn print_config(instance: &NodeInstance, json: bool) -> Result<()> {
                         instance.shadowsocks_config_path().display()
                     )
                 }
+                sheed_node::config::DataPlaneKind::Hysteria2 => {
+                    println!(
+                        "hy2 config:  {}",
+                        instance.hysteria2_config_path().display()
+                    )
+                }
                 sheed_node::config::DataPlaneKind::None => {}
             }
         }

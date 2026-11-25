@@ -145,7 +145,7 @@ async fn http_get(address: &str, path: &str) -> Result<Vec<u8>> {
 }
 
 /// Parse a minimal HTTP/1.1 response from the local API.
-fn parse_http_response(response: &[u8]) -> Result<Vec<u8>> {
+pub(crate) fn parse_http_response(response: &[u8]) -> Result<Vec<u8>> {
     let split = response
         .windows(4)
         .position(|window| window == b"\r\n\r\n")

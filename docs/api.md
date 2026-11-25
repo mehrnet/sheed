@@ -745,11 +745,13 @@ and user key in the userinfo:
 ss://<method>:<identity-key>:<user-key>@<host>:<port>#<name>
 ```
 
+Hysteria 2 inbounds produce `hysteria2://<user>:<password>@<host>:<port>/?...#<name>`
+with `sni`, `insecure`, and salamander `obfs` parameters from the settings.
+
 The client private key is the URL userinfo and `publickey` is derived from the
 inbound's server private key. The name combines the inbound name with the node
 display name. Nodes without an advertised address are skipped, and the endpoint
-returns `404` when no granted inbound has a share link. Hysteria 2 links will
-join the same list.
+returns `404` when no granted inbound has a share link.
 
 `?format=openvpn` returns an `.ovpn` profile: the panel CA, `remote` pointing at
 the node address, and the credentials selected by the inbound's `auth_mode`:

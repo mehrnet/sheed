@@ -28,6 +28,7 @@ pub fn generate(
     match protocol {
         "wireguard" | "amneziawg" => wireguard(settings, used, existing_private),
         "shadowsocks" => shadowsocks(settings, used),
+        "hysteria2" => hysteria2(used),
         _ => None,
     }
 }
@@ -54,6 +55,32 @@ pub fn random_key(len: usize) -> String {
     let mut bytes = vec![0u8; len];
     OsRng.fill_bytes(&mut bytes);
     BASE64.encode(bytes)
+}
+
+fn hysteria2(used: &[Value]) -> Option<Value> {
+    let taken: BTreeSet<&str> = used
+        .iter()
+        .filter_map(|credentials| credentials.get("username")?.as_str())
+        .collect();
+    let mut username = String::new();
+    for _ in 0..8 {
+        let mut bytes = [0u8; 8];
+        OsRng.fill_bytes(&mut bytes);
+        let candidate = format!("h{}", hex::encode(bytes));
+        if !taken.contains(candidate.as_str()) {
+            username = candidate;
+            break;
+        }
+    }
+    if username.is_empty() {
+        return None;
+    }
+    let mut password = [0u8; 16];
+    OsRng.fill_bytes(&mut password);
+    Some(json!({
+        "username": username,
+        "password": BASE64.encode(password),
+    }))
 }
 
 fn shadowsocks(settings: &Value, used: &[Value]) -> Option<Value> {
@@ -229,5 +256,12 @@ mod tests {
     fn shadowsocks_rejects_unknown_methods() {
         assert!(generate("shadowsocks", &json!({"method": "aes-256-gcm"}), &[], None).is_none());
         assert!(generate("shadowsocks", &json!({}), &[], None).is_none());
+    }
+
+    #[test]
+    fn hysteria2_gets_a_username_and_password() {
+        let credentials = generate("hysteria2", &json!({}), &[], None).unwrap();
+        assert!(credentials["username"].as_str().unwrap().starts_with('h'));
+        assert!(!credentials["password"].as_str().unwrap().is_empty());
     }
 }

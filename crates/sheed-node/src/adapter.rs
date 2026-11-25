@@ -16,6 +16,7 @@ pub enum CoreKind {
     L2tp,
     Mtproto,
     Shadowsocks,
+    Hysteria2,
 }
 
 impl CoreKind {
@@ -27,6 +28,7 @@ impl CoreKind {
             "l2tp" => Some(Self::L2tp),
             "mtproto" | "mtg" | "halfmt" => Some(Self::Mtproto),
             "shadowsocks" | "ss" => Some(Self::Shadowsocks),
+            "hysteria2" | "hy2" => Some(Self::Hysteria2),
             _ => None,
         }
     }
@@ -39,6 +41,7 @@ impl CoreKind {
             Self::L2tp => "l2tp",
             Self::Mtproto => "mtproto",
             Self::Shadowsocks => "shadowsocks",
+            Self::Hysteria2 => "hysteria2",
         }
     }
 
@@ -52,6 +55,9 @@ impl CoreKind {
             // shadowsocks-go serves every user on one port and marks
             // outbound sockets per client, not per user.
             Self::Shadowsocks => MarkSupport::Unsupported,
+            // One Hysteria 2 process per egress group; usage comes from its
+            // traffic-stats API.
+            Self::Hysteria2 => MarkSupport::Unsupported,
         }
     }
 }

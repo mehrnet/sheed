@@ -1557,6 +1557,7 @@ pub fn specs() -> Vec<ActionSpec> {
                         ("ikev2", "IKEv2"),
                         ("mtproto", "MTProto"),
                         ("shadowsocks", "Shadowsocks"),
+                        ("hysteria2", "Hysteria 2"),
                     ])
                     .default_value("wireguard"),
                 Field::new("settings", "Settings (JSON)", FieldKind::Json).required(),
@@ -5382,11 +5383,12 @@ fn validate_inbound(
         "openvpn" => validate_openvpn(settings, users),
         "mtproto" => validate_mtproto(settings, users),
         "shadowsocks" => validate_shadowsocks(settings, users),
+        "hysteria2" => validate_hysteria2(settings, users),
         "l2tp" => validate_l2tp(settings, users),
         "l2tp-ipsec" => validate_l2tp_ipsec(settings, users),
         "ikev2" => validate_ikev2(settings, users),
         _ => Err(ActionError::bad_request(
-            "`protocol` must be wireguard, amneziawg, shadowsocks, openvpn, l2tp, l2tp-ipsec, ikev2, or mtproto",
+            "`protocol` must be wireguard, amneziawg, shadowsocks, hysteria2, openvpn, l2tp, l2tp-ipsec, ikev2, or mtproto",
         )),
     }
 }
@@ -5836,6 +5838,98 @@ fn validate_shadowsocks(settings: &Value, users: &[InboundUserInput]) -> Result<
         if !crate::provision::shadowsocks_key_valid(u_psk, key_len) {
             return Err(ActionError::bad_request(format!(
                 "Shadowsocks user {username} u_psk must be base64 of {key_len} bytes"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_hysteria2(settings: &Value, users: &[InboundUserInput]) -> Result<(), ActionError> {
+    if settings
+        .get("port")
+        .and_then(Value::as_u64)
+        .is_none_or(|port| !(1..=u16::MAX as u64).contains(&port))
+    {
+        return Err(ActionError::bad_request(
+            "Hysteria 2 settings need `port` between 1 and 65535",
+        ));
+    }
+    let present = |field: &str| {
+        settings
+            .get(field)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .is_some_and(|value| !value.is_empty())
+    };
+    let has_pem = present("cert_pem") && present("key_pem");
+    let has_path = present("cert") && present("key");
+    if !has_pem && !has_path {
+        return Err(ActionError::bad_request(
+            "Hysteria 2 settings need cert_pem/key_pem or cert/key",
+        ));
+    }
+    if let Some(obfs) = settings.get("obfs") {
+        let obfs = obfs
+            .as_str()
+            .ok_or_else(|| ActionError::bad_request("Hysteria 2 `obfs` must be a string"))?;
+        if !obfs.eq_ignore_ascii_case("salamander") {
+            return Err(ActionError::bad_request(
+                "Hysteria 2 `obfs` must be `salamander`",
+            ));
+        }
+        if settings
+            .get("obfs_password")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .is_none_or(|value| value.is_empty())
+        {
+            return Err(ActionError::bad_request(
+                "Hysteria 2 salamander needs `obfs_password`",
+            ));
+        }
+    }
+    let mut usernames = std::collections::BTreeSet::new();
+    for user in users {
+        let username = user
+            .credentials
+            .get("username")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                ActionError::bad_request(format!(
+                    "Hysteria 2 user {} needs credentials.username",
+                    user.subscription_id
+                ))
+            })?;
+        if username.len() > 64
+            || !username
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || "_-@.".contains(ch))
+        {
+            return Err(ActionError::bad_request(format!(
+                "Hysteria 2 username {username} contains unsupported characters"
+            )));
+        }
+        if !usernames.insert(username.to_owned()) {
+            return Err(ActionError::bad_request(format!(
+                "duplicate Hysteria 2 username {username}"
+            )));
+        }
+        let password = user
+            .credentials
+            .get("password")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                ActionError::bad_request(format!(
+                    "Hysteria 2 user {username} needs credentials.password"
+                ))
+            })?;
+        if password.len() > 128 {
+            return Err(ActionError::bad_request(format!(
+                "Hysteria 2 password for {username} is too long"
             )));
         }
     }

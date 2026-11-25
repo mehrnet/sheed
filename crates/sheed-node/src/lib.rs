@@ -9,6 +9,7 @@ pub mod collectors;
 pub mod config;
 pub mod data_plane;
 pub mod executor;
+pub mod hysteria2_stats;
 pub mod init;
 pub mod kernel;
 pub mod meter;

@@ -13,6 +13,7 @@ bin/wg, bin/wg-quick    WireGuard tools
 bin/awg, bin/awg-quick  AmneziaWG tools
 bin/halfmt              MTProto proxy (pinned upstream + per-user SO_MARK patch)
 bin/shadowsocks-go      Shared-port Shadowsocks 2022 with per-user stats (pending static build)
+bin/hysteria           Hysteria 2 multi-user server with traffic stats (pending static build)
 bin/accel-pppd          L2TP/PPP daemon (portable musl tree)
 bin/accel-cmd           accel-ppp CLI
 bin/charon              strongSwan IKE daemon (portable musl tree)

@@ -207,6 +207,7 @@ struct ProjectionPaths {
     halfmt_config: PathBuf,
     shadowsocks_config: PathBuf,
     shadowsocks_users: PathBuf,
+    hysteria2_config: PathBuf,
     workdir: PathBuf,
 }
 
@@ -224,6 +225,10 @@ struct CoreCommands {
     shadowsocks_args: Vec<String>,
     shadowsocks_api: String,
     shadowsocks_api_secret: String,
+    hysteria2_binary: String,
+    hysteria2_args: Vec<String>,
+    hysteria2_stats: String,
+    hysteria2_stats_secret: String,
 }
 
 /// Builds and persists the node's desired data-plane state.
@@ -245,6 +250,11 @@ pub struct Projection {
     shadowsocks_users_path: PathBuf,
     shadowsocks_api: String,
     shadowsocks_api_secret: String,
+    hysteria2_config_path: PathBuf,
+    hysteria2_stats: String,
+    hysteria2_stats_secret: String,
+    hysteria2_binary: String,
+    hysteria2_args: Vec<String>,
     routes: Vec<PolicyRoute>,
     assignments: BTreeMap<u64, Assignment>,
     inbounds: Option<InboundSet>,
@@ -258,6 +268,7 @@ pub struct Projection {
     last_amneziawg_config: Option<String>,
     openvpn_process: Option<ProcessSupervisor>,
     last_openvpn_signature: Option<String>,
+    openvpn_groups: BTreeMap<String, OpenVpnGroup>,
     l2tp_process: Option<ProcessSupervisor>,
     last_l2tp_signature: Option<String>,
     l2tp_dictionary: String,
@@ -269,6 +280,7 @@ pub struct Projection {
     shadowsocks_process: Option<ProcessSupervisor>,
     last_shadowsocks_signature: Option<String>,
     last_shadowsocks_users_signature: Option<String>,
+    hysteria2_groups: BTreeMap<String, Hysteria2Group>,
     core_logs: BTreeMap<DataPlaneKind, Vec<LogTail>>,
     outbounds: Vec<sheed_control::OutboundSpec>,
     outbound_dir: PathBuf,
@@ -300,6 +312,20 @@ struct WireGuardGroup {
     path: PathBuf,
     applier: Option<WireGuardApplier>,
     last_config: Option<String>,
+}
+
+struct OpenVpnGroup {
+    config_path: PathBuf,
+    auth_path: PathBuf,
+    ccd_path: PathBuf,
+    process: Option<ProcessSupervisor>,
+    last_signature: Option<String>,
+}
+
+struct Hysteria2Group {
+    config_path: PathBuf,
+    process: Option<ProcessSupervisor>,
+    last_signature: Option<String>,
 }
 
 struct DesiredOpenVpn {
@@ -336,6 +362,7 @@ impl Projection {
                 halfmt_config: instance.halfmt_config_path(),
                 shadowsocks_config: instance.shadowsocks_config_path(),
                 shadowsocks_users: instance.shadowsocks_users_path(),
+                hysteria2_config: instance.hysteria2_config_path(),
                 workdir: instance.root.clone(),
             },
             CoreCommands {
@@ -352,6 +379,10 @@ impl Projection {
                 shadowsocks_args: instance.config.data_plane.shadowsocks_args.clone(),
                 shadowsocks_api: instance.config.data_plane.shadowsocks_api.clone(),
                 shadowsocks_api_secret: instance.config.data_plane.shadowsocks_api_secret.clone(),
+                hysteria2_binary: instance.config.data_plane.hysteria2_binary.clone(),
+                hysteria2_args: instance.config.data_plane.hysteria2_args.clone(),
+                hysteria2_stats: instance.config.data_plane.hysteria2_stats.clone(),
+                hysteria2_stats_secret: instance.config.data_plane.hysteria2_stats_secret.clone(),
             },
             instance.config.data_plane.apply,
         )
@@ -388,6 +419,7 @@ impl Projection {
             halfmt_config: halfmt_config_path,
             shadowsocks_config: shadowsocks_config_path,
             shadowsocks_users: shadowsocks_users_path,
+            hysteria2_config: hysteria2_config_path,
             workdir,
         } = paths;
         let CoreCommands {
@@ -404,6 +436,10 @@ impl Projection {
             shadowsocks_args,
             shadowsocks_api,
             shadowsocks_api_secret,
+            hysteria2_binary,
+            hysteria2_args,
+            hysteria2_stats,
+            hysteria2_stats_secret,
         } = commands;
         let last_good = match read_last_good(&desired_state_path) {
             Ok(Some(state)) if state.node_id == node_id.to_string() => Some(state),
@@ -555,9 +591,10 @@ impl Projection {
                             "invalid user",
                         ],
                     )],
-                    DataPlaneKind::Wireguard | DataPlaneKind::Amneziawg | DataPlaneKind::None => {
-                        Vec::new()
-                    }
+                    DataPlaneKind::Wireguard
+                    | DataPlaneKind::Amneziawg
+                    | DataPlaneKind::Hysteria2
+                    | DataPlaneKind::None => Vec::new(),
                 };
                 if !logs.is_empty() {
                     core_logs.insert(*kind, logs);
@@ -582,6 +619,11 @@ impl Projection {
             shadowsocks_users_path,
             shadowsocks_api,
             shadowsocks_api_secret,
+            hysteria2_config_path,
+            hysteria2_stats,
+            hysteria2_stats_secret,
+            hysteria2_binary,
+            hysteria2_args,
             routes: Vec::new(),
             assignments: BTreeMap::new(),
             inbounds: None,
@@ -595,6 +637,7 @@ impl Projection {
             last_amneziawg_config: None,
             openvpn_process,
             last_openvpn_signature: None,
+            openvpn_groups: BTreeMap::new(),
             l2tp_process,
             last_l2tp_signature: None,
             l2tp_dictionary,
@@ -606,6 +649,7 @@ impl Projection {
             shadowsocks_process,
             last_shadowsocks_signature: None,
             last_shadowsocks_users_signature: None,
+            hysteria2_groups: BTreeMap::new(),
             core_logs,
             outbounds: Vec::new(),
             outbound_dir: workdir.join("state/outbounds"),
@@ -838,6 +882,15 @@ impl Projection {
                         .is_some_and(ProcessSupervisor::is_running),
                     self.configured_users(&["shadowsocks"]),
                 ),
+                DataPlaneKind::Hysteria2 => {
+                    let running = self.hysteria2_groups.values_mut().any(|group| {
+                        group
+                            .process
+                            .as_mut()
+                            .is_some_and(ProcessSupervisor::is_running)
+                    });
+                    (running, self.configured_users(&["hysteria2"]))
+                }
                 DataPlaneKind::None => (false, 0),
             };
             let auth_failures = self
@@ -962,6 +1015,7 @@ impl Projection {
                 DataPlaneKind::Ikev2 => self.refresh_ikev2()?,
                 DataPlaneKind::Mtproto => self.refresh_halfmt()?,
                 DataPlaneKind::Shadowsocks => self.refresh_shadowsocks()?,
+                DataPlaneKind::Hysteria2 => self.refresh_hysteria2()?,
             }
         }
         self.last_good = Some(state);
@@ -1406,47 +1460,37 @@ impl Projection {
         let inbound = set
             .inbounds
             .iter()
-            .find(|inbound| inbound.protocol == "openvpn");
+            .find(|inbound| inbound.protocol == "openvpn")
+            .cloned();
         let Some(inbound) = inbound else {
-            if let Some(process) = &mut self.openvpn_process {
-                process.stop()?;
-            }
-            let _ = fs::remove_file(&self.openvpn_config_path);
-            let _ = fs::remove_file(&self.openvpn_auth_path);
-            let _ = fs::remove_dir_all(&self.openvpn_ccd_path);
-            self.last_openvpn_signature = None;
+            self.stop_openvpn()?;
             return Ok(());
         };
-        let helper = std::env::current_exe()
-            .ok()
-            .and_then(|path| {
-                path.parent()
-                    .map(|parent| parent.join("sheed-openvpn-auth"))
-            })
-            .unwrap_or_else(|| PathBuf::from("sheed-openvpn-auth"));
-        let inbound = materialize_openvpn_pems(inbound, &self.openvpn_config_path)?;
+        let helper = openvpn_auth_helper();
+        if self
+            .groups
+            .iter()
+            .any(|group| group.inbound_id == inbound.id)
+        {
+            return self.refresh_openvpn_groups(&inbound, &helper);
+        }
+        let inbound = materialize_openvpn_pems(&inbound, &self.openvpn_config_path)?;
+        let users: Vec<&sheed_control::InboundUser> = inbound.users.iter().collect();
         let rendered = render_openvpn(
             &inbound,
             &self.openvpn_config_path,
             &self.openvpn_ccd_path,
             &self.openvpn_auth_path,
             &helper,
+            None,
+            &users,
         )?;
-        write_atomic(&self.openvpn_config_path, rendered.config.as_bytes(), false)?;
-        write_atomic(&self.openvpn_auth_path, rendered.auth.as_bytes(), true)?;
-        fs::create_dir_all(&self.openvpn_ccd_path)
-            .with_context(|| format!("creating {}", self.openvpn_ccd_path.display()))?;
-        let existing = fs::read_dir(&self.openvpn_ccd_path)
-            .with_context(|| format!("reading {}", self.openvpn_ccd_path.display()))?
-            .filter_map(Result::ok)
-            .map(|entry| entry.file_name().to_string_lossy().into_owned())
-            .collect::<BTreeSet<_>>();
-        for (name, body) in &rendered.ccd {
-            write_atomic(&self.openvpn_ccd_path.join(name), body.as_bytes(), true)?;
-        }
-        for name in existing.difference(&rendered.ccd.keys().cloned().collect()) {
-            let _ = fs::remove_file(self.openvpn_ccd_path.join(name));
-        }
+        write_openvpn_files(
+            &self.openvpn_config_path,
+            &self.openvpn_ccd_path,
+            &self.openvpn_auth_path,
+            &rendered,
+        )?;
         if let Some(process) = &mut self.openvpn_process {
             if !process.is_running() {
                 process.start()?;
@@ -1455,6 +1499,151 @@ impl Projection {
             }
         }
         self.last_openvpn_signature = Some(rendered.signature);
+        Ok(())
+    }
+
+    fn stop_openvpn(&mut self) -> Result<()> {
+        if let Some(process) = &mut self.openvpn_process {
+            process.stop()?;
+        }
+        let _ = fs::remove_file(&self.openvpn_config_path);
+        let _ = fs::remove_file(&self.openvpn_auth_path);
+        let _ = fs::remove_dir_all(&self.openvpn_ccd_path);
+        self.last_openvpn_signature = None;
+        for (_, mut group) in std::mem::take(&mut self.openvpn_groups) {
+            if let Some(process) = &mut group.process {
+                process.stop()?;
+            }
+            let _ = fs::remove_file(&group.config_path);
+            let _ = fs::remove_file(&group.auth_path);
+            let _ = fs::remove_dir_all(&group.ccd_path);
+        }
+        Ok(())
+    }
+
+    /// One OpenVPN server per `(inbound, outbound)` egress group.
+    fn refresh_openvpn_groups(&mut self, inbound: &InboundSpec, helper: &Path) -> Result<()> {
+        if let Some(process) = &mut self.openvpn_process {
+            process.stop()?;
+        }
+        self.openvpn_process = None;
+        let _ = fs::remove_file(&self.openvpn_config_path);
+        let _ = fs::remove_file(&self.openvpn_auth_path);
+        let _ = fs::remove_dir_all(&self.openvpn_ccd_path);
+        self.last_openvpn_signature = None;
+
+        let inbound = materialize_openvpn_pems(inbound, &self.openvpn_config_path)?;
+        let groups: Vec<_> = self
+            .groups
+            .iter()
+            .filter(|group| group.inbound_id == inbound.id)
+            .cloned()
+            .collect();
+        let mut next = BTreeMap::new();
+        for group in groups {
+            let users: Vec<&sheed_control::InboundUser> = inbound
+                .users
+                .iter()
+                .filter(|user| {
+                    if !user.enabled {
+                        return false;
+                    }
+                    let route = self
+                        .routes
+                        .iter()
+                        .find(|route| {
+                            route.subscription_id == user.subscription_id
+                                && route.inbound_id.as_deref() == Some(inbound.id.as_str())
+                        })
+                        .or_else(|| {
+                            self.routes.iter().find(|route| {
+                                route.subscription_id == user.subscription_id
+                                    && route.inbound_id.is_none()
+                            })
+                        });
+                    route.is_some_and(|route| {
+                        !route.blackhole && route.outbound_id == group.outbound_id
+                    })
+                })
+                .collect();
+            if users.is_empty() {
+                continue;
+            }
+            let key = format!("{}\u{0}{}", group.inbound_id, group.outbound_id);
+            let config_path = self
+                .openvpn_config_path
+                .with_file_name(format!("openvpn-{}.conf", group.port));
+            let ccd_path = self
+                .openvpn_ccd_path
+                .with_file_name(format!("openvpn-ccd-{}", group.port));
+            let auth_path = self
+                .openvpn_auth_path
+                .with_file_name(format!("openvpn-auth-{}.json", group.port));
+            let rendered = render_openvpn(
+                &inbound,
+                &config_path,
+                &ccd_path,
+                &auth_path,
+                helper,
+                Some(&group),
+                &users,
+            )?;
+            write_openvpn_files(&config_path, &ccd_path, &auth_path, &rendered)?;
+            let mut entry = match self.openvpn_groups.remove(&key) {
+                Some(entry) if entry.config_path == config_path => entry,
+                Some(mut entry) => {
+                    if let Some(process) = &mut entry.process {
+                        process.stop()?;
+                    }
+                    let _ = fs::remove_file(&entry.config_path);
+                    let _ = fs::remove_file(&entry.auth_path);
+                    let _ = fs::remove_dir_all(&entry.ccd_path);
+                    OpenVpnGroup {
+                        config_path: config_path.clone(),
+                        auth_path: auth_path.clone(),
+                        ccd_path: ccd_path.clone(),
+                        process: None,
+                        last_signature: None,
+                    }
+                }
+                None => OpenVpnGroup {
+                    config_path: config_path.clone(),
+                    auth_path: auth_path.clone(),
+                    ccd_path: ccd_path.clone(),
+                    process: None,
+                    last_signature: None,
+                },
+            };
+            if self.apply && entry.process.is_none() {
+                let mut spec = ProcessSpec::new(
+                    "openvpn",
+                    self.openvpn_binary.clone(),
+                    config_path.with_file_name(format!("openvpn-{}.log", group.port)),
+                );
+                spec.args = self.openvpn_args.clone();
+                spec.args.push(config_path.display().to_string());
+                spec.workdir = config_path.parent().map(Path::to_path_buf);
+                entry.process = Some(ProcessSupervisor::new(spec));
+            }
+            if let Some(process) = &mut entry.process {
+                if !process.is_running() {
+                    process.start()?;
+                } else if entry.last_signature.as_deref() != Some(rendered.signature.as_str()) {
+                    process.restart()?;
+                }
+            }
+            entry.last_signature = Some(rendered.signature);
+            next.insert(key, entry);
+        }
+        for (_, mut entry) in std::mem::take(&mut self.openvpn_groups) {
+            if let Some(process) = &mut entry.process {
+                process.stop()?;
+            }
+            let _ = fs::remove_file(&entry.config_path);
+            let _ = fs::remove_file(&entry.auth_path);
+            let _ = fs::remove_dir_all(&entry.ccd_path);
+        }
+        self.openvpn_groups = next;
         Ok(())
     }
 
@@ -1629,6 +1818,297 @@ impl Projection {
         self.last_shadowsocks_users_signature = Some(rendered.users_signature);
         Ok(())
     }
+
+    /// One Hysteria 2 server per `(inbound, outbound)` egress group.
+    fn refresh_hysteria2(&mut self) -> Result<()> {
+        let Some(set) = self.inbounds.as_ref() else {
+            return Ok(());
+        };
+        let inbound = set
+            .inbounds
+            .iter()
+            .find(|inbound| inbound.protocol == "hysteria2")
+            .cloned();
+        let Some(inbound) = inbound else {
+            self.stop_hysteria2()?;
+            return Ok(());
+        };
+        let mut groups: Vec<_> = self
+            .groups
+            .iter()
+            .filter(|group| group.inbound_id == inbound.id)
+            .cloned()
+            .collect();
+        if groups.is_empty() {
+            groups.push(sheed_control::ListenerGroup {
+                inbound_id: inbound.id.clone(),
+                outbound_id: String::new(),
+                port: hysteria2_template_port(&inbound)?,
+                address: String::new(),
+            });
+        }
+        let mut next = BTreeMap::new();
+        for (index, group) in groups.into_iter().enumerate() {
+            let users: Vec<&sheed_control::InboundUser> = inbound
+                .users
+                .iter()
+                .filter(|user| {
+                    if !user.enabled {
+                        return false;
+                    }
+                    if group.outbound_id.is_empty() {
+                        return true;
+                    }
+                    let route = self
+                        .routes
+                        .iter()
+                        .find(|route| {
+                            route.subscription_id == user.subscription_id
+                                && route.inbound_id.as_deref() == Some(inbound.id.as_str())
+                        })
+                        .or_else(|| {
+                            self.routes.iter().find(|route| {
+                                route.subscription_id == user.subscription_id
+                                    && route.inbound_id.is_none()
+                            })
+                        });
+                    route.is_some_and(|route| {
+                        !route.blackhole && route.outbound_id == group.outbound_id
+                    })
+                })
+                .collect();
+            if users.is_empty() {
+                continue;
+            }
+            let key = format!("{}\u{0}{}", group.inbound_id, group.outbound_id);
+            let config_path =
+                self.hysteria2_config_path
+                    .with_file_name(if group.outbound_id.is_empty() {
+                        "hysteria2.yaml".to_owned()
+                    } else {
+                        format!("hysteria2-{}.yaml", group.port)
+                    });
+            let stats = hysteria2_stats_address(&self.hysteria2_stats, index);
+            let rendered = render_hysteria2(
+                &inbound,
+                Some(&group),
+                &users,
+                &config_path,
+                &stats,
+                &self.hysteria2_stats_secret,
+            )?;
+            write_atomic(&config_path, rendered.config.as_bytes(), true)?;
+            let map = serde_json::json!({
+                "stats": stats,
+                "secret": self.hysteria2_stats_secret,
+                "users": rendered.users,
+            });
+            write_atomic(
+                &config_path.with_extension("map.json"),
+                serde_json::to_string(&map)
+                    .context("encoding Hysteria 2 stats map")?
+                    .as_bytes(),
+                true,
+            )?;
+            let mut entry = match self.hysteria2_groups.remove(&key) {
+                Some(entry) if entry.config_path == config_path => entry,
+                Some(mut entry) => {
+                    if let Some(process) = &mut entry.process {
+                        process.stop()?;
+                    }
+                    let _ = fs::remove_file(&entry.config_path);
+                    Hysteria2Group {
+                        config_path: config_path.clone(),
+                        process: None,
+                        last_signature: None,
+                    }
+                }
+                None => Hysteria2Group {
+                    config_path: config_path.clone(),
+                    process: None,
+                    last_signature: None,
+                },
+            };
+            if self.apply && entry.process.is_none() {
+                let mut spec = ProcessSpec::new(
+                    "hysteria2",
+                    self.hysteria2_binary.clone(),
+                    config_path.with_file_name("hysteria2.log"),
+                );
+                spec.args = self.hysteria2_args.clone();
+                spec.args.push(config_path.display().to_string());
+                spec.workdir = config_path.parent().map(Path::to_path_buf);
+                entry.process = Some(ProcessSupervisor::new(spec));
+            }
+            if let Some(process) = &mut entry.process {
+                if !process.is_running() {
+                    process.start()?;
+                } else if entry.last_signature.as_deref() != Some(rendered.signature.as_str()) {
+                    process.restart()?;
+                }
+            }
+            entry.last_signature = Some(rendered.signature);
+            next.insert(key, entry);
+        }
+        for (_, mut entry) in std::mem::take(&mut self.hysteria2_groups) {
+            if let Some(process) = &mut entry.process {
+                process.stop()?;
+            }
+            let _ = fs::remove_file(&entry.config_path);
+        }
+        self.hysteria2_groups = next;
+        Ok(())
+    }
+
+    fn stop_hysteria2(&mut self) -> Result<()> {
+        for (_, mut entry) in std::mem::take(&mut self.hysteria2_groups) {
+            if let Some(process) = &mut entry.process {
+                process.stop()?;
+            }
+            let _ = fs::remove_file(&entry.config_path);
+        }
+        let _ = fs::remove_file(&self.hysteria2_config_path);
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+struct Hysteria2Credentials {
+    username: String,
+    password: String,
+}
+
+struct Hysteria2Rendered {
+    config: String,
+    /// Username to subscription id, for the traffic-stats poller.
+    users: BTreeMap<String, u64>,
+    signature: String,
+}
+
+fn hysteria2_template_port(inbound: &InboundSpec) -> Result<u16> {
+    let settings: serde_json::Value = serde_json::from_str(&inbound.settings)
+        .with_context(|| format!("parsing Hysteria 2 settings for {}", inbound.id))?;
+    settings
+        .get("port")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|port| u16::try_from(port).ok())
+        .with_context(|| format!("Hysteria 2 inbound {} needs port", inbound.id))
+}
+
+/// Derive a per-group stats port from the node's base stats address.
+fn hysteria2_stats_address(base: &str, index: usize) -> String {
+    let Some((host, port)) = base.rsplit_once(':') else {
+        return base.to_owned();
+    };
+    let Ok(port) = port.parse::<u16>() else {
+        return base.to_owned();
+    };
+    format!("{host}:{}", port.saturating_add(index as u16))
+}
+
+fn yaml_quote(value: &str) -> String {
+    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+fn hysteria2_tls_paths(
+    settings: &serde_json::Value,
+    config_path: &Path,
+) -> Result<(String, String)> {
+    let pem = |field: &str| {
+        settings
+            .get(field)
+            .and_then(serde_json::Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+    };
+    if let (Some(cert), Some(key)) = (pem("cert_pem"), pem("key_pem")) {
+        let cert_path = config_path.with_file_name("hysteria2-cert.pem");
+        let key_path = config_path.with_file_name("hysteria2-key.pem");
+        write_atomic(&cert_path, cert.as_bytes(), true)?;
+        write_atomic(&key_path, key.as_bytes(), true)?;
+        return Ok((
+            cert_path.display().to_string(),
+            key_path.display().to_string(),
+        ));
+    }
+    let cert = pem("cert").with_context(|| "Hysteria 2 settings need cert_pem or cert")?;
+    let key = pem("key").with_context(|| "Hysteria 2 settings need key_pem or key")?;
+    Ok((cert.to_owned(), key.to_owned()))
+}
+
+fn render_hysteria2(
+    inbound: &InboundSpec,
+    group: Option<&sheed_control::ListenerGroup>,
+    users: &[&sheed_control::InboundUser],
+    config_path: &Path,
+    stats: &str,
+    stats_secret: &str,
+) -> Result<Hysteria2Rendered> {
+    let settings: serde_json::Value = serde_json::from_str(&inbound.settings)
+        .with_context(|| format!("parsing Hysteria 2 settings for {}", inbound.id))?;
+    let port = group
+        .map(|group| group.port)
+        .or_else(|| {
+            settings
+                .get("port")
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|port| u16::try_from(port).ok())
+        })
+        .with_context(|| format!("Hysteria 2 inbound {} needs port", inbound.id))?;
+    let (cert, key) = hysteria2_tls_paths(&settings, config_path)?;
+    let mut config = String::from("# Generated by sheed-node. Do not edit by hand.\n");
+    config.push_str(&format!("# inbound: {}\n", inbound.id));
+    config.push_str(&format!("listen: \":{port}\"\n"));
+    config.push_str("tls:\n");
+    config.push_str(&format!("  cert: {}\n", yaml_quote(&cert)));
+    config.push_str(&format!("  key: {}\n", yaml_quote(&key)));
+    config.push_str("auth:\n  type: userpass\n  userpass:\n");
+    let mut user_map = BTreeMap::new();
+    for user in users.iter().filter(|user| user.enabled) {
+        let credentials: Hysteria2Credentials = serde_json::from_str(&user.credentials)
+            .with_context(|| {
+                format!(
+                    "parsing Hysteria 2 credentials for {}",
+                    user.subscription_id
+                )
+            })?;
+        let username = credentials.username.trim();
+        if username.is_empty() {
+            bail!("Hysteria 2 user {} needs a username", user.subscription_id);
+        }
+        config.push_str(&format!(
+            "    {}: {}\n",
+            yaml_quote(username),
+            yaml_quote(credentials.password.trim())
+        ));
+        user_map.insert(username.to_owned(), user.subscription_id);
+    }
+    config.push_str("trafficStats:\n");
+    config.push_str(&format!("  listen: {}\n", yaml_quote(stats)));
+    if !stats_secret.trim().is_empty() {
+        config.push_str(&format!("  secret: {}\n", yaml_quote(stats_secret.trim())));
+    }
+    if settings
+        .get("obfs")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|obfs| obfs.eq_ignore_ascii_case("salamander"))
+        && let Some(password) = settings
+            .get("obfs_password")
+            .and_then(serde_json::Value::as_str)
+            .filter(|value| !value.is_empty())
+    {
+        config.push_str("obfs:\n  type: salamander\n  salamander:\n");
+        config.push_str(&format!("    password: {}\n", yaml_quote(password)));
+    }
+    if let Some(up) = settings.get("up").and_then(serde_json::Value::as_str)
+        && let Some(down) = settings.get("down").and_then(serde_json::Value::as_str)
+    {
+        config.push_str(&format!("bandwidth:\n  up: {}\n  down: {}\n", up, down));
+    }
+    Ok(Hysteria2Rendered {
+        signature: config.clone(),
+        config,
+        users: user_map,
+    })
 }
 
 /// Render a shadowsocks-go config and one uPSK store per inbound.
@@ -2216,6 +2696,40 @@ struct OpenVpnRendered {
 
 /// Write panel-issued PEM material next to the config and point the settings at
 /// those files, so the rest of the renderer keeps working with paths.
+fn openvpn_auth_helper() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|path| {
+            path.parent()
+                .map(|parent| parent.join("sheed-openvpn-auth"))
+        })
+        .unwrap_or_else(|| PathBuf::from("sheed-openvpn-auth"))
+}
+
+fn write_openvpn_files(
+    config_path: &Path,
+    ccd_path: &Path,
+    auth_path: &Path,
+    rendered: &OpenVpnRendered,
+) -> Result<()> {
+    write_atomic(config_path, rendered.config.as_bytes(), false)?;
+    write_atomic(auth_path, rendered.auth.as_bytes(), true)?;
+    fs::create_dir_all(ccd_path).with_context(|| format!("creating {}", ccd_path.display()))?;
+    let existing: BTreeSet<String> = fs::read_dir(ccd_path)
+        .with_context(|| format!("reading {}", ccd_path.display()))?
+        .filter_map(Result::ok)
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    for (name, body) in &rendered.ccd {
+        write_atomic(&ccd_path.join(name), body.as_bytes(), true)?;
+    }
+    let wanted: BTreeSet<String> = rendered.ccd.keys().cloned().collect();
+    for name in existing.difference(&wanted) {
+        let _ = fs::remove_file(ccd_path.join(name));
+    }
+    Ok(())
+}
+
 fn materialize_openvpn_pems(inbound: &InboundSpec, config_path: &Path) -> Result<InboundSpec> {
     let mut settings: serde_json::Value = serde_json::from_str(&inbound.settings)
         .with_context(|| format!("parsing OpenVPN settings for inbound {}", inbound.id))?;
@@ -2260,6 +2774,8 @@ fn render_openvpn(
     ccd_path: &Path,
     auth_path: &Path,
     auth_helper: &Path,
+    group: Option<&sheed_control::ListenerGroup>,
+    enabled_users: &[&sheed_control::InboundUser],
 ) -> Result<OpenVpnRendered> {
     let settings: OpenVpnSettings = serde_json::from_str(&inbound.settings)
         .with_context(|| format!("parsing OpenVPN settings for inbound {}", inbound.id))?;
@@ -2277,14 +2793,22 @@ fn render_openvpn(
     for line in &settings.extra {
         validate_no_newlines("extra", line)?;
     }
-    let status = config_path.with_file_name("openvpn-status.log");
+    let status = config_path.with_extension("status.log");
     let mut out = String::from("# Generated by sheed-node. Do not edit by hand.\n");
     out.push_str(&format!("# inbound: {}\n\n", inbound.id));
-    out.push_str(&format!("port {}\n", settings.port));
+    let port = group.map(|group| group.port).unwrap_or(settings.port);
+    out.push_str(&format!("port {port}\n"));
     out.push_str(&format!("proto {}\n", settings.proto));
     out.push_str(&format!("dev {}\n", settings.dev));
     out.push_str("topology subnet\n");
-    out.push_str(&format!("server {}\n", settings.server));
+    let server = match group
+        .map(|group| group.address.trim())
+        .filter(|address| !address.is_empty())
+    {
+        Some(group_address) => openvpn_server_line(group_address),
+        None => settings.server.clone(),
+    };
+    out.push_str(&format!("server {server}\n"));
     if settings.redirect_gateway {
         out.push_str("push \"redirect-gateway def1 bypass-dhcp\"\n");
     }
@@ -2356,7 +2880,10 @@ fn render_openvpn(
     let mut ccd = BTreeMap::new();
     let mut usernames = BTreeSet::new();
     if !matches!(mode, OpenVpnAuthMode::None) {
-        for user in inbound.users.iter().filter(|user| user.enabled) {
+        for user in enabled_users {
+            if !user.enabled {
+                continue;
+            }
             let value: serde_json::Value =
                 serde_json::from_str(&user.credentials).with_context(|| {
                     format!("parsing OpenVPN credentials for {}", user.subscription_id)
@@ -2402,6 +2929,13 @@ fn render_openvpn(
                 .get("ip")
                 .and_then(serde_json::Value::as_str)
                 .with_context(|| format!("OpenVPN user {username} needs an ip"))?;
+            let ip = match group
+                .map(|group| group.address.trim())
+                .filter(|address| !address.is_empty())
+            {
+                Some(group_address) => remap_ipv4_host(ip, &settings.server, group_address),
+                None => ip.to_owned(),
+            };
             let ip: std::net::Ipv4Addr = ip
                 .parse()
                 .with_context(|| format!("OpenVPN user {username} has an invalid ip"))?;
@@ -2418,8 +2952,48 @@ fn render_openvpn(
         config: out,
         auth,
         ccd,
-        signature: inbound.settings.clone(),
+        signature: match group {
+            Some(group) => format!(
+                "{}|{}|{}|{}",
+                inbound.settings, group.inbound_id, group.outbound_id, group.port
+            ),
+            None => inbound.settings.clone(),
+        },
     })
+}
+
+/// Build an OpenVPN `server` value from a group address (`10.8.1.0/24`).
+fn openvpn_server_line(address: &str) -> String {
+    let network = address.split('/').next().unwrap_or(address);
+    format!("{network} 255.255.255.0")
+}
+
+/// Move a bare client IPv4 host into a group's /24.
+fn remap_ipv4_host(ip: &str, base: &str, group: &str) -> String {
+    let Ok(host) = ip.parse::<std::net::Ipv4Addr>() else {
+        return ip.to_owned();
+    };
+    let Some(base_network) = base.split_whitespace().next() else {
+        return ip.to_owned();
+    };
+    let Ok(base_ip) = base_network.parse::<std::net::Ipv4Addr>() else {
+        return ip.to_owned();
+    };
+    let Ok(group_ip) = group
+        .split('/')
+        .next()
+        .unwrap_or(group)
+        .parse::<std::net::Ipv4Addr>()
+    else {
+        return ip.to_owned();
+    };
+    let base = base_ip.octets();
+    let group = group_ip.octets();
+    let host = host.octets();
+    if group[0] != base[0] || group[1] != base[1] {
+        return ip.to_owned();
+    }
+    format!("{}.{}.{}.{}", group[0], group[1], group[2], host[3])
 }
 
 fn openvpn_arg(value: &str) -> Result<String> {
@@ -3079,6 +3653,7 @@ mod tests {
                 halfmt_config: dir.join("state/halfmt.toml"),
                 shadowsocks_config: dir.join("state/shadowsocks.json"),
                 shadowsocks_users: dir.join("state/shadowsocks-users"),
+                hysteria2_config: dir.join("state/hysteria2.yaml"),
                 workdir: dir.to_path_buf(),
             },
             CoreCommands {
@@ -3095,6 +3670,10 @@ mod tests {
                 shadowsocks_args: vec!["service".into()],
                 shadowsocks_api: "127.0.0.1:6100".into(),
                 shadowsocks_api_secret: String::new(),
+                hysteria2_binary: "hysteria".into(),
+                hysteria2_args: vec!["server".into(), "-c".into()],
+                hysteria2_stats: "127.0.0.1:9999".into(),
+                hysteria2_stats_secret: String::new(),
             },
             false,
         )
@@ -3122,6 +3701,7 @@ mod tests {
                 halfmt_config: dir.path().join("state/halfmt.toml"),
                 shadowsocks_config: dir.path().join("state/shadowsocks.json"),
                 shadowsocks_users: dir.path().join("state/shadowsocks-users"),
+                hysteria2_config: dir.path().join("state/hysteria2.yaml"),
                 workdir: dir.path().to_path_buf(),
             },
             CoreCommands {
@@ -3138,6 +3718,10 @@ mod tests {
                 shadowsocks_args: vec!["service".into()],
                 shadowsocks_api: "127.0.0.1:6100".into(),
                 shadowsocks_api_secret: String::new(),
+                hysteria2_binary: "hysteria".into(),
+                hysteria2_args: vec!["server".into(), "-c".into()],
+                hysteria2_stats: "127.0.0.1:9999".into(),
+                hysteria2_stats_secret: String::new(),
             },
             false,
         )
@@ -3334,6 +3918,7 @@ mod tests {
                 halfmt_config: dir.join("state/halfmt.toml"),
                 shadowsocks_config: dir.join("state/shadowsocks.json"),
                 shadowsocks_users: dir.join("state/shadowsocks-users"),
+                hysteria2_config: dir.join("state/hysteria2.yaml"),
                 workdir: dir.to_path_buf(),
             },
             CoreCommands {
@@ -3350,6 +3935,10 @@ mod tests {
                 shadowsocks_args: vec!["service".into()],
                 shadowsocks_api: "127.0.0.1:6100".into(),
                 shadowsocks_api_secret: String::new(),
+                hysteria2_binary: "hysteria".into(),
+                hysteria2_args: vec!["server".into(), "-c".into()],
+                hysteria2_stats: "127.0.0.1:9999".into(),
+                hysteria2_stats_secret: String::new(),
             },
             false,
         )
@@ -3425,6 +4014,7 @@ mod tests {
                 halfmt_config: dir.join("state/halfmt.toml"),
                 shadowsocks_config: dir.join("state/shadowsocks.json"),
                 shadowsocks_users: dir.join("state/shadowsocks-users"),
+                hysteria2_config: dir.join("state/hysteria2.yaml"),
                 workdir: dir.to_path_buf(),
             },
             CoreCommands {
@@ -3441,6 +4031,10 @@ mod tests {
                 shadowsocks_args: vec!["service".into()],
                 shadowsocks_api: "127.0.0.1:6100".into(),
                 shadowsocks_api_secret: String::new(),
+                hysteria2_binary: "hysteria".into(),
+                hysteria2_args: vec!["server".into(), "-c".into()],
+                hysteria2_stats: "127.0.0.1:9999".into(),
+                hysteria2_stats_secret: String::new(),
             },
             false,
         )
@@ -3512,6 +4106,7 @@ mod tests {
                 halfmt_config: dir.join("state/halfmt.toml"),
                 shadowsocks_config: dir.join("state/shadowsocks.json"),
                 shadowsocks_users: dir.join("state/shadowsocks-users"),
+                hysteria2_config: dir.join("state/hysteria2.yaml"),
                 workdir: dir.to_path_buf(),
             },
             CoreCommands {
@@ -3528,6 +4123,10 @@ mod tests {
                 shadowsocks_args: vec!["service".into()],
                 shadowsocks_api: "127.0.0.1:6100".into(),
                 shadowsocks_api_secret: String::new(),
+                hysteria2_binary: "hysteria".into(),
+                hysteria2_args: vec!["server".into(), "-c".into()],
+                hysteria2_stats: "127.0.0.1:9999".into(),
+                hysteria2_stats_secret: String::new(),
             },
             false,
         )
@@ -3553,6 +4152,7 @@ mod tests {
                 halfmt_config: dir.join("state/halfmt.toml"),
                 shadowsocks_config: dir.join("state/shadowsocks.json"),
                 shadowsocks_users: dir.join("state/shadowsocks-users"),
+                hysteria2_config: dir.join("state/hysteria2.yaml"),
                 workdir: dir.to_path_buf(),
             },
             CoreCommands {
@@ -3569,6 +4169,56 @@ mod tests {
                 shadowsocks_args: vec!["service".into()],
                 shadowsocks_api: "127.0.0.1:6100".into(),
                 shadowsocks_api_secret: "local-secret".into(),
+                hysteria2_binary: "hysteria".into(),
+                hysteria2_args: vec!["server".into(), "-c".into()],
+                hysteria2_stats: "127.0.0.1:9999".into(),
+                hysteria2_stats_secret: String::new(),
+            },
+            false,
+        )
+        .unwrap()
+        .unwrap()
+    }
+
+    fn hysteria2_projection(dir: &Path, node_id: sheed_id::Id) -> Projection {
+        Projection::with_paths(
+            node_id,
+            vec![DataPlaneKind::Hysteria2],
+            ProjectionPaths {
+                desired_state: dir.join("state/desired-state.json"),
+                wireguard_config: dir.join("state/wireguard.conf"),
+                amneziawg_config: dir.join("state/amneziawg.conf"),
+                openvpn_config: dir.join("state/openvpn.conf"),
+                openvpn_ccd: dir.join("state/openvpn-ccd"),
+                openvpn_auth: dir.join("state/openvpn-auth.json"),
+                l2tp_config: dir.join("state/l2tp.conf"),
+                l2tp_secrets: dir.join("state/l2tp-chap-secrets"),
+                swanctl_config: dir.join("state/swanctl.conf"),
+                strongswan_conf: dir.join("state/strongswan.conf"),
+                halfmt_config: dir.join("state/halfmt.toml"),
+                shadowsocks_config: dir.join("state/shadowsocks.json"),
+                shadowsocks_users: dir.join("state/shadowsocks-users"),
+                hysteria2_config: dir.join("state/hysteria2.yaml"),
+                workdir: dir.to_path_buf(),
+            },
+            CoreCommands {
+                openvpn_binary: "openvpn".into(),
+                openvpn_args: vec!["--config".into()],
+                l2tp_binary: "accel-pppd".into(),
+                l2tp_args: vec!["-c".into()],
+                l2tp_dictionary: String::new(),
+                strongswan_binary: "charon".into(),
+                swanctl_binary: "swanctl".into(),
+                halfmt_binary: "halfmt".into(),
+                halfmt_args: Vec::new(),
+                shadowsocks_binary: "shadowsocks-go".into(),
+                shadowsocks_args: vec!["service".into()],
+                shadowsocks_api: "127.0.0.1:6100".into(),
+                shadowsocks_api_secret: String::new(),
+                hysteria2_binary: "hysteria".into(),
+                hysteria2_args: vec!["server".into(), "-c".into()],
+                hysteria2_stats: "127.0.0.1:9999".into(),
+                hysteria2_stats_secret: "stats-secret".into(),
             },
             false,
         )
@@ -3594,6 +4244,7 @@ mod tests {
                 halfmt_config: dir.join("state/halfmt.toml"),
                 shadowsocks_config: dir.join("state/shadowsocks.json"),
                 shadowsocks_users: dir.join("state/shadowsocks-users"),
+                hysteria2_config: dir.join("state/hysteria2.yaml"),
                 workdir: dir.to_path_buf(),
             },
             CoreCommands {
@@ -3610,6 +4261,10 @@ mod tests {
                 shadowsocks_args: vec!["service".into()],
                 shadowsocks_api: "127.0.0.1:6100".into(),
                 shadowsocks_api_secret: String::new(),
+                hysteria2_binary: "hysteria".into(),
+                hysteria2_args: vec!["server".into(), "-c".into()],
+                hysteria2_stats: "127.0.0.1:9999".into(),
+                hysteria2_stats_secret: String::new(),
             },
             false,
         )
@@ -3635,6 +4290,7 @@ mod tests {
                 halfmt_config: dir.join("state/halfmt.toml"),
                 shadowsocks_config: dir.join("state/shadowsocks.json"),
                 shadowsocks_users: dir.join("state/shadowsocks-users"),
+                hysteria2_config: dir.join("state/hysteria2.yaml"),
                 workdir: dir.to_path_buf(),
             },
             CoreCommands {
@@ -3651,6 +4307,10 @@ mod tests {
                 shadowsocks_args: vec!["service".into()],
                 shadowsocks_api: "127.0.0.1:6100".into(),
                 shadowsocks_api_secret: String::new(),
+                hysteria2_binary: "hysteria".into(),
+                hysteria2_args: vec!["server".into(), "-c".into()],
+                hysteria2_stats: "127.0.0.1:9999".into(),
+                hysteria2_stats_secret: String::new(),
             },
             false,
         )
@@ -4008,6 +4668,7 @@ mod tests {
                 halfmt_config: dir.path().join("state/halfmt.toml"),
                 shadowsocks_config: dir.path().join("state/shadowsocks.json"),
                 shadowsocks_users: dir.path().join("state/shadowsocks-users"),
+                hysteria2_config: dir.path().join("state/hysteria2.yaml"),
                 workdir: dir.path().to_path_buf(),
             },
             CoreCommands {
@@ -4024,6 +4685,10 @@ mod tests {
                 shadowsocks_args: vec!["service".into()],
                 shadowsocks_api: "127.0.0.1:6100".into(),
                 shadowsocks_api_secret: String::new(),
+                hysteria2_binary: "hysteria".into(),
+                hysteria2_args: vec!["server".into(), "-c".into()],
+                hysteria2_stats: "127.0.0.1:9999".into(),
+                hysteria2_stats_secret: String::new(),
             },
             false,
         )
@@ -4433,6 +5098,109 @@ mod tests {
     }
 
     #[test]
+    fn hysteria2_groups_render_one_server_per_outbound() {
+        let dir = tempdir().unwrap();
+        let mut projection = hysteria2_projection(dir.path(), sheed_id::Id::from(7u128));
+        let policy = NodePolicy {
+            node_id: sheed_id::Id::from(7u128),
+            epoch: 1,
+            generation: 1,
+            inbounds: vec![InboundSpec {
+                id: "01HY2000000000000000000000".into(),
+                name: "hy2".into(),
+                protocol: "hysteria2".into(),
+                enabled: true,
+                settings: json!({
+                    "port": 443,
+                    "cert_pem": "CERT",
+                    "key_pem": "KEY"
+                })
+                .to_string(),
+                users: vec![
+                    sheed_control::InboundUser {
+                        subscription_id: 1,
+                        enabled: true,
+                        credentials: json!({
+                            "username": "u1",
+                            "password": "p1"
+                        })
+                        .to_string(),
+                    },
+                    sheed_control::InboundUser {
+                        subscription_id: 2,
+                        enabled: true,
+                        credentials: json!({
+                            "username": "u2",
+                            "password": "p2"
+                        })
+                        .to_string(),
+                    },
+                ],
+            }],
+            outbounds: vec![
+                sheed_control::OutboundSpec {
+                    id: "eu".into(),
+                    name: "EU".into(),
+                    protocol: "direct".into(),
+                    enabled: true,
+                    settings: "{}".into(),
+                },
+                sheed_control::OutboundSpec {
+                    id: "us".into(),
+                    name: "US".into(),
+                    protocol: "direct".into(),
+                    enabled: true,
+                    settings: "{}".into(),
+                },
+            ],
+            routes: vec![
+                PolicyRoute {
+                    subscription_id: 1,
+                    fwmark: 1_000,
+                    inbound_id: None,
+                    outbound_id: "eu".into(),
+                    blackhole: false,
+                },
+                PolicyRoute {
+                    subscription_id: 2,
+                    fwmark: 2_000,
+                    inbound_id: None,
+                    outbound_id: "us".into(),
+                    blackhole: false,
+                },
+            ],
+            groups: vec![
+                sheed_control::ListenerGroup {
+                    inbound_id: "01HY2000000000000000000000".into(),
+                    outbound_id: "eu".into(),
+                    port: 443,
+                    address: String::new(),
+                },
+                sheed_control::ListenerGroup {
+                    inbound_id: "01HY2000000000000000000000".into(),
+                    outbound_id: "us".into(),
+                    port: 444,
+                    address: String::new(),
+                },
+            ],
+        };
+        projection.apply_policy(&policy).unwrap();
+
+        let eu = fs::read_to_string(dir.path().join("state/hysteria2-443.yaml")).unwrap();
+        assert!(eu.contains("listen: \":443\""), "{eu}");
+        assert!(eu.contains("\"u1\": \"p1\""), "{eu}");
+        assert!(!eu.contains("u2"), "{eu}");
+        assert!(eu.contains("listen: \"127.0.0.1:9999\""), "{eu}");
+        assert!(eu.contains("secret: \"stats-secret\""), "{eu}");
+
+        let us = fs::read_to_string(dir.path().join("state/hysteria2-444.yaml")).unwrap();
+        assert!(us.contains("listen: \":444\""), "{us}");
+        assert!(us.contains("\"u2\": \"p2\""), "{us}");
+        assert!(!us.contains("u1"), "{us}");
+        assert!(us.contains("listen: \"127.0.0.1:10000\""), "{us}");
+    }
+
+    #[test]
     fn shadowsocks_rejects_missing_user_credentials() {
         let dir = tempdir().unwrap();
         let set = InboundSet {
@@ -4536,6 +5304,80 @@ mod tests {
         assert!(auth.contains("\"sha256\""));
         let alice = fs::read_to_string(dir.path().join("state/openvpn-ccd/alice")).unwrap();
         assert_eq!(alice, "ifconfig-push 10.8.0.2 255.255.255.0\n");
+    }
+
+    #[test]
+    fn openvpn_groups_render_one_server_per_outbound() {
+        let dir = tempdir().unwrap();
+        let mut projection = openvpn_projection(dir.path(), sheed_id::Id::from(7u128));
+        let inbound = openvpn_set().inbounds.into_iter().next().unwrap();
+        let policy = NodePolicy {
+            node_id: sheed_id::Id::from(7u128),
+            epoch: 1,
+            generation: 1,
+            inbounds: vec![inbound],
+            outbounds: vec![
+                sheed_control::OutboundSpec {
+                    id: "eu".into(),
+                    name: "EU".into(),
+                    protocol: "direct".into(),
+                    enabled: true,
+                    settings: "{}".into(),
+                },
+                sheed_control::OutboundSpec {
+                    id: "us".into(),
+                    name: "US".into(),
+                    protocol: "direct".into(),
+                    enabled: true,
+                    settings: "{}".into(),
+                },
+            ],
+            routes: vec![
+                PolicyRoute {
+                    subscription_id: 1,
+                    fwmark: 1_000,
+                    inbound_id: None,
+                    outbound_id: "eu".into(),
+                    blackhole: false,
+                },
+                PolicyRoute {
+                    subscription_id: 2,
+                    fwmark: 2_000,
+                    inbound_id: None,
+                    outbound_id: "us".into(),
+                    blackhole: false,
+                },
+            ],
+            groups: vec![
+                sheed_control::ListenerGroup {
+                    inbound_id: "01OVPN00000000000000000000".into(),
+                    outbound_id: "eu".into(),
+                    port: 1194,
+                    address: "10.8.0.0/24".into(),
+                },
+                sheed_control::ListenerGroup {
+                    inbound_id: "01OVPN00000000000000000000".into(),
+                    outbound_id: "us".into(),
+                    port: 1195,
+                    address: "10.8.1.0/24".into(),
+                },
+            ],
+        };
+        projection.apply_policy(&policy).unwrap();
+
+        let eu = fs::read_to_string(dir.path().join("state/openvpn-1194.conf")).unwrap();
+        assert!(eu.contains("port 1194"), "{eu}");
+        assert!(eu.contains("server 10.8.0.0 255.255.255.0"), "{eu}");
+        let alice = fs::read_to_string(dir.path().join("state/openvpn-ccd-1194/alice")).unwrap();
+        assert_eq!(alice, "ifconfig-push 10.8.0.2 255.255.255.0\n");
+        assert!(!dir.path().join("state/openvpn-ccd-1194/bob").exists());
+
+        let us = fs::read_to_string(dir.path().join("state/openvpn-1195.conf")).unwrap();
+        assert!(us.contains("port 1195"), "{us}");
+        assert!(us.contains("server 10.8.1.0 255.255.255.0"), "{us}");
+        let bob = fs::read_to_string(dir.path().join("state/openvpn-ccd-1195/bob")).unwrap();
+        assert_eq!(bob, "ifconfig-push 10.8.1.3 255.255.255.0\n");
+        assert!(!dir.path().join("state/openvpn-ccd-1195/alice").exists());
     }
 
     #[test]
