@@ -137,29 +137,29 @@
       "repo": "https://git.kernel.org/pub/scm/network/iproute2/iproute2.git",
       "ref": "v6.10.0",
       "image": "alpine:3.20",
-      "script": "apk add --no-cache build-base linux-headers bison flex libmnl-dev libelf-dev >/dev/null && ./configure && make -C ip ip LDFLAGS=-static",
+      "script": "apk add --no-cache build-base linux-headers bison flex pkgconf >/dev/null && wget -qO- https://netfilter.org/projects/libmnl/files/libmnl-1.0.5.tar.bz2 | tar xj -C /tmp && cd /tmp/libmnl-1.0.5 && ./configure --disable-shared --enable-static --prefix=/usr/local >/dev/null && make -j2 >/dev/null && make install >/dev/null && cd /src && ./configure >/dev/null && make -C lib >/dev/null && make -C ip LDLIBS=\"../lib/libutil.a ../lib/libnetlink.a -lmnl\" LDFLAGS=\"-static -L/usr/local/lib\"",
       "binary": "ip/ip",
-      "note": "Static iproute2 ip binary for dependency-free kernel routing."
+      "note": "Static iproute2 ip binary, built with a static libmnl."
     },
     "nftables": {
       "kind": "alpine-script",
-      "status": "ready",
+      "status": "pending",
       "repo": "https://git.netfilter.org/nftables",
       "ref": "v1.1.0",
-      "image": "alpine:3.20",
-      "script": "apk add --no-cache build-base linux-headers bison flex libmnl-dev libnftnl-dev readline-dev gmp-dev autoconf automake libtool pkgconf autoconf-archive >/dev/null && ./autogen.sh && ./configure --disable-shared --enable-static LDFLAGS=-static && make -j2",
+      "image": "alpine:3.21",
+      "script": "apk add --no-cache build-base linux-headers bison flex libnftnl-dev gmp-dev autoconf automake libtool pkgconf autoconf-archive bash >/dev/null && wget -qO- https://netfilter.org/projects/libmnl/files/libmnl-1.0.5.tar.bz2 | tar xj -C /tmp && cd /tmp/libmnl-1.0.5 && ./configure --disable-shared --enable-static --prefix=/usr/local >/dev/null && make -j2 >/dev/null && make install >/dev/null && cd /src && sh autogen.sh >/dev/null 2>&1; PKG_CONFIG_PATH=/usr/local/lib/pkgconfig ./configure --disable-shared --enable-static --without-cli --disable-man-doc LDFLAGS=\"-static -L/usr/local/lib\" CPPFLAGS=\"-I/usr/local/include\" >/dev/null 2>&1; make -j2",
       "binary": "src/nft",
-      "note": "Static nftables nft binary for dependency-free kernel routing."
+      "note": "Recipe builds against Alpine's libnftnl, but the final nft binary is still musl-dynamic; needs a source-built static libnftnl/libmnl chain before it is ready."
     },
     "conntrack-tools": {
       "kind": "alpine-script",
-      "status": "ready",
+      "status": "pending",
       "repo": "https://git.netfilter.org/conntrack-tools",
       "ref": "conntrack-tools-1.4.8",
       "image": "alpine:3.20",
       "script": "apk add --no-cache build-base linux-headers libmnl-dev libnfnetlink-dev libnetfilter_conntrack-dev libnetfilter_cttimeout-dev libnetfilter_queue-dev libnetfilter_cthelper-dev libtirpc-dev autoconf automake libtool pkgconf >/dev/null && ./autogen.sh && ./configure --disable-shared --enable-static LDFLAGS=-static && make -j2",
       "binary": "src/conntrack",
-      "note": "Static conntrack binary for scoped flow cleanup."
+      "note": "Needs static libmnl, libnfnetlink, and libnetfilter_* builds; Alpine 3.20 ships only shared versions for most of them."
     }
   }
 }

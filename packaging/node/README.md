@@ -15,8 +15,7 @@ bin/halfmt              MTProto proxy (pinned upstream + per-user SO_MARK patch)
 bin/shadowsocks-go      Shared-port Shadowsocks 2022 with per-user stats
 bin/hysteria           Hysteria 2 multi-user server with traffic stats
 bin/ip                  Static iproute2 ip (kernel routing)
-bin/nft                 Static nftables nft (kernel routing)
-bin/conntrack           Static conntrack (scoped flow cleanup)
+# nft/conntrack: pending static dependency chain; system tools are used for now.
 bin/accel-pppd          L2TP/PPP daemon (portable musl tree)
 bin/accel-cmd           accel-ppp CLI
 bin/charon              strongSwan IKE daemon (portable musl tree)
