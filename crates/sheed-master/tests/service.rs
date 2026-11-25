@@ -960,7 +960,6 @@ async fn subscription_change_carries_request_id_to_snapshot_and_journal(pool: sq
 async fn exhausted_package_blackholes_only_its_routes(pool: sqlx::PgPool) {
     let mut service = make_service(pool.clone(), key());
     service.insert_empty_subscription(SUB, T0).await.unwrap();
-    service.activate(SUB, quota(100, 720, 0), T0).await.unwrap();
     service
         .store()
         .upsert_node(node_a(), "token", [5u8; 32], T0)
@@ -1036,9 +1035,16 @@ async fn exhausted_package_blackholes_only_its_routes(pool: sqlx::PgPool) {
         .await
         .unwrap();
     service.assign(node_a(), SUB, T0).await.unwrap();
+    service.activate(SUB, quota(1, 720, 0), T0).await.unwrap();
+    service.activate(SUB, quota(1, 720, 0), T0).await.unwrap();
     service
         .store()
-        .set_subscription_packages(SUB, &[vip.id.clone(), standard.id.clone()], T0)
+        .grant_package(SUB, &vip.id, Some(0), "vip-token", T0)
+        .await
+        .unwrap();
+    service
+        .store()
+        .grant_package(SUB, &standard.id, Some(1), "standard-token", T0)
         .await
         .unwrap();
     service
@@ -1072,6 +1078,22 @@ async fn exhausted_package_blackholes_only_its_routes(pool: sqlx::PgPool) {
             .as_deref(),
         Some(vip.id.as_str())
     );
+    assert_eq!(
+        routes
+            .iter()
+            .find(|route| route.outbound_id == vip_out.id)
+            .unwrap()
+            .billing_package_id,
+        Some(0)
+    );
+    assert_eq!(
+        routes
+            .iter()
+            .find(|route| route.outbound_id == std_out.id)
+            .unwrap()
+            .billing_package_id,
+        Some(1)
+    );
 
     let conn = service.connect();
     let out = service
@@ -1095,40 +1117,13 @@ async fn exhausted_package_blackholes_only_its_routes(pool: sqlx::PgPool) {
         "fresh package must stay routed"
     );
 
-    // Two GiB on the VIP mark exceeds its one GiB quota; the other mark stays
-    // well under its own quota.
-    for (mark, value) in [(vip_mark, 2i64 * 1024 * 1024 * 1024), (std_mark, 1024)] {
-        sqlx::query(
-            "INSERT INTO node_metrics_1m
-                (node_id, boot_id, minute, scope, key, metric, value, received_at)
-             VALUES ($1, 'boot-1', 1, 'route', $2, 'rx_bytes', $3, $4)",
-        )
-        .bind(node_a().to_string())
-        .bind(mark.to_string())
-        .bind(value)
-        .bind(T0 as i64)
-        .execute(&pool)
-        .await
-        .unwrap();
-    }
+    // Burning the VIP package exhausts only its billing balance.
+    service.burn(SUB, 0, T0 + 10).await.unwrap();
 
-    // Uploading rollups re-plans the node and pushes the blackhole.
+    // A fresh session re-plans the node against the burned package.
+    let conn = service.connect();
     let out = service
-        .handle(
-            conn,
-            Message::MetricsBatch(Box::new(MetricsBatch {
-                node_id: node_a(),
-                boot_id: "boot-1".into(),
-                samples: vec![MetricRollup {
-                    minute: 2,
-                    scope: "route".into(),
-                    key: vip_mark.to_string(),
-                    metric: "rx_packets".into(),
-                    value: 1,
-                }],
-            })),
-            T0 + 20,
-        )
+        .handle(conn, hello(node_a(), EPOCH_A + 1), T0 + 20)
         .await
         .unwrap();
     let policy = out
@@ -1158,10 +1153,6 @@ async fn exhausting_one_package_leaves_other_subscriptions_routed(pool: sqlx::Pg
     for subscription in [SUB, 43] {
         service
             .insert_empty_subscription(subscription, T0)
-            .await
-            .unwrap();
-        service
-            .activate(subscription, quota(100, 720, 0), T0)
             .await
             .unwrap();
     }
@@ -1209,8 +1200,12 @@ async fn exhausting_one_package_leaves_other_subscriptions_routed(pool: sqlx::Pg
             .unwrap();
         service.assign(node_a(), subscription, T0).await.unwrap();
         service
+            .activate(subscription, quota(1, 720, 0), T0)
+            .await
+            .unwrap();
+        service
             .store()
-            .set_subscription_packages(subscription, std::slice::from_ref(&package.id), T0)
+            .grant_package(subscription, &package.id, Some(0), "package-token", T0)
             .await
             .unwrap();
         service
@@ -1233,19 +1228,8 @@ async fn exhausting_one_package_leaves_other_subscriptions_routed(pool: sqlx::Pg
         .unwrap()
         .fwmark;
 
-    // Only the first subscription's package exceeds its quota.
-    sqlx::query(
-        "INSERT INTO node_metrics_1m
-            (node_id, boot_id, minute, scope, key, metric, value, received_at)
-         VALUES ($1, 'boot-1', 1, 'route', $2, 'rx_bytes', $3, $4)",
-    )
-    .bind(node_a().to_string())
-    .bind(vip_mark.to_string())
-    .bind(2i64 * 1024 * 1024 * 1024)
-    .bind(T0 as i64)
-    .execute(&pool)
-    .await
-    .unwrap();
+    // Only the first subscription's billing package is exhausted.
+    service.burn(SUB, 0, T0 + 10).await.unwrap();
 
     let conn = service.connect();
     let out = service

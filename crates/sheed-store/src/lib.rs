@@ -2396,40 +2396,6 @@ impl PgStore {
         Err(StoreError::Conflict("no free listener subnet"))
     }
 
-    /// Bytes attributed to each route mark on a node, from uploaded rollups.
-    ///
-    /// This is a fallback for manually attached packages that have no billing
-    /// grant. Real grants use the billing engine's per-package balance.
-    pub async fn route_usage_for_node(
-        &self,
-        node_id: Id,
-    ) -> Result<BTreeMap<u64, u64>, StoreError> {
-        let rows = sqlx::query(
-            "SELECT r.fwmark, COALESCE(SUM(t.value), 0)::BIGINT AS used
-             FROM assignments a
-             JOIN subscription_routes r ON r.subscription_id = a.subscription_id
-             LEFT JOIN (
-                 SELECT key, node_id, boot_id, metric, MAX(value) AS value
-                 FROM node_metrics_1m
-                 WHERE scope = 'route' AND metric IN ('rx_bytes', 'tx_bytes')
-                 GROUP BY key, node_id, boot_id, metric
-             ) t ON t.key = r.fwmark::text
-             WHERE a.node_id = $1
-             GROUP BY r.fwmark",
-        )
-        .bind(node_id.to_string())
-        .fetch_all(&self.pool)
-        .await?;
-        rows.iter()
-            .map(|row| {
-                Ok((
-                    u64_from_i64(row.try_get("fwmark")?)?,
-                    u64_from_i64(row.try_get("used")?)?,
-                ))
-            })
-            .collect()
-    }
-
     pub async fn subscription_access(
         &self,
         subscription_id: u64,

@@ -57,8 +57,6 @@ struct Session {
 }
 
 /// Asynchronous change notification delivered by the Postgres listener.
-/// Bytes in one GiB, matching the package quota unit.
-const GIB: u64 = 1024 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ServiceEvent {
@@ -1058,15 +1056,6 @@ impl MasterService {
                 .or_default()
                 .push(route);
         }
-        // Manual packages without a billing grant fall back to route rollups.
-        let route_usage = self.store.route_usage_for_node(node_id).await?;
-        let package_quota: BTreeMap<String, u64> = self
-            .store
-            .list_packages()
-            .await?
-            .into_iter()
-            .map(|package| (package.id, package.quota_gb))
-            .collect();
         let assigned_marks = self.store.assigned_marks_for_node(node_id).await?;
         let ids = assigned_marks
             .iter()
@@ -1101,23 +1090,12 @@ impl MasterService {
                 });
             }
             routes.extend(entries.into_iter().map(|route| {
-                let package_exhausted = match route.billing_package_id {
-                    Some(billing_id) => by_id
+                let package_exhausted = route.billing_package_id.is_some_and(|billing_id| {
+                    by_id
                         .get(&route.subscription_id)
                         .and_then(|item| item.subscription.package_remaining_bytes(billing_id))
-                        .is_some_and(|remaining| remaining == 0),
-                    None => {
-                        let quota_gb = route
-                            .package_id
-                            .as_ref()
-                            .and_then(|package_id| package_quota.get(package_id))
-                            .copied()
-                            .unwrap_or(0);
-                        quota_gb > 0
-                            && route_usage.get(&route.fwmark).copied().unwrap_or(0)
-                                >= quota_gb.saturating_mul(GIB)
-                    }
-                };
+                        .is_some_and(|remaining| remaining == 0)
+                });
                 PolicyRoute {
                     subscription_id: route.subscription_id,
                     fwmark: route.fwmark,

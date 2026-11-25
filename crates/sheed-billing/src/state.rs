@@ -499,7 +499,13 @@ impl Subscription {
         self.packages
             .iter()
             .find(|package| package.id == package_id)
-            .map(|package| package.remaining_bytes)
+            .map(|package| {
+                if package.burned || package.exhausted {
+                    0
+                } else {
+                    package.remaining_bytes
+                }
+            })
     }
 
     pub fn estimated_remaining_bytes(&self) -> u64 {
