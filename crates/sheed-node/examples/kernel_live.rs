@@ -44,6 +44,7 @@ fn main() -> anyhow::Result<()> {
             address: source,
             fwmark: mark,
         }],
+        tunnels: Vec::new(),
     };
 
     let mut router = KernelRouter::new();

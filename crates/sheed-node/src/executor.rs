@@ -23,7 +23,7 @@ use crate::config::NodeInstance;
 use crate::data_plane::{DesiredState, Projection, write_atomic};
 use crate::kernel::{
     KernelAccounting, KernelDesired, KernelRouter, MarkRoute, OUTBOUND_TABLE_BASE, OutboundLink,
-    RouteTarget, SourceMark,
+    RouteTarget, SourceMark, TunnelDevice,
 };
 use crate::metrics::{MetricSample, MetricsStore};
 use crate::shaper::{KernelShaper, ShapeSpec, ShapeStats};
@@ -658,6 +658,7 @@ fn fail_closed_desired(last: &KernelDesired, policy: &NodePolicy) -> KernelDesir
             })
             .collect(),
         sources: last.sources.clone(),
+        tunnels: last.tunnels.clone(),
     }
 }
 
@@ -768,7 +769,129 @@ pub fn kernel_desired(policy: &NodePolicy) -> Result<KernelDesired> {
         outbounds: links,
         routes,
         sources,
+        tunnels: tunnel_devices(policy),
     })
+}
+
+/// Devices created by tunnel inbounds, plus the client subnet that needs
+/// source NAT when the route leaves through a direct outbound.
+fn tunnel_devices(policy: &NodePolicy) -> Vec<TunnelDevice> {
+    let mut devices: BTreeMap<String, Option<String>> = BTreeMap::new();
+    for inbound in policy.inbounds.iter().filter(|inbound| inbound.enabled) {
+        let groups: Vec<_> = policy
+            .groups
+            .iter()
+            .filter(|group| group.inbound_id == inbound.id)
+            .collect();
+        match inbound.protocol.as_str() {
+            "openvpn" => {
+                let settings: TunnelSettings =
+                    serde_json::from_str(&inbound.settings).unwrap_or_default();
+                if groups.is_empty() {
+                    let device = settings.dev.trim();
+                    if !device.is_empty() {
+                        devices.insert(device.to_owned(), ipv4_network(&settings.server));
+                    }
+                } else {
+                    for group in groups {
+                        devices.insert(format!("tun{}", group.port), ipv4_network(&group.address));
+                    }
+                }
+            }
+            "wireguard" => {
+                let settings: TunnelSettings =
+                    serde_json::from_str(&inbound.settings).unwrap_or_default();
+                if groups.is_empty() {
+                    if !settings.interface.address.trim().is_empty() {
+                        devices.insert(
+                            "wireguard".into(),
+                            ipv4_network(&settings.interface.address),
+                        );
+                    }
+                } else {
+                    for group in groups {
+                        devices.insert(
+                            format!("sheedwg{}", group.port),
+                            ipv4_network(&group.address),
+                        );
+                    }
+                }
+            }
+            "amneziawg" => {
+                let settings: TunnelSettings =
+                    serde_json::from_str(&inbound.settings).unwrap_or_default();
+                if !settings.interface.address.trim().is_empty() {
+                    devices.insert(
+                        "amneziawg".into(),
+                        ipv4_network(&settings.interface.address),
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+    devices
+        .into_iter()
+        .map(|(device, subnet)| TunnelDevice { device, subnet })
+        .collect()
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(default)]
+struct TunnelSettings {
+    dev: String,
+    server: String,
+    interface: TunnelInterface,
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(default)]
+struct TunnelInterface {
+    address: String,
+}
+
+/// Normalize `10.8.0.1/24`, `10.8.0.0 255.255.255.0`, or `10.8.0.0/24` to a
+/// network CIDR. Returns `None` for empty or malformed values.
+fn ipv4_network(value: &str) -> Option<String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return None;
+    }
+    let (address, mask) = match value.split_once('/') {
+        Some((address, prefix)) => {
+            let prefix: u8 = prefix.trim().parse().ok()?;
+            if prefix > 32 {
+                return None;
+            }
+            let mask = if prefix == 0 {
+                0
+            } else {
+                u32::MAX << (32 - prefix)
+            };
+            (address.trim().parse::<std::net::Ipv4Addr>().ok()?, mask)
+        }
+        None => {
+            let mut parts = value.split_whitespace();
+            let address: std::net::Ipv4Addr = parts.next()?.parse().ok()?;
+            let mask: std::net::Ipv4Addr = parts.next()?.parse().ok()?;
+            if parts.next().is_some() {
+                return None;
+            }
+            (address, u32::from(mask))
+        }
+    };
+    let prefix = mask.leading_ones() as u8;
+    if mask
+        != (if prefix == 0 {
+            0
+        } else {
+            u32::MAX << (32 - prefix)
+        })
+    {
+        return None;
+    }
+    let network = u32::from(address) & mask;
+    Some(format!("{}/{}", std::net::Ipv4Addr::from(network), prefix))
 }
 
 /// A non-blackholed route whose users share a group mark.
@@ -1166,5 +1289,126 @@ mod tests {
     fn shaping_burst_has_a_floor() {
         assert_eq!(burst_bytes(0), 32_000);
         assert_eq!(burst_bytes(8_000_000), 50_000);
+    }
+
+    fn ovpn_inbound(id: &str, settings: serde_json::Value) -> InboundSpec {
+        InboundSpec {
+            id: id.into(),
+            name: "ovpn".into(),
+            protocol: "openvpn".into(),
+            enabled: true,
+            settings: settings.to_string(),
+            users: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn openvpn_groups_derive_forwarded_devices_and_subnets() {
+        let mut next = policy();
+        next.inbounds.push(ovpn_inbound(
+            "ovpn-1",
+            json!({"dev": "tun0", "server": "10.8.0.0 255.255.255.0"}),
+        ));
+        next.groups.push(sheed_control::ListenerGroup {
+            inbound_id: "ovpn-1".into(),
+            outbound_id: "direct".into(),
+            port: 1024,
+            address: "10.8.1.0/24".into(),
+            fwmark: 0,
+        });
+        let desired = kernel_desired(&next).unwrap();
+        assert_eq!(
+            desired.tunnels,
+            vec![TunnelDevice {
+                device: "tun1024".into(),
+                subnet: Some("10.8.1.0/24".into()),
+            }]
+        );
+    }
+
+    #[test]
+    fn legacy_openvpn_derives_device_and_server_network() {
+        let mut next = policy();
+        next.inbounds.push(ovpn_inbound(
+            "ovpn-1",
+            json!({"dev": "tun0", "server": "10.8.0.0 255.255.255.0"}),
+        ));
+        let desired = kernel_desired(&next).unwrap();
+        assert_eq!(
+            desired.tunnels,
+            vec![TunnelDevice {
+                device: "tun0".into(),
+                subnet: Some("10.8.0.0/24".into()),
+            }]
+        );
+    }
+
+    #[test]
+    fn wireguard_groups_derive_forwarded_devices_and_normalize_subnets() {
+        let mut next = policy();
+        next.inbounds[0].protocol = "wireguard".into();
+        next.inbounds[0].settings = json!({"interface": {"address": "10.66.0.1/24"}}).to_string();
+        next.groups.push(sheed_control::ListenerGroup {
+            inbound_id: "inbound-1".into(),
+            outbound_id: "wg-eu".into(),
+            port: 51821,
+            address: "10.66.1.1/24".into(),
+            fwmark: 10_000_000 + 51821,
+        });
+        let desired = kernel_desired(&next).unwrap();
+        assert!(
+            desired.tunnels.contains(&TunnelDevice {
+                device: "sheedwg51821".into(),
+                subnet: Some("10.66.1.0/24".into()),
+            }),
+            "{:?}",
+            desired.tunnels
+        );
+    }
+
+    #[test]
+    fn legacy_wireguard_and_amneziawg_derive_their_default_devices() {
+        let mut next = policy();
+        next.inbounds[0].protocol = "wireguard".into();
+        next.inbounds[0].settings = json!({"interface": {"address": "10.66.0.1/24"}}).to_string();
+        assert_eq!(
+            kernel_desired(&next).unwrap().tunnels,
+            vec![TunnelDevice {
+                device: "wireguard".into(),
+                subnet: Some("10.66.0.0/24".into()),
+            }]
+        );
+        next.inbounds[0].protocol = "amneziawg".into();
+        assert_eq!(
+            kernel_desired(&next).unwrap().tunnels,
+            vec![TunnelDevice {
+                device: "amneziawg".into(),
+                subnet: Some("10.66.0.0/24".into()),
+            }]
+        );
+    }
+
+    #[test]
+    fn disabled_inbounds_do_not_add_tunnel_devices() {
+        let mut next = policy();
+        let mut inbound = ovpn_inbound(
+            "ovpn-1",
+            json!({"dev": "tun0", "server": "10.8.0.0 255.255.255.0"}),
+        );
+        inbound.enabled = false;
+        next.inbounds.push(inbound);
+        assert!(kernel_desired(&next).unwrap().tunnels.is_empty());
+    }
+
+    #[test]
+    fn ipv4_network_normalizes_masks_and_rejects_invalid_input() {
+        assert_eq!(ipv4_network("10.8.0.0/24").as_deref(), Some("10.8.0.0/24"));
+        assert_eq!(
+            ipv4_network("10.8.0.1 255.255.255.0").as_deref(),
+            Some("10.8.0.0/24")
+        );
+        assert_eq!(ipv4_network("10.8.0.0/33"), None);
+        assert_eq!(ipv4_network("10.8.0.0 255.0.255.0"), None);
+        assert_eq!(ipv4_network(""), None);
     }
 }

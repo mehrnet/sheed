@@ -254,14 +254,17 @@ For WireGuard, the inbound settings JSON is:
 ```
 
 `post_up` and `post_down` run through `awg-quick`, so they are the place for
-host-specific setup such as enabling forwarding. If another firewall sets the
-`FORWARD` policy to `drop` (Docker does), also accept traffic in and out of the
-tunnel interface there, for example:
+host-specific setup such as enabling forwarding. When `kernel_routing = true`,
+the node also installs forwarding and source-NAT rules for the tunnel devices
+it creates (`wireguard`, `amneziawg`, `sheedwg<port>`, and `tun<port>`): a
+managed `sheed_forward` chain is jumped from `ip filter FORWARD`, and
+`ip sheed_tunnels` masquerades each client subnet when traffic leaves a
+different interface. A host `FORWARD` policy of `drop` (Docker uses one) no
+longer blocks tunnel clients, so per-interface `nft insert` rules are not
+needed.
 
-```text
-nft insert rule ip filter FORWARD iifname "amneziawg" accept
-nft insert rule ip filter FORWARD oifname "amneziawg" ct state established,related accept
-```
+The node does not change host sysctls. Ensure `net.ipv4.ip_forward = 1` once,
+for example with a WireGuard `post_up` or an operator-managed sysctl.
 
 Each user's credentials JSON is:
 

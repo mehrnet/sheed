@@ -62,11 +62,20 @@ pub struct SourceMark {
     pub fwmark: u64,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct TunnelDevice {
+    /// Kernel device created by a tunnel inbound, e.g. `tun1024`.
+    pub device: String,
+    /// Client subnet in CIDR form, used for source NAT on direct egress.
+    pub subnet: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct KernelDesired {
     pub outbounds: Vec<OutboundLink>,
     pub routes: Vec<MarkRoute>,
     pub sources: Vec<SourceMark>,
+    pub tunnels: Vec<TunnelDevice>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -84,6 +93,8 @@ pub struct KernelRouter {
     rules: BTreeMap<u64, RouteTarget>,
     sources: BTreeMap<IpAddr, u64>,
     outbounds: BTreeMap<u32, OutboundLink>,
+    tunnels: BTreeMap<String, Option<String>>,
+    tunnel_outbounds: BTreeSet<String>,
 }
 
 impl KernelRouter {
@@ -98,6 +109,8 @@ impl KernelRouter {
             rules: BTreeMap::new(),
             sources: BTreeMap::new(),
             outbounds: BTreeMap::new(),
+            tunnels: BTreeMap::new(),
+            tunnel_outbounds: BTreeSet::new(),
         }
     }
 
@@ -106,6 +119,16 @@ impl KernelRouter {
         let desired_rules = desired_rules(desired)?;
         let desired_sources = desired_sources(desired)?;
         self.ensure_base()?;
+        // Forwarding and source NAT are best-effort: a failure here must not
+        // blackhole every routed subscription. The next apply retries.
+        let tunnel_outbounds: BTreeSet<String> = desired
+            .outbounds
+            .iter()
+            .map(|outbound| outbound.interface.clone())
+            .collect();
+        if let Err(error) = self.sync_tunnels(&desired.tunnels, &tunnel_outbounds) {
+            eprintln!("applying tunnel forwarding rules: {error:#}");
+        }
 
         let mut report = ApplyReport::default();
         let mut operations = Vec::new();
@@ -382,6 +405,205 @@ impl KernelRouter {
             args.extend(spec.split_whitespace());
             let _ = self.runner.run(&CommandSpec::new("ip", args));
         }
+    }
+
+    /// Install forwarding and source-NAT rules for tunnel inbound devices.
+    ///
+    /// The host `FORWARD` chain often has `policy drop` (Docker does this).
+    /// A separate `accept` base chain cannot override that, so the node jumps
+    /// to a managed regular chain from the host chain. `accept` inside a
+    /// jumped chain is final for the hook.
+    fn sync_tunnels(
+        &mut self,
+        desired: &[TunnelDevice],
+        tunnel_outbounds: &BTreeSet<String>,
+    ) -> Result<()> {
+        if desired.is_empty() && self.tunnels.is_empty() {
+            return Ok(());
+        }
+        self.ensure_tunnel_base()?;
+        let mut next: BTreeMap<String, Option<String>> = BTreeMap::new();
+        for tunnel in desired {
+            let device = tunnel.device.trim();
+            if device.is_empty() {
+                continue;
+            }
+            let subnet = tunnel
+                .subnet
+                .as_deref()
+                .map(str::trim)
+                .filter(|subnet| !subnet.is_empty())
+                .map(str::to_owned);
+            next.insert(device.to_owned(), subnet);
+        }
+        if next == self.tunnels && tunnel_outbounds == &self.tunnel_outbounds {
+            return Ok(());
+        }
+        self.run(CommandSpec::new(
+            "nft",
+            ["flush", "chain", "ip", "filter", "sheed_forward"],
+        ))?;
+        for device in next.keys() {
+            self.run(CommandSpec::new(
+                "nft",
+                [
+                    "add",
+                    "rule",
+                    "ip",
+                    "filter",
+                    "sheed_forward",
+                    "iifname",
+                    device.as_str(),
+                    "counter",
+                    "accept",
+                ],
+            ))?;
+            self.run(CommandSpec::new(
+                "nft",
+                [
+                    "add",
+                    "rule",
+                    "ip",
+                    "filter",
+                    "sheed_forward",
+                    "oifname",
+                    device.as_str(),
+                    "ct",
+                    "state",
+                    "established,related",
+                    "counter",
+                    "accept",
+                ],
+            ))?;
+        }
+        self.run(CommandSpec::new(
+            "nft",
+            ["flush", "chain", "ip", "sheed_tunnels", "postrouting"],
+        ))?;
+        // Preserve the client source address when the route leaves through
+        // another tunnel; that outbound peer is expected to route the client
+        // subnet back to us. Direct uplinks are masqueraded.
+        for device in tunnel_outbounds {
+            self.run(CommandSpec::new(
+                "nft",
+                [
+                    "add",
+                    "rule",
+                    "ip",
+                    "sheed_tunnels",
+                    "postrouting",
+                    "oifname",
+                    device.as_str(),
+                    "return",
+                ],
+            ))?;
+        }
+        for (device, subnet) in &next {
+            let Some(subnet) = subnet else {
+                continue;
+            };
+            self.run(CommandSpec::new(
+                "nft",
+                [
+                    "add",
+                    "rule",
+                    "ip",
+                    "sheed_tunnels",
+                    "postrouting",
+                    "ip",
+                    "saddr",
+                    subnet.as_str(),
+                    "oifname",
+                    "!=",
+                    device.as_str(),
+                    "masquerade",
+                ],
+            ))?;
+        }
+        self.tunnels = next;
+        self.tunnel_outbounds = tunnel_outbounds.clone();
+        Ok(())
+    }
+
+    fn ensure_tunnel_base(&mut self) -> Result<()> {
+        let forward = self.runner.run(&CommandSpec::new(
+            "nft",
+            ["list", "chain", "ip", "filter", "FORWARD"],
+        ))?;
+        if !forward.success {
+            let _ = self
+                .runner
+                .run(&CommandSpec::new("nft", ["add", "table", "ip", "filter"]));
+            self.run(CommandSpec::new(
+                "nft",
+                [
+                    "add", "chain", "ip", "filter", "FORWARD", "{", "type", "filter", "hook",
+                    "forward", "priority", "filter", ";", "policy", "accept", ";", "}",
+                ],
+            ))?;
+        }
+        let managed = self.runner.run(&CommandSpec::new(
+            "nft",
+            ["list", "chain", "ip", "filter", "sheed_forward"],
+        ))?;
+        if !managed.success {
+            self.run(CommandSpec::new(
+                "nft",
+                ["add", "chain", "ip", "filter", "sheed_forward"],
+            ))?;
+        }
+        let forward = self.runner.run(&CommandSpec::new(
+            "nft",
+            ["list", "chain", "ip", "filter", "FORWARD"],
+        ))?;
+        let has_jump = forward.success
+            && String::from_utf8_lossy(&forward.stdout)
+                .lines()
+                .any(|line| line.contains("jump sheed_forward"));
+        if !has_jump {
+            self.run(CommandSpec::new(
+                "nft",
+                [
+                    "insert",
+                    "rule",
+                    "ip",
+                    "filter",
+                    "FORWARD",
+                    "jump",
+                    "sheed_forward",
+                ],
+            ))?;
+        }
+        let nat = self.runner.run(&CommandSpec::new(
+            "nft",
+            ["list", "chain", "ip", "sheed_tunnels", "postrouting"],
+        ))?;
+        if !nat.success {
+            let _ = self.runner.run(&CommandSpec::new(
+                "nft",
+                ["add", "table", "ip", "sheed_tunnels"],
+            ));
+            self.run(CommandSpec::new(
+                "nft",
+                [
+                    "add",
+                    "chain",
+                    "ip",
+                    "sheed_tunnels",
+                    "postrouting",
+                    "{",
+                    "type",
+                    "nat",
+                    "hook",
+                    "postrouting",
+                    "priority",
+                    "srcnat",
+                    ";",
+                    "}",
+                ],
+            ))?;
+        }
+        Ok(())
     }
 
     fn desired_outbounds(&self, desired: &KernelDesired) -> Result<BTreeMap<u32, OutboundLink>> {
@@ -775,6 +997,25 @@ mod tests {
         }
     }
 
+    /// Succeeds at everything except `nft list`, so every managed table and
+    /// chain is treated as missing and created.
+    struct ListFailsRunner {
+        calls: Calls,
+    }
+
+    impl CommandRunner for ListFailsRunner {
+        fn run(&mut self, spec: &CommandSpec) -> Result<crate::wireguard_apply::CommandOutput> {
+            self.calls.lock().unwrap().push(spec.clone());
+            let listed =
+                spec.program == "nft" && spec.args.first().map(String::as_str) == Some("list");
+            Ok(crate::wireguard_apply::CommandOutput {
+                success: !listed,
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+            })
+        }
+    }
+
     fn desired() -> KernelDesired {
         KernelDesired {
             outbounds: vec![OutboundLink {
@@ -801,6 +1042,7 @@ mod tests {
                 address: "10.66.0.2".parse().unwrap(),
                 fwmark: 1_000_000,
             }],
+            tunnels: Vec::new(),
         }
     }
 
@@ -1006,5 +1248,108 @@ table inet sheed {
         assert!(router.apply(&next).is_err());
         assert!(validate_mark(0).is_err());
         assert!(validate_mark(u32::MAX as u64 + 1).is_err());
+    }
+
+    #[test]
+    fn tunnel_forward_and_nat_rules_are_installed() {
+        // Every managed table and chain is absent, so setup creates them.
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let runner = ListFailsRunner {
+            calls: calls.clone(),
+        };
+        let mut router = KernelRouter::with_runner(Box::new(runner));
+        let mut next = desired();
+        next.tunnels = vec![TunnelDevice {
+            device: "tun1024".into(),
+            subnet: Some("10.8.0.0/24".into()),
+        }];
+        router.apply(&next).unwrap();
+        let all = calls.lock().unwrap().iter().map(args).collect::<Vec<_>>();
+        assert!(
+            all.iter()
+                .any(|call| call == "nft add chain ip filter sheed_forward"),
+            "{all:?}"
+        );
+        assert!(
+            all.iter()
+                .any(|call| call == "nft insert rule ip filter FORWARD jump sheed_forward"),
+            "{all:?}"
+        );
+        assert!(
+            all.iter().any(|call| call
+                == "nft add rule ip filter sheed_forward iifname tun1024 counter accept"),
+            "{all:?}"
+        );
+        assert!(
+            all.iter().any(|call| call == "nft add rule ip filter sheed_forward oifname tun1024 ct state established,related counter accept"),
+            "{all:?}"
+        );
+        assert!(
+            all.iter()
+                .any(|call| call == "nft add rule ip sheed_tunnels postrouting oifname wg0 return"),
+            "{all:?}"
+        );
+        assert!(
+            all.iter().any(|call| call
+                == "nft add rule ip sheed_tunnels postrouting ip saddr 10.8.0.0/24 oifname != tun1024 masquerade"),
+            "{all:?}"
+        );
+    }
+
+    #[test]
+    fn unchanged_tunnels_do_not_rewrite_rules() {
+        let (runner, calls) = FakeRunner::with(vec![false]);
+        let mut router = KernelRouter::with_runner(Box::new(runner));
+        let mut next = desired();
+        next.tunnels = vec![TunnelDevice {
+            device: "tun1024".into(),
+            subnet: Some("10.8.0.0/24".into()),
+        }];
+        router.apply(&next).unwrap();
+        calls.lock().unwrap().clear();
+        router.apply(&next).unwrap();
+        let all = calls.lock().unwrap().iter().map(args).collect::<Vec<_>>();
+        assert!(
+            all.iter()
+                .all(|call| !call.contains("flush chain ip filter sheed_forward")),
+            "{all:?}"
+        );
+        assert!(
+            all.iter()
+                .all(|call| !call.contains("flush chain ip sheed_tunnels postrouting")),
+            "{all:?}"
+        );
+    }
+
+    #[test]
+    fn removing_a_tunnel_removes_its_rules() {
+        let (runner, calls) = FakeRunner::with(vec![false]);
+        let mut router = KernelRouter::with_runner(Box::new(runner));
+        let mut next = desired();
+        next.tunnels = vec![TunnelDevice {
+            device: "tun1024".into(),
+            subnet: Some("10.8.0.0/24".into()),
+        }];
+        router.apply(&next).unwrap();
+        calls.lock().unwrap().clear();
+        let mut empty = desired();
+        empty.tunnels.clear();
+        router.apply(&empty).unwrap();
+        let all = calls.lock().unwrap().iter().map(args).collect::<Vec<_>>();
+        assert!(
+            all.iter()
+                .any(|call| call == "nft flush chain ip filter sheed_forward"),
+            "{all:?}"
+        );
+        assert!(
+            all.iter()
+                .any(|call| call == "nft flush chain ip sheed_tunnels postrouting"),
+            "{all:?}"
+        );
+        assert!(
+            all.iter()
+                .all(|call| !call.contains("add rule ip filter sheed_forward")),
+            "{all:?}"
+        );
     }
 }
