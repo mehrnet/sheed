@@ -5776,7 +5776,7 @@ fn validate_shadowsocks(settings: &Value, users: &[InboundUserInput]) -> Result<
         .ok_or_else(|| ActionError::bad_request("Shadowsocks settings need `method`"))?;
     let key_len = crate::provision::shadowsocks_key_len(method).ok_or_else(|| {
         ActionError::bad_request(
-            "Shadowsocks `method` must be 2022-blake3-aes-128-gcm, 2022-blake3-aes-256-gcm, or 2022-blake3-chacha20-poly1305",
+            "Shadowsocks `method` must be 2022-blake3-aes-128-gcm or 2022-blake3-aes-256-gcm",
         )
     })?;
     if settings

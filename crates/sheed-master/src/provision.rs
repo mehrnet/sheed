@@ -37,7 +37,7 @@ pub fn generate(
 pub fn shadowsocks_key_len(method: &str) -> Option<usize> {
     match method {
         "2022-blake3-aes-128-gcm" => Some(16),
-        "2022-blake3-aes-256-gcm" | "2022-blake3-chacha20-poly1305" => Some(32),
+        "2022-blake3-aes-256-gcm" => Some(32),
         _ => None,
     }
 }
@@ -256,6 +256,28 @@ mod tests {
     fn shadowsocks_rejects_unknown_methods() {
         assert!(generate("shadowsocks", &json!({"method": "aes-256-gcm"}), &[], None).is_none());
         assert!(generate("shadowsocks", &json!({}), &[], None).is_none());
+    }
+
+    #[test]
+    fn shadowsocks_rejects_methods_the_pinned_core_does_not_implement() {
+        assert!(
+            generate(
+                "shadowsocks",
+                &json!({"method": "2022-blake3-chacha20-poly1305"}),
+                &[],
+                None
+            )
+            .is_none()
+        );
+        assert!(
+            generate(
+                "shadowsocks",
+                &json!({"method": "chacha20-ietf-poly1305"}),
+                &[],
+                None
+            )
+            .is_none()
+        );
     }
 
     #[test]
