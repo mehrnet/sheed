@@ -2132,137 +2132,146 @@ impl Projection {
     }
 
     /// One Hysteria 2 server per `(inbound, outbound)` egress group.
+    ///
+    /// Multiple Hysteria 2 inbounds are supported; each one gets its own
+    /// process, listener, TLS material and traffic-stats mapping.
     fn refresh_hysteria2(&mut self) -> Result<()> {
         let Some(set) = self.inbounds.as_ref() else {
             return Ok(());
         };
-        let inbound = set
+        let inbounds: Vec<_> = set
             .inbounds
             .iter()
-            .find(|inbound| inbound.protocol == "hysteria2")
-            .cloned();
-        let Some(inbound) = inbound else {
-            self.stop_hysteria2()?;
-            return Ok(());
-        };
-        let mut groups: Vec<_> = self
-            .groups
-            .iter()
-            .filter(|group| group.inbound_id == inbound.id)
+            .filter(|inbound| inbound.protocol == "hysteria2")
             .cloned()
             .collect();
-        if groups.is_empty() {
-            groups.push(sheed_control::ListenerGroup {
-                inbound_id: inbound.id.clone(),
-                outbound_id: String::new(),
-                port: hysteria2_template_port(&inbound)?,
-                address: String::new(),
-
-                fwmark: 0,
-            });
+        if inbounds.is_empty() {
+            self.stop_hysteria2()?;
+            return Ok(());
         }
+        // The legacy single-listener file is no longer used.
+        let _ = fs::remove_file(&self.hysteria2_config_path);
         let mut next = BTreeMap::new();
-        for (index, group) in groups.into_iter().enumerate() {
-            let users: Vec<&sheed_control::InboundUser> = inbound
-                .users
+        let mut stats_index = 0usize;
+        for inbound in inbounds {
+            let mut groups: Vec<_> = self
+                .groups
                 .iter()
-                .filter(|user| {
-                    if !user.enabled {
-                        return false;
-                    }
-                    if group.outbound_id.is_empty() {
-                        return true;
-                    }
-                    let route = self
-                        .routes
-                        .iter()
-                        .find(|route| {
-                            route.subscription_id == user.subscription_id
-                                && route.inbound_id.as_deref() == Some(inbound.id.as_str())
-                        })
-                        .or_else(|| {
-                            self.routes.iter().find(|route| {
-                                route.subscription_id == user.subscription_id
-                                    && route.inbound_id.is_none()
-                            })
-                        });
-                    route.is_some_and(|route| {
-                        !route.blackhole && route.outbound_id == group.outbound_id
-                    })
-                })
+                .filter(|group| group.inbound_id == inbound.id)
+                .cloned()
                 .collect();
-            if users.is_empty() {
-                continue;
+            if groups.is_empty() {
+                groups.push(sheed_control::ListenerGroup {
+                    inbound_id: inbound.id.clone(),
+                    outbound_id: String::new(),
+                    port: hysteria2_template_port(&inbound)?,
+                    address: String::new(),
+                    fwmark: 0,
+                });
             }
-            let key = format!("{}\u{0}{}", group.inbound_id, group.outbound_id);
-            let config_path =
-                self.hysteria2_config_path
-                    .with_file_name(if group.outbound_id.is_empty() {
-                        "hysteria2.yaml".to_owned()
-                    } else {
-                        format!("hysteria2-{}.yaml", group.port)
-                    });
-            let stats = stats_address(&self.hysteria2_stats, index);
-            let rendered = render_hysteria2(
-                &inbound,
-                Some(&group),
-                &users,
-                &config_path,
-                &stats,
-                &self.hysteria2_stats_secret,
-            )?;
-            write_atomic(&config_path, rendered.config.as_bytes(), true)?;
-            let map = serde_json::json!({
-                "stats": stats,
-                "secret": self.hysteria2_stats_secret,
-                "users": rendered.users,
-            });
-            write_atomic(
-                &config_path.with_extension("map.json"),
-                serde_json::to_string(&map)
-                    .context("encoding Hysteria 2 stats map")?
-                    .as_bytes(),
-                true,
-            )?;
-            let mut entry = match self.hysteria2_groups.remove(&key) {
-                Some(entry) if entry.config_path == config_path => entry,
-                Some(mut entry) => {
-                    if let Some(process) = &mut entry.process {
-                        process.stop()?;
+            for group in groups {
+                let users: Vec<&sheed_control::InboundUser> = inbound
+                    .users
+                    .iter()
+                    .filter(|user| {
+                        if !user.enabled {
+                            return false;
+                        }
+                        if group.outbound_id.is_empty() {
+                            return true;
+                        }
+                        let route = self
+                            .routes
+                            .iter()
+                            .find(|route| {
+                                route.subscription_id == user.subscription_id
+                                    && route.inbound_id.as_deref() == Some(inbound.id.as_str())
+                            })
+                            .or_else(|| {
+                                self.routes.iter().find(|route| {
+                                    route.subscription_id == user.subscription_id
+                                        && route.inbound_id.is_none()
+                                })
+                            });
+                        route.is_some_and(|route| {
+                            !route.blackhole && route.outbound_id == group.outbound_id
+                        })
+                    })
+                    .collect();
+                if users.is_empty() {
+                    continue;
+                }
+                let key = format!("{}\u{0}{}", group.inbound_id, group.outbound_id);
+                let config_path = if group.outbound_id.is_empty() {
+                    self.hysteria2_config_path
+                        .with_file_name(format!("hysteria2-{}-{}.yaml", inbound.id, group.port))
+                } else {
+                    self.hysteria2_config_path
+                        .with_file_name(format!("hysteria2-{}.yaml", group.port))
+                };
+                let stats = stats_address(&self.hysteria2_stats, stats_index);
+                stats_index += 1;
+                let rendered = render_hysteria2(
+                    &inbound,
+                    Some(&group),
+                    &users,
+                    &config_path,
+                    &stats,
+                    &self.hysteria2_stats_secret,
+                )?;
+                write_atomic(&config_path, rendered.config.as_bytes(), true)?;
+                let map = serde_json::json!({
+                    "stats": stats,
+                    "secret": self.hysteria2_stats_secret,
+                    "users": rendered.users,
+                });
+                write_atomic(
+                    &config_path.with_extension("map.json"),
+                    serde_json::to_string(&map)
+                        .context("encoding Hysteria 2 stats map")?
+                        .as_bytes(),
+                    true,
+                )?;
+                let mut entry = match self.hysteria2_groups.remove(&key) {
+                    Some(entry) if entry.config_path == config_path => entry,
+                    Some(mut entry) => {
+                        if let Some(process) = &mut entry.process {
+                            process.stop()?;
+                        }
+                        let _ = fs::remove_file(&entry.config_path);
+                        Hysteria2Group {
+                            config_path: config_path.clone(),
+                            process: None,
+                            last_signature: None,
+                        }
                     }
-                    let _ = fs::remove_file(&entry.config_path);
-                    Hysteria2Group {
+                    None => Hysteria2Group {
                         config_path: config_path.clone(),
                         process: None,
                         last_signature: None,
+                    },
+                };
+                if self.apply && entry.process.is_none() {
+                    let mut spec = ProcessSpec::new(
+                        "hysteria2",
+                        self.hysteria2_binary.clone(),
+                        config_path.with_extension("log"),
+                    );
+                    spec.args = self.hysteria2_args.clone();
+                    spec.args.push(config_path.display().to_string());
+                    spec.workdir = config_path.parent().map(Path::to_path_buf);
+                    entry.process = Some(ProcessSupervisor::new(spec));
+                }
+                if let Some(process) = &mut entry.process {
+                    if !process.is_running() {
+                        process.start()?;
+                    } else if entry.last_signature.as_deref() != Some(rendered.signature.as_str()) {
+                        process.restart()?;
                     }
                 }
-                None => Hysteria2Group {
-                    config_path: config_path.clone(),
-                    process: None,
-                    last_signature: None,
-                },
-            };
-            if self.apply && entry.process.is_none() {
-                let mut spec = ProcessSpec::new(
-                    "hysteria2",
-                    self.hysteria2_binary.clone(),
-                    config_path.with_file_name("hysteria2.log"),
-                );
-                spec.args = self.hysteria2_args.clone();
-                spec.args.push(config_path.display().to_string());
-                spec.workdir = config_path.parent().map(Path::to_path_buf);
-                entry.process = Some(ProcessSupervisor::new(spec));
+                entry.last_signature = Some(rendered.signature);
+                next.insert(key, entry);
             }
-            if let Some(process) = &mut entry.process {
-                if !process.is_running() {
-                    process.start()?;
-                } else if entry.last_signature.as_deref() != Some(rendered.signature.as_str()) {
-                    process.restart()?;
-                }
-            }
-            entry.last_signature = Some(rendered.signature);
-            next.insert(key, entry);
         }
         for (_, mut entry) in std::mem::take(&mut self.hysteria2_groups) {
             if let Some(process) = &mut entry.process {
@@ -2335,8 +2344,8 @@ fn hysteria2_tls_paths(
             .filter(|value| !value.trim().is_empty())
     };
     if let (Some(cert), Some(key)) = (pem("cert_pem"), pem("key_pem")) {
-        let cert_path = config_path.with_file_name("hysteria2-cert.pem");
-        let key_path = config_path.with_file_name("hysteria2-key.pem");
+        let cert_path = config_path.with_extension("cert.pem");
+        let key_path = config_path.with_extension("key.pem");
         write_atomic(&cert_path, cert.as_bytes(), true)?;
         write_atomic(&key_path, key.as_bytes(), true)?;
         return Ok((
@@ -5859,6 +5868,113 @@ mod tests {
         assert!(us.contains("\"u2\": \"p2\""), "{us}");
         assert!(!us.contains("u1"), "{us}");
         assert!(us.contains("listen: \"127.0.0.1:10000\""), "{us}");
+    }
+
+    #[test]
+    fn hysteria2_renders_each_inbound_on_its_own_listener() {
+        let dir = tempdir().unwrap();
+        let mut projection = hysteria2_projection(dir.path(), sheed_id::Id::from(7u128));
+        let policy = NodePolicy {
+            node_id: sheed_id::Id::from(7u128),
+            epoch: 1,
+            generation: 1,
+            inbounds: vec![
+                InboundSpec {
+                    id: "01HY2A00000000000000000000".into(),
+                    name: "hy2-a".into(),
+                    protocol: "hysteria2".into(),
+                    enabled: true,
+                    settings: json!({
+                        "port": 9443,
+                        "cert_pem": "CERT-A",
+                        "key_pem": "KEY-A"
+                    })
+                    .to_string(),
+                    users: vec![sheed_control::InboundUser {
+                        subscription_id: 1,
+                        enabled: true,
+                        credentials: json!({"username": "a", "password": "pa"}).to_string(),
+                    }],
+                },
+                InboundSpec {
+                    id: "01HY2B00000000000000000000".into(),
+                    name: "hy2-b".into(),
+                    protocol: "hysteria2".into(),
+                    enabled: true,
+                    settings: json!({
+                        "port": 9444,
+                        "cert_pem": "CERT-B",
+                        "key_pem": "KEY-B"
+                    })
+                    .to_string(),
+                    users: vec![sheed_control::InboundUser {
+                        subscription_id: 2,
+                        enabled: true,
+                        credentials: json!({"username": "b", "password": "pb"}).to_string(),
+                    }],
+                },
+            ],
+            outbounds: vec![sheed_control::OutboundSpec {
+                id: "direct".into(),
+                name: "Direct".into(),
+                protocol: "direct".into(),
+                enabled: true,
+                settings: "{}".into(),
+            }],
+            routes: vec![
+                PolicyRoute {
+                    subscription_id: 1,
+                    fwmark: 1_000,
+                    inbound_id: None,
+                    outbound_id: "direct".into(),
+                    blackhole: false,
+                },
+                PolicyRoute {
+                    subscription_id: 2,
+                    fwmark: 2_000,
+                    inbound_id: None,
+                    outbound_id: "direct".into(),
+                    blackhole: false,
+                },
+            ],
+            groups: vec![
+                sheed_control::ListenerGroup {
+                    inbound_id: "01HY2A00000000000000000000".into(),
+                    outbound_id: "direct".into(),
+                    port: 9443,
+                    address: String::new(),
+                    fwmark: 0,
+                },
+                sheed_control::ListenerGroup {
+                    inbound_id: "01HY2B00000000000000000000".into(),
+                    outbound_id: "direct".into(),
+                    port: 9444,
+                    address: String::new(),
+                    fwmark: 0,
+                },
+            ],
+        };
+        projection.apply_policy(&policy).unwrap();
+
+        let a = fs::read_to_string(dir.path().join("state/hysteria2-9443.yaml")).unwrap();
+        assert!(a.contains("listen: \":9443\""), "{a}");
+        assert!(a.contains("\"a\": \"pa\""), "{a}");
+        assert!(!a.contains("\"b\""), "{a}");
+        assert!(a.contains("127.0.0.1:9999"), "{a}");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("state/hysteria2-9443.cert.pem")).unwrap(),
+            "CERT-A"
+        );
+
+        let b = fs::read_to_string(dir.path().join("state/hysteria2-9444.yaml")).unwrap();
+        assert!(b.contains("listen: \":9444\""), "{b}");
+        assert!(b.contains("\"b\": \"pb\""), "{b}");
+        assert!(!b.contains("\"a\""), "{b}");
+        assert!(b.contains("127.0.0.1:10000"), "{b}");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("state/hysteria2-9444.cert.pem")).unwrap(),
+            "CERT-B"
+        );
     }
 
     #[test]
