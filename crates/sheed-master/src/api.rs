@@ -1778,9 +1778,14 @@ async fn subscription_grant(
             let Some(link) = links.into_iter().next() else {
                 return Err(ApiFailure::not_found("no share link for this inbound"));
             };
-            return Ok(
-                ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], link).into_response(),
-            );
+            return Ok((
+                [
+                    (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+                    (header::CACHE_CONTROL, "no-store"),
+                ],
+                link,
+            )
+                .into_response());
         }
         Some("links" | "base64") => {
             let ids = match query.subscription {
@@ -1816,7 +1821,10 @@ async fn subscription_grant(
                 ));
             }
             return Ok((
-                [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+                [
+                    (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+                    (header::CACHE_CONTROL, "no-store"),
+                ],
                 crate::links::encode_subscription(&links),
             )
                 .into_response());
