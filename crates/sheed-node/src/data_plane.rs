@@ -2651,6 +2651,9 @@ fn render_shadowsocks_group(
             "name": "sheed-egress",
             "protocol": "direct",
             "dialerFwmark": group.fwmark,
+            "enableTCP": true,
+            "enableUDP": true,
+            "mtu": mtu,
         }],
         "router": {
             "defaultTCPClientName": "sheed-egress",
@@ -5705,6 +5708,9 @@ mod tests {
         .unwrap();
         assert_eq!(eu["servers"][0]["tcpListeners"][0]["address"], ":8388");
         assert_eq!(eu["clients"][0]["dialerFwmark"], 10_000_000 + 8388);
+        assert_eq!(eu["clients"][0]["enableTCP"], true);
+        assert_eq!(eu["clients"][0]["enableUDP"], true);
+        assert_eq!(eu["clients"][0]["mtu"], 1500);
         assert_eq!(eu["api"]["listeners"][0]["address"], "127.0.0.1:6100");
         let store: serde_json::Value = serde_json::from_str(
             &fs::read_to_string(
@@ -5732,6 +5738,9 @@ mod tests {
         .unwrap();
         assert_eq!(us["servers"][0]["tcpListeners"][0]["address"], ":8389");
         assert_eq!(us["clients"][0]["dialerFwmark"], 10_000_000 + 8389);
+        assert_eq!(us["clients"][0]["enableTCP"], true);
+        assert_eq!(us["clients"][0]["enableUDP"], true);
+        assert_eq!(us["clients"][0]["mtu"], 1500);
         assert_eq!(us["api"]["listeners"][0]["address"], "127.0.0.1:6101");
         let store: serde_json::Value = serde_json::from_str(
             &fs::read_to_string(

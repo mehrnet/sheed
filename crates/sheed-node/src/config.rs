@@ -260,7 +260,7 @@ impl Default for DataPlaneSection {
             shadowsocks_api: "127.0.0.1:6100".to_owned(),
             shadowsocks_api_secret: String::new(),
             shadowsocks_binary: "shadowsocks-go".to_owned(),
-            shadowsocks_args: vec!["service".to_owned()],
+            shadowsocks_args: vec!["-confPath".to_owned()],
             hysteria2_config: "state/hysteria2.yaml".to_owned(),
             hysteria2_stats: "127.0.0.1:9999".to_owned(),
             hysteria2_stats_secret: String::new(),
@@ -598,6 +598,12 @@ mod tests {
             resolve(root, "/var/lib/node1"),
             PathBuf::from("/var/lib/node1")
         );
+    }
+
+    #[test]
+    fn shadowsocks_default_args_match_the_pinned_core() {
+        let defaults = DataPlaneSection::default();
+        assert_eq!(defaults.shadowsocks_args, vec!["-confPath".to_owned()]);
     }
 
     #[test]

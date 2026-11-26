@@ -1278,6 +1278,7 @@ fn build_profiles(
         let format = match protocol {
             "openvpn" => "openvpn",
             "wireguard" | "amneziawg" => "wireguard",
+            "shadowsocks" | "hysteria2" => "link",
             _ => continue,
         };
         let route = routes
@@ -1765,6 +1766,21 @@ async fn subscription_grant(
                 config,
             )
                 .into_response());
+        }
+        Some("link") => {
+            let links = subscription_links(
+                &state,
+                &selected_access,
+                query.inbound.as_deref(),
+                query.node.as_deref(),
+            )
+            .await?;
+            let Some(link) = links.into_iter().next() else {
+                return Err(ApiFailure::not_found("no share link for this inbound"));
+            };
+            return Ok(
+                ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], link).into_response(),
+            );
         }
         Some("links" | "base64") => {
             let ids = match query.subscription {

@@ -2948,6 +2948,23 @@ async fn hysteria2_inbounds_are_validated_and_serve_links(pool: sqlx::PgPool) {
     assert!(decoded.starts_with("hysteria2://"), "{decoded}");
     assert!(decoded.contains("@hy.test:443/"), "{decoded}");
     assert!(decoded.contains("sni=hy.test"), "{decoded}");
+
+    let link_path = format!(
+        "/{}?format=link&inbound={inbound_id}&node={NODE_ID}",
+        url.splitn(4, '/')
+            .nth(3)
+            .unwrap_or_default()
+            .trim_start_matches('/')
+    );
+    let response = app
+        .oneshot(request("GET", &link_path).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let link = body_text(response).await;
+    assert!(link.starts_with("hysteria2://"), "{link}");
+    assert!(link.contains("@hy.test:443/"), "{link}");
+    assert!(link.contains("sni=hy.test"), "{link}");
 }
 
 #[sqlx::test(migrations = "../sheed-store/migrations")]

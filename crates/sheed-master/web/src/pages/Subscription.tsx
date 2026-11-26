@@ -48,7 +48,13 @@ interface ProtocolSection {
 }
 
 const SUPERSCRIPTS = "⁰¹²³⁴⁵⁶⁷⁸⁹";
-const PROTOCOL_ORDER = ["amneziawg", "wireguard", "openvpn"];
+const PROTOCOL_ORDER = [
+  "amneziawg",
+  "wireguard",
+  "openvpn",
+  "shadowsocks",
+  "hysteria2",
+];
 const RING_RADIUS = 52;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 
@@ -196,10 +202,19 @@ function configFilename(
   index: number,
   option: SubscriptionProfileOption,
 ): string {
-  const openvpn = option.protocol === "openvpn";
-  const kind = openvpn ? "openvpn" : "wireguard";
-  const ext = openvpn ? "ovpn" : "conf";
-  return `${slug(profileBase(profile))}-${index}-${kind}.${ext}`;
+  const extension =
+    option.protocol === "openvpn"
+      ? "ovpn"
+      : option.protocol === "shadowsocks" || option.protocol === "hysteria2"
+        ? "txt"
+        : "conf";
+  const kind =
+    option.protocol === "openvpn"
+      ? "openvpn"
+      : option.protocol === "wireguard" || option.protocol === "amneziawg"
+        ? "wireguard"
+        : option.protocol;
+  return `${slug(profileBase(profile))}-${index}-${kind}.${extension}`;
 }
 
 function downloadText(text: string, filename: string) {
