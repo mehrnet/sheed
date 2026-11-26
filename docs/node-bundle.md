@@ -19,13 +19,13 @@ connects to its panel; that is the only network dependency.
 | `shadowsocks-go` | pinned upstream release, checksum verified | ready |
 | `hysteria2` | pinned upstream binary, hashes.txt verified | ready |
 | `iproute2` | Alpine static build, `ip` | ready |
-| `nftables` | needs static libnftnl/libmnl chain | pending |
-| `conntrack-tools` | needs static libnetfilter_* chain | pending |
+| `nftables` | Alpine static build, `nft` | ready |
+| `conntrack-tools` | Alpine static build, `conntrack` | ready |
 | `l2tp` | accel-ppp + strongSwan | ready (host kernel modules required) |
 
-L2TP/IPsec is deliberately marked pending. A static userland recipe is not
-pinned yet, and the host kernel still needs its L2TP/IPsec modules. Those
-modules cannot be shipped inside a portable tar.
+L2TP/IPsec ships a static userland, but the host kernel still needs its
+L2TP/IPsec modules. Those modules cannot be shipped inside a portable tar,
+so L2TP nodes remain host-kernel dependent.
 
 ## Build
 
@@ -149,8 +149,9 @@ builds to the GitHub release.
 - Source-built cores are pinned to a commit or tag in `packaging/cores.json`;
   the build refuses moving branch refs. The resolved short commit is recorded in
   `manifest.json`.
-- `wg-quick`/`awg-quick` need host `ip`; kernel routing needs host `ip` and
-  `nft`.
+- The bundle ships static `ip`, `nft`, and `conntrack`. The node's systemd
+  unit puts the bundle `bin/` first on `PATH`, so kernel routing uses the
+  bundled tools; the host tools are a fallback when a binary is absent.
 - WireGuard and AmneziaWG are kernel-only. The bundle does not ship
   `wireguard-go` or `amneziawg-go`.
 - The host must provide the `wireguard` kernel module. AmneziaWG requires the

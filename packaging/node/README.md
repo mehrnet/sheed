@@ -15,7 +15,8 @@ bin/halfmt              MTProto proxy (pinned upstream + per-user SO_MARK patch)
 bin/shadowsocks-go      Shared-port Shadowsocks 2022 with per-user stats
 bin/hysteria           Hysteria 2 multi-user server with traffic stats
 bin/ip                  Static iproute2 ip (kernel routing)
-# nft/conntrack: pending static dependency chain; system tools are used for now.
+bin/nft                 Static nftables (kernel routing)
+bin/conntrack           Static conntrack CLI (NAT/flow inspection)
 bin/accel-pppd          L2TP/PPP daemon (portable musl tree)
 bin/accel-cmd           accel-ppp CLI
 bin/charon              strongSwan IKE daemon (portable musl tree)
@@ -74,5 +75,7 @@ sha256sum -c SHA256SUMS
   userspace fallback in this bundle.
 - AmneziaWG requires the out-of-tree `amneziawg` kernel module. There is no
   userspace fallback in this bundle.
-- Kernel routing requires `CAP_NET_ADMIN` and the host `ip`/`nft` tools.
+- Kernel routing requires `CAP_NET_ADMIN`. The bundle's `bin/` is first on
+  `PATH`, so it uses the bundled static `ip`, `nft`, and `conntrack`; host
+  tools are only a fallback when a bundled binary is missing.
 - L2TP/IPsec cannot bundle kernel modules; those remain a host prerequisite.
