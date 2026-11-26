@@ -567,6 +567,11 @@ per-listener `<config>.map.json` maps usernames to subscriptions; the node
 polls `GET /traffic?clear=1` and adds the deltas to the composite meter, so
 per-user quotas work even though Hysteria's egress is process-global.
 
+When the inbound includes `cert_pem`, the panel adds `pinSHA256` (the SHA-256
+of the certificate DER) to the share link. Clients that support pinning verify
+this certificate even when `insecure=1` is present. Set an explicit
+`pin_sha256` when the certificate lives only on the node as a path.
+
 ### Outbounds and kernel routing
 
 Outbounds are separate egress definitions. A non-direct outbound settings JSON

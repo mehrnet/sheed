@@ -11,6 +11,7 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use sheed_store::InboundRecord;
 
 /// Default client MTU. Mobile networks commonly need less than WireGuard's
@@ -174,6 +175,36 @@ pub fn shadowsocks_link_with_group(
     Some(link)
 }
 
+/// SHA-256 of the server certificate's DER, lower-case hex without separators.
+///
+/// `pinSHA256` lets a client verify a self-signed certificate instead of
+/// blindly trusting any TLS endpoint with `insecure=1`.
+fn cert_pin_sha256(settings: &Value) -> Option<String> {
+    if let Some(pin) = settings
+        .get("pin_sha256")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        return Some(
+            pin.chars()
+                .filter(|ch| ch.is_ascii_hexdigit())
+                .collect::<String>()
+                .to_ascii_lowercase(),
+        );
+    }
+    let pem = settings.get("cert_pem").and_then(Value::as_str)?;
+    let body = pem
+        .split("-----BEGIN CERTIFICATE-----")
+        .nth(1)?
+        .split("-----END CERTIFICATE-----")
+        .next()?;
+    let der = BASE64
+        .decode(body.split_whitespace().collect::<String>())
+        .ok()?;
+    Some(hex::encode(Sha256::digest(der)))
+}
+
 /// Build a `hysteria2://` link for one subscription on one inbound.
 pub fn hysteria2_link(
     inbound: &InboundRecord,
@@ -239,6 +270,9 @@ pub fn hysteria2_link_with_group(
     // Hysteria 2 is always TLS, but Xray-style clients such as v2rayN only
     // enable their TLS block when a `security=tls` parameter is present.
     params.push("security=tls".into());
+    if let Some(pin) = cert_pin_sha256(&inbound.settings) {
+        params.push(format!("pinSHA256={}", percent_encode(&pin)));
+    }
     if let Some(obfs) = inbound
         .settings
         .get("obfs")
@@ -546,6 +580,40 @@ mod tests {
         assert!(link.contains("obfs=salamander"), "{link}");
         assert!(link.contains("obfs-password=obfs-pass"), "{link}");
         assert!(link.ends_with("#HY2"), "{link}");
+    }
+
+    #[test]
+    fn hysteria2_link_pins_the_server_certificate() {
+        let record = InboundRecord {
+            id: "hy2-pin".into(),
+            name: "HY2 PIN".into(),
+            protocol: "hysteria2".into(),
+            settings: json!({
+                "port": 9443,
+                "cert_pem": "-----BEGIN CERTIFICATE-----\nMIIBezCCASGgAwIBAgIUMxXKpacp3UOLaFfRwL3iehJvUUgwCgYIKoZIzj0EAwIw\nEzERMA8GA1UEAwwIcGluLXRlc3QwHhcNMjYxMTI2MjA1MjQ0WhcNMjYxMTI4MjA1\nMjQ0WjATMREwDwYDVQQDDAhwaW4tdGVzdDBZMBMGByqGSM49AgEGCCqGSM49AwEH\nA0IABP1IcMTOSpG38MrOYGquSxJXHV5oxSZGf+5BQ7/7Rzbkw2LshKfZDwvSrej3\n1vygAUBkqYSYepuh4k0jltg3MDujUzBRMB0GA1UdDgQWBBTsQUrlUSpLvkBBZD9K\n2BHk8yFO5jAfBgNVHSMEGDAWgBTsQUrlUSpLvkBBZD9K2BHk8yFO5jAPBgNVHRMB\nAf8EBTADAQH/MAoGCCqGSM49BAMCA0gAMEUCIAfnAiRzzlY9p0kosjsokejQL+V5\nVJrPvcszu4CudHqkAiEAi5L6jozhLZMtsYJWV8tOCFcrNqBWBbRZmB2KXLmDVSE=\n-----END CERTIFICATE-----\n",
+                "key_pem": "KEY",
+                "insecure": true
+            }),
+            enabled: true,
+            generation: 1,
+            nodes: vec![],
+            users: vec![InboundUserRecord {
+                subscription_id: 7,
+                credentials: json!({ "username": "u1", "password": "p1" }),
+                enabled: true,
+            }],
+            created_at: 0,
+            updated_at: 0,
+        };
+        let link = hysteria2_link(&record, 7, "host.example", "HY2").unwrap();
+        assert!(
+            link.contains(
+                "pinSHA256=7f0b3fd7479ae04bd252588f8bb46e5f8d225880aae296b74f2e225f59005ed5"
+            ),
+            "{link}"
+        );
+        assert!(link.contains("insecure=1"), "{link}");
+        assert!(link.contains("security=tls"), "{link}");
     }
 
     #[test]
