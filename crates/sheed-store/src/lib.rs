@@ -2275,9 +2275,11 @@ impl PgStore {
 
     /// Allocate any missing listener groups, then return the node's groups.
     ///
-    /// Ports start at the inbound template's port and the first free port is
-    /// used. Tunnel addresses increment the third octet of the template so two
-    /// groups on one node never share a subnet.
+    /// The first group for an inbound keeps the inbound template's port so
+    /// existing client profiles continue to work. Additional groups start at
+    /// 1024 (or the template port when it is higher). Tunnel addresses
+    /// increment the third octet of the template so two groups on one node
+    /// never share a subnet.
     pub async fn ensure_listener_groups(
         &self,
         node_id: Id,
@@ -2298,7 +2300,22 @@ impl PgStore {
             if existing.is_some() {
                 continue;
             }
-            let port = self.allocate_listener_port(&node, group.base_port).await?;
+            let has_inbound_group: bool = sqlx::query_scalar(
+                "SELECT EXISTS (
+                    SELECT 1 FROM inbound_listener_groups
+                    WHERE node_id = $1 AND inbound_id = $2
+                )",
+            )
+            .bind(&node)
+            .bind(&group.inbound_id)
+            .fetch_one(&self.pool)
+            .await?;
+            let base = if has_inbound_group || group.base_port == 0 {
+                group.base_port.max(1024)
+            } else {
+                group.base_port
+            };
+            let port = self.allocate_listener_port(&node, base).await?;
             let address = match group.base_address.as_deref() {
                 Some(base) => self.allocate_listener_address(&node, base).await?,
                 None => String::new(),
@@ -2347,7 +2364,7 @@ impl PgStore {
     }
 
     async fn allocate_listener_port(&self, node: &str, base: u16) -> Result<u16, StoreError> {
-        let start = base.max(1024);
+        let start = if base == 0 { 1024 } else { base };
         for port in start..=u16::MAX {
             let taken: Option<(i32,)> = sqlx::query_as(
                 "SELECT 1 FROM inbound_listener_groups WHERE node_id = $1 AND port = $2",

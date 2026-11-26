@@ -10,10 +10,10 @@ fn nid(n: u128) -> sheed_id::Id {
 
 use sheed_billing::{Amount, BillingError, GB, Package, Subscription};
 use sheed_store::{
-    InboundInput, InboundUserInput, JournalAppend, MetricRollupRow, NotificationCursor,
-    NotificationFilter, NotificationInput, OutboundInput, PackageInput, PgStore, RedeemOutcome,
-    RedeemTarget, ReportApply, ReportUpdate, RequestContext, SUBSCRIPTION_CHANNEL, StoreError,
-    with_request_context,
+    InboundInput, InboundUserInput, JournalAppend, ListenerGroupInput, MetricRollupRow,
+    NotificationCursor, NotificationFilter, NotificationInput, OutboundInput, PackageInput,
+    PgStore, RedeemOutcome, RedeemTarget, ReportApply, ReportUpdate, RequestContext,
+    SUBSCRIPTION_CHANNEL, StoreError, with_request_context,
 };
 
 const NOW: u64 = muv::FIXED_EPOCH + 1_000_000;
@@ -1716,4 +1716,107 @@ async fn inbound_outbound_health_lists_routed_outbounds(pool: sqlx::PgPool) {
         .unwrap();
     let health = store.inbound_route_outbounds().await.unwrap();
     assert_eq!(health, vec![(inbound.id, outbound.id, false)]);
+}
+
+#[sqlx::test]
+async fn first_listener_group_keeps_the_inbound_port(pool: sqlx::PgPool) {
+    let store = PgStore::from_pool(pool);
+    let node = nid(5);
+    store
+        .upsert_node(node, "token", [5u8; 32], NOW)
+        .await
+        .unwrap();
+    let outbound = store
+        .upsert_outbound(
+            OutboundInput {
+                id: None,
+                name: "direct".into(),
+                protocol: "direct".into(),
+                settings: serde_json::json!({}),
+                enabled: true,
+                nodes: vec![node.to_string()],
+            },
+            NOW,
+        )
+        .await
+        .unwrap();
+    let inbound = store
+        .upsert_inbound(
+            InboundInput {
+                id: None,
+                name: "ovpn".into(),
+                protocol: "openvpn".into(),
+                settings: serde_json::json!({
+                    "port": 443,
+                    "server": "10.8.0.0 255.255.255.0",
+                }),
+                enabled: true,
+                nodes: vec![node.to_string()],
+                users: Vec::new(),
+            },
+            NOW,
+        )
+        .await
+        .unwrap();
+
+    let groups = store
+        .ensure_listener_groups(
+            node,
+            &[ListenerGroupInput {
+                inbound_id: inbound.id.clone(),
+                outbound_id: outbound.id.clone(),
+                base_port: 443,
+                base_address: Some("10.8.0.0/24".into()),
+            }],
+            NOW,
+        )
+        .await
+        .unwrap();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].port, 443);
+    assert_eq!(groups[0].address, "10.8.0.0/24");
+
+    // Additional groups for the same inbound stay in the unprivileged range
+    // and get a distinct subnet.
+    let second = store
+        .upsert_outbound(
+            OutboundInput {
+                id: None,
+                name: "second".into(),
+                protocol: "direct".into(),
+                settings: serde_json::json!({}),
+                enabled: true,
+                nodes: vec![node.to_string()],
+            },
+            NOW,
+        )
+        .await
+        .unwrap();
+    let groups = store
+        .ensure_listener_groups(
+            node,
+            &[
+                ListenerGroupInput {
+                    inbound_id: inbound.id.clone(),
+                    outbound_id: outbound.id.clone(),
+                    base_port: 443,
+                    base_address: Some("10.8.0.0/24".into()),
+                },
+                ListenerGroupInput {
+                    inbound_id: inbound.id.clone(),
+                    outbound_id: second.id.clone(),
+                    base_port: 443,
+                    base_address: Some("10.8.0.0/24".into()),
+                },
+            ],
+            NOW,
+        )
+        .await
+        .unwrap();
+    let second_group = groups
+        .iter()
+        .find(|group| group.outbound_id == second.id)
+        .unwrap();
+    assert_eq!(second_group.port, 1024);
+    assert_ne!(second_group.address, "10.8.0.0/24");
 }
