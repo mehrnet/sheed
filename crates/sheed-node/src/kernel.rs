@@ -530,6 +530,10 @@ impl KernelRouter {
             "nft",
             ["list", "chain", "ip", "filter", "FORWARD"],
         ))?;
+        let mut has_jump = forward.success
+            && String::from_utf8_lossy(&forward.stdout)
+                .lines()
+                .any(|line| line.contains("jump sheed_forward"));
         if !forward.success {
             let _ = self
                 .runner
@@ -541,6 +545,7 @@ impl KernelRouter {
                     "forward", "priority", "filter", ";", "policy", "accept", ";", "}",
                 ],
             ))?;
+            has_jump = false;
         }
         let managed = self.runner.run(&CommandSpec::new(
             "nft",
@@ -552,14 +557,6 @@ impl KernelRouter {
                 ["add", "chain", "ip", "filter", "sheed_forward"],
             ))?;
         }
-        let forward = self.runner.run(&CommandSpec::new(
-            "nft",
-            ["list", "chain", "ip", "filter", "FORWARD"],
-        ))?;
-        let has_jump = forward.success
-            && String::from_utf8_lossy(&forward.stdout)
-                .lines()
-                .any(|line| line.contains("jump sheed_forward"));
         if !has_jump {
             self.run(CommandSpec::new(
                 "nft",
