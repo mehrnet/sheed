@@ -236,6 +236,9 @@ pub fn hysteria2_link_with_group(
     {
         params.push("insecure=1".into());
     }
+    // Hysteria 2 is always TLS, but Xray-style clients such as v2rayN only
+    // enable their TLS block when a `security=tls` parameter is present.
+    params.push("security=tls".into());
     if let Some(obfs) = inbound
         .settings
         .get("obfs")
@@ -539,6 +542,7 @@ mod tests {
             "{link}"
         );
         assert!(link.contains("sni=hy.example.test"), "{link}");
+        assert!(link.contains("security=tls"), "{link}");
         assert!(link.contains("obfs=salamander"), "{link}");
         assert!(link.contains("obfs-password=obfs-pass"), "{link}");
         assert!(link.ends_with("#HY2"), "{link}");
