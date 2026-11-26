@@ -293,7 +293,10 @@ When `apply = true`, the node installs the projected file without a shell:
 
 The interface name is the config file stem (default `wireguard`). With egress
 groups, the node writes one interface per `(inbound, outbound)` group
-(`state/sheedwg<port>.conf`), using the group port and subnet. `wg show
+(`state/sheedwg<port>.conf`), using the group port and subnet. The first group
+for an inbound keeps the inbound's configured port so existing client profiles
+continue to work; additional groups start at 1024 (or the configured port when
+it is higher). `wg show
 <interface> dump` supplies aggregate peer `rx`/`tx` bytes for the node's core
 metrics; per-subscription billing still uses kernel marks.
 
