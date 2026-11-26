@@ -148,6 +148,24 @@ export function Inbounds(props: { manifest: Manifest; refresh: number }) {
           >
             <Icon name="globe" size={15} /> {t("inbounds.presetHysteria2")}
           </button>
+          <button
+            class="menu-item"
+            onClick={() => createFromPreset(socksPreset())}
+          >
+            <Icon name="link" size={15} /> {t("inbounds.presetSocks")}
+          </button>
+          <button
+            class="menu-item"
+            onClick={() => createFromPreset(httpPreset())}
+          >
+            <Icon name="link" size={15} /> {t("inbounds.presetHttp")}
+          </button>
+          <button
+            class="menu-item"
+            onClick={() => createFromPreset(mixedPreset())}
+          >
+            <Icon name="link" size={15} /> {t("inbounds.presetMixed")}
+          </button>
         </Menu>
         <Menu title={t("common.moreActions")}>
           <button class="menu-item" onClick={() => void load()}>
@@ -330,6 +348,53 @@ function hysteria2Preset(): Record<string, unknown> {
       cert_pem: "",
       key_pem: "",
       sni: "",
+    },
+    node_ids: [],
+    users: [],
+    enabled: true,
+  };
+}
+
+function socksPreset(): Record<string, unknown> {
+  return {
+    name: "socks5",
+    protocol: "socks",
+    settings: {
+      port: 1080,
+      listen: "127.0.0.1",
+      auth: "none",
+      udp: true,
+    },
+    node_ids: [],
+    users: [],
+    enabled: true,
+  };
+}
+
+function httpPreset(): Record<string, unknown> {
+  return {
+    name: "http-proxy",
+    protocol: "http",
+    settings: {
+      port: 8080,
+      listen: "127.0.0.1",
+      auth: "none",
+    },
+    node_ids: [],
+    users: [],
+    enabled: true,
+  };
+}
+
+function mixedPreset(): Record<string, unknown> {
+  return {
+    name: "mixed-proxy",
+    protocol: "mixed",
+    settings: {
+      port: 1080,
+      listen: "127.0.0.1",
+      auth: "none",
+      udp: true,
     },
     node_ids: [],
     users: [],

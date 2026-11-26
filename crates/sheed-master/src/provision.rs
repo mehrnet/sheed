@@ -28,7 +28,7 @@ pub fn generate(
     match protocol {
         "wireguard" | "amneziawg" => wireguard(settings, used, existing_private),
         "shadowsocks" => shadowsocks(settings, used),
-        "hysteria2" => hysteria2(used),
+        "hysteria2" | "socks" | "http" | "mixed" => hysteria2(used),
         _ => None,
     }
 }

@@ -1194,7 +1194,7 @@ impl MasterService {
                     inbound.id == group.inbound_id
                         && matches!(
                             inbound.protocol.as_str(),
-                            "wireguard" | "openvpn" | "shadowsocks"
+                            "wireguard" | "openvpn" | "shadowsocks" | "socks" | "http" | "mixed"
                         )
                 });
                 ListenerGroup {
@@ -1443,6 +1443,7 @@ fn listener_base_port(inbound: &InboundSpec) -> Option<u16> {
         "openvpn" => settings.get("port")?.as_u64()?,
         "hysteria2" => settings.get("port")?.as_u64()?,
         "shadowsocks" => settings.get("port")?.as_u64()?,
+        "socks" | "http" | "mixed" => settings.get("port")?.as_u64()?,
         _ => return None,
     };
     u16::try_from(port).ok()

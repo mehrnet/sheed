@@ -14,6 +14,7 @@ pub mod kernel;
 pub mod meter;
 pub mod metrics;
 pub mod process;
+pub mod proxy;
 pub mod runtime;
 pub mod shadowsocks_stats;
 pub mod shaper;

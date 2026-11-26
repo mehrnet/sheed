@@ -113,6 +113,7 @@ pub enum DataPlaneKind {
     Mtproto,
     Shadowsocks,
     Hysteria2,
+    Proxy,
 }
 
 impl DataPlaneKind {
@@ -127,6 +128,7 @@ impl DataPlaneKind {
             Self::Mtproto => "mtproto",
             Self::Shadowsocks => "shadowsocks",
             Self::Hysteria2 => "hysteria2",
+            Self::Proxy => "proxy",
         }
     }
 }

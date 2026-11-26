@@ -572,6 +572,34 @@ of the certificate DER) to the share link. Clients that support pinning verify
 this certificate even when `insecure=1` is present. Set an explicit
 `pin_sha256` when the certificate lives only on the node as a path.
 
+### SOCKS5, HTTP, and mixed proxies
+
+The node can run native proxy listeners for developer tools and route tests.
+Enable the built-in proxy with `kinds = [..., "proxy"]`; no extra binary is
+needed. Inbound protocols are `socks`, `http`, and `mixed` (`mixed` accepts
+both SOCKS5 and HTTP on the same port). Settings:
+
+```json
+{
+  "port": 1080,
+  "listen": "127.0.0.1",
+  "auth": "none",
+  "udp": true
+}
+```
+
+`listen` is deliberately not restricted: `127.0.0.1`, a private address, or
+`0.0.0.0` are all allowed. `auth` can be `none` or `userpass`; when `none`,
+clients need no credentials. The inbound still uses the normal subscription
+route/package model to allocate its egress group, so a subscription and route
+(even with no client authentication) determine the outbound.
+
+One listener is started per `(inbound, outbound)` group. Outbound TCP and UDP
+sockets carry the group fwmark, so they follow the same kernel outbound tables
+as Shadowsocks and the tunnel protocols. SOCKS5 supports `CONNECT` and `UDP
+ASSOCIATE`; HTTP supports `CONNECT` and plain HTTP forwarding. Per-user bytes
+are counted when `auth = "userpass"` and fed into the same billing meter.
+
 ### Outbounds and kernel routing
 
 Outbounds are separate egress definitions. A non-direct outbound settings JSON

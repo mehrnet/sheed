@@ -17,6 +17,7 @@ bin/hysteria           Hysteria 2 multi-user server with traffic stats
 bin/ip                  Static iproute2 ip (kernel routing)
 bin/nft                 Static nftables (kernel routing)
 bin/conntrack           Static conntrack CLI (NAT/flow inspection)
+# proxy: SOCKS5/HTTP/mixed listeners are built into sheed-node
 bin/accel-pppd          L2TP/PPP daemon (portable musl tree)
 bin/accel-cmd           accel-ppp CLI
 bin/charon              strongSwan IKE daemon (portable musl tree)

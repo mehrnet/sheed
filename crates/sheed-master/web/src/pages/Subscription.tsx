@@ -54,6 +54,9 @@ const PROTOCOL_ORDER = [
   "openvpn",
   "shadowsocks",
   "hysteria2",
+  "socks",
+  "http",
+  "mixed",
 ];
 const RING_RADIUS = 52;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
@@ -89,6 +92,12 @@ function protocolLabel(protocol: string): string {
       return "Shadowsocks";
     case "hysteria2":
       return "Hysteria 2";
+    case "socks":
+      return "SOCKS5";
+    case "http":
+      return "HTTP";
+    case "mixed":
+      return "SOCKS5 / HTTP";
     case "openvpn":
       return "OpenVPN";
     case "l2tp":
@@ -205,7 +214,11 @@ function configFilename(
   const extension =
     option.protocol === "openvpn"
       ? "ovpn"
-      : option.protocol === "shadowsocks" || option.protocol === "hysteria2"
+      : option.protocol === "shadowsocks"
+          || option.protocol === "hysteria2"
+          || option.protocol === "socks"
+          || option.protocol === "http"
+          || option.protocol === "mixed"
         ? "txt"
         : "conf";
   const kind =

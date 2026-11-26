@@ -1580,6 +1580,9 @@ pub fn specs() -> Vec<ActionSpec> {
                         ("mtproto", "MTProto"),
                         ("shadowsocks", "Shadowsocks"),
                         ("hysteria2", "Hysteria 2"),
+                        ("socks", "SOCKS5 proxy"),
+                        ("http", "HTTP proxy"),
+                        ("mixed", "Mixed SOCKS5/HTTP"),
                     ])
                     .default_value("wireguard"),
                 Field::new("settings", "Settings (JSON)", FieldKind::Json).required(),
@@ -5407,11 +5410,12 @@ fn validate_inbound(
         "mtproto" => validate_mtproto(settings, users),
         "shadowsocks" => validate_shadowsocks(settings, users),
         "hysteria2" => validate_hysteria2(settings, users),
+        "socks" | "http" | "mixed" => validate_proxy(settings, users),
         "l2tp" => validate_l2tp(settings, users),
         "l2tp-ipsec" => validate_l2tp_ipsec(settings, users),
         "ikev2" => validate_ikev2(settings, users),
         _ => Err(ActionError::bad_request(
-            "`protocol` must be wireguard, amneziawg, shadowsocks, hysteria2, openvpn, l2tp, l2tp-ipsec, ikev2, or mtproto",
+            "`protocol` must be wireguard, amneziawg, shadowsocks, hysteria2, socks, http, mixed, openvpn, l2tp, l2tp-ipsec, ikev2, or mtproto",
         )),
     }
 }
@@ -5862,6 +5866,79 @@ fn validate_shadowsocks(settings: &Value, users: &[InboundUserInput]) -> Result<
             return Err(ActionError::bad_request(format!(
                 "Shadowsocks user {username} u_psk must be base64 of {key_len} bytes"
             )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_proxy(settings: &Value, users: &[InboundUserInput]) -> Result<(), ActionError> {
+    if settings
+        .get("port")
+        .and_then(Value::as_u64)
+        .is_none_or(|port| !(1..=u16::MAX as u64).contains(&port))
+    {
+        return Err(ActionError::bad_request(
+            "SOCKS/HTTP settings need `port` between 1 and 65535",
+        ));
+    }
+    if let Some(listen) = settings.get("listen") {
+        let listen = listen
+            .as_str()
+            .ok_or_else(|| ActionError::bad_request("proxy `listen` must be a string"))?;
+        if listen.chars().any(char::is_whitespace) {
+            return Err(ActionError::bad_request(
+                "proxy `listen` must not contain whitespace",
+            ));
+        }
+    }
+    let auth = settings
+        .get("auth")
+        .and_then(Value::as_str)
+        .unwrap_or("none");
+    if !matches!(auth, "none" | "userpass") {
+        return Err(ActionError::bad_request(
+            "proxy `auth` must be `none` or `userpass`",
+        ));
+    }
+    if auth == "userpass" {
+        let mut usernames = std::collections::BTreeSet::new();
+        for user in users {
+            let username = user
+                .credentials
+                .get("username")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| {
+                    ActionError::bad_request(format!(
+                        "proxy user {} needs credentials.username",
+                        user.subscription_id
+                    ))
+                })?;
+            if username.len() > 64
+                || !username
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || "_-@.".contains(ch))
+            {
+                return Err(ActionError::bad_request(format!(
+                    "proxy username {username} contains unsupported characters"
+                )));
+            }
+            if !usernames.insert(username.to_owned()) {
+                return Err(ActionError::bad_request(format!(
+                    "duplicate proxy username {username}"
+                )));
+            }
+            if user
+                .credentials
+                .get("password")
+                .and_then(Value::as_str)
+                .is_none_or(|value| value.is_empty())
+            {
+                return Err(ActionError::bad_request(format!(
+                    "proxy user {username} needs credentials.password"
+                )));
+            }
         }
     }
     Ok(())

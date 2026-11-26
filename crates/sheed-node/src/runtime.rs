@@ -95,6 +95,12 @@ pub async fn run(instance: NodeInstance) -> Result<()> {
         tokio::spawn(crate::hysteria2_stats::run(instance.clone(), usage.clone()));
         extra_usage.push(usage);
     }
+    if instance.config.data_plane.apply
+        && kinds.contains(&DataPlaneKind::Proxy)
+        && let Some(usage) = executor.as_ref().and_then(NodeExecutor::proxy_usage)
+    {
+        extra_usage.push(usage);
+    }
     let mut meter = CompositeMeter::new(kernel, extra_usage);
     if let Some(executor) = &executor
         && let Some(state) = executor.last_good()

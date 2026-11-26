@@ -285,6 +285,8 @@ pub struct Projection {
     last_shadowsocks_users_signature: Option<String>,
     shadowsocks_groups: BTreeMap<String, ShadowsocksGroup>,
     hysteria2_groups: BTreeMap<String, Hysteria2Group>,
+    proxy_groups: BTreeMap<String, ProxyGroup>,
+    proxy_usage: crate::shadowsocks_stats::SharedUsage,
     tunnel_usage: Arc<Mutex<BTreeMap<u64, u64>>>,
     tunnel_totals: BTreeMap<u64, u64>,
     tunnel_last: BTreeMap<u64, u64>,
@@ -335,6 +337,12 @@ struct Hysteria2Group {
     last_signature: Option<String>,
 }
 
+struct ProxyGroup {
+    listener_signature: String,
+    users_signature: String,
+    handle: Option<crate::proxy::ProxyHandle>,
+}
+
 struct ShadowsocksGroup {
     config_path: PathBuf,
     users_path: PathBuf,
@@ -342,6 +350,7 @@ struct ShadowsocksGroup {
     process: Option<ProcessSupervisor>,
     last_signature: Option<String>,
     last_users_signature: Option<String>,
+    last_subscriptions: BTreeSet<u64>,
 }
 
 struct DesiredOpenVpn {
@@ -610,6 +619,7 @@ impl Projection {
                     DataPlaneKind::Wireguard
                     | DataPlaneKind::Amneziawg
                     | DataPlaneKind::Hysteria2
+                    | DataPlaneKind::Proxy
                     | DataPlaneKind::None => Vec::new(),
                 };
                 if !logs.is_empty() {
@@ -669,6 +679,8 @@ impl Projection {
             last_shadowsocks_users_signature: None,
             shadowsocks_groups: BTreeMap::new(),
             hysteria2_groups: BTreeMap::new(),
+            proxy_groups: BTreeMap::new(),
+            proxy_usage: crate::shadowsocks_stats::shared_usage(),
             tunnel_usage: Arc::new(Mutex::new(BTreeMap::new())),
             tunnel_totals: BTreeMap::new(),
             tunnel_last: BTreeMap::new(),
@@ -1009,6 +1021,10 @@ impl Projection {
                     });
                     (running, self.configured_users(&["hysteria2"]))
                 }
+                DataPlaneKind::Proxy => (
+                    !self.proxy_groups.is_empty(),
+                    self.configured_users(&["socks", "http", "mixed"]),
+                ),
                 DataPlaneKind::None => (false, 0),
             };
             let auth_failures = self
@@ -1167,6 +1183,7 @@ impl Projection {
                 DataPlaneKind::Mtproto => self.refresh_halfmt()?,
                 DataPlaneKind::Shadowsocks => self.refresh_shadowsocks()?,
                 DataPlaneKind::Hysteria2 => self.refresh_hysteria2()?,
+                DataPlaneKind::Proxy => self.refresh_proxy()?,
             }
         }
         self.last_good = Some(state);
@@ -2066,6 +2083,11 @@ impl Projection {
             write_atomic(&users_path, rendered.users.as_bytes(), true)?;
             write_atomic(&map_path, rendered.map.as_bytes(), true)?;
             write_atomic(&config_path, rendered.config.as_bytes(), true)?;
+            let subscriptions: BTreeSet<u64> =
+                serde_json::from_str::<BTreeMap<String, u64>>(&rendered.map)
+                    .unwrap_or_default()
+                    .into_values()
+                    .collect();
             let mut entry = match self.shadowsocks_groups.remove(&key) {
                 Some(entry) if entry.config_path == config_path => entry,
                 Some(mut entry) => {
@@ -2082,6 +2104,7 @@ impl Projection {
                         process: None,
                         last_signature: None,
                         last_users_signature: None,
+                        last_subscriptions: BTreeSet::new(),
                     }
                 }
                 None => ShadowsocksGroup {
@@ -2091,6 +2114,7 @@ impl Projection {
                     process: None,
                     last_signature: None,
                     last_users_signature: None,
+                    last_subscriptions: BTreeSet::new(),
                 },
             };
             if self.apply && entry.process.is_none() {
@@ -2112,11 +2136,24 @@ impl Projection {
                 } else if entry.last_users_signature.as_deref()
                     != Some(rendered.users_signature.as_str())
                 {
-                    process.signal("USR1")?;
+                    // SIGUSR1 reloads users but leaves authenticated TCP/UDP
+                    // sessions alive. A removed (blackholed, disabled, or
+                    // rerouted) subscription must be cut off immediately, so
+                    // restart the shared group process in that case.
+                    if entry
+                        .last_subscriptions
+                        .iter()
+                        .any(|subscription| !subscriptions.contains(subscription))
+                    {
+                        process.restart()?;
+                    } else {
+                        process.signal("USR1")?;
+                    }
                 }
             }
             entry.last_signature = Some(rendered.signature);
             entry.last_users_signature = Some(rendered.users_signature);
+            entry.last_subscriptions = subscriptions;
             next.insert(key, entry);
         }
         for (_, mut entry) in std::mem::take(&mut self.shadowsocks_groups) {
@@ -2266,6 +2303,9 @@ impl Projection {
                     if !process.is_running() {
                         process.start()?;
                     } else if entry.last_signature.as_deref() != Some(rendered.signature.as_str()) {
+                        // The signature includes the auth map. A removed or
+                        // blackholed user changes it; restarting the shared
+                        // group process cuts off existing QUIC sessions.
                         process.restart()?;
                     }
                 }
@@ -2281,6 +2321,169 @@ impl Projection {
         }
         self.hysteria2_groups = next;
         Ok(())
+    }
+
+    /// Native SOCKS5/HTTP/mixed listeners, one per egress group.
+    fn refresh_proxy(&mut self) -> Result<()> {
+        if !self.kinds.contains(&DataPlaneKind::Proxy) {
+            self.stop_proxy();
+            return Ok(());
+        }
+        if !self.apply {
+            self.stop_proxy();
+            return Ok(());
+        }
+        let Some(set) = self.inbounds.as_ref() else {
+            self.stop_proxy();
+            return Ok(());
+        };
+        let inbounds: Vec<_> = set
+            .inbounds
+            .iter()
+            .filter(|inbound| {
+                inbound.enabled && matches!(inbound.protocol.as_str(), "socks" | "http" | "mixed")
+            })
+            .cloned()
+            .collect();
+        let mut next = BTreeMap::new();
+        for inbound in inbounds {
+            let protocol = match inbound.protocol.as_str() {
+                "socks" => crate::proxy::ProxyProtocol::Socks,
+                "http" => crate::proxy::ProxyProtocol::Http,
+                "mixed" => crate::proxy::ProxyProtocol::Mixed,
+                _ => continue,
+            };
+            let settings: serde_json::Value =
+                serde_json::from_str(&inbound.settings).unwrap_or_default();
+            let listen = settings
+                .get("listen")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|listen| !listen.is_empty())
+                .unwrap_or("127.0.0.1")
+                .to_owned();
+            let auth = crate::proxy::AuthMode::parse(
+                settings.get("auth").and_then(serde_json::Value::as_str),
+            );
+            let udp = settings
+                .get("udp")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(true);
+            let groups: Vec<_> = self
+                .groups
+                .iter()
+                .filter(|group| group.inbound_id == inbound.id)
+                .cloned()
+                .collect();
+            for group in groups {
+                // Auth users are scoped to the group they route through. A
+                // blackholed subscription is removed from the auth map, just
+                // like the tunnel and Shadowsocks/Hysteria 2 renderers.
+                let mut users = BTreeMap::new();
+                if auth == crate::proxy::AuthMode::UserPass {
+                    for user in inbound.users.iter().filter(|user| user.enabled) {
+                        let route = self
+                            .routes
+                            .iter()
+                            .find(|route| {
+                                route.subscription_id == user.subscription_id
+                                    && route.inbound_id.as_deref() == Some(inbound.id.as_str())
+                            })
+                            .or_else(|| {
+                                self.routes.iter().find(|route| {
+                                    route.subscription_id == user.subscription_id
+                                        && route.inbound_id.is_none()
+                                })
+                            });
+                        if !route.is_some_and(|route| {
+                            !route.blackhole && route.outbound_id == group.outbound_id
+                        }) {
+                            continue;
+                        }
+                        let credentials: serde_json::Value =
+                            serde_json::from_str(&user.credentials).unwrap_or_default();
+                        let username = credentials
+                            .get("username")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or_default();
+                        let password = credentials
+                            .get("password")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or_default();
+                        if !username.is_empty() && !password.is_empty() {
+                            users.insert(
+                                username.to_owned(),
+                                (password.to_owned(), user.subscription_id),
+                            );
+                        }
+                    }
+                    if users.is_empty() {
+                        continue;
+                    }
+                }
+                let subscriptions: BTreeSet<u64> = users
+                    .values()
+                    .map(|(_, subscription)| *subscription)
+                    .collect();
+                let config = crate::proxy::ProxySettings {
+                    protocol,
+                    listen: listen.clone(),
+                    port: group.port,
+                    auth,
+                    udp,
+                    fwmark: u32::try_from(group.fwmark).unwrap_or(0),
+                    users: Arc::new(Mutex::new(users.clone())),
+                    sessions: crate::proxy::SessionRegistry::default(),
+                    usage: self.proxy_usage.clone(),
+                };
+                let listener_signature = config.listener_signature();
+                let users_signature = config.users_signature();
+                let key = format!("{}\u{0}{}", inbound.id, group.outbound_id);
+                if let Some(mut existing) = self.proxy_groups.remove(&key) {
+                    if existing.listener_signature == listener_signature {
+                        if existing.users_signature != users_signature
+                            && let Some(handle) = existing.handle.as_ref()
+                        {
+                            // Update auth in place and terminate sessions for
+                            // users that are no longer allowed on this group.
+                            handle.set_users(users.clone());
+                            handle.retain_subscriptions(&subscriptions);
+                            existing.users_signature = users_signature;
+                        }
+                        next.insert(key, existing);
+                        continue;
+                    }
+                    if let Some(handle) = existing.handle {
+                        handle.stop();
+                    }
+                }
+                let handle = crate::proxy::spawn(config)?;
+                next.insert(
+                    key,
+                    ProxyGroup {
+                        listener_signature,
+                        users_signature,
+                        handle: Some(handle),
+                    },
+                );
+            }
+        }
+        self.stop_proxy();
+        self.proxy_groups = next;
+        Ok(())
+    }
+
+    fn stop_proxy(&mut self) {
+        for (_, group) in std::mem::take(&mut self.proxy_groups) {
+            if let Some(handle) = group.handle {
+                handle.stop();
+            }
+        }
+    }
+
+    /// Shared per-subscription bytes counted by the native proxy listeners.
+    pub fn proxy_usage(&self) -> crate::shadowsocks_stats::SharedUsage {
+        self.proxy_usage.clone()
     }
 
     fn stop_hysteria2(&mut self) -> Result<()> {

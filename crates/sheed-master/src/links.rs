@@ -205,6 +205,93 @@ fn cert_pin_sha256(settings: &Value) -> Option<String> {
     Some(hex::encode(Sha256::digest(der)))
 }
 
+/// Build a `socks5://` link for one subscription on one inbound.
+pub fn socks_link_with_group(
+    inbound: &InboundRecord,
+    subscription_id: u64,
+    host: &str,
+    remark: &str,
+    group: Option<GroupEndpoint<'_>>,
+) -> Option<String> {
+    proxy_link(
+        inbound,
+        subscription_id,
+        host,
+        remark,
+        group,
+        "socks5",
+        &["socks", "mixed"],
+    )
+}
+
+/// Build an `http://` proxy link for one subscription on one inbound.
+pub fn http_link_with_group(
+    inbound: &InboundRecord,
+    subscription_id: u64,
+    host: &str,
+    remark: &str,
+    group: Option<GroupEndpoint<'_>>,
+) -> Option<String> {
+    proxy_link(
+        inbound,
+        subscription_id,
+        host,
+        remark,
+        group,
+        "http",
+        &["http", "mixed"],
+    )
+}
+
+fn proxy_link(
+    inbound: &InboundRecord,
+    subscription_id: u64,
+    host: &str,
+    remark: &str,
+    group: Option<GroupEndpoint<'_>>,
+    scheme: &str,
+    protocols: &[&str],
+) -> Option<String> {
+    if !inbound.enabled || !protocols.contains(&inbound.protocol.as_str()) {
+        return None;
+    }
+    let host = host.trim();
+    if host.is_empty() {
+        return None;
+    }
+    let port = match group {
+        Some(group) => u64::from(group.port),
+        None => inbound.settings.get("port")?.as_u64()?,
+    };
+    if !(1..=u16::MAX as u64).contains(&port) {
+        return None;
+    }
+    let auth = inbound
+        .settings
+        .get("auth")
+        .and_then(Value::as_str)
+        .unwrap_or("none");
+    let mut userinfo = String::new();
+    if auth == "userpass" {
+        let user = inbound
+            .users
+            .iter()
+            .find(|user| user.subscription_id == subscription_id && user.enabled)?;
+        let username = user.credentials.get("username")?.as_str()?.trim();
+        let password = user.credentials.get("password")?.as_str()?.trim();
+        if username.is_empty() || password.is_empty() {
+            return None;
+        }
+        userinfo = format!("{}:{}@", percent_encode(username), percent_encode(password));
+    }
+    let mut link = format!("{scheme}://{userinfo}{}:{port}", format_host(host));
+    if !remark.trim().is_empty() {
+        link.push('#');
+        link.push_str(&percent_encode(remark.trim()));
+    }
+    Some(link)
+}
+
 /// Build a `hysteria2://` link for one subscription on one inbound.
 pub fn hysteria2_link(
     inbound: &InboundRecord,
@@ -580,6 +667,49 @@ mod tests {
         assert!(link.contains("obfs=salamander"), "{link}");
         assert!(link.contains("obfs-password=obfs-pass"), "{link}");
         assert!(link.ends_with("#HY2"), "{link}");
+    }
+
+    #[test]
+    fn proxy_links_use_the_group_port_and_optional_auth() {
+        let mut record = InboundRecord {
+            id: "proxy-1".into(),
+            name: "Proxy".into(),
+            protocol: "mixed".into(),
+            settings: json!({ "port": 1080, "auth": "none" }),
+            enabled: true,
+            generation: 1,
+            nodes: vec![],
+            users: vec![InboundUserRecord {
+                subscription_id: 7,
+                credentials: json!({ "username": "alice", "password": "secret" }),
+                enabled: true,
+            }],
+            created_at: 0,
+            updated_at: 0,
+        };
+        let group = GroupEndpoint {
+            port: 2080,
+            address: None,
+        };
+        assert_eq!(
+            socks_link_with_group(&record, 7, "host.example", "Proxy", Some(group)).as_deref(),
+            Some("socks5://host.example:2080#Proxy")
+        );
+        assert_eq!(
+            http_link_with_group(&record, 7, "host.example", "Proxy", Some(group)).as_deref(),
+            Some("http://host.example:2080#Proxy")
+        );
+
+        record.settings = json!({ "port": 1080, "auth": "userpass" });
+        assert_eq!(
+            socks_link_with_group(&record, 7, "host.example", "Proxy", Some(group)).as_deref(),
+            Some("socks5://alice:secret@host.example:2080#Proxy")
+        );
+        assert_eq!(
+            http_link_with_group(&record, 7, "host.example", "Proxy", Some(group)).as_deref(),
+            Some("http://alice:secret@host.example:2080#Proxy")
+        );
+        assert!(socks_link_with_group(&record, 8, "host.example", "Proxy", Some(group)).is_none());
     }
 
     #[test]

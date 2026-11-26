@@ -78,6 +78,7 @@ fn core_binary(kind: DataPlaneKind, instance: &NodeInstance) -> &str {
         DataPlaneKind::Mtproto => &data_plane.halfmt_binary,
         DataPlaneKind::Shadowsocks => &data_plane.shadowsocks_binary,
         DataPlaneKind::Hysteria2 => &data_plane.hysteria2_binary,
+        DataPlaneKind::Proxy => "sheed-node",
     }
 }
 

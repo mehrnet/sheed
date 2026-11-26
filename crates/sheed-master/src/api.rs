@@ -1244,6 +1244,9 @@ struct GrantQuery {
     /// Optional node id for a single-endpoint profile.
     #[serde(default)]
     node: Option<String>,
+    /// Optional proxy scheme (`socks` or `http`) for a mixed listener.
+    #[serde(default)]
+    scheme: Option<String>,
 }
 
 /// Group a package's reachable inbounds/nodes by their exit outbound and then
@@ -1278,7 +1281,7 @@ fn build_profiles(
         let format = match protocol {
             "openvpn" => "openvpn",
             "wireguard" | "amneziawg" => "wireguard",
-            "shadowsocks" | "hysteria2" => "link",
+            "shadowsocks" | "hysteria2" | "socks" | "http" | "mixed" => "link",
             _ => continue,
         };
         let route = routes
@@ -1375,19 +1378,29 @@ fn build_profiles(
             let Some(options) = endpoint.get_mut("options").and_then(Value::as_array_mut) else {
                 continue;
             };
-            let url = format!(
-                "{base_path}?format={format}&subscription={channel_id}&inbound={inbound_id}&node={node_id}"
-            );
-            if options.iter().any(|option| {
-                option.get("protocol").and_then(Value::as_str) == Some(protocol)
-                    && option.get("url").and_then(Value::as_str) == Some(url.as_str())
-            }) {
-                continue;
+            let variants: &[(&str, Option<&str>)] = match protocol {
+                "mixed" => &[("socks", Some("socks")), ("http", Some("http"))],
+                _ => &[(protocol, None)],
+            };
+            for (option_protocol, scheme) in variants {
+                let mut url = format!(
+                    "{base_path}?format={format}&subscription={channel_id}&inbound={inbound_id}&node={node_id}"
+                );
+                if let Some(scheme) = scheme {
+                    url.push_str("&scheme=");
+                    url.push_str(scheme);
+                }
+                if options.iter().any(|option| {
+                    option.get("protocol").and_then(Value::as_str) == Some(*option_protocol)
+                        && option.get("url").and_then(Value::as_str) == Some(url.as_str())
+                }) {
+                    continue;
+                }
+                options.push(serde_json::json!({
+                    "protocol": option_protocol,
+                    "url": url,
+                }));
             }
-            options.push(serde_json::json!({
-                "protocol": protocol,
-                "url": url,
-            }));
         }
     }
     profile_map
@@ -1775,7 +1788,12 @@ async fn subscription_grant(
                 query.node.as_deref(),
             )
             .await?;
-            let Some(link) = links.into_iter().next() else {
+            let link = match query.scheme.as_deref() {
+                Some("socks") => links.into_iter().find(|link| link.starts_with("socks5://")),
+                Some("http") => links.into_iter().find(|link| link.starts_with("http://")),
+                _ => links.into_iter().next(),
+            };
+            let Some(link) = link else {
                 return Err(ApiFailure::not_found("no share link for this inbound"));
             };
             return Ok((
@@ -1816,9 +1834,7 @@ async fn subscription_grant(
                 );
             }
             if links.is_empty() {
-                return Err(ApiFailure::not_found(
-                    "this grant has no shareable WireGuard or Shadowsocks inbound",
-                ));
+                return Err(ApiFailure::not_found("this grant has no shareable inbound"));
             }
             return Ok((
                 [
@@ -2354,6 +2370,24 @@ async fn subscription_links(
                 links.push(link);
             }
             if let Some(link) = crate::links::hysteria2_link_with_group(
+                inbound,
+                access.subscription_id,
+                &address,
+                &remark,
+                endpoint,
+            ) {
+                links.push(link);
+            }
+            if let Some(link) = crate::links::socks_link_with_group(
+                inbound,
+                access.subscription_id,
+                &address,
+                &remark,
+                endpoint,
+            ) {
+                links.push(link);
+            }
+            if let Some(link) = crate::links::http_link_with_group(
                 inbound,
                 access.subscription_id,
                 &address,

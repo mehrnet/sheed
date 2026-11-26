@@ -141,6 +141,13 @@ impl NodeExecutor {
             .map(crate::data_plane::Projection::tunnel_usage)
     }
 
+    /// Shared per-subscription usage from the native SOCKS5/HTTP listeners.
+    pub fn proxy_usage(&self) -> Option<crate::shadowsocks_stats::SharedUsage> {
+        self.projection
+            .as_ref()
+            .map(crate::data_plane::Projection::proxy_usage)
+    }
+
     /// Duration of the last apply and the number of blackholed routes.
     pub fn last_apply(&self) -> (u32, u32) {
         (self.last_apply_ms, self.last_blackholed)
