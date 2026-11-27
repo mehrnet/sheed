@@ -11,8 +11,8 @@ fn nid(n: u128) -> sheed_id::Id {
 use sheed_billing::{Amount, BillingError, GB, Package, Subscription};
 use sheed_store::{
     InboundInput, InboundUserInput, JournalAppend, ListenerGroupInput, MetricRollupRow,
-    NotificationCursor, NotificationFilter, NotificationInput, OutboundInput, PackageInput,
-    PgStore, RedeemOutcome, RedeemTarget, ReportApply, ReportUpdate, RequestContext,
+    NODE_SYNC_CHANNEL, NotificationCursor, NotificationFilter, NotificationInput, OutboundInput,
+    PackageInput, PgStore, RedeemOutcome, RedeemTarget, ReportApply, ReportUpdate, RequestContext,
     SUBSCRIPTION_CHANNEL, StoreError, with_request_context,
 };
 
@@ -350,6 +350,32 @@ async fn changes_emit_cross_process_notifications(pool: sqlx::PgPool) {
         .unwrap();
     assert_eq!(notification.channel(), SUBSCRIPTION_CHANNEL);
     assert_eq!(notification.payload(), "1:1");
+
+    store
+        .upsert_node(nid(5), "token", [5u8; 32], NOW)
+        .await
+        .unwrap();
+    store
+        .upsert_inbound(
+            InboundInput {
+                id: None,
+                name: "wg-main".into(),
+                protocol: "wireguard".into(),
+                settings: serde_json::json!({"interface": {"private_key": "key"}}),
+                enabled: true,
+                nodes: vec![nid(5).to_string()],
+                users: vec![],
+            },
+            NOW,
+        )
+        .await
+        .unwrap();
+    let notification = tokio::time::timeout(Duration::from_secs(2), listener.recv())
+        .await
+        .expect("node sync notification timed out")
+        .unwrap();
+    assert_eq!(notification.channel(), NODE_SYNC_CHANNEL);
+    assert_eq!(notification.payload(), nid(5).to_string());
 }
 
 #[sqlx::test]

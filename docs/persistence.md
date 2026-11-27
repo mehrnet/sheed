@@ -280,7 +280,9 @@ A report or tick committed by blue must reach nodes connected to green. The
 store emits `pg_notify` in the same transaction:
 
 * `sheed_subscription` — payload `<subscription_id>:<control_version>`;
-* `sheed_assignments` — payload `<node_id>`.
+* `sheed_assignments` — payload `<node_id>`;
+* `sheed_node_sync` — payload `<node_id>`; used for inbound, package,
+  grant, and route changes that affect a node's rendered policy.
 
 Every master process runs a `PgListener` and feeds events into its actor:
 

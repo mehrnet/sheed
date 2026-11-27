@@ -631,7 +631,7 @@ impl PgStore {
     pub async fn listener(&self) -> Result<PgListener, StoreError> {
         let mut listener = PgListener::connect_with(&self.pool).await?;
         listener
-            .listen_all([SUBSCRIPTION_CHANNEL, ASSIGNMENTS_CHANNEL])
+            .listen_all([SUBSCRIPTION_CHANNEL, ASSIGNMENTS_CHANNEL, NODE_SYNC_CHANNEL])
             .await?;
         Ok(listener)
     }
