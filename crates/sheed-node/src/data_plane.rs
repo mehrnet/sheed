@@ -2323,6 +2323,18 @@ impl Projection {
         Ok(())
     }
 
+    /// Authenticated proxy sessions get a private mark derived from their
+    /// subscription route. Fall back to the shared group mark only when the route
+    /// mark is unusable.
+    fn proxy_session_mark(
+        route: &sheed_control::PolicyRoute,
+        group: &sheed_control::ListenerGroup,
+    ) -> u32 {
+        crate::kernel::proxy_mark(route.fwmark)
+            .and_then(|mark| u32::try_from(mark).ok())
+            .unwrap_or_else(|| u32::try_from(group.fwmark).unwrap_or(0))
+    }
+
     /// Native SOCKS5/HTTP/mixed listeners, one per egress group.
     fn refresh_proxy(&mut self) -> Result<()> {
         if !self.kinds.contains(&DataPlaneKind::Proxy) {
@@ -2395,11 +2407,11 @@ impl Projection {
                                         && route.inbound_id.is_none()
                                 })
                             });
-                        if !route.is_some_and(|route| {
+                        let Some(route) = route.filter(|route| {
                             !route.blackhole && route.outbound_id == group.outbound_id
-                        }) {
+                        }) else {
                             continue;
-                        }
+                        };
                         let credentials: serde_json::Value =
                             serde_json::from_str(&user.credentials).unwrap_or_default();
                         let username = credentials
@@ -2411,9 +2423,19 @@ impl Projection {
                             .and_then(serde_json::Value::as_str)
                             .unwrap_or_default();
                         if !username.is_empty() && !password.is_empty() {
+                            // Authenticated sessions use a private mark
+                            // derived from the subscription route. The group
+                            // mark remains the fallback for anonymous
+                            // listeners and invalid route marks.
+                            let fwmark = Self::proxy_session_mark(route, &group);
                             users.insert(
                                 username.to_owned(),
-                                (password.to_owned(), user.subscription_id),
+                                crate::proxy::ProxyUser {
+                                    username: username.to_owned(),
+                                    password: password.to_owned(),
+                                    subscription_id: user.subscription_id,
+                                    fwmark,
+                                },
                             );
                         }
                     }
@@ -2421,10 +2443,8 @@ impl Projection {
                         continue;
                     }
                 }
-                let subscriptions: BTreeSet<u64> = users
-                    .values()
-                    .map(|(_, subscription)| *subscription)
-                    .collect();
+                let subscriptions: BTreeSet<u64> =
+                    users.values().map(|user| user.subscription_id).collect();
                 let config = crate::proxy::ProxySettings {
                     protocol,
                     listen: listen.clone(),
@@ -6893,5 +6913,33 @@ CLIENT_LIST,bob,5.6.7.8:1,10.8.0.3,300,400,now,2\n",
         set.inbounds[0].users[0].credentials = "{}".into();
         let error = projection.apply_inbounds(&set).unwrap_err();
         assert!(error.to_string().contains("credentials"));
+    }
+
+    #[test]
+    fn proxy_session_marks_derive_from_the_subscription_route() {
+        let route = sheed_control::PolicyRoute {
+            subscription_id: 1,
+            fwmark: 1_000_000,
+            inbound_id: Some("proxy-1".into()),
+            outbound_id: "direct".into(),
+            blackhole: false,
+        };
+        let group = sheed_control::ListenerGroup {
+            inbound_id: "proxy-1".into(),
+            outbound_id: "direct".into(),
+            port: 1080,
+            address: String::new(),
+            fwmark: 10_000_000 + 1080,
+        };
+        assert_eq!(
+            Projection::proxy_session_mark(&route, &group),
+            u32::try_from(crate::kernel::proxy_mark(1_000_000).unwrap()).unwrap()
+        );
+        let mut unmarked = route;
+        unmarked.fwmark = 0;
+        assert_eq!(
+            Projection::proxy_session_mark(&unmarked, &group),
+            u32::try_from(group.fwmark).unwrap()
+        );
     }
 }

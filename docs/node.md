@@ -594,11 +594,22 @@ clients need no credentials. The inbound still uses the normal subscription
 route/package model to allocate its egress group, so a subscription and route
 (even with no client authentication) determine the outbound.
 
-One listener is started per `(inbound, outbound)` group. Outbound TCP and UDP
-sockets carry the group fwmark, so they follow the same kernel outbound tables
-as Shadowsocks and the tunnel protocols. SOCKS5 supports `CONNECT` and `UDP
+One listener is started per `(inbound, outbound)` group. With `auth =
+"userpass"`, every authenticated session's outbound TCP and UDP sockets carry
+a private mark derived from that subscription's route mark
+(`0x40000000 + route mark`). The node installs a kernel rule for each private
+mark, pointing at the same outbound table (or blackhole) as the route. This
+lets a quota or policy update blackhole one subscription's proxy traffic
+immediately, before the session registry closes the socket. `auth = "none"`
+uses the shared group fwmark, because there is no user identity.
+
+Credentials are updated in place. Removing or changing a credential, or
+changing a user's mark, terminates that subscription's existing sessions so
+they cannot keep using a stale route. SOCKS5 supports `CONNECT` and `UDP
 ASSOCIATE`; HTTP supports `CONNECT` and plain HTTP forwarding. Per-user bytes
 are counted when `auth = "userpass"` and fed into the same billing meter.
+Proxy usage is taken from the listener's own counters, so the private proxy
+marks are not added to the kernel meter a second time.
 
 ### Outbounds and kernel routing
 
@@ -655,7 +666,9 @@ the policy.
 When `kernel_routing = true`, the node executor reconciles:
 
 * one routing table per kernel outbound (`1001`, `1002`, …);
-* one `ip rule` per route mark: `fwmark <mark> lookup <table>`;
+* one `ip rule` per subscription route mark: `fwmark <mark> lookup <table>`;
+* private marks for authenticated SOCKS5/HTTP sessions:
+  `fwmark 0x40000000+<route mark> lookup <table>`;
 * a reserved blackhole table (`1000`) for quota/secret failures;
 * an nftables source-IP map (`inet sheed source_marks`) for tunnel protocols.
 

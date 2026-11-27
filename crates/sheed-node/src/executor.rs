@@ -23,7 +23,7 @@ use crate::config::NodeInstance;
 use crate::data_plane::{DesiredState, Projection, write_atomic};
 use crate::kernel::{
     KernelAccounting, KernelDesired, KernelRouter, MarkRoute, OUTBOUND_TABLE_BASE, OutboundLink,
-    RouteTarget, SourceMark, TunnelDevice,
+    RouteTarget, SourceMark, TunnelDevice, is_proxy_mark, proxy_mark,
 };
 use crate::metrics::{MetricSample, MetricsStore};
 use crate::shaper::{KernelShaper, ShapeSpec, ShapeStats};
@@ -221,7 +221,15 @@ impl NodeExecutor {
                 .apply(&desired)
                 .context("applying kernel routing policy")?;
             self.last_desired = Some(desired.clone());
-            let marks: BTreeSet<u64> = desired.routes.iter().map(|route| route.fwmark).collect();
+            let marks: BTreeSet<u64> = desired
+                .routes
+                .iter()
+                .map(|route| route.fwmark)
+                // Authenticated proxy usage comes from the listener's own
+                // counters. A kernel counter for the proxy mark would be
+                // added to the composite meter a second time.
+                .filter(|mark| !is_proxy_mark(*mark))
+                .collect();
             if let Some(accounting) = &mut self.accounting {
                 accounting
                     .apply(&marks)
@@ -743,6 +751,50 @@ pub fn kernel_desired(policy: &NodePolicy) -> Result<KernelDesired> {
         }
     }
 
+    // Authenticated native proxy sessions carry a private mark derived from
+    // the subscription route mark. Install it even for blackholed routes so
+    // in-flight sockets are dropped before their session is closed.
+    let proxy_inbounds: BTreeSet<&str> = policy
+        .inbounds
+        .iter()
+        .filter(|inbound| matches!(inbound.protocol.as_str(), "socks" | "http" | "mixed"))
+        .map(|inbound| inbound.id.as_str())
+        .collect();
+    for route in &policy.routes {
+        let Some(inbound_id) = route.inbound_id.as_deref() else {
+            continue;
+        };
+        if !proxy_inbounds.contains(inbound_id) {
+            continue;
+        }
+        let Some(mark) = proxy_mark(route.fwmark) else {
+            continue;
+        };
+        let target = if route.blackhole {
+            RouteTarget::Blackhole
+        } else {
+            targets
+                .get(&route.outbound_id)
+                .copied()
+                .unwrap_or(RouteTarget::Blackhole)
+        };
+        match mark_targets.get(&mark) {
+            Some(existing) if existing != &target => bail!(
+                "proxy mark {mark} has conflicting targets {:?} and {:?}",
+                existing,
+                target
+            ),
+            Some(_) => {}
+            None => {
+                mark_targets.insert(mark, target);
+                routes.push(MarkRoute {
+                    fwmark: mark,
+                    target,
+                });
+            }
+        }
+    }
+
     // Process-global cores (Shadowsocks) mark their outbound sockets with a
     // group fwmark instead of per-subscription marks.
     for group in &policy.groups {
@@ -1189,6 +1241,66 @@ mod tests {
             desired.routes.iter().any(|route| {
                 route.fwmark == 1_000_000 && route.target == RouteTarget::Blackhole
             })
+        );
+    }
+
+    #[test]
+    fn proxy_routes_gain_a_private_subscription_mark() {
+        let mut next = policy();
+        next.inbounds.push(InboundSpec {
+            id: "proxy-1".into(),
+            name: "proxy".into(),
+            protocol: "socks".into(),
+            enabled: true,
+            settings: json!({"listen": "0.0.0.0", "port": 1080}).to_string(),
+            users: vec![InboundUser {
+                subscription_id: 42,
+                enabled: true,
+                credentials: json!({"username": "alice", "password": "secret"}).to_string(),
+            }],
+        });
+        next.routes.push(PolicyRoute {
+            subscription_id: 42,
+            fwmark: 1_000_000,
+            inbound_id: Some("proxy-1".into()),
+            outbound_id: "wg-eu".into(),
+            blackhole: false,
+        });
+        let desired = kernel_desired(&next).unwrap();
+        let mark = proxy_mark(1_000_000).unwrap();
+        assert_eq!(mark, crate::kernel::PROXY_MARK_BASE + 1_000_000);
+        assert!(is_proxy_mark(mark));
+        assert!(desired.routes.iter().any(|route| {
+            route.fwmark == mark && route.target == RouteTarget::Table(OUTBOUND_TABLE_BASE)
+        }));
+        assert!(!desired.sources.iter().any(|source| source.fwmark == mark));
+    }
+
+    #[test]
+    fn blackholed_proxy_routes_blackhole_the_private_mark() {
+        let mut next = policy();
+        next.inbounds.push(InboundSpec {
+            id: "proxy-1".into(),
+            name: "proxy".into(),
+            protocol: "mixed".into(),
+            enabled: true,
+            settings: "{}".into(),
+            users: Vec::new(),
+        });
+        next.routes.push(PolicyRoute {
+            subscription_id: 42,
+            fwmark: 4_000_000,
+            inbound_id: Some("proxy-1".into()),
+            outbound_id: "wg-eu".into(),
+            blackhole: true,
+        });
+        let desired = kernel_desired(&next).unwrap();
+        let mark = proxy_mark(4_000_000).unwrap();
+        assert!(
+            desired
+                .routes
+                .iter()
+                .any(|route| route.fwmark == mark && route.target == RouteTarget::Blackhole)
         );
     }
 

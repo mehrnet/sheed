@@ -50,6 +50,16 @@ impl AuthMode {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProxyUser {
+    pub username: String,
+    pub password: String,
+    pub subscription_id: u64,
+    /// Private mark for this subscription's proxy sessions. Zero falls back to
+    /// the listener's shared group mark.
+    pub fwmark: u32,
+}
+
 #[derive(Clone)]
 pub struct ProxySettings {
     pub protocol: ProxyProtocol,
@@ -58,8 +68,8 @@ pub struct ProxySettings {
     pub auth: AuthMode,
     pub udp: bool,
     pub fwmark: u32,
-    /// Username -> (password, subscription id).
-    pub users: Arc<Mutex<BTreeMap<String, (String, u64)>>>,
+    /// Username -> authenticated subscription and its private session mark.
+    pub users: Arc<Mutex<BTreeMap<String, ProxyUser>>>,
     pub sessions: SessionRegistry,
     pub usage: SharedUsage,
 }
@@ -78,9 +88,24 @@ impl ProxySettings {
         let users = self.users.lock().expect("proxy users lock");
         users
             .iter()
-            .map(|(name, (password, subscription))| format!("{name}:{password}:{subscription}"))
+            .map(|(name, user)| {
+                format!(
+                    "{name}:{}:{}:{}",
+                    user.password, user.subscription_id, user.fwmark
+                )
+            })
             .collect::<Vec<_>>()
             .join(",")
+    }
+
+    /// True while the authenticated user is still present unchanged. Used
+    /// after session registration to close the auth/update race.
+    fn user_current(&self, user: &ProxyUser) -> bool {
+        self.users
+            .lock()
+            .ok()
+            .and_then(|users| users.get(&user.username).cloned())
+            .is_some_and(|current| current == *user)
     }
 }
 
@@ -135,9 +160,11 @@ impl SessionRegistry {
             inner.sessions.remove(&subscription)
         };
         if let Some(sessions) = sessions {
+            let count = sessions.len();
             for (_, sender) in sessions {
                 let _ = sender.send(true);
             }
+            eprintln!("proxy cutoff: subscription {subscription}, {count} session(s)");
         }
     }
 
@@ -199,7 +226,7 @@ impl Kill {
 pub struct ProxyHandle {
     shutdown: watch::Sender<bool>,
     task: tokio::task::JoinHandle<()>,
-    users: Arc<Mutex<BTreeMap<String, (String, u64)>>>,
+    users: Arc<Mutex<BTreeMap<String, ProxyUser>>>,
     sessions: SessionRegistry,
 }
 
@@ -210,9 +237,35 @@ impl ProxyHandle {
         self.task.abort();
     }
 
-    /// Replace the auth map without dropping healthy sessions.
-    pub fn set_users(&self, users: BTreeMap<String, (String, u64)>) {
-        *self.users.lock().expect("proxy users lock") = users;
+    /// Replace the auth map without dropping healthy sessions. Removed
+    /// credentials and mark changes terminate that subscription's sessions so
+    /// they cannot keep using a stale kernel route.
+    pub fn set_users(&self, users: BTreeMap<String, ProxyUser>) {
+        let mut slot = self.users.lock().expect("proxy users lock");
+        let mut revoked = BTreeSet::new();
+        for (name, old) in slot.iter() {
+            match users.get(name) {
+                Some(new)
+                    if new.password == old.password
+                        && new.subscription_id == old.subscription_id
+                        && new.fwmark == old.fwmark => {}
+                Some(new) => {
+                    revoked.insert(old.subscription_id);
+                    revoked.insert(new.subscription_id);
+                }
+                None => {
+                    revoked.insert(old.subscription_id);
+                }
+            }
+        }
+        *slot = users;
+        drop(slot);
+        if !revoked.is_empty() {
+            eprintln!("proxy auth: revoking subscriptions {revoked:?}");
+        }
+        for subscription in revoked {
+            self.sessions.kick(subscription);
+        }
     }
 
     /// Kill sessions for subscriptions that are no longer allowed on this
@@ -320,14 +373,22 @@ async fn handle_client(
     }
 }
 
-fn authenticate(settings: &ProxySettings, username: &str, password: &str) -> Option<u64> {
+fn authenticate(settings: &ProxySettings, username: &str, password: &str) -> Option<ProxyUser> {
     settings
         .users
         .lock()
         .ok()?
         .get(username)
-        .filter(|(expected, _)| expected == password)
-        .map(|(_, subscription)| *subscription)
+        .filter(|user| user.password == password)
+        .cloned()
+}
+
+/// Per-user mark when the session is authenticated, otherwise the group mark
+/// used by anonymous listeners.
+fn session_mark(settings: &ProxySettings, user: Option<&ProxyUser>) -> u32 {
+    user.map(|user| user.fwmark)
+        .filter(|mark| *mark != 0)
+        .unwrap_or(settings.fwmark)
 }
 
 fn record(settings: &ProxySettings, subscription: Option<u64>, bytes: u64) {
@@ -443,7 +504,7 @@ async fn socks5(
     };
     stream.write_all(&[0x05, method]).await?;
 
-    let subscription = if method == 0x02 {
+    let user = if method == 0x02 {
         let mut version = [0u8; 2];
         stream.read_exact(&mut version).await?;
         if version[0] != 0x01 {
@@ -458,9 +519,9 @@ async fn socks5(
         let username = String::from_utf8_lossy(&username).into_owned();
         let password = String::from_utf8_lossy(&password).into_owned();
         match authenticate(&settings, &username, &password) {
-            Some(subscription) => {
+            Some(user) => {
                 stream.write_all(&[0x01, 0x00]).await?;
-                Some(subscription)
+                Some(user)
             }
             None => {
                 stream.write_all(&[0x01, 0x01]).await?;
@@ -470,7 +531,16 @@ async fn socks5(
     } else {
         None
     };
-    let session_guard = subscription.map(|subscription| settings.sessions.register(subscription));
+    let session_guard = user
+        .as_ref()
+        .map(|user| settings.sessions.register(user.subscription_id));
+    if let Some(user) = &user
+        && !settings.user_current(user)
+    {
+        bail!("proxy credentials changed during authentication");
+    }
+    let subscription = user.as_ref().map(|user| user.subscription_id);
+    let mark = session_mark(&settings, user.as_ref());
     let mut kill = match &session_guard {
         Some(guard) => Kill::new(guard.receiver.clone()),
         None => Kill::new(listener_shutdown),
@@ -486,7 +556,7 @@ async fn socks5(
 
     match command {
         0x01 => {
-            let mut outbound = connect_marked(target, settings.fwmark).await?;
+            let mut outbound = connect_marked(target, mark).await?;
             let bound = outbound.local_addr().unwrap_or(target);
             stream.write_all(&socks_reply(0x00, bound)).await?;
             let (to_target, to_client) = copy_until(&mut stream, &mut outbound, &mut kill).await?;
@@ -497,7 +567,7 @@ async fn socks5(
                 .local_addr()
                 .map(|address| address.ip())
                 .unwrap_or(peer.ip());
-            let udp = bind_udp_marked(local_ip, settings.fwmark)?;
+            let udp = bind_udp_marked(local_ip, mark)?;
             let relay = udp.local_addr()?;
             stream.write_all(&socks_reply(0x00, relay)).await?;
             udp_associate(stream, udp, peer, subscription, settings, kill).await?;
@@ -679,11 +749,11 @@ async fn http(
     }
     let method = request.method.unwrap_or_default().to_owned();
     let path = request.path.unwrap_or_default().to_owned();
-    let subscription = match settings.auth {
+    let user = match settings.auth {
         AuthMode::None => None,
         AuthMode::UserPass => match http_credentials(request.headers) {
             Some((username, password)) => match authenticate(&settings, &username, &password) {
-                Some(subscription) => Some(subscription),
+                Some(user) => Some(user),
                 None => {
                     write_407(&mut stream).await?;
                     return Ok(());
@@ -695,7 +765,16 @@ async fn http(
             }
         },
     };
-    let session_guard = subscription.map(|subscription| settings.sessions.register(subscription));
+    let session_guard = user
+        .as_ref()
+        .map(|user| settings.sessions.register(user.subscription_id));
+    if let Some(user) = &user
+        && !settings.user_current(user)
+    {
+        bail!("proxy credentials changed during authentication");
+    }
+    let subscription = user.as_ref().map(|user| user.subscription_id);
+    let mark = session_mark(&settings, user.as_ref());
     let mut kill = match &session_guard {
         Some(guard) => Kill::new(guard.receiver.clone()),
         None => Kill::new(listener_shutdown),
@@ -704,7 +783,7 @@ async fn http(
     if method.eq_ignore_ascii_case("CONNECT") {
         let target = parse_authority(&path, 443)?;
         let target = resolve_host(&target.0, target.1).await?;
-        let mut outbound = connect_marked(target, settings.fwmark).await?;
+        let mut outbound = connect_marked(target, mark).await?;
         stream
             .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
             .await?;
@@ -718,7 +797,7 @@ async fn http(
 
     let (target, host, origin_path) = http_target(&path, request.headers).await?;
     let outgoing = rewrite_http_request(&method, &origin_path, &host, request.headers, &header);
-    let mut outbound = connect_marked(target, settings.fwmark).await?;
+    let mut outbound = connect_marked(target, mark).await?;
     let content_length = content_length(request.headers);
     outbound.write_all(&outgoing).await?;
     if !body.is_empty() {
@@ -989,11 +1068,15 @@ mod tests {
     async fn socks5_userpass_requires_valid_credentials() {
         let target = echo_server().await;
         let config = settings(ProxyProtocol::Socks, AuthMode::UserPass);
-        config
-            .users
-            .lock()
-            .unwrap()
-            .insert("alice".into(), ("secret".into(), 7));
+        config.users.lock().unwrap().insert(
+            "alice".into(),
+            ProxyUser {
+                username: "alice".into(),
+                password: "secret".into(),
+                subscription_id: 7,
+                fwmark: 0,
+            },
+        );
         let (handle, port) = start(config).await;
 
         let mut bad = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
@@ -1041,11 +1124,15 @@ mod tests {
     async fn removing_a_subscription_kills_its_proxy_session() {
         let target = echo_server().await;
         let config = settings(ProxyProtocol::Socks, AuthMode::UserPass);
-        config
-            .users
-            .lock()
-            .unwrap()
-            .insert("alice".into(), ("secret".into(), 7));
+        config.users.lock().unwrap().insert(
+            "alice".into(),
+            ProxyUser {
+                username: "alice".into(),
+                password: "secret".into(),
+                subscription_id: 7,
+                fwmark: 0,
+            },
+        );
         let (handle, port) = start(config).await;
 
         let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
@@ -1079,6 +1166,107 @@ mod tests {
         assert_eq!(&echoed, b"live");
 
         handle.retain_subscriptions(&BTreeSet::new());
+        let result = tokio::time::timeout(Duration::from_secs(2), stream.read(&mut [0u8; 1])).await;
+        assert_eq!(result.unwrap().unwrap(), 0, "session should be closed");
+        handle.stop();
+    }
+
+    #[tokio::test]
+    async fn rotating_a_password_kills_the_existing_session() {
+        let target = echo_server().await;
+        let config = settings(ProxyProtocol::Socks, AuthMode::UserPass);
+        config.users.lock().unwrap().insert(
+            "alice".into(),
+            ProxyUser {
+                username: "alice".into(),
+                password: "secret".into(),
+                subscription_id: 7,
+                fwmark: 0,
+            },
+        );
+        let (handle, port) = start(config).await;
+
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        stream.write_all(&[5, 1, 2]).await.unwrap();
+        let mut reply = [0u8; 2];
+        stream.read_exact(&mut reply).await.unwrap();
+        stream
+            .write_all(&[
+                1, 5, b'a', b'l', b'i', b'c', b'e', 6, b's', b'e', b'c', b'r', b'e', b't',
+            ])
+            .await
+            .unwrap();
+        let mut auth = [0u8; 2];
+        stream.read_exact(&mut auth).await.unwrap();
+        assert_eq!(auth, [1, 0]);
+
+        let mut request = vec![5, 1, 0, 1];
+        match target {
+            SocketAddr::V4(address) => request.extend_from_slice(&address.ip().octets()),
+            SocketAddr::V6(_) => unreachable!(),
+        }
+        request.extend_from_slice(&target.port().to_be_bytes());
+        stream.write_all(&request).await.unwrap();
+        let mut head = [0u8; 10];
+        stream.read_exact(&mut head).await.unwrap();
+        assert_eq!(head[1], 0);
+
+        handle.set_users(BTreeMap::from([(
+            "alice".into(),
+            ProxyUser {
+                username: "alice".into(),
+                password: "new-secret".into(),
+                subscription_id: 7,
+                fwmark: 0,
+            },
+        )]));
+        let result = tokio::time::timeout(Duration::from_secs(2), stream.read(&mut [0u8; 1])).await;
+        assert_eq!(result.unwrap().unwrap(), 0, "session should be closed");
+        handle.stop();
+    }
+
+    #[tokio::test]
+    async fn rotating_a_password_kills_an_http_session() {
+        let target = echo_server().await;
+        let config = settings(ProxyProtocol::Http, AuthMode::UserPass);
+        config.users.lock().unwrap().insert(
+            "alice".into(),
+            ProxyUser {
+                username: "alice".into(),
+                password: "secret".into(),
+                subscription_id: 7,
+                fwmark: 0,
+            },
+        );
+        let (handle, port) = start(config).await;
+
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let credentials = BASE64.encode("alice:secret");
+        let request = format!(
+            "CONNECT {target} HTTP/1.1\r\nHost: {target}\r\nProxy-Authorization: Basic {credentials}\r\n\r\n"
+        );
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut response = Vec::new();
+        let mut byte = [0u8; 1];
+        while !response.ends_with(b"\r\n\r\n") {
+            stream.read_exact(&mut byte).await.unwrap();
+            response.push(byte[0]);
+        }
+        assert!(String::from_utf8_lossy(&response).contains("200"));
+        stream.write_all(b"live").await.unwrap();
+        let mut echoed = [0u8; 4];
+        stream.read_exact(&mut echoed).await.unwrap();
+        assert_eq!(&echoed, b"live");
+
+        handle.set_users(BTreeMap::from([(
+            "alice".into(),
+            ProxyUser {
+                username: "alice".into(),
+                password: "new-secret".into(),
+                subscription_id: 7,
+                fwmark: 0,
+            },
+        )]));
         let result = tokio::time::timeout(Duration::from_secs(2), stream.read(&mut [0u8; 1])).await;
         assert_eq!(result.unwrap().unwrap(), 0, "session should be closed");
         handle.stop();
@@ -1238,15 +1426,42 @@ mod tests {
         let mut config = settings(ProxyProtocol::Socks, AuthMode::UserPass);
         let listener = config.listener_signature();
         let users = config.users_signature();
-        config
-            .users
-            .lock()
-            .unwrap()
-            .insert("a".into(), ("b".into(), 1));
+        config.users.lock().unwrap().insert(
+            "a".into(),
+            ProxyUser {
+                username: "a".into(),
+                password: "b".into(),
+                subscription_id: 1,
+                fwmark: 0,
+            },
+        );
         assert_eq!(listener, config.listener_signature());
         assert_ne!(users, config.users_signature());
+        let before = config.users_signature();
+        config.users.lock().unwrap().get_mut("a").unwrap().fwmark = 0x4000_0000 + 1;
+        assert_ne!(before, config.users_signature());
         config.fwmark = 42;
         assert!(config.listener_signature().contains("42"));
+        let stored = config.users.lock().unwrap().get("a").unwrap().clone();
+        assert!(config.user_current(&stored));
+        config.users.lock().unwrap().get_mut("a").unwrap().password = "c".into();
+        assert!(!config.user_current(&stored));
+    }
+
+    #[test]
+    fn authenticated_sessions_prefer_the_subscription_mark() {
+        let mut config = settings(ProxyProtocol::Socks, AuthMode::UserPass);
+        config.fwmark = 77;
+        let user = ProxyUser {
+            username: "alice".into(),
+            password: "secret".into(),
+            subscription_id: 7,
+            fwmark: 0x4000_0000 + 1_000,
+        };
+        assert_eq!(session_mark(&config, Some(&user)), 0x4000_0000 + 1_000);
+        assert_eq!(session_mark(&config, None), 77);
+        let anonymous = ProxyUser { fwmark: 0, ..user };
+        assert_eq!(session_mark(&config, Some(&anonymous)), 77);
     }
 
     #[test]

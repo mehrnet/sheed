@@ -24,6 +24,26 @@ const NFT_TABLE: &str = "sheed";
 const NFT_CHAIN: &str = "prerouting";
 const NFT_MAP: &str = "source_marks";
 
+/// Marks used by authenticated native proxy sessions. The low bits hold the
+/// subscription's route mark so every proxy user gets a private mark in a
+/// reserved range. Proxy usage is metered by the proxy itself, not by the
+/// kernel counter for this mark.
+pub const PROXY_MARK_BASE: u64 = 0x4000_0000;
+
+/// Derive the mark for a native proxy session from its subscription route.
+pub fn proxy_mark(route_fwmark: u64) -> Option<u64> {
+    if route_fwmark == 0 {
+        return None;
+    }
+    let mark = PROXY_MARK_BASE.checked_add(route_fwmark)?;
+    (mark <= u32::MAX as u64).then_some(mark)
+}
+
+/// True when `mark` belongs to the reserved native-proxy range.
+pub fn is_proxy_mark(mark: u64) -> bool {
+    (PROXY_MARK_BASE..=u32::MAX as u64).contains(&mark)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RouteTarget {
     /// Use the host's main routing table; no managed rule is installed.
@@ -1123,6 +1143,16 @@ table inet sheed {
                 .any(|call| call.contains("comment \"sheed:1000000\"")),
             "{all:?}"
         );
+    }
+
+    #[test]
+    fn proxy_marks_are_derived_in_a_reserved_range() {
+        assert_eq!(proxy_mark(0), None);
+        let mark = proxy_mark(1_000_000).unwrap();
+        assert_eq!(mark, PROXY_MARK_BASE + 1_000_000);
+        assert!(is_proxy_mark(mark));
+        assert!(!is_proxy_mark(1_000_000));
+        assert_eq!(proxy_mark(u32::MAX as u64), None);
     }
 
     #[test]
