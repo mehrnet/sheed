@@ -86,19 +86,81 @@ struct Traffic {
 }
 
 async fn http_get(address: &str, path: &str, secret: Option<&str>) -> Result<Vec<u8>> {
+    http_request(address, "GET", path, secret, None).await
+}
+
+/// Ask Hysteria to close every active instance for the given auth IDs.
+pub fn spawn_kick(stats: String, secret: String, users: Vec<String>) {
+    if users.is_empty() {
+        return;
+    }
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    handle.spawn(async move {
+        if let Err(error) = kick(&stats, &secret, &users).await {
+            eprintln!("hysteria2 kick {stats}: {error:#}");
+        }
+    });
+}
+
+async fn kick(address: &str, secret: &str, users: &[String]) -> Result<()> {
+    let body = serde_json::to_vec(users).context("encoding Hysteria 2 kick request")?;
+    let mut last = None;
+    for attempt in 0..3u64 {
+        match http_request(
+            address,
+            "POST",
+            "/kick",
+            (!secret.is_empty()).then_some(secret),
+            Some(&body),
+        )
+        .await
+        {
+            Ok(_) => return Ok(()),
+            Err(error) => {
+                last = Some(error);
+                tokio::time::sleep(Duration::from_millis(200 * (attempt + 1))).await;
+            }
+        }
+    }
+    Err(last.expect("kick retry error"))
+}
+
+async fn http_request(
+    address: &str,
+    method: &str,
+    path: &str,
+    secret: Option<&str>,
+    body: Option<&[u8]>,
+) -> Result<Vec<u8>> {
     let mut stream = TcpStream::connect(address)
         .await
         .with_context(|| format!("connecting to Hysteria 2 stats at {address}"))?;
     let authorization = secret
         .map(|secret| format!("Authorization: {secret}\r\n"))
         .unwrap_or_default();
+    let content = body
+        .map(|body| {
+            format!(
+                "Content-Type: application/json\r\nContent-Length: {}\r\n",
+                body.len()
+            )
+        })
+        .unwrap_or_default();
     let request = format!(
-        "GET {path} HTTP/1.1\r\nHost: {address}\r\n{authorization}Connection: close\r\n\r\n"
+        "{method} {path} HTTP/1.1\r\nHost: {address}\r\n{authorization}{content}Connection: close\r\n\r\n"
     );
     stream
         .write_all(request.as_bytes())
         .await
         .context("writing Hysteria 2 stats request")?;
+    if let Some(body) = body {
+        stream
+            .write_all(body)
+            .await
+            .context("writing Hysteria 2 stats body")?;
+    }
     let mut response = Vec::new();
     stream
         .read_to_end(&mut response)

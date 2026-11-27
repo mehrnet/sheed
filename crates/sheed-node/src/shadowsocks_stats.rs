@@ -26,6 +26,68 @@ pub fn shared_usage() -> SharedUsage {
     Arc::new(Mutex::new(BTreeMap::new()))
 }
 
+/// One server's per-user cutoff request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KickRequest {
+    pub api: String,
+    pub secret: String,
+    pub server: String,
+    pub users: Vec<String>,
+}
+
+/// Reload credentials and kick removed or changed users in a local
+/// shadowsocks-go API. The reload runs first so a kicked client cannot
+/// immediately reconnect with an old credential.
+pub fn spawn_kicks(requests: Vec<KickRequest>) {
+    if requests.is_empty() {
+        return;
+    }
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    handle.spawn(async move {
+        for request in requests {
+            if let Err(error) = reload_and_kick(&request).await {
+                eprintln!(
+                    "shadowsocks kick {} on {}: {error:#}",
+                    request.server, request.api
+                );
+            }
+        }
+    });
+}
+
+async fn reload_and_kick(request: &KickRequest) -> Result<()> {
+    let reload_path = api_path(&request.secret, &request.server, "reload-users");
+    let kick_path = api_path(&request.secret, &request.server, "kick");
+    let body = serde_json::to_vec(&serde_json::json!({ "users": request.users }))
+        .context("encoding shadowsocks kick request")?;
+    let mut last = None;
+    for attempt in 0..3u64 {
+        let result = async {
+            http_request(&request.api, "POST", &reload_path, &[], &[200, 204]).await?;
+            http_request(&request.api, "POST", &kick_path, &body, &[200]).await
+        };
+        match result.await {
+            Ok(_) => return Ok(()),
+            Err(error) => {
+                last = Some(error);
+                tokio::time::sleep(Duration::from_millis(200 * (attempt + 1))).await;
+            }
+        }
+    }
+    Err(last.expect("kick retry error"))
+}
+
+fn api_path(secret: &str, server: &str, suffix: &str) -> String {
+    let secret = secret.trim_matches('/');
+    if secret.is_empty() {
+        format!("/api/ssm/v1/servers/{server}/{suffix}")
+    } else {
+        format!("/{secret}/api/ssm/v1/servers/{server}/{suffix}")
+    }
+}
+
 /// Poll the local shadowsocks-go API until the node process exits.
 pub async fn run(instance: NodeInstance, usage: SharedUsage) {
     let mut warned = false;
@@ -147,31 +209,66 @@ struct UserStats {
 }
 
 async fn http_get(address: &str, path: &str) -> Result<Vec<u8>> {
+    http_request(address, "GET", path, &[], &[200]).await
+}
+
+async fn http_request(
+    address: &str,
+    method: &str,
+    path: &str,
+    body: &[u8],
+    allowed: &[u16],
+) -> Result<Vec<u8>> {
     let mut stream = TcpStream::connect(address)
         .await
         .with_context(|| format!("connecting to shadowsocks-go API at {address}"))?;
-    let request = format!("GET {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n");
+    let content = if body.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "Content-Type: application/json\r\nContent-Length: {}\r\n",
+            body.len()
+        )
+    };
+    let request = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {address}\r\n{content}Connection: close\r\n\r\n"
+    );
     stream
         .write_all(request.as_bytes())
         .await
         .context("writing shadowsocks-go API request")?;
+    if !body.is_empty() {
+        stream
+            .write_all(body)
+            .await
+            .context("writing shadowsocks-go API body")?;
+    }
     let mut response = Vec::new();
     stream
         .read_to_end(&mut response)
         .await
         .context("reading shadowsocks-go API response")?;
-    parse_http_response(&response)
+    parse_http_response_status(&response, allowed)
 }
 
 /// Parse a minimal HTTP/1.1 response from the local API.
 pub(crate) fn parse_http_response(response: &[u8]) -> Result<Vec<u8>> {
+    parse_http_response_status(response, &[200])
+}
+
+fn parse_http_response_status(response: &[u8], allowed: &[u16]) -> Result<Vec<u8>> {
     let split = response
         .windows(4)
         .position(|window| window == b"\r\n\r\n")
         .context("shadowsocks-go API response has no header terminator")?;
     let headers = std::str::from_utf8(&response[..split]).context("API headers are not UTF-8")?;
     let status = headers.lines().next().unwrap_or_default();
-    if !status.contains(" 200") {
+    let code = status
+        .split_whitespace()
+        .nth(1)
+        .and_then(|code| code.parse::<u16>().ok())
+        .context("shadowsocks-go API response has no status code")?;
+    if !allowed.contains(&code) {
         bail!("shadowsocks-go API returned {status}");
     }
     let body = &response[split + 4..];
@@ -249,6 +346,60 @@ mod tests {
     fn rejects_non_200_responses() {
         let response = b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n";
         assert!(parse_http_response(response).is_err());
+    }
+
+    #[test]
+    fn api_path_includes_the_secret_when_configured() {
+        assert_eq!(
+            api_path("", "ss-1", "kick"),
+            "/api/ssm/v1/servers/ss-1/kick"
+        );
+        assert_eq!(
+            api_path("secret", "ss-1", "reload-users"),
+            "/secret/api/ssm/v1/servers/ss-1/reload-users"
+        );
+    }
+
+    #[tokio::test]
+    async fn reloads_then_kicks_users() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let server = tokio::spawn(async move {
+            for (index, expected) in [
+                "/api/ssm/v1/servers/ss-1/reload-users",
+                "/api/ssm/v1/servers/ss-1/kick",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = vec![0u8; 4096];
+                let read = stream.read(&mut request).await.unwrap();
+                let request = String::from_utf8_lossy(&request[..read]);
+                assert!(
+                    request.starts_with(&format!("POST {expected} ")),
+                    "{request}"
+                );
+                if index == 1 {
+                    assert!(request.contains(r#"{"users":["alice"]}"#), "{request}");
+                }
+                let response = if index == 0 {
+                    "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                };
+                stream.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        reload_and_kick(&KickRequest {
+            api: address,
+            secret: String::new(),
+            server: "ss-1".into(),
+            users: vec!["alice".into()],
+        })
+        .await
+        .unwrap();
+        server.await.unwrap();
     }
 
     #[test]

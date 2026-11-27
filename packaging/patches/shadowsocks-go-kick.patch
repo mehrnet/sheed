@@ -1,0 +1,413 @@
+diff --git a/api/ssm/ssm.go b/api/ssm/ssm.go
+index 1a4020f..b6b2ecb 100644
+--- a/api/ssm/ssm.go
++++ b/api/ssm/ssm.go
+@@ -8,6 +8,7 @@ import (
+ 	"github.com/database64128/shadowsocks-go"
+ 	"github.com/database64128/shadowsocks-go/api/internal/restapi"
+ 	"github.com/database64128/shadowsocks-go/cred"
++	sessionmgr "github.com/database64128/shadowsocks-go/session"
+ 	"github.com/database64128/shadowsocks-go/stats"
+ )
+ 
+@@ -25,6 +26,10 @@ type Server struct {
+ 	// StatsCollector provides access to server traffic statistics.
+ 	// It MUST NOT be nil.
+ 	StatsCollector stats.Collector
++
++	// SessionManager tracks live sessions for per-user kick requests.
++	// It is nil if the server does not support session management.
++	SessionManager *sessionmgr.Manager
+ }
+ 
+ // ServerManager handles server management API requests.
+@@ -55,6 +60,7 @@ func (sm *ServerManager) RegisterHandlers(register func(method string, path stri
+ 	register(http.MethodDelete, "/servers/{server}/users/{username}", sm.requireServerUsers(handleDeleteUser))
+ 
+ 	register(http.MethodPost, "/servers/{server}/reload-users", sm.requireServerUsers(handleReloadUsers))
++	register(http.MethodPost, "/servers/{server}/kick", sm.requireServerSessions(handleKick))
+ }
+ 
+ func (sm *ServerManager) handleListServers(w http.ResponseWriter, _ *http.Request) (int, error) {
+@@ -76,6 +82,7 @@ var (
+ 	serverInfoJSON                = []byte(`{"server":"shadowsocks-go ` + shadowsocks.Version + `","apiVersion":"v1"}`)
+ 	serverNotFoundJSON            = []byte(`{"error":"server not found"}`)
+ 	serverNoCredentialManagerJSON = []byte(`{"error":"The server does not support user management."}`)
++	serverNoSessionManagerJSON    = []byte(`{"error":"The server does not support session management."}`)
+ 	userNotFoundJSON              = []byte(`{"error":"user not found"}`)
+ )
+ 
+@@ -107,6 +114,39 @@ func (sm *ServerManager) requireServerUsers(h func(http.ResponseWriter, *http.Re
+ 	}
+ }
+ 
++func (sm *ServerManager) requireServerSessions(h func(http.ResponseWriter, *http.Request, *sessionmgr.Manager) (int, error)) func(http.ResponseWriter, *http.Request) (int, error) {
++	return func(w http.ResponseWriter, r *http.Request) (int, error) {
++		name := r.PathValue("server")
++		server, ok := sm.serverByName[name]
++		if !ok {
++			return restapi.EncodeResponse(w, http.StatusNotFound, &serverNotFoundJSON)
++		}
++		if server.SessionManager == nil {
++			return restapi.EncodeResponse(w, http.StatusNotFound, &serverNoSessionManagerJSON)
++		}
++		return h(w, r, server.SessionManager)
++	}
++}
++
++type kickRequest struct {
++	Users []string `json:"users"`
++}
++
++type kickResponse struct {
++	Kicked map[string]int `json:"kicked"`
++}
++
++func handleKick(w http.ResponseWriter, r *http.Request, manager *sessionmgr.Manager) (int, error) {
++	var request kickRequest
++	if err := restapi.DecodeRequest(r, &request); err != nil {
++		return restapi.EncodeResponse(w, http.StatusBadRequest, StandardError{Message: err.Error()})
++	}
++	if len(request.Users) == 0 {
++		return restapi.EncodeResponse(w, http.StatusBadRequest, StandardError{Message: "users is required"})
++	}
++	return restapi.EncodeResponse(w, http.StatusOK, kickResponse{Kicked: manager.KickMany(request.Users)})
++}
++
+ func handleListUsers(w http.ResponseWriter, _ *http.Request, s Server) (int, error) {
+ 	type response struct {
+ 		Users []cred.UserCredential `json:"users"`
+diff --git a/service/server.go b/service/server.go
+index 009ff89..f687d41 100644
+--- a/service/server.go
++++ b/service/server.go
+@@ -17,6 +17,7 @@ import (
+ 	"github.com/database64128/shadowsocks-go/jsoncfg"
+ 	"github.com/database64128/shadowsocks-go/netio"
+ 	"github.com/database64128/shadowsocks-go/router"
++	sessionmgr "github.com/database64128/shadowsocks-go/session"
+ 	"github.com/database64128/shadowsocks-go/socks5"
+ 	"github.com/database64128/shadowsocks-go/ss2022"
+ 	"github.com/database64128/shadowsocks-go/ssnone"
+@@ -510,6 +511,7 @@ type ServerConfig struct {
+ 	unixDomainSocketConfigCache conn.UnixDomainSocketConfigCache
+ 	collector                   stats.Collector
+ 	router                      *router.Router
++	sessionManager              *sessionmgr.Manager
+ 	logger                      *zap.Logger
+ 	index                       int
+ }
+@@ -586,6 +588,7 @@ func (sc *ServerConfig) Initialize(tlsCertStore *tlscerts.Store, tcpListenConfig
+ 	sc.unixDomainSocketConfigCache = unixDomainSocketConfigCache
+ 	sc.collector = statsConfig.Collector()
+ 	sc.router = router
++	sc.sessionManager = sessionmgr.NewManager()
+ 	sc.logger = logger
+ 	sc.index = index
+ 	return nil
+@@ -708,7 +711,7 @@ func (sc *ServerConfig) TCPRelay() (*TCPRelay, error) {
+ 		}
+ 	}
+ 
+-	return NewTCPRelay(sc.index, sc.Name, tcpListeners, unixListeners, server, sc.collector, sc.router, sc.logger), nil
++	return NewTCPRelay(sc.index, sc.Name, tcpListeners, unixListeners, server, sc.collector, sc.router, sc.sessionManager, sc.logger), nil
+ }
+ 
+ // UDPRelay creates a UDP relay service from the ServerConfig.
+@@ -788,7 +791,7 @@ func (sc *ServerConfig) UDPRelay(logger *zap.Logger, maxClientPackerHeadroom zer
+ 	case "direct", "none", "plain", "socks5":
+ 		return NewUDPNATRelay(sc.Name, sc.index, sc.MTU, packetBufHeadroom.Front, packetBufRecvSize, packetBufSize, listeners, natServer, sc.collector, sc.router, sc.logger), nil
+ 	case "2022-blake3-aes-128-gcm", "2022-blake3-aes-256-gcm":
+-		return NewUDPSessionRelay(sc.Name, sc.index, sc.MTU, packetBufHeadroom.Front, packetBufRecvSize, packetBufSize, listeners, sessionServer, sc.collector, sc.router, sc.logger), nil
++		return NewUDPSessionRelay(sc.Name, sc.index, sc.MTU, packetBufHeadroom.Front, packetBufRecvSize, packetBufSize, listeners, sessionServer, sc.collector, sc.router, sc.sessionManager, sc.logger), nil
+ 	case "tproxy":
+ 		return NewUDPTransparentRelay(sc.Name, sc.index, sc.MTU, packetBufHeadroom.Front, packetBufRecvSize, packetBufSize, listeners, transparentConnSocketConfig, sc.collector, sc.router, sc.logger)
+ 	default:
+@@ -815,6 +818,7 @@ func (sc *ServerConfig) PostInit(credmgr *cred.Manager, serverByName map[string]
+ 		serverByName[sc.Name] = ssm.Server{
+ 			CredentialManager: cms,
+ 			StatsCollector:    sc.collector,
++			SessionManager:    sc.sessionManager,
+ 		}
+ 		serverNames[sc.index] = sc.Name
+ 	}
+diff --git a/service/tcp.go b/service/tcp.go
+index 5dea439..dfba0b1 100644
+--- a/service/tcp.go
++++ b/service/tcp.go
+@@ -14,6 +14,7 @@ import (
+ 	"github.com/database64128/shadowsocks-go/conn"
+ 	"github.com/database64128/shadowsocks-go/netio"
+ 	"github.com/database64128/shadowsocks-go/router"
++	sessionmgr "github.com/database64128/shadowsocks-go/session"
+ 	"github.com/database64128/shadowsocks-go/stats"
+ 	"go.uber.org/zap"
+ )
+@@ -57,15 +58,16 @@ type streamRelayUnixListener struct {
+ //
+ // TCPRelay implements the Service interface.
+ type TCPRelay struct {
+-	serverIndex   int
+-	serverName    string
+-	tcpListeners  []streamRelayTCPListener
+-	unixListeners []streamRelayUnixListener
+-	acceptWg      sync.WaitGroup
+-	server        netio.StreamServer
+-	collector     stats.Collector
+-	router        *router.Router
+-	logger        *zap.Logger
++	serverIndex    int
++	serverName     string
++	tcpListeners   []streamRelayTCPListener
++	unixListeners  []streamRelayUnixListener
++	acceptWg       sync.WaitGroup
++	server         netio.StreamServer
++	collector      stats.Collector
++	router         *router.Router
++	sessionManager *sessionmgr.Manager
++	logger         *zap.Logger
+ }
+ 
+ func NewTCPRelay(
+@@ -76,17 +78,19 @@ func NewTCPRelay(
+ 	server netio.StreamServer,
+ 	collector stats.Collector,
+ 	router *router.Router,
++	sessionManager *sessionmgr.Manager,
+ 	logger *zap.Logger,
+ ) *TCPRelay {
+ 	return &TCPRelay{
+-		serverIndex:   serverIndex,
+-		serverName:    serverName,
+-		tcpListeners:  tcpListeners,
+-		unixListeners: unixListeners,
+-		server:        server,
+-		collector:     collector,
+-		router:        router,
+-		logger:        logger,
++		serverIndex:    serverIndex,
++		serverName:     serverName,
++		tcpListeners:   tcpListeners,
++		unixListeners:  unixListeners,
++		server:         server,
++		collector:      collector,
++		router:         router,
++		sessionManager: sessionManager,
++		logger:         logger,
+ 	}
+ }
+ 
+@@ -328,6 +332,12 @@ func (s *TCPRelay) handleConn(
+ 		}
+ 	}
+ 
++	unregister := s.sessionManager.Register(req.Username, func() {
++		_ = inConn.Close()
++		_ = outConn.Close()
++	})
++	defer unregister()
++
+ 	logger.Info("Bidirectional copy started",
+ 		zap.Int("initialPayloadLength", len(req.Payload)),
+ 	)
+diff --git a/service/udp_session.go b/service/udp_session.go
+index 2de1706..ef3af72 100644
+--- a/service/udp_session.go
++++ b/service/udp_session.go
+@@ -14,6 +14,7 @@ import (
+ 	"github.com/database64128/shadowsocks-go"
+ 	"github.com/database64128/shadowsocks-go/conn"
+ 	"github.com/database64128/shadowsocks-go/router"
++	sessionmgr "github.com/database64128/shadowsocks-go/session"
+ 	"github.com/database64128/shadowsocks-go/stats"
+ 	"github.com/database64128/shadowsocks-go/zerocopy"
+ 	"go.uber.org/zap"
+@@ -97,6 +98,7 @@ type UDPSessionRelay struct {
+ 	server                 zerocopy.UDPSessionServer
+ 	collector              stats.Collector
+ 	router                 *router.Router
++	sessionManager         *sessionmgr.Manager
+ 	logger                 *zap.Logger
+ 	queuedPacketPool       sync.Pool
+ 	mu                     sync.Mutex
+@@ -112,6 +114,7 @@ func NewUDPSessionRelay(
+ 	server zerocopy.UDPSessionServer,
+ 	collector stats.Collector,
+ 	router *router.Router,
++	sessionManager *sessionmgr.Manager,
+ 	logger *zap.Logger,
+ ) *UDPSessionRelay {
+ 	return &UDPSessionRelay{
+@@ -124,6 +127,7 @@ func NewUDPSessionRelay(
+ 		server:                 server,
+ 		collector:              collector,
+ 		router:                 router,
++		sessionManager:         sessionManager,
+ 		logger:                 logger,
+ 		queuedPacketPool: sync.Pool{
+ 			New: func() any {
+@@ -424,6 +428,12 @@ func (s *UDPSessionRelay) recvFromServerConnGeneric(ctx context.Context, lnc *ud
+ 				// No more early returns!
+ 				sendChClean = true
+ 
++				unregister := s.sessionManager.Register(entry.username, func() {
++					_ = natConn.Close()
++					_ = clientSession.Close()
++				})
++				defer unregister()
++
+ 				lnc.logger.Info("UDP session relay started",
+ 					zap.Stringer("clientAddress", &queuedPacket.clientAddrPort),
+ 					zap.String("username", entry.username),
+diff --git a/service/udp_session_mmsg.go b/service/udp_session_mmsg.go
+index 219b6d6..fdebe1f 100644
+--- a/service/udp_session_mmsg.go
++++ b/service/udp_session_mmsg.go
+@@ -364,6 +364,12 @@ func (s *UDPSessionRelay) recvFromServerConnRecvmmsg(ctx context.Context, lnc *u
+ 					// No more early returns!
+ 					sendChClean = true
+ 
++					unregister := s.sessionManager.Register(entry.username, func() {
++						_ = natConn.Close()
++						_ = clientSession.Close()
++					})
++					defer unregister()
++
+ 					lnc.logger.Info("UDP session relay started",
+ 						zap.Stringer("clientAddress", &queuedPacket.clientAddrPort),
+ 						zap.String("username", entry.username),
+diff --git a/session/session.go b/session/session.go
+new file mode 100644
+index 0000000..65b25ca
+--- /dev/null
++++ b/session/session.go
+@@ -0,0 +1,76 @@
++// Package session tracks live relay sessions per authenticated user so the
++// management API can terminate one user without restarting the shared server.
++package session
++
++import "sync"
++
++// Manager tracks closers keyed by authenticated username.
++type Manager struct {
++	mu     sync.Mutex
++	next   uint64
++	byUser map[string]map[uint64]func()
++}
++
++// NewManager returns an empty session manager.
++func NewManager() *Manager {
++	return &Manager{byUser: make(map[string]map[uint64]func())}
++}
++
++// Register adds a live session and returns an idempotent unregister function.
++// The closer must be safe to call concurrently with normal session shutdown.
++func (m *Manager) Register(username string, closeFn func()) func() {
++	if m == nil || username == "" || closeFn == nil {
++		return func() {}
++	}
++
++	m.mu.Lock()
++	m.next++
++	id := m.next
++	sessions := m.byUser[username]
++	if sessions == nil {
++		sessions = make(map[uint64]func())
++		m.byUser[username] = sessions
++	}
++	sessions[id] = closeFn
++	m.mu.Unlock()
++
++	var once sync.Once
++	return func() {
++		once.Do(func() {
++			m.mu.Lock()
++			if sessions := m.byUser[username]; sessions != nil {
++				delete(sessions, id)
++				if len(sessions) == 0 {
++					delete(m.byUser, username)
++				}
++			}
++			m.mu.Unlock()
++		})
++	}
++}
++
++// Kick closes every live session for one username and returns the count.
++func (m *Manager) Kick(username string) int {
++	if m == nil || username == "" {
++		return 0
++	}
++
++	m.mu.Lock()
++	sessions := m.byUser[username]
++	delete(m.byUser, username)
++	m.mu.Unlock()
++
++	for _, closeFn := range sessions {
++		closeFn()
++	}
++	return len(sessions)
++}
++
++// KickMany kicks each username and reports the number of closed sessions.
++func (m *Manager) KickMany(usernames []string) map[string]int {
++	kicked := make(map[string]int, len(usernames))
++	for _, username := range usernames {
++		kicked[username] = m.Kick(username)
++	}
++	return kicked
++}
+diff --git a/session/session_test.go b/session/session_test.go
+new file mode 100644
+index 0000000..88d097f
+--- /dev/null
++++ b/session/session_test.go
+@@ -0,0 +1,47 @@
++package session
++
++import "testing"
++
++func TestKickClosesOnlyTheTargetUser(t *testing.T) {
++	manager := NewManager()
++	var closedAlice, closedBob int
++
++	unregisterAlice := manager.Register("alice", func() { closedAlice++ })
++	manager.Register("bob", func() { closedBob++ })
++
++	if got := manager.Kick("alice"); got != 1 {
++		t.Fatalf("Kick(alice) = %d, want 1", got)
++	}
++	if closedAlice != 1 {
++		t.Fatalf("alice closer ran %d times, want 1", closedAlice)
++	}
++	if closedBob != 0 {
++		t.Fatalf("bob closer ran %d times, want 0", closedBob)
++	}
++
++	unregisterAlice()
++	if got := manager.Kick("alice"); got != 0 {
++		t.Fatalf("second Kick(alice) = %d, want 0", got)
++	}
++	if closedAlice != 1 {
++		t.Fatalf("alice closer ran %d times after unregister, want 1", closedAlice)
++	}
++	if got := manager.Kick("bob"); got != 1 {
++		t.Fatalf("Kick(bob) = %d, want 1", got)
++	}
++	if closedBob != 1 {
++		t.Fatalf("bob closer ran %d times, want 1", closedBob)
++	}
++}
++
++func TestKickManyReportsCounts(t *testing.T) {
++	manager := NewManager()
++	manager.Register("alice", func() {})
++	manager.Register("alice", func() {})
++	manager.Register("bob", func() {})
++
++	got := manager.KickMany([]string{"alice", "missing", "bob"})
++	if got["alice"] != 2 || got["bob"] != 1 || got["missing"] != 0 {
++		t.Fatalf("KickMany counts = %#v", got)
++	}
++}

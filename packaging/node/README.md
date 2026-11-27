@@ -12,7 +12,7 @@ bin/openvpn             OpenVPN
 bin/wg, bin/wg-quick    WireGuard tools
 bin/awg, bin/awg-quick  AmneziaWG tools
 bin/halfmt              MTProto proxy (pinned upstream + per-user SO_MARK patch)
-bin/shadowsocks-go      Shared-port Shadowsocks 2022 with per-user stats
+bin/shadowsocks-go      Shared-port Shadowsocks 2022 with per-user stats and kick
 bin/hysteria           Hysteria 2 multi-user server with traffic stats
 bin/ip                  Static iproute2 ip (kernel routing)
 bin/nft                 Static nftables (kernel routing)
@@ -39,6 +39,12 @@ The halfmt build applies `packaging/patches/halfmt-user-marks.patch` to the
 pinned upstream commit. It adds `access.user_marks` and sets `SO_MARK` on
 upstream sockets so MTProto follows the same per-subscription kernel routes as
 other cores.
+
+The shadowsocks-go build applies
+`packaging/patches/shadowsocks-go-kick.patch`. It tracks live TCP and UDP
+sessions per username and adds `POST /servers/{server}/kick` to the local
+management API, so the node can cut off one subscription without restarting the
+shared server.
 
 Raw L2TP ships the accel-ppp userspace tree; L2TP/IPsec and IKEv2 ship the
 portable strongSwan `charon`/`swanctl` tree. Live L2TP sessions still need

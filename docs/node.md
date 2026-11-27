@@ -541,6 +541,21 @@ The management API listens on `shadowsocks_api` (default
 User-store changes reload the process with `SIGUSR1`; server-setting changes
 restart it.
 
+The bundled shadowsocks-go core is built from pinned source with the sheed
+per-user session patch. The patch adds a session manager around TCP and UDP
+sessions and a management endpoint:
+
+```http
+POST /api/ssm/v1/servers/<inbound-id>/kick
+{"users":["alice","bob"]}
+```
+
+When a subscription is removed, blackholed, disabled, or rerouted, the node
+reloads the user store and calls `kick` for the affected usernames. Only those
+users' TCP and UDP sessions are closed; other users on the same shared process
+continue without interruption. Server-setting changes still restart the shared
+process.
+
 Shadowsocks serves all users on one port, and shadowsocks-go marks outbound
 sockets per client rather than per user. Kernel routing therefore treats the
 whole Shadowsocks listener as one egress group; per-user byte accounting comes
@@ -561,11 +576,19 @@ from the management API, not nftables marks.
 }
 ```
 
-The node writes `state/hysteria2-<port>.yaml` with `auth.type: userpass` and a
-`trafficStats` listener. Each user supplies `username` and `password`. A
-per-listener `<config>.map.json` maps usernames to subscriptions; the node
-polls `GET /traffic?clear=1` and adds the deltas to the composite meter, so
-per-user quotas work even though Hysteria's egress is process-global.
+The node writes `state/hysteria2-<port>.yaml` with `auth.type: http` pointing at
+a loopback auth listener shared by all Hysteria 2 groups. Each group uses a
+private token path; the node answers `{ok, id}` with the username as `id`.
+Credentials never appear in the YAML. A per-listener `<config>.map.json` maps
+usernames to subscriptions; the node polls `GET /traffic?clear=1` and adds the
+deltas to the composite meter, so per-user quotas work even though Hysteria's
+egress is process-global.
+
+When a subscription is removed, blackholed, disabled, or rerouted, the auth map
+is updated first and the node posts the affected usernames to the Hysteria
+traffic-stats `POST /kick` endpoint. Hysteria closes only those users' QUIC
+sessions; other users on the same group are unaffected. TLS/listener setting
+changes still restart the group process.
 
 When the inbound includes `cert_pem`, the panel adds `pinSHA256` (the SHA-256
 of the certificate DER) to the share link. Clients that support pinning verify

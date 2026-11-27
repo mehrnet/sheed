@@ -258,6 +258,8 @@ pub struct Projection {
     hysteria2_stats_secret: String,
     hysteria2_binary: String,
     hysteria2_args: Vec<String>,
+    hysteria2_auth: crate::hysteria2_auth::Hysteria2Auth,
+    hysteria2_auth_server: Option<crate::hysteria2_auth::Hysteria2AuthServer>,
     routes: Vec<PolicyRoute>,
     assignments: BTreeMap<u64, Assignment>,
     inbounds: Option<InboundSet>,
@@ -283,6 +285,7 @@ pub struct Projection {
     shadowsocks_process: Option<ProcessSupervisor>,
     last_shadowsocks_signature: Option<String>,
     last_shadowsocks_users_signature: Option<String>,
+    last_shadowsocks_users: BTreeMap<String, BTreeMap<String, String>>,
     shadowsocks_groups: BTreeMap<String, ShadowsocksGroup>,
     hysteria2_groups: BTreeMap<String, Hysteria2Group>,
     proxy_groups: BTreeMap<String, ProxyGroup>,
@@ -335,6 +338,13 @@ struct Hysteria2Group {
     config_path: PathBuf,
     process: Option<ProcessSupervisor>,
     last_signature: Option<String>,
+    users: BTreeMap<String, Hysteria2User>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Hysteria2User {
+    password: String,
+    subscription_id: u64,
 }
 
 struct ProxyGroup {
@@ -347,10 +357,12 @@ struct ShadowsocksGroup {
     config_path: PathBuf,
     users_path: PathBuf,
     map_path: PathBuf,
+    api: String,
+    server: String,
     process: Option<ProcessSupervisor>,
     last_signature: Option<String>,
     last_users_signature: Option<String>,
-    last_subscriptions: BTreeSet<u64>,
+    last_users: BTreeMap<String, String>,
 }
 
 struct DesiredOpenVpn {
@@ -652,6 +664,8 @@ impl Projection {
             hysteria2_stats_secret,
             hysteria2_binary,
             hysteria2_args,
+            hysteria2_auth: crate::hysteria2_auth::Hysteria2Auth::new(),
+            hysteria2_auth_server: None,
             routes: Vec::new(),
             assignments: BTreeMap::new(),
             inbounds: None,
@@ -677,6 +691,7 @@ impl Projection {
             shadowsocks_process,
             last_shadowsocks_signature: None,
             last_shadowsocks_users_signature: None,
+            last_shadowsocks_users: BTreeMap::new(),
             shadowsocks_groups: BTreeMap::new(),
             hysteria2_groups: BTreeMap::new(),
             proxy_groups: BTreeMap::new(),
@@ -1978,23 +1993,53 @@ impl Projection {
             rendered.config.as_bytes(),
             true,
         )?;
+        let current_users: BTreeMap<String, BTreeMap<String, String>> = rendered
+            .users
+            .iter()
+            .filter_map(|(path, contents)| {
+                let server = path.file_stem()?.to_str()?.to_owned();
+                let users = serde_json::from_str(contents).ok()?;
+                Some((server, users))
+            })
+            .collect();
         let config_changed =
             self.last_shadowsocks_signature.as_deref() != Some(rendered.signature.as_str());
         let users_changed = self.last_shadowsocks_users_signature.as_deref()
             != Some(rendered.users_signature.as_str());
+        let mut kicks = Vec::new();
         if let Some(process) = &mut self.shadowsocks_process {
             if !process.is_running() {
                 process.start()?;
             } else if config_changed {
                 process.restart()?;
             } else if users_changed {
-                // Only the user stores changed. shadowsocks-go reloads them on
-                // SIGUSR1 without dropping established connections.
+                // Only the user stores changed. Reload credentials, then kick
+                // users that were removed or changed.
                 process.signal("USR1")?;
+                for (server, previous) in &self.last_shadowsocks_users {
+                    let Some(current) = current_users.get(server) else {
+                        continue;
+                    };
+                    let revoked: Vec<String> = previous
+                        .iter()
+                        .filter(|(username, psk)| current.get(*username) != Some(*psk))
+                        .map(|(username, _)| username.clone())
+                        .collect();
+                    if !revoked.is_empty() {
+                        kicks.push(crate::shadowsocks_stats::KickRequest {
+                            api: self.shadowsocks_api.clone(),
+                            secret: self.shadowsocks_api_secret.clone(),
+                            server: server.clone(),
+                            users: revoked,
+                        });
+                    }
+                }
             }
         }
         self.last_shadowsocks_signature = Some(rendered.signature);
         self.last_shadowsocks_users_signature = Some(rendered.users_signature);
+        self.last_shadowsocks_users = current_users;
+        crate::shadowsocks_stats::spawn_kicks(kicks);
         Ok(())
     }
 
@@ -2006,6 +2051,7 @@ impl Projection {
         let _ = fs::remove_file(&self.shadowsocks_config_path);
         self.last_shadowsocks_signature = None;
         self.last_shadowsocks_users_signature = None;
+        self.last_shadowsocks_users.clear();
         for (_, mut entry) in std::mem::take(&mut self.shadowsocks_groups) {
             if let Some(process) = &mut entry.process {
                 process.stop()?;
@@ -2034,6 +2080,7 @@ impl Projection {
             .cloned()
             .collect();
         let mut next = BTreeMap::new();
+        let mut kicks = Vec::new();
         for (index, group) in groups.into_iter().enumerate() {
             let users: Vec<&sheed_control::InboundUser> = inbound
                 .users
@@ -2083,11 +2130,8 @@ impl Projection {
             write_atomic(&users_path, rendered.users.as_bytes(), true)?;
             write_atomic(&map_path, rendered.map.as_bytes(), true)?;
             write_atomic(&config_path, rendered.config.as_bytes(), true)?;
-            let subscriptions: BTreeSet<u64> =
-                serde_json::from_str::<BTreeMap<String, u64>>(&rendered.map)
-                    .unwrap_or_default()
-                    .into_values()
-                    .collect();
+            let current_users: BTreeMap<String, String> =
+                serde_json::from_str(&rendered.users).unwrap_or_default();
             let mut entry = match self.shadowsocks_groups.remove(&key) {
                 Some(entry) if entry.config_path == config_path => entry,
                 Some(mut entry) => {
@@ -2101,22 +2145,32 @@ impl Projection {
                         config_path: config_path.clone(),
                         users_path: users_path.clone(),
                         map_path: map_path.clone(),
+                        api: api.clone(),
+                        server: inbound.id.clone(),
                         process: None,
                         last_signature: None,
                         last_users_signature: None,
-                        last_subscriptions: BTreeSet::new(),
+                        last_users: BTreeMap::new(),
                     }
                 }
                 None => ShadowsocksGroup {
                     config_path: config_path.clone(),
                     users_path: users_path.clone(),
                     map_path: map_path.clone(),
+                    api: api.clone(),
+                    server: inbound.id.clone(),
                     process: None,
                     last_signature: None,
                     last_users_signature: None,
-                    last_subscriptions: BTreeSet::new(),
+                    last_users: BTreeMap::new(),
                 },
             };
+            let previous_users = entry.last_users.clone();
+            let revoked: Vec<String> = previous_users
+                .iter()
+                .filter(|(username, psk)| current_users.get(*username) != Some(*psk))
+                .map(|(username, _)| username.clone())
+                .collect();
             if self.apply && entry.process.is_none() {
                 let mut spec = ProcessSpec::new(
                     "shadowsocks",
@@ -2136,24 +2190,25 @@ impl Projection {
                 } else if entry.last_users_signature.as_deref()
                     != Some(rendered.users_signature.as_str())
                 {
-                    // SIGUSR1 reloads users but leaves authenticated TCP/UDP
-                    // sessions alive. A removed (blackholed, disabled, or
-                    // rerouted) subscription must be cut off immediately, so
-                    // restart the shared group process in that case.
-                    if entry
-                        .last_subscriptions
-                        .iter()
-                        .any(|subscription| !subscriptions.contains(subscription))
-                    {
-                        process.restart()?;
-                    } else {
-                        process.signal("USR1")?;
+                    // Reload credentials, then kick only the users whose
+                    // credentials were removed or changed. Other users on the
+                    // shared process keep their TCP and UDP sessions.
+                    process.signal("USR1")?;
+                    if !revoked.is_empty() {
+                        kicks.push(crate::shadowsocks_stats::KickRequest {
+                            api: api.clone(),
+                            secret: self.shadowsocks_api_secret.clone(),
+                            server: inbound.id.clone(),
+                            users: revoked.clone(),
+                        });
                     }
                 }
             }
+            entry.api = api;
+            entry.server = inbound.id.clone();
             entry.last_signature = Some(rendered.signature);
             entry.last_users_signature = Some(rendered.users_signature);
-            entry.last_subscriptions = subscriptions;
+            entry.last_users = current_users;
             next.insert(key, entry);
         }
         for (_, mut entry) in std::mem::take(&mut self.shadowsocks_groups) {
@@ -2165,6 +2220,7 @@ impl Projection {
             let _ = fs::remove_file(&entry.map_path);
         }
         self.shadowsocks_groups = next;
+        crate::shadowsocks_stats::spawn_kicks(kicks);
         Ok(())
     }
 
@@ -2184,12 +2240,16 @@ impl Projection {
             .collect();
         if inbounds.is_empty() {
             self.stop_hysteria2()?;
+            self.hysteria2_auth.set_groups(BTreeMap::new());
             return Ok(());
         }
+        self.ensure_hysteria2_auth()?;
         // The legacy single-listener file is no longer used.
         let _ = fs::remove_file(&self.hysteria2_config_path);
         let mut next = BTreeMap::new();
         let mut stats_index = 0usize;
+        let mut auth_groups = BTreeMap::new();
+        let mut kicks: Vec<(String, Vec<String>)> = Vec::new();
         for inbound in inbounds {
             let mut groups: Vec<_> = self
                 .groups
@@ -2246,6 +2306,14 @@ impl Projection {
                     self.hysteria2_config_path
                         .with_file_name(format!("hysteria2-{}.yaml", group.port))
                 };
+                let token = self.hysteria2_auth.token(&key);
+                let auth_url = self.hysteria2_auth_url(&token);
+                let previous_users = self
+                    .hysteria2_groups
+                    .get(&key)
+                    .filter(|entry| entry.config_path == config_path)
+                    .map(|entry| entry.users.clone())
+                    .unwrap_or_default();
                 let stats = stats_address(&self.hysteria2_stats, stats_index);
                 stats_index += 1;
                 let rendered = render_hysteria2(
@@ -2255,12 +2323,18 @@ impl Projection {
                     &config_path,
                     &stats,
                     &self.hysteria2_stats_secret,
+                    &auth_url,
                 )?;
                 write_atomic(&config_path, rendered.config.as_bytes(), true)?;
+                let map_users: BTreeMap<String, u64> = rendered
+                    .users
+                    .iter()
+                    .map(|(username, user)| (username.clone(), user.subscription_id))
+                    .collect();
                 let map = serde_json::json!({
                     "stats": stats,
                     "secret": self.hysteria2_stats_secret,
-                    "users": rendered.users,
+                    "users": map_users,
                 });
                 write_atomic(
                     &config_path.with_extension("map.json"),
@@ -2280,12 +2354,14 @@ impl Projection {
                             config_path: config_path.clone(),
                             process: None,
                             last_signature: None,
+                            users: BTreeMap::new(),
                         }
                     }
                     None => Hysteria2Group {
                         config_path: config_path.clone(),
                         process: None,
                         last_signature: None,
+                        users: BTreeMap::new(),
                     },
                 };
                 if self.apply && entry.process.is_none() {
@@ -2299,16 +2375,43 @@ impl Projection {
                     spec.workdir = config_path.parent().map(Path::to_path_buf);
                     entry.process = Some(ProcessSupervisor::new(spec));
                 }
+                let mut restarted = false;
                 if let Some(process) = &mut entry.process {
                     if !process.is_running() {
                         process.start()?;
+                        restarted = true;
                     } else if entry.last_signature.as_deref() != Some(rendered.signature.as_str()) {
-                        // The signature includes the auth map. A removed or
-                        // blackholed user changes it; restarting the shared
-                        // group process cuts off existing QUIC sessions.
+                        // TLS/listener settings changed. The auth user map is
+                        // served out of process, so user changes do not
+                        // restart Hysteria and cannot disturb other users.
                         process.restart()?;
+                        restarted = true;
                     }
                 }
+                auth_groups.insert(
+                    token,
+                    rendered
+                        .users
+                        .iter()
+                        .map(|(username, user)| (username.clone(), user.password.clone()))
+                        .collect(),
+                );
+                if !restarted
+                    && entry
+                        .process
+                        .as_mut()
+                        .is_some_and(|process| process.is_running())
+                {
+                    let revoked: Vec<String> = previous_users
+                        .iter()
+                        .filter(|(username, user)| rendered.users.get(*username) != Some(*user))
+                        .map(|(username, _)| username.clone())
+                        .collect();
+                    if !revoked.is_empty() {
+                        kicks.push((stats.clone(), revoked));
+                    }
+                }
+                entry.users = rendered.users;
                 entry.last_signature = Some(rendered.signature);
                 next.insert(key, entry);
             }
@@ -2320,6 +2423,10 @@ impl Projection {
             let _ = fs::remove_file(&entry.config_path);
         }
         self.hysteria2_groups = next;
+        self.hysteria2_auth.set_groups(auth_groups);
+        for (stats, users) in kicks {
+            crate::hysteria2_stats::spawn_kick(stats, self.hysteria2_stats_secret.clone(), users);
+        }
         Ok(())
     }
 
@@ -2506,6 +2613,30 @@ impl Projection {
         self.proxy_usage.clone()
     }
 
+    /// Start the shared local auth listener on first use. Tests run without a
+    /// tokio runtime and use a placeholder URL; production nodes must start it.
+    fn ensure_hysteria2_auth(&mut self) -> Result<()> {
+        if self.hysteria2_auth_server.is_some() {
+            return Ok(());
+        }
+        match crate::hysteria2_auth::Hysteria2AuthServer::start(self.hysteria2_auth.clone()) {
+            Ok(server) => {
+                self.hysteria2_auth_server = Some(server);
+                Ok(())
+            }
+            Err(_error) if !self.apply => Ok(()),
+            Err(error) => Err(error).context("starting Hysteria 2 auth listener"),
+        }
+    }
+
+    fn hysteria2_auth_url(&self, token: &str) -> String {
+        let address = self
+            .hysteria2_auth_server
+            .as_ref()
+            .map_or("127.0.0.1:0", |server| server.address());
+        format!("http://{address}/auth/{token}")
+    }
+
     fn stop_hysteria2(&mut self) -> Result<()> {
         for (_, mut entry) in std::mem::take(&mut self.hysteria2_groups) {
             if let Some(process) = &mut entry.process {
@@ -2514,6 +2645,7 @@ impl Projection {
             let _ = fs::remove_file(&entry.config_path);
         }
         let _ = fs::remove_file(&self.hysteria2_config_path);
+        self.hysteria2_auth.set_groups(BTreeMap::new());
         Ok(())
     }
 }
@@ -2526,8 +2658,8 @@ struct Hysteria2Credentials {
 
 struct Hysteria2Rendered {
     config: String,
-    /// Username to subscription id, for the traffic-stats poller.
-    users: BTreeMap<String, u64>,
+    /// Username to subscription and password, for auth and traffic stats.
+    users: BTreeMap<String, Hysteria2User>,
     signature: String,
 }
 
@@ -2588,6 +2720,7 @@ fn render_hysteria2(
     config_path: &Path,
     stats: &str,
     stats_secret: &str,
+    auth_url: &str,
 ) -> Result<Hysteria2Rendered> {
     let settings: serde_json::Value = serde_json::from_str(&inbound.settings)
         .with_context(|| format!("parsing Hysteria 2 settings for {}", inbound.id))?;
@@ -2607,7 +2740,9 @@ fn render_hysteria2(
     config.push_str("tls:\n");
     config.push_str(&format!("  cert: {}\n", yaml_quote(&cert)));
     config.push_str(&format!("  key: {}\n", yaml_quote(&key)));
-    config.push_str("auth:\n  type: userpass\n  userpass:\n");
+    config.push_str("auth:\n  type: http\n  http:\n");
+    config.push_str(&format!("    url: {}\n", yaml_quote(auth_url)));
+    config.push_str("    insecure: false\n");
     let mut user_map = BTreeMap::new();
     for user in users.iter().filter(|user| user.enabled) {
         let credentials: Hysteria2Credentials = serde_json::from_str(&user.credentials)
@@ -2621,12 +2756,13 @@ fn render_hysteria2(
         if username.is_empty() {
             bail!("Hysteria 2 user {} needs a username", user.subscription_id);
         }
-        config.push_str(&format!(
-            "    {}: {}\n",
-            yaml_quote(username),
-            yaml_quote(credentials.password.trim())
-        ));
-        user_map.insert(username.to_owned(), user.subscription_id);
+        user_map.insert(
+            username.to_owned(),
+            Hysteria2User {
+                password: credentials.password.trim().to_owned(),
+                subscription_id: user.subscription_id,
+            },
+        );
     }
     config.push_str("trafficStats:\n");
     config.push_str(&format!("  listen: {}\n", yaml_quote(stats)));
@@ -6081,16 +6217,25 @@ mod tests {
 
         let eu = fs::read_to_string(dir.path().join("state/hysteria2-443.yaml")).unwrap();
         assert!(eu.contains("listen: \":443\""), "{eu}");
-        assert!(eu.contains("\"u1\": \"p1\""), "{eu}");
+        assert!(eu.contains("type: http"), "{eu}");
+        assert!(eu.contains("/auth/"), "{eu}");
+        assert!(!eu.contains("u1"), "{eu}");
         assert!(!eu.contains("u2"), "{eu}");
         assert!(eu.contains("listen: \"127.0.0.1:9999\""), "{eu}");
         assert!(eu.contains("secret: \"stats-secret\""), "{eu}");
+        let eu_map = fs::read_to_string(dir.path().join("state/hysteria2-443.map.json")).unwrap();
+        assert!(eu_map.contains("\"u1\":1"), "{eu_map}");
+        assert!(!eu_map.contains("u2"), "{eu_map}");
 
         let us = fs::read_to_string(dir.path().join("state/hysteria2-444.yaml")).unwrap();
         assert!(us.contains("listen: \":444\""), "{us}");
-        assert!(us.contains("\"u2\": \"p2\""), "{us}");
+        assert!(us.contains("type: http"), "{us}");
         assert!(!us.contains("u1"), "{us}");
+        assert!(!us.contains("u2"), "{us}");
         assert!(us.contains("listen: \"127.0.0.1:10000\""), "{us}");
+        let us_map = fs::read_to_string(dir.path().join("state/hysteria2-444.map.json")).unwrap();
+        assert!(us_map.contains("\"u2\":2"), "{us_map}");
+        assert!(!us_map.contains("u1"), "{us_map}");
     }
 
     #[test]
@@ -6181,9 +6326,13 @@ mod tests {
 
         let a = fs::read_to_string(dir.path().join("state/hysteria2-9443.yaml")).unwrap();
         assert!(a.contains("listen: \":9443\""), "{a}");
-        assert!(a.contains("\"a\": \"pa\""), "{a}");
+        assert!(a.contains("type: http"), "{a}");
+        assert!(!a.contains("\"a\""), "{a}");
         assert!(!a.contains("\"b\""), "{a}");
         assert!(a.contains("127.0.0.1:9999"), "{a}");
+        let a_map = fs::read_to_string(dir.path().join("state/hysteria2-9443.map.json")).unwrap();
+        assert!(a_map.contains("\"a\":1"), "{a_map}");
+        assert!(!a_map.contains("\"b\""), "{a_map}");
         assert_eq!(
             fs::read_to_string(dir.path().join("state/hysteria2-9443.cert.pem")).unwrap(),
             "CERT-A"
@@ -6191,12 +6340,100 @@ mod tests {
 
         let b = fs::read_to_string(dir.path().join("state/hysteria2-9444.yaml")).unwrap();
         assert!(b.contains("listen: \":9444\""), "{b}");
-        assert!(b.contains("\"b\": \"pb\""), "{b}");
+        assert!(b.contains("type: http"), "{b}");
         assert!(!b.contains("\"a\""), "{b}");
+        assert!(!b.contains("\"b\""), "{b}");
         assert!(b.contains("127.0.0.1:10000"), "{b}");
+        let b_map = fs::read_to_string(dir.path().join("state/hysteria2-9444.map.json")).unwrap();
+        assert!(b_map.contains("\"b\":2"), "{b_map}");
+        assert!(!b_map.contains("\"a\""), "{b_map}");
         assert_eq!(
             fs::read_to_string(dir.path().join("state/hysteria2-9444.cert.pem")).unwrap(),
             "CERT-B"
+        );
+    }
+
+    #[test]
+    fn hysteria2_user_changes_update_auth_without_rewriting_the_config() {
+        let dir = tempdir().unwrap();
+        let mut projection = hysteria2_projection(dir.path(), sheed_id::Id::from(7u128));
+        let user = |subscription_id, username: &str, password: &str| sheed_control::InboundUser {
+            subscription_id,
+            enabled: true,
+            credentials: json!({ "username": username, "password": password }).to_string(),
+        };
+        let mut policy = NodePolicy {
+            node_id: sheed_id::Id::from(7u128),
+            epoch: 1,
+            generation: 1,
+            inbounds: vec![InboundSpec {
+                id: "hy2-test".into(),
+                name: "hy2-test".into(),
+                protocol: "hysteria2".into(),
+                enabled: true,
+                settings: json!({
+                    "port": 443,
+                    "cert_pem": "CERT",
+                    "key_pem": "KEY"
+                })
+                .to_string(),
+                users: vec![user(1, "u1", "p1"), user(2, "u2", "p2")],
+            }],
+            outbounds: Vec::new(),
+            routes: vec![
+                PolicyRoute {
+                    subscription_id: 1,
+                    fwmark: 1_000,
+                    inbound_id: Some("hy2-test".into()),
+                    outbound_id: "direct".into(),
+                    blackhole: false,
+                },
+                PolicyRoute {
+                    subscription_id: 2,
+                    fwmark: 2_000,
+                    inbound_id: Some("hy2-test".into()),
+                    outbound_id: "direct".into(),
+                    blackhole: false,
+                },
+            ],
+            groups: vec![sheed_control::ListenerGroup {
+                inbound_id: "hy2-test".into(),
+                outbound_id: "direct".into(),
+                port: 443,
+                address: String::new(),
+                fwmark: 0,
+            }],
+        };
+        projection.apply_policy(&policy).unwrap();
+        let config_path = dir.path().join("state/hysteria2-443.yaml");
+        let config = fs::read_to_string(&config_path).unwrap();
+        assert!(config.contains("type: http"), "{config}");
+        assert!(!config.contains("u1") && !config.contains("u2"), "{config}");
+        let token = projection.hysteria2_auth.token("hy2-test\u{0}direct");
+        assert_eq!(
+            projection.hysteria2_auth.authenticate(&token, "u1:p1"),
+            Some("u1".into())
+        );
+        assert_eq!(
+            projection.hysteria2_auth.authenticate(&token, "u2:p2"),
+            Some("u2".into())
+        );
+
+        policy.inbounds[0]
+            .users
+            .retain(|user| user.subscription_id == 1);
+        projection.apply_policy(&policy).unwrap();
+        assert_eq!(config, fs::read_to_string(&config_path).unwrap());
+        let map = fs::read_to_string(dir.path().join("state/hysteria2-443.map.json")).unwrap();
+        assert!(map.contains("\"u1\":1"), "{map}");
+        assert!(!map.contains("u2"), "{map}");
+        assert_eq!(
+            projection.hysteria2_auth.authenticate(&token, "u1:p1"),
+            Some("u1".into())
+        );
+        assert_eq!(
+            projection.hysteria2_auth.authenticate(&token, "u2:p2"),
+            None
         );
     }
 

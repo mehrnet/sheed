@@ -58,23 +58,18 @@
       ]
     },
     "shadowsocks-go": {
-      "kind": "github-release",
+      "kind": "alpine-script",
       "status": "ready",
-      "repo": "database64128/shadowsocks-go",
-      "tag": "v1.15.0",
-      "version": "1.15.0",
-      "assets": {
-        "amd64": "shadowsocks-go-v1.15.0-linux-x86-64-v2.tar.zst",
-        "arm64": "shadowsocks-go-v1.15.0-linux-arm64.tar.zst"
-      },
-      "sha256": {
-        "amd64": "192837bf8398f45981998c0dd2cee8fb50af1d2b93f5d7891fdee694740f54fc",
-        "arm64": "c4da34121ac01655cabd4b344ea56c2209ae0b45e36812bbf847a44e091b3f1e"
-      },
-      "binaries": [
-        "shadowsocks-go"
+      "repo": "https://github.com/database64128/shadowsocks-go",
+      "ref": "3288c61726cca44f033f03da42e9656becdfa206",
+      "version": "1.15.0+sheed.1",
+      "image": "golang:1.27-alpine",
+      "script": "set -e; GOTOOLCHAIN=local CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags='-s -w' -o shadowsocks-go ./cmd/shadowsocks-go",
+      "binary": "shadowsocks-go",
+      "patches": [
+        "patches/shadowsocks-go-kick.patch"
       ],
-      "note": "AGPL-3.0-or-later. Pinned upstream Linux release; verified against packaging/cores.json sha256."
+      "note": "AGPL-3.0-or-later. Source build of v1.15.0 (3288c617) with the sheed per-user session kick API."
     },
     "l2tp": {
       "kind": "release",
