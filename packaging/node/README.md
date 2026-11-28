@@ -40,6 +40,11 @@ pinned upstream commit. It adds `access.user_marks` and sets `SO_MARK` on
 upstream sockets so MTProto follows the same per-subscription kernel routes as
 other cores.
 
+The OpenVPN build is compiled from v2.7.9 source with the management interface
+enabled (the generic static build disables it). The node uses a loopback
+management socket to kill one client by common name; plugins, debug, and DCO
+remain disabled.
+
 The shadowsocks-go build applies
 `packaging/patches/shadowsocks-go-kick.patch`. It tracks live TCP and UDP
 sessions per username and adds `POST /servers/{server}/kick` to the local

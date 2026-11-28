@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -22,8 +22,8 @@ use sheed_control::{
 use crate::config::NodeInstance;
 use crate::data_plane::{DesiredState, Projection, write_atomic};
 use crate::kernel::{
-    KernelAccounting, KernelDesired, KernelRouter, MarkRoute, OUTBOUND_TABLE_BASE, OutboundLink,
-    RouteTarget, SourceMark, TunnelDevice, is_proxy_mark, proxy_mark,
+    DISABLED_MARK, KernelAccounting, KernelDesired, KernelRouter, MarkRoute, OUTBOUND_TABLE_BASE,
+    OutboundLink, RouteTarget, SourceMark, TunnelDevice, is_proxy_mark, proxy_mark,
 };
 use crate::metrics::{MetricSample, MetricsStore};
 use crate::shaper::{KernelShaper, ShapeSpec, ShapeStats};
@@ -64,6 +64,7 @@ pub struct NodeExecutor {
     meter_routes: Arc<Mutex<BTreeMap<u64, u64>>>,
     shape_targets: BTreeMap<u64, String>,
     shape_rates: BTreeMap<u64, u64>,
+    retired_sources: BTreeMap<IpAddr, Instant>,
     metrics_seq: u64,
     status_path: PathBuf,
     /// Last kernel state that applied successfully, used to fail closed.
@@ -74,6 +75,11 @@ pub struct NodeExecutor {
     last_apply_ms: u32,
     last_blackholed: u32,
 }
+
+/// How long a removed tunnel source address stays pigeonholed to the disabled
+/// mark. Protocol-level kills should finish well inside this window; the grace
+/// period prevents an in-flight session from falling through to the main table.
+const RETIRED_SOURCE_TTL: Duration = Duration::from_secs(600);
 
 impl NodeExecutor {
     /// Build the executor when the node has a data plane or kernel routing.
@@ -114,6 +120,7 @@ impl NodeExecutor {
             meter_routes: Arc::new(Mutex::new(BTreeMap::new())),
             shape_targets: BTreeMap::new(),
             shape_rates: BTreeMap::new(),
+            retired_sources: BTreeMap::new(),
             metrics_seq: 0,
             status_path: instance.executor_status_path(),
             last_desired: None,
@@ -214,7 +221,18 @@ impl NodeExecutor {
             projection.apply_policy(policy)?;
         }
         if let Some(router) = &mut self.router {
-            let desired = kernel_desired(policy)?;
+            let mut desired = kernel_desired(policy)?;
+            let previous_sources = self
+                .last_desired
+                .as_ref()
+                .map(|desired| desired.sources.clone())
+                .unwrap_or_default();
+            merge_retired_sources(
+                &mut desired,
+                &previous_sources,
+                &mut self.retired_sources,
+                Instant::now(),
+            );
             status.kernel_routes = desired.routes.len();
             status.kernel_sources = desired.sources.len();
             router
@@ -823,7 +841,25 @@ pub fn kernel_desired(policy: &NodePolicy) -> Result<KernelDesired> {
         }
     }
 
+    // Reserved target for disabled or route-less tunnel users. It is only
+    // installed when a source actually needs it.
+    if let Some(existing) = mark_targets.insert(DISABLED_MARK, RouteTarget::Blackhole)
+        && existing != RouteTarget::Blackhole
+    {
+        bail!(
+            "reserved disabled mark {DISABLED_MARK} conflicts with target {:?}",
+            existing
+        );
+    }
     let sources = source_marks(policy, &mark_targets)?;
+    if sources.iter().any(|source| source.fwmark == DISABLED_MARK)
+        && !routes.iter().any(|route| route.fwmark == DISABLED_MARK)
+    {
+        routes.push(MarkRoute {
+            fwmark: DISABLED_MARK,
+            target: RouteTarget::Blackhole,
+        });
+    }
     Ok(KernelDesired {
         outbounds: links,
         routes,
@@ -999,10 +1035,8 @@ fn source_marks(
     }
 
     let mut seen: BTreeMap<IpAddr, u64> = BTreeMap::new();
-    for inbound in &policy.inbounds {
-        if !inbound.enabled {
-            continue;
-        }
+    // Active users first. They win over stale disabled/retired entries.
+    for inbound in policy.inbounds.iter().filter(|inbound| inbound.enabled) {
         for user in inbound.users.iter().filter(|user| user.enabled) {
             let route = specific
                 .get(&(inbound.id.as_str(), user.subscription_id))
@@ -1011,9 +1045,6 @@ fn source_marks(
             let Some(route) = route else {
                 continue;
             };
-            // Process-global cores and WG/OpenVPN route every user in an
-            // egress group through one shared group mark. Per-user usage then
-            // comes from the core's own counters, not from this mark.
             let group_mark = if route.blackhole {
                 None
             } else {
@@ -1027,9 +1058,9 @@ fn source_marks(
                     })
                     .map(|group| group.fwmark)
             };
-            let mark = group_mark.unwrap_or(route.fwmark);
+            let mut mark = group_mark.unwrap_or(route.fwmark);
             if !mark_targets.contains_key(&mark) {
-                continue;
+                mark = DISABLED_MARK;
             }
             for address in credential_addresses(&user.credentials)? {
                 match seen.get(&address) {
@@ -1044,10 +1075,79 @@ fn source_marks(
             }
         }
     }
+    // Disabled users, users in a disabled inbound, and enabled users with no
+    // route are fail-closed to the reserved disabled mark. This keeps an
+    // existing tunnel session from falling through to the main table.
+    for inbound in &policy.inbounds {
+        for user in &inbound.users {
+            let route = specific
+                .get(&(inbound.id.as_str(), user.subscription_id))
+                .copied()
+                .or_else(|| default.get(&user.subscription_id).copied());
+            if inbound.enabled && user.enabled && route.is_some() {
+                continue;
+            }
+            for address in credential_addresses(&user.credentials)? {
+                seen.entry(address).or_insert(DISABLED_MARK);
+            }
+        }
+    }
     Ok(seen
         .into_iter()
         .map(|(address, fwmark)| SourceMark { address, fwmark })
         .collect())
+}
+
+/// Keep recently removed tunnel sources pointed at the disabled mark for a
+/// grace period. Protocol-level kills should finish inside this window.
+fn merge_retired_sources(
+    desired: &mut KernelDesired,
+    previous: &[SourceMark],
+    retired: &mut BTreeMap<IpAddr, Instant>,
+    now: Instant,
+) {
+    retired.retain(|_, expires| *expires > now);
+    let active: BTreeSet<IpAddr> = desired
+        .sources
+        .iter()
+        .map(|source| source.address)
+        .collect();
+    for address in &active {
+        retired.remove(address);
+    }
+    for source in previous {
+        if source.fwmark != DISABLED_MARK && !active.contains(&source.address) {
+            retired
+                .entry(source.address)
+                .or_insert(now + RETIRED_SOURCE_TTL);
+        }
+    }
+    let existing: BTreeSet<IpAddr> = desired
+        .sources
+        .iter()
+        .map(|source| source.address)
+        .collect();
+    let mut added = false;
+    for address in retired.keys() {
+        if !existing.contains(address) {
+            desired.sources.push(SourceMark {
+                address: *address,
+                fwmark: DISABLED_MARK,
+            });
+            added = true;
+        }
+    }
+    if added
+        && !desired
+            .routes
+            .iter()
+            .any(|route| route.fwmark == DISABLED_MARK)
+    {
+        desired.routes.push(MarkRoute {
+            fwmark: DISABLED_MARK,
+            target: RouteTarget::Blackhole,
+        });
+    }
 }
 
 fn credential_addresses(credentials: &str) -> Result<BTreeSet<IpAddr>> {
@@ -1370,8 +1470,77 @@ mod tests {
         let mut next = policy();
         next.routes.clear();
         let desired = kernel_desired(&next).unwrap();
-        assert!(desired.routes.is_empty());
-        assert!(desired.sources.is_empty());
+        assert_eq!(
+            desired.routes,
+            vec![MarkRoute {
+                fwmark: DISABLED_MARK,
+                target: RouteTarget::Blackhole,
+            }]
+        );
+        assert_eq!(
+            desired.sources,
+            vec![SourceMark {
+                address: "10.66.0.2".parse().unwrap(),
+                fwmark: DISABLED_MARK,
+            }]
+        );
+    }
+
+    #[test]
+    fn disabled_users_are_fail_closed_to_the_disabled_mark() {
+        let mut next = policy();
+        next.inbounds[0].users[0].enabled = false;
+        let desired = kernel_desired(&next).unwrap();
+        assert!(desired.routes.iter().any(|route| {
+            route.fwmark == DISABLED_MARK && route.target == RouteTarget::Blackhole
+        }));
+        assert_eq!(
+            desired.sources,
+            vec![SourceMark {
+                address: "10.66.0.2".parse().unwrap(),
+                fwmark: DISABLED_MARK,
+            }]
+        );
+    }
+
+    #[test]
+    fn removed_sources_stay_blackholed_for_the_retirement_window() {
+        let mut desired = KernelDesired {
+            outbounds: Vec::new(),
+            routes: vec![MarkRoute {
+                fwmark: 1_000_000,
+                target: RouteTarget::Table(OUTBOUND_TABLE_BASE),
+            }],
+            sources: Vec::new(),
+            tunnels: Vec::new(),
+        };
+        let previous = vec![SourceMark {
+            address: "10.66.0.9".parse().unwrap(),
+            fwmark: 1_000_000,
+        }];
+        let mut retired = BTreeMap::new();
+        let now = Instant::now();
+        merge_retired_sources(&mut desired, &previous, &mut retired, now);
+        assert_eq!(
+            desired.sources,
+            vec![SourceMark {
+                address: "10.66.0.9".parse().unwrap(),
+                fwmark: DISABLED_MARK,
+            }]
+        );
+        assert!(desired.routes.iter().any(|route| {
+            route.fwmark == DISABLED_MARK && route.target == RouteTarget::Blackhole
+        }));
+
+        // Once the address becomes active again, its active mark wins and the
+        // retired entry is dropped.
+        desired.sources = vec![SourceMark {
+            address: "10.66.0.9".parse().unwrap(),
+            fwmark: 1_000_000,
+        }];
+        merge_retired_sources(&mut desired, &previous, &mut retired, now);
+        assert_eq!(desired.sources[0].fwmark, 1_000_000);
+        assert!(!retired.contains_key(&"10.66.0.9".parse::<IpAddr>().unwrap()));
     }
 
     #[test]

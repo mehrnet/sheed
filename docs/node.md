@@ -387,6 +387,15 @@ assign the user's address. Auth/CCD changes do not restart OpenVPN; listener or
 certificate changes do. The assigned address is used by the kernel source-IP
 mark map.
 
+Each listener also has a loopback management socket
+(`openvpn_management`, default `127.0.0.1:7505`, offset per egress group).
+When a user is removed, blackholed, disabled, or has credentials changed, the
+node rewrites the auth/CCD files and sends `kill <common-name>` on the
+management socket. Only that OpenVPN client is disconnected. Userpass and
+certificate modes also set `ccd-exclusive`, so a revoked certificate cannot
+reconnect without a CCD and receive a dynamic pool address. Rotating the
+management address or listener settings still restarts the group.
+
 The node does not issue client certificates; the panel issues them from its
 OpenVPN CA and embeds them in the subscription profile.
 
@@ -422,7 +431,12 @@ Each user supplies a username, password, and fixed tunnel IPv4:
 The node writes `state/l2tp.conf` and a mode-0600
 `state/l2tp-chap-secrets`. User changes rewrite the secrets file and send
 `SIGUSR1` for an accel-ppp reload; listener/settings changes restart the
-process. The assigned PPP address feeds the kernel source-IP mark map.
+process. Blackholed or disabled users are omitted from chap-secrets.
+
+The node also writes a loopback accel-ppp CLI section and uses
+`accel-cmd terminate username <name>` (`l2tp_cmd_binary`, `l2tp_cli`,
+`l2tp_cli_password`) to close only the affected PPP sessions. The assigned PPP
+address feeds the kernel source-IP mark map.
 
 Raw L2TP does not encrypt traffic. Apple's native client requires **L2TP over
 IPsec (IKEv1)**, so `protocol = "l2tp-ipsec"` adds an `ipsec` settings object:
@@ -470,11 +484,12 @@ Users supply `username` and `password`; the node writes them into the swanctl
 The node starts `charon` and reloads the swanctl config with `swanctl
 --load-all` without restarting unrelated sessions.
 
-Users may also supply a static `address` (or `ip`). When any user has one,
-the node renders one connection and one single-address pool per user, selected
-by `eap_id`. The same address feeds the kernel source-IP mark map, so IKEv2
-traffic is metered and routed per subscription. Mixing static and dynamic users
-in one inbound is rejected.
+Every user gets a stable per-user connection name, including in shared-pool
+mode. When a user is removed, blackholed, disabled, or has credentials changed,
+the node reloads the config and runs `swanctl --terminate --ike <name>`, so only
+that user's IKE_SA is terminated. Users with a static `address` (or `ip`) also
+get a single-address pool; that address feeds the kernel source-IP mark map.
+Mixing static and dynamic users in one inbound is rejected.
 
 ### MTProto (halfmt)
 
@@ -502,12 +517,18 @@ Each enabled user supplies a username and 32-hex MTProxy secret:
 }
 ```
 
-The node writes `state/halfmt.toml` with mode `0600` and starts `halfmt_binary`
-with `halfmt_args` followed by the config path when `apply = true`. halfmt
-currently reads users only at startup, so user changes restart the process.
+The node writes `state/halfmt.toml` with mode `0600`, injects a loopback
+`[server.api]` section (`halfmt_api`, default `127.0.0.1:9091`, optional
+`halfmt_api_secret`), and starts `halfmt_binary` with `halfmt_args` followed by
+the config path when `apply = true`. User changes do not restart the process.
+The node maintains the live user set through the halfmt control API: new users
+are created/updated, and removed, blackholed, or disabled users are disabled
+(which closes their active runtime sessions) before being removed from the
+next rendered config.
+
 The portable bundle ships halfmt with a small patch that adds
 `access.user_marks` and applies `SO_MARK` to upstream sockets. The node writes
-the route mark for each enabled user, so MTProto traffic follows the same
+the route mark for each active user, so MTProto traffic follows the same
 per-subscription kernel routes as other cores. Source-built halfmt binaries
 must apply `packaging/patches/halfmt-user-marks.patch`; upstream halfmt ignores
 the `user_marks` table and its traffic would bypass per-subscription routes.
@@ -693,11 +714,14 @@ When `kernel_routing = true`, the node executor reconciles:
 * private marks for authenticated SOCKS5/HTTP sessions:
   `fwmark 0x40000000+<route mark> lookup <table>`;
 * a reserved blackhole table (`1000`) for quota/secret failures;
+* a reserved disabled mark (`0x20000000`) for disabled or route-less tunnel
+  users, plus a ten-minute retirement map for recently removed source IPs;
 * an nftables source-IP map (`inet sheed source_marks`) for tunnel protocols.
 
-WireGuard, AmneziaWG, OpenVPN, and L2TP users are classified by their tunnel
-source address. halfmt must set the route mark on its outbound sockets. The executor writes only changed marks, sources, and tables; a
-per-user change does not reconcile unrelated users. Route target changes run a
+WireGuard, AmneziaWG, OpenVPN, L2TP, and IKEv2 users are classified by their
+tunnel source address. halfmt and native proxies attach marks to their own
+outbound sockets. The executor writes only changed marks, sources, and tables;
+a per-user change does not reconcile unrelated users. Route target changes run a
 scoped `conntrack -D --mark <mark>` so stale flows do not stay on the old
 outbound.
 
@@ -747,10 +771,15 @@ Implemented now:
 - node executor with targeted fwmark rules, outbound tables, blackhole routing,
   nftables source-IP marks, rollback, scoped conntrack cleanup, and status;
 - incremental WireGuard and AmneziaWG peer updates without restarting unrelated peers;
-- OpenVPN server config, username/password auth, CCD assignment, and per-user updates;
-- accel-ppp raw L2TP config, chap-secrets, PPP address assignment, and reload;
-- L2TP/IPsec and IKEv2 swanctl config rendering with supervised strongSwan;
-- halfmt MTProto config rendering and process supervision;
+- OpenVPN server config, username/password auth, CCD assignment, `ccd-exclusive`,
+  and per-user management-interface kills;
+- accel-ppp raw L2TP config, chap-secrets, PPP address assignment, reload, and
+  `accel-cmd terminate username` per-user session kills;
+- L2TP/IPsec and IKEv2 swanctl config rendering with stable per-user connection
+  names and `swanctl --terminate --ike` kills;
+- halfmt MTProto config rendering, per-user marks, and live user sync/disable
+  through the halfmt control API;
+- disabled/removed tunnel source marks with a ten-minute fail-closed retirement;
 - reusable core process supervisor with health checks and log files;
 - `config`/`status` reporting for the data plane and last-good generation.
 

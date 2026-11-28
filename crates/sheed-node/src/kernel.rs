@@ -20,6 +20,12 @@ pub const BLACKHOLE_TABLE: u32 = 1000;
 /// First table assigned to a kernel outbound.
 pub const OUTBOUND_TABLE_BASE: u32 = 1001;
 
+/// Reserved mark for source addresses that must be dropped: disabled users,
+/// users with no effective route, and recently removed tunnel addresses.
+/// This keeps an existing VPN session from falling through to the main table
+/// while its protocol-level session is being terminated.
+pub const DISABLED_MARK: u64 = 0x2000_0000;
+
 const NFT_TABLE: &str = "sheed";
 const NFT_CHAIN: &str = "prerouting";
 const NFT_MAP: &str = "source_marks";

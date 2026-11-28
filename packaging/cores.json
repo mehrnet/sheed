@@ -3,17 +3,15 @@
   "static_builds": "https://github.com/mehrnet/static-builds/releases/download",
   "cores": {
     "openvpn": {
-      "kind": "release",
+      "kind": "alpine-script",
       "status": "ready",
-      "version": "2.7.9",
-      "tag": "openvpn-v2.7.9",
-      "assets": {
-        "amd64": "openvpn_2.7.9_linux_amd64.tar.gz",
-        "arm64": "openvpn_2.7.9_linux_arm64.tar.gz"
-      },
-      "binaries": [
-        "openvpn"
-      ]
+      "repo": "https://github.com/OpenVPN/openvpn",
+      "ref": "v2.7.9",
+      "version": "2.7.9+sheed.1",
+      "image": "alpine:3.20",
+      "script": "set -e; apk add --no-cache build-base autoconf automake libtool pkgconfig linux-headers openssl-dev openssl-libs-static lz4-dev lz4-static lzo-dev libcap-ng-dev libcap-ng-static >/dev/null; autoreconf -fiv >/dev/null; ./configure --enable-static --disable-shared --enable-management --disable-plugins --disable-debug --disable-dco LDFLAGS='-static' >/dev/null; make -j\"$(nproc)\" LDFLAGS='-all-static' >/dev/null; strip src/openvpn/openvpn",
+      "binary": "src/openvpn/openvpn",
+      "note": "Static source build of v2.7.9 with the management interface enabled for per-user client kill. Plugins, debug, and DCO are disabled."
     },
     "amneziawg-tools": {
       "kind": "release",

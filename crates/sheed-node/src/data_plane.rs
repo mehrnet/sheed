@@ -215,13 +215,19 @@ struct ProjectionPaths {
 struct CoreCommands {
     openvpn_binary: String,
     openvpn_args: Vec<String>,
+    openvpn_management: String,
     l2tp_binary: String,
     l2tp_args: Vec<String>,
     l2tp_dictionary: String,
+    l2tp_cmd_binary: String,
+    l2tp_cli: String,
+    l2tp_cli_password: String,
     strongswan_binary: String,
     swanctl_binary: String,
     halfmt_binary: String,
     halfmt_args: Vec<String>,
+    halfmt_api: String,
+    halfmt_api_secret: String,
     shadowsocks_binary: String,
     shadowsocks_args: Vec<String>,
     shadowsocks_api: String,
@@ -273,15 +279,25 @@ pub struct Projection {
     last_amneziawg_config: Option<String>,
     openvpn_process: Option<ProcessSupervisor>,
     last_openvpn_signature: Option<String>,
+    openvpn_management: String,
+    last_openvpn_users: BTreeMap<String, String>,
     openvpn_groups: BTreeMap<String, OpenVpnGroup>,
     l2tp_process: Option<ProcessSupervisor>,
     last_l2tp_signature: Option<String>,
     l2tp_dictionary: String,
+    l2tp_cmd_binary: String,
+    l2tp_cli: String,
+    l2tp_cli_password: String,
+    last_l2tp_users: BTreeMap<String, String>,
     strongswan_process: Option<ProcessSupervisor>,
     swanctl_loader: Option<strongswan::Swanctl>,
     last_swanctl: Option<String>,
+    last_ikev2_users: BTreeMap<String, String>,
     halfmt_process: Option<ProcessSupervisor>,
     last_halfmt_signature: Option<String>,
+    halfmt_api: String,
+    halfmt_api_secret: String,
+    last_halfmt_users: BTreeMap<String, String>,
     shadowsocks_process: Option<ProcessSupervisor>,
     last_shadowsocks_signature: Option<String>,
     last_shadowsocks_users_signature: Option<String>,
@@ -330,8 +346,10 @@ struct OpenVpnGroup {
     config_path: PathBuf,
     auth_path: PathBuf,
     ccd_path: PathBuf,
+    management: String,
     process: Option<ProcessSupervisor>,
     last_signature: Option<String>,
+    users: BTreeMap<String, String>,
 }
 
 struct Hysteria2Group {
@@ -405,13 +423,19 @@ impl Projection {
             CoreCommands {
                 openvpn_binary: instance.config.data_plane.openvpn_binary.clone(),
                 openvpn_args: instance.config.data_plane.openvpn_args.clone(),
+                openvpn_management: instance.config.data_plane.openvpn_management.clone(),
                 l2tp_binary: instance.config.data_plane.l2tp_binary.clone(),
                 l2tp_args: instance.config.data_plane.l2tp_args.clone(),
                 l2tp_dictionary: instance.config.data_plane.l2tp_dictionary.clone(),
+                l2tp_cmd_binary: instance.config.data_plane.l2tp_cmd_binary.clone(),
+                l2tp_cli: instance.config.data_plane.l2tp_cli.clone(),
+                l2tp_cli_password: instance.config.data_plane.l2tp_cli_password.clone(),
                 strongswan_binary: instance.config.data_plane.strongswan_binary.clone(),
                 swanctl_binary: instance.config.data_plane.swanctl_binary.clone(),
                 halfmt_binary: instance.config.data_plane.halfmt_binary.clone(),
                 halfmt_args: instance.config.data_plane.halfmt_args.clone(),
+                halfmt_api: instance.config.data_plane.halfmt_api.clone(),
+                halfmt_api_secret: instance.config.data_plane.halfmt_api_secret.clone(),
                 shadowsocks_binary: instance.config.data_plane.shadowsocks_binary.clone(),
                 shadowsocks_args: instance.config.data_plane.shadowsocks_args.clone(),
                 shadowsocks_api: instance.config.data_plane.shadowsocks_api.clone(),
@@ -462,13 +486,19 @@ impl Projection {
         let CoreCommands {
             openvpn_binary,
             openvpn_args,
+            openvpn_management,
             l2tp_binary,
             l2tp_args,
             l2tp_dictionary,
+            l2tp_cmd_binary,
+            l2tp_cli,
+            l2tp_cli_password,
             strongswan_binary,
             swanctl_binary,
             halfmt_binary,
             halfmt_args,
+            halfmt_api,
+            halfmt_api_secret,
             shadowsocks_binary,
             shadowsocks_args,
             shadowsocks_api,
@@ -679,15 +709,25 @@ impl Projection {
             last_amneziawg_config: None,
             openvpn_process,
             last_openvpn_signature: None,
+            openvpn_management,
+            last_openvpn_users: BTreeMap::new(),
             openvpn_groups: BTreeMap::new(),
             l2tp_process,
             last_l2tp_signature: None,
             l2tp_dictionary,
+            l2tp_cmd_binary,
+            l2tp_cli,
+            l2tp_cli_password,
+            last_l2tp_users: BTreeMap::new(),
             strongswan_process,
             swanctl_loader,
             last_swanctl: None,
+            last_ikev2_users: BTreeMap::new(),
             halfmt_process,
             last_halfmt_signature: None,
+            halfmt_api,
+            halfmt_api_secret,
+            last_halfmt_users: BTreeMap::new(),
             shadowsocks_process,
             last_shadowsocks_signature: None,
             last_shadowsocks_users_signature: None,
@@ -1658,7 +1698,16 @@ impl Projection {
             return self.refresh_openvpn_groups(&inbound, &helper);
         }
         let inbound = materialize_openvpn_pems(&inbound, &self.openvpn_config_path)?;
-        let users: Vec<&sheed_control::InboundUser> = inbound.users.iter().collect();
+        let users: Vec<&sheed_control::InboundUser> = inbound
+            .users
+            .iter()
+            .filter(|user| {
+                user.enabled
+                    && route_for_user(&self.routes, &inbound.id, user.subscription_id)
+                        .is_some_and(|route| !route.blackhole)
+            })
+            .collect();
+        let management = self.openvpn_management.clone();
         let rendered = render_openvpn(
             &inbound,
             &self.openvpn_config_path,
@@ -1667,6 +1716,7 @@ impl Projection {
             &helper,
             None,
             &users,
+            &management,
         )?;
         write_openvpn_files(
             &self.openvpn_config_path,
@@ -1674,13 +1724,28 @@ impl Projection {
             &self.openvpn_auth_path,
             &rendered,
         )?;
+        let previous_users = self.last_openvpn_users.clone();
+        let mut restarted = false;
+        let mut running = false;
         if let Some(process) = &mut self.openvpn_process {
             if !process.is_running() {
                 process.start()?;
+                restarted = true;
+                running = true;
             } else if self.last_openvpn_signature.as_deref() != Some(rendered.signature.as_str()) {
                 process.restart()?;
+                restarted = true;
+                running = true;
+            } else {
+                running = true;
             }
         }
+        if running && !restarted {
+            for username in changed_users(&previous_users, &rendered.users) {
+                crate::openvpn_management::spawn_kill(management.clone(), username);
+            }
+        }
+        self.last_openvpn_users = rendered.users;
         self.last_openvpn_signature = Some(rendered.signature);
         Ok(())
     }
@@ -1693,6 +1758,7 @@ impl Projection {
         let _ = fs::remove_file(&self.openvpn_auth_path);
         let _ = fs::remove_dir_all(&self.openvpn_ccd_path);
         self.last_openvpn_signature = None;
+        self.last_openvpn_users.clear();
         for (_, mut group) in std::mem::take(&mut self.openvpn_groups) {
             if let Some(process) = &mut group.process {
                 process.stop()?;
@@ -1723,7 +1789,7 @@ impl Projection {
             .cloned()
             .collect();
         let mut next = BTreeMap::new();
-        for group in groups {
+        for (index, group) in groups.into_iter().enumerate() {
             let users: Vec<&sheed_control::InboundUser> = inbound
                 .users
                 .iter()
@@ -1762,6 +1828,7 @@ impl Projection {
             let auth_path = self
                 .openvpn_auth_path
                 .with_file_name(format!("openvpn-auth-{}.json", group.port));
+            let management = stats_address(&self.openvpn_management, index);
             let rendered = render_openvpn(
                 &inbound,
                 &config_path,
@@ -1770,6 +1837,7 @@ impl Projection {
                 helper,
                 Some(&group),
                 &users,
+                &management,
             )?;
             write_openvpn_files(&config_path, &ccd_path, &auth_path, &rendered)?;
             let mut entry = match self.openvpn_groups.remove(&key) {
@@ -1785,16 +1853,20 @@ impl Projection {
                         config_path: config_path.clone(),
                         auth_path: auth_path.clone(),
                         ccd_path: ccd_path.clone(),
+                        management: management.clone(),
                         process: None,
                         last_signature: None,
+                        users: BTreeMap::new(),
                     }
                 }
                 None => OpenVpnGroup {
                     config_path: config_path.clone(),
                     auth_path: auth_path.clone(),
                     ccd_path: ccd_path.clone(),
+                    management: management.clone(),
                     process: None,
                     last_signature: None,
+                    users: BTreeMap::new(),
                 },
             };
             if self.apply && entry.process.is_none() {
@@ -1808,13 +1880,29 @@ impl Projection {
                 spec.workdir = config_path.parent().map(Path::to_path_buf);
                 entry.process = Some(ProcessSupervisor::new(spec));
             }
+            let previous_users = entry.users.clone();
+            let mut restarted = false;
+            let mut running = false;
             if let Some(process) = &mut entry.process {
                 if !process.is_running() {
                     process.start()?;
+                    restarted = true;
+                    running = true;
                 } else if entry.last_signature.as_deref() != Some(rendered.signature.as_str()) {
                     process.restart()?;
+                    restarted = true;
+                    running = true;
+                } else {
+                    running = true;
                 }
             }
+            if running && !restarted {
+                for username in changed_users(&previous_users, &rendered.users) {
+                    crate::openvpn_management::spawn_kill(management.clone(), username);
+                }
+            }
+            entry.management = management;
+            entry.users = rendered.users;
             entry.last_signature = Some(rendered.signature);
             next.insert(key, entry);
         }
@@ -1846,10 +1934,18 @@ impl Projection {
             let _ = fs::remove_file(&self.l2tp_secrets_path);
             self.stop_strongswan()?;
             self.last_l2tp_signature = None;
+            self.last_l2tp_users.clear();
             return Ok(());
         };
         let inbound = inbound.clone();
-        let rendered = render_l2tp(&inbound, &self.l2tp_secrets_path, &self.l2tp_dictionary)?;
+        let rendered = render_l2tp(
+            &inbound,
+            &self.routes,
+            &self.l2tp_secrets_path,
+            &self.l2tp_dictionary,
+            &self.l2tp_cli,
+            &self.l2tp_cli_password,
+        )?;
         write_atomic(&self.l2tp_config_path, rendered.config.as_bytes(), false)?;
         write_atomic(&self.l2tp_secrets_path, rendered.secrets.as_bytes(), true)?;
         if inbound.protocol == "l2tp-ipsec" {
@@ -1859,16 +1955,24 @@ impl Projection {
         } else {
             self.stop_strongswan()?;
         }
+        let previous_users = self.last_l2tp_users.clone();
         if let Some(process) = &mut self.l2tp_process {
             if !process.is_running() {
                 process.start()?;
             } else if self.last_l2tp_signature.as_deref() == Some(rendered.signature.as_str()) {
                 process.signal("USR1")?;
+                crate::l2tp_cli::spawn_terminate(
+                    self.l2tp_cmd_binary.clone(),
+                    self.l2tp_cli.clone(),
+                    self.l2tp_cli_password.clone(),
+                    changed_users(&previous_users, &rendered.users),
+                );
             } else {
                 process.restart()?;
             }
         }
         self.last_l2tp_signature = Some(rendered.signature);
+        self.last_l2tp_users = rendered.users;
         Ok(())
     }
 
@@ -1882,10 +1986,12 @@ impl Projection {
             .find(|inbound| inbound.protocol == "ikev2");
         let Some(inbound) = inbound else {
             self.stop_strongswan()?;
+            self.last_ikev2_users.clear();
             return Ok(());
         };
         let inbound = inbound.clone();
-        let swanctl = render_ikev2_swanctl(&inbound)?;
+        let rendered = render_ikev2_swanctl(&inbound, &self.routes)?;
+        let swanctl = rendered.config;
         if fs::read_to_string(&self.swanctl_config_path)
             .ok()
             .as_deref()
@@ -1893,7 +1999,24 @@ impl Projection {
         {
             write_atomic(&self.swanctl_config_path, swanctl.as_bytes(), true)?;
         }
-        self.apply_strongswan(&inbound, &swanctl)
+        let previous_users = self.last_ikev2_users.clone();
+        let was_running = self
+            .strongswan_process
+            .as_mut()
+            .is_some_and(|process| process.is_running());
+        self.apply_strongswan(&inbound, &swanctl)?;
+        if was_running {
+            for username in changed_users(&previous_users, &rendered.users) {
+                let name = ikev2_connection_name(&username);
+                if let Some(loader) = &mut self.swanctl_loader
+                    && let Err(error) = loader.terminate_ike(&name)
+                {
+                    eprintln!("IKEv2 terminate {username}: {error:#}");
+                }
+            }
+        }
+        self.last_ikev2_users = rendered.users;
+        Ok(())
     }
 
     fn apply_strongswan(&mut self, inbound: &InboundSpec, swanctl: &str) -> Result<()> {
@@ -1937,18 +2060,41 @@ impl Projection {
             }
             let _ = fs::remove_file(&self.halfmt_config_path);
             self.last_halfmt_signature = None;
+            self.last_halfmt_users.clear();
             return Ok(());
         };
-        let rendered = render_halfmt(inbound, &self.routes)?;
+        let rendered = render_halfmt(
+            inbound,
+            &self.routes,
+            &self.halfmt_api,
+            &self.halfmt_api_secret,
+        )?;
         write_atomic(&self.halfmt_config_path, rendered.config.as_bytes(), true)?;
+        let previous_users = self.last_halfmt_users.clone();
+        let mut restarted = false;
+        let mut running = false;
         if let Some(process) = &mut self.halfmt_process {
             if !process.is_running() {
                 process.start()?;
+                restarted = true;
+                running = true;
             } else if self.last_halfmt_signature.as_deref() != Some(rendered.signature.as_str()) {
                 process.restart()?;
+                restarted = true;
+                running = true;
+            } else {
+                running = true;
             }
         }
+        if running && !restarted {
+            crate::halfmt_api::spawn_sync(
+                self.halfmt_api.clone(),
+                self.halfmt_api_secret.clone(),
+                crate::halfmt_api::diff(&previous_users, &rendered.users),
+            );
+        }
         self.last_halfmt_signature = Some(rendered.signature);
+        self.last_halfmt_users = rendered.users;
         Ok(())
     }
 
@@ -3561,6 +3707,7 @@ struct OpenVpnRendered {
     config: String,
     auth: String,
     ccd: BTreeMap<String, String>,
+    users: BTreeMap<String, String>,
     signature: String,
 }
 
@@ -3638,6 +3785,7 @@ fn materialize_openvpn_pems(inbound: &InboundSpec, config_path: &Path) -> Result
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_openvpn(
     inbound: &InboundSpec,
     config_path: &Path,
@@ -3646,6 +3794,7 @@ fn render_openvpn(
     auth_helper: &Path,
     group: Option<&sheed_control::ListenerGroup>,
     enabled_users: &[&sheed_control::InboundUser],
+    management: &str,
 ) -> Result<OpenVpnRendered> {
     let settings: OpenVpnSettings = serde_json::from_str(&inbound.settings)
         .with_context(|| format!("parsing OpenVPN settings for inbound {}", inbound.id))?;
@@ -3739,6 +3888,18 @@ fn render_openvpn(
         "client-config-dir {}\n",
         openvpn_arg(&ccd_path.display().to_string())?
     ));
+    if !matches!(mode, OpenVpnAuthMode::None) {
+        // Allowed users have a CCD file. Refuse anyone without one so a
+        // revoked certificate cannot connect and receive a dynamic pool IP.
+        out.push_str("ccd-exclusive\n");
+    }
+    let management = management.trim();
+    if let Some((host, port)) = management.rsplit_once(':') {
+        let host = host.trim_start_matches('[').trim_end_matches(']');
+        out.push_str(&format!("management {host} {port}\n"));
+    } else {
+        bail!("OpenVPN management address {management:?} needs host:port");
+    }
     out.push_str(&format!(
         "status {}\n",
         openvpn_arg(&status.display().to_string())?
@@ -3753,6 +3914,7 @@ fn render_openvpn(
     }
 
     let mut users = serde_json::Map::new();
+    let mut user_hashes = BTreeMap::new();
     let mut ccd = BTreeMap::new();
     let mut usernames = BTreeSet::new();
     if !matches!(mode, OpenVpnAuthMode::None) {
@@ -3782,6 +3944,7 @@ fn render_openvpn(
             if !usernames.insert(username.to_owned()) {
                 bail!("OpenVPN repeats username {username}");
             }
+            user_hashes.insert(username.to_owned(), hex_digest(user.credentials.as_bytes()));
             if mode.needs_user_pass() {
                 let hash = if let Some(hash) = value
                     .get("password_sha256")
@@ -3828,12 +3991,13 @@ fn render_openvpn(
         config: out,
         auth,
         ccd,
+        users: user_hashes,
         signature: match group {
             Some(group) => format!(
-                "{}|{}|{}|{}",
-                inbound.settings, group.inbound_id, group.outbound_id, group.port
+                "{}|{}|{}|{}|{}",
+                inbound.settings, group.inbound_id, group.outbound_id, group.port, management
             ),
-            None => inbound.settings.clone(),
+            None => format!("{}|{}", inbound.settings, management),
         },
     })
 }
@@ -3892,10 +4056,47 @@ fn hex_digest(bytes: &[u8]) -> String {
 
 struct HalfmtRendered {
     config: String,
+    /// Username to secret, for the live control API.
+    users: BTreeMap<String, String>,
+    /// Settings only; user changes do not restart the process.
     signature: String,
 }
 
-fn render_halfmt(inbound: &InboundSpec, routes: &[PolicyRoute]) -> Result<HalfmtRendered> {
+fn route_for_user<'a>(
+    routes: &'a [PolicyRoute],
+    inbound_id: &str,
+    subscription_id: u64,
+) -> Option<&'a PolicyRoute> {
+    routes
+        .iter()
+        .find(|route| {
+            route.subscription_id == subscription_id
+                && route.inbound_id.as_deref() == Some(inbound_id)
+        })
+        .or_else(|| {
+            routes.iter().find(|route| {
+                route.subscription_id == subscription_id && route.inbound_id.is_none()
+            })
+        })
+}
+
+fn changed_users(
+    previous: &BTreeMap<String, String>,
+    current: &BTreeMap<String, String>,
+) -> Vec<String> {
+    previous
+        .iter()
+        .filter(|(username, hash)| current.get(*username) != Some(*hash))
+        .map(|(username, _)| username.clone())
+        .collect()
+}
+
+fn render_halfmt(
+    inbound: &InboundSpec,
+    routes: &[PolicyRoute],
+    api: &str,
+    api_secret: &str,
+) -> Result<HalfmtRendered> {
     let mut value: toml::Value = serde_json::from_str(&inbound.settings)
         .with_context(|| format!("parsing halfmt settings for inbound {}", inbound.id))?;
     let table = value.as_table_mut().with_context(|| {
@@ -3904,19 +4105,49 @@ fn render_halfmt(inbound: &InboundSpec, routes: &[PolicyRoute]) -> Result<Halfmt
             inbound.id
         )
     })?;
-    let port = table
-        .get("server")
-        .and_then(|server| server.get("port"))
+    let server = table
+        .entry("server".to_owned())
+        .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+    let server = server
+        .as_table_mut()
+        .with_context(|| format!("halfmt inbound {} server must be an object", inbound.id))?;
+    let port = server
+        .get("port")
         .and_then(toml::Value::as_integer)
         .filter(|port| (1..=u16::MAX as i64).contains(port))
         .with_context(|| format!("halfmt inbound {} needs server.port", inbound.id))?;
     let _ = port;
+    let api_table = server
+        .entry("api".to_owned())
+        .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+    let api_table = api_table
+        .as_table_mut()
+        .with_context(|| format!("halfmt inbound {} server.api must be an object", inbound.id))?;
+    api_table.insert("enabled".to_owned(), toml::Value::Boolean(true));
+    api_table.insert("listen".to_owned(), toml::Value::String(api.to_owned()));
+    api_table.insert(
+        "whitelist".to_owned(),
+        toml::Value::Array(vec![
+            toml::Value::String("127.0.0.1/32".to_owned()),
+            toml::Value::String("::1/128".to_owned()),
+        ]),
+    );
+    api_table.insert("read_only".to_owned(), toml::Value::Boolean(false));
+    if api_secret.trim().is_empty() {
+        api_table.remove("auth_header");
+    } else {
+        api_table.insert(
+            "auth_header".to_owned(),
+            toml::Value::String(api_secret.trim().to_owned()),
+        );
+    }
     let access = table
         .entry("access".to_owned())
         .or_insert_with(|| toml::Value::Table(toml::Table::new()));
     let access = access
         .as_table_mut()
         .with_context(|| format!("halfmt inbound {} access must be an object", inbound.id))?;
+    access.remove("user_marks");
     let users = access
         .entry("users".to_owned())
         .or_insert_with(|| toml::Value::Table(toml::Table::new()));
@@ -3927,20 +4158,15 @@ fn render_halfmt(inbound: &InboundSpec, routes: &[PolicyRoute]) -> Result<Halfmt
         )
     })?;
     users.clear();
-    let mut default_marks = BTreeMap::new();
-    let mut specific_marks = BTreeMap::new();
-    for route in routes {
-        match route.inbound_id.as_deref() {
-            Some(inbound_id) => {
-                specific_marks.insert((inbound_id, route.subscription_id), route.fwmark);
-            }
-            None => {
-                default_marks.insert(route.subscription_id, route.fwmark);
-            }
-        }
-    }
     let mut user_marks = toml::Table::new();
+    let mut user_secrets = BTreeMap::new();
     for user in inbound.users.iter().filter(|user| user.enabled) {
+        let Some(route) = route_for_user(routes, &inbound.id, user.subscription_id) else {
+            continue;
+        };
+        if route.blackhole {
+            continue;
+        }
         let value: serde_json::Value = serde_json::from_str(&user.credentials)
             .with_context(|| format!("parsing halfmt credentials for {}", user.subscription_id))?;
         let username = value
@@ -3965,20 +4191,19 @@ fn render_halfmt(inbound: &InboundSpec, routes: &[PolicyRoute]) -> Result<Halfmt
             bail!("halfmt secret for {username} must be 32 hex characters");
         }
         users.insert(username.to_owned(), toml::Value::String(secret.to_owned()));
-        if let Some(mark) = specific_marks
-            .get(&(inbound.id.as_str(), user.subscription_id))
-            .copied()
-            .or_else(|| default_marks.get(&user.subscription_id).copied())
-        {
-            user_marks.insert(username.to_owned(), toml::Value::Integer(mark as i64));
-        }
+        user_marks.insert(
+            username.to_owned(),
+            toml::Value::Integer(route.fwmark as i64),
+        );
+        user_secrets.insert(username.to_owned(), secret.to_owned());
     }
     if !user_marks.is_empty() {
         access.insert("user_marks".to_owned(), toml::Value::Table(user_marks));
     }
     let config = toml::to_string_pretty(&value).context("encoding halfmt config")?;
     Ok(HalfmtRendered {
-        signature: config.clone(),
+        users: user_secrets,
+        signature: format!("{}|{}|{}", inbound.settings, api, api_secret),
         config,
     })
 }
@@ -4024,13 +4249,17 @@ impl Default for L2tpSettings {
 struct L2tpRendered {
     config: String,
     secrets: String,
+    users: BTreeMap<String, String>,
     signature: String,
 }
 
 fn render_l2tp(
     inbound: &InboundSpec,
+    routes: &[PolicyRoute],
     secrets_path: &Path,
     dictionary: &str,
+    cli: &str,
+    cli_password: &str,
 ) -> Result<L2tpRendered> {
     let settings: L2tpSettings = serde_json::from_str(&inbound.settings)
         .with_context(|| format!("parsing L2TP settings for inbound {}", inbound.id))?;
@@ -4056,7 +4285,14 @@ fn render_l2tp(
     let mut secrets = String::new();
     let mut usernames = BTreeSet::new();
     let mut ips = BTreeSet::new();
+    let mut users = BTreeMap::new();
     for user in inbound.users.iter().filter(|user| user.enabled) {
+        let Some(route) = route_for_user(routes, &inbound.id, user.subscription_id) else {
+            continue;
+        };
+        if route.blackhole {
+            continue;
+        }
         let value: serde_json::Value = serde_json::from_str(&user.credentials)
             .with_context(|| format!("parsing L2TP credentials for {}", user.subscription_id))?;
         let username = value
@@ -4096,6 +4332,7 @@ fn render_l2tp(
             chap_quote(password)?,
             ip
         ));
+        users.insert(username.to_owned(), hex_digest(user.credentials.as_bytes()));
     }
 
     let mut out = String::from("# Generated by sheed-node. Do not edit by hand.\n");
@@ -4149,6 +4386,10 @@ fn render_l2tp(
             out.push_str(&format!("dns{}= {dns}\n", index + 1));
         }
     }
+    out.push_str(&format!("\n[cli]\ntcp={cli}\n"));
+    if !cli_password.trim().is_empty() {
+        out.push_str(&format!("password={}\n", cli_password.trim()));
+    }
     for line in &settings.extra {
         out.push_str(line);
         out.push('\n');
@@ -4156,7 +4397,8 @@ fn render_l2tp(
     Ok(L2tpRendered {
         config: out,
         secrets,
-        signature: inbound.settings.clone(),
+        users,
+        signature: format!("{}|{}|{}", inbound.settings, cli, cli_password),
     })
 }
 
@@ -4210,7 +4452,18 @@ fn render_l2tp_ipsec_swanctl(inbound: &InboundSpec) -> Result<String> {
     Ok(out)
 }
 
-fn render_ikev2_swanctl(inbound: &InboundSpec) -> Result<String> {
+struct Ikev2Rendered {
+    config: String,
+    /// Username to credential hash, for live IKE_SA termination.
+    users: BTreeMap<String, String>,
+}
+
+fn ikev2_connection_name(username: &str) -> String {
+    let hash = hex_digest(username.as_bytes());
+    format!("ikev2-{}", &hash[..16])
+}
+
+fn render_ikev2_swanctl(inbound: &InboundSpec, routes: &[PolicyRoute]) -> Result<Ikev2Rendered> {
     let settings: serde_json::Value = serde_json::from_str(&inbound.settings)
         .with_context(|| format!("parsing IKEv2 settings for inbound {}", inbound.id))?;
     let field = |name: &str| -> Result<&str> {
@@ -4258,10 +4511,19 @@ fn render_ikev2_swanctl(inbound: &InboundSpec) -> Result<String> {
         username: String,
         password: String,
         address: Option<String>,
+        connection: String,
+        hash: String,
     }
     let mut users = Vec::new();
+    let mut user_hashes = BTreeMap::new();
     let mut usernames = BTreeSet::new();
     for user in inbound.users.iter().filter(|user| user.enabled) {
+        let Some(route) = route_for_user(routes, &inbound.id, user.subscription_id) else {
+            continue;
+        };
+        if route.blackhole {
+            continue;
+        }
         let value: serde_json::Value = serde_json::from_str(&user.credentials)
             .with_context(|| format!("parsing IKEv2 credentials for {}", user.subscription_id))?;
         let username = value
@@ -4292,10 +4554,14 @@ fn render_ikev2_swanctl(inbound: &InboundSpec) -> Result<String> {
                     .with_context(|| format!("IKEv2 user {username} has an invalid address"))
             })
             .transpose()?;
+        let hash = hex_digest(username.as_bytes());
+        user_hashes.insert(username.to_owned(), hex_digest(user.credentials.as_bytes()));
         users.push(User {
             username: username.to_owned(),
             password: password.to_owned(),
             address,
+            connection: format!("ikev2-{}", &hash[..16]),
+            hash,
         });
     }
 
@@ -4303,7 +4569,7 @@ fn render_ikev2_swanctl(inbound: &InboundSpec) -> Result<String> {
     let mut out = String::from("# Generated by sheed-node. Do not edit by hand.\n");
     out.push_str("connections {\n");
     if static_addresses {
-        for (index, user) in users.iter().enumerate() {
+        for user in &users {
             let Some(address) = &user.address else {
                 bail!(
                     "IKEv2 user {} needs a static address when any user has one",
@@ -4311,7 +4577,7 @@ fn render_ikev2_swanctl(inbound: &InboundSpec) -> Result<String> {
                 );
             };
             let prefix = if address.contains(':') { 128 } else { 32 };
-            out.push_str(&format!("  ikev2-{} {{\n    version = 2\n", index + 1));
+            out.push_str(&format!("  {} {{\n    version = 2\n", user.connection));
             out.push_str(&format!(
                 "    local_addrs = {local_addrs}\n    remote_addrs = %any\n"
             ));
@@ -4325,38 +4591,45 @@ fn render_ikev2_swanctl(inbound: &InboundSpec) -> Result<String> {
                 "    remote {{\n      auth = eap-mschapv2\n      eap_id = {}\n    }}\n",
                 swanctl_quote(&user.username)?
             ));
-            out.push_str(&format!("    pools = pool-{}\n", index + 1));
+            out.push_str(&format!("    pools = pool-{}\n", &user.hash[..16]));
             out.push_str(&format!(
                 "    children {{\n      ikev2 {{\n        local_ts = 0.0.0.0/0\n        remote_ts = {address}/{prefix}\n        esp_proposals = {}\n        start_action = trap\n      }}\n    }}\n  }}\n",
                 esp_proposals.join(",")
             ));
         }
     } else {
-        out.push_str("  ikev2 {\n    version = 2\n");
-        out.push_str(&format!(
-            "    local_addrs = {local_addrs}\n    remote_addrs = %any\n"
-        ));
-        out.push_str(&format!("    proposals = {}\n", proposals.join(",")));
-        out.push_str(&format!(
-            "    local {{\n      auth = pubkey\n      certs = {}\n      id = {}\n    }}\n",
-            swanctl_quote(cert)?,
-            swanctl_quote(server_id)?
-        ));
-        out.push_str("    remote {\n      auth = eap-mschapv2\n      eap_id = %any\n    }\n");
-        out.push_str(&format!(
-            "    children {{\n      ikev2 {{\n        local_ts = 0.0.0.0/0\n        remote_ts = dynamic\n        esp_proposals = {}\n        start_action = trap\n      }}\n    }}\n  }}\n",
-            esp_proposals.join(",")
-        ));
+        // One connection per user, even with a shared pool. This gives every
+        // user a stable IKE_SA name for `swanctl --terminate --ike`.
+        for user in &users {
+            out.push_str(&format!("  {} {{\n    version = 2\n", user.connection));
+            out.push_str(&format!(
+                "    local_addrs = {local_addrs}\n    remote_addrs = %any\n"
+            ));
+            out.push_str(&format!("    proposals = {}\n", proposals.join(",")));
+            out.push_str(&format!(
+                "    local {{\n      auth = pubkey\n      certs = {}\n      id = {}\n    }}\n",
+                swanctl_quote(cert)?,
+                swanctl_quote(server_id)?
+            ));
+            out.push_str(&format!(
+                "    remote {{\n      auth = eap-mschapv2\n      eap_id = {}\n    }}\n",
+                swanctl_quote(&user.username)?
+            ));
+            out.push_str(&format!(
+                "    children {{\n      ikev2 {{\n        local_ts = 0.0.0.0/0\n        remote_ts = dynamic\n        esp_proposals = {}\n        start_action = trap\n      }}\n    }}\n  }}\n",
+                esp_proposals.join(",")
+            ));
+        }
     }
     out.push_str("}\n");
     out.push_str("pools {\n");
     if static_addresses {
-        for (index, user) in users.iter().enumerate() {
+        for user in &users {
             let address = user.address.as_deref().unwrap_or_default();
             let prefix = if address.contains(':') { 128 } else { 32 };
             out.push_str(&format!(
                 "  pool-{} {{\n    addrs = {}\n",
-                index + 1,
+                &user.hash[..16],
                 swanctl_quote(&format!("{address}/{prefix}"))?
             ));
             if !dns.is_empty() {
@@ -4387,7 +4660,10 @@ fn render_ikev2_swanctl(inbound: &InboundSpec) -> Result<String> {
     out.push_str("  }\n}\n");
     let _ = key;
     let _ = ca;
-    Ok(out)
+    Ok(Ikev2Rendered {
+        config: out,
+        users: user_hashes,
+    })
 }
 
 fn string_list(value: Option<&serde_json::Value>, default: &str) -> Result<Vec<String>> {
@@ -4535,13 +4811,19 @@ mod tests {
             CoreCommands {
                 openvpn_binary: "openvpn".into(),
                 openvpn_args: vec!["--config".into()],
+                openvpn_management: "127.0.0.1:7505".into(),
                 l2tp_binary: "accel-pppd".into(),
                 l2tp_args: vec!["-c".into()],
                 l2tp_dictionary: String::new(),
+                l2tp_cmd_binary: "accel-cmd".into(),
+                l2tp_cli: "127.0.0.1:2001".into(),
+                l2tp_cli_password: String::new(),
                 strongswan_binary: "charon".into(),
                 swanctl_binary: "swanctl".into(),
                 halfmt_binary: "halfmt".into(),
                 halfmt_args: Vec::new(),
+                halfmt_api: "127.0.0.1:9091".into(),
+                halfmt_api_secret: String::new(),
                 shadowsocks_binary: "shadowsocks-go".into(),
                 shadowsocks_args: vec!["service".into()],
                 shadowsocks_api: "127.0.0.1:6100".into(),
@@ -4583,13 +4865,19 @@ mod tests {
             CoreCommands {
                 openvpn_binary: "openvpn".into(),
                 openvpn_args: vec!["--config".into()],
+                openvpn_management: "127.0.0.1:7505".into(),
                 l2tp_binary: "accel-pppd".into(),
                 l2tp_args: vec!["-c".into()],
                 l2tp_dictionary: String::new(),
+                l2tp_cmd_binary: "accel-cmd".into(),
+                l2tp_cli: "127.0.0.1:2001".into(),
+                l2tp_cli_password: String::new(),
                 strongswan_binary: "charon".into(),
                 swanctl_binary: "swanctl".into(),
                 halfmt_binary: "halfmt".into(),
                 halfmt_args: Vec::new(),
+                halfmt_api: "127.0.0.1:9091".into(),
+                halfmt_api_secret: String::new(),
                 shadowsocks_binary: "shadowsocks-go".into(),
                 shadowsocks_args: vec!["service".into()],
                 shadowsocks_api: "127.0.0.1:6100".into(),
@@ -4804,13 +5092,19 @@ mod tests {
             CoreCommands {
                 openvpn_binary: "openvpn".into(),
                 openvpn_args: vec!["--config".into()],
+                openvpn_management: "127.0.0.1:7505".into(),
                 l2tp_binary: "accel-pppd".into(),
                 l2tp_args: vec!["-c".into()],
                 l2tp_dictionary: String::new(),
+                l2tp_cmd_binary: "accel-cmd".into(),
+                l2tp_cli: "127.0.0.1:2001".into(),
+                l2tp_cli_password: String::new(),
                 strongswan_binary: "charon".into(),
                 swanctl_binary: "swanctl".into(),
                 halfmt_binary: "halfmt".into(),
                 halfmt_args: Vec::new(),
+                halfmt_api: "127.0.0.1:9091".into(),
+                halfmt_api_secret: String::new(),
                 shadowsocks_binary: "shadowsocks-go".into(),
                 shadowsocks_args: vec!["service".into()],
                 shadowsocks_api: "127.0.0.1:6100".into(),
@@ -4900,13 +5194,19 @@ mod tests {
             CoreCommands {
                 openvpn_binary: "openvpn".into(),
                 openvpn_args: vec!["--config".into()],
+                openvpn_management: "127.0.0.1:7505".into(),
                 l2tp_binary: "accel-pppd".into(),
                 l2tp_args: vec!["-c".into()],
                 l2tp_dictionary: String::new(),
+                l2tp_cmd_binary: "accel-cmd".into(),
+                l2tp_cli: "127.0.0.1:2001".into(),
+                l2tp_cli_password: String::new(),
                 strongswan_binary: "charon".into(),
                 swanctl_binary: "swanctl".into(),
                 halfmt_binary: "halfmt".into(),
                 halfmt_args: Vec::new(),
+                halfmt_api: "127.0.0.1:9091".into(),
+                halfmt_api_secret: String::new(),
                 shadowsocks_binary: "shadowsocks-go".into(),
                 shadowsocks_args: vec!["service".into()],
                 shadowsocks_api: "127.0.0.1:6100".into(),
@@ -4992,13 +5292,19 @@ mod tests {
             CoreCommands {
                 openvpn_binary: "openvpn".into(),
                 openvpn_args: vec!["--config".into()],
+                openvpn_management: "127.0.0.1:7505".into(),
                 l2tp_binary: "accel-pppd".into(),
                 l2tp_args: vec!["-c".into()],
                 l2tp_dictionary: String::new(),
+                l2tp_cmd_binary: "accel-cmd".into(),
+                l2tp_cli: "127.0.0.1:2001".into(),
+                l2tp_cli_password: String::new(),
                 strongswan_binary: "charon".into(),
                 swanctl_binary: "swanctl".into(),
                 halfmt_binary: "halfmt".into(),
                 halfmt_args: Vec::new(),
+                halfmt_api: "127.0.0.1:9091".into(),
+                halfmt_api_secret: String::new(),
                 shadowsocks_binary: "shadowsocks-go".into(),
                 shadowsocks_args: vec!["service".into()],
                 shadowsocks_api: "127.0.0.1:6100".into(),
@@ -5038,13 +5344,19 @@ mod tests {
             CoreCommands {
                 openvpn_binary: "openvpn".into(),
                 openvpn_args: vec!["--config".into()],
+                openvpn_management: "127.0.0.1:7505".into(),
                 l2tp_binary: "accel-pppd".into(),
                 l2tp_args: vec!["-c".into()],
                 l2tp_dictionary: String::new(),
+                l2tp_cmd_binary: "accel-cmd".into(),
+                l2tp_cli: "127.0.0.1:2001".into(),
+                l2tp_cli_password: String::new(),
                 strongswan_binary: "charon".into(),
                 swanctl_binary: "swanctl".into(),
                 halfmt_binary: "halfmt".into(),
                 halfmt_args: Vec::new(),
+                halfmt_api: "127.0.0.1:9091".into(),
+                halfmt_api_secret: String::new(),
                 shadowsocks_binary: "shadowsocks-go".into(),
                 shadowsocks_args: vec!["service".into()],
                 shadowsocks_api: "127.0.0.1:6100".into(),
@@ -5084,13 +5396,19 @@ mod tests {
             CoreCommands {
                 openvpn_binary: "openvpn".into(),
                 openvpn_args: vec!["--config".into()],
+                openvpn_management: "127.0.0.1:7505".into(),
                 l2tp_binary: "accel-pppd".into(),
                 l2tp_args: vec!["-c".into()],
                 l2tp_dictionary: String::new(),
+                l2tp_cmd_binary: "accel-cmd".into(),
+                l2tp_cli: "127.0.0.1:2001".into(),
+                l2tp_cli_password: String::new(),
                 strongswan_binary: "charon".into(),
                 swanctl_binary: "swanctl".into(),
                 halfmt_binary: "halfmt".into(),
                 halfmt_args: Vec::new(),
+                halfmt_api: "127.0.0.1:9091".into(),
+                halfmt_api_secret: String::new(),
                 shadowsocks_binary: "shadowsocks-go".into(),
                 shadowsocks_args: vec!["service".into()],
                 shadowsocks_api: "127.0.0.1:6100".into(),
@@ -5130,13 +5448,19 @@ mod tests {
             CoreCommands {
                 openvpn_binary: "openvpn".into(),
                 openvpn_args: vec!["--config".into()],
+                openvpn_management: "127.0.0.1:7505".into(),
                 l2tp_binary: "accel-pppd".into(),
                 l2tp_args: vec!["-c".into()],
                 l2tp_dictionary: String::new(),
+                l2tp_cmd_binary: "accel-cmd".into(),
+                l2tp_cli: "127.0.0.1:2001".into(),
+                l2tp_cli_password: String::new(),
                 strongswan_binary: "charon".into(),
                 swanctl_binary: "swanctl".into(),
                 halfmt_binary: "halfmt".into(),
                 halfmt_args: Vec::new(),
+                halfmt_api: "127.0.0.1:9091".into(),
+                halfmt_api_secret: String::new(),
                 shadowsocks_binary: "shadowsocks-go".into(),
                 shadowsocks_args: vec!["service".into()],
                 shadowsocks_api: "127.0.0.1:6100".into(),
@@ -5176,13 +5500,19 @@ mod tests {
             CoreCommands {
                 openvpn_binary: "openvpn".into(),
                 openvpn_args: vec!["--config".into()],
+                openvpn_management: "127.0.0.1:7505".into(),
                 l2tp_binary: "accel-pppd".into(),
                 l2tp_args: vec!["-c".into()],
                 l2tp_dictionary: String::new(),
+                l2tp_cmd_binary: "accel-cmd".into(),
+                l2tp_cli: "127.0.0.1:2001".into(),
+                l2tp_cli_password: String::new(),
                 strongswan_binary: "charon".into(),
                 swanctl_binary: "swanctl".into(),
                 halfmt_binary: "halfmt".into(),
                 halfmt_args: Vec::new(),
+                halfmt_api: "127.0.0.1:9091".into(),
+                halfmt_api_secret: String::new(),
                 shadowsocks_binary: "shadowsocks-go".into(),
                 shadowsocks_args: vec!["service".into()],
                 shadowsocks_api: "127.0.0.1:6100".into(),
@@ -5372,6 +5702,35 @@ mod tests {
         }
     }
 
+    fn blackhole_policy(set: InboundSet, subscriptions: &[u64]) -> NodePolicy {
+        let mut policy = test_policy(set, subscriptions);
+        for route in &mut policy.routes {
+            route.blackhole = true;
+        }
+        policy
+    }
+
+    fn test_policy(set: InboundSet, subscriptions: &[u64]) -> NodePolicy {
+        NodePolicy {
+            node_id: set.node_id,
+            epoch: set.epoch,
+            generation: set.generation,
+            inbounds: set.inbounds,
+            outbounds: Vec::new(),
+            routes: subscriptions
+                .iter()
+                .map(|subscription_id| PolicyRoute {
+                    subscription_id: *subscription_id,
+                    fwmark: (*subscription_id).max(1) * 1_000,
+                    inbound_id: None,
+                    outbound_id: "direct".into(),
+                    blackhole: false,
+                })
+                .collect(),
+            groups: Vec::new(),
+        }
+    }
+
     #[test]
     fn ikev2_writes_eap_strongswan_config() {
         let dir = tempdir().unwrap();
@@ -5401,7 +5760,7 @@ mod tests {
                 }],
             }],
         };
-        projection.apply_inbounds(&set).unwrap();
+        projection.apply_policy(&test_policy(set, &[1])).unwrap();
         let swanctl = fs::read_to_string(dir.path().join("state/swanctl.conf")).unwrap();
         assert!(swanctl.contains("version = 2"));
         assert!(swanctl.contains("eap-mschapv2"));
@@ -5456,14 +5815,51 @@ mod tests {
                 ],
             }],
         };
-        projection.apply_inbounds(&set).unwrap();
+        projection.apply_policy(&test_policy(set, &[1, 2])).unwrap();
         let swanctl = fs::read_to_string(dir.path().join("state/swanctl.conf")).unwrap();
         assert!(swanctl.contains("eap_id = \"alice\""));
         assert!(swanctl.contains("remote_ts = 10.20.0.10/32"));
-        assert!(swanctl.contains("pools = pool-1"));
+        assert!(swanctl.contains("pools = pool-"));
         assert!(swanctl.contains("addrs = \"10.20.0.10/32\""));
         assert!(swanctl.contains("addrs = \"10.20.0.11/32\""));
         assert!(!swanctl.contains("addrs = \"10.20.0.0/24\""));
+    }
+
+    #[test]
+    fn ikev2_blackholed_user_is_removed_from_swanctl() {
+        let dir = tempdir().unwrap();
+        let mut projection = ikev2_projection(dir.path(), sheed_id::Id::from(7u128));
+        let set = InboundSet {
+            node_id: sheed_id::Id::from(7u128),
+            epoch: 1,
+            generation: 1,
+            inbounds: vec![InboundSpec {
+                id: "01IKEV20000000000000000000".into(),
+                name: "ikev2".into(),
+                protocol: "ikev2".into(),
+                enabled: true,
+                settings: json!({
+                    "server_id": "vpn.example.com",
+                    "pool": "10.20.0.0/24",
+                    "cert": "certs/ikev2/server.crt",
+                    "key": "certs/ikev2/server.key",
+                    "ca": "certs/ikev2/ca.crt"
+                })
+                .to_string(),
+                users: vec![sheed_control::InboundUser {
+                    subscription_id: 1,
+                    enabled: true,
+                    credentials: json!({"username": "alice", "password": "secret"}).to_string(),
+                }],
+            }],
+        };
+        projection
+            .apply_policy(&blackhole_policy(set, &[1]))
+            .unwrap();
+        let swanctl = fs::read_to_string(dir.path().join("state/swanctl.conf")).unwrap();
+        assert!(!swanctl.contains("alice"), "{swanctl}");
+        assert!(!swanctl.contains("eap_id = "), "{swanctl}");
+        assert!(projection.last_ikev2_users.is_empty());
     }
 
     #[test]
@@ -5510,7 +5906,9 @@ mod tests {
                 ],
             }],
         };
-        let error = projection.apply_inbounds(&set).unwrap_err();
+        let error = projection
+            .apply_policy(&test_policy(set, &[1, 2]))
+            .unwrap_err();
         assert!(error.to_string().contains("needs a static address"));
     }
 
@@ -5556,13 +5954,19 @@ mod tests {
             CoreCommands {
                 openvpn_binary: "openvpn".into(),
                 openvpn_args: vec!["--config".into()],
+                openvpn_management: "127.0.0.1:7505".into(),
                 l2tp_binary: "accel-pppd".into(),
                 l2tp_args: vec!["-c".into()],
                 l2tp_dictionary: String::new(),
+                l2tp_cmd_binary: "accel-cmd".into(),
+                l2tp_cli: "127.0.0.1:2001".into(),
+                l2tp_cli_password: String::new(),
                 strongswan_binary: "charon".into(),
                 swanctl_binary: "swanctl".into(),
                 halfmt_binary: "halfmt".into(),
                 halfmt_args: Vec::new(),
+                halfmt_api: "127.0.0.1:9091".into(),
+                halfmt_api_secret: String::new(),
                 shadowsocks_binary: "shadowsocks-go".into(),
                 shadowsocks_args: vec!["service".into()],
                 shadowsocks_api: "127.0.0.1:6100".into(),
@@ -5715,16 +6119,75 @@ mod tests {
                 }],
             }],
         };
-        projection.apply_inbounds(&set).unwrap();
+        projection
+            .apply_policy(&NodePolicy {
+                node_id: set.node_id,
+                epoch: set.epoch,
+                generation: set.generation,
+                inbounds: set.inbounds,
+                outbounds: Vec::new(),
+                routes: vec![PolicyRoute {
+                    subscription_id: 1,
+                    fwmark: 1_000_000,
+                    inbound_id: None,
+                    outbound_id: "direct".into(),
+                    blackhole: false,
+                }],
+                groups: Vec::new(),
+            })
+            .unwrap();
         let config = fs::read_to_string(dir.path().join("state/l2tp.conf")).unwrap();
         assert!(config.contains("[l2tp]"));
         assert!(config.contains("port=1701"));
         assert!(config.contains("[chap-secrets]"));
+        assert!(config.contains("[cli]"));
+        assert!(config.contains("tcp=127.0.0.1:2001"));
         assert!(config.contains("10.10.0.2-254,name=l2tp"));
         let secrets = fs::read_to_string(dir.path().join("state/l2tp-chap-secrets")).unwrap();
         assert!(secrets.contains("alice"));
         assert!(secrets.contains("secret"));
         assert!(secrets.contains("10.10.0.2"));
+    }
+
+    #[test]
+    fn l2tp_blackholed_user_is_removed_from_auth() {
+        let dir = tempdir().unwrap();
+        let mut projection = l2tp_projection(dir.path(), sheed_id::Id::from(7u128));
+        let mut set = InboundSet {
+            node_id: sheed_id::Id::from(7u128),
+            epoch: 1,
+            generation: 1,
+            inbounds: vec![InboundSpec {
+                id: "01L2TP00000000000000000000".into(),
+                name: "l2tp-main".into(),
+                protocol: "l2tp".into(),
+                enabled: true,
+                settings: json!({
+                    "port": 1701,
+                    "gateway": "10.10.0.1",
+                    "pool": "10.10.0.2-254"
+                })
+                .to_string(),
+                users: vec![sheed_control::InboundUser {
+                    subscription_id: 1,
+                    enabled: true,
+                    credentials: json!({
+                        "username": "alice",
+                        "password": "secret",
+                        "ip": "10.10.0.2"
+                    })
+                    .to_string(),
+                }],
+            }],
+        };
+        projection
+            .apply_policy(&blackhole_policy(set.clone(), &[1]))
+            .unwrap();
+        let secrets = fs::read_to_string(dir.path().join("state/l2tp-chap-secrets")).unwrap();
+        assert!(!secrets.contains("alice"), "{secrets}");
+        assert!(projection.last_l2tp_users.is_empty());
+        set.inbounds[0].users.clear();
+        let _ = set;
     }
 
     #[test]
@@ -5764,9 +6227,26 @@ mod tests {
                 }],
             }],
         };
-        projection.apply_inbounds(&set).unwrap();
-        let config_path = dir.path().join("state/l2tp.conf");
         let cli_port = 22_000 + (std::process::id() % 1_000) as u16;
+        projection.l2tp_cli = format!("127.0.0.1:{cli_port}");
+        projection
+            .apply_policy(&NodePolicy {
+                node_id: set.node_id,
+                epoch: set.epoch,
+                generation: set.generation,
+                inbounds: set.inbounds,
+                outbounds: Vec::new(),
+                routes: vec![PolicyRoute {
+                    subscription_id: 1,
+                    fwmark: 1_000_000,
+                    inbound_id: None,
+                    outbound_id: "direct".into(),
+                    blackhole: false,
+                }],
+                groups: Vec::new(),
+            })
+            .unwrap();
+        let config_path = dir.path().join("state/l2tp.conf");
         let mut config = fs::read_to_string(&config_path).unwrap();
         if let Some(dictionary) = Path::new(&daemon)
             .parent()
@@ -5779,7 +6259,6 @@ mod tests {
                 &format!("[l2tp]\ndictionary={}\n", dictionary.display()),
             );
         }
-        config.push_str(&format!("\n[cli]\ntcp=127.0.0.1:{cli_port}\n"));
         fs::write(&config_path, config).unwrap();
 
         let log_path = dir.path().join("accel-pppd.log");
@@ -5853,11 +6332,69 @@ mod tests {
                 }],
             }],
         };
-        projection.apply_inbounds(&set).unwrap();
+        projection
+            .apply_policy(&NodePolicy {
+                node_id: set.node_id,
+                epoch: set.epoch,
+                generation: set.generation,
+                inbounds: set.inbounds,
+                outbounds: Vec::new(),
+                routes: vec![PolicyRoute {
+                    subscription_id: 1,
+                    fwmark: 1_000_000,
+                    inbound_id: None,
+                    outbound_id: "direct".into(),
+                    blackhole: false,
+                }],
+                groups: Vec::new(),
+            })
+            .unwrap();
         let config = fs::read_to_string(dir.path().join("state/halfmt.toml")).unwrap();
         assert!(config.contains("port = 443"));
         assert!(config.contains("[access.users]"));
-        assert!(config.contains("alice = \"0123456789abcdef0123456789abcdef\""));
+        assert!(
+            config.contains("0123456789abcdef0123456789abcdef"),
+            "{config}"
+        );
+        assert!(config.contains("[server.api]"));
+        assert!(config.contains("listen = \"127.0.0.1:9091\""));
+        assert!(config.contains("user_marks"));
+    }
+
+    #[test]
+    fn halfmt_blackholed_user_is_removed_from_auth() {
+        let dir = tempdir().unwrap();
+        let mut projection = halfmt_projection(dir.path(), sheed_id::Id::from(7u128));
+        let set = InboundSet {
+            node_id: sheed_id::Id::from(7u128),
+            epoch: 1,
+            generation: 1,
+            inbounds: vec![InboundSpec {
+                id: "01MT0000000000000000000000".into(),
+                name: "mt-main".into(),
+                protocol: "mtproto".into(),
+                enabled: true,
+                settings: json!({
+                    "server": {"port": 443}
+                })
+                .to_string(),
+                users: vec![sheed_control::InboundUser {
+                    subscription_id: 1,
+                    enabled: true,
+                    credentials: json!({
+                        "username": "alice",
+                        "secret": "0123456789abcdef0123456789abcdef"
+                    })
+                    .to_string(),
+                }],
+            }],
+        };
+        projection
+            .apply_policy(&blackhole_policy(set, &[1]))
+            .unwrap();
+        let config = fs::read_to_string(dir.path().join("state/halfmt.toml")).unwrap();
+        assert!(!config.contains("alice"), "{config}");
+        assert!(projection.last_halfmt_users.is_empty());
     }
 
     #[test]
@@ -6527,9 +7064,13 @@ mod tests {
     fn openvpn_inbound_writes_config_auth_and_ccd() {
         let dir = tempdir().unwrap();
         let mut projection = openvpn_projection(dir.path(), sheed_id::Id::from(7u128));
-        projection.apply_inbounds(&openvpn_set()).unwrap();
+        projection
+            .apply_policy(&test_policy(openvpn_set(), &[1, 2]))
+            .unwrap();
         let config = fs::read_to_string(dir.path().join("state/openvpn.conf")).unwrap();
         assert!(config.contains("server 10.8.0.0 255.255.255.0"));
+        assert!(config.contains("management 127.0.0.1 7505"));
+        assert!(config.contains("ccd-exclusive"));
         assert!(config.contains("push \"redirect-gateway def1 bypass-dhcp\""));
         assert!(config.contains("push \"dhcp-option DNS 1.1.1.1\""));
         assert!(config.contains("username-as-common-name"));
@@ -6680,7 +7221,7 @@ CLIENT_LIST,bob,5.6.7.8:1,10.8.0.3,300,400,now,2\n",
                 "client_cert": client_cert
             })
             .to_string();
-            projection.apply_inbounds(&set).unwrap();
+            projection.apply_policy(&test_policy(set, &[1, 2])).unwrap();
             let config = fs::read_to_string(dir.path().join("state/openvpn.conf")).unwrap();
             assert_eq!(
                 config.contains("verify-client-cert require"),
@@ -6721,7 +7262,7 @@ CLIENT_LIST,bob,5.6.7.8:1,10.8.0.3,300,400,now,2\n",
             "client_cert": true
         })
         .to_string();
-        projection.apply_inbounds(&set).unwrap();
+        projection.apply_policy(&test_policy(set, &[1, 2])).unwrap();
 
         let state = dir.path().join("state");
         let config = fs::read_to_string(state.join("openvpn.conf")).unwrap();
@@ -6739,10 +7280,12 @@ CLIENT_LIST,bob,5.6.7.8:1,10.8.0.3,300,400,now,2\n",
     fn openvpn_user_removal_updates_auth_and_ccd_without_config_restart() {
         let dir = tempdir().unwrap();
         let mut projection = openvpn_projection(dir.path(), sheed_id::Id::from(7u128));
-        projection.apply_inbounds(&openvpn_set()).unwrap();
+        projection
+            .apply_policy(&test_policy(openvpn_set(), &[1, 2]))
+            .unwrap();
         let mut set = openvpn_set();
         set.inbounds[0].users.pop();
-        projection.apply_inbounds(&set).unwrap();
+        projection.apply_policy(&test_policy(set, &[1, 2])).unwrap();
         let auth = fs::read_to_string(dir.path().join("state/openvpn-auth.json")).unwrap();
         assert!(auth.contains("\"alice\""));
         assert!(!auth.contains("\"bob\""));

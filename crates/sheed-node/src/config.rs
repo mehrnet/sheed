@@ -177,6 +177,8 @@ pub struct DataPlaneSection {
     pub openvpn_binary: String,
     /// Arguments before the generated config path.
     pub openvpn_args: Vec<String>,
+    /// Base loopback address for OpenVPN management sockets.
+    pub openvpn_management: String,
     /// Generated accel-ppp L2TP config path.
     pub l2tp_config: String,
     /// Generated accel-ppp chap-secrets path.
@@ -187,6 +189,12 @@ pub struct DataPlaneSection {
     pub l2tp_dictionary: String,
     /// Arguments before the generated config path.
     pub l2tp_args: Vec<String>,
+    /// accel-cmd binary used to terminate individual L2TP sessions.
+    pub l2tp_cmd_binary: String,
+    /// Local accel-ppp CLI address.
+    pub l2tp_cli: String,
+    /// Optional accel-ppp CLI password.
+    pub l2tp_cli_password: String,
     /// Generated strongSwan swanctl config path.
     pub swanctl_config: String,
     /// Generated strongSwan daemon config path.
@@ -201,6 +209,10 @@ pub struct DataPlaneSection {
     pub halfmt_binary: String,
     /// Arguments before the generated config path.
     pub halfmt_args: Vec<String>,
+    /// Local halfmt/MTProto control API listen address.
+    pub halfmt_api: String,
+    /// Optional `Authorization` value for the halfmt control API.
+    pub halfmt_api_secret: String,
     /// Generated shadowsocks-go config path.
     pub shadowsocks_config: String,
     /// Directory holding one shadowsocks-go uPSK store per SS inbound.
@@ -245,11 +257,15 @@ impl Default for DataPlaneSection {
             openvpn_auth: "state/openvpn-auth.json".to_owned(),
             openvpn_binary: "openvpn".to_owned(),
             openvpn_args: vec!["--config".to_owned()],
+            openvpn_management: "127.0.0.1:7505".to_owned(),
             l2tp_config: "state/l2tp.conf".to_owned(),
             l2tp_secrets: "state/l2tp-chap-secrets".to_owned(),
             l2tp_binary: "accel-pppd".to_owned(),
             l2tp_dictionary: String::new(),
             l2tp_args: vec!["-c".to_owned()],
+            l2tp_cmd_binary: "accel-cmd".to_owned(),
+            l2tp_cli: "127.0.0.1:2001".to_owned(),
+            l2tp_cli_password: String::new(),
             swanctl_config: "state/swanctl.conf".to_owned(),
             strongswan_conf: "state/strongswan.conf".to_owned(),
             strongswan_binary: "charon".to_owned(),
@@ -257,6 +273,8 @@ impl Default for DataPlaneSection {
             halfmt_config: "state/halfmt.toml".to_owned(),
             halfmt_binary: "halfmt".to_owned(),
             halfmt_args: Vec::new(),
+            halfmt_api: "127.0.0.1:9091".to_owned(),
+            halfmt_api_secret: String::new(),
             shadowsocks_config: "state/shadowsocks.json".to_owned(),
             shadowsocks_users: "state/shadowsocks-users".to_owned(),
             shadowsocks_api: "127.0.0.1:6100".to_owned(),

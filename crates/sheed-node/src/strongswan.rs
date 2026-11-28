@@ -65,6 +65,22 @@ impl Swanctl {
         }
         Ok(())
     }
+
+    /// Terminate one IKE_SA by connection name.
+    pub fn terminate_ike(&mut self, name: &str) -> Result<()> {
+        let mut spec = CommandSpec::new(&self.program, ["--terminate", "--ike", name]);
+        if let Some(conf) = &self.conf {
+            spec = spec.env("STRONGSWAN_CONF", conf.clone());
+        }
+        let output = self
+            .runner
+            .run(&spec)
+            .with_context(|| format!("running {} --terminate --ike {name}", self.program))?;
+        if !output.success {
+            bail!("swanctl terminate failed: {}", output.detail());
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -130,6 +146,15 @@ mod tests {
                 "/tmp/strongswan.conf".to_owned()
             )]
         );
+    }
+
+    #[test]
+    fn terminate_targets_one_ike_sa() {
+        let (runner, calls) = FakeRunner::with(vec![true]);
+        let mut swanctl = Swanctl::with_runner("swanctl", Box::new(runner));
+        swanctl.terminate_ike("ikev2-abc123").unwrap();
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls[0].args, vec!["--terminate", "--ike", "ikev2-abc123"]);
     }
 
     #[test]
