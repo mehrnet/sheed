@@ -15,7 +15,6 @@ connects to its panel; that is the only network dependency.
 | `openvpn` | `mehrnet/static-builds` release, checksum verified | ready |
 | `amneziawg-tools` | `mehrnet/static-builds` release, checksum verified | ready |
 | `wireguard-tools` | upstream source, Alpine/musl static build | ready |
-| `halfmt` | `MehrWizard/halfmt` source, Rust musl build | ready |
 | `shadowsocks-go` | pinned upstream release, checksum verified | ready |
 | `hysteria2` | pinned upstream binary, hashes.txt verified | ready |
 | `iproute2` | Alpine static build, `ip` | ready |
@@ -64,7 +63,7 @@ sudo ./install.sh   --prefix /opt/sheed-node   --config /etc/sheed-node   --kind
 ```
 
 `--kind` controls the kernel-module preflight: `wireguard`, `amneziawg`,
-`openvpn`, `l2tp`, `ikev2`, `mtproto`, or `none`.
+`openvpn`, `l2tp`, `ikev2`, or `none`.
 
 If kernel packages are missing, `install.sh` tries the normal package manager.
 On failure it offers `mirror.sh` and a retry:

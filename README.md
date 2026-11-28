@@ -72,13 +72,13 @@ the next decision boundary.
   master journal, and persists generation-tagged last-good desired state. The
   panel owns data-plane inbounds and per-subscription credentials, and pushes
   a generation-tagged desired inbound set to assigned nodes. The node renders
-  WireGuard, AmneziaWG, Shadowsocks, Hysteria 2, OpenVPN, L2TP, and MTProto
+  WireGuard, AmneziaWG, Shadowsocks, Hysteria 2, OpenVPN, L2TP, and IKEv2
   configs from panel inbounds.
   Tunnel cores are applied with their native tools and supervised processes.
   With kernel routing enabled,
   it installs targeted fwmark rules, outbound tables, blackhole routes, and
   tunnel source-IP maps. WG/OpenVPN/SS/Hysteria 2 usage comes from core
-  counters; kernel marks remain for L2TP, MTProto, and per-route blackholes.
+  counters; kernel marks remain for L2TP, IKEv2, and per-route blackholes.
 * The unified journal is the audit and observability plane: request IDs that
   follow an action through its job, `Assign`/`Snapshot` control messages, and
   node logs; actor/IP/user-agent attribution; security/auth events; fleet/control events;

@@ -11,7 +11,7 @@ Options:
   --config DIR      Node configuration directory (default: /etc/sheed-node)
   --node-dir DIR    Copy a prepared node directory into the config directory
   --kind KIND       Kernel profile: wireguard, amneziawg, openvpn, l2tp,
-                    ikev2, mtproto, or none
+                    ikev2, or none
   --skip-kernel-check  Do not check or install kernel modules
   --auto-mirror     On kernel package failure, run scripts/mirror.sh and retry
   --allow-stale     Allow expired apt metadata in the mirror fallback
@@ -109,7 +109,7 @@ kernel_modules_for_kind() {
         openvpn) echo "tun" ;;
         l2tp) echo "l2tp_ppp pppol2tp l2tp_netlink l2tp_core pppox ppp_generic xfrm_user esp4 esp6" ;;
         ikev2) echo "xfrm_user esp4 esp6" ;;
-        mtproto|none|"") echo "" ;;
+        none|"") echo "" ;;
         *) echo "" ;;
     esac
 }

@@ -91,7 +91,6 @@ certs = "certs"
 # openvpn   = render an OpenVPN server, auth database, and per-user CCD
 # l2tp      = render raw L2TP or L2TP/IPsec (accel-ppp + strongSwan config)
 # ikev2     = render a strongSwan IKEv2 config
-# mtproto   = render a halfmt MTProto config
 kind = "wireguard"
 # Optional: run several cores on one node. When set, `kind` is ignored.
 # kinds = ["wireguard", "openvpn"]
@@ -113,9 +112,6 @@ swanctl_config = "state/swanctl.conf"
 strongswan_conf = "state/strongswan.conf"
 strongswan_binary = "charon"
 swanctl_binary = "swanctl"
-halfmt_config = "state/halfmt.toml"
-halfmt_binary = "halfmt"
-halfmt_args = []
 shadowsocks_config = "state/shadowsocks.json"
 shadowsocks_users = "state/shadowsocks-users"
 shadowsocks_api = "127.0.0.1:6100"
@@ -491,48 +487,6 @@ that user's IKE_SA is terminated. Users with a static `address` (or `ip`) also
 get a single-address pool; that address feeds the kernel source-IP mark map.
 Mixing static and dynamic users in one inbound is rejected.
 
-### MTProto (halfmt)
-
-`kind = "mtproto"` renders a halfmt TOML config. Settings are the halfmt
-configuration tree; the node injects `[access.users]` from panel users:
-
-```json
-{
-  "general": { "log_level": "normal" },
-  "server": { "port": 443 },
-  "censorship": {
-    "tls_domain": "example.com",
-    "mask": true,
-    "tls_emulation": true
-  }
-}
-```
-
-Each enabled user supplies a username and 32-hex MTProxy secret:
-
-```json
-{
-  "username": "alice",
-  "secret": "0123456789abcdef0123456789abcdef"
-}
-```
-
-The node writes `state/halfmt.toml` with mode `0600`, injects a loopback
-`[server.api]` section (`halfmt_api`, default `127.0.0.1:9091`, optional
-`halfmt_api_secret`), and starts `halfmt_binary` with `halfmt_args` followed by
-the config path when `apply = true`. User changes do not restart the process.
-The node maintains the live user set through the halfmt control API: new users
-are created/updated, and removed, blackholed, or disabled users are disabled
-(which closes their active runtime sessions) before being removed from the
-next rendered config.
-
-The portable bundle ships halfmt with a small patch that adds
-`access.user_marks` and applies `SO_MARK` to upstream sockets. The node writes
-the route mark for each active user, so MTProto traffic follows the same
-per-subscription kernel routes as other cores. Source-built halfmt binaries
-must apply `packaging/patches/halfmt-user-marks.patch`; upstream halfmt ignores
-the `user_marks` table and its traffic would bypass per-subscription routes.
-
 ### Shadowsocks (shadowsocks-go)
 
 `kind = "shadowsocks"` renders a shadowsocks-go config. Every enabled
@@ -719,8 +673,8 @@ When `kernel_routing = true`, the node executor reconciles:
 * an nftables source-IP map (`inet sheed source_marks`) for tunnel protocols.
 
 WireGuard, AmneziaWG, OpenVPN, L2TP, and IKEv2 users are classified by their
-tunnel source address. halfmt and native proxies attach marks to their own
-outbound sockets. The executor writes only changed marks, sources, and tables;
+tunnel source address. Native proxies attach marks to their own outbound
+sockets. The executor writes only changed marks, sources, and tables;
 a per-user change does not reconcile unrelated users. Route target changes run a
 scoped `conntrack -D --mark <mark>` so stale flows do not stay on the old
 outbound.
@@ -777,8 +731,6 @@ Implemented now:
   `accel-cmd terminate username` per-user session kills;
 - L2TP/IPsec and IKEv2 swanctl config rendering with stable per-user connection
   names and `swanctl --terminate --ike` kills;
-- halfmt MTProto config rendering, per-user marks, and live user sync/disable
-  through the halfmt control API;
 - disabled/removed tunnel source marks with a ten-minute fail-closed retirement;
 - reusable core process supervisor with health checks and log files;
 - `config`/`status` reporting for the data plane and last-good generation.
@@ -788,7 +740,7 @@ Next:
 - the ingress → kernel routing → egress executor, starting with outbound entities,
   stable subscription marks, and the kernel policy router;
 - supervised core processes and hot per-user updates for WireGuard,
-  AmneziaWG, OpenVPN, L2TP, and halfmt;
+  AmneziaWG, OpenVPN, L2TP, and IKEv2;
 - desired-state acknowledgement, native usage meters, and relay/forward tasks.
 
 ## 7. Engine verification
@@ -800,7 +752,6 @@ scripts/verify-node-engines.sh \
   --wg-quick /usr/bin/wg-quick \
   --awg-quick /opt/sheed-node/bin/awg-quick \
   --openvpn /opt/sheed-node/bin/openvpn \
-  --halfmt /opt/sheed-node/bin/halfmt \
   --accel-pppd /opt/sheed-node/sbin/accel-pppd \
   --accel-cmd /opt/sheed-node/bin/accel-cmd
 ```
@@ -810,7 +761,6 @@ The checks currently cover:
 - WireGuard `wg-quick strip`
 - AmneziaWG `awg-quick strip`
 - OpenVPN config startup with a null TUN device
-- halfmt config startup on a high port, including `access.user_marks`
 - accel-ppp config/module startup and `accel-cmd show stat`
 
 Kernel routing, accounting, and shaping have a privileged harness:
@@ -864,8 +814,8 @@ until the panel happens to resend.
 
 ## Cores are built-in capabilities
 
-Protocol cores (WireGuard, AmneziaWG, OpenVPN, accel-ppp, strongSwan,
-halfmt) are capabilities the node image provides, not user-managed services.
+Protocol cores (WireGuard, AmneziaWG, OpenVPN, accel-ppp, strongSwan) are
+capabilities the node image provides, not user-managed services.
 Admins configure inbounds and outbounds through the panel; nobody installs,
 enables, or restarts a core directly. The panel only ever sees core kinds, and
 the node reports which ones are available in its capability acknowledgement.

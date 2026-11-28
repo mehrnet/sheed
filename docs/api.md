@@ -272,7 +272,7 @@ Infrastructure identifiers (`node_id`) are machine-appointed ULIDs: 26-character
 | `nodes.sync` | `nodes.write` | `node_id` (ULID) | Queues a full assignment/snapshot replay for one node. |
 | `inbounds.list` | `nodes.read` | — | Panel-owned inbounds with protocol, enabled state, assigned nodes, and user counts. Safe. |
 | `inbounds.get` | `nodes.write` | `inbound_id` | One inbound with its settings, assigned nodes, and per-user credentials. Safe. |
-| `inbounds.import` | `nodes.write` | `inbound_id` (advanced), `name`, `protocol` (`wireguard`/`amneziawg`/`openvpn`/`shadowsocks`/`hysteria2`/`socks`/`http`/`mixed`/`l2tp`/`mtproto`), `settings` (JSON), `node_ids` (JSON), `users` (JSON), `enabled` | Creates or fully replaces an inbound and its user credentials, then syncs assigned nodes. |
+| `inbounds.import` | `nodes.write` | `inbound_id` (advanced), `name`, `protocol` (`wireguard`/`amneziawg`/`openvpn`/`shadowsocks`/`hysteria2`/`socks`/`http`/`mixed`/`l2tp`/`ikev2`), `settings` (JSON), `node_ids` (JSON), `users` (JSON), `enabled` | Creates or fully replaces an inbound and its user credentials, then syncs assigned nodes. |
 | `inbounds.assign` | `nodes.write` | `inbound_id`, `node_ids` (JSON) | Replaces the nodes that receive the inbound. |
 | `inbounds.set_enabled` | `nodes.write` | `inbound_id`, `enabled` | Enables/disables the inbound on all assigned nodes without deleting credentials. |
 | `inbounds.delete` | `nodes.write` | `inbound_id` | Danger; removes the inbound and credentials from assigned nodes. |

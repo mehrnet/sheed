@@ -315,9 +315,6 @@ fn print_config(instance: &NodeInstance, json: bool) -> Result<()> {
                         instance.swanctl_config_path().display()
                     )
                 }
-                sheed_node::config::DataPlaneKind::Mtproto => {
-                    println!("halfmt config: {}", instance.halfmt_config_path().display())
-                }
                 sheed_node::config::DataPlaneKind::Shadowsocks => {
                     println!(
                         "ss config:   {}",

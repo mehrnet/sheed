@@ -75,7 +75,6 @@ fn core_binary(kind: DataPlaneKind, instance: &NodeInstance) -> &str {
         DataPlaneKind::Openvpn => &data_plane.openvpn_binary,
         DataPlaneKind::L2tp => &data_plane.l2tp_binary,
         DataPlaneKind::Ikev2 => &data_plane.strongswan_binary,
-        DataPlaneKind::Mtproto => &data_plane.halfmt_binary,
         DataPlaneKind::Shadowsocks => &data_plane.shadowsocks_binary,
         DataPlaneKind::Hysteria2 => &data_plane.hysteria2_binary,
         DataPlaneKind::Proxy => "sheed-node",

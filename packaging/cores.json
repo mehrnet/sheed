@@ -44,17 +44,6 @@
         "src/wg-quick/linux.bash": "wg-quick"
       }
     },
-    "halfmt": {
-      "kind": "git-cargo",
-      "status": "ready",
-      "repo": "https://github.com/MehrWizard/halfmt",
-      "ref": "1f5c94de48eaa34f229583d07d5d13f5ed94e17e",
-      "binary": "halfmt",
-      "install_as": "halfmt",
-      "patches": [
-        "patches/halfmt-user-marks.patch"
-      ]
-    },
     "shadowsocks-go": {
       "kind": "alpine-script",
       "status": "ready",

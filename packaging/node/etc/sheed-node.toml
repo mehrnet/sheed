@@ -23,8 +23,8 @@ certs = "certs"
 # none = control-only, wireguard = WireGuard, amneziawg = AmneziaWG,
 # shadowsocks = shadowsocks-go shared-port Shadowsocks 2022,
 # hysteria2 = Hysteria 2 multi-user server,
-# openvpn = OpenVPN, l2tp = accel-ppp L2TP/L2TP-IPsec, ikev2 = strongSwan,
-# mtproto = halfmt MTProto. The portable bundle ships every core binary;
+# openvpn = OpenVPN, l2tp = accel-ppp L2TP/L2TP-IPsec, ikev2 = strongSwan.
+# The portable bundle ships every core binary;
 # this value selects the local data-plane executor.
 kind = "wireguard"
 desired_state = "state/desired-state.json"
@@ -48,11 +48,6 @@ swanctl_config = "state/swanctl.conf"
 strongswan_conf = "state/strongswan.conf"
 strongswan_binary = "charon"
 swanctl_binary = "swanctl"
-halfmt_config = "state/halfmt.toml"
-halfmt_binary = "halfmt"
-halfmt_args = []
-halfmt_api = "127.0.0.1:9091"
-halfmt_api_secret = ""
 shadowsocks_config = "state/shadowsocks.json"
 shadowsocks_users = "state/shadowsocks-users"
 shadowsocks_api = "127.0.0.1:6100"
@@ -64,7 +59,7 @@ hysteria2_stats = "127.0.0.1:9999"
 hysteria2_stats_secret = ""
 hysteria2_binary = "hysteria"
 hysteria2_args = ["server", "-c"]
-# WireGuard: wg-quick/wg. OpenVPN/L2TP/MTProto/Shadowsocks/Hysteria 2: supervised processes.
+# WireGuard: wg-quick/wg. OpenVPN/L2TP/Shadowsocks/Hysteria 2: supervised processes.
 # Requires CAP_NET_ADMIN.
 apply = false
 # Install fwmark rules, outbound tables, blackhole routes, and nftables maps.

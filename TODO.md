@@ -127,13 +127,7 @@ that user's traffic; no other user's session, core process, or kernel rule is re
 - [x] Add package-aware `mirror.sh` with freshness and package availability checks.
 - [x] Integrate mirror fallback into the offline installer.
 
-### MTProto (`halfmt`)
-- [x] Spike halfmt config, multi-user secrets, and process control.
-- [x] Render TOML config and supervise the process.
-- [x] Apply per-user `SO_MARK` in halfmt via `access.user_marks` (packaging patch).
-- [x] Map Telegram user/secret to subscription mark and blackhole.
-
-Acceptance: every core in `wireguard`, `amneziawg`, `openvpn`, `l2tp`, `mtproto` can be assigned
+Acceptance: every core in `wireguard`, `amneziawg`, `openvpn`, `l2tp`, `ikev2` can be assigned
 an inbound, authenticate a subscription, mark its traffic, and be updated per-user without a global reload.
 
 ---
@@ -157,7 +151,6 @@ an inbound, authenticate a subscription, mark its traffic, and be updated per-us
 - [x] Validate WireGuard config with `wg-quick strip`.
 - [x] Validate AmneziaWG config with `awg-quick strip`.
 - [x] Start OpenVPN with the generated config and a null TUN device.
-- [x] Start halfmt with the generated config and per-user marks.
 - [x] Verify accel-ppp config/module startup in CI (`accel-ppp` job).
 - [x] Verify strongSwan `charon`/`swanctl` with the generated configs. The check now skips when charon starts but VICI never answers (sandbox limitation) and still fails on a rejected config.
 - [x] Exercise live kernel routing with `ip rule`/`nft` in CI (`kernel` job).
@@ -175,7 +168,7 @@ an inbound, authenticate a subscription, mark its traffic, and be updated per-us
 - [x] Verify `mehrnet/static-builds` assets against their published checksums.
 - [x] Offline installer, systemd unit, config template, and bundle checksums.
 - [x] CI workflow for amd64/arm64 bundles and tagged release assets.
-- [x] Bundle OpenVPN, WireGuard tools/daemon, AmneziaWG tools/daemon, and halfmt.
+- [x] Bundle OpenVPN, WireGuard tools/daemon, and AmneziaWG tools/daemon.
 - [x] Pin source-built cores to exact commits instead of branches.
 - [x] Add a portable accel-ppp (raw L2TP) build and bundle entry.
 - [x] Add a portable strongSwan build for L2TP/IPsec and IKEv2.

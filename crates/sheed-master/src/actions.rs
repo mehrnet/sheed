@@ -1577,7 +1577,6 @@ pub fn specs() -> Vec<ActionSpec> {
                         ("l2tp", "L2TP"),
                         ("l2tp-ipsec", "L2TP/IPsec (Apple)"),
                         ("ikev2", "IKEv2"),
-                        ("mtproto", "MTProto"),
                         ("shadowsocks", "Shadowsocks"),
                         ("hysteria2", "Hysteria 2"),
                         ("socks", "SOCKS5 proxy"),
@@ -5407,7 +5406,6 @@ fn validate_inbound(
     match protocol {
         "wireguard" | "amneziawg" => validate_wireguard(settings, users),
         "openvpn" => validate_openvpn(settings, users),
-        "mtproto" => validate_mtproto(settings, users),
         "shadowsocks" => validate_shadowsocks(settings, users),
         "hysteria2" => validate_hysteria2(settings, users),
         "socks" | "http" | "mixed" => validate_proxy(settings, users),
@@ -5415,7 +5413,7 @@ fn validate_inbound(
         "l2tp-ipsec" => validate_l2tp_ipsec(settings, users),
         "ikev2" => validate_ikev2(settings, users),
         _ => Err(ActionError::bad_request(
-            "`protocol` must be wireguard, amneziawg, shadowsocks, hysteria2, socks, http, mixed, openvpn, l2tp, l2tp-ipsec, ikev2, or mtproto",
+            "`protocol` must be wireguard, amneziawg, shadowsocks, hysteria2, socks, http, mixed, openvpn, l2tp, l2tp-ipsec, or ikev2",
         )),
     }
 }
@@ -5725,50 +5723,6 @@ fn validate_ikev2(settings: &Value, users: &[InboundUserInput]) -> Result<(), Ac
                 "IKEv2 user {username} needs a password"
             )));
         }
-    }
-    Ok(())
-}
-
-fn validate_mtproto(settings: &Value, users: &[InboundUserInput]) -> Result<(), ActionError> {
-    if settings
-        .get("server")
-        .and_then(|server| server.get("port"))
-        .and_then(Value::as_u64)
-        .is_none_or(|port| !(1..=u16::MAX as u64).contains(&port))
-    {
-        return Err(ActionError::bad_request(
-            "MTProto settings need `server.port` between 1 and 65535",
-        ));
-    }
-    let mut usernames = std::collections::BTreeSet::new();
-    for user in users {
-        let username = user
-            .credentials
-            .get("username")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| {
-                ActionError::bad_request(format!(
-                    "MTProto user {} needs a username",
-                    user.subscription_id
-                ))
-            })?;
-        if !usernames.insert(username.to_owned()) {
-            return Err(ActionError::bad_request(format!(
-                "MTProto repeats username {username}"
-            )));
-        }
-        let secret = user
-            .credentials
-            .get("secret")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|secret| secret.len() == 32 && secret.chars().all(|ch| ch.is_ascii_hexdigit()))
-            .ok_or_else(|| {
-                ActionError::bad_request(format!("MTProto user {username} needs a 32-hex secret"))
-            })?;
-        let _ = secret;
     }
     Ok(())
 }

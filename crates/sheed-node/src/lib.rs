@@ -8,7 +8,6 @@ pub mod collectors;
 pub mod config;
 pub mod data_plane;
 pub mod executor;
-pub mod halfmt_api;
 pub mod hysteria2_auth;
 pub mod hysteria2_stats;
 pub mod init;

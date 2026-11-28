@@ -102,8 +102,6 @@ function protocolLabel(protocol: string): string {
       return "OpenVPN";
     case "l2tp":
       return "L2TP";
-    case "mtproto":
-      return "MTProto";
     default:
       return protocol;
   }

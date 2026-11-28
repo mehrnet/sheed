@@ -110,7 +110,6 @@ pub enum DataPlaneKind {
     Openvpn,
     L2tp,
     Ikev2,
-    Mtproto,
     Shadowsocks,
     Hysteria2,
     Proxy,
@@ -125,7 +124,6 @@ impl DataPlaneKind {
             Self::Openvpn => "openvpn",
             Self::L2tp => "l2tp",
             Self::Ikev2 => "ikev2",
-            Self::Mtproto => "mtproto",
             Self::Shadowsocks => "shadowsocks",
             Self::Hysteria2 => "hysteria2",
             Self::Proxy => "proxy",
@@ -203,16 +201,6 @@ pub struct DataPlaneSection {
     pub strongswan_binary: String,
     /// swanctl binary used to load configs.
     pub swanctl_binary: String,
-    /// Generated halfmt/MTProto config path.
-    pub halfmt_config: String,
-    /// halfmt binary used when `apply = true`.
-    pub halfmt_binary: String,
-    /// Arguments before the generated config path.
-    pub halfmt_args: Vec<String>,
-    /// Local halfmt/MTProto control API listen address.
-    pub halfmt_api: String,
-    /// Optional `Authorization` value for the halfmt control API.
-    pub halfmt_api_secret: String,
     /// Generated shadowsocks-go config path.
     pub shadowsocks_config: String,
     /// Directory holding one shadowsocks-go uPSK store per SS inbound.
@@ -270,11 +258,6 @@ impl Default for DataPlaneSection {
             strongswan_conf: "state/strongswan.conf".to_owned(),
             strongswan_binary: "charon".to_owned(),
             swanctl_binary: "swanctl".to_owned(),
-            halfmt_config: "state/halfmt.toml".to_owned(),
-            halfmt_binary: "halfmt".to_owned(),
-            halfmt_args: Vec::new(),
-            halfmt_api: "127.0.0.1:9091".to_owned(),
-            halfmt_api_secret: String::new(),
             shadowsocks_config: "state/shadowsocks.json".to_owned(),
             shadowsocks_users: "state/shadowsocks-users".to_owned(),
             shadowsocks_api: "127.0.0.1:6100".to_owned(),
@@ -438,10 +421,6 @@ impl NodeInstance {
 
     pub fn strongswan_config_path(&self) -> PathBuf {
         self.path(&self.config.data_plane.strongswan_conf)
-    }
-
-    pub fn halfmt_config_path(&self) -> PathBuf {
-        self.path(&self.config.data_plane.halfmt_config)
     }
 
     pub fn shadowsocks_config_path(&self) -> PathBuf {
@@ -666,20 +645,6 @@ kind = "l2tp"
         assert_eq!(config.data_plane.l2tp_config, "state/l2tp.conf");
         assert_eq!(config.data_plane.l2tp_secrets, "state/l2tp-chap-secrets");
         assert_eq!(config.data_plane.l2tp_binary, "accel-pppd");
-    }
-
-    #[test]
-    fn mtproto_data_plane_uses_default_config_path() {
-        let config: Config = toml::from_str(
-            r#"
-[data_plane]
-kind = "mtproto"
-"#,
-        )
-        .unwrap();
-        assert_eq!(config.data_plane.kind, DataPlaneKind::Mtproto);
-        assert_eq!(config.data_plane.halfmt_config, "state/halfmt.toml");
-        assert_eq!(config.data_plane.halfmt_binary, "halfmt");
     }
 
     #[test]

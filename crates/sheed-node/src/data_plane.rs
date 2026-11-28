@@ -205,7 +205,6 @@ struct ProjectionPaths {
     l2tp_secrets: PathBuf,
     swanctl_config: PathBuf,
     strongswan_conf: PathBuf,
-    halfmt_config: PathBuf,
     shadowsocks_config: PathBuf,
     shadowsocks_users: PathBuf,
     hysteria2_config: PathBuf,
@@ -224,10 +223,6 @@ struct CoreCommands {
     l2tp_cli_password: String,
     strongswan_binary: String,
     swanctl_binary: String,
-    halfmt_binary: String,
-    halfmt_args: Vec<String>,
-    halfmt_api: String,
-    halfmt_api_secret: String,
     shadowsocks_binary: String,
     shadowsocks_args: Vec<String>,
     shadowsocks_api: String,
@@ -252,7 +247,6 @@ pub struct Projection {
     l2tp_secrets_path: PathBuf,
     swanctl_config_path: PathBuf,
     strongswan_config_path: PathBuf,
-    halfmt_config_path: PathBuf,
     shadowsocks_config_path: PathBuf,
     shadowsocks_users_path: PathBuf,
     shadowsocks_api: String,
@@ -293,11 +287,6 @@ pub struct Projection {
     swanctl_loader: Option<strongswan::Swanctl>,
     last_swanctl: Option<String>,
     last_ikev2_users: BTreeMap<String, String>,
-    halfmt_process: Option<ProcessSupervisor>,
-    last_halfmt_signature: Option<String>,
-    halfmt_api: String,
-    halfmt_api_secret: String,
-    last_halfmt_users: BTreeMap<String, String>,
     shadowsocks_process: Option<ProcessSupervisor>,
     last_shadowsocks_signature: Option<String>,
     last_shadowsocks_users_signature: Option<String>,
@@ -414,7 +403,6 @@ impl Projection {
                 l2tp_secrets: instance.l2tp_secrets_path(),
                 swanctl_config: instance.swanctl_config_path(),
                 strongswan_conf: instance.strongswan_config_path(),
-                halfmt_config: instance.halfmt_config_path(),
                 shadowsocks_config: instance.shadowsocks_config_path(),
                 shadowsocks_users: instance.shadowsocks_users_path(),
                 hysteria2_config: instance.hysteria2_config_path(),
@@ -432,10 +420,6 @@ impl Projection {
                 l2tp_cli_password: instance.config.data_plane.l2tp_cli_password.clone(),
                 strongswan_binary: instance.config.data_plane.strongswan_binary.clone(),
                 swanctl_binary: instance.config.data_plane.swanctl_binary.clone(),
-                halfmt_binary: instance.config.data_plane.halfmt_binary.clone(),
-                halfmt_args: instance.config.data_plane.halfmt_args.clone(),
-                halfmt_api: instance.config.data_plane.halfmt_api.clone(),
-                halfmt_api_secret: instance.config.data_plane.halfmt_api_secret.clone(),
                 shadowsocks_binary: instance.config.data_plane.shadowsocks_binary.clone(),
                 shadowsocks_args: instance.config.data_plane.shadowsocks_args.clone(),
                 shadowsocks_api: instance.config.data_plane.shadowsocks_api.clone(),
@@ -477,7 +461,6 @@ impl Projection {
             l2tp_secrets: l2tp_secrets_path,
             swanctl_config: swanctl_config_path,
             strongswan_conf: strongswan_config_path,
-            halfmt_config: halfmt_config_path,
             shadowsocks_config: shadowsocks_config_path,
             shadowsocks_users: shadowsocks_users_path,
             hysteria2_config: hysteria2_config_path,
@@ -495,10 +478,6 @@ impl Projection {
             l2tp_cli_password,
             strongswan_binary,
             swanctl_binary,
-            halfmt_binary,
-            halfmt_args,
-            halfmt_api,
-            halfmt_api_secret,
             shadowsocks_binary,
             shadowsocks_args,
             shadowsocks_api,
@@ -592,19 +571,6 @@ impl Projection {
         } else {
             None
         };
-        let halfmt_process = if apply && kinds.contains(&DataPlaneKind::Mtproto) {
-            let mut spec = ProcessSpec::new(
-                "halfmt",
-                halfmt_binary.clone(),
-                halfmt_config_path.with_file_name("halfmt.log"),
-            );
-            spec.args = halfmt_args.clone();
-            spec.args.push(halfmt_config_path.display().to_string());
-            spec.workdir = Some(workdir.clone());
-            Some(ProcessSupervisor::new(spec))
-        } else {
-            None
-        };
         let shadowsocks_process = if apply && kinds.contains(&DataPlaneKind::Shadowsocks) {
             let mut spec = ProcessSpec::new(
                 "shadowsocks",
@@ -624,7 +590,6 @@ impl Projection {
             let openvpn_log = openvpn_config_path.with_file_name("openvpn.log");
             let l2tp_log = l2tp_config_path.with_file_name("l2tp.log");
             let strongswan_log = strongswan_config_path.with_file_name("strongswan.log");
-            let halfmt_log = halfmt_config_path.with_file_name("halfmt.log");
             let shadowsocks_log = shadowsocks_config_path.with_file_name("shadowsocks.log");
             for kind in &kinds {
                 let logs = match kind {
@@ -645,10 +610,6 @@ impl Projection {
                     DataPlaneKind::Ikev2 => vec![LogTail::new(
                         strongswan_log.clone(),
                         vec!["authentication failed", "no matching peer"],
-                    )],
-                    DataPlaneKind::Mtproto => vec![LogTail::new(
-                        halfmt_log.clone(),
-                        vec!["auth failed", "unauthorized", "invalid user"],
                     )],
                     DataPlaneKind::Shadowsocks => vec![LogTail::new(
                         shadowsocks_log.clone(),
@@ -682,7 +643,6 @@ impl Projection {
             l2tp_secrets_path,
             swanctl_config_path,
             strongswan_config_path,
-            halfmt_config_path,
             shadowsocks_config_path,
             shadowsocks_users_path,
             shadowsocks_api,
@@ -723,11 +683,6 @@ impl Projection {
             swanctl_loader,
             last_swanctl: None,
             last_ikev2_users: BTreeMap::new(),
-            halfmt_process,
-            last_halfmt_signature: None,
-            halfmt_api,
-            halfmt_api_secret,
-            last_halfmt_users: BTreeMap::new(),
             shadowsocks_process,
             last_shadowsocks_signature: None,
             last_shadowsocks_users_signature: None,
@@ -838,26 +793,6 @@ impl Projection {
                 let _ = fs::remove_dir_all(&projection.openvpn_ccd_path);
             } else if projection.openvpn_config_path.exists()
                 && let Some(process) = &mut projection.openvpn_process
-            {
-                process.start()?;
-            }
-        }
-        if let Some(state) = projection.last_good.clone()
-            && kinds.contains(&DataPlaneKind::Mtproto)
-            && projection.halfmt_process.is_some()
-        {
-            if state.inbounds_received
-                && !state
-                    .inbounds
-                    .iter()
-                    .any(|inbound| inbound.protocol == "mtproto")
-            {
-                if let Some(process) = &mut projection.halfmt_process {
-                    process.stop()?;
-                }
-                let _ = fs::remove_file(&projection.halfmt_config_path);
-            } else if projection.halfmt_config_path.exists()
-                && let Some(process) = &mut projection.halfmt_process
             {
                 process.start()?;
             }
@@ -1055,12 +990,6 @@ impl Projection {
                         .is_some_and(ProcessSupervisor::is_running),
                     self.configured_users(&["ikev2"]),
                 ),
-                DataPlaneKind::Mtproto => (
-                    self.halfmt_process
-                        .as_mut()
-                        .is_some_and(ProcessSupervisor::is_running),
-                    self.configured_users(&["mtproto"]),
-                ),
                 DataPlaneKind::Shadowsocks => (
                     self.shadowsocks_process
                         .as_mut()
@@ -1235,7 +1164,6 @@ impl Projection {
                 DataPlaneKind::Openvpn => self.refresh_openvpn()?,
                 DataPlaneKind::L2tp => self.refresh_l2tp()?,
                 DataPlaneKind::Ikev2 => self.refresh_ikev2()?,
-                DataPlaneKind::Mtproto => self.refresh_halfmt()?,
                 DataPlaneKind::Shadowsocks => self.refresh_shadowsocks()?,
                 DataPlaneKind::Hysteria2 => self.refresh_hysteria2()?,
                 DataPlaneKind::Proxy => self.refresh_proxy()?,
@@ -2043,58 +1971,6 @@ impl Projection {
         let _ = fs::remove_file(&self.swanctl_config_path);
         let _ = fs::remove_file(&self.strongswan_config_path);
         self.last_swanctl = None;
-        Ok(())
-    }
-
-    fn refresh_halfmt(&mut self) -> Result<()> {
-        let Some(set) = self.inbounds.as_ref() else {
-            return Ok(());
-        };
-        let inbound = set
-            .inbounds
-            .iter()
-            .find(|inbound| inbound.protocol == "mtproto");
-        let Some(inbound) = inbound else {
-            if let Some(process) = &mut self.halfmt_process {
-                process.stop()?;
-            }
-            let _ = fs::remove_file(&self.halfmt_config_path);
-            self.last_halfmt_signature = None;
-            self.last_halfmt_users.clear();
-            return Ok(());
-        };
-        let rendered = render_halfmt(
-            inbound,
-            &self.routes,
-            &self.halfmt_api,
-            &self.halfmt_api_secret,
-        )?;
-        write_atomic(&self.halfmt_config_path, rendered.config.as_bytes(), true)?;
-        let previous_users = self.last_halfmt_users.clone();
-        let mut restarted = false;
-        let mut running = false;
-        if let Some(process) = &mut self.halfmt_process {
-            if !process.is_running() {
-                process.start()?;
-                restarted = true;
-                running = true;
-            } else if self.last_halfmt_signature.as_deref() != Some(rendered.signature.as_str()) {
-                process.restart()?;
-                restarted = true;
-                running = true;
-            } else {
-                running = true;
-            }
-        }
-        if running && !restarted {
-            crate::halfmt_api::spawn_sync(
-                self.halfmt_api.clone(),
-                self.halfmt_api_secret.clone(),
-                crate::halfmt_api::diff(&previous_users, &rendered.users),
-            );
-        }
-        self.last_halfmt_signature = Some(rendered.signature);
-        self.last_halfmt_users = rendered.users;
         Ok(())
     }
 
@@ -4054,14 +3930,6 @@ fn hex_digest(bytes: &[u8]) -> String {
     out
 }
 
-struct HalfmtRendered {
-    config: String,
-    /// Username to secret, for the live control API.
-    users: BTreeMap<String, String>,
-    /// Settings only; user changes do not restart the process.
-    signature: String,
-}
-
 fn route_for_user<'a>(
     routes: &'a [PolicyRoute],
     inbound_id: &str,
@@ -4089,123 +3957,6 @@ fn changed_users(
         .filter(|(username, hash)| current.get(*username) != Some(*hash))
         .map(|(username, _)| username.clone())
         .collect()
-}
-
-fn render_halfmt(
-    inbound: &InboundSpec,
-    routes: &[PolicyRoute],
-    api: &str,
-    api_secret: &str,
-) -> Result<HalfmtRendered> {
-    let mut value: toml::Value = serde_json::from_str(&inbound.settings)
-        .with_context(|| format!("parsing halfmt settings for inbound {}", inbound.id))?;
-    let table = value.as_table_mut().with_context(|| {
-        format!(
-            "halfmt settings for inbound {} must be an object",
-            inbound.id
-        )
-    })?;
-    let server = table
-        .entry("server".to_owned())
-        .or_insert_with(|| toml::Value::Table(toml::Table::new()));
-    let server = server
-        .as_table_mut()
-        .with_context(|| format!("halfmt inbound {} server must be an object", inbound.id))?;
-    let port = server
-        .get("port")
-        .and_then(toml::Value::as_integer)
-        .filter(|port| (1..=u16::MAX as i64).contains(port))
-        .with_context(|| format!("halfmt inbound {} needs server.port", inbound.id))?;
-    let _ = port;
-    let api_table = server
-        .entry("api".to_owned())
-        .or_insert_with(|| toml::Value::Table(toml::Table::new()));
-    let api_table = api_table
-        .as_table_mut()
-        .with_context(|| format!("halfmt inbound {} server.api must be an object", inbound.id))?;
-    api_table.insert("enabled".to_owned(), toml::Value::Boolean(true));
-    api_table.insert("listen".to_owned(), toml::Value::String(api.to_owned()));
-    api_table.insert(
-        "whitelist".to_owned(),
-        toml::Value::Array(vec![
-            toml::Value::String("127.0.0.1/32".to_owned()),
-            toml::Value::String("::1/128".to_owned()),
-        ]),
-    );
-    api_table.insert("read_only".to_owned(), toml::Value::Boolean(false));
-    if api_secret.trim().is_empty() {
-        api_table.remove("auth_header");
-    } else {
-        api_table.insert(
-            "auth_header".to_owned(),
-            toml::Value::String(api_secret.trim().to_owned()),
-        );
-    }
-    let access = table
-        .entry("access".to_owned())
-        .or_insert_with(|| toml::Value::Table(toml::Table::new()));
-    let access = access
-        .as_table_mut()
-        .with_context(|| format!("halfmt inbound {} access must be an object", inbound.id))?;
-    access.remove("user_marks");
-    let users = access
-        .entry("users".to_owned())
-        .or_insert_with(|| toml::Value::Table(toml::Table::new()));
-    let users = users.as_table_mut().with_context(|| {
-        format!(
-            "halfmt inbound {} access.users must be an object",
-            inbound.id
-        )
-    })?;
-    users.clear();
-    let mut user_marks = toml::Table::new();
-    let mut user_secrets = BTreeMap::new();
-    for user in inbound.users.iter().filter(|user| user.enabled) {
-        let Some(route) = route_for_user(routes, &inbound.id, user.subscription_id) else {
-            continue;
-        };
-        if route.blackhole {
-            continue;
-        }
-        let value: serde_json::Value = serde_json::from_str(&user.credentials)
-            .with_context(|| format!("parsing halfmt credentials for {}", user.subscription_id))?;
-        let username = value
-            .get("username")
-            .and_then(serde_json::Value::as_str)
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-            .with_context(|| format!("halfmt user {} needs a username", user.subscription_id))?;
-        if username.len() > 64
-            || !username
-                .chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || "_-@.".contains(ch))
-        {
-            bail!("halfmt username {username} contains unsupported characters");
-        }
-        let secret = value
-            .get("secret")
-            .and_then(serde_json::Value::as_str)
-            .map(str::trim)
-            .with_context(|| format!("halfmt user {username} needs a secret"))?;
-        if secret.len() != 32 || !secret.chars().all(|ch| ch.is_ascii_hexdigit()) {
-            bail!("halfmt secret for {username} must be 32 hex characters");
-        }
-        users.insert(username.to_owned(), toml::Value::String(secret.to_owned()));
-        user_marks.insert(
-            username.to_owned(),
-            toml::Value::Integer(route.fwmark as i64),
-        );
-        user_secrets.insert(username.to_owned(), secret.to_owned());
-    }
-    if !user_marks.is_empty() {
-        access.insert("user_marks".to_owned(), toml::Value::Table(user_marks));
-    }
-    let config = toml::to_string_pretty(&value).context("encoding halfmt config")?;
-    Ok(HalfmtRendered {
-        users: user_secrets,
-        signature: format!("{}|{}|{}", inbound.settings, api, api_secret),
-        config,
-    })
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -4802,7 +4553,6 @@ mod tests {
                 l2tp_secrets: dir.join("state/l2tp-chap-secrets"),
                 swanctl_config: dir.join("state/swanctl.conf"),
                 strongswan_conf: dir.join("state/strongswan.conf"),
-                halfmt_config: dir.join("state/halfmt.toml"),
                 shadowsocks_config: dir.join("state/shadowsocks.json"),
                 shadowsocks_users: dir.join("state/shadowsocks-users"),
                 hysteria2_config: dir.join("state/hysteria2.yaml"),
@@ -4820,10 +4570,6 @@ mod tests {
                 l2tp_cli_password: String::new(),
                 strongswan_binary: "charon".into(),
                 swanctl_binary: "swanctl".into(),
-                halfmt_binary: "halfmt".into(),
-                halfmt_args: Vec::new(),
-                halfmt_api: "127.0.0.1:9091".into(),
-                halfmt_api_secret: String::new(),
                 shadowsocks_binary: "shadowsocks-go".into(),
                 shadowsocks_args: vec!["service".into()],
                 shadowsocks_api: "127.0.0.1:6100".into(),
@@ -4856,7 +4602,6 @@ mod tests {
                 l2tp_secrets: dir.path().join("state/l2tp-chap-secrets"),
                 swanctl_config: dir.path().join("state/swanctl.conf"),
                 strongswan_conf: dir.path().join("state/strongswan.conf"),
-                halfmt_config: dir.path().join("state/halfmt.toml"),
                 shadowsocks_config: dir.path().join("state/shadowsocks.json"),
                 shadowsocks_users: dir.path().join("state/shadowsocks-users"),
                 hysteria2_config: dir.path().join("state/hysteria2.yaml"),
@@ -4874,10 +4619,6 @@ mod tests {
                 l2tp_cli_password: String::new(),
                 strongswan_binary: "charon".into(),
                 swanctl_binary: "swanctl".into(),
-                halfmt_binary: "halfmt".into(),
-                halfmt_args: Vec::new(),
-                halfmt_api: "127.0.0.1:9091".into(),
-                halfmt_api_secret: String::new(),
                 shadowsocks_binary: "shadowsocks-go".into(),
                 shadowsocks_args: vec!["service".into()],
                 shadowsocks_api: "127.0.0.1:6100".into(),
@@ -5083,7 +4824,6 @@ mod tests {
                 l2tp_secrets: dir.join("state/l2tp-chap-secrets"),
                 swanctl_config: dir.join("state/swanctl.conf"),
                 strongswan_conf: dir.join("state/strongswan.conf"),
-                halfmt_config: dir.join("state/halfmt.toml"),
                 shadowsocks_config: dir.join("state/shadowsocks.json"),
                 shadowsocks_users: dir.join("state/shadowsocks-users"),
                 hysteria2_config: dir.join("state/hysteria2.yaml"),
@@ -5101,10 +4841,6 @@ mod tests {
                 l2tp_cli_password: String::new(),
                 strongswan_binary: "charon".into(),
                 swanctl_binary: "swanctl".into(),
-                halfmt_binary: "halfmt".into(),
-                halfmt_args: Vec::new(),
-                halfmt_api: "127.0.0.1:9091".into(),
-                halfmt_api_secret: String::new(),
                 shadowsocks_binary: "shadowsocks-go".into(),
                 shadowsocks_args: vec!["service".into()],
                 shadowsocks_api: "127.0.0.1:6100".into(),
@@ -5185,7 +4921,6 @@ mod tests {
                 l2tp_secrets: dir.join("state/l2tp-chap-secrets"),
                 swanctl_config: dir.join("state/swanctl.conf"),
                 strongswan_conf: dir.join("state/strongswan.conf"),
-                halfmt_config: dir.join("state/halfmt.toml"),
                 shadowsocks_config: dir.join("state/shadowsocks.json"),
                 shadowsocks_users: dir.join("state/shadowsocks-users"),
                 hysteria2_config: dir.join("state/hysteria2.yaml"),
@@ -5203,10 +4938,6 @@ mod tests {
                 l2tp_cli_password: String::new(),
                 strongswan_binary: "charon".into(),
                 swanctl_binary: "swanctl".into(),
-                halfmt_binary: "halfmt".into(),
-                halfmt_args: Vec::new(),
-                halfmt_api: "127.0.0.1:9091".into(),
-                halfmt_api_secret: String::new(),
                 shadowsocks_binary: "shadowsocks-go".into(),
                 shadowsocks_args: vec!["service".into()],
                 shadowsocks_api: "127.0.0.1:6100".into(),
@@ -5268,58 +4999,6 @@ mod tests {
         }
     }
 
-    fn halfmt_projection(dir: &Path, node_id: sheed_id::Id) -> Projection {
-        Projection::with_paths(
-            node_id,
-            vec![DataPlaneKind::Mtproto],
-            ProjectionPaths {
-                desired_state: dir.join("state/desired-state.json"),
-                wireguard_config: dir.join("state/wireguard.conf"),
-                amneziawg_config: dir.join("state/amneziawg.conf"),
-                openvpn_config: dir.join("state/openvpn.conf"),
-                openvpn_ccd: dir.join("state/openvpn-ccd"),
-                openvpn_auth: dir.join("state/openvpn-auth.json"),
-                l2tp_config: dir.join("state/l2tp.conf"),
-                l2tp_secrets: dir.join("state/l2tp-chap-secrets"),
-                swanctl_config: dir.join("state/swanctl.conf"),
-                strongswan_conf: dir.join("state/strongswan.conf"),
-                halfmt_config: dir.join("state/halfmt.toml"),
-                shadowsocks_config: dir.join("state/shadowsocks.json"),
-                shadowsocks_users: dir.join("state/shadowsocks-users"),
-                hysteria2_config: dir.join("state/hysteria2.yaml"),
-                workdir: dir.to_path_buf(),
-            },
-            CoreCommands {
-                openvpn_binary: "openvpn".into(),
-                openvpn_args: vec!["--config".into()],
-                openvpn_management: "127.0.0.1:7505".into(),
-                l2tp_binary: "accel-pppd".into(),
-                l2tp_args: vec!["-c".into()],
-                l2tp_dictionary: String::new(),
-                l2tp_cmd_binary: "accel-cmd".into(),
-                l2tp_cli: "127.0.0.1:2001".into(),
-                l2tp_cli_password: String::new(),
-                strongswan_binary: "charon".into(),
-                swanctl_binary: "swanctl".into(),
-                halfmt_binary: "halfmt".into(),
-                halfmt_args: Vec::new(),
-                halfmt_api: "127.0.0.1:9091".into(),
-                halfmt_api_secret: String::new(),
-                shadowsocks_binary: "shadowsocks-go".into(),
-                shadowsocks_args: vec!["service".into()],
-                shadowsocks_api: "127.0.0.1:6100".into(),
-                shadowsocks_api_secret: String::new(),
-                hysteria2_binary: "hysteria".into(),
-                hysteria2_args: vec!["server".into(), "-c".into()],
-                hysteria2_stats: "127.0.0.1:9999".into(),
-                hysteria2_stats_secret: String::new(),
-            },
-            false,
-        )
-        .unwrap()
-        .unwrap()
-    }
-
     fn shadowsocks_projection(dir: &Path, node_id: sheed_id::Id) -> Projection {
         Projection::with_paths(
             node_id,
@@ -5335,7 +5014,6 @@ mod tests {
                 l2tp_secrets: dir.join("state/l2tp-chap-secrets"),
                 swanctl_config: dir.join("state/swanctl.conf"),
                 strongswan_conf: dir.join("state/strongswan.conf"),
-                halfmt_config: dir.join("state/halfmt.toml"),
                 shadowsocks_config: dir.join("state/shadowsocks.json"),
                 shadowsocks_users: dir.join("state/shadowsocks-users"),
                 hysteria2_config: dir.join("state/hysteria2.yaml"),
@@ -5353,10 +5031,6 @@ mod tests {
                 l2tp_cli_password: String::new(),
                 strongswan_binary: "charon".into(),
                 swanctl_binary: "swanctl".into(),
-                halfmt_binary: "halfmt".into(),
-                halfmt_args: Vec::new(),
-                halfmt_api: "127.0.0.1:9091".into(),
-                halfmt_api_secret: String::new(),
                 shadowsocks_binary: "shadowsocks-go".into(),
                 shadowsocks_args: vec!["service".into()],
                 shadowsocks_api: "127.0.0.1:6100".into(),
@@ -5387,7 +5061,6 @@ mod tests {
                 l2tp_secrets: dir.join("state/l2tp-chap-secrets"),
                 swanctl_config: dir.join("state/swanctl.conf"),
                 strongswan_conf: dir.join("state/strongswan.conf"),
-                halfmt_config: dir.join("state/halfmt.toml"),
                 shadowsocks_config: dir.join("state/shadowsocks.json"),
                 shadowsocks_users: dir.join("state/shadowsocks-users"),
                 hysteria2_config: dir.join("state/hysteria2.yaml"),
@@ -5405,10 +5078,6 @@ mod tests {
                 l2tp_cli_password: String::new(),
                 strongswan_binary: "charon".into(),
                 swanctl_binary: "swanctl".into(),
-                halfmt_binary: "halfmt".into(),
-                halfmt_args: Vec::new(),
-                halfmt_api: "127.0.0.1:9091".into(),
-                halfmt_api_secret: String::new(),
                 shadowsocks_binary: "shadowsocks-go".into(),
                 shadowsocks_args: vec!["service".into()],
                 shadowsocks_api: "127.0.0.1:6100".into(),
@@ -5439,7 +5108,6 @@ mod tests {
                 l2tp_secrets: dir.join("state/l2tp-chap-secrets"),
                 swanctl_config: dir.join("state/swanctl.conf"),
                 strongswan_conf: dir.join("state/strongswan.conf"),
-                halfmt_config: dir.join("state/halfmt.toml"),
                 shadowsocks_config: dir.join("state/shadowsocks.json"),
                 shadowsocks_users: dir.join("state/shadowsocks-users"),
                 hysteria2_config: dir.join("state/hysteria2.yaml"),
@@ -5457,10 +5125,6 @@ mod tests {
                 l2tp_cli_password: String::new(),
                 strongswan_binary: "charon".into(),
                 swanctl_binary: "swanctl".into(),
-                halfmt_binary: "halfmt".into(),
-                halfmt_args: Vec::new(),
-                halfmt_api: "127.0.0.1:9091".into(),
-                halfmt_api_secret: String::new(),
                 shadowsocks_binary: "shadowsocks-go".into(),
                 shadowsocks_args: vec!["service".into()],
                 shadowsocks_api: "127.0.0.1:6100".into(),
@@ -5491,7 +5155,6 @@ mod tests {
                 l2tp_secrets: dir.join("state/l2tp-chap-secrets"),
                 swanctl_config: dir.join("state/swanctl.conf"),
                 strongswan_conf: dir.join("state/strongswan.conf"),
-                halfmt_config: dir.join("state/halfmt.toml"),
                 shadowsocks_config: dir.join("state/shadowsocks.json"),
                 shadowsocks_users: dir.join("state/shadowsocks-users"),
                 hysteria2_config: dir.join("state/hysteria2.yaml"),
@@ -5509,10 +5172,6 @@ mod tests {
                 l2tp_cli_password: String::new(),
                 strongswan_binary: "charon".into(),
                 swanctl_binary: "swanctl".into(),
-                halfmt_binary: "halfmt".into(),
-                halfmt_args: Vec::new(),
-                halfmt_api: "127.0.0.1:9091".into(),
-                halfmt_api_secret: String::new(),
                 shadowsocks_binary: "shadowsocks-go".into(),
                 shadowsocks_args: vec!["service".into()],
                 shadowsocks_api: "127.0.0.1:6100".into(),
@@ -5945,7 +5604,6 @@ mod tests {
                 l2tp_secrets: dir.path().join("state/l2tp-chap-secrets"),
                 swanctl_config: dir.path().join("state/swanctl.conf"),
                 strongswan_conf: dir.path().join("state/strongswan.conf"),
-                halfmt_config: dir.path().join("state/halfmt.toml"),
                 shadowsocks_config: dir.path().join("state/shadowsocks.json"),
                 shadowsocks_users: dir.path().join("state/shadowsocks-users"),
                 hysteria2_config: dir.path().join("state/hysteria2.yaml"),
@@ -5963,10 +5621,6 @@ mod tests {
                 l2tp_cli_password: String::new(),
                 strongswan_binary: "charon".into(),
                 swanctl_binary: "swanctl".into(),
-                halfmt_binary: "halfmt".into(),
-                halfmt_args: Vec::new(),
-                halfmt_api: "127.0.0.1:9091".into(),
-                halfmt_api_secret: String::new(),
                 shadowsocks_binary: "shadowsocks-go".into(),
                 shadowsocks_args: vec!["service".into()],
                 shadowsocks_api: "127.0.0.1:6100".into(),
@@ -6300,101 +5954,6 @@ mod tests {
         });
         assert!(stats.contains("l2tp:"), "{stats}");
         assert!(stats.contains("sessions:"), "{stats}");
-    }
-
-    #[test]
-    fn halfmt_inbound_writes_toml_users() {
-        let dir = tempdir().unwrap();
-        let mut projection = halfmt_projection(dir.path(), sheed_id::Id::from(7u128));
-        let set = InboundSet {
-            node_id: sheed_id::Id::from(7u128),
-            epoch: 1,
-            generation: 1,
-            inbounds: vec![InboundSpec {
-                id: "01MT0000000000000000000000".into(),
-                name: "mt-main".into(),
-                protocol: "mtproto".into(),
-                enabled: true,
-                settings: json!({
-                    "general": {"log_level": "normal"},
-                    "server": {"port": 443},
-                    "censorship": {"tls_domain": "example.com"}
-                })
-                .to_string(),
-                users: vec![sheed_control::InboundUser {
-                    subscription_id: 1,
-                    enabled: true,
-                    credentials: json!({
-                        "username": "alice",
-                        "secret": "0123456789abcdef0123456789abcdef"
-                    })
-                    .to_string(),
-                }],
-            }],
-        };
-        projection
-            .apply_policy(&NodePolicy {
-                node_id: set.node_id,
-                epoch: set.epoch,
-                generation: set.generation,
-                inbounds: set.inbounds,
-                outbounds: Vec::new(),
-                routes: vec![PolicyRoute {
-                    subscription_id: 1,
-                    fwmark: 1_000_000,
-                    inbound_id: None,
-                    outbound_id: "direct".into(),
-                    blackhole: false,
-                }],
-                groups: Vec::new(),
-            })
-            .unwrap();
-        let config = fs::read_to_string(dir.path().join("state/halfmt.toml")).unwrap();
-        assert!(config.contains("port = 443"));
-        assert!(config.contains("[access.users]"));
-        assert!(
-            config.contains("0123456789abcdef0123456789abcdef"),
-            "{config}"
-        );
-        assert!(config.contains("[server.api]"));
-        assert!(config.contains("listen = \"127.0.0.1:9091\""));
-        assert!(config.contains("user_marks"));
-    }
-
-    #[test]
-    fn halfmt_blackholed_user_is_removed_from_auth() {
-        let dir = tempdir().unwrap();
-        let mut projection = halfmt_projection(dir.path(), sheed_id::Id::from(7u128));
-        let set = InboundSet {
-            node_id: sheed_id::Id::from(7u128),
-            epoch: 1,
-            generation: 1,
-            inbounds: vec![InboundSpec {
-                id: "01MT0000000000000000000000".into(),
-                name: "mt-main".into(),
-                protocol: "mtproto".into(),
-                enabled: true,
-                settings: json!({
-                    "server": {"port": 443}
-                })
-                .to_string(),
-                users: vec![sheed_control::InboundUser {
-                    subscription_id: 1,
-                    enabled: true,
-                    credentials: json!({
-                        "username": "alice",
-                        "secret": "0123456789abcdef0123456789abcdef"
-                    })
-                    .to_string(),
-                }],
-            }],
-        };
-        projection
-            .apply_policy(&blackhole_policy(set, &[1]))
-            .unwrap();
-        let config = fs::read_to_string(dir.path().join("state/halfmt.toml")).unwrap();
-        assert!(!config.contains("alice"), "{config}");
-        assert!(projection.last_halfmt_users.is_empty());
     }
 
     #[test]
@@ -7010,57 +6569,6 @@ mod tests {
     }
 
     #[test]
-    fn halfmt_users_get_route_marks() {
-        let dir = tempdir().unwrap();
-        let mut projection = halfmt_projection(dir.path(), sheed_id::Id::from(7u128));
-        let policy = NodePolicy {
-            node_id: sheed_id::Id::from(7u128),
-            epoch: 1,
-            generation: 1,
-            inbounds: vec![InboundSpec {
-                id: "01MT0000000000000000000000".into(),
-                name: "mt-main".into(),
-                protocol: "mtproto".into(),
-                enabled: true,
-                settings: json!({
-                    "general": {"log_level": "normal"},
-                    "server": {"port": 443}
-                })
-                .to_string(),
-                users: vec![sheed_control::InboundUser {
-                    subscription_id: 1,
-                    enabled: true,
-                    credentials: json!({
-                        "username": "alice",
-                        "secret": "0123456789abcdef0123456789abcdef"
-                    })
-                    .to_string(),
-                }],
-            }],
-            outbounds: vec![sheed_control::OutboundSpec {
-                id: "direct".into(),
-                name: "Direct".into(),
-                protocol: "direct".into(),
-                enabled: true,
-                settings: "{}".into(),
-            }],
-            routes: vec![sheed_control::PolicyRoute {
-                subscription_id: 1,
-                fwmark: 1_000_000,
-                inbound_id: None,
-                outbound_id: "direct".into(),
-                blackhole: false,
-            }],
-
-            groups: Vec::new(),
-        };
-        projection.apply_policy(&policy).unwrap();
-        let config = fs::read_to_string(dir.path().join("state/halfmt.toml")).unwrap();
-        assert!(config.contains("[access.user_marks]"));
-        assert!(config.contains("alice = 1000000"));
-    }
-
-    #[test]
     fn openvpn_inbound_writes_config_auth_and_ccd() {
         let dir = tempdir().unwrap();
         let mut projection = openvpn_projection(dir.path(), sheed_id::Id::from(7u128));
@@ -7592,97 +7100,6 @@ CLIENT_LIST,bob,5.6.7.8:1,10.8.0.3,300,400,now,2\n",
         }
         let _ = child.kill();
         let _ = child.wait();
-    }
-
-    #[test]
-    fn halfmt_accepts_generated_config_when_binary_is_available() {
-        let Ok(binary) = std::env::var("SHEED_TEST_HALFMT") else {
-            return;
-        };
-        let dir = tempdir().unwrap();
-        let mut projection = halfmt_projection(dir.path(), sheed_id::Id::from(7u128));
-        let set = InboundSet {
-            node_id: sheed_id::Id::from(7u128),
-            epoch: 1,
-            generation: 1,
-            inbounds: vec![InboundSpec {
-                id: "01MT0000000000000000000000".into(),
-                name: "mt-main".into(),
-                protocol: "mtproto".into(),
-                enabled: true,
-                settings: json!({
-                    "general": {
-                        "use_middle_proxy": false,
-                        "log_level": "silent",
-                        "modes": { "classic": true, "secure": false, "tls": false }
-                    },
-                    "server": { "port": 18444 },
-                    "censorship": {
-                        "tls_domain": "example.com",
-                        "mask": false,
-                        "tls_emulation": false
-                    }
-                })
-                .to_string(),
-                users: vec![sheed_control::InboundUser {
-                    subscription_id: 1,
-                    enabled: true,
-                    credentials: json!({
-                        "username": "alice",
-                        "secret": "0123456789abcdef0123456789abcdef"
-                    })
-                    .to_string(),
-                }],
-            }],
-        };
-        let policy = NodePolicy {
-            node_id: set.node_id,
-            epoch: set.epoch,
-            generation: set.generation,
-            inbounds: set.inbounds.clone(),
-            outbounds: vec![sheed_control::OutboundSpec {
-                id: "direct".into(),
-                name: "Direct".into(),
-                protocol: "direct".into(),
-                enabled: true,
-                settings: "{}".into(),
-            }],
-            routes: vec![sheed_control::PolicyRoute {
-                subscription_id: 1,
-                fwmark: 1_000_000,
-                inbound_id: None,
-                outbound_id: "direct".into(),
-                blackhole: false,
-            }],
-
-            groups: Vec::new(),
-        };
-        projection.apply_policy(&policy).unwrap();
-        let log_path = dir.path().join("halfmt.log");
-        let log = std::fs::File::create(&log_path).unwrap();
-        let log_err = log.try_clone().unwrap();
-        let mut child = std::process::Command::new(&binary)
-            .args([
-                "--data-path",
-                dir.path().to_str().unwrap(),
-                dir.path().join("state/halfmt.toml").to_str().unwrap(),
-            ])
-            .stdout(log)
-            .stderr(log_err)
-            .spawn()
-            .unwrap();
-        std::thread::sleep(std::time::Duration::from_secs(1));
-        if let Some(status) = child.try_wait().unwrap() {
-            let log = std::fs::read_to_string(&log_path).unwrap_or_default();
-            panic!("halfmt rejected generated config ({status}): {log}");
-        }
-        let _ = child.kill();
-        let _ = child.wait();
-        let log = fs::read_to_string(&log_path).unwrap_or_default();
-        assert!(
-            !log.contains("Unknown config key") || !log.contains("user_marks"),
-            "halfmt build does not support per-user marks: {log}"
-        );
     }
 
     #[test]
