@@ -713,6 +713,9 @@ and token together are the bearer secret.
 
 * A valid, non-revoked grant returns its package, granted inbounds, and granted
   outbounds.
+* Direct `subscriptions.activate_quota` top-ups have no grant URL. They are
+  merged into the canonical package card, so an exhausted plan card reflects
+  the active subscription balance instead of showing zero.
 * An unknown id, a wrong token, and a revoked grant all return the same `404`,
   so the route cannot be used to enumerate grants.
 * The token is generated when the grant is created and rotated on re-grant; the

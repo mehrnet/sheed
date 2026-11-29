@@ -3334,7 +3334,7 @@ async fn subscription_url_serves_a_page_and_json(pool: sqlx::PgPool) {
             "quota_gb": 10,
             "duration_h": 720,
             "device_limit": 3,
-            "burnable": false,
+            "burnable": true,
             "inbound_ids": [inbound_id],
             "outbound_ids": [outbound_id.clone()],
             "enabled": true
@@ -3430,6 +3430,54 @@ async fn subscription_url_serves_a_page_and_json(pool: sqlx::PgPool) {
             .as_str()
             .unwrap()
             .contains("format=wireguard")
+    );
+
+    // A direct activate_quota package has no catalog grant of its own. It
+    // must still appear in the subscription view and unblock the exhausted
+    // grant card.
+    let (status, _) = action(
+        &app,
+        &token,
+        "subscriptions.burn",
+        json!({ "subscription_id": 1, "package_id": 0 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = action(
+        &app,
+        &token,
+        "subscriptions.activate_quota",
+        json!({
+            "subscription_id": 1,
+            "gb": 100,
+            "duration_h": 720,
+            "priority": 10,
+            "device_limit": 0,
+            "burnable": false
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let response = app
+        .clone()
+        .oneshot(
+            request("GET", &format!("{base}?format=json"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let topped: serde_json::Value = serde_json::from_str(&body_text(response).await).unwrap();
+    let card = &topped["packages"][0];
+    assert_eq!(card["total_bytes"].as_u64(), Some(100 * 1_073_741_824));
+    assert_eq!(card["remaining_bytes"].as_u64(), Some(100 * 1_073_741_824));
+    assert_eq!(card["active"], true);
+    assert_eq!(card["exhausted"], false);
+    assert_eq!(card["burned"], false);
+    assert!(
+        card["description"].as_str().unwrap().contains("top-up"),
+        "{topped}"
     );
 
     let response = app

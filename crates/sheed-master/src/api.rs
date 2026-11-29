@@ -1466,6 +1466,23 @@ fn build_channel_packages(
         .map(|package| package.id());
     let billing_package =
         |id: u64| persisted.and_then(|persisted| persisted.subscription.package(id));
+    // Direct `activate_quota` packages are not tied to a catalog grant. They
+    // are account-level top-ups and must be visible on the subscription page.
+    let bound_billing_ids: std::collections::BTreeSet<u64> = access
+        .grants
+        .iter()
+        .filter_map(|grant| grant.billing_package_id)
+        .collect();
+    let direct_packages: Vec<&sheed_billing::PackageState> = persisted
+        .map(|persisted| {
+            persisted
+                .subscription
+                .packages()
+                .iter()
+                .filter(|package| !bound_billing_ids.contains(&package.id()))
+                .collect()
+        })
+        .unwrap_or_default();
     let mut groups: Vec<(String, Vec<&sheed_store::PackageGrant>)> = Vec::new();
     for grant in access.grants.iter().filter(|grant| !grant.revoked) {
         let brand = brand_of(&grant.package_id);
@@ -1476,8 +1493,14 @@ fn build_channel_packages(
         }
     }
 
+    if groups.is_empty() && !direct_packages.is_empty() {
+        groups.push((String::new(), Vec::new()));
+    }
     let mut packages = Vec::with_capacity(groups.len());
-    for (_brand, grants) in groups {
+    for (index, (_brand, grants)) in groups.into_iter().enumerate() {
+        let direct: &[&sheed_billing::PackageState] =
+            if index == 0 { &direct_packages } else { &[] };
+        let direct_only = grants.is_empty() && !direct.is_empty();
         let primary = grants
             .iter()
             .min_by_key(|grant| (grant.created_at, grant.grant_id.clone()))
@@ -1488,12 +1511,18 @@ fn build_channel_packages(
         let catalog = catalogs
             .iter()
             .find(|package| package.id == canonical_package_id);
-        let inbound_ids = catalog
-            .map(|package| package.inbound_ids.clone())
-            .unwrap_or_default();
-        let outbound_ids = catalog
-            .map(|package| package.outbound_ids.clone())
-            .unwrap_or_default();
+        let (inbound_ids, outbound_ids) = if direct_only {
+            (access.inbound_ids.clone(), access.outbound_ids.clone())
+        } else {
+            (
+                catalog
+                    .map(|package| package.inbound_ids.clone())
+                    .unwrap_or_default(),
+                catalog
+                    .map(|package| package.outbound_ids.clone())
+                    .unwrap_or_default(),
+            )
+        };
         let plans = grants
             .iter()
             .filter_map(|grant| {
@@ -1502,7 +1531,7 @@ fn build_channel_packages(
                     .find(|package| package.id == grant.package_id)
             })
             .collect::<Vec<_>>();
-        let description = match plans.first() {
+        let mut description = match plans.first() {
             Some(first)
                 if plans
                     .iter()
@@ -1513,6 +1542,18 @@ fn build_channel_packages(
             Some(_) => format!("{} quotas", grants.len()),
             None => String::new(),
         };
+        let direct_live = direct.iter().any(|package| {
+            !package.burned()
+                && !package.exhausted()
+                && (package.queued() || package.expires_at() > now)
+        });
+        if direct_live {
+            if description.is_empty() {
+                description = format!("{} direct quota", direct.len());
+            } else {
+                description.push_str(" + top-up");
+            }
+        }
         let quota_gb = plans
             .first()
             .map(|plan| plan.quota_gb)
@@ -1594,12 +1635,54 @@ fn build_channel_packages(
                 "active": active,
             }));
         }
+        for package in direct {
+            let total = package.terms().quota_bytes();
+            let remaining = package.remaining_bytes();
+            let queued = package.queued();
+            let expires = (!queued).then_some(package.expires_at());
+            let expired = expires.is_some_and(|expiry| expiry <= now);
+            let active = Some(package.id()) == active_package_id;
+            if active {
+                any_active = true;
+            }
+            all_revoked = false;
+            if !package.burned() {
+                all_burned = false;
+                if let Some(quota) = total {
+                    total_bytes = total_bytes.saturating_add(quota);
+                    if let Some(expiry) = expires {
+                        expires_at = Some(expires_at.map_or(expiry, |current| current.max(expiry)));
+                    }
+                    if !expired {
+                        remaining_bytes = remaining_bytes.saturating_add(remaining);
+                        any_live = true;
+                    }
+                } else {
+                    any_live = true;
+                }
+            }
+        }
         let revoked = all_revoked;
         let burned = !revoked && all_burned;
         let expired = expires_at.is_some_and(|expiry| expiry <= now) && !any_live;
         let exhausted = !revoked && !burned && !expired && total_bytes > 0 && remaining_bytes == 0;
         let active = any_active
             || (!revoked && !burned && !expired && !exhausted && total_bytes == 0 && any_live);
+        let card_package_id = if canonical_package_id.is_empty() {
+            direct
+                .first()
+                .map(|package| format!("billing-{}", package.id()))
+                .unwrap_or_default()
+        } else {
+            canonical_package_id
+        };
+        let card_name = catalog.map(|package| package.name.clone()).or_else(|| {
+            direct_only.then(|| {
+                channel_name
+                    .clone()
+                    .unwrap_or_else(|| "Quota top-up".to_owned())
+            })
+        });
         let profiles = build_profiles(
             inbounds,
             outbounds,
@@ -1612,8 +1695,8 @@ fn build_channel_packages(
         packages.push(serde_json::json!({
             "channel_id": channel_id,
             "channel_name": channel_name,
-            "package_id": canonical_package_id,
-            "name": catalog.map(|package| package.name.clone()),
+            "package_id": card_package_id,
+            "name": card_name,
             "description": description,
             "quota_gb": quota_gb,
             "duration_h": duration_h,
