@@ -1083,16 +1083,16 @@ async fn exhausted_package_blackholes_only_its_routes(pool: sqlx::PgPool) {
             .iter()
             .find(|route| route.outbound_id == vip_out.id)
             .unwrap()
-            .billing_package_id,
-        Some(0)
+            .billing_package_ids,
+        vec![Some(0)]
     );
     assert_eq!(
         routes
             .iter()
             .find(|route| route.outbound_id == std_out.id)
             .unwrap()
-            .billing_package_id,
-        Some(1)
+            .billing_package_ids,
+        vec![Some(1)]
     );
 
     let conn = service.connect();
@@ -1145,6 +1145,186 @@ async fn exhausted_package_blackholes_only_its_routes(pool: sqlx::PgPool) {
         .expect("standard route");
     assert!(vip_route.blackhole, "exhausted package must blackhole");
     assert!(!std_route.blackhole, "other package must stay routed");
+}
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn direct_quota_top_up_unblocks_an_exhausted_package_route(pool: sqlx::PgPool) {
+    let mut service = make_service(pool.clone(), key());
+    service.insert_empty_subscription(SUB, T0).await.unwrap();
+    service
+        .store()
+        .upsert_node(node_a(), "token", [5u8; 32], T0)
+        .await
+        .unwrap();
+    let outbound = service
+        .store()
+        .upsert_outbound(
+            OutboundInput {
+                id: None,
+                name: "direct".into(),
+                protocol: "direct".into(),
+                settings: serde_json::json!({}),
+                enabled: true,
+                nodes: vec![node_a().to_string()],
+            },
+            T0,
+        )
+        .await
+        .unwrap();
+    let package = service
+        .store()
+        .upsert_package(
+            PackageInput {
+                id: None,
+                name: "legacy".into(),
+                description: String::new(),
+                enabled: true,
+                quota_gb: 1,
+                duration_h: 0,
+                device_limit: 0,
+                burnable: true,
+                inbound_ids: vec![],
+                outbound_ids: vec![outbound.id.clone()],
+            },
+            T0,
+        )
+        .await
+        .unwrap();
+    service.assign(node_a(), SUB, T0).await.unwrap();
+    service.activate(SUB, quota(1, 720, 0), T0).await.unwrap();
+    service
+        .store()
+        .grant_package(SUB, &package.id, Some(0), "legacy-token", T0)
+        .await
+        .unwrap();
+    service
+        .store()
+        .set_subscription_route(SUB, None, &outbound.id, T0)
+        .await
+        .unwrap();
+    service.burn(SUB, 0, T0 + 1).await.unwrap();
+
+    // A direct activate_quota package has no catalog outbound binding. It must
+    // still top up the subscription instead of leaving the route tied to the
+    // old exhausted grant.
+    service
+        .activate(SUB, quota(100, 720, 10), T0 + 2)
+        .await
+        .unwrap();
+
+    let conn = service.connect();
+    let out = service
+        .handle(conn, hello(node_a(), EPOCH_A), T0 + 10)
+        .await
+        .unwrap();
+    let policy = out
+        .iter()
+        .find_map(|(_, message)| match message {
+            Message::Policy(policy) => Some(policy.as_ref()),
+            _ => None,
+        })
+        .expect("desired policy");
+    let route = policy
+        .routes
+        .iter()
+        .find(|route| route.subscription_id == SUB)
+        .expect("subscription route");
+    assert!(
+        !route.blackhole,
+        "direct quota top-up must unblock the route"
+    );
+}
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn a_later_package_with_the_same_outbound_keeps_the_route_open(pool: sqlx::PgPool) {
+    let mut service = make_service(pool.clone(), key());
+    service.insert_empty_subscription(SUB, T0).await.unwrap();
+    service
+        .store()
+        .upsert_node(node_a(), "token", [5u8; 32], T0)
+        .await
+        .unwrap();
+    let outbound = service
+        .store()
+        .upsert_outbound(
+            OutboundInput {
+                id: None,
+                name: "direct".into(),
+                protocol: "direct".into(),
+                settings: serde_json::json!({}),
+                enabled: true,
+                nodes: vec![node_a().to_string()],
+            },
+            T0,
+        )
+        .await
+        .unwrap();
+    let package = |name: &str| PackageInput {
+        id: None,
+        name: name.into(),
+        description: String::new(),
+        enabled: true,
+        quota_gb: 1,
+        duration_h: 0,
+        device_limit: 0,
+        burnable: true,
+        inbound_ids: vec![],
+        outbound_ids: vec![outbound.id.clone()],
+    };
+    let first = service
+        .store()
+        .upsert_package(package("first"), T0)
+        .await
+        .unwrap();
+    let second = service
+        .store()
+        .upsert_package(package("second"), T0 + 1)
+        .await
+        .unwrap();
+    service.assign(node_a(), SUB, T0).await.unwrap();
+    service.activate(SUB, quota(1, 720, 0), T0).await.unwrap();
+    service
+        .store()
+        .grant_package(SUB, &first.id, Some(0), "first-token", T0)
+        .await
+        .unwrap();
+    service
+        .activate(SUB, quota(1, 720, 0), T0 + 1)
+        .await
+        .unwrap();
+    service
+        .store()
+        .grant_package(SUB, &second.id, Some(1), "second-token", T0 + 1)
+        .await
+        .unwrap();
+    service
+        .store()
+        .set_subscription_route(SUB, None, &outbound.id, T0)
+        .await
+        .unwrap();
+    service.burn(SUB, 0, T0 + 2).await.unwrap();
+
+    let conn = service.connect();
+    let out = service
+        .handle(conn, hello(node_a(), EPOCH_A), T0 + 10)
+        .await
+        .unwrap();
+    let policy = out
+        .iter()
+        .find_map(|(_, message)| match message {
+            Message::Policy(policy) => Some(policy.as_ref()),
+            _ => None,
+        })
+        .expect("desired policy");
+    let route = policy
+        .routes
+        .iter()
+        .find(|route| route.subscription_id == SUB)
+        .expect("subscription route");
+    assert!(
+        !route.blackhole,
+        "a later package granting the same outbound must keep the route open"
+    );
 }
 
 #[sqlx::test(migrations = "../sheed-store/migrations")]

@@ -181,7 +181,7 @@ an inbound, authenticate a subscription, mark its traffic, and be updated per-us
 - [x] Generate per-subscription client configs only for granted inbounds (WireGuard/AmneziaWG/OpenVPN).
 - [x] Enforce allowed outbound selection in the panel and on nodes.
 - [x] Quota exhaustion switches route marks to blackhole; no core restart.
-- [x] Per-package quota: usage from route rollups; an exhausted package blackholes only its own routes.
+- [x] Per-package quota: catalog packages gate their own routes; a route stays open while any package granting it has remaining balance, and generic direct quota packages top up every route.
 - [x] Package grants: one activated package per subscription with its own id, quota instance, and subscription URL.
 - [x] Granting provisions WireGuard/AmneziaWG keypairs and addresses in the granted inbounds; revoking removes them when no grant remains.
 - [x] Outbound location change updates only the affected route table/rule.

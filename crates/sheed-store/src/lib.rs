@@ -401,11 +401,11 @@ pub struct NodeRoute {
     pub inbound_id: Option<String>,
     pub outbound_id: String,
     pub outbound_enabled: bool,
-    /// Package whose quota this route is charged to, when exactly one enabled
-    /// package grants the outbound. `None` for explicit grants.
+    /// Earliest enabled catalog package that grants the outbound.
     pub package_id: Option<String>,
-    /// Billing-engine package id for the same package.
-    pub billing_package_id: Option<u64>,
+    /// Billing-engine package ids for every enabled catalog package that grants
+    /// the outbound. `None` entries are access-only packages with no quota.
+    pub billing_package_ids: Vec<Option<u64>>,
 }
 
 #[derive(Debug, Clone)]
@@ -2194,24 +2194,19 @@ impl PgStore {
                         ORDER BY p.created_at, p.id
                         LIMIT 1
                     ) AS package_id,
-                    (
+                    ARRAY(
                         SELECT pg.billing_package_id
-                        FROM package_grants pg
-                        WHERE pg.subscription_id = r.subscription_id
-                          AND pg.revoked = false
-                          AND pg.package_id = (
-                              SELECT sp.package_id
-                              FROM subscription_packages sp
-                              JOIN packages p ON p.id = sp.package_id AND p.enabled
-                              JOIN package_outbounds po ON po.package_id = sp.package_id
-                              WHERE sp.subscription_id = r.subscription_id
-                                AND po.outbound_id = r.outbound_id
-                              ORDER BY p.created_at, p.id
-                              LIMIT 1
-                          )
-                        ORDER BY pg.created_at, pg.grant_id
-                        LIMIT 1
-                    ) AS billing_package_id
+                        FROM subscription_packages sp
+                        JOIN packages p ON p.id = sp.package_id AND p.enabled
+                        JOIN package_outbounds po ON po.package_id = sp.package_id
+                        LEFT JOIN package_grants pg
+                          ON pg.subscription_id = sp.subscription_id
+                         AND pg.package_id = sp.package_id
+                         AND pg.revoked = false
+                        WHERE sp.subscription_id = r.subscription_id
+                          AND po.outbound_id = r.outbound_id
+                        ORDER BY p.created_at, p.id
+                    ) AS billing_package_ids
              FROM assignments a
              JOIN subscriptions s ON s.id = a.subscription_id
              JOIN subscription_routes r ON r.subscription_id = a.subscription_id
@@ -2236,13 +2231,46 @@ impl PgStore {
                     outbound_id: row.try_get("outbound_id")?,
                     outbound_enabled: row.try_get("enabled")?,
                     package_id: row.try_get("package_id")?,
-                    billing_package_id: row
-                        .try_get::<Option<i64>, _>("billing_package_id")?
-                        .map(u64_from_i64)
-                        .transpose()?,
+                    billing_package_ids: row
+                        .try_get::<Vec<Option<i64>>, _>("billing_package_ids")?
+                        .into_iter()
+                        .map(|value| value.map(u64_from_i64).transpose())
+                        .collect::<Result<Vec<_>, _>>()?,
                 })
             })
             .collect()
+    }
+
+    /// Billing package ids that are explicitly bound to a catalog package for
+    /// each subscription. Direct `activate_quota` packages are absent.
+    pub async fn billing_package_ids_for_subscriptions(
+        &self,
+        subscription_ids: &[u64],
+    ) -> Result<BTreeMap<u64, BTreeSet<u64>>, StoreError> {
+        if subscription_ids.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let ids = subscription_ids
+            .iter()
+            .map(|id| id_i64(*id))
+            .collect::<Result<Vec<_>, _>>()?;
+        let rows = sqlx::query(
+            "SELECT subscription_id, billing_package_id
+             FROM package_grants
+             WHERE subscription_id = ANY($1)
+               AND revoked = false
+               AND billing_package_id IS NOT NULL",
+        )
+        .bind(&ids)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut out: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
+        for row in rows {
+            out.entry(u64_from_i64(row.try_get("subscription_id")?)?)
+                .or_default()
+                .insert(u64_from_i64(row.try_get("billing_package_id")?)?);
+        }
+        Ok(out)
     }
 
     /// Shared listener groups for a node.

@@ -129,14 +129,17 @@ only that mark.
 
 ## Package quota enforcement
 
-A subscription can hold several packages, each granting its own outbounds and
-carrying its own quota. A route is charged to the package that grants its
-outbound (the earliest-created enabled package when several do).
+A subscription can hold several packages, each carrying its own billing
+balance. A route is granted by every enabled catalog package whose outbound set
+contains the route's outbound. The route stays open while at least one of those
+packages still has remaining quota; it is blackholed only when all of them are
+exhausted and the subscription has no other active balance.
 
-Usage comes from the node's uploaded route rollups: `node_metrics_1m` stores
-the last cumulative counter for each boot and minute, so a route's usage is the
-sum of the per-boot maxima for its fwmark. The master re-plans a node after each
-`MetricsBatch`; when a package's usage reaches `quota_gb`, only the routes it
-grants are blackholed and the new policy is pushed. Enforcement therefore lags
-the data plane by the rollup upload interval (about 30 seconds), while the
-subscription-level quota in the billing ledger still applies immediately.
+Direct `activate_quota` packages have no catalog outbound binding. They are
+treated as generic top-ups and keep every route open while they have remaining
+quota.
+
+The billing ledger is the only quota authority. The master re-plans a node
+when a subscription report changes the active balance; nodes apply the new
+blackhole policy and core cutoffs immediately. There is no separate route-usage
+rollup quota path.

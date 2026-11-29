@@ -1066,6 +1066,13 @@ impl MasterService {
         let persisted = self.store.load_subscriptions(&ids).await?;
         let by_id: BTreeMap<u64, &PersistedSubscription> =
             persisted.iter().map(|item| (item.id, item)).collect();
+        // Direct quota packages have no catalog outbound binding; when one is
+        // active it must top up every route instead of being ignored by the
+        // route's older package binding.
+        let bound_billing_ids = self
+            .store
+            .billing_package_ids_for_subscriptions(&ids)
+            .await?;
         let remaining = persisted
             .iter()
             .map(|item| (item.id, item.subscription.estimated_remaining_bytes()))
@@ -1080,6 +1087,16 @@ impl MasterService {
                 .copied()
                 .unwrap_or(0)
                 == 0;
+            let active_billing_id = by_id
+                .get(&assigned.subscription_id)
+                .and_then(|item| item.subscription.active())
+                .map(|package| package.id());
+            let active_is_bound = active_billing_id.is_some_and(|billing_id| {
+                bound_billing_ids
+                    .get(&assigned.subscription_id)
+                    .is_some_and(|ids| ids.contains(&billing_id))
+            });
+            let active_is_generic = active_billing_id.is_some() && !active_is_bound;
             if !entries.iter().any(|route| route.inbound_id.is_none()) {
                 routes.push(PolicyRoute {
                     subscription_id: assigned.subscription_id,
@@ -1090,12 +1107,20 @@ impl MasterService {
                 });
             }
             routes.extend(entries.into_iter().map(|route| {
-                let package_exhausted = route.billing_package_id.is_some_and(|billing_id| {
-                    by_id
-                        .get(&route.subscription_id)
-                        .and_then(|item| item.subscription.package_remaining_bytes(billing_id))
-                        .is_some_and(|remaining| remaining == 0)
-                });
+                // A route stays up when any catalog package that grants its
+                // outbound still has quota. Access-only grants count as open.
+                let package_exhausted = !active_is_generic
+                    && !route.billing_package_ids.is_empty()
+                    && route.billing_package_ids.iter().all(|billing_id| {
+                        billing_id.is_some_and(|billing_id| {
+                            by_id
+                                .get(&route.subscription_id)
+                                .and_then(|item| {
+                                    item.subscription.package_remaining_bytes(billing_id)
+                                })
+                                .is_some_and(|remaining| remaining == 0)
+                        })
+                    });
                 PolicyRoute {
                     subscription_id: route.subscription_id,
                     fwmark: route.fwmark,
