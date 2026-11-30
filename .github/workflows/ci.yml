@@ -128,7 +128,7 @@ jobs:
           sudo env "PATH=$PATH" \
             "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" \
             "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" \
-            SHEED_TEST_WG_QUICK=wg-quick \
+            SHEED_TEST_WG_QUICK="$PWD/scripts/wg-quick-strip-wrapper.sh" \
             SHEED_TEST_OPENVPN=openvpn \
             cargo test -p sheed-node --lib
 
