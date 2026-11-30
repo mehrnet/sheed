@@ -1012,6 +1012,21 @@ async fn create_subscription_can_issue_a_user_template(pool: sqlx::PgPool) {
     let app = router(state(pool.clone()));
     let token = seed_owner(&pool).await;
 
+    let (status, outbound) = action(
+        &app,
+        &token,
+        "outbounds.import",
+        json!({
+            "name": "direct",
+            "protocol": "direct",
+            "settings": {},
+            "node_ids": [],
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{outbound}");
+    let outbound_id = outbound["outbound_id"].as_str().unwrap();
+
     let (status, template) = action(
         &app,
         &token,
@@ -1024,7 +1039,7 @@ async fn create_subscription_can_issue_a_user_template(pool: sqlx::PgPool) {
             "device_limit": 3,
             "burnable": true,
             "inbound_ids": [],
-            "outbound_ids": [],
+            "outbound_ids": [outbound_id],
         }),
     )
     .await;
@@ -1064,6 +1079,18 @@ async fn create_subscription_can_issue_a_user_template(pool: sqlx::PgPool) {
         detail["packages"][0]["quota_ids"].as_array().unwrap().len(),
         1
     );
+
+    let (status, access) = action(
+        &app,
+        &token,
+        "subscriptions.access",
+        json!({ "subscription_id": id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{access}");
+    assert_eq!(access["routes"].as_array().unwrap().len(), 1);
+    assert_eq!(access["routes"][0]["inbound_id"], Value::Null);
+    assert_eq!(access["routes"][0]["outbound_id"], outbound_id);
 }
 
 #[sqlx::test(migrations = "../sheed-store/migrations")]

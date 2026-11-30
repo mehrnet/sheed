@@ -4984,6 +4984,20 @@ async fn add_package(
                 .map_err(store_error)?;
         }
     }
+    let access = state
+        .store
+        .subscription_access(subscription_id)
+        .await
+        .map_err(store_error)?;
+    if access.routes.is_empty()
+        && let Some(outbound_id) = package.outbound_ids.first()
+    {
+        state
+            .store
+            .set_subscription_route(subscription_id, None, outbound_id, now)
+            .await
+            .map_err(store_error)?;
+    }
     notify_subscription(
         state,
         subscription_id,
