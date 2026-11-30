@@ -52,6 +52,25 @@ pub struct ExecutorStatus {
     pub last_error: Option<String>,
 }
 
+#[derive(Default)]
+struct ApplyFailure {
+    kernel: Option<anyhow::Error>,
+    data_plane: Option<anyhow::Error>,
+}
+
+impl ApplyFailure {
+    fn message(&self) -> String {
+        match (&self.kernel, &self.data_plane) {
+            (Some(kernel), Some(data_plane)) => {
+                format!("kernel routing: {kernel:#}; data plane: {data_plane:#}")
+            }
+            (Some(kernel), None) => format!("kernel routing: {kernel:#}"),
+            (None, Some(data_plane)) => format!("data plane: {data_plane:#}"),
+            (None, None) => "unknown apply failure".to_owned(),
+        }
+    }
+}
+
 pub struct NodeExecutor {
     node_id: String,
     node_id_value: sheed_id::Id,
@@ -176,19 +195,28 @@ impl NodeExecutor {
             last_error: None,
         };
         let result = self.apply_policy_inner(policy, &mut status);
-        match &result {
+        let mut error = None;
+        match result {
             Ok(()) => self.retry_policy = None,
-            Err(error) => {
-                let error = format!("{error:#}");
-                status.last_error = Some(match self.engage_fail_closed(policy) {
-                    Ok(true) => format!("{error}; fail-closed applied"),
-                    Ok(false) => error,
-                    Err(close) => format!("{error}; fail-closed failed: {close:#}"),
+            Err(failure) => {
+                let message = failure.message();
+                let kernel_failure = failure.kernel.is_some();
+                status.last_error = Some(if kernel_failure {
+                    match self.engage_fail_closed(policy) {
+                        Ok(true) => format!("{message}; fail-closed applied"),
+                        Ok(false) => message.clone(),
+                        Err(close) => format!("{message}; fail-closed failed: {close:#}"),
+                    }
+                } else {
+                    message.clone()
                 });
-                // Keep trying: a transient kernel failure must not leave the
-                // node blackholed until the panel happens to resend.
+                // Keep trying: a transient failure must not leave the node
+                // blackholed until the panel happens to resend. A data-plane
+                // failure does not fail closed because the kernel routing
+                // layer was still applied above.
                 self.retry_policy = Some(policy.clone());
                 self.retry_at = unix_time().saturating_add(30);
+                error = Some(anyhow::anyhow!(message));
             }
         }
         if let Err(error) = self.write_status(&status) {
@@ -209,72 +237,94 @@ impl NodeExecutor {
                     .count() as u32
             })
             .unwrap_or(0);
-        result
+        match error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
     }
 
     fn apply_policy_inner(
         &mut self,
         policy: &NodePolicy,
         status: &mut ExecutorStatus,
-    ) -> Result<()> {
-        if let Some(projection) = &mut self.projection {
-            projection.apply_policy(policy)?;
+    ) -> std::result::Result<(), ApplyFailure> {
+        let mut failure = ApplyFailure::default();
+        if let Some(projection) = &mut self.projection
+            && let Err(error) = projection.apply_policy(policy)
+        {
+            failure.data_plane = Some(error);
         }
-        if let Some(router) = &mut self.router {
-            let mut desired = kernel_desired(policy)?;
-            let previous_sources = self
-                .last_desired
-                .as_ref()
-                .map(|desired| desired.sources.clone())
-                .unwrap_or_default();
-            merge_retired_sources(
-                &mut desired,
-                &previous_sources,
-                &mut self.retired_sources,
-                Instant::now(),
-            );
-            status.kernel_routes = desired.routes.len();
-            status.kernel_sources = desired.sources.len();
-            router
-                .apply(&desired)
-                .context("applying kernel routing policy")?;
-            self.last_desired = Some(desired.clone());
-            let marks: BTreeSet<u64> = desired
-                .routes
-                .iter()
-                .map(|route| route.fwmark)
-                // Authenticated proxy usage comes from the listener's own
-                // counters. A kernel counter for the proxy mark would be
-                // added to the composite meter a second time.
-                .filter(|mark| !is_proxy_mark(*mark))
-                .collect();
-            if let Some(accounting) = &mut self.accounting {
-                accounting
-                    .apply(&marks)
-                    .context("applying kernel accounting rules")?;
-            }
-            self.route_subscriptions = policy
-                .routes
-                .iter()
-                .filter(|route| !group_marked_route(policy, route))
-                .map(|route| (route.fwmark, route.subscription_id))
-                .collect();
-            if let Ok(mut routes) = self.meter_routes.lock() {
-                *routes = self.route_subscriptions.clone();
-            }
-            self.shape_targets = shape_targets(policy);
-            self.shape_rates.retain(|subscription_id, _| {
-                self.route_subscriptions
-                    .values()
-                    .any(|id| id == subscription_id)
-            });
-            match self.refresh_shaping() {
-                Ok(shaped) => status.shaped_marks = shaped,
-                Err(error) => {
-                    let error = format!("{error:#}");
-                    eprintln!("applying traffic shaping: {error}");
-                    status.last_error = Some(error);
-                }
+        if let Err(error) = self.apply_kernel_policy(policy, status) {
+            failure.kernel = Some(error);
+        }
+        if failure.kernel.is_some() || failure.data_plane.is_some() {
+            Err(failure)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn apply_kernel_policy(
+        &mut self,
+        policy: &NodePolicy,
+        status: &mut ExecutorStatus,
+    ) -> Result<()> {
+        let Some(router) = &mut self.router else {
+            return Ok(());
+        };
+        let mut desired = kernel_desired(policy)?;
+        let previous_sources = self
+            .last_desired
+            .as_ref()
+            .map(|desired| desired.sources.clone())
+            .unwrap_or_default();
+        merge_retired_sources(
+            &mut desired,
+            &previous_sources,
+            &mut self.retired_sources,
+            Instant::now(),
+        );
+        status.kernel_routes = desired.routes.len();
+        status.kernel_sources = desired.sources.len();
+        router
+            .apply(&desired)
+            .context("applying kernel routing policy")?;
+        self.last_desired = Some(desired.clone());
+        let marks: BTreeSet<u64> = desired
+            .routes
+            .iter()
+            .map(|route| route.fwmark)
+            // Authenticated proxy usage comes from the listener's own
+            // counters. A kernel counter for the proxy mark would be
+            // added to the composite meter a second time.
+            .filter(|mark| !is_proxy_mark(*mark))
+            .collect();
+        if let Some(accounting) = &mut self.accounting {
+            accounting
+                .apply(&marks)
+                .context("applying kernel accounting rules")?;
+        }
+        self.route_subscriptions = policy
+            .routes
+            .iter()
+            .filter(|route| !group_marked_route(policy, route))
+            .map(|route| (route.fwmark, route.subscription_id))
+            .collect();
+        if let Ok(mut routes) = self.meter_routes.lock() {
+            *routes = self.route_subscriptions.clone();
+        }
+        self.shape_targets = shape_targets(policy);
+        self.shape_rates.retain(|subscription_id, _| {
+            self.route_subscriptions
+                .values()
+                .any(|id| id == subscription_id)
+        });
+        match self.refresh_shaping() {
+            Ok(shaped) => status.shaped_marks = shaped,
+            Err(error) => {
+                let error = format!("{error:#}");
+                eprintln!("applying traffic shaping: {error}");
+                status.last_error = Some(error);
             }
         }
         Ok(())
@@ -1175,8 +1225,23 @@ fn credential_addresses(credentials: &str) -> Result<BTreeSet<IpAddr>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::{Config, DataPlaneKind, NodeInstance};
+    use crate::wireguard_apply::{CommandOutput, CommandRunner, CommandSpec};
     use serde_json::json;
     use sheed_control::{InboundSpec, InboundUser, OutboundSpec, PolicyRoute};
+
+    struct RecordingRunner(Arc<Mutex<Vec<CommandSpec>>>);
+
+    impl CommandRunner for RecordingRunner {
+        fn run(&mut self, spec: &CommandSpec) -> Result<CommandOutput> {
+            self.0.lock().unwrap().push(spec.clone());
+            Ok(CommandOutput {
+                success: true,
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+            })
+        }
+    }
 
     fn policy() -> NodePolicy {
         NodePolicy {
@@ -1698,5 +1763,80 @@ mod tests {
         assert_eq!(ipv4_network("10.8.0.0/33"), None);
         assert_eq!(ipv4_network("10.8.0.0 255.0.255.0"), None);
         assert_eq!(ipv4_network(""), None);
+    }
+
+    #[test]
+    fn data_plane_failure_still_applies_kernel_routes_without_fail_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        config.data_plane.kinds = vec![DataPlaneKind::Amneziawg, DataPlaneKind::Openvpn];
+        config.data_plane.apply = false;
+        config.data_plane.kernel_routing = true;
+        let instance = NodeInstance {
+            root: dir.path().to_path_buf(),
+            config_path: dir.path().join("sheed-node.toml"),
+            config,
+        };
+        let node_id = sheed_id::Id::from(7u128);
+        let mut executor = NodeExecutor::new(&instance, node_id).unwrap().unwrap();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        executor.router = Some(KernelRouter::with_runner(Box::new(RecordingRunner(
+            calls.clone(),
+        ))));
+        executor.accounting = None;
+        executor.shaper = None;
+        executor.metrics = None;
+
+        let policy = NodePolicy {
+            node_id,
+            epoch: 1,
+            generation: 1,
+            inbounds: vec![InboundSpec {
+                id: "awg-broken".into(),
+                name: "awg-broken".into(),
+                protocol: "amneziawg".into(),
+                enabled: true,
+                settings: json!({ "interface": {} }).to_string(),
+                users: vec![InboundUser {
+                    subscription_id: 42,
+                    enabled: true,
+                    credentials: json!({ "allowed_ips": "10.66.0.2/32" }).to_string(),
+                }],
+            }],
+            outbounds: vec![OutboundSpec {
+                id: "wg-eu".into(),
+                name: "WG EU".into(),
+                protocol: "wireguard".into(),
+                enabled: true,
+                settings: json!({ "device": "wg0", "gateway": "10.0.0.1" }).to_string(),
+            }],
+            routes: vec![PolicyRoute {
+                subscription_id: 42,
+                fwmark: 1_000_000,
+                inbound_id: None,
+                outbound_id: "wg-eu".into(),
+                blackhole: false,
+            }],
+            groups: Vec::new(),
+        };
+
+        let error = executor.apply_policy(&policy).unwrap_err();
+        assert!(error.to_string().contains("data plane"), "{error:#}");
+        let desired = executor
+            .last_desired
+            .as_ref()
+            .expect("kernel policy must still be applied");
+        assert!(desired.routes.iter().any(|route| {
+            route.fwmark == 1_000_000 && route.target == RouteTarget::Table(OUTBOUND_TABLE_BASE)
+        }));
+        assert_eq!(executor.last_blackholed, 0);
+        let calls = calls.lock().unwrap();
+        assert!(
+            calls.iter().any(|call| {
+                call.program == "ip"
+                    && call.args == ["rule", "add", "fwmark", "1000000", "lookup", "1001"]
+            }),
+            "{calls:?}"
+        );
     }
 }

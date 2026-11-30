@@ -299,11 +299,11 @@ impl WireGuardApplier {
     fn set_peer(&mut self, public_key: &str, peer: Option<&PeerBlock>) -> Result<()> {
         let Some(peer) = peer else {
             let output = self.runner.run(&CommandSpec::new(
-                "wg",
+                self.tools.ctl(),
                 ["set", self.interface.as_str(), "peer", public_key, "remove"],
             ))?;
             if !output.success {
-                bail!("wg peer remove failed: {}", output.detail());
+                bail!("peer remove failed: {}", output.detail());
             }
             return Ok(());
         };
@@ -683,6 +683,28 @@ peer2\t(none)\t5.6.7.8:51820\t10.66.0.3/32\t0\t300\t400\toff\n";
         let calls = calls.lock().unwrap();
         assert_eq!(calls[1].program, "awg-quick");
         assert_eq!(calls[1].args[0], "up");
+    }
+
+    #[test]
+    fn amneziawg_peer_removal_uses_awg() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("awg0.conf");
+        fs::write(&config, NEW_CONFIG).unwrap();
+        let (runner, calls) = FakeRunner::with(vec![ok(b""), ok(b""), ok(b"")]);
+        let mut applier = WireGuardApplier::with_runner_and_tools(
+            &config,
+            WireGuardTools::AmneziaWg,
+            Box::new(runner),
+        )
+        .unwrap();
+        assert_eq!(
+            applier.sync(&config, Some(OLD_CONFIG), NEW_CONFIG).unwrap(),
+            ApplyOutcome::PeersSynced
+        );
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls[1].program, "awg");
+        assert_eq!(calls[1].args, ["set", "awg0", "peer", "peer-b", "remove"]);
+        assert_eq!(calls[2].program, "awg");
     }
 
     #[test]
