@@ -204,9 +204,9 @@ impl KernelShaper {
                 &pref.to_string(),
                 "protocol",
                 "all",
-                "flower",
-                "fwmark",
+                "handle",
                 &mark.to_string(),
+                "fw",
                 "action",
                 "police",
                 "rate",
@@ -254,6 +254,26 @@ impl Default for KernelShaper {
 }
 
 fn parse_tc_stats(output: &str) -> Vec<ShapeStats> {
+    fn push(
+        stats: &mut Vec<ShapeStats>,
+        mark: Option<u64>,
+        have_action: bool,
+        sent_bytes: u64,
+        sent_packets: u64,
+        drops: u64,
+        overlimits: u64,
+    ) {
+        if have_action && let Some(fwmark) = mark {
+            stats.push(ShapeStats {
+                fwmark,
+                sent_bytes,
+                sent_packets,
+                drops,
+                overlimits,
+            });
+        }
+    }
+
     let mut stats = Vec::new();
     let mut mark: Option<u64> = None;
     let mut sent_bytes = 0u64;
@@ -261,29 +281,58 @@ fn parse_tc_stats(output: &str) -> Vec<ShapeStats> {
     let mut drops = 0u64;
     let mut overlimits = 0u64;
     let mut have_action = false;
+    let mut fw_filter = false;
 
     for line in output.lines() {
         let trimmed = line.trim();
+        if trimmed.starts_with("filter ") {
+            push(
+                &mut stats,
+                mark,
+                have_action,
+                sent_bytes,
+                sent_packets,
+                drops,
+                overlimits,
+            );
+            mark = None;
+            sent_bytes = 0;
+            sent_packets = 0;
+            drops = 0;
+            overlimits = 0;
+            have_action = false;
+            fw_filter = trimmed.split_whitespace().any(|token| token == "fw");
+            if fw_filter {
+                mark = parse_tc_handle(trimmed);
+            }
+            continue;
+        }
+        if fw_filter
+            && mark.is_none()
+            && let Some(value) = parse_tc_handle(trimmed)
+        {
+            mark = Some(value);
+        }
         if let Some(value) = trimmed.strip_prefix("fwmark ") {
+            push(
+                &mut stats,
+                mark,
+                have_action,
+                sent_bytes,
+                sent_packets,
+                drops,
+                overlimits,
+            );
             if let Some(parsed) =
                 parse_hex_or_decimal(value.split_whitespace().next().unwrap_or(""))
             {
-                if have_action {
-                    stats.push(ShapeStats {
-                        fwmark: mark.unwrap_or(0),
-                        sent_bytes,
-                        sent_packets,
-                        drops,
-                        overlimits,
-                    });
-                }
                 mark = Some(parsed);
-                sent_bytes = 0;
-                sent_packets = 0;
-                drops = 0;
-                overlimits = 0;
-                have_action = false;
             }
+            sent_bytes = 0;
+            sent_packets = 0;
+            drops = 0;
+            overlimits = 0;
+            have_action = false;
             continue;
         }
         if trimmed.starts_with("action") && trimmed.contains("police ") {
@@ -319,16 +368,26 @@ fn parse_tc_stats(output: &str) -> Vec<ShapeStats> {
             }
         }
     }
-    if have_action && let Some(mark) = mark {
-        stats.push(ShapeStats {
-            fwmark: mark,
-            sent_bytes,
-            sent_packets,
-            drops,
-            overlimits,
-        });
-    }
+    push(
+        &mut stats,
+        mark,
+        have_action,
+        sent_bytes,
+        sent_packets,
+        drops,
+        overlimits,
+    );
     stats
+}
+
+fn parse_tc_handle(line: &str) -> Option<u64> {
+    let mut tokens = line.split_whitespace();
+    while let Some(token) = tokens.next() {
+        if token == "handle" {
+            return tokens.next().and_then(parse_hex_or_decimal);
+        }
+    }
+    None
 }
 
 fn parse_hex_or_decimal(value: &str) -> Option<u64> {
@@ -402,6 +461,10 @@ mod tests {
         assert_eq!(calls[0].program, "tc");
         assert_eq!(calls[1].args, vec!["qdisc", "add", "dev", "wg0", "clsact"]);
         assert_eq!(calls[2].args[0..4], ["filter", "replace", "dev", "wg0"]);
+        assert!(calls[2].args.contains(&"handle".to_owned()));
+        assert!(calls[2].args.contains(&"1000000".to_owned()));
+        assert!(calls[2].args.contains(&"fw".to_owned()));
+        assert!(!calls[2].args.contains(&"flower".to_owned()));
         assert!(calls[2].args.contains(&"police".to_owned()));
         assert!(calls[2].args.contains(&"10000000bit".to_owned()));
     }
@@ -479,6 +542,34 @@ filter protocol all pref 49153 flower chain 0 handle 0x2
         assert_eq!(stats[1].fwmark, 16);
         assert_eq!(stats[1].drops, 1);
         assert_eq!(stats[1].overlimits, 2);
+    }
+
+    #[test]
+    fn parses_fw_classifier_police_counters() {
+        let text = r#"
+filter protocol all pref 2 fw chain 0
+filter protocol all pref 2 fw chain 0 handle 0x1
+
+	action order 1:  police 0x1 rate 1Mbit burst 32Kb mtu 2Kb action drop overhead 0b
+	ref 1 bind 1
+	Sent 1234 bytes 12 pkt (dropped 3, overlimits 5 requeues 0)
+	backlog 0b 0p requeues 0
+filter protocol all pref 3 fw chain 0
+filter protocol all pref 3 fw chain 0 handle 0x10
+
+	action order 1:  police 0x2 rate 2Mbit burst 32Kb mtu 2Kb action drop overhead 0b
+	ref 1 bind 1
+	Sent 5000 bytes 40 pkt (dropped 1, overlimits 2 requeues 0)
+"#;
+        let stats = parse_tc_stats(text);
+        assert_eq!(stats.len(), 2);
+        assert_eq!(stats[0].fwmark, 1);
+        assert_eq!(stats[0].sent_bytes, 1234);
+        assert_eq!(stats[0].sent_packets, 12);
+        assert_eq!(stats[0].drops, 3);
+        assert_eq!(stats[0].overlimits, 5);
+        assert_eq!(stats[1].fwmark, 16);
+        assert_eq!(stats[1].drops, 1);
     }
 
     #[test]

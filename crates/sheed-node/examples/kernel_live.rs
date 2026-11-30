@@ -156,8 +156,6 @@ fn main() -> anyhow::Result<()> {
     accounting.apply(&BTreeSet::from([mark]))?;
     println!("accounting: {:?}", accounting.snapshot()?);
 
-    failing_data_plane_keeps_kernel_routes(&interface)?;
-
     let mut shaper = KernelShaper::new();
     println!(
         "shape apply: {:?}",
@@ -173,6 +171,7 @@ fn main() -> anyhow::Result<()> {
     router.apply(&KernelDesired::default())?;
     accounting.apply(&BTreeSet::new())?;
     shaper.apply(&[])?;
+    failing_data_plane_keeps_kernel_routes(&interface)?;
     println!("cleanup: ok");
     Ok(())
 }
