@@ -121,6 +121,8 @@ optional pre-push hooks can be installed with `scripts/install-hooks.sh`.
 
 Operational hardening, deployment, backup/restore, alerts, staging smoke tests,
 and recovery checks are documented in [`docs/hardening.md`](docs/hardening.md).
+Code-size and duplication rules are documented in
+[`docs/code-health.md`](docs/code-health.md).
 
 ## Panel API, CLI, and web shell
 
@@ -264,6 +266,7 @@ docs/control-protocol.md    normative control protocol
 docs/persistence.md         Postgres master, transactions, blue/green, server
 docs/lifecycle.md           readiness, drain, and blue/green runbook
 docs/hardening.md           CI gates, preflight, backups, alerts, staging smoke
+docs/code-health.md         file/function ceilings and duplicate-code ratchet
 docs/security.md            mTLS, node certificates, tokens, revocation
 docs/api.md                 action-manifest API, CLI, and web shell
 docs/instances.md           installation/instance layout and multi-deployment

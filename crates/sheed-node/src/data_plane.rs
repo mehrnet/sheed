@@ -433,6 +433,8 @@ impl Projection {
         )
     }
 
+    // TODO(cleanup): split path/command normalization out of this constructor.
+    #[allow(clippy::too_many_lines)]
     fn with_paths(
         node_id: sheed_id::Id,
         kinds: Vec<DataPlaneKind>,

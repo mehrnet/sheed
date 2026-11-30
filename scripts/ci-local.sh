@@ -35,10 +35,13 @@ echo "==> format"
 cargo fmt --all --check
 
 echo "==> clippy"
-cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy --workspace --all-targets -- -D warnings -D clippy::too_many_lines
 
 echo "==> tests"
 cargo test --workspace --all-targets
+
+echo "==> code health"
+scripts/check-code-health.sh
 
 echo "==> web typecheck and build"
 (

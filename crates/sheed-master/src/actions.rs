@@ -131,8 +131,8 @@ fn build_quota(input: &Map<String, Value>, amount: Amount) -> Result<Quota, Acti
     })
 }
 
-pub fn specs() -> Vec<ActionSpec> {
-    let mut specs = vec![
+fn overview_specs() -> Vec<ActionSpec> {
+    vec![
         ActionSpec::new(
             "server.status",
             "Server status",
@@ -143,6 +143,150 @@ pub fn specs() -> Vec<ActionSpec> {
         )
         .safe()
         .result("Lifecycle, readiness, user/node counts, version."),
+        ActionSpec::new(
+            "notifications.list",
+            "List notifications",
+            "Read panel and user notifications for the current user.",
+            "overview",
+            Vec::new(),
+            vec![
+                Field::new("scope", "Scope", FieldKind::Select)
+                    .choices([
+                        ("all", "All"),
+                        ("panel", "Panel"),
+                        ("subscription", "Users"),
+                    ])
+                    .default_value("all"),
+                Field::new("kind", "Kind", FieldKind::String),
+                Field::new("severity", "Severity", FieldKind::Select).choices([
+                    ("info", "Info"),
+                    ("warn", "Warn"),
+                    ("error", "Error"),
+                ]),
+                Field::new("unread", "Unread only", FieldKind::Boolean).default_value(false),
+                Field::new("limit", "Limit", FieldKind::Integer)
+                    .default_value(100)
+                    .min(1)
+                    .max(200),
+                Field::new("cursor", "Cursor", FieldKind::String)
+                    .description("Opaque page cursor from a previous response.")
+                    .advanced(),
+            ],
+        )
+        .safe()
+        .result("Notifications, an unread count, and a next cursor."),
+        ActionSpec::new(
+            "notifications.read",
+            "Mark notification read",
+            "Mark one notification as read for the current user.",
+            "overview",
+            Vec::new(),
+            vec![
+                Field::new("notification_id", "Notification ID", FieldKind::Integer)
+                    .required()
+                    .min(1),
+            ],
+        )
+        .safe()
+        .result("The read notification id."),
+        ActionSpec::new(
+            "notifications.ack",
+            "Acknowledge notification",
+            "Acknowledge one notification for the current user.",
+            "overview",
+            Vec::new(),
+            vec![
+                Field::new("notification_id", "Notification ID", FieldKind::Integer)
+                    .required()
+                    .min(1),
+            ],
+        )
+        .safe()
+        .result("The acknowledged notification id."),
+        ActionSpec::new(
+            "notifications.read_all",
+            "Mark all read",
+            "Mark every panel notification as read for the current user.",
+            "overview",
+            Vec::new(),
+            Vec::new(),
+        )
+        .safe()
+        .result("The number of notifications marked read."),
+        ActionSpec::new(
+            "notifications.hooks",
+            "List notification hooks",
+            "List configured outbound notification webhooks.",
+            "overview",
+            vec!["audit.read".into()],
+            vec![
+                Field::new("limit", "Limit", FieldKind::Integer)
+                    .default_value(100)
+                    .min(1)
+                    .max(500),
+            ],
+        )
+        .safe()
+        .result("Configured notification hooks."),
+        ActionSpec::new(
+            "notifications.hook.create",
+            "Create notification hook",
+            "Add an outbound webhook for panel or user notifications.",
+            "overview",
+            vec!["system.write".into()],
+            vec![
+                Field::new("scope", "Scope", FieldKind::Select)
+                    .choices([
+                        ("panel", "Panel"),
+                        ("subscription", "Users"),
+                        ("all", "All"),
+                    ])
+                    .default_value("all"),
+                Field::new("kind", "Kind", FieldKind::String),
+                Field::new("url", "URL", FieldKind::String).required(),
+                Field::new("secret", "Signing secret", FieldKind::Secret),
+            ],
+        )
+        .result("The created notification hook."),
+        ActionSpec::new(
+            "notifications.hook.delete",
+            "Delete notification hook",
+            "Remove an outbound notification webhook.",
+            "overview",
+            vec!["system.write".into()],
+            vec![
+                Field::new("hook_id", "Hook ID", FieldKind::Integer)
+                    .required()
+                    .min(1),
+            ],
+        )
+        .result("The deleted notification hook id."),
+        ActionSpec::new(
+            "notifications.send",
+            "Send notification",
+            "Create a notification for panel users or one user.",
+            "overview",
+            vec!["system.write".into()],
+            vec![
+                Field::new("scope", "Scope", FieldKind::Select)
+                    .choices([("panel", "Panel"), ("subscription", "User")])
+                    .default_value("panel"),
+                Field::new("subscription_id", "User ID", FieldKind::Integer).advanced(),
+                Field::new("kind", "Kind", FieldKind::String).default_value("custom"),
+                Field::new("severity", "Severity", FieldKind::Select)
+                    .choices([("info", "Info"), ("warn", "Warn"), ("error", "Error")])
+                    .default_value("info"),
+                Field::new("title", "Title", FieldKind::String).required(),
+                Field::new("body", "Body", FieldKind::Text),
+                Field::new("context", "Context (JSON)", FieldKind::Json).advanced(),
+            ],
+        )
+        .result("The created notification."),
+    ]
+}
+
+fn logs_specs_1() -> Vec<ActionSpec> {
+    vec![
         ActionSpec::new(
             "jobs.list",
             "List jobs",
@@ -353,6 +497,11 @@ pub fn specs() -> Vec<ActionSpec> {
             Vec::new(),
         )
         .result("A signed journal checkpoint."),
+    ]
+}
+
+fn logs_specs_2() -> Vec<ActionSpec> {
+    vec![
         ActionSpec::new(
             "journal.checkpoints",
             "List checkpoints",
@@ -421,143 +570,6 @@ pub fn specs() -> Vec<ActionSpec> {
         )
         .result("The acknowledged alert rule."),
         ActionSpec::new(
-            "notifications.list",
-            "List notifications",
-            "Read panel and user notifications for the current user.",
-            "overview",
-            Vec::new(),
-            vec![
-                Field::new("scope", "Scope", FieldKind::Select)
-                    .choices([
-                        ("all", "All"),
-                        ("panel", "Panel"),
-                        ("subscription", "Users"),
-                    ])
-                    .default_value("all"),
-                Field::new("kind", "Kind", FieldKind::String),
-                Field::new("severity", "Severity", FieldKind::Select)
-                    .choices([("info", "Info"), ("warn", "Warn"), ("error", "Error")]),
-                Field::new("unread", "Unread only", FieldKind::Boolean)
-                    .default_value(false),
-                Field::new("limit", "Limit", FieldKind::Integer)
-                    .default_value(100)
-                    .min(1)
-                    .max(200),
-                Field::new("cursor", "Cursor", FieldKind::String)
-                    .description("Opaque page cursor from a previous response.")
-                    .advanced(),
-            ],
-        )
-        .safe()
-        .result("Notifications, an unread count, and a next cursor."),
-        ActionSpec::new(
-            "notifications.read",
-            "Mark notification read",
-            "Mark one notification as read for the current user.",
-            "overview",
-            Vec::new(),
-            vec![
-                Field::new("notification_id", "Notification ID", FieldKind::Integer)
-                    .required()
-                    .min(1),
-            ],
-        )
-        .safe()
-        .result("The read notification id."),
-        ActionSpec::new(
-            "notifications.ack",
-            "Acknowledge notification",
-            "Acknowledge one notification for the current user.",
-            "overview",
-            Vec::new(),
-            vec![
-                Field::new("notification_id", "Notification ID", FieldKind::Integer)
-                    .required()
-                    .min(1),
-            ],
-        )
-        .safe()
-        .result("The acknowledged notification id."),
-        ActionSpec::new(
-            "notifications.read_all",
-            "Mark all read",
-            "Mark every panel notification as read for the current user.",
-            "overview",
-            Vec::new(),
-            Vec::new(),
-        )
-        .safe()
-        .result("The number of notifications marked read."),
-        ActionSpec::new(
-            "notifications.hooks",
-            "List notification hooks",
-            "List configured outbound notification webhooks.",
-            "overview",
-            vec!["audit.read".into()],
-            vec![
-                Field::new("limit", "Limit", FieldKind::Integer)
-                    .default_value(100)
-                    .min(1)
-                    .max(500),
-            ],
-        )
-        .safe()
-        .result("Configured notification hooks."),
-        ActionSpec::new(
-            "notifications.hook.create",
-            "Create notification hook",
-            "Add an outbound webhook for panel or user notifications.",
-            "overview",
-            vec!["system.write".into()],
-            vec![
-                Field::new("scope", "Scope", FieldKind::Select)
-                    .choices([
-                        ("panel", "Panel"),
-                        ("subscription", "Users"),
-                        ("all", "All"),
-                    ])
-                    .default_value("all"),
-                Field::new("kind", "Kind", FieldKind::String),
-                Field::new("url", "URL", FieldKind::String).required(),
-                Field::new("secret", "Signing secret", FieldKind::Secret),
-            ],
-        )
-        .result("The created notification hook."),
-        ActionSpec::new(
-            "notifications.hook.delete",
-            "Delete notification hook",
-            "Remove an outbound notification webhook.",
-            "overview",
-            vec!["system.write".into()],
-            vec![
-                Field::new("hook_id", "Hook ID", FieldKind::Integer)
-                    .required()
-                    .min(1),
-            ],
-        )
-        .result("The deleted notification hook id."),
-        ActionSpec::new(
-            "notifications.send",
-            "Send notification",
-            "Create a notification for panel users or one user.",
-            "overview",
-            vec!["system.write".into()],
-            vec![
-                Field::new("scope", "Scope", FieldKind::Select)
-                    .choices([("panel", "Panel"), ("subscription", "User")])
-                    .default_value("panel"),
-                Field::new("subscription_id", "User ID", FieldKind::Integer).advanced(),
-                Field::new("kind", "Kind", FieldKind::String).default_value("custom"),
-                Field::new("severity", "Severity", FieldKind::Select)
-                    .choices([("info", "Info"), ("warn", "Warn"), ("error", "Error")])
-                    .default_value("info"),
-                Field::new("title", "Title", FieldKind::String).required(),
-                Field::new("body", "Body", FieldKind::Text),
-                Field::new("context", "Context (JSON)", FieldKind::Json).advanced(),
-            ],
-        )
-        .result("The created notification."),
-        ActionSpec::new(
             "journal.get",
             "Get journal entry",
             "Read one journal entry by id, including archived entries.",
@@ -590,6 +602,11 @@ pub fn specs() -> Vec<ActionSpec> {
             .confirm_label("Run backup"),
         )
         .danger(DangerLevel::Warning),
+    ]
+}
+
+fn subscriptions_specs_1() -> Vec<ActionSpec> {
+    vec![
         ActionSpec::new(
             "subscriptions.list",
             "List users",
@@ -809,6 +826,11 @@ pub fn specs() -> Vec<ActionSpec> {
             ],
         )
         .danger(DangerLevel::Warning),
+    ]
+}
+
+fn subscriptions_specs_2() -> Vec<ActionSpec> {
+    vec![
         ActionSpec::new(
             "subscriptions.set_devices",
             "Set active devices",
@@ -860,7 +882,9 @@ pub fn specs() -> Vec<ActionSpec> {
                 sub_id(),
                 Field::new("node_ids", "Node IDs", FieldKind::Json)
                     .required()
-                    .description("JSON array of node ULIDs. An empty array removes all assignments."),
+                    .description(
+                        "JSON array of node ULIDs. An empty array removes all assignments.",
+                    ),
             ],
         )
         .result("Queued job id, target nodes, and pending status."),
@@ -928,12 +952,15 @@ pub fn specs() -> Vec<ActionSpec> {
                     .default_value(10)
                     .min(0)
                     .max(255),
-                Field::new("device_limit", "Device limit (0 unlimited)", FieldKind::Integer)
-                    .default_value(0)
-                    .min(0)
-                    .max(255),
-                Field::new("burnable", "User may burn", FieldKind::Boolean)
-                    .default_value(false),
+                Field::new(
+                    "device_limit",
+                    "Device limit (0 unlimited)",
+                    FieldKind::Integer,
+                )
+                .default_value(0)
+                .min(0)
+                .max(255),
+                Field::new("burnable", "User may burn", FieldKind::Boolean).default_value(false),
                 schedule_field(),
             ],
         )
@@ -962,12 +989,15 @@ pub fn specs() -> Vec<ActionSpec> {
                     .default_value(10)
                     .min(0)
                     .max(255),
-                Field::new("device_limit", "Device limit (0 unlimited)", FieldKind::Integer)
-                    .default_value(0)
-                    .min(0)
-                    .max(255),
-                Field::new("burnable", "User may burn", FieldKind::Boolean)
-                    .default_value(false),
+                Field::new(
+                    "device_limit",
+                    "Device limit (0 unlimited)",
+                    FieldKind::Integer,
+                )
+                .default_value(0)
+                .min(0)
+                .max(255),
+                Field::new("burnable", "User may burn", FieldKind::Boolean).default_value(false),
                 schedule_field(),
             ],
         )
@@ -1013,6 +1043,11 @@ pub fn specs() -> Vec<ActionSpec> {
             "All selected users are assigned to the chosen node.",
         ))
         .danger(DangerLevel::Warning),
+    ]
+}
+
+fn subscriptions_specs_3() -> Vec<ActionSpec> {
+    vec![
         ActionSpec::new(
             "subscriptions.batch_unassign",
             "Unassign selected from node",
@@ -1030,33 +1065,6 @@ pub fn specs() -> Vec<ActionSpec> {
             "Unassign the selected users?",
             "All selected users are removed from the chosen node.",
         ))
-        .danger(DangerLevel::Warning),
-        ActionSpec::new(
-            "vouchers.redeem",
-            "Redeem voucher",
-            "Redeem a muv token, bootstrapping an account or topping up an existing one.",
-            "vouchers",
-            vec!["vouchers.write".into()],
-            vec![
-                Field::new("token", "Voucher token", FieldKind::Secret).required(),
-                Field::new("target", "Target", FieldKind::Select)
-                    .choices([("bootstrap", "Bootstrap new account"), ("topup", "Top up existing account")])
-                    .default_value("bootstrap"),
-                Field::new(
-                    "subscription_id",
-                    "User ID (top-up only)",
-                    FieldKind::Integer,
-                )
-                .min(0),
-            ],
-        )
-        .confirm(
-            Confirm::new(
-                "Redeem this voucher?",
-                "A voucher can only be redeemed once. The resulting package is activated immediately.",
-            )
-            .confirm_label("Redeem"),
-        )
         .danger(DangerLevel::Warning),
         ActionSpec::new(
             "subscriptions.access",
@@ -1109,9 +1117,7 @@ pub fn specs() -> Vec<ActionSpec> {
             "Generate a new bearer token for one package's public subscription URL.",
             "subscriptions",
             vec!["subscriptions.write".into()],
-            vec![
-                Field::new("package_id", "Package ID", FieldKind::String).required(),
-            ],
+            vec![Field::new("package_id", "Package ID", FieldKind::String).required()],
         )
         .confirm(
             Confirm::new(
@@ -1128,9 +1134,7 @@ pub fn specs() -> Vec<ActionSpec> {
             "Revoke one package and invalidate its subscription URL.",
             "subscriptions",
             vec!["subscriptions.write".into()],
-            vec![
-                Field::new("package_id", "Package ID", FieldKind::String).required(),
-            ],
+            vec![Field::new("package_id", "Package ID", FieldKind::String).required()],
         )
         .confirm(
             Confirm::new(
@@ -1186,6 +1190,43 @@ pub fn specs() -> Vec<ActionSpec> {
             ],
         )
         .result("Updated route plan."),
+    ]
+}
+
+fn vouchers_specs() -> Vec<ActionSpec> {
+    vec![
+        ActionSpec::new(
+            "vouchers.redeem",
+            "Redeem voucher",
+            "Redeem a muv token, bootstrapping an account or topping up an existing one.",
+            "vouchers",
+            vec!["vouchers.write".into()],
+            vec![
+                Field::new("token", "Voucher token", FieldKind::Secret).required(),
+                Field::new("target", "Target", FieldKind::Select)
+                    .choices([("bootstrap", "Bootstrap new account"), ("topup", "Top up existing account")])
+                    .default_value("bootstrap"),
+                Field::new(
+                    "subscription_id",
+                    "User ID (top-up only)",
+                    FieldKind::Integer,
+                )
+                .min(0),
+            ],
+        )
+        .confirm(
+            Confirm::new(
+                "Redeem this voucher?",
+                "A voucher can only be redeemed once. The resulting package is activated immediately.",
+            )
+            .confirm_label("Redeem"),
+        )
+        .danger(DangerLevel::Warning),
+    ]
+}
+
+fn nodes_specs() -> Vec<ActionSpec> {
+    vec![
         ActionSpec::new(
             "nodes.list",
             "List nodes",
@@ -1340,6 +1381,11 @@ pub fn specs() -> Vec<ActionSpec> {
             .danger(DangerLevel::Danger),
         )
         .danger(DangerLevel::Danger),
+    ]
+}
+
+fn outbounds_specs() -> Vec<ActionSpec> {
+    vec![
         ActionSpec::new(
             "outbounds.list",
             "List outbounds",
@@ -1357,9 +1403,7 @@ pub fn specs() -> Vec<ActionSpec> {
             "Read one outbound with its settings and assigned nodes.",
             "outbounds",
             vec!["nodes.write".into()],
-            vec![
-                Field::new("outbound_id", "Outbound ID", FieldKind::String).required(),
-            ],
+            vec![Field::new("outbound_id", "Outbound ID", FieldKind::String).required()],
         )
         .safe()
         .audit_read()
@@ -1432,9 +1476,7 @@ pub fn specs() -> Vec<ActionSpec> {
             "Remove an outbound and clear subscription routes that use it.",
             "outbounds",
             vec!["nodes.write".into()],
-            vec![
-                Field::new("outbound_id", "Outbound ID", FieldKind::String).required(),
-            ],
+            vec![Field::new("outbound_id", "Outbound ID", FieldKind::String).required()],
         )
         .confirm(
             Confirm::new(
@@ -1445,6 +1487,11 @@ pub fn specs() -> Vec<ActionSpec> {
             .danger(DangerLevel::Danger),
         )
         .danger(DangerLevel::Danger),
+    ]
+}
+
+fn user_templates_specs() -> Vec<ActionSpec> {
+    vec![
         ActionSpec::new(
             "user_templates.list",
             "List user templates",
@@ -1462,9 +1509,7 @@ pub fn specs() -> Vec<ActionSpec> {
             "Read one user template with its allowed inbounds and outbounds.",
             "user_templates",
             vec!["subscriptions.read".into()],
-            vec![
-                Field::new("template_id", "Template ID", FieldKind::String).required(),
-            ],
+            vec![Field::new("template_id", "Template ID", FieldKind::String).required()],
         )
         .safe()
         .audit_read()
@@ -1532,9 +1577,7 @@ pub fn specs() -> Vec<ActionSpec> {
             "Remove a user template. Issued packages keep their materialized access.",
             "user_templates",
             vec!["subscriptions.write".into()],
-            vec![
-                Field::new("template_id", "Template ID", FieldKind::String).required(),
-            ],
+            vec![Field::new("template_id", "Template ID", FieldKind::String).required()],
         )
         .confirm(
             Confirm::new(
@@ -1545,6 +1588,11 @@ pub fn specs() -> Vec<ActionSpec> {
             .danger(DangerLevel::Danger),
         )
         .danger(DangerLevel::Danger),
+    ]
+}
+
+fn inbounds_specs() -> Vec<ActionSpec> {
+    vec![
         ActionSpec::new(
             "inbounds.list",
             "List inbounds",
@@ -1562,9 +1610,7 @@ pub fn specs() -> Vec<ActionSpec> {
             "Read one inbound with its settings, assigned nodes, and credentials.",
             "inbounds",
             vec!["nodes.write".into()],
-            vec![
-                Field::new("inbound_id", "Inbound ID", FieldKind::String).required(),
-            ],
+            vec![Field::new("inbound_id", "Inbound ID", FieldKind::String).required()],
         )
         .safe()
         .audit_read()
@@ -1646,9 +1692,7 @@ pub fn specs() -> Vec<ActionSpec> {
             "Remove an inbound and its credentials from every assigned node.",
             "inbounds",
             vec!["nodes.write".into()],
-            vec![
-                Field::new("inbound_id", "Inbound ID", FieldKind::String).required(),
-            ],
+            vec![Field::new("inbound_id", "Inbound ID", FieldKind::String).required()],
         )
         .confirm(
             Confirm::new(
@@ -1659,6 +1703,11 @@ pub fn specs() -> Vec<ActionSpec> {
             .danger(DangerLevel::Danger),
         )
         .danger(DangerLevel::Danger),
+    ]
+}
+
+fn routing_specs() -> Vec<ActionSpec> {
+    vec![
         ActionSpec::new(
             "routing.graph",
             "Routing graph",
@@ -1669,15 +1718,18 @@ pub fn specs() -> Vec<ActionSpec> {
         )
         .safe()
         .result("Graph nodes, edges, and summary counters."),
+    ]
+}
+
+fn account_specs() -> Vec<ActionSpec> {
+    vec![
         ActionSpec::new(
             "access.token.create",
             "Create API token",
             "Create a bearer token for the CLI or automation. It is shown once.",
             "account",
             vec!["auth.write".into()],
-            vec![
-                Field::new("name", "Token name", FieldKind::String).default_value("cli"),
-            ],
+            vec![Field::new("name", "Token name", FieldKind::String).default_value("cli")],
         )
         .confirm(
             Confirm::new(
@@ -1723,7 +1775,24 @@ pub fn specs() -> Vec<ActionSpec> {
         )
         .danger(DangerLevel::Warning)
         .result("Number of tokens revoked."),
-    ];
+    ]
+}
+
+pub fn specs() -> Vec<ActionSpec> {
+    let mut specs = Vec::new();
+    specs.extend(overview_specs());
+    specs.extend(logs_specs_1());
+    specs.extend(logs_specs_2());
+    specs.extend(subscriptions_specs_1());
+    specs.extend(subscriptions_specs_2());
+    specs.extend(subscriptions_specs_3());
+    specs.extend(vouchers_specs());
+    specs.extend(nodes_specs());
+    specs.extend(outbounds_specs());
+    specs.extend(user_templates_specs());
+    specs.extend(inbounds_specs());
+    specs.extend(routing_specs());
+    specs.extend(account_specs());
     for spec in &mut specs {
         spec.previewable = matches!(
             spec.id.as_str(),

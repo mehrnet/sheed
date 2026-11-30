@@ -695,6 +695,8 @@ async fn manifest(
     Ok(Json(actions::manifest(&principal, now_secs())))
 }
 
+// TODO(cleanup): extract audit/error completion helpers.
+#[allow(clippy::too_many_lines)]
 async fn run_action(
     State(state): State<ApiState>,
     Path(action_id): Path<String>,
@@ -1672,6 +1674,8 @@ fn build_package_views(
     packages
 }
 
+// TODO(cleanup): split JSON, profile, and link responses into helpers.
+#[allow(clippy::too_many_lines)]
 async fn subscription_package(
     State(state): State<ApiState>,
     Path((package_id, token)): Path<(String, String)>,

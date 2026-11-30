@@ -1,0 +1,13 @@
+{
+  "limits": {
+    "rust": 2500,
+    "web": 1500
+  },
+  "files": {
+    "crates/sheed-master/src/actions.rs": 6717,
+    "crates/sheed-master/src/api.rs": 2718,
+    "crates/sheed-master/tests/api.rs": 4925,
+    "crates/sheed-node/src/data_plane.rs": 7199,
+    "crates/sheed-store/src/lib.rs": 6444
+  }
+}

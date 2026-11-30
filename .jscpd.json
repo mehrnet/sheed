@@ -1,0 +1,15 @@
+{
+  "minTokens": 100,
+  "format": ["rust", "typescript", "tsx"],
+  "threshold": 5,
+  "reporters": ["console"],
+  "ignore": [
+    "**/target/**",
+    "**/node_modules/**",
+    "**/dist/**",
+    "**/Cargo.lock",
+    "**/package-lock.json",
+    "**/i18n.ts",
+    "**/public-i18n.ts"
+  ]
+}
