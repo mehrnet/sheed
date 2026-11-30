@@ -20,8 +20,9 @@ requiring a manual database edit.
 
   Bypass one push with `SKIP_CI=1 git push ...`.
 
-If GitHub-hosted jobs fail before any step runs, fix the repository's Actions
-runner/billing configuration first. The workflow cannot start without a runner.
+The repository is public, Actions run on GitHub-hosted runners, and `main` is
+protected by required checks for all CI/security jobs. If a job fails before
+any step runs, check the repository's Actions runner/billing settings first.
 
 ## Node preflight and deployment
 
