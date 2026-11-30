@@ -189,5 +189,8 @@ leaves the panel unready, and the deploy script restores the previous binary.
   `NoNewPrivileges`, a restricted capability set, `ProtectSystem`, and a
   private `/tmp`.
 - `packaging/node/logrotate/sheed-node` rotates core/OpenVPN logs.
+- `packaging/panel/nginx/sheed-panel.conf` enables gzip at the edge. The panel
+  serves plain JS/CSS so committed assets stay byte-reproducible across Node
+  versions.
 - Monitor disk usage for `/srv/sheed/node/state`, `/srv/sheed/node/logs`, and
   the SQLite metrics database.

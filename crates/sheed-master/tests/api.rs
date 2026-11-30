@@ -3711,22 +3711,18 @@ async fn subscription_url_serves_a_page_and_json(pool: sqlx::PgPool) {
 
     let response = app
         .clone()
-        .oneshot(
-            request("GET", "/app.js")
-                .header("accept-encoding", "gzip")
-                .body(Body::empty())
-                .unwrap(),
-        )
+        .oneshot(request("GET", "/app.js").body(Body::empty()).unwrap())
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
         response
             .headers()
-            .get(header::CONTENT_ENCODING)
+            .get(header::CONTENT_TYPE)
             .and_then(|value| value.to_str().ok()),
-        Some("gzip")
+        Some("application/javascript; charset=utf-8")
     );
+    assert!(response.headers().get(header::CONTENT_ENCODING).is_none());
 
     let response = app
         .oneshot(

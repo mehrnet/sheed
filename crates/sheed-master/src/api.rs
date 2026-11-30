@@ -39,9 +39,7 @@ use crate::{MasterKey, ServerError};
 
 const INDEX_HTML: &str = include_str!("../web/dist/index.html");
 const APP_JS: &str = include_str!("../web/dist/app.js");
-const APP_JS_GZ: &[u8] = include_bytes!("../web/dist/app.js.gz");
 const STYLE_CSS: &str = include_str!("../web/dist/style.css");
-const STYLE_CSS_GZ: &[u8] = include_bytes!("../web/dist/style.css.gz");
 const FAVICON_SVG: &str = include_str!("../web/public/favicon.svg");
 const VAZIRMATN_400: &[u8] = include_bytes!("../web/public/fonts/vazirmatn-400.woff2");
 const VAZIRMATN_500: &[u8] = include_bytes!("../web/public/fonts/vazirmatn-500.woff2");
@@ -472,61 +470,23 @@ async fn index() -> Response {
     ([(header::CACHE_CONTROL, "no-cache")], Html(INDEX_HTML)).into_response()
 }
 
-async fn app_js(headers: HeaderMap) -> Response {
-    static_asset(
-        &headers,
-        "application/javascript; charset=utf-8",
-        APP_JS.as_bytes(),
-        APP_JS_GZ,
-    )
+async fn app_js() -> Response {
+    static_asset("application/javascript; charset=utf-8", APP_JS.as_bytes())
 }
 
-async fn style_css(headers: HeaderMap) -> Response {
-    static_asset(
-        &headers,
-        "text/css; charset=utf-8",
-        STYLE_CSS.as_bytes(),
-        STYLE_CSS_GZ,
-    )
+async fn style_css() -> Response {
+    static_asset("text/css; charset=utf-8", STYLE_CSS.as_bytes())
 }
 
-fn static_asset(
-    headers: &HeaderMap,
-    content_type: &'static str,
-    plain: &'static [u8],
-    compressed: &'static [u8],
-) -> Response {
-    let gzip = headers
-        .get(header::ACCEPT_ENCODING)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| {
-            value
-                .split(',')
-                .any(|part| part.trim().to_ascii_lowercase().starts_with("gzip"))
-        });
-    let cache = "public, max-age=300";
-    if gzip {
-        (
-            [
-                (header::CONTENT_TYPE, content_type),
-                (header::CONTENT_ENCODING, "gzip"),
-                (header::CACHE_CONTROL, cache),
-                (header::VARY, "Accept-Encoding"),
-            ],
-            compressed,
-        )
-            .into_response()
-    } else {
-        (
-            [
-                (header::CONTENT_TYPE, content_type),
-                (header::CACHE_CONTROL, cache),
-                (header::VARY, "Accept-Encoding"),
-            ],
-            plain,
-        )
-            .into_response()
-    }
+fn static_asset(content_type: &'static str, body: &'static [u8]) -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, content_type),
+            (header::CACHE_CONTROL, "public, max-age=300"),
+        ],
+        body,
+    )
+        .into_response()
 }
 
 async fn favicon() -> impl IntoResponse {
