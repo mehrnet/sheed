@@ -2226,6 +2226,7 @@ body.modal-open .toast { bottom: auto; top: 1rem; }
   margin: 0; font-size: 0.9rem; letter-spacing: -0.01em;
 }
 .sub-protocol-head h3 svg { color: var(--accent); flex: none; }
+.sub-protocol-head h3 svg.protocol-hysteria { color: var(--text); }
 .sub-grant-item {
   display: flex; align-items: center; justify-content: space-between;
   gap: 1rem;
