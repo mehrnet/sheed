@@ -4067,7 +4067,7 @@ impl PgStore {
                AND ($12::bigint IS NULL OR id {cursor_op} $12)
              ORDER BY id {order} LIMIT $13"
         );
-        let rows = sqlx::query(&sql)
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(&filter.sources)
             .bind(&filter.levels)
             .bind(&filter.query)
@@ -4134,7 +4134,7 @@ impl PgStore {
                AND ($11::bigint IS NULL OR created_at <= $11)
              ORDER BY id {order} LIMIT $12"
         );
-        let rows = sqlx::query(&sql)
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(&filter.sources)
             .bind(&filter.levels)
             .bind(&filter.query)
@@ -4263,13 +4263,13 @@ impl PgStore {
     pub async fn journal_entry(&self, id: u64) -> Result<Option<JournalEntry>, StoreError> {
         let id = id_i64(id)?;
         for table in ["journal", "journal_archive"] {
-            let row = sqlx::query(&format!(
+            let row = sqlx::query(sqlx::AssertSqlSafe(format!(
                 "SELECT id, source, source_id, level, message, context, actor,
                         request_id, actor_ip, user_agent, auth_method, client_type,
                         client_version, status, duration_ms, error_code, prev_hash,
                         entry_hash, hash_version, created_at
                  FROM {table} WHERE id = $1"
-            ))
+            )))
             .bind(id)
             .fetch_optional(&self.pool)
             .await?;

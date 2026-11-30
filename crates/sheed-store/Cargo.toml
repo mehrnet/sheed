@@ -17,7 +17,7 @@ hex = "0.4"
 rand = "0.8"
 sha2 = "0.10"
 subtle = "2"
-sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio-rustls", "postgres", "migrate", "macros"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "migrate", "macros"] }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 

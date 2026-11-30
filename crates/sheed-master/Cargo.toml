@@ -19,7 +19,7 @@ axum = { version = "0.8", features = ["ws"] }
 hex = "0.4"
 rand = "0.8"
 base64 = "0.22"
-curve25519-dalek = "4"
+curve25519-dalek = "5.1"
 sha2 = "0.10"
 hmac = "0.12"
 serde = { workspace = true }
@@ -33,6 +33,6 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 [dev-dependencies]
 tempfile = "3"
 http-body-util = "0.1"
-sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio-rustls", "postgres", "migrate", "macros"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "migrate", "macros"] }
 tower = { version = "0.5", features = ["util"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
