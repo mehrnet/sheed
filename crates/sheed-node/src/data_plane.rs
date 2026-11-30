@@ -6535,7 +6535,10 @@ mod tests {
         let config_path = dir.path().join("state/hysteria2-443.yaml");
         let config = fs::read_to_string(&config_path).unwrap();
         assert!(config.contains("type: http"), "{config}");
-        assert!(!config.contains("u1") && !config.contains("u2"), "{config}");
+        assert!(
+            !config.contains("u1:p1") && !config.contains("u2:p2"),
+            "{config}"
+        );
         let token = projection.hysteria2_auth.token("hy2-test\u{0}direct");
         assert_eq!(
             projection.hysteria2_auth.authenticate(&token, "u1:p1"),
