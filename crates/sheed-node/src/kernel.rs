@@ -1222,6 +1222,27 @@ table inet sheed {
     }
 
     #[test]
+    fn changing_a_blackhole_route_back_to_direct_removes_its_rule() {
+        let (runner, calls) = FakeRunner::with(vec![false]);
+        let mut router = KernelRouter::with_runner(Box::new(runner));
+        let mut blackholed = desired();
+        blackholed.routes[0].target = RouteTarget::Blackhole;
+        router.apply(&blackholed).unwrap();
+        calls.lock().unwrap().clear();
+        let report = router.apply(&desired()).unwrap();
+        let all = calls.lock().unwrap().iter().map(args).collect::<Vec<_>>();
+        assert_eq!(report.removed_rules, 1);
+        assert_eq!(report.added_rules, 1);
+        assert!(all.contains(&"ip rule del fwmark 1000000 lookup 1000".to_owned()));
+        assert!(all.contains(&"ip rule add fwmark 1000000 lookup 1001".to_owned()));
+        assert!(
+            all.iter()
+                .all(|call| call != "ip rule add fwmark 1000000 lookup 1000")
+        );
+        assert!(all.contains(&"conntrack -D --mark 1000000".to_owned()));
+    }
+
+    #[test]
     fn removing_a_source_removes_only_that_element() {
         let (runner, calls) = FakeRunner::with(vec![false]);
         let mut router = KernelRouter::with_runner(Box::new(runner));
