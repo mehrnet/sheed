@@ -124,10 +124,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y openvpn wireguard-tools unzip
       - name: Verify generated configs with real engines
-        env:
-          SHEED_TEST_WG_QUICK: wg-quick
-          SHEED_TEST_OPENVPN: openvpn
-        run: cargo test -p sheed-node --lib
+        run: |
+          sudo env "PATH=$PATH" \
+            "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" \
+            "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" \
+            SHEED_TEST_WG_QUICK=wg-quick \
+            SHEED_TEST_OPENVPN=openvpn \
+            cargo test -p sheed-node --lib
 
   strongswan:
     name: strongSwan config load
