@@ -1008,6 +1008,65 @@ async fn create_subscription_accepts_name_balance_and_starter_package(pool: sqlx
 }
 
 #[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn create_subscription_can_issue_a_user_template(pool: sqlx::PgPool) {
+    let app = router(state(pool.clone()));
+    let token = seed_owner(&pool).await;
+
+    let (status, template) = action(
+        &app,
+        &token,
+        "user_templates.import",
+        json!({
+            "name": "Eco",
+            "description": "1 GB test",
+            "quota_gb": 1,
+            "duration_h": 720,
+            "device_limit": 3,
+            "burnable": true,
+            "inbound_ids": [],
+            "outbound_ids": [],
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{template}");
+    let template_id = template["template_id"].as_str().unwrap();
+
+    let (status, created) = action(
+        &app,
+        &token,
+        "subscriptions.create",
+        json!({
+            "name": "eco-user",
+            "balance_centi": 0,
+            "template_id": template_id,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let id = created["subscription_id"].as_u64().unwrap();
+    assert_eq!(created["template_id"], template_id);
+    assert!(created["package_id"].as_str().is_some());
+    assert!(created["quota_id"].as_u64().is_some());
+
+    let (status, detail) = action(
+        &app,
+        &token,
+        "subscriptions.get",
+        json!({ "subscription_id": id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    assert_eq!(detail["summary"]["packages"], 1);
+    assert_eq!(detail["summary"]["quotas"], 1);
+    assert_eq!(detail["packages"][0]["name"], "Eco");
+    assert_eq!(detail["packages"][0]["template_id"], template_id);
+    assert_eq!(
+        detail["packages"][0]["quota_ids"].as_array().unwrap().len(),
+        1
+    );
+}
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
 async fn change_password_requires_the_current_password(pool: sqlx::PgPool) {
     let app = router(state(pool.clone()));
     let token = seed_owner(&pool).await;

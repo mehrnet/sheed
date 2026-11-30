@@ -1,6 +1,12 @@
 import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
-import { errorMessage, listSubscriptions } from "../api";
-import type { ActionSpec, Manifest, SubscriptionSummary } from "../types";
+import { errorMessage, listSubscriptions, runAction } from "../api";
+import type {
+  ActionSpec,
+  Field,
+  Manifest,
+  SubscriptionSummary,
+  UserTemplateSummary,
+} from "../types";
 import { Icon } from "../components/Icon";
 import { Menu } from "../components/Menu";
 import { ActionModal } from "../components/ActionModal";
@@ -312,6 +318,62 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
     openAction(action, { subscriptions: [...selected()] });
   }
 
+  async function openCreate() {
+    const action = createAction();
+    if (!action) return;
+    try {
+      const response = await runAction<{ templates: UserTemplateSummary[] }>(
+        "user_templates.list",
+        {},
+      );
+      const choices = response.templates
+        .filter((template) => template.enabled)
+        .sort(
+          (left, right) =>
+            left.name.localeCompare(right.name) ||
+            left.quota_gb - right.quota_gb ||
+            left.duration_h - right.duration_h,
+        )
+        .map((template) => {
+          const quota =
+            template.quota_gb > 0
+              ? `${template.quota_gb} GiB`
+              : "Access only";
+          const duration =
+            template.duration_h > 0
+              ? `${Math.round(template.duration_h / 24)}d`
+              : "no expiry";
+          return {
+            value: template.template_id,
+            label: `${template.name} · ${quota} · ${duration}`,
+          };
+        });
+      const fields: Field[] = action.fields
+        .filter((field) =>
+          ["name", "template_id", "balance_centi"].includes(field.name),
+        )
+        .map((field) =>
+          field.name === "template_id"
+            ? {
+                ...field,
+                type: "select",
+                required: false,
+                default: "",
+                choices,
+              }
+            : field,
+        );
+      openAction({
+        ...action,
+        description:
+          "Create a user and optionally issue a package from a user template.",
+        fields,
+      });
+    } catch (cause) {
+      setError(errorMessage(cause));
+    }
+  }
+
   return (
     <div class="stack">
       <PageHeader
@@ -321,7 +383,7 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
       >
         <Show when={createAction()}>
           {(action) => (
-            <button class="primary" onClick={() => openAction(action())}>
+            <button class="primary" onClick={() => void openCreate()}>
               <Icon name="user-plus" size={16} />
               {tOr(`actions.${action().id}.title`, action().title)}
             </button>

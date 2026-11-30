@@ -655,6 +655,10 @@ pub fn specs() -> Vec<ActionSpec> {
             vec![
                 Field::new("name", "Name", FieldKind::String)
                     .description("Optional display name."),
+                Field::new("template_id", "User template", FieldKind::String)
+                    .description(
+                        "Optional user template to issue as a package. The template defines access and default quota terms.",
+                    ),
                 Field::new("balance_centi", "Starting balance", FieldKind::Integer)
                     .default_value(0)
                     .min(0)
@@ -678,7 +682,7 @@ pub fn specs() -> Vec<ActionSpec> {
                     .default_value(false),
             ],
         )
-        .result("The created user id, name, balance, and starter quota."),
+        .result("The created user id, balance, and optional package."),
         ActionSpec::new(
             "subscriptions.activate_quota",
             "Add quota",
@@ -2791,6 +2795,20 @@ async fn create(
     now: u64,
 ) -> Result<Value, ActionError> {
     let name = get_optional_string(input, "name")?;
+    let template_id = get_optional_string(input, "template_id")?;
+    if let Some(template_id) = &template_id {
+        let template = state
+            .store
+            .list_user_templates()
+            .await
+            .map_err(store_error)?
+            .into_iter()
+            .find(|template| &template.template_id == template_id)
+            .ok_or_else(|| ActionError::not_found("user template not found"))?;
+        if !template.enabled {
+            return Err(ActionError::bad_request("user template is disabled"));
+        }
+    }
     let balance = match input.get("balance_centi") {
         None | Some(Value::Null) => 0,
         Some(_) => get_u64(input, "balance_centi")?,
@@ -2799,7 +2817,7 @@ async fn create(
         None | Some(Value::Null) => None,
         Some(_) => Some(get_u64(input, "gb")?),
     };
-    let starter_gb = starter_gb.filter(|gb| *gb > 0);
+    let starter_gb = starter_gb.filter(|gb| *gb > 0 && template_id.is_none());
 
     let mut quota_input = input.clone();
     quota_input
@@ -2832,6 +2850,28 @@ async fn create(
         .insert_subscription_named(&subscription, name.as_deref(), 1, now)
         .await
         .map_err(store_error)?;
+    let mut package = None;
+    let mut package_id = None;
+    let mut quota_id = quota_id;
+    if let Some(template_id) = &template_id {
+        let mut package_input = Map::new();
+        package_input.insert("subscription_id".into(), json!(id));
+        package_input.insert("template_id".into(), json!(template_id));
+        let added = add_package(state, &package_input, now).await?;
+        package_id = added
+            .get("package")
+            .and_then(|package| package.get("package_id"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        quota_id = added
+            .get("package")
+            .and_then(|package| package.get("quota_ids"))
+            .and_then(Value::as_array)
+            .and_then(|ids| ids.first())
+            .and_then(Value::as_u64)
+            .or(quota_id);
+        package = Some(added);
+    }
     notify_subscription(
         state,
         id,
@@ -2843,6 +2883,8 @@ async fn create(
             "subscription_id": id,
             "name": name,
             "balance_centi": balance,
+            "template_id": template_id,
+            "package_id": package_id,
             "quota_id": quota_id,
         }),
         now,
@@ -2852,7 +2894,10 @@ async fn create(
         "subscription_id": id,
         "name": name,
         "balance_centi": balance,
+        "template_id": template_id,
+        "package_id": package_id,
         "quota_id": quota_id,
+        "package": package,
         "created": true,
     }))
 }

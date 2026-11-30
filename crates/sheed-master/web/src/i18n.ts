@@ -1128,7 +1128,7 @@ const fa: Record<string, string> = {
   "common.selectAllPage": "انتخاب همه در این صفحه",
   "subscriptions.create": "ساخت کاربر",
   "actions.subscriptions.create.title": "ساخت کاربر",
-  "actions.subscriptions.create.description": "یک کاربر خالی با شناسه تعیین‌شده توسط سیستم بسازید.",
+  "actions.subscriptions.create.description": "یک کاربر بسازید و به‌صورت اختیاری یک قالب کاربر را به‌عنوان بسته صادر کنید.",
 
   "connection.live": "زنده",
   "connection.polling": "نظرسنجی",
@@ -1785,6 +1785,8 @@ const fa: Record<string, string> = {
   "field.centi.label": "مقدار (سنتی)",
   "field.note.label": "یادداشت",
   "field.package_id.label": "شناسه بسته",
+  "field.template_id.label": "قالب کاربر",
+  "field.template_id.description": "قالب کاربر اختیاری برای صدور به‌عنوان بسته. دسترسی و شرایط پیش‌فرض سهمیه از قالب می‌آید.",
   "field.devices.label": "دستگاه‌های فعال",
   "field.node_id.label": "شناسه نود",
   "field.reason.label": "دلیل",
