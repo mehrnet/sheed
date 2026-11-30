@@ -247,7 +247,14 @@ function configFilename(
 }
 
 function downloadText(text: string, filename: string) {
-  const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+  const extension = filename.slice(filename.lastIndexOf(".") + 1);
+  const type =
+    extension === "ovpn"
+      ? "application/x-openvpn-profile"
+      : extension === "conf"
+        ? "application/x-wireguard-profile"
+        : "text/plain;charset=utf-8";
+  const blob = new Blob([text], { type });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
   anchor.href = url;

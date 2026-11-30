@@ -1107,8 +1107,13 @@ impl Projection {
         self.routes = policy.routes.clone();
         self.outbounds = policy.outbounds.clone();
         self.groups = policy.groups.clone();
-        self.write()?;
-        self.refresh_outbounds()
+        let data_planes = self.write();
+        let outbounds = self.refresh_outbounds();
+        match (data_planes, outbounds) {
+            (Ok(()), Ok(())) => Ok(()),
+            (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),
+            (Err(first), Err(second)) => Err(anyhow::anyhow!("{first:#}; {second:#}")),
+        }
     }
 
     fn write(&mut self) -> Result<()> {
@@ -1156,21 +1161,33 @@ impl Projection {
         };
         let json = serde_json::to_vec_pretty(&state).context("encoding desired state")?;
         write_atomic(&self.desired_state_path, &json, false)?;
+        let mut failures = Vec::new();
         for kind in self.kinds.clone() {
-            match kind {
-                DataPlaneKind::None => {}
-                DataPlaneKind::Wireguard => self.refresh_wireguard()?,
-                DataPlaneKind::Amneziawg => self.refresh_amneziawg()?,
-                DataPlaneKind::Openvpn => self.refresh_openvpn()?,
-                DataPlaneKind::L2tp => self.refresh_l2tp()?,
-                DataPlaneKind::Ikev2 => self.refresh_ikev2()?,
-                DataPlaneKind::Shadowsocks => self.refresh_shadowsocks()?,
-                DataPlaneKind::Hysteria2 => self.refresh_hysteria2()?,
-                DataPlaneKind::Proxy => self.refresh_proxy()?,
+            let result = match kind {
+                DataPlaneKind::None => Ok(()),
+                DataPlaneKind::Wireguard => self.refresh_wireguard(),
+                DataPlaneKind::Amneziawg => self.refresh_amneziawg(),
+                DataPlaneKind::Openvpn => self.refresh_openvpn(),
+                DataPlaneKind::L2tp => self.refresh_l2tp(),
+                DataPlaneKind::Ikev2 => self.refresh_ikev2(),
+                DataPlaneKind::Shadowsocks => self.refresh_shadowsocks(),
+                DataPlaneKind::Hysteria2 => self.refresh_hysteria2(),
+                DataPlaneKind::Proxy => self.refresh_proxy(),
+            };
+            if let Err(error) = result {
+                failures.push(format!("{}: {error:#}", kind.as_str()));
             }
         }
         self.last_good = Some(state);
-        Ok(())
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            bail!(
+                "data-plane refresh failed for {} protocol(s): {}",
+                failures.len(),
+                failures.join("; ")
+            )
+        }
     }
 
     fn refresh_outbounds(&mut self) -> Result<()> {
@@ -6588,6 +6605,31 @@ mod tests {
         assert!(auth.contains("\"alice\""));
         assert!(auth.contains("\"bob\""));
         assert!(auth.contains("\"sha256\""));
+        let alice = fs::read_to_string(dir.path().join("state/openvpn-ccd/alice")).unwrap();
+        assert_eq!(alice, "ifconfig-push 10.8.0.2 255.255.255.0\n");
+    }
+
+    #[test]
+    fn failing_amneziawg_refresh_does_not_block_openvpn() {
+        let dir = tempdir().unwrap();
+        let mut projection = projection_with_kinds(
+            dir.path(),
+            sheed_id::Id::from(7u128),
+            vec![DataPlaneKind::Amneziawg, DataPlaneKind::Openvpn],
+        );
+        let mut set = openvpn_set();
+        set.inbounds.push(InboundSpec {
+            id: "01AWG00000000000000000000".into(),
+            name: "awg-broken".into(),
+            protocol: "amneziawg".into(),
+            enabled: true,
+            settings: json!({ "interface": {} }).to_string(),
+            users: Vec::new(),
+        });
+        let error = projection
+            .apply_policy(&test_policy(set, &[1, 2]))
+            .unwrap_err();
+        assert!(error.to_string().contains("amneziawg"), "{error:#}");
         let alice = fs::read_to_string(dir.path().join("state/openvpn-ccd/alice")).unwrap();
         assert_eq!(alice, "ifconfig-push 10.8.0.2 255.255.255.0\n");
     }

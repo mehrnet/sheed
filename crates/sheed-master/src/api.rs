@@ -1693,7 +1693,7 @@ async fn subscription_package(
             .await?;
             return Ok((
                 [
-                    (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+                    (header::CONTENT_TYPE, "application/x-wireguard-profile"),
                     (
                         header::CONTENT_DISPOSITION,
                         "attachment; filename=\"sheed.conf\"",
@@ -1780,7 +1780,7 @@ async fn subscription_package(
             .await?;
             return Ok((
                 [
-                    (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+                    (header::CONTENT_TYPE, "application/x-openvpn-profile"),
                     (
                         header::CONTENT_DISPOSITION,
                         "attachment; filename=\"sheed.ovpn\"",
