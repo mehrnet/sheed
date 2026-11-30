@@ -117,7 +117,10 @@ export function actionIcon(id: string): string {
     case "subscriptions.activate_quota": return "package-plus";
     case "subscriptions.activate_roaming": return "globe";
     case "subscriptions.credit": return "wallet";
-    case "subscriptions.burn": return "flame";
+    case "subscriptions.burn_quota": return "flame";
+    case "subscriptions.void_quota": return "shield-off";
+    case "subscriptions.add_package": return "package-plus";
+    case "subscriptions.revoke_package": return "x";
     case "subscriptions.set_devices": return "devices";
     case "subscriptions.assign": return "link";
     case "subscriptions.unassign": return "unlink";
@@ -138,6 +141,11 @@ export function actionIcon(id: string): string {
     case "jobs.replay": return "refresh";
     case "routing.graph": return "route";
     case "access.token.create": return "key-plus";
+    case "user_templates.list": return "package";
+    case "user_templates.get": return "eye";
+    case "user_templates.import": return "plus";
+    case "user_templates.set_access": return "link";
+    case "user_templates.delete": return "x";
     default:
       if (id.startsWith("nodes.")) return "server";
       if (id.startsWith("inbounds.")) return "globe";
@@ -146,6 +154,7 @@ export function actionIcon(id: string): string {
       if (id.startsWith("jobs.")) return "activity";
       if (id.startsWith("routing.")) return "route";
       if (id.startsWith("subscriptions.")) return "users";
+      if (id.startsWith("user_templates.")) return "package";
       return "activity";
   }
 }

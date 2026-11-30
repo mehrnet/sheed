@@ -31,7 +31,7 @@ use crate::throttle::ThrottlePolicy;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SoftSnapshot {
     /// Bytes the master believes are still purchasable by the subscription's
-    /// currently selected package. For a roaming pass the master converts the
+    /// currently selected quota. For a roaming pass the master converts the
     /// remaining balance to bytes at the pass rate.
     pub remaining_bytes: u64,
     /// Monotonically increasing master snapshot version.

@@ -234,8 +234,11 @@ function resultMetrics(result: Record<string, unknown>): FlowMetric[] | undefine
   if (typeof result.devices === "number") {
     metrics.push({ label: t("subscription.activeDevices"), value: num(result.devices) });
   }
-  if (typeof result.package_id === "number") {
-    metrics.push({ label: t("flow.package"), value: `#${result.package_id}` });
+  if (typeof result.quota_id === "number") {
+    metrics.push({ label: t("flow.quota"), value: `#${result.quota_id}` });
+  }
+  if (typeof result.package_id === "string") {
+    metrics.push({ label: t("flow.package"), value: shortId(result.package_id) });
   }
   if (typeof result.node_id === "string") {
     metrics.push({ label: t("nodes.colNode"), value: shortId(result.node_id) });

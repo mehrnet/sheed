@@ -15,7 +15,7 @@ import {
 import qrcode from "qrcode-generator";
 import type {
   SubscriptionEndpoint,
-  SubscriptionGrantView,
+  SubscriptionQuotaView,
   SubscriptionPackageView,
   SubscriptionProfile,
   SubscriptionProfileOption,
@@ -108,7 +108,6 @@ function protocolLabel(protocol: string): string {
 }
 
 function packageDuration(pkg: SubscriptionPackageView): string {
-  if (pkg.grants.length > 1) return "Multiple plans";
   if (!pkg.duration_h) return "No expiry";
   if (pkg.duration_h % 24 === 0) return `${pkg.duration_h / 24} days`;
   return `${pkg.duration_h}h`;
@@ -123,41 +122,49 @@ function packageStatus(pkg: SubscriptionPackageView): {
   tone: string;
 } {
   if (pkg.revoked) return { label: "revoked", tone: "bad" };
-  if (pkg.burned) return { label: "burned", tone: "bad" };
-  if (pkg.expired) return { label: "expired", tone: "bad" };
-  if (pkg.exhausted) return { label: "exhausted", tone: "bad" };
   if (pkg.active) return { label: "active", tone: "ok" };
+  if (pkg.quotas.length === 0) return { label: "active", tone: "ok" };
+  if (pkg.quotas.every((quota) => quota.burned)) {
+    return { label: "burned", tone: "bad" };
+  }
+  if (pkg.quotas.every((quota) => quota.exhausted)) {
+    return { label: "exhausted", tone: "bad" };
+  }
+  if (pkg.quotas.every((quota) => quota.expired)) {
+    return { label: "expired", tone: "bad" };
+  }
   return { label: "queued", tone: "" };
 }
 
-function grantStatus(grant: SubscriptionGrantView): {
+function quotaStatus(quota: SubscriptionQuotaView): {
   label: string;
   tone: string;
 } {
-  if (grant.revoked) return { label: "revoked", tone: "bad" };
-  if (grant.burned) return { label: "burned", tone: "bad" };
-  if (grant.exhausted) return { label: "exhausted", tone: "bad" };
-  if (grant.queued) return { label: "queued", tone: "" };
-  if (grant.expired) return { label: "expired", tone: "bad" };
-  if (grant.active) return { label: "active", tone: "ok" };
+  if (quota.burned) return { label: "burned", tone: "bad" };
+  if (quota.exhausted) return { label: "exhausted", tone: "bad" };
+  if (quota.queued) return { label: "queued", tone: "" };
+  if (quota.expired) return { label: "expired", tone: "bad" };
+  if (quota.active) return { label: "active", tone: "ok" };
   return { label: "paused", tone: "" };
 }
 
-function grantRemaining(grant: SubscriptionGrantView): number {
-  if (grant.revoked || grant.burned || grant.expired) return 0;
-  const total = grant.total_bytes ?? 0;
-  return Math.min(grant.remaining_bytes ?? 0, total);
+function quotaRemaining(quota: SubscriptionQuotaView): number {
+  if (quota.burned || quota.expired) return 0;
+  const total = quota.total_bytes ?? 0;
+  return Math.min(quota.remaining_bytes ?? 0, total);
 }
 
-function grantUsed(grant: SubscriptionGrantView): number {
-  const total = grant.total_bytes ?? 0;
-  return Math.max(0, total - grantRemaining(grant));
+function quotaUsed(quota: SubscriptionQuotaView): number {
+  const total = quota.total_bytes ?? 0;
+  return Math.max(0, total - quotaRemaining(quota));
 }
 
 function packageQuotaLabel(pkg: SubscriptionPackageView): string | null {
   if (pkg.total_bytes > 0) return null;
   if (pkg.revoked) return "Revoked";
-  if (pkg.burned) return "Burned";
+  if (pkg.quotas.length > 0 && pkg.quotas.every((quota) => quota.burned)) {
+    return "Burned";
+  }
   return "Access only";
 }
 
@@ -322,10 +329,10 @@ function ProtocolIcon(props: { protocol: string; size?: number }) {
   return null;
 }
 
-export function SubscriptionPage(props: { grantId: string; token: string }) {
+export function SubscriptionPage(props: { packageId: string; token: string }) {
   const [data] = createResource(async () => {
     const response = await fetch(
-      `/sub/${encodeURIComponent(props.grantId)}/${encodeURIComponent(props.token)}?format=json`,
+      `/sub/${encodeURIComponent(props.packageId)}/${encodeURIComponent(props.token)}?format=json`,
       { headers: { Accept: "application/json" } },
     );
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -717,7 +724,7 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
                   {viewer()?.kind === "url"
                     ? "Scan this with your client, or copy the link."
                     : viewer()?.kind === "details"
-                      ? "Every quota attached to this package."
+                      ? "Every quota under this package."
                       : "Scan this with the app, or use the text below."}
                 </p>
               </div>
@@ -747,65 +754,59 @@ export function SubscriptionPage(props: { grantId: string; token: string }) {
             <Show when={detailsPackage()}>
               {(pkg) => (
                 <div class="sub-list">
-                  <For each={pkg().grants}>
-                    {(grant) => {
-                      const status = grantStatus(grant);
+                  <For each={pkg().quotas}>
+                    {(quota) => {
+                      const status = quotaStatus(quota);
                       return (
                         <article
-                          class={`sub-item sub-grant-item ${grant.queued ? "queued" : ""}`}
+                          class={`sub-item sub-grant-item ${quota.queued ? "queued" : ""}`}
                         >
                           <div class="sub-grant-body">
                             <div class="sub-item-head">
-                              <strong class="mono">{grant.grant_id}</strong>
+                              <strong class="mono">Quota #{quota.quota_id}</strong>
                               <span class={`sub-badge ${status.tone}`}>
                                 {status.label}
                               </span>
                             </div>
-                            <Show when={grant.plan}>
-                              <p class="muted small">{grant.plan}</p>
-                            </Show>
                             <div class="sub-meta">
                               <Show
-                                when={grant.total_bytes !== null}
+                                when={(quota.total_bytes ?? 0) > 0}
                                 fallback={<span>Access only</span>}
                               >
                                 <span>
-                                  {formatBytes(grantUsed(grant))} used of{" "}
-                                  {formatBytes(grant.total_bytes ?? 0)}
+                                  {formatBytes(quotaUsed(quota))} used of{" "}
+                                  {formatBytes(quota.total_bytes ?? 0)}
                                 </span>
                                 <span>
-                                  {formatBytes(grantRemaining(grant))}{" "}
+                                  {formatBytes(quotaRemaining(quota))}{" "}
                                   remaining
                                 </span>
                               </Show>
                               <Show
-                                when={grant.queued}
+                                when={quota.queued}
                                 fallback={
                                   <span>
-                                    Expires {formatDate(grant.expires_at)}
+                                    Expires {formatDate(quota.expires_at)}
                                   </span>
                                 }
                               >
                                 <span>Starts when active</span>
                               </Show>
-                              <span>
-                                Created {formatDate(grant.created_at)}
-                              </span>
                             </div>
                           </div>
-                          <Show when={(grant.total_bytes ?? 0) > 0}>
+                          <Show when={(quota.total_bytes ?? 0) > 0}>
                             <QuotaRing
-                              total={grant.total_bytes ?? 0}
-                              remaining={grantRemaining(grant)}
+                              total={quota.total_bytes ?? 0}
+                              remaining={quotaRemaining(quota)}
                               size="sm"
-                              gradientId={`quota-gradient-grant-${grant.grant_id}`}
+                              gradientId={`quota-gradient-${quota.quota_id}`}
                               center={`${Math.round(
                                 percent(
-                                  grantRemaining(grant),
-                                  grant.total_bytes ?? 0,
+                                  quotaRemaining(quota),
+                                  quota.total_bytes ?? 0,
                                 ),
                               )}%`}
-                              caption={grant.queued ? "queued" : "remaining"}
+                              caption={quota.queued ? "queued" : "remaining"}
                             />
                           </Show>
                         </article>

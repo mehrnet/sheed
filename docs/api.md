@@ -14,10 +14,10 @@ no action manifest; see [`node.md`](node.md).
 
 ### Ownership and attribution
 
-The panel owns every piece of state: nodes, inbounds, outbounds, packages,
-grants, routes, credentials, and certificates. There is no out-of-band
-configuration that an outside party manages — every change goes through a panel
-action, which validates it against the current grants.
+The panel owns every piece of state: nodes, inbounds, outbounds, user
+templates, packages, quotas, routes, credentials, and certificates. There is no
+out-of-band configuration that an outside party manages — every change goes
+through a panel action, which validates it against current access.
 
 Actions are **attributed**, not owned. The journal records the authenticated
 principal (owner/admin/viewer), client IP, user agent, request id, and outcome
@@ -186,8 +186,8 @@ Danger levels: `normal`, `warning`, `danger`.
   the token once with a copy button.
 - Reversible actions raise a five-second toast with `Undo`. Undo issues the
   inverse mutation: credit↔debit, assign↔unassign, set devices restores the
-  previous count, and a package activation is voided through
-  `subscriptions.void_package`. That operator action bypasses the package's
+  previous count, and a quota activation is voided through
+  `subscriptions.void_quota`. That operator action bypasses the quota's
   `burnable` flag and marks it spent so it can no longer be selected.
 
 ---
@@ -242,28 +242,27 @@ Infrastructure identifiers (`node_id`) are machine-appointed ULIDs: 26-character
 | `journal.get` | `audit.read` | `id` | Read one journal entry (hot or archived). Safe. |
 | `system.backup` | `system.write` | `label` | Run `pg_dump` into `SHEED_BACKUP_DIR` and journal the result. |
 | `subscriptions.list` | `subscriptions.read` | `query`, `limit` (default 50, 1–1000), `cursor` | Search by id and keyset-paginate. Returns `subscriptions`, `total`, and `next_cursor`. Safe. |
-| `subscriptions.get` | `subscriptions.read` | `subscription_id` | Full persisted snapshot plus summary. Safe. |
+| `subscriptions.get` | `subscriptions.read` | `subscription_id` | Full persisted snapshot plus the package/quota hierarchy, assignment list, and summary. Safe. |
 | `subscriptions.create` | `subscriptions.write` | — | Creates an empty subscription with the next machine-appointed id. |
 | `subscriptions.create_empty` | `subscriptions.write` | `subscription_id` | Compatibility/import path; fails with `409` if it already exists. |
-| `subscriptions.activate_quota` | `subscriptions.write` | `subscription_id`, `gb`, `duration_h` (default 720), `priority` (default 10), `device_limit` (default 0), `burnable` (default false), `schedule` (advanced JSON) | `priority` `0` is highest. |
+| `subscriptions.activate_quota` | `subscriptions.write` | `subscription_id`, `package_id` (optional owner), `gb`, `duration_h` (default 720), `priority` (default 10), `device_limit` (default 0), `burnable` (default false), `schedule` (advanced JSON) | `priority` `0` is highest. |
 | `subscriptions.activate_roaming` | `subscriptions.write` | `subscription_id`, `centi_per_gb`, `duration_h`, `priority`, `device_limit`, `burnable`, `schedule` (advanced JSON) | Drains the shared balance. |
 | `subscriptions.credit` | `subscriptions.write` | `subscription_id`, `centi` (≥1), `note` | Adds balance. |
 | `subscriptions.debit` | `subscriptions.write` | `subscription_id`, `centi` (≥1), `note` | Removes balance; rejects overdraft. |
-| `subscriptions.burn` | `subscriptions.write` | `subscription_id`, `package_id` | Danger; forfeits the package. |
+| `subscriptions.burn_quota` | `subscriptions.write` | `subscription_id`, `quota_id` | Danger; forfeits the quota. |
 | `subscriptions.set_devices` | `subscriptions.write` | `subscription_id`, `devices` | Active device count. |
 | `subscriptions.assign` | `subscriptions.write` | `node_id` (ULID), `subscription_id` | Idempotent. Missing subscription is `404`. |
 | `subscriptions.set_assignments` | `subscriptions.write` | `subscription_id`, `node_ids` (JSON array of ULIDs) | Queues the authoritative node set as a fleet job. An empty array removes all assignments. |
 | `subscriptions.unassign` | `subscriptions.write` | `node_id` (ULID), `subscription_id` | Returns `unassigned: true/false`. |
 | `subscriptions.batch_credit` / `batch_debit` | `subscriptions.write` | `subscriptions` (JSON array, 1–1000 ids), `centi`, `note` | One transaction; all-or-nothing. |
-| `subscriptions.batch_activate_quota` / `batch_activate_roaming` | `subscriptions.write` | `subscriptions`, package fields | Grants the same package to every selected subscription atomically. |
+| `subscriptions.batch_activate_quota` / `batch_activate_roaming` | `subscriptions.write` | `subscriptions`, quota fields | Adds the same quota to every selected subscription atomically. |
 | `subscriptions.batch_set_devices` | `subscriptions.write` | `subscriptions`, `devices` | Applies one device count to every selection. |
 | `subscriptions.batch_assign` / `batch_unassign` | `subscriptions.write` | `subscriptions`, `node_id` (ULID) | Assigns or removes the whole selection from one node. |
-| `subscriptions.access` | `subscriptions.read` | `subscription_id` | Stable fwmark, package grants, explicit inbound/outbound grants, and route plan. Safe. |
-| `subscriptions.set_packages` | `subscriptions.write` | `subscription_id`, `package_ids` (JSON) | Replaces the packages that grant access. Invalid routes are pruned. |
-| `subscriptions.grant_package` | `subscriptions.write` | `subscription_id`, `package_id` | Activates a package: mints a billing package from the catalog defaults, provisions missing inbound credentials, and issues a grant id plus subscription URL. |
-| `subscriptions.revoke_grant` | `subscriptions.write` | `grant_id` | Revokes one grant, removes its access and now-ungranted credentials, and invalidates its URL. Danger. |
-| `subscriptions.set_access` | `subscriptions.write` | `subscription_id`, `inbound_ids` (JSON), `outbound_ids` (JSON) | Replaces explicit access grants. Invalid routes are pruned. |
-| `subscriptions.set_route` | `subscriptions.write` | `subscription_id`, `outbound_id`, `inbound_id` (advanced) | Selects the route; omitted `inbound_id` is the subscription-wide default. The outbound and optional inbound must already be granted. |
+| `subscriptions.access` | `subscriptions.read` | `subscription_id` | Stable fwmark, packages, quotas, explicit access, and route plan. Safe. |
+| `subscriptions.add_package` | `subscriptions.write` | `subscription_id`, `template_id` | Issues a user template as a package: copies inbounds/outbounds, mints an initial quota when the template has a data allowance, provisions missing credentials, and returns a package URL. |
+| `subscriptions.revoke_package` | `subscriptions.write` | `package_id` | Revokes one package, removes its access and now-unused credentials, and invalidates its URL. Danger. |
+| `subscriptions.set_access` | `subscriptions.write` | `subscription_id`, `inbound_ids` (JSON), `outbound_ids` (JSON) | Replaces explicit access bindings. Invalid routes are pruned. |
+| `subscriptions.set_route` | `subscriptions.write` | `subscription_id`, `outbound_id`, `inbound_id` (advanced) | Selects the route; omitted `inbound_id` is the subscription-wide default. The outbound and optional inbound must already be allowed. |
 | `vouchers.redeem` | `vouchers.write` | `token` (secret), `target` (`bootstrap`/`topup`), `subscription_id` for top-up | Atomic and single-use. |
 | `nodes.list` | `nodes.read` | — | Safe. |
 | `nodes.set_address` | `nodes.write` | `node_id`, `address` | Public host clients dial in generated configs. Empty clears it. |
@@ -282,11 +281,11 @@ Infrastructure identifiers (`node_id`) are machine-appointed ULIDs: 26-character
 | `outbounds.assign` | `nodes.write` | `outbound_id`, `node_ids` (JSON) | Replaces the nodes that receive the outbound. |
 | `outbounds.set_enabled` | `nodes.write` | `outbound_id`, `enabled` | Enables/disables the outbound on assigned nodes. |
 | `outbounds.delete` | `nodes.write` | `outbound_id` | Danger; removes the outbound and subscription routes that use it. |
-| `packages.list` | `subscriptions.read` | — | Sellable bundles of allowed inbounds and outbounds, with quota/validity/device defaults. Safe. |
-| `packages.get` | `subscriptions.read` | `package_id` | One package and its access sets. Safe. |
-| `packages.import` | `subscriptions.write` | `package_id` (advanced), `name`, `description`, `quota_gb`, `duration_h`, `device_limit`, `burnable`, `inbound_ids` (JSON), `outbound_ids` (JSON), `enabled` | Creates or fully replaces a package. `quota_gb = 0` means access-only. |
-| `packages.set_access` | `subscriptions.write` | `package_id`, `inbound_ids` (JSON), `outbound_ids` (JSON) | Replaces the package's access bundles. |
-| `packages.delete` | `subscriptions.write` | `package_id` | Danger; subscriptions lose the package's derived access. |
+| `user_templates.list` | `subscriptions.read` | — | Reusable templates for packages with inbounds, outbounds, and default quota terms. Safe. |
+| `user_templates.get` | `subscriptions.read` | `template_id` | One user template and its access sets. Safe. |
+| `user_templates.import` | `subscriptions.write` | `template_id` (advanced), `name`, `description`, `quota_gb`, `duration_h`, `device_limit`, `burnable`, `inbound_ids` (JSON), `outbound_ids` (JSON), `enabled` | Creates or fully replaces a user template. `quota_gb = 0` means access-only. |
+| `user_templates.set_access` | `subscriptions.write` | `template_id`, `inbound_ids` (JSON), `outbound_ids` (JSON) | Replaces the template's default access bundles. |
+| `user_templates.delete` | `subscriptions.write` | `template_id` | Danger; new packages can no longer be issued from it. Existing packages keep materialized access. |
 | `nodes.revoke` | `nodes.write` | `node_id` (ULID), `revoked` (default true) | Danger. Missing node is `404`. |
 | `nodes.drain` | `nodes.write`, `system.write` | `deadline_seconds` (default 30, 1–3600), `reason` (`upgrade`/`shutdown`/`maintenance`) | Danger. `503` if no control server is attached. |
 | `routing.graph` | `system.read` | — | User→node assignment topology with live billing/node counters. Safe. |
@@ -708,34 +707,33 @@ library for embedding the same API and control actor.
 
 ## Public subscription endpoint
 
-`GET /sub/{grant_id}/{token}` is the only unauthenticated route. The grant id
+`GET /sub/{package_id}/{token}` is the only unauthenticated route. The package id
 and token together are the bearer secret.
 
-* A valid, non-revoked grant returns its package, granted inbounds, and granted
-  outbounds.
-* Direct `subscriptions.activate_quota` top-ups have no grant URL. They are
-  merged into the canonical package card, so an exhausted plan card reflects
-  the active subscription balance instead of showing zero.
-* An unknown id, a wrong token, and a revoked grant all return the same `404`,
-  so the route cannot be used to enumerate grants.
-* The token is generated when the grant is created and rotated on re-grant; the
-  grant id stays stable so the URL survives quota top-ups.
+* A valid, non-revoked package returns its inbounds, outbounds, quota list, and
+  subscription URL.
+* Direct `subscriptions.activate_quota` quotas with no explicit package owner
+  are grouped under the subscription's canonical package.
+* An unknown id, a wrong token, and a revoked package all return the same `404`,
+  so the route cannot be used to enumerate packages.
+* The token is generated when the package is issued and rotated on re-issue;
+  the package id stays stable so the URL survives quota changes.
 
-Without a format the response is the grant descriptor. `?format=wireguard`
+Without a format the response is the package descriptor. `?format=wireguard`
 returns a WireGuard profile instead:
 
-* One `[Interface]` per grant, because a subscription shares one client keypair
+* One `[Interface]` per package, because a package shares one client keypair
   across its WireGuard inbounds.
-* One `[Peer]` per granted WireGuard inbound and node that has an address, using
+* One `[Peer]` per package WireGuard inbound and node that has an address, using
   the server public key derived from the inbound's private key.
 * AmneziaWG inbounds add their `Jc`, `Jmin`, `Jmax`, `S1`, `S2`, and `H1`-`H4`
   obfuscation parameters to `[Interface]`, so the same URL works for the
   AmneziaWG client.
-* `404` when the grant has no provisioned WireGuard/AmneziaWG inbound or no
+* `404` when the package has no provisioned WireGuard/AmneziaWG inbound or no
   serving node has an address.
 
 `?format=links` (or `?format=base64`) returns a v2ray-style subscription: the
-base64 of one share link per granted inbound and public node, separated by
+base64 of one share link per package inbound and public node, separated by
 newlines. WireGuard inbounds produce:
 
 ```text
@@ -755,7 +753,7 @@ with `sni`, `insecure`, and salamander `obfs` parameters from the settings.
 The client private key is the URL userinfo and `publickey` is derived from the
 inbound's server private key. The name combines the inbound name with the node
 display name. Nodes without an advertised address are skipped, and the endpoint
-returns `404` when no granted inbound has a share link.
+returns `404` when no package inbound has a share link.
 
 `?format=openvpn` returns an `.ovpn` profile: the panel CA, `remote` pointing at
 the node address, and the credentials selected by the inbound's `auth_mode`:

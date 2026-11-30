@@ -7,7 +7,7 @@ rule here is a billing bug.
 
 The crate is a pure, deterministic library. It does not read the clock, open
 sockets, or touch a database. Callers supply Unix timestamps and byte counts;
-the library decides which package is charged, how much balance is spent, and
+the library decides which quota is charged, how much balance is spent, and
 when the next decision boundary is.
 
 ---
@@ -17,7 +17,7 @@ when the next decision boundary is.
 In scope:
 
 * voucher envelope and redemption (`muv` + `sheed-billing::redemption`);
-* self-describing packages carried in the token (`order_opts` v1);
+* self-describing quotas carried in the token (`order_opts` v1);
 * activation, priority selection, calendar windows, validity;
 * quota and roaming consumption, balance accounting;
 * burn, device limits, throttling;
@@ -26,9 +26,9 @@ In scope:
 Out of scope:
 
 * account/panel UI, databases, HTTP, WireGuard/OpenVPN plumbing;
-* a product catalog or price list — the token *is* the package;
+* a product catalog or price list — the token *is* the quota;
 * per-hour pricing, proration, refunds, currency conversion;
-* DST or more than one daily window per package;
+* DST or more than one daily window per quota;
 * strict single-node balance leases.
 
 ---
@@ -36,9 +36,9 @@ Out of scope:
 ## 2. Time model
 
 * All timestamps are **Unix seconds, UTC** (`u64`).
-* A package has a fixed UTC offset in **15-minute units**
+* A quota has a fixed UTC offset in **15-minute units**
   (`tz_offset_15m`, `-48..=56`, i.e. `-12:00..=+14:00`).
-* There is no DST. The offset is constant for the package's lifetime.
+* There is no DST. The offset is constant for the quota's lifetime.
 * Day arithmetic is done on the shifted timeline
   `local = now + tz_offset_15m * 900`, then `day = local.div_euclid(86400)`,
   `second_of_day = local.rem_euclid(86400)`.
@@ -46,9 +46,9 @@ Out of scope:
 
 ---
 
-## 3. Package (`order_opts` v1)
+## 3. Quota (`order_opts` v1)
 
-A package is 16 bytes inside the voucher payload. `contract_id` **must** be
+A quota is 16 bytes inside the voucher payload. `contract_id` **must** be
 `1`. `muv` treats these bytes as opaque; `sheed-billing` gives them meaning.
 
 | Byte(s) | Field | Encoding | Validation |
@@ -68,8 +68,8 @@ Rules:
 
 * If the schedule flag is clear, bytes 1–4 **must** be zero. Non-canonical
   encodings are rejected.
-* `Package::encode` validates before writing; `Package::decode` validates
-  after reading. A decoded package re-encodes to exactly the same bytes.
+* `Quota::encode` validates before writing; `Quota::decode` validates
+  after reading. A decoded quota re-encodes to exactly the same bytes.
 * Quota is stored in **GiB**; `1 GiB = 2^30` bytes.
 * Roaming is stored in **centi-units per GiB**.
 * `product_id` is reporting metadata only. The master has no catalog and no
@@ -92,8 +92,8 @@ A window is a recurring daily interval on a day-of-week bitmask.
 * `end_slot = 96` means 24:00.
 * `days = 0x7f`, `start = 0`, `end = 96` is a permanently open window; it has
   no transitions.
-* Only **one** daily window per package. Disjoint windows require separate
-  tokens/packages.
+* Only **one** daily window per quota. Disjoint windows require separate
+  tokens/quotas.
 * At most 15-minute granularity; there are no arbitrary seconds.
 
 `next_transition(now)` returns the first instant **strictly after** `now`
@@ -115,20 +115,20 @@ The slot oracle in `tests/properties.rs` verifies these rules by scanning every
 * Activation is **immediate**. There is no queue and no stacking delay.
 * `activated_at = now`; `expires_at = activated_at + duration_h * 3600`.
 * Validity is the half-open interval `[activated_at, expires_at)`.
-* The package may be activated outside its daily window; it becomes usable at
+* The quota may be activated outside its daily window; it becomes usable at
   the next window opening, and its calendar validity is already running. A
-  package whose validity ends before its next window opens is simply never
+  quota whose validity ends before its next window opens is simply never
   usable; choosing a compatible duration/offset is the minter's job.
-* A package ends at the first of: validity end, quota exhaustion, or (for a
+* A quota ends at the first of: validity end, quota exhaustion, or (for a
   roaming pass) inability to buy another byte from the balance.
-* Activating a package does not retroactively charge bytes; the caller must
+* Activating a quota does not retroactively charge bytes; the caller must
   settle bytes up to `now` first.
 
 ---
 
 ## 6. Selection
 
-A package is **eligible** at `now` when all hold:
+A quota is **eligible** at `now` when all hold:
 
 1. not burned and not exhausted;
 2. `activated_at <= now < expires_at`;
@@ -137,7 +137,7 @@ A package is **eligible** at `now` when all hold:
 5. quota: `remaining_bytes > 0`;
    roaming: `affordable_bytes(balance, rate, remainder) >= 1`.
 
-Among eligible packages, choose the minimum key:
+Among eligible quotas, choose the minimum key:
 
 ```text
 (priority, expires_at, activation_seq)
@@ -149,7 +149,7 @@ Among eligible packages, choose the minimum key:
   activation) wins. This is a deterministic tie-break only; it is not a queue
   and does not delay activation.
 * `active` is canonical: after every event or charge it is either the minimum
-  eligible package or `None`. An exhausted package is never left selected.
+  eligible quota or `None`. An exhausted quota is never left selected.
 
 ---
 
@@ -162,7 +162,7 @@ subscription.advance(now, bytes); // charge then move time / re-select
 subscription.charge(bytes);       // charge without moving time
 ```
 
-Attribution rule: an aggregate `bytes` count belongs to the package selected
+Attribution rule: an aggregate `bytes` count belongs to the quota selected
 at `last_event_at` (the start of the interval). The engine cannot split a byte
 count by time, so callers **must** settle at every `next_event(boundary)`:
 
@@ -172,12 +172,12 @@ next = min(report_interval, subscription.next_event(now))
 
 At the boundary, call `advance(boundary, bytes_since_last_event)`; all those
 bytes occurred before the boundary by construction. Then continue in the new
-window/package. Crossing a boundary with pending bytes attributes them to the
+window/quota. Crossing a boundary with pending bytes attributes them to the
 old selection; this is the documented, deterministic rule, not a guess.
 
-Charging spills: when a package exhausts, the engine re-selects and continues
-with the next eligible package. `ChargeReport` aggregates per package and
-reports `unconsumed` bytes when no package can pay.
+Charging spills: when a quota exhausts, the engine re-selects and continues
+with the next eligible quota. `ChargeReport` aggregates per quota and
+reports `unconsumed` bytes when no quota can pay.
 
 Conservation within one charge:
 
@@ -188,11 +188,11 @@ sum(report.entries.centi) + balance_after == balance_before
 
 ---
 
-## 8. Quota packages
+## 8. Quota sizing
 
 * `quota_bytes = amount_gb * 2^30`.
 * A charge takes `min(requested, remaining)` bytes exactly; no rounding.
-* At zero, the package is marked exhausted and the engine spills.
+* At zero, the quota is marked exhausted and the engine spills.
 * No per-hour or per-second pricing exists.
 
 ---
@@ -241,11 +241,11 @@ arrive only through vouchers.
 
 ## 10. Burn
 
-* `burnable` is set by the minter. A non-burnable package rejects `burn` with
+* `burnable` is set by the minter. A non-burnable quota rejects `burn` with
   `NotBurnable`.
 * Burning forfeits the remaining quota or balance-buying ability.
-* Burning is immediate and re-selects the next package.
-* Burning an unknown, already-burned, or exhausted package is a no-op
+* Burning is immediate and re-selects the next quota.
+* Burning an unknown, already-burned, or exhausted quota is a no-op
   (`Ok(false)`), not an error.
 * Admin revocation is out of scope; `burn` is the user-facing operation.
 
@@ -253,7 +253,7 @@ arrive only through vouchers.
 
 ## 11. Device limit
 
-`device_limit` is the maximum concurrent device count for the package.
+`device_limit` is the maximum concurrent device count for the quota.
 
 * `0` means unlimited.
 * Eligibility requires `active_devices <= device_limit`.
@@ -349,7 +349,7 @@ at `acked_report_seq + 1`.
   expired one second later. `expiry_hr = 0` means never expires.
 * Future-skew tolerance for `created_ts`: **300 seconds**.
 * The muv reference vector in the `muv` README is an envelope test vector; its
-  `order_opts` is a generic muv example, **not** a valid sheed v1 package.
+  `order_opts` is a generic muv example, **not** a valid sheed v1 quota.
 
 ### 14.2 Claim rules
 
@@ -357,11 +357,11 @@ at `acked_report_seq + 1`.
   master/panel channel; other providers have independent order namespaces.
 * A token is redeemable **once**. The claim record stores the exact token and
   the subscription it was applied to.
-* Validation order: authenticate → contract/package validation → existing
+* Validation order: authenticate → contract/quota validation → existing
   record lookup → (for a new claim) claim-window/future check → atomic insert.
 * A rejected token never inserts a record and never consumes an order slot.
 * `already_redeemed` (same token + same subscription) is idempotent. The
-  caller must **not** activate the package again.
+  caller must **not** activate the quota again.
 * Replay after the claim window: an already-redeemed token still returns
   `already_redeemed` for its owning subscription. An expired token that was
   never redeemed is rejected.
@@ -371,7 +371,7 @@ at `acked_report_seq + 1`.
 * Unsupported `contract_id` → `UnsupportedContract`.
 * Claim expiry range is `0..=8760` hours (one year), keeping outstanding
   voucher liability finite. This is a sheed policy (`MAX_CLAIM_WINDOW_HOURS`),
-  independent of the package validity cap; `muv` itself allows a wider field.
+  independent of the quota validity cap; `muv` itself allows a wider field.
 
 ### 14.3 Store contract
 
@@ -396,15 +396,15 @@ storage to the caller.
 
 The test suite enforces these:
 
-1. **Selection minimality** — the selected package has the minimum
-   `(priority, expires_at, activation_seq)` among eligible packages.
+1. **Selection minimality** — the selected quota has the minimum
+   `(priority, expires_at, activation_seq)` among eligible quotas.
 2. **Canonical active** — after an event/charge, `active` is eligible or
-   `None`; never a burned/exhausted/expired package.
+   `None`; never a burned/exhausted/expired quota.
 3. **Byte conservation** — `charged + unconsumed == requested`; quota
    `remaining + charged == initial`.
 4. **Balance conservation** — `balance_after + cost == balance_before` and the
    balance never goes negative.
-5. **No overcharge** — a package never charges more than its quota; a roaming
+5. **No overcharge** — a quota never charges more than its allowance; a roaming
    pass never charges more than the balance can pay.
 6. **No double redemption** — one winner per `(provider_id, order_id)`; a
    rejected token never inserts.
@@ -412,7 +412,7 @@ The test suite enforces these:
    `ClockWentBackwards`.
 8. **Schedule exactness** — `next_transition` is verified against a 15-minute
    slot oracle; adjacent open days do not generate phantom transitions.
-9. **Canonical encoding** — a decoded package re-encodes byte-for-byte.
+9. **Canonical encoding** — a decoded quota re-encodes byte-for-byte.
 10. **Master never overcharges** — a report larger than the ledger charges the
     remainder and reports the excess as `unconsumed`.
 11. **Soft estimate safety** — acknowledged reports are not subtracted twice;
@@ -428,7 +428,7 @@ The test suite enforces these:
 * `ClockWentBackwards` is returned for any API that would move a
   subscription's time backwards.
 * A malformed token returns a `muv::Error` wrapped as `BillingError::Token`.
-* `Package::encode` cannot emit an invalid package.
+* `Quota::encode` cannot emit an invalid quota.
 * The library never panics on untrusted token bytes; the decoder fuzz tests
   cover arbitrary input.
 
@@ -439,7 +439,7 @@ The test suite enforces these:
 | Area | Tests |
 |---|---|
 | Token envelope, base62, SIV vector | `crates/muv/src/lib.rs`, `crates/muv/tests/properties.rs` |
-| Package encoding/validation | `crates/sheed-billing/src/package.rs`, `tests/properties.rs` |
+| Quota encoding/validation | `crates/sheed-billing/src/quota.rs`, `tests/properties.rs` |
 | Schedule boundaries, wrap, offsets, adjacent days | `src/time.rs`, `tests/schedule.rs`, `tests/properties.rs` |
 | Priority/expiry/sequence selection | `src/state.rs`, `tests/selection.rs`, `tests/properties.rs` |
 | Quota spill and conservation | `src/state.rs`, `tests/consumption.rs`, `tests/properties.rs` |

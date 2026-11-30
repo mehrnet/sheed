@@ -64,9 +64,10 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
     return (
       a.control_version === b.control_version &&
       a.balance_centi === b.balance_centi &&
-      a.active_package_id === b.active_package_id &&
+      a.active_quota_id === b.active_quota_id &&
       a.remaining_bytes === b.remaining_bytes &&
       a.packages === b.packages &&
+      a.quotas === b.quotas &&
       a.last_event_at === b.last_event_at
     );
   }
@@ -428,9 +429,10 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
                   </th>
                   <th class="sticky-identity">{t("subscriptions.colSubscription")}</th>
                   <th class="numeric">{t("subscriptions.colBalance")}</th>
-                  <th>{t("subscriptions.colActivePackage")}</th>
+                  <th>{t("subscriptions.colActiveQuota")}</th>
                   <th class="numeric">{t("subscriptions.colRemaining")}</th>
                   <th class="numeric">{t("subscriptions.colPackages")}</th>
+                  <th class="numeric">{t("subscriptions.colQuotas")}</th>
                   <th>{t("subscriptions.colLastEvent")}</th>
                 </tr>
               </thead>
@@ -474,17 +476,18 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
                         </td>
                         <td class="numeric">{centi(item.balance_centi)}</td>
                         <td>
-                          {item.active_package_id === null ? (
+                          {item.active_quota_id === null ? (
                             <span class="muted">—</span>
                           ) : (
                             <span class="cell-with-icon">
                               <span class="cell-icon"><Icon name="package" size={14} /></span>
-                              <span class="mono">#{item.active_package_id}</span>
+                              <span class="mono">#{item.active_quota_id}</span>
                             </span>
                           )}
                         </td>
                         <td class="numeric">{bytes(item.remaining_bytes)}</td>
                         <td class="numeric">{num(item.packages)}</td>
+                        <td class="numeric">{num(item.quotas)}</td>
                         <td>{relative(item.last_event_at)}</td>
                       </tr>
                     )}

@@ -1,6 +1,6 @@
 //! Calendar and consumption-window arithmetic.
 //!
-//! All timestamps are Unix seconds (UTC). A package's schedule is evaluated in
+//! All timestamps are Unix seconds (UTC). A quota's schedule is evaluated in
 //! its own fixed UTC offset stored in 15-minute units. There is no DST: the
 //! minter chooses the offset, and Iran (+03:30) has no DST in any case.
 
@@ -98,7 +98,7 @@ impl Schedule {
     /// Next open/close instant clamped to `[now, valid_until)`.
     ///
     /// Returns `None` when the interval is empty (`valid_until <= now`).
-    /// Used by the package state to schedule the next evaluation.
+    /// Used by the quota state to schedule the next evaluation.
     pub fn next_transition_within(&self, now: u64, valid_until: u64) -> Option<u64> {
         if valid_until <= now {
             return None;

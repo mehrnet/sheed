@@ -980,7 +980,7 @@ async fn create_subscription_accepts_name_balance_and_starter_package(pool: sqlx
     let id = created["subscription_id"].as_u64().unwrap();
     assert_eq!(created["name"], "alice");
     assert_eq!(created["balance_centi"], 500);
-    assert!(created["package_id"].as_u64().is_some());
+    assert!(created["quota_id"].as_u64().is_some());
 
     let (status, detail) = action(
         &app,
@@ -992,7 +992,8 @@ async fn create_subscription_accepts_name_balance_and_starter_package(pool: sqlx
     assert_eq!(status, StatusCode::OK, "{detail}");
     assert_eq!(detail["name"], "alice");
     assert_eq!(detail["summary"]["balance_centi"], 500);
-    assert_eq!(detail["summary"]["packages"], 1);
+    assert_eq!(detail["summary"]["quotas"], 1);
+    assert_eq!(detail["summary"]["packages"], 0);
 
     let (status, list) = action(
         &app,
@@ -1905,7 +1906,7 @@ async fn outbounds_packages_and_routes_are_validated(pool: sqlx::PgPool) {
     let (status, value) = action(
         &app,
         &token,
-        "packages.import",
+        "user_templates.import",
         json!({
             "name": "tier-a",
             "description": "WG and direct",
@@ -1915,13 +1916,13 @@ async fn outbounds_packages_and_routes_are_validated(pool: sqlx::PgPool) {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{value}");
-    let package_id = value["package_id"].as_str().unwrap().to_owned();
+    let package_id = value["template_id"].as_str().unwrap().to_owned();
     assert_eq!(value["inbound_ids"], json!([inbound_id]));
 
     let (status, value) = action(
         &app,
         &token,
-        "packages.import",
+        "user_templates.import",
         json!({
             "name": "broken",
             "inbound_ids": ["missing"],
@@ -1934,8 +1935,17 @@ async fn outbounds_packages_and_routes_are_validated(pool: sqlx::PgPool) {
     let (status, value) = action(
         &app,
         &token,
-        "subscriptions.set_packages",
-        json!({"subscription_id": 1, "package_ids": [package_id]}),
+        "subscriptions.add_package",
+        json!({"subscription_id": 1, "template_id": package_id}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert!(value["package"]["package_id"].as_str().is_some());
+    let (status, value) = action(
+        &app,
+        &token,
+        "subscriptions.access",
+        json!({"subscription_id": 1}),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{value}");
@@ -2006,7 +2016,7 @@ async fn outbounds_packages_and_routes_are_validated(pool: sqlx::PgPool) {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{value}");
-    assert_eq!(value["package_ids"], json!([package_id]));
+    assert_eq!(value["template_ids"], json!([package_id]));
 }
 
 #[sqlx::test(migrations = "../sheed-store/migrations")]
@@ -2290,7 +2300,7 @@ async fn live_metrics_endpoint_returns_node_snapshot(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test(migrations = "../sheed-store/migrations")]
-async fn package_grants_issue_and_serve_a_subscription_url(pool: sqlx::PgPool) {
+async fn packages_issue_and_serve_a_subscription_url(pool: sqlx::PgPool) {
     let app = router(state(pool.clone()));
     let token = seed_owner(&pool).await;
 
@@ -2307,7 +2317,7 @@ async fn package_grants_issue_and_serve_a_subscription_url(pool: sqlx::PgPool) {
     let (status, package) = action(
         &app,
         &token,
-        "packages.import",
+        "user_templates.import",
         json!({
             "name": "VIP",
             "description": "one location",
@@ -2322,20 +2332,27 @@ async fn package_grants_issue_and_serve_a_subscription_url(pool: sqlx::PgPool) {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{package}");
-    let package_id = package["package_id"].as_str().unwrap().to_owned();
+    let package_id = package["template_id"].as_str().unwrap().to_owned();
 
     let (status, granted) = action(
         &app,
         &token,
-        "subscriptions.grant_package",
-        json!({ "subscription_id": subscription_id, "package_id": package_id }),
+        "subscriptions.add_package",
+        json!({ "subscription_id": subscription_id, "template_id": package_id }),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{granted}");
-    let grant_id = granted["grant"]["grant_id"].as_str().unwrap().to_owned();
+    let grant_id = granted["package"]["package_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let url = granted["subscription_url"].as_str().unwrap().to_owned();
     assert!(url.contains(&grant_id), "{url}");
-    assert!(granted["grant"]["billing_package_id"].as_u64().is_some());
+    assert!(
+        granted["package"]["quota_ids"]
+            .as_array()
+            .is_some_and(|ids| !ids.is_empty())
+    );
 
     // The public URL is the path part of the issued link.
     let path = url.splitn(4, '/').nth(3).unwrap_or_default();
@@ -2347,7 +2364,7 @@ async fn package_grants_issue_and_serve_a_subscription_url(pool: sqlx::PgPool) {
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let served = body(response).await;
-    assert_eq!(served["grant_id"], grant_id);
+    assert_eq!(served["package_id"], grant_id);
     assert_eq!(served["packages"][0]["name"], "VIP");
 
     // A wrong token must look exactly like an unknown grant.
@@ -2365,8 +2382,8 @@ async fn package_grants_issue_and_serve_a_subscription_url(pool: sqlx::PgPool) {
     let (status, revoked) = action(
         &app,
         &token,
-        "subscriptions.revoke_grant",
-        json!({ "grant_id": grant_id }),
+        "subscriptions.revoke_package",
+        json!({ "package_id": grant_id }),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{revoked}");
@@ -2438,7 +2455,7 @@ async fn granting_a_package_provisions_inbound_credentials(pool: sqlx::PgPool) {
     let (status, package) = action(
         &app,
         &token,
-        "packages.import",
+        "user_templates.import",
         json!({
             "name": "WG access",
             "description": "",
@@ -2453,17 +2470,20 @@ async fn granting_a_package_provisions_inbound_credentials(pool: sqlx::PgPool) {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{package}");
-    let package_id = package["package_id"].as_str().unwrap().to_owned();
+    let package_id = package["template_id"].as_str().unwrap().to_owned();
 
     let (status, granted) = action(
         &app,
         &token,
-        "subscriptions.grant_package",
-        json!({ "subscription_id": 1, "package_id": package_id }),
+        "subscriptions.add_package",
+        json!({ "subscription_id": 1, "template_id": package_id }),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{granted}");
-    let grant_id = granted["grant"]["grant_id"].as_str().unwrap().to_owned();
+    let grant_id = granted["package"]["package_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
 
     let (status, detail) = action(
         &app,
@@ -2521,8 +2541,8 @@ async fn granting_a_package_provisions_inbound_credentials(pool: sqlx::PgPool) {
     let (status, _) = action(
         &app,
         &token,
-        "subscriptions.revoke_grant",
-        json!({ "grant_id": grant_id }),
+        "subscriptions.revoke_package",
+        json!({ "package_id": grant_id }),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -2638,7 +2658,7 @@ async fn shadowsocks_inbounds_are_validated_and_serve_links(pool: sqlx::PgPool) 
     let (status, package) = action(
         &app,
         &token,
-        "packages.import",
+        "user_templates.import",
         json!({
             "name": "SS access",
             "description": "",
@@ -2653,13 +2673,13 @@ async fn shadowsocks_inbounds_are_validated_and_serve_links(pool: sqlx::PgPool) 
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{package}");
-    let package_id = package["package_id"].as_str().unwrap().to_owned();
+    let package_id = package["template_id"].as_str().unwrap().to_owned();
 
     let (status, granted) = action(
         &app,
         &token,
-        "subscriptions.grant_package",
-        json!({ "subscription_id": 1, "package_id": package_id }),
+        "subscriptions.add_package",
+        json!({ "subscription_id": 1, "template_id": package_id }),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{granted}");
@@ -2812,7 +2832,7 @@ async fn hysteria2_inbounds_are_validated_and_serve_links(pool: sqlx::PgPool) {
     let (status, package) = action(
         &app,
         &token,
-        "packages.import",
+        "user_templates.import",
         json!({
             "name": "HY2 access",
             "description": "",
@@ -2827,13 +2847,13 @@ async fn hysteria2_inbounds_are_validated_and_serve_links(pool: sqlx::PgPool) {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{package}");
-    let package_id = package["package_id"].as_str().unwrap().to_owned();
+    let package_id = package["template_id"].as_str().unwrap().to_owned();
 
     let (status, granted) = action(
         &app,
         &token,
-        "subscriptions.grant_package",
-        json!({ "subscription_id": 1, "package_id": package_id }),
+        "subscriptions.add_package",
+        json!({ "subscription_id": 1, "template_id": package_id }),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{granted}");
@@ -3045,7 +3065,7 @@ async fn openvpn_inbounds_get_panel_certificates_and_a_client_profile(pool: sqlx
     let (status, package) = action(
         &app,
         &token,
-        "packages.import",
+        "user_templates.import",
         json!({
             "name": "OVPN access",
             "description": "",
@@ -3060,13 +3080,13 @@ async fn openvpn_inbounds_get_panel_certificates_and_a_client_profile(pool: sqlx
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{package}");
-    let package_id = package["package_id"].as_str().unwrap().to_owned();
+    let package_id = package["template_id"].as_str().unwrap().to_owned();
 
     let (status, granted) = action(
         &app,
         &token,
-        "subscriptions.grant_package",
-        json!({ "subscription_id": 1, "package_id": package_id }),
+        "subscriptions.add_package",
+        json!({ "subscription_id": 1, "template_id": package_id }),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{granted}");
@@ -3186,7 +3206,7 @@ async fn openvpn_cert_mode_profile_embeds_a_client_certificate(pool: sqlx::PgPoo
     let (status, package) = action(
         &app,
         &token,
-        "packages.import",
+        "user_templates.import",
         json!({
             "name": "OVPN cert access",
             "description": "",
@@ -3201,13 +3221,13 @@ async fn openvpn_cert_mode_profile_embeds_a_client_certificate(pool: sqlx::PgPoo
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{package}");
-    let package_id = package["package_id"].as_str().unwrap().to_owned();
+    let package_id = package["template_id"].as_str().unwrap().to_owned();
 
     let (status, granted) = action(
         &app,
         &token,
-        "subscriptions.grant_package",
-        json!({ "subscription_id": 1, "package_id": package_id }),
+        "subscriptions.add_package",
+        json!({ "subscription_id": 1, "template_id": package_id }),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{granted}");
@@ -3327,7 +3347,7 @@ async fn subscription_url_serves_a_page_and_json(pool: sqlx::PgPool) {
     let (status, package) = action(
         &app,
         &token,
-        "packages.import",
+        "user_templates.import",
         json!({
             "name": "Test package",
             "description": "A test",
@@ -3342,13 +3362,13 @@ async fn subscription_url_serves_a_page_and_json(pool: sqlx::PgPool) {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{package}");
-    let package_id = package["package_id"].as_str().unwrap().to_owned();
+    let package_id = package["template_id"].as_str().unwrap().to_owned();
 
     let (status, granted) = action(
         &app,
         &token,
-        "subscriptions.grant_package",
-        json!({ "subscription_id": 1, "package_id": package_id }),
+        "subscriptions.add_package",
+        json!({ "subscription_id": 1, "template_id": package_id }),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{granted}");
@@ -3392,16 +3412,15 @@ async fn subscription_url_serves_a_page_and_json(pool: sqlx::PgPool) {
         Some(10 * 1_073_741_824)
     );
     assert_eq!(view["packages"][0]["used_bytes"].as_u64(), Some(0));
-    assert_eq!(view["packages"][0]["exhausted"], false);
-    assert_eq!(view["packages"][0]["burned"], false);
-    assert_eq!(view["packages"][0]["expired"], false);
     assert_eq!(view["packages"][0]["active"], true);
+    assert_eq!(view["packages"][0]["revoked"], false);
     assert!(view["packages"][0]["expires_at"].as_u64().unwrap() > 0);
-    assert_eq!(view["packages"][0]["grants"].as_array().unwrap().len(), 1);
+    assert_eq!(view["packages"][0]["quotas"].as_array().unwrap().len(), 1);
     assert_eq!(
-        view["packages"][0]["grants"][0]["remaining_bytes"].as_u64(),
+        view["packages"][0]["quotas"][0]["remaining_bytes"].as_u64(),
         Some(10 * 1_073_741_824)
     );
+    assert_eq!(view["packages"][0]["quotas"][0]["active"], true);
     assert!(
         view["subscription_url"]
             .as_str()
@@ -3438,8 +3457,8 @@ async fn subscription_url_serves_a_page_and_json(pool: sqlx::PgPool) {
     let (status, _) = action(
         &app,
         &token,
-        "subscriptions.burn",
-        json!({ "subscription_id": 1, "package_id": 0 }),
+        "subscriptions.burn_quota",
+        json!({ "subscription_id": 1, "quota_id": 0 }),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -3473,12 +3492,10 @@ async fn subscription_url_serves_a_page_and_json(pool: sqlx::PgPool) {
     assert_eq!(card["total_bytes"].as_u64(), Some(100 * 1_073_741_824));
     assert_eq!(card["remaining_bytes"].as_u64(), Some(100 * 1_073_741_824));
     assert_eq!(card["active"], true);
-    assert_eq!(card["exhausted"], false);
-    assert_eq!(card["burned"], false);
-    assert!(
-        card["description"].as_str().unwrap().contains("top-up"),
-        "{topped}"
-    );
+    let quotas = card["quotas"].as_array().unwrap();
+    assert_eq!(quotas.len(), 2, "{topped}");
+    assert!(quotas.iter().any(|quota| quota["burned"] == true));
+    assert!(quotas.iter().any(|quota| quota["active"] == true));
 
     let response = app
         .clone()
@@ -3659,7 +3676,7 @@ async fn subscription_urls_show_all_packages_and_share_the_canonical_url(pool: s
     let (status, economy_package) = action(
         &app,
         &token,
-        "packages.import",
+        "user_templates.import",
         json!({
             "name": "Economy",
             "description": "Everyday browsing",
@@ -3674,12 +3691,12 @@ async fn subscription_urls_show_all_packages_and_share_the_canonical_url(pool: s
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{economy_package}");
-    let economy_package_id = economy_package["package_id"].as_str().unwrap().to_owned();
+    let economy_package_id = economy_package["template_id"].as_str().unwrap().to_owned();
 
     let (status, vip_package) = action(
         &app,
         &token,
-        "packages.import",
+        "user_templates.import",
         json!({
             "name": "VIP",
             "description": "Fast dedicated location",
@@ -3694,17 +3711,17 @@ async fn subscription_urls_show_all_packages_and_share_the_canonical_url(pool: s
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{vip_package}");
-    let vip_package_id = vip_package["package_id"].as_str().unwrap().to_owned();
+    let vip_package_id = vip_package["template_id"].as_str().unwrap().to_owned();
 
     let (status, economy_grant) = action(
         &app,
         &token,
-        "subscriptions.grant_package",
-        json!({ "subscription_id": 1, "package_id": economy_package_id }),
+        "subscriptions.add_package",
+        json!({ "subscription_id": 1, "template_id": economy_package_id }),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{economy_grant}");
-    let economy_grant_id = economy_grant["grant"]["grant_id"]
+    let economy_grant_id = economy_grant["package"]["package_id"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -3716,12 +3733,15 @@ async fn subscription_urls_show_all_packages_and_share_the_canonical_url(pool: s
     let (status, vip_grant) = action(
         &app,
         &token,
-        "subscriptions.grant_package",
-        json!({ "subscription_id": 1, "package_id": vip_package_id }),
+        "subscriptions.add_package",
+        json!({ "subscription_id": 1, "template_id": vip_package_id }),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{vip_grant}");
-    let vip_grant_id = vip_grant["grant"]["grant_id"].as_str().unwrap().to_owned();
+    let vip_grant_id = vip_grant["package"]["package_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let vip_url = vip_grant["subscription_url"].as_str().unwrap().to_owned();
 
     for (inbound_id, outbound_id) in [
@@ -3937,7 +3957,7 @@ async fn direct_outbound_profiles_use_each_nodes_location(pool: sqlx::PgPool) {
     let (status, package) = action(
         &app,
         &token,
-        "packages.import",
+        "user_templates.import",
         json!({
             "name": "Lab",
             "description": "",
@@ -3952,13 +3972,13 @@ async fn direct_outbound_profiles_use_each_nodes_location(pool: sqlx::PgPool) {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{package}");
-    let package_id = package["package_id"].as_str().unwrap().to_owned();
+    let package_id = package["template_id"].as_str().unwrap().to_owned();
 
     let (status, granted) = action(
         &app,
         &token,
-        "subscriptions.grant_package",
-        json!({ "subscription_id": 1, "package_id": package_id }),
+        "subscriptions.add_package",
+        json!({ "subscription_id": 1, "template_id": package_id }),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{granted}");
@@ -4100,7 +4120,7 @@ async fn grants_of_the_same_package_brand_share_one_package_card(pool: sqlx::PgP
     let (status, older_package) = action(
         &app,
         &token,
-        "packages.import",
+        "user_templates.import",
         json!({
             "name": "Eco",
             "description": "5 GB · 7 days",
@@ -4115,12 +4135,12 @@ async fn grants_of_the_same_package_brand_share_one_package_card(pool: sqlx::PgP
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{older_package}");
-    let older_package_id = older_package["package_id"].as_str().unwrap().to_owned();
+    let older_package_id = older_package["template_id"].as_str().unwrap().to_owned();
 
     let (status, newer_package) = action(
         &app,
         &token,
-        "packages.import",
+        "user_templates.import",
         json!({
             "name": "Eco",
             "description": "10 GB · 30 days",
@@ -4135,17 +4155,17 @@ async fn grants_of_the_same_package_brand_share_one_package_card(pool: sqlx::PgP
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{newer_package}");
-    let newer_package_id = newer_package["package_id"].as_str().unwrap().to_owned();
+    let newer_package_id = newer_package["template_id"].as_str().unwrap().to_owned();
 
     let (status, older_grant) = action(
         &app,
         &token,
-        "subscriptions.grant_package",
-        json!({ "subscription_id": 1, "package_id": older_package_id }),
+        "subscriptions.add_package",
+        json!({ "subscription_id": 1, "template_id": older_package_id }),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{older_grant}");
-    let older_grant_id = older_grant["grant"]["grant_id"]
+    let older_grant_id = older_grant["package"]["package_id"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -4156,12 +4176,12 @@ async fn grants_of_the_same_package_brand_share_one_package_card(pool: sqlx::PgP
     let (status, newer_grant) = action(
         &app,
         &token,
-        "subscriptions.grant_package",
-        json!({ "subscription_id": 1, "package_id": newer_package_id }),
+        "subscriptions.add_package",
+        json!({ "subscription_id": 1, "template_id": newer_package_id }),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{newer_grant}");
-    let newer_grant_id = newer_grant["grant"]["grant_id"]
+    let newer_grant_id = newer_grant["package"]["package_id"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -4185,17 +4205,26 @@ async fn grants_of_the_same_package_brand_share_one_package_card(pool: sqlx::PgP
     assert_eq!(response.status(), StatusCode::OK);
     let view: serde_json::Value = serde_json::from_str(&body_text(response).await).unwrap();
     let packages = view["packages"].as_array().unwrap();
-    assert_eq!(packages.len(), 1, "{view}");
-    let package = &packages[0];
-    assert_eq!(package["name"], "Eco");
-    assert_eq!(package["description"], "2 quotas");
-    assert_eq!(package["package_id"], older_package_id);
-    assert_eq!(package["grants"].as_array().unwrap().len(), 2);
-    assert_eq!(package["total_bytes"].as_u64(), Some(15 * 1_073_741_824));
+    assert_eq!(packages.len(), 2, "{view}");
+    let older_package = packages
+        .iter()
+        .find(|package| package["package_id"] == older_grant_id.as_str())
+        .unwrap();
+    let newer_package = packages
+        .iter()
+        .find(|package| package["package_id"] == newer_grant_id.as_str())
+        .unwrap();
+    assert_eq!(older_package["name"], "Eco");
+    assert_eq!(older_package["description"], "5 GB · 7 days");
+    assert_eq!(older_package["quotas"].as_array().unwrap().len(), 1);
     assert_eq!(
-        package["remaining_bytes"].as_u64(),
-        Some(15 * 1_073_741_824)
+        older_package["quotas"][0]["total_bytes"].as_u64(),
+        Some(5 * 1_073_741_824)
     );
+    assert_eq!(older_package["quotas"][0]["active"], true);
+    assert_eq!(newer_package["quotas"].as_array().unwrap().len(), 1);
+    assert_eq!(newer_package["quotas"][0]["queued"], true);
+    assert_eq!(newer_package["quotas"][0]["active"], false);
     assert!(
         view["subscription_url"]
             .as_str()
@@ -4208,34 +4237,6 @@ async fn grants_of_the_same_package_brand_share_one_package_card(pool: sqlx::PgP
             .unwrap()
             .contains(&newer_grant_id)
     );
-    let plans = package["grants"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|grant| grant["plan"].as_str())
-        .collect::<Vec<_>>();
-    assert!(plans.contains(&"5 GB · 7 days"), "{plans:?}");
-    assert!(plans.contains(&"10 GB · 30 days"), "{plans:?}");
-    let older_grant_view = package["grants"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|grant| grant["grant_id"] == older_grant_id.as_str())
-        .unwrap();
-    let newer_grant_view = package["grants"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|grant| grant["grant_id"] == newer_grant_id.as_str())
-        .unwrap();
-    assert_eq!(older_grant_view["queued"], false);
-    assert_eq!(older_grant_view["active"], true);
-    assert!(older_grant_view["expires_at"].as_u64().is_some());
-    assert_eq!(newer_grant_view["queued"], true);
-    assert_eq!(newer_grant_view["active"], false);
-    assert!(newer_grant_view["expires_at"].is_null());
-    assert_eq!(package["expires_at"], older_grant_view["expires_at"]);
-
     let older_path = older_url
         .splitn(4, '/')
         .nth(3)
@@ -4252,9 +4253,14 @@ async fn grants_of_the_same_package_brand_share_one_package_card(pool: sqlx::PgP
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let older_view: serde_json::Value = serde_json::from_str(&body_text(response).await).unwrap();
-    assert_eq!(older_view["packages"].as_array().unwrap().len(), 1);
-    assert_eq!(older_view["packages"][0]["package_id"], older_package_id);
-    assert_eq!(older_view["packages"][0]["description"], "2 quotas");
+    assert_eq!(older_view["packages"].as_array().unwrap().len(), 2);
+    assert!(
+        older_view["packages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|package| package["package_id"] == older_grant_id.as_str())
+    );
 }
 
 #[sqlx::test(migrations = "../sheed-store/migrations")]
@@ -4342,7 +4348,7 @@ async fn multi_channel_user_aggregates_packages_and_active_quotas(pool: sqlx::Pg
     let (status, eco_package) = action(
         &app,
         &token,
-        "packages.import",
+        "user_templates.import",
         json!({
             "name": "Eco",
             "description": "5 GB · 7 days",
@@ -4357,12 +4363,12 @@ async fn multi_channel_user_aggregates_packages_and_active_quotas(pool: sqlx::Pg
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{eco_package}");
-    let eco_package_id = eco_package["package_id"].as_str().unwrap().to_owned();
+    let eco_package_id = eco_package["template_id"].as_str().unwrap().to_owned();
 
     let (status, pro_package) = action(
         &app,
         &token,
-        "packages.import",
+        "user_templates.import",
         json!({
             "name": "Pro",
             "description": "10 GB · 7 days",
@@ -4377,28 +4383,34 @@ async fn multi_channel_user_aggregates_packages_and_active_quotas(pool: sqlx::Pg
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{pro_package}");
-    let pro_package_id = pro_package["package_id"].as_str().unwrap().to_owned();
+    let pro_package_id = pro_package["template_id"].as_str().unwrap().to_owned();
 
     let (status, eco_grant) = action(
         &app,
         &token,
-        "subscriptions.grant_package",
-        json!({ "subscription_id": 1, "package_id": eco_package_id }),
+        "subscriptions.add_package",
+        json!({ "subscription_id": 1, "template_id": eco_package_id }),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{eco_grant}");
-    let eco_grant_id = eco_grant["grant"]["grant_id"].as_str().unwrap().to_owned();
+    let eco_grant_id = eco_grant["package"]["package_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let eco_url = eco_grant["subscription_url"].as_str().unwrap().to_owned();
 
     let (status, pro_grant) = action(
         &app,
         &token,
-        "subscriptions.grant_package",
-        json!({ "subscription_id": 2, "package_id": pro_package_id }),
+        "subscriptions.add_package",
+        json!({ "subscription_id": 2, "template_id": pro_package_id }),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{pro_grant}");
-    let pro_grant_id = pro_grant["grant"]["grant_id"].as_str().unwrap().to_owned();
+    let pro_grant_id = pro_grant["package"]["package_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let pro_url = pro_grant["subscription_url"].as_str().unwrap().to_owned();
 
     for subscription_id in [1, 2] {

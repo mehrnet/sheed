@@ -389,17 +389,18 @@ deployments on the same host.
 A manual multi-instance smoke test runs two instances against separate
 databases and confirms each sees only its own subscriptions.
 
-### Package tiers
+### User templates and package tiers
 
-A package is the unit that expresses a tier: it grants a set of inbounds and
-outbounds and carries the defaults a grant inherits. Typical tiers:
+A user template expresses a tier: it defines a set of inbounds and outbounds plus
+the default quota terms that issued packages inherit. Typical tiers:
 
-| Tier | Grants | Quota default |
+| Tier | Access | Default quota |
 |---|---|---|
 | Basic | WireGuard inbound + one direct outbound | 50 GiB |
 | VIP | WireGuard inbound + premium tunnel outbounds | 200 GiB |
 | Roaming | WireGuard inbound + roaming outbound | roaming pass |
 
-A subscription can hold several packages, so it can mix tiers (for example VIP
-plus a roaming pass). Routes are only allowed to use outbounds granted by one of
-its packages, and an exhausted package blackholes only the routes it grants.
+A subscription can hold several packages issued from different templates, so it
+can mix tiers (for example VIP plus a roaming package). Routes may only use
+outbounds in one of its packages. When every quota under a package is exhausted,
+that package's routes are blackholed without affecting other packages.

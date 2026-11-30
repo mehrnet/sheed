@@ -7,19 +7,19 @@ import type {
   Manifest,
   NodeSummary,
   OutboundSummary,
-  PackageGrant,
-  PackageSnapshot,
   PackageSummary,
+  QuotaSnapshot,
   SubscriptionAccess,
   SubscriptionChannels,
   SubscriptionSnapshot,
   SubscriptionSummary,
+  UserTemplateSummary,
 } from "../types";
 import { Icon, actionIcon } from "./Icon";
 import { ActionModal } from "./ActionModal";
 import { Menu } from "./Menu";
 import { InfoHint } from "./InfoHint";
-import { balanceHintDetails, packageHintDetails, remainingHintDetails, devicesHintDetails, assignmentHintDetails } from "../hints";
+import { balanceHintDetails, remainingHintDetails, devicesHintDetails, assignmentHintDetails } from "../hints";
 import { ErrorPanel, Loading, bytes, centi } from "./ui";
 import { JsonView } from "./JsonView";
 import { dateTime, num, t, tOr } from "../i18n";
@@ -33,13 +33,15 @@ interface Detail {
   control_version: number;
   snapshot: SubscriptionSnapshot;
   summary: SubscriptionSummary;
+  packages: PackageSummary[];
+  quota_packages: Record<string, string>;
   assignments: string[];
 }
 
-interface GrantGroup {
+interface PackageGroup {
   key: string;
   name: string;
-  grants: PackageGrant[];
+  packages: PackageSummary[];
 }
 
 export function SubscriptionModal(props: {
@@ -62,9 +64,9 @@ export function SubscriptionModal(props: {
   const [access, setAccess] = createSignal<SubscriptionAccess | null>(null);
   const [catalogInbounds, setCatalogInbounds] = createSignal<InboundSummary[]>([]);
   const [catalogOutbounds, setCatalogOutbounds] = createSignal<OutboundSummary[]>([]);
-  const [grants, setGrants] = createSignal<PackageGrant[]>([]);
-  const [catalog, setCatalog] = createSignal<PackageSummary[]>([]);
-  const [grantsError, setGrantsError] = createSignal<string | null>(null);
+  const [packages, setPackages] = createSignal<PackageSummary[]>([]);
+  const [catalog, setCatalog] = createSignal<UserTemplateSummary[]>([]);
+  const [accessError, setAccessError] = createSignal<string | null>(null);
   const [selectedAction, setSelectedAction] = createSignal<ActionSpec | null>(null);
   const [actionInitial, setActionInitial] = createSignal<Record<string, unknown>>({});
   const [actionUndo, setActionUndo] = createSignal<
@@ -79,25 +81,24 @@ export function SubscriptionModal(props: {
   const action = (id: string) => props.manifest.actions.find((candidate) => candidate.id === id);
   const snapshot = () => data()?.snapshot;
   const assigned = () => data()?.assignments ?? [];
-  const activePackageId = () => data()?.summary.active_package_id ?? null;
-  const canonicalGrant = createMemo(() => {
-    const candidates = grants().filter((grant) => !grant.revoked);
+  const activeQuotaId = () => data()?.summary.active_quota_id ?? null;
+  const canonicalPackage = createMemo(() => {
+    const candidates = packages().filter((pkg) => !pkg.revoked);
     candidates.sort(
       (left, right) =>
-        left.created_at - right.created_at || left.grant_id.localeCompare(right.grant_id),
+        left.created_at - right.created_at || left.package_id.localeCompare(right.package_id),
     );
-    return candidates[0] ?? grants()[0];
+    return candidates[0] ?? packages()[0];
   });
   const subscriptionUrl = () =>
-    canonicalUrl() || canonicalGrant()?.subscription_url || "";
-  const activeGrants = createMemo(() => grants().filter((grant) => !grant.revoked));
-  const grantGroups = createMemo<GrantGroup[]>(() => {
-    const groups = new Map<string, GrantGroup>();
-    for (const grant of activeGrants()) {
-      const item = catalog().find((candidate) => candidate.package_id === grant.package_id);
-      const name = item?.name ?? grant.package_id;
-      const group = groups.get(name) ?? { key: name, name, grants: [] };
-      group.grants.push(grant);
+    canonicalUrl() || canonicalPackage()?.subscription_url || "";
+  const activePackages = createMemo(() => packages().filter((pkg) => !pkg.revoked));
+  const packageGroups = createMemo<PackageGroup[]>(() => {
+    const groups = new Map<string, PackageGroup>();
+    for (const pkg of activePackages()) {
+      const name = pkg.name;
+      const group = groups.get(name) ?? { key: name, name, packages: [] };
+      group.packages.push(pkg);
       groups.set(name, group);
     }
     return [...groups.values()];
@@ -132,24 +133,24 @@ export function SubscriptionModal(props: {
     }
   }
 
-  async function loadGrants() {
-    setGrantsError(null);
+  async function loadAccess() {
+    setAccessError(null);
     try {
-      const [granted, packages, inbounds, outbounds] = await Promise.all([
+      const [access, templates, inbounds, outbounds] = await Promise.all([
         runAction<SubscriptionAccess>("subscriptions.access", {
           subscription_id: channelId(),
         }),
-        runAction<{ packages: PackageSummary[] }>("packages.list", {}),
+        runAction<{ templates: UserTemplateSummary[] }>("user_templates.list", {}),
         runAction<{ inbounds: InboundSummary[] }>("inbounds.list", {}),
         runAction<{ outbounds: OutboundSummary[] }>("outbounds.list", {}),
       ]);
-      setAccess(granted);
-      setGrants(granted.grants);
-      setCatalog(packages.packages);
+      setAccess(access);
+      setPackages(access.packages);
+      setCatalog(templates.templates);
       setCatalogInbounds(inbounds.inbounds);
       setCatalogOutbounds(outbounds.outbounds);
     } catch (cause) {
-      setGrantsError(errorMessage(cause));
+      setAccessError(errorMessage(cause));
     }
   }
 
@@ -172,9 +173,9 @@ export function SubscriptionModal(props: {
     setNodesDirty(false);
     setSelectedChannel(id);
     setData(null);
-    setGrants([]);
+    setPackages([]);
     void load(true);
-    void loadGrants();
+    void loadAccess();
   }
 
   const defaultOutbound = () =>
@@ -188,7 +189,7 @@ export function SubscriptionModal(props: {
     catalogInbounds().find((inbound) => inbound.inbound_id === inboundId)?.name ?? inboundId;
 
   async function setRoute(inboundId: string | null, outboundId: string) {
-    setGrantsError(null);
+    setAccessError(null);
     try {
       if (outboundId === "") {
         await runAction("subscriptions.clear_route", {
@@ -202,9 +203,9 @@ export function SubscriptionModal(props: {
           ...(inboundId ? { inbound_id: inboundId } : {}),
         });
       }
-      await loadGrants();
+      await loadAccess();
     } catch (cause) {
-      setGrantsError(errorMessage(cause));
+      setAccessError(errorMessage(cause));
     }
   }
 
@@ -299,7 +300,7 @@ export function SubscriptionModal(props: {
   onMount(() => {
     void load(true);
     void loadNodes();
-    void loadGrants();
+    void loadAccess();
     void loadChannels();
     const unregister = registerModal(modalId);
     const onKey = (event: KeyboardEvent) => {
@@ -317,7 +318,7 @@ export function SubscriptionModal(props: {
       () => props.refresh,
       () => {
         void load(false);
-        void loadGrants();
+        void loadAccess();
       },
       { defer: true },
     ),
@@ -377,10 +378,9 @@ export function SubscriptionModal(props: {
                           {channel.name ?? `Channel #${channel.subscription_id}`}
                         </span>
                         <span class="subtle small">
-                          {num(channel.grants.filter((grant) => !grant.revoked).length)}{" "}
-                          {channel.grants.filter((grant) => !grant.revoked).length === 1
-                            ? t("subscription.quota")
-                            : t("subscription.quotas")}
+                          {num(channel.packages)} {t("common.packages")}
+                          {" · "}
+                          {num(channel.quotas)} {t("common.quotas")}
                         </span>
                       </button>
                     )}
@@ -468,7 +468,7 @@ export function SubscriptionModal(props: {
                     />
                   </div>
                   <div class="detail-stat-value">{num(detail().snapshot.active_devices)}</div>
-                  <div class="stat-detail">{t("subscription.deviceLimit")}: {detail().snapshot.packages.find((pkg) => !pkg.burned && !pkg.exhausted)?.terms.device_limit || t("subscription.unlimited")}</div>
+                  <div class="stat-detail">{t("subscription.deviceLimit")}: {detail().snapshot.quotas.find((quota) => !quota.burned && !quota.exhausted)?.terms.device_limit || t("subscription.unlimited")}</div>
                 </div>
 
                 <div class="detail-stat">
@@ -618,29 +618,29 @@ export function SubscriptionModal(props: {
                 <div class="packages-head">
                   <div>
                     <h3 class="title-with-info">
-                      {t("subscription.grants")}
+                      {t("subscription.packages")}
                       <InfoHint
-                        title={t("grants.infoTitle")}
-                        info={t("grants.info")}
+                        title={t("packages.infoTitle")}
+                        info={t("packages.info")}
                         class="table-info-button"
                       />
                     </h3>
                     <p class="muted">
-                      {num(activeGrants().length)} {t("common.grants")}
+                      {num(activePackages().length)} {t("common.packages")}
                     </p>
                   </div>
                   <Menu
-                    label={t("subscription.grantPackage")}
+                    label={t("subscription.addPackage")}
                     icon="plus"
-                    title={t("subscription.grantPackage")}
+                    title={t("subscription.addPackage")}
                   >
                     <For each={catalog().filter((item) => item.enabled)}>
                       {(item) => (
                         <button
                           class="menu-item"
                           onClick={() =>
-                            openAction(action("subscriptions.grant_package"), {
-                              package_id: item.package_id,
+                            openAction(action("subscriptions.add_package"), {
+                              template_id: item.template_id,
                             })
                           }
                         >
@@ -655,16 +655,14 @@ export function SubscriptionModal(props: {
                   </Menu>
                 </div>
 
-                <Show when={grantsError()}>
-                  <div class="inline-error">{grantsError()}</div>
+                <Show when={accessError()}>
+                  <div class="inline-error">{accessError()}</div>
                 </Show>
                 <Show when={subscriptionUrl()}>
                   <div class="grant-url-block">
                     <div class="grant-copy">
                       <strong>{t("subscription.subscriptionUrl")}</strong>
-                      <span class="mono small grant-url">
-                        {subscriptionUrl()}
-                      </span>
+                      <span class="mono small grant-url">{subscriptionUrl()}</span>
                     </div>
                     <div class="row-actions">
                       <button
@@ -677,147 +675,123 @@ export function SubscriptionModal(props: {
                       </button>
                       <button
                         class="icon-button"
-                        onClick={() =>
-                          void copyText(`${subscriptionUrl()}?format=links`)
-                        }
+                        onClick={() => void copyText(`${subscriptionUrl()}?format=links`)}
                         title={t("subscription.copyLinks")}
                         aria-label={t("subscription.copyLinks")}
                       >
                         <Icon name="link" size={14} />
                       </button>
-                      <button
-                        class="icon-button"
-                        onClick={() =>
-                          void copyText(`${subscriptionUrl()}?format=wireguard`)
-                        }
-                        title={t("subscription.copyWireguard")}
-                        aria-label={t("subscription.copyWireguard")}
-                      >
-                        <Icon name="shield" size={14} />
-                      </button>
-                      <button
-                        class="icon-button"
-                        onClick={() =>
-                          void copyText(`${subscriptionUrl()}?format=openvpn`)
-                        }
-                        title={t("subscription.copyOpenvpn")}
-                        aria-label={t("subscription.copyOpenvpn")}
-                      >
-                        <Icon name="globe" size={14} />
-                      </button>
                     </div>
                   </div>
                 </Show>
+
                 <Show
-                  when={grants().length > 0}
-                  fallback={<p class="muted">{t("subscription.noGrants")}</p>}
+                  when={(detail().packages ?? []).length > 0}
+                  fallback={<p class="muted">{t("subscription.noPackages")}</p>}
                 >
                   <div class="grant-groups">
-                    <For each={grantGroups()}>
-                      {(group) => (
-                        <div class="grant-group">
-                          <div class="grant-group-head">
-                            <strong>{group.name}</strong>
-                            <span class="subtle small">
-                              {num(group.grants.length)}{" "}
-                              {group.grants.length === 1
-                                ? t("subscription.quota")
-                                : t("subscription.quotas")}
-                            </span>
-                          </div>
-                          <div class="grant-list">
-                            <For each={group.grants}>
-                              {(grant) => {
-                                const billing = () => grantBilling(snapshot(), grant);
-                                const state = () =>
-                                  grantState(grant, billing(), activePackageId());
-                                return (
-                                  <div
-                                    class={`grant-card ${grant.revoked ? "revoked" : ""} ${billing()?.activated_at === 0 ? "queued" : ""}`}
+                    <For each={detail().packages}>
+                      {(pkg, index) => {
+                        const quotas = () =>
+                          packageQuotas(
+                            pkg,
+                            index(),
+                            detail().packages,
+                            snapshot()?.quotas ?? [],
+                            detail().quota_packages ?? {},
+                          );
+                        return (
+                          <div class={`package-block ${pkg.revoked ? "revoked" : ""}`}>
+                            <div class="grant-card">
+                              <div class="grant-copy">
+                                <div class="grant-title">
+                                  <strong>{pkg.name}</strong>
+                                  <span class="grant-badge muted">
+                                    {num(pkg.inbound_ids.length)} in / {num(pkg.outbound_ids.length)} out
+                                  </span>
+                                </div>
+                                <span class="mono subtle package-id">{pkg.package_id}</span>
+                                <span class="small">
+                                  {num(quotas().length)} {t("common.quotas")}
+                                </span>
+                              </div>
+                              <div class="row-actions">
+                                <Show when={!pkg.revoked}>
+                                  <Menu label={t("subscription.addQuota")} icon="plus" title={t("subscription.addQuota")}>
+                                    <button
+                                      class="menu-item"
+                                      onClick={() =>
+                                        openAction(action("subscriptions.activate_quota"), {
+                                          package_id: pkg.package_id,
+                                        })
+                                      }
+                                    >
+                                      <Icon name="package-plus" size={15} />
+                                      {t("subscription.addQuota")}
+                                    </button>
+                                  </Menu>
+                                </Show>
+                                <Show when={!pkg.revoked}>
+                                  <button
+                                    class="icon-button danger-hover"
+                                    onClick={() =>
+                                      openAction(action("subscriptions.revoke_package"), {
+                                        package_id: pkg.package_id,
+                                      })
+                                    }
+                                    title={t("subscription.revokePackage")}
+                                    aria-label={t("subscription.revokePackage")}
                                   >
-                                    <div class="grant-copy">
-                                      <div class="grant-title">
-                                        <strong>{grantPlan(catalog(), grant)}</strong>
-                                        <span class={`grant-badge ${state().tone}`}>
-                                          {state().label}
-                                        </span>
+                                    <Icon name="shield-off" size={15} />
+                                  </button>
+                                </Show>
+                              </div>
+                            </div>
+                            <Show when={quotas().length > 0}>
+                              <div class="grant-list">
+                                <For each={quotas()}>
+                                  {(quota) => {
+                                    const state = quotaState(quota, activeQuotaId());
+                                    return (
+                                      <div class="grant-card">
+                                        <div class="grant-copy">
+                                          <div class="grant-title">
+                                            <strong>Quota #{quota.id}</strong>
+                                            <span class={`grant-badge ${state.tone}`}>
+                                              {state.label}
+                                            </span>
+                                          </div>
+                                          <span class="small">
+                                            {quotaQuota(quota)}
+                                            <span class="dot-sep">·</span>
+                                            {quotaExpiry(quota)}
+                                          </span>
+                                        </div>
+                                        <div class="row-actions">
+                                          <Show when={!quota.burned && !quota.exhausted}>
+                                            <button
+                                              class="icon-button danger-hover"
+                                              onClick={() =>
+                                                openAction(action("subscriptions.burn_quota"), {
+                                                  quota_id: quota.id,
+                                                })
+                                              }
+                                              title={t("subscription.burnQuota")}
+                                              aria-label={t("subscription.burnQuota")}
+                                            >
+                                              <Icon name="trash" size={15} />
+                                            </button>
+                                          </Show>
+                                        </div>
                                       </div>
-                                      <span class="mono subtle">{grant.grant_id}</span>
-                                      <span class="small">
-                                        {grantQuota(billing())}
-                                        <span class="dot-sep">·</span>
-                                        {grantExpiry(billing())}
-                                      </span>
-                                    </div>
-                                    <div class="row-actions">
-                                      <Show when={!grant.revoked}>
-                                        <button
-                                          class="icon-button danger-hover"
-                                          onClick={() =>
-                                            openAction(
-                                              action("subscriptions.revoke_grant"),
-                                              { grant_id: grant.grant_id },
-                                            )
-                                          }
-                                          title={t("subscription.revokeGrant")}
-                                          aria-label={t("subscription.revokeGrant")}
-                                        >
-                                          <Icon name="shield-off" size={15} />
-                                        </button>
-                                      </Show>
-                                    </div>
-                                  </div>
-                                );
-                              }}
-                            </For>
+                                    );
+                                  }}
+                                </For>
+                              </div>
+                            </Show>
                           </div>
-                        </div>
-                      )}
-                    </For>
-                  </div>
-                </Show>
-              </section>
-
-              <section class="packages-section">
-                <div class="packages-head">
-                  <div>
-                    <h3 class="title-with-info">
-                      {t("subscription.packages")}
-                      <InfoHint
-                        title={t("packages.infoTitle")}
-                        info={t("packages.info")}
-                        details={packageHintDetails()}
-                        class="table-info-button"
-                      />
-                    </h3>
-                    <p class="muted">{num(detail().snapshot.packages.length)} {t("common.packages")}</p>
-                  </div>
-                  <Menu label={t("subscription.addPackage")} icon="plus" title={t("subscription.addPackage")}>
-                    <button class="menu-item" onClick={() => openAction(action("subscriptions.activate_quota"))}>
-                      <Icon name="package-plus" size={15} />
-                      {tOr("actions.subscriptions.activate_quota.title", "Activate quota package")}
-                    </button>
-                    <button class="menu-item" onClick={() => openAction(action("subscriptions.activate_roaming"))}>
-                      <Icon name="globe" size={15} />
-                      {tOr("actions.subscriptions.activate_roaming.title", "Activate roaming pass")}
-                    </button>
-                  </Menu>
-                </div>
-
-                <Show when={detail().snapshot.packages.length > 0} fallback={<p class="muted">{t("subscription.noPackages")}</p>}>
-                  <div class="package-list">
-                    <For each={detail().snapshot.packages}>
-                      {(pkg) => (
-                        <PackageCard
-                          pkg={pkg}
-                          active={pkg.id === activePackageId()}
-                          onBurn={() =>
-                            openAction(action("subscriptions.burn"), {
-                              package_id: pkg.id,
-                            })
-                          }
-                        />
-                      )}
+                        );
+                      }}
                     </For>
                   </div>
                 </Show>
@@ -852,105 +826,56 @@ export function SubscriptionModal(props: {
   );
 }
 
-function PackageCard(props: { pkg: PackageSnapshot; active: boolean; onBurn: () => void }) {
-  const amount = () => {
-    const value = props.pkg.terms.amount;
-    if ("Quota" in value) return `${num(value.Quota.gb)} GiB`;
-    return `${num(value.Roaming.centi_per_gb)} centi/GiB`;
-  };
-  const queued = () => props.pkg.activated_at === 0;
-  const icon = () => ("Quota" in props.pkg.terms.amount ? "package" : "globe");
-  return (
-    <div
-      class={`package-card ${props.pkg.burned || props.pkg.exhausted ? "spent" : ""} ${queued() ? "queued" : ""}`}
-    >
-      <span class="package-icon"><Icon name={icon()} size={18} /></span>
-      <div class="package-copy">
-        <strong>{amount()}</strong>
-        <span>
-          {queued()
-            ? t("subscription.startsWhenActive")
-            : `${t("subscription.expires")}: ${dateTime(props.pkg.expires_at)}`}
-          <span class="dot-sep">·</span>
-          {t("subscription.priority")}: {props.pkg.terms.priority}
-        </span>
-        <span>
-          {t("subscription.remaining")}: {bytes(props.pkg.remaining_bytes)}
-          <span class="dot-sep">·</span>
-          {t("subscription.deviceLimit")}: {props.pkg.terms.device_limit || t("subscription.unlimited")}
-        </span>
-      </div>
-      <div class="package-state">
-        <Show when={props.pkg.burned}><span class="package-state-text danger">{t("subscription.burned")}</span></Show>
-        <Show when={props.pkg.exhausted}><span class="package-state-text">{t("subscription.exhausted")}</span></Show>
-        <Show when={!props.pkg.burned && !props.pkg.exhausted && props.active}>
-          <span class="grant-badge ok">{t("subscription.active")}</span>
-        </Show>
-        <Show when={!props.pkg.burned && !props.pkg.exhausted && queued() && !props.active}>
-          <span class="grant-badge muted">{t("subscription.queued")}</span>
-        </Show>
-        <Show when={props.pkg.terms.burnable && !props.pkg.burned && !props.pkg.exhausted}>
-          <Menu title={t("subscription.burn")}>
-            <button class="menu-item danger" onClick={props.onBurn}>
-              <Icon name="flame" size={15} /> {t("subscription.burn")}
-            </button>
-          </Menu>
-        </Show>
-      </div>
-    </div>
-  );
-}
-
 function shortId(value: string): string {
   return value.length > 12 ? `${value.slice(0, 8)}…${value.slice(-3)}` : value;
 }
 
-function packagePlan(pkg: PackageSummary): string {
+function packagePlan(pkg: UserTemplateSummary): string {
   const quota = pkg.quota_gb > 0 ? `${pkg.quota_gb} GB` : "Access only";
   const days = pkg.duration_h > 0 ? Math.round(pkg.duration_h / 24) : 0;
   const duration = days > 0 ? `${days} days` : "no expiry";
   return `${quota} · ${duration}`;
 }
 
-function grantPlan(catalog: PackageSummary[], grant: PackageGrant): string {
-  const pkg = catalog.find((item) => item.package_id === grant.package_id);
-  return pkg?.description || (pkg ? packagePlan(pkg) : grant.package_id);
+function packageQuotas(
+  pkg: PackageSummary,
+  index: number,
+  packages: PackageSummary[],
+  quotas: QuotaSnapshot[],
+  mapping: Record<string, string>,
+): QuotaSnapshot[] {
+  const ids = new Set(pkg.quota_ids);
+  const mapped = new Set(Object.keys(mapping).map(Number));
+  const owner = Math.max(
+    0,
+    packages.findIndex((candidate) => !candidate.revoked),
+  );
+  return quotas.filter(
+    (quota) => ids.has(quota.id) || (index === owner && !mapped.has(quota.id)),
+  );
 }
 
-function grantBilling(
-  snapshot: SubscriptionSnapshot | undefined,
-  grant: PackageGrant,
-): PackageSnapshot | undefined {
-  if (grant.billing_package_id === null) return undefined;
-  return snapshot?.packages.find((pkg) => pkg.id === grant.billing_package_id);
-}
-
-function grantState(
-  grant: PackageGrant,
-  billing: PackageSnapshot | undefined,
-  activePackageId: number | null,
+function quotaState(
+  quota: QuotaSnapshot,
+  activeQuotaId: number | null,
 ): { label: string; tone: string } {
-  if (grant.revoked) return { label: t("subscription.revoked"), tone: "danger" };
-  if (!billing) return { label: t("subscription.active"), tone: "ok" };
-  if (billing.burned) return { label: t("subscription.burned"), tone: "danger" };
-  if (billing.exhausted) return { label: t("subscription.exhausted"), tone: "muted" };
-  if (billing.id === activePackageId) return { label: t("subscription.active"), tone: "ok" };
-  if (billing.activated_at === 0) {
+  if (quota.burned) return { label: t("subscription.burned"), tone: "danger" };
+  if (quota.exhausted) return { label: t("subscription.exhausted"), tone: "muted" };
+  if (quota.id === activeQuotaId) return { label: t("subscription.active"), tone: "ok" };
+  if (quota.activated_at === 0) {
     return { label: t("subscription.queued"), tone: "muted" };
   }
   return { label: t("subscription.paused"), tone: "muted" };
 }
 
-function grantExpiry(billing: PackageSnapshot | undefined): string {
-  if (!billing) return "—";
-  if (billing.activated_at === 0) return t("subscription.startsWhenActive");
-  return dateTime(billing.expires_at);
+function quotaExpiry(quota: QuotaSnapshot): string {
+  if (quota.activated_at === 0) return t("subscription.startsWhenActive");
+  return dateTime(quota.expires_at);
 }
 
-function grantQuota(billing: PackageSnapshot | undefined): string {
-  if (!billing) return "—";
-  const amount = billing.terms.amount;
-  if (!("Quota" in amount)) return bytes(billing.remaining_bytes);
+function quotaQuota(quota: QuotaSnapshot): string {
+  const amount = quota.terms.amount;
+  if (!("Quota" in amount)) return bytes(quota.remaining_bytes);
   const total = amount.Quota.gb * 1024 ** 3;
-  return `${bytes(billing.remaining_bytes)} / ${bytes(total)}`;
+  return `${bytes(quota.remaining_bytes)} / ${bytes(total)}`;
 }

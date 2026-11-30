@@ -8,12 +8,12 @@ fn nid(n: u128) -> sheed_id::Id {
     sheed_id::Id::from(n)
 }
 
-use sheed_billing::{Amount, BillingError, GB, Package, Subscription};
+use sheed_billing::{Amount, BillingError, GB, Quota, Subscription};
 use sheed_store::{
     InboundInput, InboundUserInput, JournalAppend, ListenerGroupInput, MetricRollupRow,
     NODE_SYNC_CHANNEL, NotificationCursor, NotificationFilter, NotificationInput, OutboundInput,
-    PackageInput, PgStore, RedeemOutcome, RedeemTarget, ReportApply, ReportUpdate, RequestContext,
-    SUBSCRIPTION_CHANNEL, StoreError, with_request_context,
+    PgStore, RedeemOutcome, RedeemTarget, ReportApply, ReportUpdate, RequestContext,
+    SUBSCRIPTION_CHANNEL, StoreError, UserTemplateInput, with_request_context,
 };
 
 const NOW: u64 = muv::FIXED_EPOCH + 1_000_000;
@@ -22,8 +22,8 @@ fn key() -> MasterKey {
     MasterKey::from_bytes(core::array::from_fn(|i| (i as u8).wrapping_mul(17)))
 }
 
-fn quota(gb: u32, hours: u16, priority: u8) -> Package {
-    Package {
+fn quota(gb: u32, hours: u16, priority: u8) -> Quota {
+    Quota {
         amount: Amount::Quota { gb },
         schedule: None,
         duration_h: hours,
@@ -33,8 +33,8 @@ fn quota(gb: u32, hours: u16, priority: u8) -> Package {
     }
 }
 
-fn nightly(gb: u32, hours: u16) -> Package {
-    Package {
+fn nightly(gb: u32, hours: u16) -> Quota {
+    Quota {
         amount: Amount::Quota { gb },
         schedule: Some(sheed_billing::Schedule {
             tz_offset_15m: 14,
@@ -54,7 +54,7 @@ fn token(
     created_at: u64,
     provider_id: u16,
     order_id: u32,
-    package: &Package,
+    package: &Quota,
     expiry_hr: u16,
 ) -> String {
     let payload = muv::VoucherPayload {
@@ -132,7 +132,7 @@ async fn bootstrap_then_top_up(pool: sqlx::PgPool) {
         .unwrap();
     assert_eq!(result.outcome, RedeemOutcome::Bootstrapped);
     assert_eq!(result.subscription_id, 1);
-    assert_eq!(result.subscription.packages().len(), 1);
+    assert_eq!(result.subscription.quotas().len(), 1);
     assert_eq!(result.control_version, 2);
     assert!(store.get_redemption(0, 1).await.unwrap().is_some());
 
@@ -143,13 +143,13 @@ async fn bootstrap_then_top_up(pool: sqlx::PgPool) {
         .unwrap();
     assert_eq!(result.outcome, RedeemOutcome::ToppedUp);
     assert_eq!(result.subscription_id, 1);
-    assert_eq!(result.subscription.packages().len(), 2);
+    assert_eq!(result.subscription.quotas().len(), 2);
     assert_eq!(result.control_version, 3);
 
     let loaded = store.load_all().await.unwrap();
     assert_eq!(loaded.subscriptions.len(), 1);
     assert_eq!(loaded.subscriptions[0].control_version, 3);
-    assert_eq!(loaded.subscriptions[0].subscription.packages().len(), 2);
+    assert_eq!(loaded.subscriptions[0].subscription.quotas().len(), 2);
 }
 
 #[sqlx::test]
@@ -169,7 +169,7 @@ async fn replay_is_idempotent_and_bound_to_one_account(pool: sqlx::PgPool) {
     assert_eq!(replay.outcome, RedeemOutcome::AlreadyRedeemed);
     assert_eq!(replay.subscription_id, created.subscription_id);
     assert_eq!(replay.control_version, created.control_version);
-    assert_eq!(replay.subscription.packages().len(), 1);
+    assert_eq!(replay.subscription.quotas().len(), 1);
 
     let replay = store
         .redeem(
@@ -409,7 +409,7 @@ async fn concurrent_bootstrap_has_one_winner(pool: sqlx::PgPool) {
     assert_eq!(already, 7);
     let loaded = store.load_all().await.unwrap();
     assert_eq!(loaded.subscriptions.len(), 1);
-    assert_eq!(loaded.subscriptions[0].subscription.packages().len(), 1);
+    assert_eq!(loaded.subscriptions[0].subscription.quotas().len(), 1);
 }
 
 #[sqlx::test]
@@ -692,9 +692,9 @@ async fn outbounds_packages_and_subscription_routes_roundtrip(pool: sqlx::PgPool
     assert_eq!(direct.generation, 1);
 
     let package = store
-        .upsert_package(
-            PackageInput {
-                id: None,
+        .upsert_user_template(
+            UserTemplateInput {
+                template_id: None,
                 name: "tier-a".into(),
                 description: "WireGuard and direct".into(),
                 enabled: true,
@@ -711,14 +711,21 @@ async fn outbounds_packages_and_subscription_routes_roundtrip(pool: sqlx::PgPool
         .unwrap();
     assert_eq!(package.inbound_ids, vec![inbound.id.clone()]);
 
-    let access = store
-        .set_subscription_packages(1, std::slice::from_ref(&package.id), NOW)
+    let package = store
+        .add_package(1, &package.template_id, None, "package-token", NOW)
         .await
         .unwrap();
+    let access = store.subscription_access(1).await.unwrap();
     assert!(access.fwmark >= 1000);
-    assert_eq!(access.package_ids, vec![package.id.clone()]);
+    assert_eq!(access.template_ids, vec![package.template_id.clone()]);
     assert_eq!(access.inbound_ids, vec![inbound.id.clone()]);
     assert_eq!(access.outbound_ids, vec![direct.id.clone()]);
+    assert_eq!(package.name, "tier-a");
+    assert_eq!(package.description, "WireGuard and direct");
+    assert_eq!(package.quota_gb, 10);
+    assert_eq!(package.duration_h, 720);
+    assert_eq!(package.device_limit, 3);
+    assert!(package.burnable);
 
     let access = store
         .set_subscription_route(1, None, &direct.id, NOW)
@@ -759,10 +766,25 @@ async fn outbounds_packages_and_subscription_routes_roundtrip(pool: sqlx::PgPool
         .await
         .unwrap();
     assert!(access.outbound_ids.contains(&tunnel.id));
-    let access = store
-        .set_subscription_packages(1, &[], NOW + 2)
+    // Deleting the template must not delete the issued package or its
+    // materialized access.
+    store
+        .delete_user_template(&package.template_id)
         .await
         .unwrap();
+    let kept = store
+        .package(&package.package_id)
+        .await
+        .unwrap()
+        .expect("issued package survives its template");
+    assert_eq!(kept.name, "tier-a");
+    assert_eq!(kept.inbound_ids, vec![inbound.id.clone()]);
+    assert_eq!(kept.outbound_ids, vec![direct.id.clone()]);
+    store
+        .revoke_package(&package.package_id, NOW + 2)
+        .await
+        .unwrap();
+    let access = store.subscription_access(1).await.unwrap();
     assert!(access.outbound_ids.iter().all(|id| id != &direct.id));
     assert_eq!(access.routes.len(), 1);
     assert_eq!(access.routes[0].outbound_id, tunnel.id);
@@ -1507,9 +1529,9 @@ async fn package_routes_carry_their_package(pool: sqlx::PgPool) {
         .await
         .unwrap();
     let package = store
-        .upsert_package(
-            PackageInput {
-                id: None,
+        .upsert_user_template(
+            UserTemplateInput {
+                template_id: None,
                 name: "vip".into(),
                 description: String::new(),
                 enabled: true,
@@ -1524,8 +1546,8 @@ async fn package_routes_carry_their_package(pool: sqlx::PgPool) {
         )
         .await
         .unwrap();
-    store
-        .set_subscription_packages(1, std::slice::from_ref(&package.id), NOW)
+    let package = store
+        .add_package(1, &package.template_id, None, "vip-token", NOW)
         .await
         .unwrap();
     store
@@ -1535,7 +1557,8 @@ async fn package_routes_carry_their_package(pool: sqlx::PgPool) {
 
     let routes = store.routes_for_node(nid(5)).await.unwrap();
     assert_eq!(routes.len(), 1);
-    assert_eq!(routes[0].package_id.as_deref(), Some(package.id.as_str()));
+    assert_eq!(routes[0].quota_ids, vec![None]);
+    assert_eq!(package.template_id, package.template_id);
 }
 
 #[sqlx::test]

@@ -33,7 +33,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub use live::{LiveMetrics, LiveNode, LivePoint, LiveSnapshot};
 
 use muv::MasterKey;
-use sheed_billing::{BillingError, Package, Subscription};
+use sheed_billing::{BillingError, Quota, Subscription};
 use sheed_control::{
     Assign, ConnectionId, ErrorCode, ErrorMessage, HeartbeatAck, Hello, InboundSpec, InboundUser,
     ListenerGroup, MAX_METRICS_BATCH, MAX_REPORTS_PER_MESSAGE, MAX_STRING_BYTES, MasterConfig,
@@ -461,12 +461,12 @@ impl MasterService {
     pub async fn activate(
         &mut self,
         subscription_id: SubscriptionId,
-        package: Package,
+        quota: Quota,
         now: u64,
     ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
         let item = self
             .store
-            .activate(subscription_id, package, now)
+            .activate(subscription_id, quota, now)
             .await?
             .ok_or(ServiceError::UnknownSubscription(subscription_id))?;
         self.snapshots_for_item(&item, None).await
@@ -486,13 +486,17 @@ impl MasterService {
         self.snapshots_for_item(&item, None).await
     }
 
-    pub async fn burn(
+    pub async fn burn_quota(
         &mut self,
         subscription_id: SubscriptionId,
-        package_id: u64,
+        quota_id: u64,
         now: u64,
     ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
-        match self.store.burn(subscription_id, package_id, now).await? {
+        match self
+            .store
+            .burn_quota(subscription_id, quota_id, now)
+            .await?
+        {
             Some(item) => self.snapshots_for_item(&item, None).await,
             None => Ok(Vec::new()),
         }
@@ -1069,10 +1073,7 @@ impl MasterService {
         // Direct quota packages have no catalog outbound binding; when one is
         // active it must top up every route instead of being ignored by the
         // route's older package binding.
-        let bound_billing_ids = self
-            .store
-            .billing_package_ids_for_subscriptions(&ids)
-            .await?;
+        let bound_quota_ids = self.store.quota_ids_for_subscriptions(&ids).await?;
         let remaining = persisted
             .iter()
             .map(|item| (item.id, item.subscription.estimated_remaining_bytes()))
@@ -1087,16 +1088,16 @@ impl MasterService {
                 .copied()
                 .unwrap_or(0)
                 == 0;
-            let active_billing_id = by_id
+            let active_quota_id = by_id
                 .get(&assigned.subscription_id)
                 .and_then(|item| item.subscription.active())
-                .map(|package| package.id());
-            let active_is_bound = active_billing_id.is_some_and(|billing_id| {
-                bound_billing_ids
+                .map(|quota| quota.id());
+            let active_is_bound = active_quota_id.is_some_and(|quota_id| {
+                bound_quota_ids
                     .get(&assigned.subscription_id)
-                    .is_some_and(|ids| ids.contains(&billing_id))
+                    .is_some_and(|ids| ids.contains(&quota_id))
             });
-            let active_is_generic = active_billing_id.is_some() && !active_is_bound;
+            let active_is_generic = active_quota_id.is_some() && !active_is_bound;
             if !entries.iter().any(|route| route.inbound_id.is_none()) {
                 routes.push(PolicyRoute {
                     subscription_id: assigned.subscription_id,
@@ -1107,17 +1108,15 @@ impl MasterService {
                 });
             }
             routes.extend(entries.into_iter().map(|route| {
-                // A route stays up when any catalog package that grants its
-                // outbound still has quota. Access-only grants count as open.
-                let package_exhausted = !active_is_generic
-                    && !route.billing_package_ids.is_empty()
-                    && route.billing_package_ids.iter().all(|billing_id| {
-                        billing_id.is_some_and(|billing_id| {
+                // A route stays up when any package that allows its outbound
+                // still has quota. Access-only packages count as open.
+                let quota_exhausted = !active_is_generic
+                    && !route.quota_ids.is_empty()
+                    && route.quota_ids.iter().all(|quota_id| {
+                        quota_id.is_some_and(|quota_id| {
                             by_id
                                 .get(&route.subscription_id)
-                                .and_then(|item| {
-                                    item.subscription.package_remaining_bytes(billing_id)
-                                })
+                                .and_then(|item| item.subscription.quota_remaining_bytes(quota_id))
                                 .is_some_and(|remaining| remaining == 0)
                         })
                     });
@@ -1126,7 +1125,7 @@ impl MasterService {
                     fwmark: route.fwmark,
                     inbound_id: route.inbound_id,
                     blackhole: exhausted
-                        || package_exhausted
+                        || quota_exhausted
                         || !route.outbound_enabled
                         || !outbound_ids.contains(&route.outbound_id),
                     outbound_id: route.outbound_id,

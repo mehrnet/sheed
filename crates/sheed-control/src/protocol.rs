@@ -412,12 +412,12 @@ pub struct Snapshot {
     /// node.
     pub version: u64,
     /// Bytes the node may still pass for this subscription. Zero means blocked
-    /// (closed window, exhausted quota, or no eligible package).
+    /// (closed window, exhausted quota, or no eligible quota).
     pub remaining_bytes: u64,
     /// Highest report sequence from this node/epoch included in
     /// `remaining_bytes`.
     pub acked_report_seq: u64,
-    /// Whether a package is currently eligible. `remaining_bytes == 0`
+    /// Whether a quota is currently eligible. `remaining_bytes == 0`
     /// already blocks traffic; this is for UI/diagnostics.
     pub enabled: bool,
     /// Originating request id when this snapshot came from an admin action.

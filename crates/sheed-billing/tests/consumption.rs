@@ -2,7 +2,7 @@
 //! burn and conservation.
 
 use chrono::{TimeZone, Utc};
-use sheed_billing::{Amount, GB, Package, Schedule, Subscription, affordable_bytes};
+use sheed_billing::{Amount, GB, Quota, Schedule, Subscription, affordable_bytes};
 
 fn utc(y: i32, m: u32, d: u32, h: u32, min: u32, sec: u32) -> u64 {
     Utc.with_ymd_and_hms(y, m, d, h, min, sec)
@@ -11,8 +11,8 @@ fn utc(y: i32, m: u32, d: u32, h: u32, min: u32, sec: u32) -> u64 {
         .timestamp() as u64
 }
 
-fn quota(gb: u32, hours: u16, priority: u8) -> Package {
-    Package {
+fn quota(gb: u32, hours: u16, priority: u8) -> Quota {
+    Quota {
         amount: Amount::Quota { gb },
         schedule: None,
         duration_h: hours,
@@ -22,8 +22,8 @@ fn quota(gb: u32, hours: u16, priority: u8) -> Package {
     }
 }
 
-fn roaming(rate: u32, hours: u16, priority: u8) -> Package {
-    Package {
+fn roaming(rate: u32, hours: u16, priority: u8) -> Quota {
+    Quota {
         amount: Amount::Roaming { centi_per_gb: rate },
         schedule: None,
         duration_h: hours,
@@ -33,8 +33,8 @@ fn roaming(rate: u32, hours: u16, priority: u8) -> Package {
     }
 }
 
-fn nightly(priority: u8) -> Package {
-    Package {
+fn nightly(priority: u8) -> Quota {
+    Quota {
         amount: Amount::Quota { gb: 100 },
         schedule: Some(Schedule {
             tz_offset_15m: 14,
@@ -78,7 +78,7 @@ fn nightly_lifecycle_first_and_last_partial_windows() {
     assert!(s.active().is_some());
     let r = s.advance(next_open + 60, 2 * GB).unwrap();
     assert_eq!(r.total_bytes(), 2 * GB);
-    assert_eq!(s.package(id).unwrap().remaining_bytes(), 87 * GB);
+    assert_eq!(s.quota(id).unwrap().remaining_bytes(), 87 * GB);
 
     // Final window on 2026-12-04: 02:00-03:00 Iran is the remainder before
     // validity ends at 03:00 on 2026-12-05.
@@ -94,7 +94,7 @@ fn nightly_lifecycle_first_and_last_partial_windows() {
 }
 
 #[test]
-fn quota_spills_to_the_next_lowest_priority_package() {
+fn quota_spills_to_the_next_lowest_priority_quota() {
     let mut s = Subscription::new(1);
     let first = s.activate(quota(1, 10, 0), 1_800_000_000).unwrap();
     let second = s.activate(quota(1, 20, 1), 1_800_000_000).unwrap();
@@ -102,8 +102,8 @@ fn quota_spills_to_the_next_lowest_priority_package() {
     assert_eq!(r.unconsumed, 0);
     assert_eq!(r.total_bytes(), GB + 10);
     assert_eq!(r.entries.len(), 2);
-    assert_eq!(s.package(first).unwrap().remaining_bytes(), 0);
-    assert_eq!(s.package(second).unwrap().remaining_bytes(), GB - 10);
+    assert_eq!(s.quota(first).unwrap().remaining_bytes(), 0);
+    assert_eq!(s.quota(second).unwrap().remaining_bytes(), GB - 10);
     assert_eq!(s.active().unwrap().id(), second);
 }
 
@@ -121,11 +121,11 @@ fn roaming_drains_balance_then_spills_to_quota() {
     assert_eq!(s.balance_centi(), 0);
     assert_eq!(s.active().unwrap().id(), q);
     assert_eq!(
-        s.package(q).unwrap().remaining_bytes(),
+        s.quota(q).unwrap().remaining_bytes(),
         10 * GB - (3 * GB - pass_bytes)
     );
     // The pass itself has no quota, only its rate.
-    assert_eq!(s.package(pass).unwrap().remaining_bytes(), 0);
+    assert_eq!(s.quota(pass).unwrap().remaining_bytes(), 0);
 }
 
 #[test]
@@ -142,20 +142,20 @@ fn balance_credit_reenables_the_pass() {
 }
 
 #[test]
-fn priority_preemption_mid_consumption_settles_the_old_package() {
+fn priority_preemption_mid_consumption_settles_the_old_quota() {
     let mut s = Subscription::new(1);
     let slow = s.activate(quota(10, 720, 10), 1_800_000_000).unwrap();
     let first = s.advance(1_800_000_000 + 60, GB).unwrap();
-    assert_eq!(first.entries[0].package_id, slow);
-    assert_eq!(s.package(slow).unwrap().remaining_bytes(), 9 * GB);
+    assert_eq!(first.entries[0].quota_id, slow);
+    assert_eq!(s.quota(slow).unwrap().remaining_bytes(), 9 * GB);
 
     let flash = s.activate(quota(10, 10, 0), 1_800_000_000 + 61).unwrap();
     let second = s.advance(1_800_000_000 + 121, GB).unwrap();
-    assert_eq!(second.entries[0].package_id, flash);
-    assert_eq!(s.package(flash).unwrap().remaining_bytes(), 9 * GB);
-    assert_eq!(s.package(slow).unwrap().remaining_bytes(), 9 * GB);
+    assert_eq!(second.entries[0].quota_id, flash);
+    assert_eq!(s.quota(flash).unwrap().remaining_bytes(), 9 * GB);
+    assert_eq!(s.quota(slow).unwrap().remaining_bytes(), 9 * GB);
 
-    // Flash expires; the untouched slow package resumes.
+    // Flash expires; the untouched slow quota resumes.
     s.advance(1_800_000_000 + 61 + 10 * 3600, 0).unwrap();
     assert_eq!(s.active().unwrap().id(), slow);
 }
@@ -166,11 +166,11 @@ fn burn_mid_session_switches_immediately() {
     let a = s.activate(quota(10, 720, 0), 1_800_000_000).unwrap();
     let b = s.activate(quota(10, 720, 1), 1_800_000_000).unwrap();
     let r = s.advance(1_800_000_000 + 10, GB).unwrap();
-    assert_eq!(r.entries[0].package_id, a);
+    assert_eq!(r.entries[0].quota_id, a);
     s.burn(a, 1_800_000_000 + 10).unwrap();
     assert_eq!(s.active().unwrap().id(), b);
     let r = s.advance(1_800_000_000 + 20, GB).unwrap();
-    assert_eq!(r.entries[0].package_id, b);
+    assert_eq!(r.entries[0].quota_id, b);
 }
 
 #[test]
@@ -182,7 +182,7 @@ fn validity_end_settles_then_stops() {
     let r = s.advance(1_800_000_000 + 3600, GB).unwrap();
     assert_eq!(r.total_bytes(), GB);
     assert!(s.active().is_none());
-    assert_eq!(s.package(id).unwrap().remaining_bytes(), 8 * GB);
+    assert_eq!(s.quota(id).unwrap().remaining_bytes(), 8 * GB);
 }
 
 #[test]
@@ -210,10 +210,10 @@ fn conservation_of_bytes_and_balance() {
     );
 
     let quota_used =
-        s.package(q1).unwrap().remaining_bytes() + s.package(q2).unwrap().remaining_bytes();
+        s.quota(q1).unwrap().remaining_bytes() + s.quota(q2).unwrap().remaining_bytes();
     let quota_total = 12 * GB;
     let pass_charged: u64 = s
-        .packages()
+        .quotas()
         .iter()
         .find(|p| p.id() == pass)
         .map(|_| 0)

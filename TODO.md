@@ -11,30 +11,29 @@ Principles:
 - Per-user changes must be targeted. No global reload may be required to change one user's quota,
   credentials, or outbound.
 - Cores only authenticate users and apply a stable per-subscription mark; no core-side destination routing.
-- A subscription may only receive credentials for granted inbounds and may only route through
-  granted outbounds.
+- A subscription may only receive credentials for allowed inbounds and may only route through
+  allowed outbounds.
 
 ---
 
 ## Phase 1 — panel contracts and storage
 
 - [x] Add first-class **outbounds** (`outbounds`, `outbound_nodes`) with protocol settings and enabled state.
-- [x] Add **packages** and access grants:
-  - [x] `packages`
-  - [x] `package_inbounds(package_id, inbound_id)`
-  - [x] `package_outbounds(package_id, outbound_id)`
-  - [x] subscription grants derived from packages and explicit overrides.
+- [x] Add **user templates**, **packages**, and **quotas**:
+  - [x] `user_templates` and default access bundles
+  - [x] `packages` issued from templates with materialized inbounds/outbounds
+  - [x] `quota_packages` linking quotas to their package.
 - [x] Store the selected outbound per subscription, with optional per-inbound override.
 - [x] Add inbound/outbound assignment actions:
   - [x] `outbounds.list/get/import/assign/set_enabled/delete`
-  - [x] `packages.list/get/import/set_access/delete`
-  - [x] `subscriptions.set_access` / `subscriptions.set_route` / `subscriptions.set_packages`
-- [x] Validate every subscription route against its granted inbounds and outbounds, and prune invalid routes on grant changes.
+  - [x] `user_templates.list/get/import/set_access/delete`
+  - [x] `subscriptions.add_package` / `revoke_package` / `set_route`
+- [x] Validate every subscription route against its allowed inbounds and outbounds, and prune invalid routes on access changes.
 - [x] Allocate and persist a stable **fwmark** per subscription route.
 - [x] Classify cores as built-in capabilities, not user-managed services.
 - [x] Document the panel-side ingress/egress/routing model.
 
-Acceptance: a subscription can be granted a set of inbounds and outbounds, and the panel can produce
+Acceptance: a subscription can be given a set of inbounds and outbounds, and the panel can produce
 a deterministic route plan (marks, outbounds, blackhole state) for each assigned node.
 
 ---
@@ -178,12 +177,12 @@ an inbound, authenticate a subscription, mark its traffic, and be updated per-us
 ## Phase 5 — package and enforcement flows
 
 - [x] Package tiers: e.g. WireGuard-only B-tier outbounds vs full inbound set with one premium location.
-- [x] Generate per-subscription client configs only for granted inbounds (WireGuard/AmneziaWG/OpenVPN).
+- [x] Generate per-subscription client configs only for package inbounds (WireGuard/AmneziaWG/OpenVPN).
 - [x] Enforce allowed outbound selection in the panel and on nodes.
 - [x] Quota exhaustion switches route marks to blackhole; no core restart.
-- [x] Per-package quota: catalog packages gate their own routes; a route stays open while any package granting it has remaining balance, and generic direct quota packages top up every route.
-- [x] Package grants: one activated package per subscription with its own id, quota instance, and subscription URL.
-- [x] Granting provisions WireGuard/AmneziaWG keypairs and addresses in the granted inbounds; revoking removes them when no grant remains.
+- [x] Per-package quotas: packages gate their own routes; a route stays open while any quota under a package allowing it has remaining balance, and account-level quotas top up every route.
+- [x] Packages: one issued template per subscription with its own id, materialized access, quota list, and subscription URL.
+- [x] Issuing provisions WireGuard/AmneziaWG keypairs and addresses in the package inbounds; revoking removes them when no package remains.
 - [x] Outbound location change updates only the affected route table/rule.
 - [x] Fail-closed behavior if policy application fails.
 - [x] Multi-user isolation tests covering quota, rotation, outbound switch, and core restart.
@@ -197,18 +196,18 @@ all enforcement paths fail closed.
 ## Phase 6 — panel surface
 
 - [x] Outbounds page.
-- [x] Packages/access page with inbound/outbound grant selection.
+- [x] User templates page with default inbound/outbound selection.
 - [x] Subscription route selector (allowed outbound locations).
 - [x] Inbound page shows core, users, route default, and outbound health.
 - [x] Node page shows executor generation, core health, and applied policy.
-- [x] Path-based deep links for outbounds/packages/routes (`/outbounds/<id>`, `/packages/<id>`).
+- [x] Path-based deep links for outbounds/user templates/routes (`/outbounds/<id>`, `/user_templates/<id>`).
 - [x] English/Persian strings and RTL coverage for every new page.
 
 ---
 
 ## Immediate next slice
 
-1. ~~Schema + actions for outbounds and subscription grants.~~
+1. ~~Schema + actions for outbounds and package access.~~
 2. ~~Protocol v8 `NodePolicy` types and master replay.~~
 3. ~~Node executor skeleton + `KernelRouter` with marks, tables, and blackhole.~~
 4. ~~WireGuard as the first core using source-IP marking.~~

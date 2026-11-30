@@ -16,7 +16,7 @@ if (subscription) {
   render(
     () => (
       <SubscriptionPage
-        grantId={decodeURIComponent(subscription[1])}
+        packageId={decodeURIComponent(subscription[1])}
         token={decodeURIComponent(subscription[2])}
       />
     ),

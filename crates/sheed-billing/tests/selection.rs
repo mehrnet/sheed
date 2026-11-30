@@ -1,13 +1,13 @@
 //! Selection order: explicit priority, earliest expiry, windows, validity,
 //! burn, device limits and roaming eligibility.
 
-use sheed_billing::{Amount, Package, Schedule, Subscription};
+use sheed_billing::{Amount, Quota, Schedule, Subscription};
 
 const H: u64 = 3600;
 const T0: u64 = 1_800_000_000; // 2027-01-15 08:00 UTC, 11:30 Iran
 
-fn quota(gb: u32, hours: u16, priority: u8) -> Package {
-    Package {
+fn quota(gb: u32, hours: u16, priority: u8) -> Quota {
+    Quota {
         amount: Amount::Quota { gb },
         schedule: None,
         duration_h: hours,
@@ -17,8 +17,8 @@ fn quota(gb: u32, hours: u16, priority: u8) -> Package {
     }
 }
 
-fn roaming(rate: u32, hours: u16, priority: u8) -> Package {
-    Package {
+fn roaming(rate: u32, hours: u16, priority: u8) -> Quota {
+    Quota {
         amount: Amount::Roaming { centi_per_gb: rate },
         schedule: None,
         duration_h: hours,
@@ -28,8 +28,8 @@ fn roaming(rate: u32, hours: u16, priority: u8) -> Package {
     }
 }
 
-fn nightly(priority: u8) -> Package {
-    Package {
+fn nightly(priority: u8) -> Quota {
+    Quota {
         amount: Amount::Quota { gb: 100 },
         schedule: Some(Schedule {
             tz_offset_15m: 14,
@@ -60,19 +60,19 @@ fn same_priority_queues_until_active_ends() {
     let long = s.activate(quota(100, 30 * 24, 5), T0).unwrap();
     let short = s.activate(quota(100, 10 * 24, 5), T0).unwrap();
     assert_eq!(s.active().unwrap().id(), long);
-    assert!(s.package(short).unwrap().queued());
+    assert!(s.quota(short).unwrap().queued());
     s.burn(long, T0).unwrap();
     assert_eq!(s.active().unwrap().id(), short);
-    assert!(s.package(short).unwrap().started());
+    assert!(s.quota(short).unwrap().started());
 }
 
 #[test]
-fn later_package_queues_until_active_ends() {
+fn later_quota_queues_until_active_ends() {
     let mut s = Subscription::new(1);
     let long = s.activate(quota(100, 30 * 24, 5), T0).unwrap();
     let short = s.activate(quota(100, 10, 5), T0 + H).unwrap();
     assert_eq!(s.active().unwrap().id(), long);
-    assert!(s.package(short).unwrap().queued());
+    assert!(s.quota(short).unwrap().queued());
     s.burn(long, T0 + H).unwrap();
     assert_eq!(s.active().unwrap().id(), short);
 }
@@ -88,7 +88,7 @@ fn equal_expiry_uses_activation_sequence() {
 }
 
 #[test]
-fn windowed_package_pauses_and_preempts_an_all_day_package() {
+fn windowed_quota_pauses_and_preempts_an_all_day_quota() {
     let mut s = Subscription::new(1);
     let windowed = s.activate(nightly(0), T0).unwrap(); // closed at 11:30 Iran
     let all_day = s.activate(quota(100, 720, 1), T0).unwrap();
@@ -106,7 +106,7 @@ fn windowed_package_pauses_and_preempts_an_all_day_package() {
 }
 
 #[test]
-fn validity_end_switches_to_next_package() {
+fn validity_end_switches_to_next_quota() {
     let mut s = Subscription::new(1);
     let short = s.activate(quota(10, 1, 0), T0).unwrap();
     let long = s.activate(quota(10, 10, 1), T0).unwrap();
@@ -117,7 +117,7 @@ fn validity_end_switches_to_next_package() {
 }
 
 #[test]
-fn device_limit_excludes_packages() {
+fn device_limit_excludes_quotas() {
     let mut s = Subscription::new(1);
     let mut p = quota(10, 10, 0);
     p.device_limit = 1;
@@ -161,7 +161,7 @@ fn roaming_pass_competes_by_priority() {
 }
 
 #[test]
-fn no_package_after_expiry() {
+fn no_quota_after_expiry() {
     let mut s = Subscription::new(1);
     s.activate(quota(10, 1, 0), T0).unwrap();
     s.advance(T0 + H, 0).unwrap();

@@ -363,7 +363,7 @@ function describe(actionId: string, body: Record<string, unknown>, result: unkno
       });
     case "subscriptions.activate_quota":
     case "subscriptions.activate_roaming":
-      return t("result.packageDetail", { id: String(data.package_id ?? "") });
+      return t("result.quotaDetail", { id: String(data.quota_id ?? "") });
     case "subscriptions.assign":
       return t("result.assignDetail", { node: shortId(data.node_id ?? body.node_id) });
     case "subscriptions.unassign":
@@ -372,9 +372,9 @@ function describe(actionId: string, body: Record<string, unknown>, result: unkno
       return t("result.devicesDetail", {
         count: String(data.devices ?? body.devices ?? ""),
       });
-    case "subscriptions.burn":
-      return t("result.burnDetail", {
-        id: String(data.package_id ?? body.package_id ?? ""),
+    case "subscriptions.burn_quota":
+      return t("result.quotaBurnDetail", {
+        id: String(data.quota_id ?? body.quota_id ?? ""),
       });
     case "nodes.provision":
       return t("result.nodeProvisionDetail", {
@@ -419,15 +419,15 @@ function summarize(actionId: string, body: Record<string, unknown>, result: unkn
       });
     case "subscriptions.activate_quota":
     case "subscriptions.activate_roaming":
-      return t("result.packageActivated", { id: String(data.package_id ?? "") });
+      return t("result.quotaActivated", { id: String(data.quota_id ?? "") });
     case "subscriptions.set_devices":
       return t("result.devicesSet", { count: String(data.devices ?? body.devices ?? "") });
     case "subscriptions.assign":
       return t("result.assigned", { node: shortId(data.node_id ?? body.node_id) });
     case "subscriptions.unassign":
       return t("result.unassigned", { node: shortId(data.node_id ?? body.node_id) });
-    case "subscriptions.burn":
-      return t("result.packageBurned", { id: String(data.package_id ?? body.package_id ?? "") });
+    case "subscriptions.burn_quota":
+      return t("result.quotaBurned", { id: String(data.quota_id ?? body.quota_id ?? "") });
     case "subscriptions.batch_credit":
     case "subscriptions.batch_debit":
     case "subscriptions.batch_activate_quota":
@@ -480,13 +480,13 @@ function automaticUndo(
       };
     case "subscriptions.activate_quota":
     case "subscriptions.activate_roaming": {
-      const packageId = data.package_id;
-      if (typeof packageId !== "number") return null;
+      const quotaId = data.quota_id;
+      if (typeof quotaId !== "number") return null;
       return {
         run: async () => {
-          await runAction("subscriptions.void_package", {
+          await runAction("subscriptions.void_quota", {
             subscription_id: subscriptionId,
-            package_id: packageId,
+            quota_id: quotaId,
           });
         },
       };

@@ -1,6 +1,6 @@
-//! The self-describing package carried in a voucher's 16-byte `order_opts`.
+//! The self-describing quota carried in a voucher's 16-byte `order_opts`.
 //!
-//! There is no master-side product catalog: the token *is* the package. The
+//! There is no master-side product catalog: the token *is* the quota. The
 //! minter chooses the terms, including priority. The master only validates
 //! ranges and enforces them.
 
@@ -13,7 +13,7 @@ pub const CONTRACT_ID: u8 = 1;
 pub const ORDER_OPTS_LEN: usize = 16;
 /// 1 GiB, as used by the quota field.
 pub const GB: u64 = 1 << 30;
-/// The longest package validity: one year.
+/// The longest quota validity: one year.
 pub const MAX_DURATION_HOURS: u16 = 8760;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -25,7 +25,7 @@ pub enum Amount {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Package {
+pub struct Quota {
     pub amount: Amount,
     /// `None` means 24/7; `Some` restricts consumption to the window.
     pub schedule: Option<Schedule>,
@@ -35,11 +35,11 @@ pub struct Package {
     pub device_limit: u8,
     /// 0 = highest priority. Set by the minter.
     pub priority: u8,
-    /// Whether the user may burn the package before its natural end.
+    /// Whether the user may burn the quota before its natural end.
     pub burnable: bool,
 }
 
-impl Package {
+impl Quota {
     pub fn validate(&self) -> Result<(), BillingError> {
         if self.duration_h == 0 || self.duration_h > MAX_DURATION_HOURS {
             return Err(BillingError::InvalidOrderOpts("duration out of range"));
@@ -139,7 +139,7 @@ impl Package {
         };
         let duration_h = u16::from_be_bytes([bytes[6], bytes[7]]);
         let amount = u32::from_be_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
-        let package = Package {
+        let quota = Quota {
             amount: match kind {
                 0 => Amount::Quota { gb: amount },
                 1 => Amount::Roaming {
@@ -153,8 +153,8 @@ impl Package {
             priority: bytes[12],
             burnable,
         };
-        package.validate()?;
-        Ok(package)
+        quota.validate()?;
+        Ok(quota)
     }
 }
 
@@ -162,8 +162,8 @@ impl Package {
 mod tests {
     use super::*;
 
-    fn nightly() -> Package {
-        Package {
+    fn nightly() -> Quota {
+        Quota {
             amount: Amount::Quota { gb: 100 },
             schedule: Some(Schedule {
                 tz_offset_15m: 14,
@@ -188,12 +188,12 @@ mod tests {
                 0x00, 0x00
             ]
         );
-        assert_eq!(Package::decode(1, &enc).unwrap(), nightly());
+        assert_eq!(Quota::decode(1, &enc).unwrap(), nightly());
     }
 
     #[test]
     fn all_day_golden_encoding() {
-        let p = Package {
+        let p = Quota {
             amount: Amount::Quota { gb: 100 },
             schedule: None,
             duration_h: 720,
@@ -209,12 +209,12 @@ mod tests {
                 0x00, 0x00
             ]
         );
-        assert_eq!(Package::decode(1, &enc).unwrap(), p);
+        assert_eq!(Quota::decode(1, &enc).unwrap(), p);
     }
 
     #[test]
     fn roaming_golden_encoding() {
-        let p = Package {
+        let p = Quota {
             amount: Amount::Roaming { centi_per_gb: 500 },
             schedule: Some(Schedule {
                 tz_offset_15m: 14,
@@ -235,22 +235,22 @@ mod tests {
                 0x00, 0x00
             ]
         );
-        assert_eq!(Package::decode(1, &enc).unwrap(), p);
+        assert_eq!(Quota::decode(1, &enc).unwrap(), p);
     }
 
     #[test]
     fn rejects_reserved_bits_and_bytes() {
         let mut enc = nightly().encode().unwrap();
         enc[0] |= 0x08;
-        assert!(Package::decode(1, &enc).is_err());
+        assert!(Quota::decode(1, &enc).is_err());
         let mut enc = nightly().encode().unwrap();
         enc[15] = 1;
-        assert!(Package::decode(1, &enc).is_err());
+        assert!(Quota::decode(1, &enc).is_err());
     }
 
     #[test]
     fn rejects_non_canonical_schedule_bytes() {
-        let mut enc = Package {
+        let mut enc = Quota {
             amount: Amount::Quota { gb: 1 },
             schedule: None,
             duration_h: 1,
@@ -261,7 +261,7 @@ mod tests {
         .encode()
         .unwrap();
         enc[2] = 1;
-        assert!(Package::decode(1, &enc).is_err());
+        assert!(Quota::decode(1, &enc).is_err());
     }
 
     #[test]
@@ -288,7 +288,7 @@ mod tests {
     fn rejects_other_contract_versions() {
         let enc = nightly().encode().unwrap();
         assert_eq!(
-            Package::decode(2, &enc),
+            Quota::decode(2, &enc),
             Err(BillingError::UnsupportedContract(2))
         );
     }

@@ -2,7 +2,7 @@
 //!
 //! The engine only computes a target rate from the *remaining* bytes; the node
 //! applies it to the kernel meter/rate limiter. Tiers are absolute byte
-//! thresholds in the active package's remaining space (for a roaming pass,
+//! thresholds in the active quota's remaining space (for a roaming pass,
 //! the balance converted to bytes at its rate).
 
 use crate::error::BillingError;

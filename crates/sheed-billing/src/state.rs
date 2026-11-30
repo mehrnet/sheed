@@ -1,6 +1,6 @@
-//! Subscription state: package selection, consumption and balance accounting.
+//! Subscription state: quota selection, consumption and balance accounting.
 //!
-//! The engine is deliberately event-driven. Bytes are charged to the package
+//! The engine is deliberately event-driven. Bytes are charged to the quota
 //! that was active at the previous event; the caller then calls
 //! [`Subscription::advance`] at a window/validity/priority/report boundary to
 //! settle the delta and re-select. There is no per-packet state and no
@@ -9,14 +9,14 @@
 use std::collections::BTreeSet;
 
 use crate::error::BillingError;
-use crate::package::{Amount, GB, Package};
-use crate::snapshot::{PackageSnapshot, SNAPSHOT_VERSION, SubscriptionSnapshot};
+use crate::quota::{Amount, GB, Quota};
+use crate::snapshot::{QuotaSnapshot, SNAPSHOT_VERSION, SubscriptionSnapshot};
 
-/// One activated package.
+/// One activated quota.
 #[derive(Debug, Clone)]
-pub struct PackageState {
+pub struct QuotaState {
     id: u64,
-    terms: Package,
+    terms: Quota,
     activated_at: u64,
     expires_at: u64,
     activation_seq: u64,
@@ -26,14 +26,14 @@ pub struct PackageState {
     exhausted: bool,
 }
 
-impl PackageState {
-    fn new(id: u64, terms: Package, seq: u64) -> Result<Self, BillingError> {
+impl QuotaState {
+    fn new(id: u64, terms: Quota, seq: u64) -> Result<Self, BillingError> {
         terms.validate()?;
         let remaining_bytes = terms.quota_bytes().unwrap_or(0);
-        Ok(PackageState {
+        Ok(QuotaState {
             id,
             terms,
-            // Queued packages have no validity clock until they are selected.
+            // Queued quotas have no validity clock until they are selected.
             activated_at: 0,
             expires_at: u64::MAX,
             activation_seq: seq,
@@ -44,7 +44,7 @@ impl PackageState {
         })
     }
 
-    /// Whether this package is still waiting for its first activation.
+    /// Whether this quota is still waiting for its first activation.
     pub fn queued(&self) -> bool {
         self.expires_at == u64::MAX
     }
@@ -53,7 +53,7 @@ impl PackageState {
         !self.queued()
     }
 
-    /// Start the validity clock. No-op for a package that already started.
+    /// Start the validity clock. No-op for a quota that already started.
     fn start(&mut self, now: u64) {
         if !self.queued() {
             return;
@@ -67,7 +67,7 @@ impl PackageState {
         self.id
     }
 
-    pub fn terms(&self) -> &Package {
+    pub fn terms(&self) -> &Quota {
         &self.terms
     }
 
@@ -103,8 +103,8 @@ impl PackageState {
         self.burned = true;
     }
 
-    fn snapshot(&self) -> PackageSnapshot {
-        PackageSnapshot {
+    fn snapshot(&self) -> QuotaSnapshot {
+        QuotaSnapshot {
             id: self.id,
             terms: self.terms.clone(),
             activated_at: self.activated_at,
@@ -117,7 +117,7 @@ impl PackageState {
         }
     }
 
-    /// Whether this package can be the selected charge at `now`.
+    /// Whether this quota can be the selected charge at `now`.
     pub fn is_eligible(&self, now: u64, balance_centi: u64, active_devices: u32) -> bool {
         if self.burned || self.exhausted {
             return false;
@@ -142,14 +142,14 @@ impl PackageState {
         }
     }
 
-    /// Next time the selection *could* change because of this package.
+    /// Next time the selection *could* change because of this quota.
     pub fn next_event(&self, now: u64) -> Option<u64> {
         if self.burned || self.exhausted {
             return None;
         }
         if self.queued() {
             // No validity clock yet. A schedule can still change whether the
-            // package is eligible to start.
+            // quota is eligible to start.
             return self
                 .terms
                 .schedule
@@ -172,30 +172,30 @@ impl PackageState {
     }
 }
 
-/// A package charge, aggregated per package.
+/// A quota charge, aggregated per quota.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChargeEntry {
-    pub package_id: u64,
+    pub quota_id: u64,
     pub bytes: u64,
-    /// Balance units (centi-units) consumed. Zero for quota packages.
+    /// Balance units (centi-units) consumed. Zero for quota quotas.
     pub centi: u64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ChargeReport {
     pub entries: Vec<ChargeEntry>,
-    /// Bytes that could not be charged because no package was eligible.
+    /// Bytes that could not be charged because no quota was eligible.
     pub unconsumed: u64,
 }
 
 impl ChargeReport {
-    fn add(&mut self, package_id: u64, bytes: u64, centi: u64) {
-        if let Some(e) = self.entries.iter_mut().find(|e| e.package_id == package_id) {
+    fn add(&mut self, quota_id: u64, bytes: u64, centi: u64) {
+        if let Some(e) = self.entries.iter_mut().find(|e| e.quota_id == quota_id) {
             e.bytes += bytes;
             e.centi += centi;
         } else {
             self.entries.push(ChargeEntry {
-                package_id,
+                quota_id,
                 bytes,
                 centi,
             });
@@ -215,17 +215,17 @@ impl ChargeReport {
     }
 }
 
-/// One subscription: packages, the shared roaming balance, and the selected
-/// package. The subscription ID is assigned by the master.
+/// One subscription: quotas, the shared roaming balance, and the selected
+/// quota. The subscription ID is assigned by the master.
 #[derive(Debug, Clone)]
 pub struct Subscription {
     id: u64,
-    packages: Vec<PackageState>,
+    quotas: Vec<QuotaState>,
     balance_centi: u64,
     active: Option<usize>,
     last_event_at: u64,
     active_devices: u32,
-    next_package_id: u64,
+    next_quota_id: u64,
     next_activation_seq: u64,
 }
 
@@ -233,12 +233,12 @@ impl Subscription {
     pub fn new(id: u64) -> Self {
         Self {
             id,
-            packages: Vec::new(),
+            quotas: Vec::new(),
             balance_centi: 0,
             active: None,
             last_event_at: 0,
             active_devices: 0,
-            next_package_id: 0,
+            next_quota_id: 0,
             next_activation_seq: 0,
         }
     }
@@ -257,37 +257,37 @@ impl Subscription {
         self.balance_centi
     }
 
-    pub fn packages(&self) -> &[PackageState] {
-        &self.packages
+    pub fn quotas(&self) -> &[QuotaState] {
+        &self.quotas
     }
 
-    pub fn package(&self, id: u64) -> Option<&PackageState> {
-        self.packages.iter().find(|p| p.id == id)
+    pub fn quota(&self, id: u64) -> Option<&QuotaState> {
+        self.quotas.iter().find(|p| p.id == id)
     }
 
-    pub fn active(&self) -> Option<&PackageState> {
-        self.active.and_then(|i| self.packages.get(i))
+    pub fn active(&self) -> Option<&QuotaState> {
+        self.active.and_then(|i| self.quotas.get(i))
     }
 
     pub fn active_devices(&self) -> u32 {
         self.active_devices
     }
 
-    /// Add an already-paid package at `now`. Validity starts now.
+    /// Add an already-paid quota at `now`. Validity starts now.
     ///
     /// Ordering contract: settle any bytes up to `now` *before* calling this
     /// (see [`Subscription::advance`]); activation must not retroactively
-    /// charge bytes to the new package.
-    pub fn activate(&mut self, terms: Package, now: u64) -> Result<u64, BillingError> {
+    /// charge bytes to the new quota.
+    pub fn activate(&mut self, terms: Quota, now: u64) -> Result<u64, BillingError> {
         if now < self.last_event_at {
             return Err(BillingError::ClockWentBackwards);
         }
-        // Validate before touching counters or the package list: a rejected
-        // package must not consume an id/activation sequence.
+        // Validate before touching counters or the quota list: a rejected
+        // quota must not consume an id/activation sequence.
         terms.validate()?;
-        let id = self.next_package_id;
-        self.next_package_id = self
-            .next_package_id
+        let id = self.next_quota_id;
+        self.next_quota_id = self
+            .next_quota_id
             .checked_add(1)
             .ok_or(BillingError::Overflow)?;
         let seq = self.next_activation_seq;
@@ -295,21 +295,21 @@ impl Subscription {
             .next_activation_seq
             .checked_add(1)
             .ok_or(BillingError::Overflow)?;
-        let state = PackageState::new(id, terms, seq)?;
-        self.packages.push(state);
+        let state = QuotaState::new(id, terms, seq)?;
+        self.quotas.push(state);
         self.on_event(now)?;
         Ok(id)
     }
 
-    /// Burn a package. Remaining quota/budget is forfeited.
+    /// Burn a quota. Remaining quota/budget is forfeited.
     ///
-    /// A package whose minter did not set the `burnable` flag cannot be
+    /// A quota whose minter did not set the `burnable` flag cannot be
     /// burned. Settle bytes up to `now` before calling this.
     pub fn burn(&mut self, id: u64, now: u64) -> Result<bool, BillingError> {
         if now < self.last_event_at {
             return Err(BillingError::ClockWentBackwards);
         }
-        let Some(p) = self.packages.iter_mut().find(|p| p.id == id) else {
+        let Some(p) = self.quotas.iter_mut().find(|p| p.id == id) else {
             return Ok(false);
         };
         if p.burned || p.exhausted {
@@ -323,16 +323,16 @@ impl Subscription {
         Ok(true)
     }
 
-    /// Void a package as an operator compensation.
+    /// Void a quota as an operator compensation.
     ///
     /// Unlike [`burn`], this bypasses the `burnable` flag: an operator may
-    /// revoke a package that was activated by mistake. The package is marked
+    /// revoke a quota that was activated by mistake. The quota is marked
     /// burned so it stops being eligible and the removal stays auditable.
-    pub fn void_package(&mut self, id: u64, now: u64) -> Result<bool, BillingError> {
+    pub fn void_quota(&mut self, id: u64, now: u64) -> Result<bool, BillingError> {
         if now < self.last_event_at {
             return Err(BillingError::ClockWentBackwards);
         }
-        let Some(p) = self.packages.iter_mut().find(|p| p.id == id) else {
+        let Some(p) = self.quotas.iter_mut().find(|p| p.id == id) else {
             return Ok(false);
         };
         if p.burned || p.exhausted {
@@ -372,7 +372,7 @@ impl Subscription {
         self.on_event(now)
     }
 
-    /// Update the concurrent device count and re-evaluate package eligibility.
+    /// Update the concurrent device count and re-evaluate quota eligibility.
     pub fn set_active_devices(&mut self, devices: u32, now: u64) -> Result<(), BillingError> {
         if now < self.last_event_at {
             return Err(BillingError::ClockWentBackwards);
@@ -381,13 +381,13 @@ impl Subscription {
         self.on_event(now)
     }
 
-    /// Charge `bytes` to the currently selected package. This does **not**
+    /// Charge `bytes` to the currently selected quota. This does **not**
     /// advance time; call [`Subscription::advance`] at boundaries.
     pub fn charge(&mut self, mut bytes: u64) -> ChargeReport {
         let mut report = ChargeReport::default();
         while bytes > 0 {
             let Some(index) = self.active else { break };
-            let Some(p) = self.packages.get_mut(index) else {
+            let Some(p) = self.quotas.get_mut(index) else {
                 break;
             };
             match p.terms.amount {
@@ -424,7 +424,7 @@ impl Subscription {
             }
             let old = self.active;
             // Re-select at the interval start. If the selection does not
-            // change, no further package can make progress.
+            // change, no further quota can make progress.
             self.active = self.select_and_start(self.last_event_at);
             if self.active == old {
                 break;
@@ -432,9 +432,9 @@ impl Subscription {
         }
         report.unconsumed = bytes;
         // The loop exits on `bytes == 0` before re-selecting, which would
-        // leave `active` pointing at a package that was just exhausted.
+        // leave `active` pointing at a quota that was just exhausted.
         // Canonicalize the selection so `active()` is always either an
-        // eligible package or `None`.
+        // eligible quota or `None`.
         self.active = self.select_and_start(self.last_event_at);
         report
     }
@@ -450,7 +450,7 @@ impl Subscription {
         Ok(report)
     }
 
-    /// Recompute the active package. Does not charge anything.
+    /// Recompute the active quota. Does not charge anything.
     pub fn on_event(&mut self, now: u64) -> Result<(), BillingError> {
         if now < self.last_event_at {
             return Err(BillingError::ClockWentBackwards);
@@ -460,20 +460,20 @@ impl Subscription {
         Ok(())
     }
 
-    /// Select the next package and start its validity clock if it was queued.
+    /// Select the next quota and start its validity clock if it was queued.
     fn select_and_start(&mut self, now: u64) -> Option<usize> {
         let index = self.select(now)?;
-        if self.packages[index].queued() {
-            self.packages[index].start(now);
+        if self.quotas[index].queued() {
+            self.quotas[index].start(now);
         }
         Some(index)
     }
 
-    /// Highest-priority eligible package: `(priority, expires_at, activation_seq)`.
-    /// Queued packages have `expires_at = u64::MAX`, so a started package is
-    /// preferred; when only queued packages remain, the oldest one starts.
+    /// Highest-priority eligible quota: `(priority, expires_at, activation_seq)`.
+    /// Queued quotas have `expires_at = u64::MAX`, so a started quota is
+    /// preferred; when only queued quotas remain, the oldest one starts.
     pub fn select(&self, now: u64) -> Option<usize> {
-        self.packages
+        self.quotas
             .iter()
             .enumerate()
             .filter(|(_, p)| p.is_eligible(now, self.balance_centi, self.active_devices))
@@ -481,10 +481,10 @@ impl Subscription {
             .map(|(i, _)| i)
     }
 
-    /// Oldest eligible package by priority/activation sequence, ignoring
+    /// Oldest eligible quota by priority/activation sequence, ignoring
     /// expiry. Used to migrate v1 snapshots to the queued model.
     fn select_oldest(&self, now: u64) -> Option<usize> {
-        self.packages
+        self.quotas
             .iter()
             .enumerate()
             .filter(|(_, p)| p.is_eligible(now, self.balance_centi, self.active_devices))
@@ -492,18 +492,18 @@ impl Subscription {
             .map(|(i, _)| i)
     }
 
-    /// Bytes the active package can still buy (quota, or balance at the
+    /// Bytes the active quota can still buy (quota, or balance at the
     /// roaming rate). Used by the throttle and by lease planning.
-    /// Remaining bytes for one billing package id.
-    pub fn package_remaining_bytes(&self, package_id: u64) -> Option<u64> {
-        self.packages
+    /// Remaining bytes for one billing quota id.
+    pub fn quota_remaining_bytes(&self, quota_id: u64) -> Option<u64> {
+        self.quotas
             .iter()
-            .find(|package| package.id == package_id)
-            .map(|package| {
-                if package.burned || package.exhausted {
+            .find(|quota| quota.id == quota_id)
+            .map(|quota| {
+                if quota.burned || quota.exhausted {
                     0
                 } else {
-                    package.remaining_bytes
+                    quota.remaining_bytes
                 }
             })
     }
@@ -522,7 +522,7 @@ impl Subscription {
 
     /// Earliest time the selection could change due to time (window/validity).
     pub fn next_event(&self, now: u64) -> Option<u64> {
-        self.packages.iter().filter_map(|p| p.next_event(now)).min()
+        self.quotas.iter().filter_map(|p| p.next_event(now)).min()
     }
 
     pub fn last_event_at(&self) -> u64 {
@@ -537,9 +537,9 @@ impl Subscription {
             balance_centi: self.balance_centi,
             last_event_at: self.last_event_at,
             active_devices: self.active_devices,
-            next_package_id: self.next_package_id,
+            next_quota_id: self.next_quota_id,
             next_activation_seq: self.next_activation_seq,
-            packages: self.packages.iter().map(PackageState::snapshot).collect(),
+            quotas: self.quotas.iter().map(QuotaState::snapshot).collect(),
         }
     }
 
@@ -547,93 +547,90 @@ impl Subscription {
     ///
     /// Every invariant the engine relies on is checked here. Corrupt or
     /// tampered state is rejected rather than silently normalized, except for
-    /// the one canonical case of a quota package at zero that was persisted
+    /// the one canonical case of a quota quota at zero that was persisted
     /// without the `exhausted` bit.
     pub fn from_snapshot(snapshot: SubscriptionSnapshot) -> Result<Self, BillingError> {
         if snapshot.version != 1 && snapshot.version != SNAPSHOT_VERSION {
             return Err(BillingError::UnsupportedSnapshotVersion(snapshot.version));
         }
 
-        let mut packages = Vec::with_capacity(snapshot.packages.len());
+        let mut quotas = Vec::with_capacity(snapshot.quotas.len());
         let mut ids = BTreeSet::new();
         let mut sequences = BTreeSet::new();
 
-        for package in snapshot.packages {
-            package.terms.validate()?;
-            if !ids.insert(package.id) {
-                return Err(BillingError::InvalidSnapshot("duplicate package id"));
+        for quota in snapshot.quotas {
+            quota.terms.validate()?;
+            if !ids.insert(quota.id) {
+                return Err(BillingError::InvalidSnapshot("duplicate quota id"));
             }
-            if !sequences.insert(package.activation_seq) {
+            if !sequences.insert(quota.activation_seq) {
                 return Err(BillingError::InvalidSnapshot(
                     "duplicate activation sequence",
                 ));
             }
-            let queued = package.activated_at == 0 || package.expires_at == u64::MAX;
+            let queued = quota.activated_at == 0 || quota.expires_at == u64::MAX;
             if queued {
-                if package.activated_at != 0 || package.expires_at != u64::MAX {
+                if quota.activated_at != 0 || quota.expires_at != u64::MAX {
                     return Err(BillingError::InvalidSnapshot(
-                        "incomplete queued package state",
+                        "incomplete queued quota state",
                     ));
                 }
             } else {
-                if package.activated_at > snapshot.last_event_at {
+                if quota.activated_at > snapshot.last_event_at {
                     return Err(BillingError::InvalidSnapshot(
-                        "package activated after the last event",
+                        "quota activated after the last event",
                     ));
                 }
-                let seconds = u64::from(package.terms.duration_h) * 3600;
-                let expected = package
+                let seconds = u64::from(quota.terms.duration_h) * 3600;
+                let expected = quota
                     .activated_at
                     .checked_add(seconds)
                     .ok_or(BillingError::Overflow)?;
-                if package.expires_at != expected {
+                if quota.expires_at != expected {
                     return Err(BillingError::InvalidSnapshot(
                         "expiry does not match activation plus duration",
                     ));
                 }
             }
-            if package.burned && package.exhausted {
+            if quota.burned && quota.exhausted {
                 return Err(BillingError::InvalidSnapshot(
-                    "package is both burned and exhausted",
+                    "quota is both burned and exhausted",
                 ));
             }
 
-            let (remaining_bytes, exhausted) = match package.terms.amount {
+            let (remaining_bytes, exhausted) = match quota.terms.amount {
                 Amount::Quota { .. } => {
-                    let quota = package
-                        .terms
-                        .quota_bytes()
-                        .expect("quota amount has a quota");
-                    if package.remaining_bytes > quota {
+                    let limit = quota.terms.quota_bytes().expect("quota amount has a quota");
+                    if quota.remaining_bytes > limit {
                         return Err(BillingError::InvalidSnapshot(
                             "remaining bytes exceed the quota",
                         ));
                     }
-                    if package.roam_remainder_num != 0 {
+                    if quota.roam_remainder_num != 0 {
                         return Err(BillingError::InvalidSnapshot(
-                            "quota package has a roaming remainder",
+                            "quota has a roaming remainder",
                         ));
                     }
-                    if package.exhausted && package.remaining_bytes > 0 {
+                    if quota.exhausted && quota.remaining_bytes > 0 {
                         return Err(BillingError::InvalidSnapshot(
-                            "exhausted package still has quota",
+                            "exhausted quota still has quota",
                         ));
                     }
                     (
-                        package.remaining_bytes,
-                        package.exhausted || package.remaining_bytes == 0,
+                        quota.remaining_bytes,
+                        quota.exhausted || quota.remaining_bytes == 0,
                     )
                 }
                 Amount::Roaming { .. } => {
-                    if package.remaining_bytes != 0 {
+                    if quota.remaining_bytes != 0 {
                         return Err(BillingError::InvalidSnapshot("roaming pass has a quota"));
                     }
-                    if package.roam_remainder_num >= GB {
+                    if quota.roam_remainder_num >= GB {
                         return Err(BillingError::InvalidSnapshot(
                             "roaming remainder is out of range",
                         ));
                     }
-                    if package.exhausted {
+                    if quota.exhausted {
                         return Err(BillingError::InvalidSnapshot(
                             "roaming pass cannot be exhausted",
                         ));
@@ -642,53 +639,53 @@ impl Subscription {
                 }
             };
 
-            packages.push(PackageState {
-                id: package.id,
-                terms: package.terms,
-                activated_at: package.activated_at,
-                expires_at: package.expires_at,
-                activation_seq: package.activation_seq,
+            quotas.push(QuotaState {
+                id: quota.id,
+                terms: quota.terms,
+                activated_at: quota.activated_at,
+                expires_at: quota.expires_at,
+                activation_seq: quota.activation_seq,
                 remaining_bytes,
-                roam_remainder_num: package.roam_remainder_num,
-                burned: package.burned,
+                roam_remainder_num: quota.roam_remainder_num,
+                burned: quota.burned,
                 exhausted,
             });
         }
 
-        if let Some(max_id) = packages.iter().map(|package| package.id).max()
-            && snapshot.next_package_id <= max_id
+        if let Some(max_id) = quotas.iter().map(|quota| quota.id).max()
+            && snapshot.next_quota_id <= max_id
         {
             return Err(BillingError::InvalidSnapshot(
-                "next_package_id is not ahead of existing packages",
+                "next_quota_id is not ahead of existing quotas",
             ));
         }
-        if let Some(max_seq) = packages.iter().map(|package| package.activation_seq).max()
+        if let Some(max_seq) = quotas.iter().map(|quota| quota.activation_seq).max()
             && snapshot.next_activation_seq <= max_seq
         {
             return Err(BillingError::InvalidSnapshot(
-                "next_activation_seq is not ahead of existing packages",
+                "next_activation_seq is not ahead of existing quotas",
             ));
         }
 
         let mut subscription = Subscription {
             id: snapshot.id,
-            packages,
+            quotas,
             balance_centi: snapshot.balance_centi,
             active: None,
             last_event_at: snapshot.last_event_at,
             active_devices: snapshot.active_devices,
-            next_package_id: snapshot.next_package_id,
+            next_quota_id: snapshot.next_quota_id,
             next_activation_seq: snapshot.next_activation_seq,
         };
         if snapshot.version == 1 {
-            // v1 started every package's clock at grant time. Keep the oldest
-            // eligible package active and queue the rest so their validity
+            // v1 started every quota's clock at activation time. Keep the oldest
+            // eligible quota active and queue the rest so their validity
             // starts only when they are actually selected.
             let active = subscription.select_oldest(subscription.last_event_at);
-            for (index, package) in subscription.packages.iter_mut().enumerate() {
+            for (index, quota) in subscription.quotas.iter_mut().enumerate() {
                 if Some(index) != active {
-                    package.activated_at = 0;
-                    package.expires_at = u64::MAX;
+                    quota.activated_at = 0;
+                    quota.expires_at = u64::MAX;
                 }
             }
         }
@@ -732,8 +729,8 @@ mod tests {
     const H: u64 = 3600;
     const T0: u64 = 1_800_000_000;
 
-    fn quota(gb: u32, hours: u16, priority: u8) -> Package {
-        Package {
+    fn quota(gb: u32, hours: u16, priority: u8) -> Quota {
+        Quota {
             amount: Amount::Quota { gb },
             schedule: None,
             duration_h: hours,
@@ -743,8 +740,8 @@ mod tests {
         }
     }
 
-    fn roaming(rate: u32, hours: u16, priority: u8) -> Package {
-        Package {
+    fn roaming(rate: u32, hours: u16, priority: u8) -> Quota {
+        Quota {
             amount: Amount::Roaming { centi_per_gb: rate },
             schedule: None,
             duration_h: hours,
@@ -779,15 +776,15 @@ mod tests {
     }
 
     #[test]
-    fn quota_spills_to_next_package() {
+    fn quota_spills_to_next_quota() {
         let mut s = Subscription::new(1);
         let a = s.activate(quota(1, 10, 0), T0).unwrap();
         let b = s.activate(quota(1, 20, 1), T0).unwrap();
         let r = s.charge(GB + 10);
         assert_eq!(r.unconsumed, 0);
         assert_eq!(r.total_bytes(), GB + 10);
-        assert_eq!(s.package(a).unwrap().remaining_bytes(), 0);
-        assert_eq!(s.package(b).unwrap().remaining_bytes(), GB - 10);
+        assert_eq!(s.quota(a).unwrap().remaining_bytes(), 0);
+        assert_eq!(s.quota(b).unwrap().remaining_bytes(), GB - 10);
         assert_eq!(s.active().unwrap().id(), b);
     }
 
@@ -813,9 +810,9 @@ mod tests {
         assert_eq!(r.unconsumed, 0);
         assert_eq!(r.total_bytes(), 3 * GB);
         assert_eq!(s.balance_centi(), 0);
-        assert_eq!(s.package(pass).unwrap().remaining_bytes(), 0);
+        assert_eq!(s.quota(pass).unwrap().remaining_bytes(), 0);
         assert_eq!(
-            s.package(q).unwrap().remaining_bytes(),
+            s.quota(q).unwrap().remaining_bytes(),
             10 * GB - (3 * GB - pass_bytes)
         );
     }
@@ -830,7 +827,7 @@ mod tests {
             end_slot: 28,
         };
         let mut s = Subscription::new(1);
-        let p = Package {
+        let p = Quota {
             amount: Amount::Quota { gb: 10 },
             schedule: Some(sched),
             duration_h: 720,
@@ -852,9 +849,9 @@ mod tests {
     }
 
     #[test]
-    fn device_limit_excludes_package() {
+    fn device_limit_excludes_quota() {
         let mut s = Subscription::new(1);
-        let p = Package {
+        let p = Quota {
             amount: Amount::Quota { gb: 10 },
             schedule: None,
             duration_h: 10,
@@ -886,7 +883,7 @@ mod tests {
             end_slot: 28,
         };
         let mut s = Subscription::new(1);
-        let p = Package {
+        let p = Quota {
             amount: Amount::Quota { gb: 10 },
             schedule: Some(sched),
             duration_h: 1,
@@ -903,30 +900,30 @@ mod tests {
     }
 
     #[test]
-    fn non_burnable_package_cannot_be_burned() {
+    fn non_burnable_quota_cannot_be_burned() {
         let mut s = Subscription::new(1);
         let mut p = quota(10, 10, 0);
         p.burnable = false;
         let id = s.activate(p, T0).unwrap();
         assert_eq!(s.burn(id, T0), Err(BillingError::NotBurnable));
         assert!(s.active().is_some());
-        assert!(!s.package(id).unwrap().burned());
+        assert!(!s.quota(id).unwrap().burned());
     }
 
     #[test]
-    fn operator_can_void_a_non_burnable_package() {
+    fn operator_can_void_a_non_burnable_quota() {
         let mut s = Subscription::new(1);
         let mut p = quota(10, 10, 0);
         p.burnable = false;
         let id = s.activate(p, T0).unwrap();
-        assert_eq!(s.void_package(id, T0), Ok(true));
-        assert!(s.package(id).unwrap().burned());
+        assert_eq!(s.void_quota(id, T0), Ok(true));
+        assert!(s.quota(id).unwrap().burned());
         assert!(s.active().is_none());
-        assert_eq!(s.void_package(id, T0), Ok(false));
+        assert_eq!(s.void_quota(id, T0), Ok(false));
     }
 
     #[test]
-    fn burning_an_unknown_package_is_a_no_op() {
+    fn burning_an_unknown_quota_is_a_no_op() {
         let mut s = Subscription::new(1);
         s.activate(quota(10, 10, 0), T0).unwrap();
         assert_eq!(s.burn(999, T0), Ok(false));
@@ -938,15 +935,15 @@ mod tests {
         let mut bad = quota(10, 10, 0);
         bad.duration_h = 0;
         assert!(s.activate(bad, T0).is_err());
-        assert_eq!(s.packages().len(), 0);
+        assert_eq!(s.quotas().len(), 0);
 
         let id = s.activate(quota(10, 10, 0), T0).unwrap();
         assert_eq!(id, 0);
-        assert_eq!(s.package(id).unwrap().activation_seq(), 0);
+        assert_eq!(s.quota(id).unwrap().activation_seq(), 0);
     }
 
     #[test]
-    fn spills_across_more_than_sixty_four_packages() {
+    fn spills_across_more_than_sixty_four_quotas() {
         let mut s = Subscription::new(1);
         for priority in 0..100u8 {
             s.activate(quota(1, 720, priority), T0).unwrap();
@@ -955,7 +952,7 @@ mod tests {
         assert_eq!(report.unconsumed, 0);
         assert_eq!(report.total_bytes(), 100 * GB);
         assert_eq!(report.entries.len(), 100);
-        assert!(s.packages().iter().all(|p| p.remaining_bytes() == 0));
+        assert!(s.quotas().iter().all(|p| p.remaining_bytes() == 0));
         assert!(s.active().is_none());
     }
 
@@ -981,22 +978,22 @@ mod tests {
     fn clock_errors_do_not_mutate_state() {
         let mut s = Subscription::new(1);
         let id = s.activate(quota(10, 10, 0), T0).unwrap();
-        let before = s.package(id).unwrap().remaining_bytes();
+        let before = s.quota(id).unwrap().remaining_bytes();
 
         assert_eq!(s.advance(T0 - 1, GB), Err(BillingError::ClockWentBackwards));
-        assert_eq!(s.package(id).unwrap().remaining_bytes(), before);
+        assert_eq!(s.quota(id).unwrap().remaining_bytes(), before);
 
         assert_eq!(
             s.activate(quota(10, 10, 1), T0 - 1),
             Err(BillingError::ClockWentBackwards)
         );
-        assert_eq!(s.packages().len(), 1);
+        assert_eq!(s.quotas().len(), 1);
 
         assert_eq!(s.credit(100, T0 - 1), Err(BillingError::ClockWentBackwards));
         assert_eq!(s.balance_centi(), 0);
 
         assert_eq!(s.burn(id, T0 - 1), Err(BillingError::ClockWentBackwards));
-        assert!(!s.package(id).unwrap().burned());
+        assert!(!s.quota(id).unwrap().burned());
 
         assert_eq!(
             s.set_active_devices(5, T0 - 1),

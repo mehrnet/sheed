@@ -6,7 +6,7 @@ import type {
   InboundSummary,
   Manifest,
   OutboundSummary,
-  PackageSummary,
+  UserTemplateSummary,
 } from "../types";
 import { Icon } from "../components/Icon";
 import { Menu } from "../components/Menu";
@@ -18,18 +18,18 @@ import { dateTime, num, t, tOr } from "../i18n";
 import { showToast } from "../toast";
 import { isTopModal, modalDepth, newModalId, registerModal } from "../modalStack";
 
-export function Packages(props: { manifest: Manifest; refresh: number; focus?: string }) {
-  const [packages, setPackages] = createSignal<PackageSummary[]>([]);
+export function UserTemplates(props: { manifest: Manifest; refresh: number; focus?: string }) {
+  const [packages, setPackages] = createSignal<UserTemplateSummary[]>([]);
   const [loading, setLoading] = createSignal(true);
   const [error, setError] = createSignal<string | null>(null);
   const [selectedAction, setSelectedAction] = createSignal<ActionSpec | null>(null);
   const [initial, setInitial] = createSignal<Record<string, unknown> | undefined>();
   const [editing, setEditing] = createSignal<string | null>(null);
-  const [granting, setGranting] = createSignal<PackageSummary | null>(null);
+  const [accessTarget, setAccessTarget] = createSignal<UserTemplateSummary | null>(null);
 
-  const importAction = () => props.manifest.actions.find((action) => action.id === "packages.import");
-  const accessAction = () => props.manifest.actions.find((action) => action.id === "packages.set_access");
-  const deleteAction = () => props.manifest.actions.find((action) => action.id === "packages.delete");
+  const importAction = () => props.manifest.actions.find((action) => action.id === "user_templates.import");
+  const accessAction = () => props.manifest.actions.find((action) => action.id === "user_templates.set_access");
+  const deleteAction = () => props.manifest.actions.find((action) => action.id === "user_templates.delete");
 
   let inFlight = false;
 
@@ -40,10 +40,10 @@ export function Packages(props: { manifest: Manifest; refresh: number; focus?: s
     if (showSkeleton) setLoading(true);
     setError(null);
     try {
-      const response = await runAction<{ packages: PackageSummary[] }>("packages.list", {});
+      const response = await runAction<{ templates: UserTemplateSummary[] }>("user_templates.list", {});
       setPackages((current) => {
-        const byId = new Map(current.map((pkg) => [pkg.package_id, pkg]));
-        return response.packages.map((pkg) => byId.get(pkg.package_id) ?? pkg);
+        const byId = new Map(current.map((pkg) => [pkg.template_id, pkg]));
+        return response.templates.map((pkg) => byId.get(pkg.template_id) ?? pkg);
       });
     } catch (cause) {
       setError(errorMessage(cause));
@@ -67,7 +67,7 @@ export function Packages(props: { manifest: Manifest; refresh: number; focus?: s
   createEffect(() => {
     const id = props.focus;
     if (!id || selectedAction()) return;
-    const match = packages().find((item) => item.package_id === id);
+    const match = packages().find((item) => item.template_id === id);
     if (match) void editPackage(match);
   });
 
@@ -81,17 +81,17 @@ export function Packages(props: { manifest: Manifest; refresh: number; focus?: s
     if (action) openAction(action);
   }
 
-  async function editPackage(pkg: PackageSummary) {
+  async function editPackage(pkg: UserTemplateSummary) {
     const action = importAction();
     if (!action) return;
-    setEditing(pkg.package_id);
+    setEditing(pkg.template_id);
     setError(null);
     try {
-      const detail = await runAction<PackageSummary>("packages.get", {
-        package_id: pkg.package_id,
+      const detail = await runAction<UserTemplateSummary>("user_templates.get", {
+        template_id: pkg.template_id,
       });
       openAction(action, {
-        package_id: detail.package_id,
+        template_id: detail.template_id,
         name: detail.name,
         description: detail.description,
         quota_gb: detail.quota_gb,
@@ -109,9 +109,9 @@ export function Packages(props: { manifest: Manifest; refresh: number; focus?: s
     }
   }
 
-  function removePackage(pkg: PackageSummary) {
+  function removePackage(pkg: UserTemplateSummary) {
     const action = deleteAction();
-    if (action) openAction(action, { package_id: pkg.package_id });
+    if (action) openAction(action, { template_id: pkg.template_id });
   }
 
   return (
@@ -180,7 +180,7 @@ export function Packages(props: { manifest: Manifest; refresh: number; focus?: s
                         <td class="sticky-identity">
                           <div class="user-cell-copy">
                             <span class="strong">{pkg.name}</span>
-                            <span class="user-cell-name mono">{pkg.package_id}</span>
+                            <span class="user-cell-name mono">{pkg.template_id}</span>
                             <Show when={pkg.description}>
                               <span class="subtle small">{pkg.description}</span>
                             </Show>
@@ -239,12 +239,12 @@ export function Packages(props: { manifest: Manifest; refresh: number; focus?: s
                               <button
                                 class="icon-button"
                                 onClick={() => void editPackage(pkg)}
-                                disabled={editing() === pkg.package_id}
+                                disabled={editing() === pkg.template_id}
                                 title={t("catalog.edit")}
                                 aria-label={t("catalog.edit")}
                               >
                                 <Show
-                                  when={editing() === pkg.package_id}
+                                  when={editing() === pkg.template_id}
                                   fallback={<Icon name="code" size={16} />}
                                 >
                                   <span class="spinner" />
@@ -254,9 +254,9 @@ export function Packages(props: { manifest: Manifest; refresh: number; focus?: s
                             <Show when={accessAction()}>
                               <button
                                 class="icon-button"
-                                onClick={() => setGranting(pkg)}
-                                title={t("catalog.grants")}
-                                aria-label={t("catalog.grants")}
+                                onClick={() => setAccessTarget(pkg)}
+                                title={t("catalog.setAccess")}
+                                aria-label={t("catalog.setAccess")}
                               >
                                 <Icon name="shield" size={17} />
                               </button>
@@ -290,18 +290,18 @@ export function Packages(props: { manifest: Manifest; refresh: number; focus?: s
             initial={initial()}
             onClose={() => {
               setSelectedAction(null);
-              if (props.focus) navigate("/packages", true);
+              if (props.focus) navigate("/user_templates", true);
             }}
             onExecuted={() => void load()}
           />
         )}
       </Show>
 
-      <Show when={granting()}>
+      <Show when={accessTarget()}>
         {(pkg) => (
-          <GrantModal
+          <AccessModal
             pkg={pkg()}
-            onClose={() => setGranting(null)}
+            onClose={() => setAccessTarget(null)}
             onSaved={() => void load()}
           />
         )}
@@ -311,15 +311,15 @@ export function Packages(props: { manifest: Manifest; refresh: number; focus?: s
 }
 
 /**
- * Picks the inbounds and outbounds a pkg grants. Uses `packages.set_access`
+ * Picks the inbounds and outbounds a template allows. Uses `user_templates.set_access`
  * so the panel stays the single source of truth.
  */
-function GrantModal(props: {
-  pkg: PackageSummary;
+function AccessModal(props: {
+  pkg: UserTemplateSummary;
   onClose: () => void;
   onSaved: () => void;
 }) {
-  const id = newModalId("grants");
+  const id = newModalId("access");
   const [inbounds, setInbounds] = createSignal<InboundSummary[]>([]);
   const [outbounds, setOutbounds] = createSignal<OutboundSummary[]>([]);
   const [selectedInbounds, setSelectedInbounds] = createSignal<string[]>([
@@ -366,12 +366,12 @@ function GrantModal(props: {
     setSaving(true);
     setError(null);
     try {
-      await runAction("packages.set_access", {
-        package_id: props.pkg.package_id,
+      await runAction("user_templates.set_access", {
+        template_id: props.pkg.template_id,
         inbound_ids: selectedInbounds(),
         outbound_ids: selectedOutbounds(),
       });
-      showToast(t("catalog.grantsSaved"), { duration: 3_000 });
+      showToast(t("catalog.accessSaved"), { duration: 3_000 });
       props.onSaved();
       props.onClose();
     } catch (cause) {
@@ -392,8 +392,8 @@ function GrantModal(props: {
         <header class="modal-bar">
           <span class="modal-bar-icon"><Icon name="shield" size={22} /></span>
           <div class="modal-bar-copy">
-            <h2>{t("catalog.grantsTitle", { name: props.pkg.name })}</h2>
-            <p>{t("catalog.grantsHint")}</p>
+            <h2>{t("catalog.accessTitle", { name: props.pkg.name })}</h2>
+            <p>{t("catalog.accessHint")}</p>
           </div>
           <div class="modal-bar-actions">
             <button
@@ -476,7 +476,7 @@ function GrantModal(props: {
               </section>
             </div>
           }>
-            <Loading label={t("catalog.loadingGrants")} rows={3} />
+            <Loading label={t("catalog.loadingAccess")} rows={3} />
           </Show>
         </div>
       </div>

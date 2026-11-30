@@ -1,6 +1,6 @@
 //! Property tests for the token envelope.
 //!
-//! These are deliberately independent of the billing package semantics: `muv`
+//! These are deliberately independent of the billing quota semantics: `muv`
 //! treats `order_opts` as opaque bytes.
 
 use muv::{

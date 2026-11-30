@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use sheed_billing::{
-    Amount, BillingError, GB, InMemoryRedemptionStore, Package, ProviderOrder, Subscription, claim,
+    Amount, BillingError, GB, InMemoryRedemptionStore, ProviderOrder, Quota, Subscription, claim,
 };
 
 const HOUR: u64 = 3600;
@@ -116,7 +116,7 @@ impl Master {
             .entry(subscription_id)
             .or_insert_with(|| Subscription::new(subscription_id));
         account.advance(now, 0)?;
-        account.activate(claimed.package, now)?;
+        account.activate(claimed.quota, now)?;
         Ok(if bootstrap {
             Outcome::Bootstrapped(subscription_id)
         } else {
@@ -125,8 +125,8 @@ impl Master {
     }
 }
 
-fn quota(gb: u32, hours: u16, priority: u8) -> Package {
-    Package {
+fn quota(gb: u32, hours: u16, priority: u8) -> Quota {
+    Quota {
         amount: Amount::Quota { gb },
         schedule: None,
         duration_h: hours,
@@ -136,8 +136,8 @@ fn quota(gb: u32, hours: u16, priority: u8) -> Package {
     }
 }
 
-fn roaming(rate: u32, hours: u16, priority: u8) -> Package {
-    Package {
+fn roaming(rate: u32, hours: u16, priority: u8) -> Quota {
+    Quota {
         amount: Amount::Roaming { centi_per_gb: rate },
         schedule: None,
         duration_h: hours,
@@ -169,7 +169,7 @@ fn issue_token(
     muv::issue(key, &payload).unwrap()
 }
 
-fn token(key: &muv::MasterKey, now: u64, provider: u16, order: u32, pkg: &Package) -> String {
+fn token(key: &muv::MasterKey, now: u64, provider: u16, order: u32, pkg: &Quota) -> String {
     issue_token(key, now, 24, provider, order, 1, pkg.encode().unwrap())
 }
 
@@ -188,7 +188,7 @@ fn bootstrap_then_top_up() {
         master.redeem(&first, Target::Bootstrap, t).unwrap(),
         Outcome::Bootstrapped(0)
     );
-    assert_eq!(master.account(0).unwrap().packages().len(), 1);
+    assert_eq!(master.account(0).unwrap().quotas().len(), 1);
     assert_eq!(
         master
             .account(0)
@@ -205,8 +205,8 @@ fn bootstrap_then_top_up() {
         master.redeem(&second, Target::TopUp(0), t).unwrap(),
         Outcome::ToppedUp(0)
     );
-    assert_eq!(master.account(0).unwrap().packages().len(), 2);
-    // The higher-priority package is consumed first.
+    assert_eq!(master.account(0).unwrap().quotas().len(), 2);
+    // The higher-priority quota is consumed first.
     assert_eq!(
         master
             .account(0)
@@ -218,7 +218,7 @@ fn bootstrap_then_top_up() {
         0
     );
 
-    // Draining the first package exposes the second one.
+    // Draining the first quota exposes the second one.
     let account = master.accounts.get_mut(&0).unwrap();
     let report = account.charge(10 * GB);
     assert_eq!(report.total_bytes(), 10 * GB);
@@ -243,7 +243,7 @@ fn same_token_is_redeemed_once() {
         Outcome::Bootstrapped(1)
     );
 
-    // Bootstrap retry: same account, no duplicate package.
+    // Bootstrap retry: same account, no duplicate quota.
     assert_eq!(
         master.redeem(&a, Target::Bootstrap, t).unwrap(),
         Outcome::AlreadyRedeemed(0)
@@ -253,14 +253,14 @@ fn same_token_is_redeemed_once() {
         master.redeem(&a, Target::TopUp(0), t).unwrap(),
         Outcome::AlreadyRedeemed(0)
     );
-    assert_eq!(master.account(0).unwrap().packages().len(), 1);
+    assert_eq!(master.account(0).unwrap().quotas().len(), 1);
 
     // Cross-account top-up is a double-spend attempt.
     assert_eq!(
         master.redeem(&a, Target::TopUp(1), t),
         Err(FlowError::Billing(BillingError::RedeemedElsewhere))
     );
-    assert_eq!(master.account(1).unwrap().packages().len(), 1);
+    assert_eq!(master.account(1).unwrap().quotas().len(), 1);
 }
 
 #[test]
@@ -277,7 +277,7 @@ fn a_different_token_cannot_claim_the_same_order() {
         Err(FlowError::Billing(BillingError::TokenMismatch))
     );
     assert_eq!(master.accounts.len(), 1);
-    assert_eq!(master.account(0).unwrap().packages().len(), 1);
+    assert_eq!(master.account(0).unwrap().quotas().len(), 1);
 }
 
 #[test]
@@ -348,7 +348,7 @@ fn expired_tampered_and_future_tokens_allocate_nothing() {
 }
 
 #[test]
-fn unsupported_contract_and_invalid_package_are_rejected() {
+fn unsupported_contract_and_invalid_quota_are_rejected() {
     let t = now();
     let mut master = Master::new();
     let key = master.key.clone();
@@ -439,7 +439,7 @@ fn roaming_top_up_drains_the_shared_balance_then_quota() {
     assert_eq!(report.total_centi(), 500);
     assert_eq!(account.balance_centi(), 500);
 
-    // A prepaid quota package tops up the same account and waits behind the
+    // A prepaid quota quota tops up the same account and waits behind the
     // roaming pass.
     let quota_token = token(&key, t, 0, 2, &quota(10, 720, 1));
     assert_eq!(
@@ -503,13 +503,13 @@ fn a_redeemed_token_replays_after_its_claim_window() {
     master.redeem(&other, Target::Bootstrap, t).unwrap();
 
     // The claim window (24h) is over, but the owner still gets an idempotent
-    // answer and no duplicate package.
+    // answer and no duplicate quota.
     let later = t + 25 * HOUR;
     assert_eq!(
         master.redeem(&voucher, Target::Bootstrap, later).unwrap(),
         Outcome::AlreadyRedeemed(0)
     );
-    assert_eq!(master.account(0).unwrap().packages().len(), 1);
+    assert_eq!(master.account(0).unwrap().quotas().len(), 1);
 
     // Another account cannot claim the spent token.
     assert_eq!(
@@ -519,7 +519,7 @@ fn a_redeemed_token_replays_after_its_claim_window() {
 }
 
 #[test]
-fn a_top_up_queues_until_the_active_package_ends() {
+fn a_top_up_queues_until_the_active_quota_ends() {
     let t = now();
     let mut master = Master::new();
     let key = master.key.clone();
@@ -527,20 +527,20 @@ fn a_top_up_queues_until_the_active_package_ends() {
     master.redeem(&base, Target::Bootstrap, t).unwrap();
 
     // A shorter top-up joins the queue; it does not preempt the active
-    // package and its validity clock does not start yet.
+    // quota and its validity clock does not start yet.
     let short = token(&key, t, 0, 2, &quota(1, 1, 5));
     master.redeem(&short, Target::TopUp(0), t + DAY).unwrap();
     let account = master.account(0).unwrap();
-    assert_eq!(account.packages().len(), 2);
+    assert_eq!(account.quotas().len(), 2);
     assert_eq!(account.active().unwrap().terms().duration_h, 720);
     assert!(
         account
-            .packages()
+            .quotas()
             .iter()
-            .any(|package| package.terms().duration_h == 1 && package.queued())
+            .any(|quota| quota.terms().duration_h == 1 && quota.queued())
     );
 
-    // Once the base package expires, the queued top-up starts its clock.
+    // Once the base quota expires, the queued top-up starts its clock.
     let account = master.accounts.get_mut(&0).unwrap();
     account.advance(t + 720 * HOUR, 0).unwrap();
     assert_eq!(account.active().unwrap().terms().duration_h, 1);

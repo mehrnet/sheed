@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use muv::MasterKey;
-use sheed_billing::{Amount, GB, Package};
+use sheed_billing::{Amount, GB, Quota};
 use sheed_control::{
     ConnectionId, Drain, DrainReason, Hello, MAX_FRAME_BYTES, MasterConfig, Message, NodeId,
     PROTOCOL_VERSION, Report, ReportEntry, Snapshot, read_message, write_message,
@@ -20,8 +20,8 @@ fn key() -> MasterKey {
     MasterKey::from_bytes(core::array::from_fn(|i| (i as u8).wrapping_mul(23)))
 }
 
-fn quota(gb: u32, hours: u16) -> Package {
-    Package {
+fn quota(gb: u32, hours: u16) -> Quota {
+    Quota {
         amount: Amount::Quota { gb },
         schedule: None,
         duration_h: hours,

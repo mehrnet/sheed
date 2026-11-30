@@ -340,16 +340,16 @@ pub struct OutboundInput {
 }
 
 #[derive(Debug, Clone)]
-pub struct PackageRecord {
-    pub id: String,
+pub struct UserTemplateRecord {
+    pub template_id: String,
     pub name: String,
     pub description: String,
     pub enabled: bool,
-    /// Data allowance in GiB; 0 means the package is access-only.
+    /// Default data allowance in GiB; 0 means access-only.
     pub quota_gb: u64,
-    /// Validity in hours; 0 means the package has no default duration.
+    /// Default validity in hours; 0 means no default duration.
     pub duration_h: u16,
-    /// Concurrent device limit; 0 means unlimited.
+    /// Default concurrent device limit; 0 means unlimited.
     pub device_limit: u8,
     pub burnable: bool,
     pub inbound_ids: Vec<String>,
@@ -359,8 +359,8 @@ pub struct PackageRecord {
 }
 
 #[derive(Debug, Clone)]
-pub struct PackageInput {
-    pub id: Option<String>,
+pub struct UserTemplateInput {
+    pub template_id: Option<String>,
     pub name: String,
     pub description: String,
     pub enabled: bool,
@@ -372,18 +372,29 @@ pub struct PackageInput {
     pub outbound_ids: Vec<String>,
 }
 
-/// One activated package on one subscription.
+/// One user template issued to one subscription, with its own access,
+/// public URL, and quotas.
 #[derive(Debug, Clone)]
-pub struct PackageGrant {
-    pub grant_id: String,
-    pub subscription_id: u64,
+pub struct PackageRecord {
     pub package_id: String,
-    /// Billing package instance holding this grant's quota.
-    pub billing_package_id: Option<u64>,
+    pub subscription_id: u64,
+    pub template_id: String,
+    /// Materialized display name from the user template at issue time.
+    pub name: String,
+    /// Materialized description from the user template at issue time.
+    pub description: String,
+    /// Materialized default quota terms from the user template.
+    pub quota_gb: u64,
+    pub duration_h: u16,
+    pub device_limit: u8,
+    pub burnable: bool,
     /// Bearer token for the public subscription URL.
     pub token: String,
     pub created_at: u64,
     pub revoked: bool,
+    pub inbound_ids: Vec<String>,
+    pub outbound_ids: Vec<String>,
+    pub quota_ids: Vec<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -401,11 +412,9 @@ pub struct NodeRoute {
     pub inbound_id: Option<String>,
     pub outbound_id: String,
     pub outbound_enabled: bool,
-    /// Earliest enabled catalog package that grants the outbound.
-    pub package_id: Option<String>,
-    /// Billing-engine package ids for every enabled catalog package that grants
-    /// the outbound. `None` entries are access-only packages with no quota.
-    pub billing_package_ids: Vec<Option<u64>>,
+    /// Quota ids owned by packages that allow the outbound. `None` entries
+    /// are packages without a quota.
+    pub quota_ids: Vec<Option<u64>>,
 }
 
 #[derive(Debug, Clone)]
@@ -441,8 +450,8 @@ pub struct ListenerGroupInput {
 pub struct SubscriptionAccess {
     pub subscription_id: u64,
     pub fwmark: u64,
-    pub package_ids: Vec<String>,
-    pub grants: Vec<PackageGrant>,
+    pub template_ids: Vec<String>,
+    pub packages: Vec<PackageRecord>,
     pub inbound_ids: Vec<String>,
     pub outbound_ids: Vec<String>,
     pub routes: Vec<SubscriptionRoute>,
@@ -462,9 +471,10 @@ pub struct SubscriptionSummary {
     pub name: Option<String>,
     pub control_version: i64,
     pub balance_centi: u64,
-    pub active_package_id: Option<u64>,
+    pub active_quota_id: Option<u64>,
     pub remaining_bytes: u64,
     pub packages: usize,
+    pub quotas: usize,
     pub last_event_at: u64,
 }
 
@@ -1222,7 +1232,7 @@ impl PgStore {
         Ok(inserted)
     }
 
-    /// Remove a grant-provisioned user from an inbound.
+    /// Remove a package-provisioned user from an inbound.
     ///
     /// Rows an admin added through the panel (`provisioned_by IS NULL`) are
     /// left alone. Returns
@@ -1673,52 +1683,53 @@ impl PgStore {
         Ok(())
     }
 
-    pub async fn list_packages(&self) -> Result<Vec<PackageRecord>, StoreError> {
+    pub async fn list_user_templates(&self) -> Result<Vec<UserTemplateRecord>, StoreError> {
         let rows = sqlx::query(
-            "SELECT id, name, description, enabled, quota_gb, duration_h, device_limit,
-                    burnable, created_at, updated_at
-             FROM packages ORDER BY created_at, id",
+            "SELECT template_id, name, description, enabled, quota_gb, duration_h,
+                    device_limit, burnable, created_at, updated_at
+             FROM user_templates ORDER BY created_at, template_id",
         )
         .fetch_all(&self.pool)
         .await?;
-        let inbound_rows =
-            sqlx::query("SELECT package_id, inbound_id FROM package_inbounds ORDER BY inbound_id")
-                .fetch_all(&self.pool)
-                .await?;
+        let inbound_rows = sqlx::query(
+            "SELECT template_id, inbound_id FROM user_template_inbounds ORDER BY inbound_id",
+        )
+        .fetch_all(&self.pool)
+        .await?;
         let outbound_rows = sqlx::query(
-            "SELECT package_id, outbound_id FROM package_outbounds ORDER BY outbound_id",
+            "SELECT template_id, outbound_id FROM user_template_outbounds ORDER BY outbound_id",
         )
         .fetch_all(&self.pool)
         .await?;
         let mut inbounds: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for row in inbound_rows {
             inbounds
-                .entry(row.try_get("package_id")?)
+                .entry(row.try_get("template_id")?)
                 .or_default()
                 .push(row.try_get("inbound_id")?);
         }
         let mut outbounds: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for row in outbound_rows {
             outbounds
-                .entry(row.try_get("package_id")?)
+                .entry(row.try_get("template_id")?)
                 .or_default()
                 .push(row.try_get("outbound_id")?);
         }
         rows.iter()
             .map(|row| {
-                let id: String = row.try_get("id")?;
-                Ok(PackageRecord {
+                let id: String = row.try_get("template_id")?;
+                Ok(UserTemplateRecord {
                     inbound_ids: inbounds.remove(&id).unwrap_or_default(),
                     outbound_ids: outbounds.remove(&id).unwrap_or_default(),
-                    id,
+                    template_id: id,
                     name: row.try_get("name")?,
                     description: row.try_get("description")?,
                     enabled: row.try_get("enabled")?,
                     quota_gb: u64_from_i64(row.try_get("quota_gb")?)?,
                     duration_h: u16::try_from(row.try_get::<i32, _>("duration_h")?)
-                        .map_err(|_| StoreError::Corrupt("package duration out of range"))?,
+                        .map_err(|_| StoreError::Corrupt("template duration out of range"))?,
                     device_limit: u8::try_from(row.try_get::<i32, _>("device_limit")?)
-                        .map_err(|_| StoreError::Corrupt("package device limit out of range"))?,
+                        .map_err(|_| StoreError::Corrupt("template device limit out of range"))?,
                     burnable: row.try_get("burnable")?,
                     created_at: u64_from_i64(row.try_get("created_at")?)?,
                     updated_at: u64_from_i64(row.try_get("updated_at")?)?,
@@ -1727,22 +1738,22 @@ impl PgStore {
             .collect()
     }
 
-    pub async fn upsert_package(
+    pub async fn upsert_user_template(
         &self,
-        input: PackageInput,
+        input: UserTemplateInput,
         now: u64,
-    ) -> Result<PackageRecord, StoreError> {
+    ) -> Result<UserTemplateRecord, StoreError> {
         let id = input
-            .id
+            .template_id
             .clone()
             .unwrap_or_else(|| sheed_id::new().to_string());
         let mut tx = self.pool.begin().await?;
         let now = i64::try_from(now).map_err(|_| StoreError::Corrupt("timestamp overflow"))?;
         let row = sqlx::query(
-            "INSERT INTO packages (id, name, description, enabled, quota_gb, duration_h,
-                                   device_limit, burnable, created_at, updated_at)
+            "INSERT INTO user_templates (template_id, name, description, enabled, quota_gb,
+                                         duration_h, device_limit, burnable, created_at, updated_at)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)
-             ON CONFLICT (id) DO UPDATE SET
+             ON CONFLICT (template_id) DO UPDATE SET
                 name = EXCLUDED.name,
                 description = EXCLUDED.description,
                 enabled = EXCLUDED.enabled,
@@ -1764,13 +1775,13 @@ impl PgStore {
         .bind(now)
         .fetch_one(&mut *tx)
         .await?;
-        sqlx::query("DELETE FROM package_inbounds WHERE package_id = $1")
+        sqlx::query("DELETE FROM user_template_inbounds WHERE template_id = $1")
             .bind(&id)
             .execute(&mut *tx)
             .await?;
         for inbound in &input.inbound_ids {
             sqlx::query(
-                "INSERT INTO package_inbounds (package_id, inbound_id) VALUES ($1, $2)
+                "INSERT INTO user_template_inbounds (template_id, inbound_id) VALUES ($1, $2)
                  ON CONFLICT DO NOTHING",
             )
             .bind(&id)
@@ -1778,13 +1789,13 @@ impl PgStore {
             .execute(&mut *tx)
             .await?;
         }
-        sqlx::query("DELETE FROM package_outbounds WHERE package_id = $1")
+        sqlx::query("DELETE FROM user_template_outbounds WHERE template_id = $1")
             .bind(&id)
             .execute(&mut *tx)
             .await?;
         for outbound in &input.outbound_ids {
             sqlx::query(
-                "INSERT INTO package_outbounds (package_id, outbound_id) VALUES ($1, $2)
+                "INSERT INTO user_template_outbounds (template_id, outbound_id) VALUES ($1, $2)
                  ON CONFLICT DO NOTHING",
             )
             .bind(&id)
@@ -1792,13 +1803,9 @@ impl PgStore {
             .execute(&mut *tx)
             .await?;
         }
-        for subscription_id in package_subscriptions(&mut tx, &id).await? {
-            prune_subscription_routes(&mut tx, subscription_id).await?;
-        }
-        notify_package_nodes(&mut tx, &id).await?;
         tx.commit().await?;
-        Ok(PackageRecord {
-            id,
+        Ok(UserTemplateRecord {
+            template_id: id,
             name: input.name,
             description: input.description,
             enabled: input.enabled,
@@ -1813,69 +1820,65 @@ impl PgStore {
         })
     }
 
-    pub async fn set_package_access(
+    pub async fn set_user_template_access(
         &self,
-        id: &str,
+        template_id: &str,
         inbound_ids: &[String],
         outbound_ids: &[String],
         now: u64,
-    ) -> Result<PackageRecord, StoreError> {
+    ) -> Result<UserTemplateRecord, StoreError> {
         let mut tx = self.pool.begin().await?;
-        sqlx::query("DELETE FROM package_inbounds WHERE package_id = $1")
-            .bind(id)
+        sqlx::query("DELETE FROM user_template_inbounds WHERE template_id = $1")
+            .bind(template_id)
             .execute(&mut *tx)
             .await?;
         for inbound in inbound_ids {
             sqlx::query(
-                "INSERT INTO package_inbounds (package_id, inbound_id) VALUES ($1, $2)
+                "INSERT INTO user_template_inbounds (template_id, inbound_id) VALUES ($1, $2)
                  ON CONFLICT DO NOTHING",
             )
-            .bind(id)
+            .bind(template_id)
             .bind(inbound)
             .execute(&mut *tx)
             .await?;
         }
-        sqlx::query("DELETE FROM package_outbounds WHERE package_id = $1")
-            .bind(id)
+        sqlx::query("DELETE FROM user_template_outbounds WHERE template_id = $1")
+            .bind(template_id)
             .execute(&mut *tx)
             .await?;
         for outbound in outbound_ids {
             sqlx::query(
-                "INSERT INTO package_outbounds (package_id, outbound_id) VALUES ($1, $2)
+                "INSERT INTO user_template_outbounds (template_id, outbound_id) VALUES ($1, $2)
                  ON CONFLICT DO NOTHING",
             )
-            .bind(id)
+            .bind(template_id)
             .bind(outbound)
             .execute(&mut *tx)
             .await?;
         }
-        sqlx::query("UPDATE packages SET updated_at = $2 WHERE id = $1")
-            .bind(id)
+        sqlx::query("UPDATE user_templates SET updated_at = $2 WHERE template_id = $1")
+            .bind(template_id)
             .bind(i64::try_from(now).map_err(|_| StoreError::Corrupt("timestamp overflow"))?)
             .execute(&mut *tx)
             .await?;
-        for subscription_id in package_subscriptions(&mut tx, id).await? {
-            prune_subscription_routes(&mut tx, subscription_id).await?;
-        }
-        notify_package_nodes(&mut tx, id).await?;
         tx.commit().await?;
-        self.list_packages()
+        self.list_user_templates()
             .await?
             .into_iter()
-            .find(|package| package.id == id)
-            .ok_or(StoreError::Conflict("package not found"))
+            .find(|template| template.template_id == template_id)
+            .ok_or(StoreError::Conflict("user template not found"))
     }
 
-    pub async fn delete_package(&self, id: &str) -> Result<(), StoreError> {
+    pub async fn delete_user_template(&self, template_id: &str) -> Result<(), StoreError> {
         let mut tx = self.pool.begin().await?;
         let subscriptions: Vec<i64> = sqlx::query_scalar(
-            "SELECT subscription_id FROM subscription_packages WHERE package_id = $1",
+            "SELECT DISTINCT subscription_id FROM packages WHERE template_id = $1",
         )
-        .bind(id)
+        .bind(template_id)
         .fetch_all(&mut *tx)
         .await?;
-        sqlx::query("DELETE FROM packages WHERE id = $1")
-            .bind(id)
+        sqlx::query("DELETE FROM user_templates WHERE template_id = $1")
+            .bind(template_id)
             .execute(&mut *tx)
             .await?;
         for subscription_id in subscriptions {
@@ -1885,38 +1888,6 @@ impl PgStore {
         }
         tx.commit().await?;
         Ok(())
-    }
-
-    pub async fn set_subscription_packages(
-        &self,
-        subscription_id: u64,
-        package_ids: &[String],
-        now: u64,
-    ) -> Result<SubscriptionAccess, StoreError> {
-        let mut tx = self.pool.begin().await?;
-        sqlx::query("DELETE FROM subscription_packages WHERE subscription_id = $1")
-            .bind(id_i64(subscription_id)?)
-            .execute(&mut *tx)
-            .await?;
-        for package_id in package_ids {
-            sqlx::query(
-                "INSERT INTO subscription_packages (subscription_id, package_id) VALUES ($1, $2)
-                 ON CONFLICT DO NOTHING",
-            )
-            .bind(id_i64(subscription_id)?)
-            .bind(package_id)
-            .execute(&mut *tx)
-            .await?;
-        }
-        sqlx::query("UPDATE subscriptions SET updated_at = $2 WHERE id = $1")
-            .bind(id_i64(subscription_id)?)
-            .bind(i64::try_from(now).map_err(|_| StoreError::Corrupt("timestamp overflow"))?)
-            .execute(&mut *tx)
-            .await?;
-        prune_subscription_routes(&mut tx, subscription_id).await?;
-        notify_subscription_nodes(&mut tx, subscription_id).await?;
-        tx.commit().await?;
-        self.subscription_access(subscription_id).await
     }
 
     pub async fn set_subscription_access(
@@ -1993,127 +1964,228 @@ impl PgStore {
         self.subscription_access(subscription_id).await
     }
 
-    /// Create or re-activate the grant for one package on one subscription.
+    /// Create or re-activate one user-template package on one subscription.
     ///
-    /// The grant id is stable across re-grants so the public URL does not
-    /// change; the token is rotated and a fresh billing package is linked.
-    pub async fn grant_package(
+    /// The package id is stable across re-issues so the public URL does not
+    /// change; the token is rotated and the package access is refreshed from
+    /// the current template.
+    pub async fn add_package(
         &self,
         subscription_id: u64,
-        package_id: &str,
-        billing_package_id: Option<u64>,
+        template_id: &str,
+        quota_id: Option<u64>,
         token: &str,
         now: u64,
-    ) -> Result<PackageGrant, StoreError> {
+    ) -> Result<PackageRecord, StoreError> {
         let mut tx = self.pool.begin().await?;
-        let grant_id = sheed_id::new().to_string();
+        let package_id = sheed_id::new().to_string();
         let row = sqlx::query(
-            "INSERT INTO package_grants
-                (grant_id, subscription_id, package_id, billing_package_id, token, created_at)
-             VALUES ($1, $2, $3, $4, $5, $6)
-             ON CONFLICT (subscription_id, package_id) DO UPDATE SET
-                billing_package_id = EXCLUDED.billing_package_id,
+            "INSERT INTO packages
+                (package_id, subscription_id, template_id, name, description,
+                 quota_gb, duration_h, device_limit, burnable, token, created_at)
+             SELECT $1, $2, t.template_id, t.name, t.description,
+                    t.quota_gb, t.duration_h, t.device_limit, t.burnable, $4, $5
+             FROM user_templates t
+             WHERE t.template_id = $3
+             ON CONFLICT (subscription_id, template_id) DO UPDATE SET
                 token = EXCLUDED.token,
-                revoked = FALSE
-             RETURNING grant_id, created_at",
+                revoked = FALSE,
+                name = EXCLUDED.name,
+                description = EXCLUDED.description,
+                quota_gb = EXCLUDED.quota_gb,
+                duration_h = EXCLUDED.duration_h,
+                device_limit = EXCLUDED.device_limit,
+                burnable = EXCLUDED.burnable
+             RETURNING package_id, created_at",
         )
-        .bind(&grant_id)
+        .bind(&package_id)
         .bind(id_i64(subscription_id)?)
-        .bind(package_id)
-        .bind(billing_package_id.map(id_i64).transpose()?)
+        .bind(template_id)
         .bind(token)
         .bind(i64::try_from(now).map_err(|_| StoreError::Corrupt("timestamp overflow"))?)
-        .fetch_one(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await?;
+        let Some(row) = row else {
+            return Err(StoreError::Conflict("user template not found"));
+        };
+        let package_id: String = row.try_get("package_id")?;
+        sqlx::query("DELETE FROM package_inbounds WHERE package_id = $1")
+            .bind(&package_id)
+            .execute(&mut *tx)
+            .await?;
         sqlx::query(
-            "INSERT INTO subscription_packages (subscription_id, package_id)
-             VALUES ($1, $2) ON CONFLICT DO NOTHING",
+            "INSERT INTO package_inbounds (package_id, inbound_id)
+             SELECT $1, inbound_id FROM user_template_inbounds WHERE template_id = $2
+             ON CONFLICT DO NOTHING",
         )
-        .bind(id_i64(subscription_id)?)
-        .bind(package_id)
+        .bind(&package_id)
+        .bind(template_id)
         .execute(&mut *tx)
         .await?;
+        sqlx::query("DELETE FROM package_outbounds WHERE package_id = $1")
+            .bind(&package_id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            "INSERT INTO package_outbounds (package_id, outbound_id)
+             SELECT $1, outbound_id FROM user_template_outbounds WHERE template_id = $2
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(&package_id)
+        .bind(template_id)
+        .execute(&mut *tx)
+        .await?;
+        if let Some(quota_id) = quota_id {
+            sqlx::query(
+                "INSERT INTO quota_packages (subscription_id, quota_id, package_id)
+                 VALUES ($1, $2, $3)
+                 ON CONFLICT (subscription_id, quota_id) DO UPDATE SET
+                    package_id = EXCLUDED.package_id",
+            )
+            .bind(id_i64(subscription_id)?)
+            .bind(id_i64(quota_id)?)
+            .bind(&package_id)
+            .execute(&mut *tx)
+            .await?;
+        }
+        prune_subscription_routes(&mut tx, subscription_id).await?;
         notify_subscription_nodes(&mut tx, subscription_id).await?;
         tx.commit().await?;
-        Ok(PackageGrant {
-            grant_id: row.try_get("grant_id")?,
-            subscription_id,
-            package_id: package_id.to_owned(),
-            billing_package_id,
-            token: token.to_owned(),
-            created_at: u64_from_i64(row.try_get("created_at")?)?,
-            revoked: false,
-        })
+        self.package(&package_id)
+            .await?
+            .ok_or(StoreError::Conflict("package not found"))
     }
 
-    pub async fn package_grant(&self, grant_id: &str) -> Result<Option<PackageGrant>, StoreError> {
+    pub async fn package(&self, package_id: &str) -> Result<Option<PackageRecord>, StoreError> {
         let row = sqlx::query(
-            "SELECT grant_id, subscription_id, package_id, billing_package_id, token,
-                    created_at, revoked
-             FROM package_grants WHERE grant_id = $1",
+            "SELECT package_id, subscription_id, template_id, name, description,
+                    quota_gb, duration_h, device_limit, burnable, token, created_at,
+                    revoked
+             FROM packages
+             WHERE package_id = $1",
         )
-        .bind(grant_id)
+        .bind(package_id)
         .fetch_optional(&self.pool)
         .await?;
         let Some(row) = row else {
             return Ok(None);
         };
-        Ok(Some(PackageGrant {
-            grant_id: row.try_get("grant_id")?,
-            subscription_id: u64_from_i64(row.try_get("subscription_id")?)?,
-            package_id: row.try_get("package_id")?,
-            billing_package_id: row
-                .try_get::<Option<i64>, _>("billing_package_id")?
-                .map(u64_from_i64)
-                .transpose()?,
-            token: row.try_get("token")?,
-            created_at: u64_from_i64(row.try_get("created_at")?)?,
-            revoked: row.try_get("revoked")?,
-        }))
+        let subscription_id = u64_from_i64(row.try_get("subscription_id")?)?;
+        let mut package = package_from_row(&row)?;
+        package.inbound_ids = sqlx::query_scalar(
+            "SELECT inbound_id FROM package_inbounds WHERE package_id = $1 ORDER BY inbound_id",
+        )
+        .bind(package_id)
+        .fetch_all(&self.pool)
+        .await?;
+        package.outbound_ids = sqlx::query_scalar(
+            "SELECT outbound_id FROM package_outbounds WHERE package_id = $1 ORDER BY outbound_id",
+        )
+        .bind(package_id)
+        .fetch_all(&self.pool)
+        .await?;
+        package.quota_ids = sqlx::query_scalar(
+            "SELECT quota_id FROM quota_packages
+             WHERE subscription_id = $1 AND package_id = $2 ORDER BY quota_id",
+        )
+        .bind(id_i64(subscription_id)?)
+        .bind(package_id)
+        .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .map(u64_from_i64)
+        .collect::<Result<Vec<_>, _>>()?;
+        Ok(Some(package))
     }
 
-    pub async fn list_package_grants(
+    pub async fn list_packages(
         &self,
         subscription_id: u64,
-    ) -> Result<Vec<PackageGrant>, StoreError> {
+    ) -> Result<Vec<PackageRecord>, StoreError> {
         let rows = sqlx::query(
-            "SELECT grant_id, package_id, billing_package_id, token, created_at, revoked
-             FROM package_grants WHERE subscription_id = $1 ORDER BY created_at, grant_id",
+            "SELECT package_id, subscription_id, template_id, name, description,
+                    quota_gb, duration_h, device_limit, burnable, token, created_at,
+                    revoked
+             FROM packages
+             WHERE subscription_id = $1
+             ORDER BY created_at, package_id",
         )
         .bind(id_i64(subscription_id)?)
         .fetch_all(&self.pool)
         .await?;
-        rows.iter()
-            .map(|row| {
-                Ok(PackageGrant {
-                    grant_id: row.try_get("grant_id")?,
-                    subscription_id,
-                    package_id: row.try_get("package_id")?,
-                    billing_package_id: row
-                        .try_get::<Option<i64>, _>("billing_package_id")?
-                        .map(u64_from_i64)
-                        .transpose()?,
-                    token: row.try_get("token")?,
-                    created_at: u64_from_i64(row.try_get("created_at")?)?,
-                    revoked: row.try_get("revoked")?,
-                })
-            })
-            .collect()
+        let mut packages = rows
+            .iter()
+            .map(package_from_row)
+            .collect::<Result<Vec<_>, _>>()?;
+        let inbound_rows = sqlx::query(
+            "SELECT pi.package_id, pi.inbound_id
+             FROM package_inbounds pi
+             JOIN packages p ON p.package_id = pi.package_id
+             WHERE p.subscription_id = $1
+             ORDER BY pi.inbound_id",
+        )
+        .bind(id_i64(subscription_id)?)
+        .fetch_all(&self.pool)
+        .await?;
+        let outbound_rows = sqlx::query(
+            "SELECT po.package_id, po.outbound_id
+             FROM package_outbounds po
+             JOIN packages p ON p.package_id = po.package_id
+             WHERE p.subscription_id = $1
+             ORDER BY po.outbound_id",
+        )
+        .bind(id_i64(subscription_id)?)
+        .fetch_all(&self.pool)
+        .await?;
+        let quota_rows = sqlx::query(
+            "SELECT quota_id, package_id FROM quota_packages
+             WHERE subscription_id = $1 ORDER BY quota_id",
+        )
+        .bind(id_i64(subscription_id)?)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut inbounds: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for row in inbound_rows {
+            inbounds
+                .entry(row.try_get("package_id")?)
+                .or_default()
+                .push(row.try_get("inbound_id")?);
+        }
+        let mut outbounds: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for row in outbound_rows {
+            outbounds
+                .entry(row.try_get("package_id")?)
+                .or_default()
+                .push(row.try_get("outbound_id")?);
+        }
+        let mut quotas: BTreeMap<String, Vec<u64>> = BTreeMap::new();
+        for row in quota_rows {
+            quotas
+                .entry(row.try_get("package_id")?)
+                .or_default()
+                .push(u64_from_i64(row.try_get("quota_id")?)?);
+        }
+        for package in &mut packages {
+            package.inbound_ids = inbounds.remove(&package.package_id).unwrap_or_default();
+            package.outbound_ids = outbounds.remove(&package.package_id).unwrap_or_default();
+            package.quota_ids = quotas.remove(&package.package_id).unwrap_or_default();
+        }
+        Ok(packages)
     }
 
-    /// Revoke a grant and remove its access binding.
-    pub async fn revoke_package_grant(
+    /// Revoke one package and remove its issued access.
+    pub async fn revoke_package(
         &self,
-        grant_id: &str,
+        package_id: &str,
         now: u64,
     ) -> Result<Option<u64>, StoreError> {
         let mut tx = self.pool.begin().await?;
         let row = sqlx::query(
-            "UPDATE package_grants SET revoked = TRUE
-             WHERE grant_id = $1
-             RETURNING subscription_id, package_id",
+            "UPDATE packages SET revoked = TRUE
+             WHERE package_id = $1
+             RETURNING subscription_id",
         )
-        .bind(grant_id)
+        .bind(package_id)
         .fetch_optional(&mut *tx)
         .await?;
         let Some(row) = row else {
@@ -2121,20 +2193,68 @@ impl PgStore {
             return Ok(None);
         };
         let subscription_id = u64_from_i64(row.try_get("subscription_id")?)?;
-        let package_id: String = row.try_get("package_id")?;
-        sqlx::query(
-            "DELETE FROM subscription_packages
-             WHERE subscription_id = $1 AND package_id = $2",
-        )
-        .bind(id_i64(subscription_id)?)
-        .bind(&package_id)
-        .execute(&mut *tx)
-        .await?;
+        sqlx::query("DELETE FROM package_inbounds WHERE package_id = $1")
+            .bind(package_id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM package_outbounds WHERE package_id = $1")
+            .bind(package_id)
+            .execute(&mut *tx)
+            .await?;
         let _ = now;
         prune_subscription_routes(&mut tx, subscription_id).await?;
         notify_subscription_nodes(&mut tx, subscription_id).await?;
         tx.commit().await?;
         Ok(Some(subscription_id))
+    }
+
+    pub async fn set_quota_package(
+        &self,
+        subscription_id: u64,
+        quota_id: u64,
+        package_id: &str,
+    ) -> Result<(), StoreError> {
+        let result = sqlx::query(
+            "INSERT INTO quota_packages (subscription_id, quota_id, package_id)
+             SELECT $1, $2, $3
+             WHERE EXISTS (
+                 SELECT 1 FROM packages
+                 WHERE package_id = $3 AND subscription_id = $1
+             )
+             ON CONFLICT (subscription_id, quota_id) DO UPDATE SET
+                package_id = EXCLUDED.package_id",
+        )
+        .bind(id_i64(subscription_id)?)
+        .bind(id_i64(quota_id)?)
+        .bind(package_id)
+        .execute(&self.pool)
+        .await?;
+        if result.rows_affected() == 0 {
+            return Err(StoreError::Conflict("package not found"));
+        }
+        Ok(())
+    }
+
+    /// Quota ids owned by each package on one subscription.
+    pub async fn quota_packages(
+        &self,
+        subscription_id: u64,
+    ) -> Result<BTreeMap<u64, String>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT quota_id, package_id FROM quota_packages
+             WHERE subscription_id = $1 ORDER BY quota_id",
+        )
+        .bind(id_i64(subscription_id)?)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                Ok((
+                    u64_from_i64(row.try_get("quota_id")?)?,
+                    row.try_get("package_id")?,
+                ))
+            })
+            .collect()
     }
 
     /// Remove a route (default when `inbound_id` is `None`).
@@ -2184,29 +2304,18 @@ impl PgStore {
     pub async fn routes_for_node(&self, node_id: Id) -> Result<Vec<NodeRoute>, StoreError> {
         let rows = sqlx::query(
             "SELECT a.subscription_id, r.fwmark, r.inbound_id, r.outbound_id, o.enabled,
-                    (
-                        SELECT sp.package_id
-                        FROM subscription_packages sp
-                        JOIN packages p ON p.id = sp.package_id AND p.enabled
-                        JOIN package_outbounds po ON po.package_id = sp.package_id
-                        WHERE sp.subscription_id = r.subscription_id
-                          AND po.outbound_id = r.outbound_id
-                        ORDER BY p.created_at, p.id
-                        LIMIT 1
-                    ) AS package_id,
                     ARRAY(
-                        SELECT pg.billing_package_id
-                        FROM subscription_packages sp
-                        JOIN packages p ON p.id = sp.package_id AND p.enabled
-                        JOIN package_outbounds po ON po.package_id = sp.package_id
-                        LEFT JOIN package_grants pg
-                          ON pg.subscription_id = sp.subscription_id
-                         AND pg.package_id = sp.package_id
-                         AND pg.revoked = false
-                        WHERE sp.subscription_id = r.subscription_id
+                        SELECT qp.quota_id
+                        FROM packages p
+                        JOIN package_outbounds po ON po.package_id = p.package_id
+                        LEFT JOIN quota_packages qp
+                          ON qp.subscription_id = p.subscription_id
+                         AND qp.package_id = p.package_id
+                        WHERE p.subscription_id = r.subscription_id
+                          AND p.revoked = FALSE
                           AND po.outbound_id = r.outbound_id
-                        ORDER BY p.created_at, p.id
-                    ) AS billing_package_ids
+                        ORDER BY p.created_at, p.package_id
+                    ) AS quota_ids
              FROM assignments a
              JOIN subscriptions s ON s.id = a.subscription_id
              JOIN subscription_routes r ON r.subscription_id = a.subscription_id
@@ -2230,9 +2339,8 @@ impl PgStore {
                     },
                     outbound_id: row.try_get("outbound_id")?,
                     outbound_enabled: row.try_get("enabled")?,
-                    package_id: row.try_get("package_id")?,
-                    billing_package_ids: row
-                        .try_get::<Vec<Option<i64>>, _>("billing_package_ids")?
+                    quota_ids: row
+                        .try_get::<Vec<Option<i64>>, _>("quota_ids")?
                         .into_iter()
                         .map(|value| value.map(u64_from_i64).transpose())
                         .collect::<Result<Vec<_>, _>>()?,
@@ -2241,9 +2349,9 @@ impl PgStore {
             .collect()
     }
 
-    /// Billing package ids that are explicitly bound to a catalog package for
-    /// each subscription. Direct `activate_quota` packages are absent.
-    pub async fn billing_package_ids_for_subscriptions(
+    /// Quota ids that are explicitly owned by a package for each subscription.
+    /// Direct `activate_quota` quotas are absent and remain account-level.
+    pub async fn quota_ids_for_subscriptions(
         &self,
         subscription_ids: &[u64],
     ) -> Result<BTreeMap<u64, BTreeSet<u64>>, StoreError> {
@@ -2255,11 +2363,13 @@ impl PgStore {
             .map(|id| id_i64(*id))
             .collect::<Result<Vec<_>, _>>()?;
         let rows = sqlx::query(
-            "SELECT subscription_id, billing_package_id
-             FROM package_grants
-             WHERE subscription_id = ANY($1)
-               AND revoked = false
-               AND billing_package_id IS NOT NULL",
+            "SELECT qp.subscription_id, qp.quota_id
+             FROM quota_packages qp
+             JOIN packages p
+               ON p.package_id = qp.package_id
+              AND p.subscription_id = qp.subscription_id
+             WHERE qp.subscription_id = ANY($1)
+               AND p.revoked = FALSE",
         )
         .bind(&ids)
         .fetch_all(&self.pool)
@@ -2268,7 +2378,7 @@ impl PgStore {
         for row in rows {
             out.entry(u64_from_i64(row.try_get("subscription_id")?)?)
                 .or_default()
-                .insert(u64_from_i64(row.try_get("billing_package_id")?)?);
+                .insert(u64_from_i64(row.try_get("quota_id")?)?);
         }
         Ok(out)
     }
@@ -2451,19 +2561,18 @@ impl PgStore {
             .await?
             .ok_or(StoreError::Conflict("subscription not found"))?;
         let fwmark = u64_from_i64(row.try_get("fwmark")?)?;
-        let package_ids: Vec<String> = sqlx::query_scalar(
-            "SELECT package_id FROM subscription_packages
-             WHERE subscription_id = $1 ORDER BY package_id",
+        let template_ids: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT template_id FROM packages
+             WHERE subscription_id = $1 AND revoked = FALSE ORDER BY template_id",
         )
         .bind(id_i64(subscription_id)?)
         .fetch_all(&self.pool)
         .await?;
         let package_inbounds: Vec<String> = sqlx::query_scalar(
             "SELECT DISTINCT pi.inbound_id
-             FROM subscription_packages sp
-             JOIN packages p ON p.id = sp.package_id AND p.enabled
-             JOIN package_inbounds pi ON pi.package_id = sp.package_id
-             WHERE sp.subscription_id = $1
+             FROM packages p
+             JOIN package_inbounds pi ON pi.package_id = p.package_id
+             WHERE p.subscription_id = $1 AND p.revoked = FALSE
              ORDER BY pi.inbound_id",
         )
         .bind(id_i64(subscription_id)?)
@@ -2471,10 +2580,9 @@ impl PgStore {
         .await?;
         let package_outbounds: Vec<String> = sqlx::query_scalar(
             "SELECT DISTINCT po.outbound_id
-             FROM subscription_packages sp
-             JOIN packages p ON p.id = sp.package_id AND p.enabled
-             JOIN package_outbounds po ON po.package_id = sp.package_id
-             WHERE sp.subscription_id = $1
+             FROM packages p
+             JOIN package_outbounds po ON po.package_id = p.package_id
+             WHERE p.subscription_id = $1 AND p.revoked = FALSE
              ORDER BY po.outbound_id",
         )
         .bind(id_i64(subscription_id)?)
@@ -2524,12 +2632,12 @@ impl PgStore {
                 })
             })
             .collect::<Result<Vec<_>, StoreError>>()?;
-        let grants = self.list_package_grants(subscription_id).await?;
+        let packages = self.list_packages(subscription_id).await?;
         Ok(SubscriptionAccess {
             subscription_id,
             fwmark,
-            package_ids,
-            grants,
+            template_ids,
+            packages,
             inbound_ids: inbound_ids.into_iter().collect(),
             outbound_ids: outbound_ids.into_iter().collect(),
             routes,
@@ -2569,7 +2677,10 @@ impl PgStore {
             .filter(|value| !value.is_empty())
             .map(|value| format!("%{}%", escape_like(value)));
         let rows = sqlx::query(
-            "SELECT id, user_id, name, control_version, state, next_event_at
+            "SELECT id, user_id, name, control_version, state, next_event_at,
+                    (SELECT COUNT(*) FROM packages p
+                     WHERE p.subscription_id = subscriptions.id
+                       AND p.revoked = FALSE) AS package_count
              FROM subscriptions
              WHERE ($1::text IS NULL OR id::text ILIKE $1 ESCAPE '\\' OR name ILIKE $1 ESCAPE '\\')
                AND ($2::bigint IS NULL OR id > $2)
@@ -2594,9 +2705,11 @@ impl PgStore {
                     name,
                     control_version: item.control_version,
                     balance_centi: item.subscription.balance_centi(),
-                    active_package_id: item.subscription.active().map(|package| package.id()),
+                    active_quota_id: item.subscription.active().map(|quota| quota.id()),
                     remaining_bytes: item.subscription.estimated_remaining_bytes(),
-                    packages: item.subscription.packages().len(),
+                    packages: usize::try_from(row.try_get::<i64, _>("package_count")?)
+                        .unwrap_or(usize::MAX),
+                    quotas: item.subscription.quotas().len(),
                     last_event_at: item.subscription.last_event_at(),
                 })
             })
@@ -2725,6 +2838,17 @@ impl PgStore {
         rows.into_iter().map(u64_from_i64).collect()
     }
 
+    pub async fn count_packages(&self, subscription_id: u64) -> Result<u64, StoreError> {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM packages
+             WHERE subscription_id = $1 AND revoked = FALSE",
+        )
+        .bind(id_i64(subscription_id)?)
+        .fetch_one(&self.pool)
+        .await?;
+        u64_from_i64(count)
+    }
+
     /// Channel summaries for a public user, oldest first.
     pub async fn channel_summaries_for_user(
         &self,
@@ -2743,9 +2867,10 @@ impl PgStore {
                 name,
                 control_version: item.control_version,
                 balance_centi: item.subscription.balance_centi(),
-                active_package_id: item.subscription.active().map(|package| package.id()),
+                active_quota_id: item.subscription.active().map(|quota| quota.id()),
                 remaining_bytes: item.subscription.estimated_remaining_bytes(),
-                packages: item.subscription.packages().len(),
+                packages: usize::try_from(self.count_packages(id).await?).unwrap_or(usize::MAX),
+                quotas: item.subscription.quotas().len(),
                 last_event_at: item.subscription.last_event_at(),
             });
         }
@@ -2849,15 +2974,15 @@ impl PgStore {
             .collect::<Result<Vec<_>, _>>()
     }
 
-    /// Atomically activate a package on a locked subscription row.
+    /// Atomically activate a quota on a locked subscription row.
     pub async fn activate(
         &self,
         subscription_id: u64,
-        package: sheed_billing::Package,
+        quota: sheed_billing::Quota,
         now: u64,
     ) -> Result<Option<PersistedSubscription>, StoreError> {
         self.update(subscription_id, now, |subscription, effective| {
-            subscription.activate(package, effective)?;
+            subscription.activate(quota, effective)?;
             Ok(true)
         })
         .await
@@ -2889,26 +3014,26 @@ impl PgStore {
         .await
     }
 
-    pub async fn burn(
+    pub async fn burn_quota(
         &self,
         subscription_id: u64,
-        package_id: u64,
+        quota_id: u64,
         now: u64,
     ) -> Result<Option<PersistedSubscription>, StoreError> {
         self.update(subscription_id, now, |subscription, effective| {
-            subscription.burn(package_id, effective)
+            subscription.burn(quota_id, effective)
         })
         .await
     }
 
-    pub async fn void_package(
+    pub async fn void_quota(
         &self,
         subscription_id: u64,
-        package_id: u64,
+        quota_id: u64,
         now: u64,
     ) -> Result<Option<PersistedSubscription>, StoreError> {
         self.update(subscription_id, now, |subscription, effective| {
-            subscription.void_package(package_id, effective)
+            subscription.void_quota(quota_id, effective)
         })
         .await
     }
@@ -2955,11 +3080,11 @@ impl PgStore {
     pub async fn batch_activate(
         &self,
         subscription_ids: &[u64],
-        package: sheed_billing::Package,
+        quota: sheed_billing::Quota,
         now: u64,
     ) -> Result<Vec<PersistedSubscription>, StoreError> {
         self.batch_update(subscription_ids, now, |subscription, effective| {
-            subscription.activate(package.clone(), effective)?;
+            subscription.activate(quota.clone(), effective)?;
             Ok(true)
         })
         .await
@@ -5258,7 +5383,7 @@ impl PgStore {
     /// Atomically redeem a voucher and persist the resulting subscription.
     ///
     /// The uniqueness insert, package activation, and state save commit
-    /// together. A crash cannot burn a voucher without granting the package.
+    /// together. A crash cannot burn a voucher without activating its quota.
     pub async fn redeem(
         &self,
         key: &MasterKey,
@@ -5328,7 +5453,7 @@ impl PgStore {
         };
         let effective = now.max(subscription.last_event_at());
         subscription.advance(effective, 0)?;
-        subscription.activate(verified.package, effective)?;
+        subscription.activate(verified.quota, effective)?;
         control_version = control_version.saturating_add(1);
 
         let item = PersistedSubscription {
@@ -5472,6 +5597,28 @@ fn decode_subscription(row: &sqlx::postgres::PgRow) -> Result<PersistedSubscript
     })
 }
 
+fn package_from_row(row: &sqlx::postgres::PgRow) -> Result<PackageRecord, StoreError> {
+    Ok(PackageRecord {
+        package_id: row.try_get("package_id")?,
+        subscription_id: u64_from_i64(row.try_get("subscription_id")?)?,
+        template_id: row.try_get("template_id")?,
+        name: row.try_get("name")?,
+        description: row.try_get("description")?,
+        quota_gb: u64_from_i64(row.try_get("quota_gb")?)?,
+        duration_h: u16::try_from(row.try_get::<i32, _>("duration_h")?)
+            .map_err(|_| StoreError::Corrupt("package duration out of range"))?,
+        device_limit: u8::try_from(row.try_get::<i32, _>("device_limit")?)
+            .map_err(|_| StoreError::Corrupt("package device limit out of range"))?,
+        burnable: row.try_get("burnable")?,
+        token: row.try_get("token")?,
+        created_at: u64_from_i64(row.try_get("created_at")?)?,
+        revoked: row.try_get("revoked")?,
+        inbound_ids: Vec::new(),
+        outbound_ids: Vec::new(),
+        quota_ids: Vec::new(),
+    })
+}
+
 async fn upsert_subscription(
     tx: &mut Transaction<'_, Postgres>,
     item: &PersistedSubscription,
@@ -5535,19 +5682,6 @@ async fn record_control_request(
     Ok(())
 }
 
-async fn package_subscriptions(
-    tx: &mut Transaction<'_, Postgres>,
-    package_id: &str,
-) -> Result<Vec<u64>, StoreError> {
-    let ids: Vec<i64> = sqlx::query_scalar(
-        "SELECT subscription_id FROM subscription_packages WHERE package_id = $1",
-    )
-    .bind(package_id)
-    .fetch_all(&mut **tx)
-    .await?;
-    ids.into_iter().map(u64_from_i64).collect()
-}
-
 async fn bump_inbound(
     tx: &mut Transaction<'_, Postgres>,
     inbound_id: &str,
@@ -5583,10 +5717,10 @@ async fn prune_subscription_routes(
                  AND so.outbound_id = r.outbound_id
                UNION ALL
                SELECT 1
-               FROM subscription_packages sp
-               JOIN packages p ON p.id = sp.package_id AND p.enabled
-               JOIN package_outbounds po ON po.package_id = sp.package_id
-               WHERE sp.subscription_id = r.subscription_id
+               FROM packages p
+               JOIN package_outbounds po ON po.package_id = p.package_id
+               WHERE p.subscription_id = r.subscription_id
+                 AND p.revoked = FALSE
                  AND po.outbound_id = r.outbound_id
              )
              OR (
@@ -5597,10 +5731,10 @@ async fn prune_subscription_routes(
                    AND si.inbound_id = r.inbound_id
                  UNION ALL
                  SELECT 1
-                 FROM subscription_packages sp
-                 JOIN packages p ON p.id = sp.package_id AND p.enabled
-                 JOIN package_inbounds pi ON pi.package_id = sp.package_id
-                 WHERE sp.subscription_id = r.subscription_id
+                 FROM packages p
+                 JOIN package_inbounds pi ON pi.package_id = p.package_id
+                 WHERE p.subscription_id = r.subscription_id
+                   AND p.revoked = FALSE
                    AND pi.inbound_id = r.inbound_id
                )
              )
@@ -5621,25 +5755,6 @@ async fn notify_subscription_nodes(
             .bind(id_i64(subscription_id)?)
             .fetch_all(&mut **tx)
             .await?;
-    for node in nodes {
-        notify(tx, NODE_SYNC_CHANNEL, &node).await?;
-    }
-    Ok(())
-}
-
-async fn notify_package_nodes(
-    tx: &mut Transaction<'_, Postgres>,
-    package_id: &str,
-) -> Result<(), StoreError> {
-    let nodes: Vec<String> = sqlx::query_scalar(
-        "SELECT DISTINCT a.node_id
-         FROM subscription_packages sp
-         JOIN assignments a ON a.subscription_id = sp.subscription_id
-         WHERE sp.package_id = $1",
-    )
-    .bind(package_id)
-    .fetch_all(&mut **tx)
-    .await?;
     for node in nodes {
         notify(tx, NODE_SYNC_CHANNEL, &node).await?;
     }

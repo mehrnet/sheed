@@ -30,10 +30,10 @@ export function ActionModal(props: {
           props.action.confirm.confirm_label || t("action.run"),
         )
       : tOr(`actions.${props.action.id}.title`, props.action.title);
-  const packageAction = () =>
+  const quotaAction = () =>
     [
-      "subscriptions.burn",
-      "subscriptions.void_package",
+      "subscriptions.burn_quota",
+      "subscriptions.void_quota",
       "subscriptions.activate_quota",
       "subscriptions.activate_roaming",
     ].includes(props.action.id);
@@ -63,7 +63,7 @@ export function ActionModal(props: {
           <div class="modal-bar-copy">
             <h2 id="action-modal-title" class="title-with-info">
               {tOr(`actions.${props.action.id}.title`, props.action.title)}
-              <Show when={packageAction()}>
+              <Show when={quotaAction()}>
                 <InfoHint
                   title={t("packageActions.doc.title")}
                   info={tOr(`actions.${props.action.id}.description`, props.action.description)}

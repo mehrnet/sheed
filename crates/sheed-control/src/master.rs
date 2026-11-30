@@ -12,7 +12,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sheed_billing::{BillingError, ChargeReport, Package, Subscription};
+use sheed_billing::{BillingError, ChargeReport, Quota, Subscription};
 
 use crate::node::{
     DEFAULT_HEARTBEAT_INTERVAL_MS, DEFAULT_REPORT_INTERVAL_MS, MAX_HEARTBEAT_INTERVAL_MS,
@@ -203,7 +203,7 @@ impl Registry {
     pub fn activate(
         &mut self,
         subscription_id: SubscriptionId,
-        package: Package,
+        quota: Quota,
         now: u64,
     ) -> Result<u64, MasterError> {
         {
@@ -211,7 +211,7 @@ impl Registry {
                 .subscriptions
                 .get_mut(&subscription_id)
                 .ok_or(MasterError::UnknownSubscription(subscription_id))?;
-            subscription.activate(package, now)?;
+            subscription.activate(quota, now)?;
         }
         Ok(self.bump_version(subscription_id))
     }
@@ -235,7 +235,7 @@ impl Registry {
     pub fn burn(
         &mut self,
         subscription_id: SubscriptionId,
-        package_id: u64,
+        quota_id: u64,
         now: u64,
     ) -> Result<bool, MasterError> {
         let burned = {
@@ -243,7 +243,7 @@ impl Registry {
                 .subscriptions
                 .get_mut(&subscription_id)
                 .ok_or(MasterError::UnknownSubscription(subscription_id))?;
-            subscription.burn(package_id, now)?
+            subscription.burn(quota_id, now)?
         };
         if burned {
             self.bump_version(subscription_id);
@@ -269,7 +269,7 @@ impl Registry {
     }
 
     /// Advance one subscription to `now` without charging bytes. Returns
-    /// whether the externally visible state (active package, remaining bytes,
+    /// whether the externally visible state (active quota, remaining bytes,
     /// balance) changed and therefore needs a new snapshot.
     pub fn refresh(
         &mut self,
@@ -396,7 +396,7 @@ impl Registry {
 
 fn fingerprint(subscription: &Subscription) -> (Option<u64>, u64, u64) {
     (
-        subscription.active().map(|package| package.id()),
+        subscription.active().map(|quota| quota.id()),
         subscription.estimated_remaining_bytes(),
         subscription.balance_centi(),
     )
@@ -585,11 +585,11 @@ impl MasterHub {
     pub fn activate(
         &mut self,
         subscription_id: SubscriptionId,
-        package: Package,
+        quota: Quota,
         now: u64,
     ) -> Result<Vec<(ConnectionId, Message)>, MasterError> {
         let now = self.clamp_now(now);
-        self.registry.activate(subscription_id, package, now)?;
+        self.registry.activate(subscription_id, quota, now)?;
         self.mark_dirty(subscription_id);
         Ok(self.broadcast(subscription_id, now))
     }
@@ -609,11 +609,11 @@ impl MasterHub {
     pub fn burn(
         &mut self,
         subscription_id: SubscriptionId,
-        package_id: u64,
+        quota_id: u64,
         now: u64,
     ) -> Result<Vec<(ConnectionId, Message)>, MasterError> {
         let now = self.clamp_now(now);
-        if self.registry.burn(subscription_id, package_id, now)? {
+        if self.registry.burn(subscription_id, quota_id, now)? {
             self.mark_dirty(subscription_id);
         }
         Ok(self.broadcast(subscription_id, now))
@@ -1014,7 +1014,7 @@ mod tests {
     use crate::protocol::{
         Heartbeat, Hello, PROTOCOL_VERSION, Report, ReportEntry, Snapshot, UnassignReason,
     };
-    use sheed_billing::{Amount, GB, Package, Schedule};
+    use sheed_billing::{Amount, GB, Quota, Schedule};
 
     const T0: u64 = 1_800_000_000;
     const MIB: u64 = 1024 * 1024;
@@ -1031,8 +1031,8 @@ mod tests {
         MasterHub::new(MasterConfig::default()).unwrap()
     }
 
-    fn quota(gb: u32, hours: u16, priority: u8) -> Package {
-        Package {
+    fn quota(gb: u32, hours: u16, priority: u8) -> Quota {
+        Quota {
             amount: Amount::Quota { gb },
             schedule: None,
             duration_h: hours,
@@ -1042,8 +1042,8 @@ mod tests {
         }
     }
 
-    fn nightly(gb: u32, hours: u16, priority: u8) -> Package {
-        Package {
+    fn nightly(gb: u32, hours: u16, priority: u8) -> Quota {
+        Quota {
             amount: Amount::Quota { gb },
             schedule: Some(Schedule {
                 tz_offset_15m: 14,
@@ -1427,7 +1427,7 @@ mod clock_tests {
         hub.insert_empty_subscription(42).unwrap();
         hub.activate(
             42,
-            sheed_billing::Package {
+            sheed_billing::Quota {
                 amount: sheed_billing::Amount::Quota { gb: 10 },
                 schedule: None,
                 duration_h: 720,

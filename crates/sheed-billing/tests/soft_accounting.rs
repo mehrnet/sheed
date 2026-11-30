@@ -5,7 +5,7 @@
 //! stale snapshots, and the throttle tiers.
 
 use sheed_billing::{
-    Amount, GB, NodeEstimate, Package, SoftSnapshot, Subscription, ThrottlePolicy, ThrottleTier,
+    Amount, GB, NodeEstimate, Quota, SoftSnapshot, Subscription, ThrottlePolicy, ThrottleTier,
 };
 
 const MIB: u64 = 1024 * 1024;
@@ -19,8 +19,8 @@ fn snapshot(remaining_bytes: u64, version: u64, acked_report_seq: u64) -> SoftSn
     }
 }
 
-fn quota(gb: u32, hours: u16, priority: u8) -> Package {
-    Package {
+fn quota(gb: u32, hours: u16, priority: u8) -> Quota {
+    Quota {
         amount: Amount::Quota { gb },
         schedule: None,
         duration_h: hours,
@@ -30,8 +30,8 @@ fn quota(gb: u32, hours: u16, priority: u8) -> Package {
     }
 }
 
-fn roaming(rate: u32, hours: u16, priority: u8) -> Package {
-    Package {
+fn roaming(rate: u32, hours: u16, priority: u8) -> Quota {
+    Quota {
         amount: Amount::Roaming { centi_per_gb: rate },
         schedule: None,
         duration_h: hours,
@@ -80,7 +80,7 @@ fn two_nodes_report_and_converge() {
     let report_a = a.take_report();
     let charged_a = sub.advance(T0 + 10, report_a.bytes).unwrap();
     assert_eq!(charged_a.total_bytes(), 300 * MIB);
-    let remaining = sub.package(id).unwrap().remaining_bytes();
+    let remaining = sub.quota(id).unwrap().remaining_bytes();
     assert_eq!(remaining, 724 * MIB);
     assert!(a.observe(snapshot(remaining, 2, report_a.seq)));
     assert_eq!(a.estimated_remaining(), 724 * MIB);
@@ -89,7 +89,7 @@ fn two_nodes_report_and_converge() {
     let report_b = b.take_report();
     let charged_b = sub.advance(T0 + 20, report_b.bytes).unwrap();
     assert_eq!(charged_b.total_bytes(), 300 * MIB);
-    let remaining = sub.package(id).unwrap().remaining_bytes();
+    let remaining = sub.quota(id).unwrap().remaining_bytes();
     assert_eq!(remaining, 424 * MIB);
     assert!(b.observe(snapshot(remaining, 2, report_b.seq)));
     assert_eq!(b.estimated_remaining(), 424 * MIB);
@@ -119,14 +119,14 @@ fn overdraw_is_bounded_and_the_master_never_overcharges() {
 
     let charged_a = sub.advance(T0 + 10, report_a.bytes).unwrap();
     assert_eq!(charged_a.total_bytes(), 800 * MIB);
-    assert_eq!(sub.package(id).unwrap().remaining_bytes(), 224 * MIB);
+    assert_eq!(sub.quota(id).unwrap().remaining_bytes(), 224 * MIB);
 
     // B's report arrives second. The ledger accepts only the 224 MiB that is
     // actually left and reports the rest as unconsumed.
     let charged_b = sub.advance(T0 + 20, report_b.bytes).unwrap();
     assert_eq!(charged_b.total_bytes(), 224 * MIB);
     assert_eq!(charged_b.unconsumed, 576 * MIB);
-    assert_eq!(sub.package(id).unwrap().remaining_bytes(), 0);
+    assert_eq!(sub.quota(id).unwrap().remaining_bytes(), 0);
 
     // Both nodes are corrected to zero on their next snapshot.
     assert!(b.observe(snapshot(0, 2, report_b.seq)));
@@ -150,7 +150,7 @@ fn in_flight_reports_lower_the_estimate_until_acknowledged() {
 
     let charged = sub.advance(T0 + 10, report.bytes).unwrap();
     assert_eq!(charged.total_bytes(), 400 * MIB);
-    let remaining = sub.package(id).unwrap().remaining_bytes();
+    let remaining = sub.quota(id).unwrap().remaining_bytes();
     assert_eq!(remaining, 624 * MIB);
 
     // Before the ack, the node faithfully subtracts its in-flight usage from
@@ -217,7 +217,7 @@ fn roaming_snapshots_are_the_masters_byte_estimate() {
 
     let remaining = sub.estimated_remaining_bytes();
     assert!(remaining < initial);
-    assert_eq!(sub.package(id).unwrap().remaining_bytes(), 0);
+    assert_eq!(sub.quota(id).unwrap().remaining_bytes(), 0);
 
     // The master converts the remaining balance to bytes at the pass rate.
     node.observe(snapshot(remaining, 2, report.seq));

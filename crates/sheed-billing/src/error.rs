@@ -19,9 +19,9 @@ pub enum BillingError {
     RedeemedElsewhere,
     #[error("a different token already claimed this provider/order")]
     TokenMismatch,
-    #[error("no eligible package")]
-    NoEligiblePackage,
-    #[error("package is not burnable")]
+    #[error("no eligible quota")]
+    NoEligibleQuota,
+    #[error("quota is not burnable")]
     NotBurnable,
     #[error("arithmetic overflow")]
     Overflow,

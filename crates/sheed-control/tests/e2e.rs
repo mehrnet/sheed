@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use sheed_billing::{Amount, GB, Package, Schedule, ThrottlePolicy, ThrottleTier};
+use sheed_billing::{Amount, GB, Quota, Schedule, ThrottlePolicy, ThrottleTier};
 use sheed_control::{
     ConnectionId, MasterConfig, MasterHub, Message, Meter, NodeConfig, NodeId, NodeSession,
     Snapshot, ThrottleSink,
@@ -45,8 +45,8 @@ impl ThrottleSink for FakeSink {
     }
 }
 
-fn quota(gb: u32, hours: u16, priority: u8) -> Package {
-    Package {
+fn quota(gb: u32, hours: u16, priority: u8) -> Quota {
+    Quota {
         amount: Amount::Quota { gb },
         schedule: None,
         duration_h: hours,
@@ -56,8 +56,8 @@ fn quota(gb: u32, hours: u16, priority: u8) -> Package {
     }
 }
 
-fn nightly(gb: u32, hours: u16, priority: u8) -> Package {
-    Package {
+fn nightly(gb: u32, hours: u16, priority: u8) -> Quota {
+    Quota {
         amount: Amount::Quota { gb },
         schedule: Some(Schedule {
             tz_offset_15m: 14,
@@ -124,7 +124,7 @@ fn exchange(
     last
 }
 
-fn setup(package: Package) -> (MasterHub, ConnectionId, NodeSession, FakeMeter, FakeSink) {
+fn setup(quota: Quota) -> (MasterHub, ConnectionId, NodeSession, FakeMeter, FakeSink) {
     let mut hub = MasterHub::new(MasterConfig {
         report_interval_ms: 1_000,
         heartbeat_interval_ms: 5_000,
@@ -132,7 +132,7 @@ fn setup(package: Package) -> (MasterHub, ConnectionId, NodeSession, FakeMeter, 
     })
     .unwrap();
     hub.insert_empty_subscription(SUB).unwrap();
-    hub.activate(SUB, package, T0).unwrap();
+    hub.activate(SUB, quota, T0).unwrap();
     hub.assign(node(), SUB, T0).unwrap();
     let conn = hub.connect();
     let mut node = NodeSession::new(node_config(), EPOCH).unwrap();

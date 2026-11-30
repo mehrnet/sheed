@@ -6,7 +6,7 @@
 
 use proptest::prelude::*;
 use sheed_billing::{
-    Amount, GB, InMemoryRedemptionStore, Package, Schedule, Subscription, affordable_bytes, claim,
+    Amount, GB, InMemoryRedemptionStore, Quota, Schedule, Subscription, affordable_bytes, claim,
     roaming_cost,
 };
 
@@ -38,7 +38,7 @@ fn arb_amount() -> impl Strategy<Value = Amount> {
     ]
 }
 
-fn arb_package() -> impl Strategy<Value = Package> {
+fn arb_quota() -> impl Strategy<Value = Quota> {
     (
         arb_amount(),
         prop::option::of(arb_schedule()),
@@ -48,7 +48,7 @@ fn arb_package() -> impl Strategy<Value = Package> {
         any::<bool>(),
     )
         .prop_map(
-            |(amount, schedule, duration_h, device_limit, priority, burnable)| Package {
+            |(amount, schedule, duration_h, device_limit, priority, burnable)| Quota {
                 amount,
                 schedule,
                 duration_h,
@@ -59,8 +59,8 @@ fn arb_package() -> impl Strategy<Value = Package> {
         )
 }
 
-fn quota(gb: u32, hours: u16, priority: u8) -> Package {
-    Package {
+fn quota(gb: u32, hours: u16, priority: u8) -> Quota {
+    Quota {
         amount: Amount::Quota { gb },
         schedule: None,
         duration_h: hours,
@@ -70,8 +70,8 @@ fn quota(gb: u32, hours: u16, priority: u8) -> Package {
     }
 }
 
-fn roaming(rate: u32, hours: u16, priority: u8) -> Package {
-    Package {
+fn roaming(rate: u32, hours: u16, priority: u8) -> Quota {
+    Quota {
         amount: Amount::Roaming { centi_per_gb: rate },
         schedule: None,
         duration_h: hours,
@@ -161,16 +161,16 @@ proptest! {
 }
 
 // ---------------------------------------------------------------------------
-// Package codec
+// Quota codec
 // ---------------------------------------------------------------------------
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(512))]
 
     #[test]
-    fn package_codec_roundtrips(p in arb_package()) {
+    fn quota_codec_roundtrips(p in arb_quota()) {
         let encoded = p.encode().unwrap();
-        prop_assert_eq!(Package::decode(1, &encoded).unwrap(), p);
+        prop_assert_eq!(Quota::decode(1, &encoded).unwrap(), p);
     }
 
     #[test]
@@ -179,15 +179,15 @@ proptest! {
         bytes in prop::collection::vec(any::<u8>(), 16..=16),
     ) {
         let bytes: [u8; 16] = bytes.try_into().unwrap();
-        if let Ok(p) = Package::decode(contract, &bytes) {
+        if let Ok(p) = Quota::decode(contract, &bytes) {
             prop_assert_eq!(p.encode().unwrap(), bytes);
         }
     }
 
     #[test]
-    fn valid_packages_survive_validation(p in arb_package()) {
+    fn valid_quotas_survive_validation(p in arb_quota()) {
         let encoded = p.encode().unwrap();
-        let decoded = Package::decode(1, &encoded).unwrap();
+        let decoded = Quota::decode(1, &encoded).unwrap();
         prop_assert!(decoded.validate().is_ok());
         match decoded.amount {
             Amount::Quota { gb } => prop_assert!(gb >= 1),
@@ -209,26 +209,26 @@ proptest! {
 
     #[test]
     fn selection_is_the_minimum_eligible_key(
-        packages in prop::collection::vec(arb_package(), 1..=8),
+        quotas in prop::collection::vec(arb_quota(), 1..=8),
         balance in 0u64..=1_000_000,
         offset in 0u64..(30 * DAY),
     ) {
         let mut s = Subscription::with_balance(1, balance);
-        for p in packages {
+        for p in quotas {
             s.activate(p, T0).unwrap();
         }
         let now = T0 + offset;
         let expected = s
-            .packages()
+            .quotas()
             .iter()
             .filter(|p| p.is_eligible(now, s.balance_centi(), s.active_devices()))
             .min_by_key(|p| (p.terms().priority, p.expires_at(), p.activation_seq()))
             .map(|p| p.id());
-        let actual = s.select(now).map(|i| s.packages()[i].id());
+        let actual = s.select(now).map(|i| s.quotas()[i].id());
         prop_assert_eq!(actual, expected);
 
-        // Crossing a package's expiry can never resurrect it.
-        for p in s.packages() {
+        // Crossing a quota's expiry can never resurrect it.
+        for p in s.quotas() {
             if now >= p.expires_at() {
                 prop_assert!(!p.is_eligible(now, s.balance_centi(), s.active_devices()));
             }
@@ -237,18 +237,18 @@ proptest! {
 
     #[test]
     fn selection_never_prefers_a_worse_key(
-        packages in prop::collection::vec(arb_package(), 1..=8),
+        quotas in prop::collection::vec(arb_quota(), 1..=8),
         balance in 0u64..=1_000_000,
         offset in 0u64..(30 * DAY),
     ) {
         let mut s = Subscription::with_balance(1, balance);
-        for p in packages {
+        for p in quotas {
             s.activate(p, T0).unwrap();
         }
         let now = T0 + offset;
         if let Some(index) = s.select(now) {
-            let chosen = &s.packages()[index];
-            for other in s.packages() {
+            let chosen = &s.quotas()[index];
+            for other in s.quotas() {
                 if other.is_eligible(now, s.balance_centi(), s.active_devices()) {
                     let chosen_key = (chosen.terms().priority, chosen.expires_at(), chosen.activation_seq());
                     let other_key = (other.terms().priority, other.expires_at(), other.activation_seq());
@@ -286,17 +286,17 @@ proptest! {
             prop_assert_eq!(report.total_bytes() + report.unconsumed, want);
             prop_assert_eq!(report.total_centi(), 0);
             for entry in &report.entries {
-                prop_assert!(ids.contains(&entry.package_id));
+                prop_assert!(ids.contains(&entry.quota_id));
                 prop_assert!(entry.bytes <= want);
             }
             charged += report.total_bytes();
             unconsumed += report.unconsumed;
         }
 
-        let remaining: u64 = s.packages().iter().map(|p| p.remaining_bytes()).sum();
+        let remaining: u64 = s.quotas().iter().map(|p| p.remaining_bytes()).sum();
         prop_assert_eq!(remaining + charged, total_quota);
         prop_assert_eq!(charged + unconsumed, wanted);
-        for (p, gb) in s.packages().iter().zip(&quotas) {
+        for (p, gb) in s.quotas().iter().zip(&quotas) {
             prop_assert!(p.remaining_bytes() <= u64::from(*gb) * GB);
         }
     }
@@ -330,11 +330,11 @@ proptest! {
         prop_assert_eq!(charged + unconsumed, wanted);
         prop_assert_eq!(spent + s.balance_centi(), balance);
         // A roaming pass has no quota of its own.
-        prop_assert_eq!(s.package(id).unwrap().remaining_bytes(), 0);
+        prop_assert_eq!(s.quota(id).unwrap().remaining_bytes(), 0);
         if last_unconsumed > 0 {
             // The request could not be fully paid for: the balance cannot buy
             // even one more byte at the current remainder.
-            let p = s.package(id).unwrap();
+            let p = s.quota(id).unwrap();
             prop_assert_eq!(
                 affordable_bytes(s.balance_centi(), rate, p.roam_remainder_num()),
                 0
@@ -383,8 +383,8 @@ fn voucher_token(payload: &muv::VoucherPayload) -> String {
     muv::issue(&test_key(), payload).unwrap()
 }
 
-fn package_opts() -> [u8; 16] {
-    Package {
+fn quota_opts() -> [u8; 16] {
+    Quota {
         amount: Amount::Quota { gb: 10 },
         schedule: None,
         duration_h: 720,
@@ -404,7 +404,7 @@ fn payload_at(now: u64, provider_id: u16, order_id: u32) -> muv::VoucherPayload 
         provider_id,
         product_id: 7,
         order_id,
-        order_opts: package_opts(),
+        order_opts: quota_opts(),
     }
 }
 
@@ -427,7 +427,7 @@ proptest! {
         prop_assert!(!first.already_redeemed);
         let second = claim(&store, &test_key(), &token, now, sub_a).unwrap();
         prop_assert!(second.already_redeemed);
-        prop_assert_eq!(second.package, first.package);
+        prop_assert_eq!(second.quota, first.quota);
         prop_assert_eq!(store.len(), 1);
 
         if sub_a != sub_b {

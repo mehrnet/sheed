@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use muv::MasterKey;
-use sheed_billing::{Amount, GB, Package, Schedule};
+use sheed_billing::{Amount, GB, Quota, Schedule};
 use sheed_control::{
     Assign, ConnectionId, ErrorCode, Hello, MasterConfig, Message, MetricRollup, MetricsAck,
     MetricsBatch, NodeCapabilities, NodeHealth, NodeId, NodeMetrics, NodeStateReport,
@@ -11,8 +11,8 @@ use sheed_control::{
 };
 use sheed_master::{MasterService, PeerIdentity, ServiceEvent};
 use sheed_store::{
-    InboundInput, InboundUserInput, OutboundInput, PackageInput, PgStore, RedeemOutcome,
-    RedeemTarget, RequestContext,
+    InboundInput, InboundUserInput, OutboundInput, PgStore, RedeemOutcome, RedeemTarget,
+    RequestContext, UserTemplateInput,
 };
 
 const T0: u64 = 1_800_000_000;
@@ -46,8 +46,8 @@ fn make_service(pool: sqlx::PgPool, key: MasterKey) -> MasterService {
     MasterService::with_store(PgStore::from_pool(pool), key, config())
 }
 
-fn quota(gb: u32, hours: u16, priority: u8) -> Package {
-    Package {
+fn quota(gb: u32, hours: u16, priority: u8) -> Quota {
+    Quota {
         amount: Amount::Quota { gb },
         schedule: None,
         duration_h: hours,
@@ -57,8 +57,8 @@ fn quota(gb: u32, hours: u16, priority: u8) -> Package {
     }
 }
 
-fn nightly(gb: u32, hours: u16) -> Package {
-    Package {
+fn nightly(gb: u32, hours: u16) -> Quota {
+    Quota {
         amount: Amount::Quota { gb },
         schedule: Some(Schedule {
             tz_offset_15m: 14,
@@ -78,7 +78,7 @@ fn token(
     created_at: u64,
     provider_id: u16,
     order_id: u32,
-    package: &Package,
+    package: &Quota,
     expiry_hr: u16,
 ) -> String {
     let payload = muv::VoucherPayload {
@@ -132,7 +132,7 @@ fn snapshot_for(out: &[(ConnectionId, Message)], conn: ConnectionId) -> Option<S
     })
 }
 
-async fn bootstrap(service: &mut MasterService, package: Package) {
+async fn bootstrap(service: &mut MasterService, package: Quota) {
     service.insert_empty_subscription(SUB, T0).await.unwrap();
     service.activate(SUB, package, T0).await.unwrap();
     service.assign(node_a(), SUB, T0).await.unwrap();
@@ -583,7 +583,7 @@ async fn redemption_updates_store_and_broadcasts(pool: sqlx::PgPool) {
         .await
         .unwrap();
     assert_eq!(result.outcome, RedeemOutcome::ToppedUp);
-    assert_eq!(result.subscription.packages().len(), 2);
+    assert_eq!(result.subscription.quotas().len(), 2);
     let snapshot = snapshot_for(&messages, conn).unwrap();
     assert_eq!(snapshot.remaining_bytes, 10 * GB);
     assert_eq!(
@@ -687,7 +687,7 @@ async fn inserting_activating_and_crediting_persist(pool: sqlx::PgPool) {
         service
             .activate(
                 9,
-                Package {
+                Quota {
                     amount: Amount::Roaming { centi_per_gb: 500 },
                     schedule: None,
                     duration_h: 720,
@@ -705,7 +705,7 @@ async fn inserting_activating_and_crediting_persist(pool: sqlx::PgPool) {
     let service = make_service(pool, key);
     let persisted = service.store().load_subscription(9).await.unwrap().unwrap();
     assert_eq!(persisted.subscription.balance_centi(), 1_000);
-    assert_eq!(persisted.subscription.packages().len(), 1);
+    assert_eq!(persisted.subscription.quotas().len(), 1);
     assert!(persisted.subscription.active().is_some());
 }
 
@@ -1012,8 +1012,8 @@ async fn exhausted_package_blackholes_only_its_routes(pool: sqlx::PgPool) {
         )
         .await
         .unwrap();
-    let package = |name: &str, outbound: &str| PackageInput {
-        id: None,
+    let package = |name: &str, outbound: &str| UserTemplateInput {
+        template_id: None,
         name: name.into(),
         description: String::new(),
         enabled: true,
@@ -1026,12 +1026,12 @@ async fn exhausted_package_blackholes_only_its_routes(pool: sqlx::PgPool) {
     };
     let vip = service
         .store()
-        .upsert_package(package("vip", &vip_out.id), T0)
+        .upsert_user_template(package("vip", &vip_out.id), T0)
         .await
         .unwrap();
     let standard = service
         .store()
-        .upsert_package(package("standard", &std_out.id), T0)
+        .upsert_user_template(package("standard", &std_out.id), T0)
         .await
         .unwrap();
     service.assign(node_a(), SUB, T0).await.unwrap();
@@ -1039,12 +1039,12 @@ async fn exhausted_package_blackholes_only_its_routes(pool: sqlx::PgPool) {
     service.activate(SUB, quota(1, 720, 0), T0).await.unwrap();
     service
         .store()
-        .grant_package(SUB, &vip.id, Some(0), "vip-token", T0)
+        .add_package(SUB, &vip.template_id, Some(0), "vip-token", T0)
         .await
         .unwrap();
     service
         .store()
-        .grant_package(SUB, &standard.id, Some(1), "standard-token", T0)
+        .add_package(SUB, &standard.template_id, Some(1), "standard-token", T0)
         .await
         .unwrap();
     service
@@ -1074,16 +1074,15 @@ async fn exhausted_package_blackholes_only_its_routes(pool: sqlx::PgPool) {
             .iter()
             .find(|route| route.outbound_id == vip_out.id)
             .unwrap()
-            .package_id
-            .as_deref(),
-        Some(vip.id.as_str())
+            .quota_ids,
+        vec![Some(0)]
     );
     assert_eq!(
         routes
             .iter()
             .find(|route| route.outbound_id == vip_out.id)
             .unwrap()
-            .billing_package_ids,
+            .quota_ids,
         vec![Some(0)]
     );
     assert_eq!(
@@ -1091,7 +1090,7 @@ async fn exhausted_package_blackholes_only_its_routes(pool: sqlx::PgPool) {
             .iter()
             .find(|route| route.outbound_id == std_out.id)
             .unwrap()
-            .billing_package_ids,
+            .quota_ids,
         vec![Some(1)]
     );
 
@@ -1118,7 +1117,7 @@ async fn exhausted_package_blackholes_only_its_routes(pool: sqlx::PgPool) {
     );
 
     // Burning the VIP package exhausts only its billing balance.
-    service.burn(SUB, 0, T0 + 10).await.unwrap();
+    service.burn_quota(SUB, 0, T0 + 10).await.unwrap();
 
     // A fresh session re-plans the node against the burned package.
     let conn = service.connect();
@@ -1173,9 +1172,9 @@ async fn direct_quota_top_up_unblocks_an_exhausted_package_route(pool: sqlx::PgP
         .unwrap();
     let package = service
         .store()
-        .upsert_package(
-            PackageInput {
-                id: None,
+        .upsert_user_template(
+            UserTemplateInput {
+                template_id: None,
                 name: "legacy".into(),
                 description: String::new(),
                 enabled: true,
@@ -1194,7 +1193,7 @@ async fn direct_quota_top_up_unblocks_an_exhausted_package_route(pool: sqlx::PgP
     service.activate(SUB, quota(1, 720, 0), T0).await.unwrap();
     service
         .store()
-        .grant_package(SUB, &package.id, Some(0), "legacy-token", T0)
+        .add_package(SUB, &package.template_id, Some(0), "legacy-token", T0)
         .await
         .unwrap();
     service
@@ -1202,7 +1201,7 @@ async fn direct_quota_top_up_unblocks_an_exhausted_package_route(pool: sqlx::PgP
         .set_subscription_route(SUB, None, &outbound.id, T0)
         .await
         .unwrap();
-    service.burn(SUB, 0, T0 + 1).await.unwrap();
+    service.burn_quota(SUB, 0, T0 + 1).await.unwrap();
 
     // A direct activate_quota package has no catalog outbound binding. It must
     // still top up the subscription instead of leaving the route tied to the
@@ -1259,8 +1258,8 @@ async fn a_later_package_with_the_same_outbound_keeps_the_route_open(pool: sqlx:
         )
         .await
         .unwrap();
-    let package = |name: &str| PackageInput {
-        id: None,
+    let package = |name: &str| UserTemplateInput {
+        template_id: None,
         name: name.into(),
         description: String::new(),
         enabled: true,
@@ -1273,19 +1272,19 @@ async fn a_later_package_with_the_same_outbound_keeps_the_route_open(pool: sqlx:
     };
     let first = service
         .store()
-        .upsert_package(package("first"), T0)
+        .upsert_user_template(package("first"), T0)
         .await
         .unwrap();
     let second = service
         .store()
-        .upsert_package(package("second"), T0 + 1)
+        .upsert_user_template(package("second"), T0 + 1)
         .await
         .unwrap();
     service.assign(node_a(), SUB, T0).await.unwrap();
     service.activate(SUB, quota(1, 720, 0), T0).await.unwrap();
     service
         .store()
-        .grant_package(SUB, &first.id, Some(0), "first-token", T0)
+        .add_package(SUB, &first.template_id, Some(0), "first-token", T0)
         .await
         .unwrap();
     service
@@ -1294,7 +1293,7 @@ async fn a_later_package_with_the_same_outbound_keeps_the_route_open(pool: sqlx:
         .unwrap();
     service
         .store()
-        .grant_package(SUB, &second.id, Some(1), "second-token", T0 + 1)
+        .add_package(SUB, &second.template_id, Some(1), "second-token", T0 + 1)
         .await
         .unwrap();
     service
@@ -1302,7 +1301,7 @@ async fn a_later_package_with_the_same_outbound_keeps_the_route_open(pool: sqlx:
         .set_subscription_route(SUB, None, &outbound.id, T0)
         .await
         .unwrap();
-    service.burn(SUB, 0, T0 + 2).await.unwrap();
+    service.burn_quota(SUB, 0, T0 + 2).await.unwrap();
 
     let conn = service.connect();
     let out = service
@@ -1323,7 +1322,7 @@ async fn a_later_package_with_the_same_outbound_keeps_the_route_open(pool: sqlx:
         .expect("subscription route");
     assert!(
         !route.blackhole,
-        "a later package granting the same outbound must keep the route open"
+        "a later package allowing the same outbound must keep the route open"
     );
 }
 
@@ -1361,9 +1360,9 @@ async fn exhausting_one_package_leaves_other_subscriptions_routed(pool: sqlx::Pg
             .unwrap();
         let package = service
             .store()
-            .upsert_package(
-                PackageInput {
-                    id: None,
+            .upsert_user_template(
+                UserTemplateInput {
+                    template_id: None,
                     name: format!("{name}-package"),
                     description: String::new(),
                     enabled: true,
@@ -1385,7 +1384,13 @@ async fn exhausting_one_package_leaves_other_subscriptions_routed(pool: sqlx::Pg
             .unwrap();
         service
             .store()
-            .grant_package(subscription, &package.id, Some(0), "package-token", T0)
+            .add_package(
+                subscription,
+                &package.template_id,
+                Some(0),
+                "package-token",
+                T0,
+            )
             .await
             .unwrap();
         service
@@ -1408,8 +1413,8 @@ async fn exhausting_one_package_leaves_other_subscriptions_routed(pool: sqlx::Pg
         .unwrap()
         .fwmark;
 
-    // Only the first subscription's billing package is exhausted.
-    service.burn(SUB, 0, T0 + 10).await.unwrap();
+    // Only the first subscription's quota is exhausted.
+    service.burn_quota(SUB, 0, T0 + 10).await.unwrap();
 
     let conn = service.connect();
     let out = service

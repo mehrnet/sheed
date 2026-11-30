@@ -1,7 +1,7 @@
 //! Versioned, serializable subscription state.
 //!
 //! The pure engine keeps everything in memory. The master persists this DTO
-//! and reconstructs the exact engine state on startup: package counters,
+//! and reconstructs the exact engine state on startup: quota counters,
 //! balance, activation sequence, timestamps, burn/exhaust flags.
 //!
 //! `version` is the **snapshot schema** version, not the master's per-node
@@ -9,11 +9,11 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::package::Package;
+use crate::quota::Quota;
 
-/// Version 2 adds queued packages: `activated_at = 0` and
-/// `expires_at = u64::MAX` mean the package has not started yet, so its
-/// validity clock begins when it becomes the active package.
+/// Version 2 adds queued quotas: `activated_at = 0` and
+/// `expires_at = u64::MAX` mean the quota has not started yet, so its
+/// validity clock begins when it becomes the active quota.
 pub const SNAPSHOT_VERSION: u16 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,15 +23,15 @@ pub struct SubscriptionSnapshot {
     pub balance_centi: u64,
     pub last_event_at: u64,
     pub active_devices: u32,
-    pub next_package_id: u64,
+    pub next_quota_id: u64,
     pub next_activation_seq: u64,
-    pub packages: Vec<PackageSnapshot>,
+    pub quotas: Vec<QuotaSnapshot>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PackageSnapshot {
+pub struct QuotaSnapshot {
     pub id: u64,
-    pub terms: Package,
+    pub terms: Quota,
     pub activated_at: u64,
     pub expires_at: u64,
     pub activation_seq: u64,
@@ -44,14 +44,14 @@ pub struct PackageSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::package::{Amount, GB};
+    use crate::quota::{Amount, GB};
     use crate::state::Subscription;
     use crate::time::Schedule;
 
     const T0: u64 = 1_800_000_000;
 
-    fn quota(gb: u32, hours: u16, priority: u8) -> Package {
-        Package {
+    fn quota(gb: u32, hours: u16, priority: u8) -> Quota {
+        Quota {
             amount: Amount::Quota { gb },
             schedule: None,
             duration_h: hours,
@@ -61,8 +61,8 @@ mod tests {
         }
     }
 
-    fn roaming(rate: u32, hours: u16, priority: u8) -> Package {
-        Package {
+    fn roaming(rate: u32, hours: u16, priority: u8) -> Quota {
+        Quota {
             amount: Amount::Roaming { centi_per_gb: rate },
             schedule: None,
             duration_h: hours,
@@ -72,8 +72,8 @@ mod tests {
         }
     }
 
-    fn nightly(gb: u32, hours: u16, priority: u8) -> Package {
-        Package {
+    fn nightly(gb: u32, hours: u16, priority: u8) -> Quota {
+        Quota {
             amount: Amount::Quota { gb },
             schedule: Some(Schedule {
                 tz_offset_15m: 14,
@@ -96,7 +96,7 @@ mod tests {
         // Drain 500 centi on the roaming pass.
         s.charge(GB);
         s.set_active_devices(2, T0 + 1).unwrap();
-        // Forfeit the unused quota package.
+        // Forfeit the unused quota quota.
         s.burn(quota_id, T0 + 2).unwrap();
         let _ = (nightly_id, roaming_id);
         s
@@ -112,8 +112,8 @@ mod tests {
         assert_eq!(restored.balance_centi(), original.balance_centi());
         assert_eq!(restored.active_devices(), original.active_devices());
         assert_eq!(
-            restored.active().map(|package| package.id()),
-            original.active().map(|package| package.id())
+            restored.active().map(|quota| quota.id()),
+            original.active().map(|quota| quota.id())
         );
         assert_eq!(
             restored.estimated_remaining_bytes(),
@@ -132,28 +132,28 @@ mod tests {
     }
 
     #[test]
-    fn v1_snapshot_keeps_the_oldest_package_active_and_queues_the_rest() {
+    fn v1_snapshot_keeps_the_oldest_quota_active_and_queues_the_rest() {
         let mut s = Subscription::new(1);
         let old = s.activate(quota(10, 720, 0), T0).unwrap();
         let new = s.activate(quota(5, 168, 0), T0 + 1).unwrap();
         let mut snapshot = s.snapshot();
         snapshot.version = 1;
         snapshot.last_event_at = T0 + 1;
-        for package in &mut snapshot.packages {
-            if package.id == old {
-                package.activated_at = T0;
-                package.expires_at = T0 + 720 * 3600;
+        for quota in &mut snapshot.quotas {
+            if quota.id == old {
+                quota.activated_at = T0;
+                quota.expires_at = T0 + 720 * 3600;
             }
-            if package.id == new {
-                package.activated_at = T0 + 1;
-                package.expires_at = T0 + 1 + 168 * 3600;
+            if quota.id == new {
+                quota.activated_at = T0 + 1;
+                quota.expires_at = T0 + 1 + 168 * 3600;
             }
         }
 
         let restored = Subscription::from_snapshot(snapshot).unwrap();
         assert_eq!(restored.active().unwrap().id(), old);
-        assert!(restored.package(old).unwrap().started());
-        assert!(restored.package(new).unwrap().queued());
+        assert!(restored.quota(old).unwrap().started());
+        assert!(restored.quota(new).unwrap().queued());
     }
 
     #[test]
@@ -163,8 +163,8 @@ mod tests {
         s.charge(GB);
         let snapshot = s.snapshot();
         let restored = Subscription::from_snapshot(snapshot).unwrap();
-        assert!(restored.packages()[0].exhausted());
-        assert_eq!(restored.packages()[0].remaining_bytes(), 0);
+        assert!(restored.quotas()[0].exhausted());
+        assert_eq!(restored.quotas()[0].remaining_bytes(), 0);
     }
 
     #[test]
@@ -179,69 +179,64 @@ mod tests {
     }
 
     #[test]
-    fn rejects_corrupt_package_state() {
+    fn rejects_corrupt_quota_state() {
         let base = rich_subscription().snapshot();
 
         let mut bad_expiry = base.clone();
-        bad_expiry.packages[0].expires_at = 1;
+        bad_expiry.quotas[0].expires_at = 1;
         assert!(Subscription::from_snapshot(bad_expiry).is_err());
 
         let mut over_quota = base.clone();
-        if let Some(package) = over_quota
-            .packages
+        if let Some(quota) = over_quota
+            .quotas
             .iter_mut()
-            .find(|package| matches!(package.terms.amount, Amount::Quota { gb } if gb == 10))
+            .find(|quota| matches!(quota.terms.amount, Amount::Quota { gb } if gb == 10))
         {
-            package.remaining_bytes = 10 * GB + 1;
+            quota.remaining_bytes = 10 * GB + 1;
         }
         assert!(Subscription::from_snapshot(over_quota).is_err());
 
         let mut duplicate = base.clone();
-        duplicate.packages[1].id = duplicate.packages[0].id;
+        duplicate.quotas[1].id = duplicate.quotas[0].id;
         assert!(Subscription::from_snapshot(duplicate).is_err());
 
         let mut duplicate_seq = base.clone();
-        duplicate_seq.packages[1].activation_seq = duplicate_seq.packages[0].activation_seq;
+        duplicate_seq.quotas[1].activation_seq = duplicate_seq.quotas[0].activation_seq;
         assert!(Subscription::from_snapshot(duplicate_seq).is_err());
 
         let mut roaming_exhausted = base.clone();
-        if let Some(package) = roaming_exhausted
-            .packages
+        if let Some(quota) = roaming_exhausted
+            .quotas
             .iter_mut()
-            .find(|package| matches!(package.terms.amount, Amount::Roaming { .. }))
+            .find(|quota| matches!(quota.terms.amount, Amount::Roaming { .. }))
         {
-            package.exhausted = true;
+            quota.exhausted = true;
         }
         assert!(Subscription::from_snapshot(roaming_exhausted).is_err());
 
         let mut roaming_quota = base.clone();
-        if let Some(package) = roaming_quota
-            .packages
+        if let Some(quota) = roaming_quota
+            .quotas
             .iter_mut()
-            .find(|package| matches!(package.terms.amount, Amount::Roaming { .. }))
+            .find(|quota| matches!(quota.terms.amount, Amount::Roaming { .. }))
         {
-            package.remaining_bytes = 1;
+            quota.remaining_bytes = 1;
         }
         assert!(Subscription::from_snapshot(roaming_quota).is_err());
 
         let mut activation_after_event = base.clone();
-        activation_after_event.packages[0].activated_at = activation_after_event.last_event_at + 1;
+        activation_after_event.quotas[0].activated_at = activation_after_event.last_event_at + 1;
         assert!(Subscription::from_snapshot(activation_after_event).is_err());
 
         let mut next_id = base.clone();
-        next_id.next_package_id = next_id
-            .packages
-            .iter()
-            .map(|package| package.id)
-            .max()
-            .unwrap();
+        next_id.next_quota_id = next_id.quotas.iter().map(|quota| quota.id).max().unwrap();
         assert!(Subscription::from_snapshot(next_id).is_err());
 
         let mut next_seq = base;
         next_seq.next_activation_seq = next_seq
-            .packages
+            .quotas
             .iter()
-            .map(|package| package.activation_seq)
+            .map(|quota| quota.activation_seq)
             .max()
             .unwrap();
         assert!(Subscription::from_snapshot(next_seq).is_err());

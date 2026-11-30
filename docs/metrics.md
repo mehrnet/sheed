@@ -127,16 +127,16 @@ pipeline:
 A rate of zero or disabled maps to blackhole/block. Changing a rate touches
 only that mark.
 
-## Package quota enforcement
+## Package and quota enforcement
 
-A subscription can hold several packages, each carrying its own billing
-balance. A route is granted by every enabled catalog package whose outbound set
-contains the route's outbound. The route stays open while at least one of those
-packages still has remaining quota; it is blackholed only when all of them are
-exhausted and the subscription has no other active balance.
+A subscription can hold several packages, each carrying one or more quotas. A
+route is allowed by every package whose outbound set contains the route's
+outbound. The route stays open while at least one quota under those packages has
+remaining balance; it is blackholed only when all of them are exhausted and the
+subscription has no other active quota.
 
-Direct `activate_quota` packages have no catalog outbound binding. They are
-treated as generic top-ups and keep every route open while they have remaining
+Direct `activate_quota` quotas have no explicit package owner. They are treated
+as account-level top-ups and keep every route open while they have remaining
 quota.
 
 The billing ledger is the only quota authority. The master re-plans a node

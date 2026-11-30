@@ -1177,6 +1177,14 @@ button.compact { min-height: 2.125rem; padding: 0.3125rem 0.625rem; font-size: 0
 .package-card.queued { border-style: dashed; background: transparent; }
 .package-card.queued .package-icon { color: var(--muted); background: var(--panel-2); }
 .grant-card.queued { border-style: dashed; background: transparent; }
+.package-block {
+  display: flex; flex-direction: column; gap: 0.5rem;
+  padding: 0.625rem 0.75rem; border: 0.0625rem solid var(--line);
+  border-radius: 0.625rem; background: var(--panel-2, transparent);
+}
+.package-block.revoked { opacity: 0.55; }
+.package-block > .grant-card { padding: 0; border: 0; background: transparent; }
+.package-id { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .grant-groups { display: flex; flex-direction: column; gap: 0.75rem; }
 .channel-tabs { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-bottom: 0.75rem; }
 .channel-tab {
@@ -2097,7 +2105,7 @@ body.modal-open .toast { bottom: auto; top: 1rem; }
 .fleet-core.ok .status-dot { color: var(--ok); }
 .fleet-core.bad .status-dot { color: var(--danger); box-shadow: none; }
 
-/* Public subscription page (/sub/<grant>/<token>) */
+/* Public subscription page (/sub/<package>/<token>) */
 .sub-page {
   min-height: 100vh;
   padding: 1.25rem;

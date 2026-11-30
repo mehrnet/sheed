@@ -147,6 +147,8 @@ export async function getSubscription(id: number): Promise<{
   control_version: number;
   snapshot: import("./types").SubscriptionSnapshot;
   summary: SubscriptionSummary;
+  packages: import("./types").PackageSummary[];
+  quota_packages: Record<string, string>;
   assignments: string[];
 }> {
   return runAction("subscriptions.get", { subscription_id: id });

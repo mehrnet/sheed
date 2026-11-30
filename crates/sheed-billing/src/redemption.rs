@@ -1,5 +1,5 @@
-//! Voucher redemption: verify the muv token, decode the package, enforce
-//! `(provider_id, order_id)` uniqueness, and hand the package to the caller.
+//! Voucher redemption: verify the muv token, decode the quota, enforce
+//! `(provider_id, order_id)` uniqueness, and hand the quota to the caller.
 //!
 //! The master only learns about a voucher here. Issuance is entirely offline;
 //! the shared key is the trust boundary.
@@ -10,11 +10,11 @@ use std::sync::Mutex;
 use muv::VoucherPayload;
 
 use crate::error::BillingError;
-use crate::package::{CONTRACT_ID, ORDER_OPTS_LEN, Package};
+use crate::quota::{CONTRACT_ID, ORDER_OPTS_LEN, Quota};
 
 /// Billing policy cap on the voucher claim window: one year.
 ///
-/// This is independent of `MAX_DURATION_HOURS` (the package validity cap),
+/// This is independent of `MAX_DURATION_HOURS` (the quota validity cap),
 /// even though both values are currently 8760.
 pub const MAX_CLAIM_WINDOW_HOURS: u16 = 8_760;
 
@@ -90,14 +90,14 @@ impl RedemptionStore for InMemoryRedemptionStore {
     }
 }
 
-/// A cryptographically authenticated voucher with its decoded package.
+/// A cryptographically authenticated voucher with its decoded quota.
 ///
 /// Time is **not** checked here: an already-redeemed voucher must remain
 /// idempotent after its claim window. Call [`VerifiedVoucher::verify_time`]
 /// before creating a new claim.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedVoucher {
-    pub package: Package,
+    pub quota: Quota,
     pub provider_id: u16,
     pub product_id: u16,
     pub order_id: u32,
@@ -123,10 +123,10 @@ impl VerifiedVoucher {
 pub fn verify_claim(key: &muv::MasterKey, token: &str) -> Result<VerifiedVoucher, BillingError> {
     let payload: VoucherPayload = muv::verify(key, token)?;
     validate_payload(&payload)?;
-    let package = Package::decode(payload.contract_id, &payload.order_opts)?;
+    let quota = Quota::decode(payload.contract_id, &payload.order_opts)?;
     let token = token_bytes(token)?;
     Ok(VerifiedVoucher {
-        package,
+        quota,
         provider_id: payload.provider_id,
         product_id: payload.product_id,
         order_id: payload.order_id,
@@ -135,10 +135,10 @@ pub fn verify_claim(key: &muv::MasterKey, token: &str) -> Result<VerifiedVoucher
     })
 }
 
-/// The package a valid token grants, plus the redemption result.
+/// The quota a valid token provides, plus the redemption result.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ClaimedPackage {
-    pub package: Package,
+pub struct ClaimedQuota {
+    pub quota: Quota,
     pub provider_id: u16,
     pub product_id: u16,
     pub order_id: u32,
@@ -162,7 +162,7 @@ pub fn claim<S: RedemptionStore + ?Sized>(
     token: &str,
     now: u64,
     subscription_id: u64,
-) -> Result<ClaimedPackage, BillingError> {
+) -> Result<ClaimedQuota, BillingError> {
     let verified = verify_claim(key, token)?;
     let order = verified.order();
 
@@ -183,8 +183,8 @@ pub fn claim<S: RedemptionStore + ?Sized>(
     };
 
     match store.insert_if_absent(record) {
-        StoreResult::Inserted => Ok(ClaimedPackage {
-            package: verified.package,
+        StoreResult::Inserted => Ok(ClaimedQuota {
+            quota: verified.quota,
             provider_id: verified.provider_id,
             product_id: verified.product_id,
             order_id: verified.order_id,
@@ -199,15 +199,15 @@ fn reconcile(
     existing: RedemptionRecord,
     verified: &VerifiedVoucher,
     subscription_id: u64,
-) -> Result<ClaimedPackage, BillingError> {
+) -> Result<ClaimedQuota, BillingError> {
     if existing.token != verified.token {
         return Err(BillingError::TokenMismatch);
     }
     if existing.subscription_id != subscription_id {
         return Err(BillingError::RedeemedElsewhere);
     }
-    Ok(ClaimedPackage {
-        package: verified.package.clone(),
+    Ok(ClaimedQuota {
+        quota: verified.quota.clone(),
         provider_id: verified.provider_id,
         product_id: verified.product_id,
         order_id: verified.order_id,
@@ -220,7 +220,7 @@ fn validate_payload(payload: &VoucherPayload) -> Result<(), BillingError> {
         return Err(BillingError::UnsupportedContract(payload.contract_id));
     }
     if payload.expiry_hr > MAX_CLAIM_WINDOW_HOURS {
-        // The claim window is capped at one year, same bound as package
+        // The claim window is capped at one year, same bound as quota
         // validity, to keep outstanding voucher liability finite.
         return Err(BillingError::ClaimWindowTooLong);
     }
@@ -243,15 +243,15 @@ fn token_bytes(token: &str) -> Result<[u8; muv::TOKEN_LEN], BillingError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::package::Amount;
+    use crate::quota::Amount;
     use std::sync::Arc;
 
     fn key() -> muv::MasterKey {
         muv::MasterKey::from_bytes(core::array::from_fn(|i| i as u8))
     }
 
-    fn package() -> Package {
-        Package {
+    fn quota() -> Quota {
+        Quota {
             amount: Amount::Quota { gb: 10 },
             schedule: None,
             duration_h: 720,
@@ -261,7 +261,7 @@ mod tests {
         }
     }
 
-    fn token(now: u64, provider: u16, order: u32, pkg: &Package, expiry_hr: u16) -> String {
+    fn token(now: u64, provider: u16, order: u32, pkg: &Quota, expiry_hr: u16) -> String {
         let payload = VoucherPayload {
             contract_id: CONTRACT_ID,
             created_ts: muv::created_ts_at(now).unwrap(),
@@ -278,11 +278,11 @@ mod tests {
     fn claims_once_and_is_idempotent_for_the_same_subscription() {
         let store = InMemoryRedemptionStore::new();
         let now = muv::FIXED_EPOCH + 1000;
-        let t = token(now, 7, 1, &package(), 24);
+        let t = token(now, 7, 1, &quota(), 24);
 
         let a = claim(&store, &key(), &t, now, 100).unwrap();
         assert!(!a.already_redeemed);
-        assert_eq!(a.package, package());
+        assert_eq!(a.quota, quota());
         assert_eq!(a.provider_id, 7);
 
         let b = claim(&store, &key(), &t, now + 1, 100).unwrap();
@@ -299,8 +299,8 @@ mod tests {
     fn different_token_same_provider_order_is_rejected() {
         let store = InMemoryRedemptionStore::new();
         let now = muv::FIXED_EPOCH + 1000;
-        let t1 = token(now, 7, 1, &package(), 24);
-        let mut other = package();
+        let t1 = token(now, 7, 1, &quota(), 24);
+        let mut other = quota();
         other.priority = 9;
         let t2 = token(now, 7, 1, &other, 24);
 
@@ -315,13 +315,13 @@ mod tests {
     fn rejects_expired_claim_window_and_too_long_window() {
         let store = InMemoryRedemptionStore::new();
         let now = muv::FIXED_EPOCH + 1000;
-        let t = token(now, 1, 1, &package(), 1);
+        let t = token(now, 1, 1, &quota(), 1);
         assert_eq!(
             claim(&store, &key(), &t, now + 3601, 100),
             Err(BillingError::Token(muv::Error::Expired))
         );
 
-        let t = token(now, 1, 2, &package(), 8761);
+        let t = token(now, 1, 2, &quota(), 8761);
         assert_eq!(
             claim(&store, &key(), &t, now, 100),
             Err(BillingError::ClaimWindowTooLong)
@@ -332,16 +332,16 @@ mod tests {
     fn an_already_redeemed_token_stays_idempotent_after_its_claim_window() {
         let store = InMemoryRedemptionStore::new();
         let now = muv::FIXED_EPOCH + 1000;
-        let t = token(now, 7, 1, &package(), 1);
+        let t = token(now, 7, 1, &quota(), 1);
 
         let first = claim(&store, &key(), &t, now, 100).unwrap();
         assert!(!first.already_redeemed);
 
         // The claim window is over, but replaying the spent voucher for its
-        // owner must not lose the account or double-grant anything.
+        // owner must not lose the account or activate anything twice.
         let replay = claim(&store, &key(), &t, now + 2 * 3600, 100).unwrap();
         assert!(replay.already_redeemed);
-        assert_eq!(replay.package, first.package);
+        assert_eq!(replay.quota, first.quota);
 
         // It is still bound to that one subscription.
         assert_eq!(
@@ -355,7 +355,7 @@ mod tests {
     fn a_zero_claim_window_never_expires() {
         let store = InMemoryRedemptionStore::new();
         let now = muv::FIXED_EPOCH + 1000;
-        let t = token(now, 1, 1, &package(), 0);
+        let t = token(now, 1, 1, &quota(), 0);
         let far_future = now + 100 * 365 * 24 * 3600;
         let claimed = claim(&store, &key(), &t, far_future, 100).unwrap();
         assert!(!claimed.already_redeemed);
@@ -366,7 +366,7 @@ mod tests {
     fn rejects_tampered_token_without_consuming_slot() {
         let store = InMemoryRedemptionStore::new();
         let now = muv::FIXED_EPOCH + 1000;
-        let t = token(now, 1, 1, &package(), 24);
+        let t = token(now, 1, 1, &quota(), 24);
         let mut bytes = t.into_bytes();
         bytes[10] ^= 1;
         let tampered = String::from_utf8(bytes).unwrap();
@@ -378,7 +378,7 @@ mod tests {
     fn concurrent_redemption_has_exactly_one_winner() {
         let store = Arc::new(InMemoryRedemptionStore::new());
         let now = muv::FIXED_EPOCH + 1000;
-        let t = token(now, 3, 9, &package(), 24);
+        let t = token(now, 3, 9, &quota(), 24);
         let barrier = Arc::new(std::sync::Barrier::new(16));
         let mut handles = Vec::new();
         for _ in 0..16 {

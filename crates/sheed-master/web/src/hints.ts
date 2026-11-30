@@ -1,39 +1,6 @@
 import { t } from "./i18n";
 import type { HintDetails } from "./components/InfoHint";
 
-export function packageHintDetails(): HintDetails {
-  return {
-    sections: [
-      {
-        title: t("catalog.doc.whatTitle"),
-        body: t("catalog.doc.whatBody"),
-        items: [
-          t("catalog.doc.itemQuota"),
-          t("catalog.doc.itemRoaming"),
-          t("catalog.doc.itemBurnable"),
-          t("catalog.doc.itemMultiple"),
-        ],
-      },
-    ],
-    flow: {
-      title: t("catalog.doc.flowTitle"),
-      steps: [
-        t("catalog.doc.flow1"),
-        t("catalog.doc.flow2"),
-        t("catalog.doc.flow3"),
-        t("catalog.doc.flow4"),
-      ],
-    },
-    examples: [
-      {
-        title: t("catalog.doc.exampleTitle"),
-        body: t("catalog.doc.exampleBody"),
-      },
-    ],
-    note: t("catalog.doc.note"),
-  };
-}
-
 export function balanceHintDetails(): HintDetails {
   return {
     sections: [
@@ -277,7 +244,7 @@ export function packagesHintDetails(): HintDetails {
         items: [
           t("catalog.doc.itemAuthority"),
           t("catalog.doc.itemSync"),
-          t("catalog.doc.itemGrants"),
+          t("catalog.doc.itemAccess"),
         ],
       },
     ],
@@ -351,8 +318,8 @@ export function userTableHintDetails(): HintDetails {
         body: t("remaining.info"),
       },
       {
-        title: t("catalog.infoTitle"),
-        body: t("catalog.info"),
+        title: t("packages.infoTitle"),
+        body: t("packages.info"),
       },
     ],
     note: t("catalog.doc.note"),

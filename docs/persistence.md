@@ -33,8 +33,8 @@ postcard-serialized blob containing:
   bytes, roaming remainder numerator, burned/exhausted flags.
 
 `Subscription::from_snapshot` validates every invariant before accepting the
-state. Corrupt state is rejected, not normalized (except a quota package
-persisted at zero without the `exhausted` bit, which is canonicalized).
+state. Corrupt state is rejected, not normalized (except a quota persisted at
+zero without the `exhausted` bit, which is canonicalized).
 
 The **control version** is stored in the `subscriptions.control_version`
 column and is monotonic across restarts and processes. Data-plane access is
@@ -42,10 +42,13 @@ stored outside the billing snapshot:
 
 * inbounds (`inbounds`, `inbound_nodes`, `inbound_users`) and outbounds
   (`outbounds`, `outbound_nodes`);
-* packages and bundles (`packages`, `package_inbounds`,
-  `package_outbounds`);
-* subscription grants and routes (`subscription_packages`,
-  `subscription_inbounds`, `subscription_outbounds`, `subscription_routes`);
+* user templates and their default access (`user_templates`,
+  `user_template_inbounds`, `user_template_outbounds`);
+* issued packages and their materialized access and template defaults
+  (`packages` with its own name, description, and default terms;
+  `package_inbounds`, `package_outbounds`, `quota_packages`);
+* subscription routes (`subscription_inbounds`, `subscription_outbounds`,
+  `subscription_routes`);
 * a stable per-subscription `fwmark` in `subscriptions` for kernel policy
   routing.
 
@@ -281,8 +284,8 @@ store emits `pg_notify` in the same transaction:
 
 * `sheed_subscription` — payload `<subscription_id>:<control_version>`;
 * `sheed_assignments` — payload `<node_id>`;
-* `sheed_node_sync` — payload `<node_id>`; used for inbound, package,
-  grant, and route changes that affect a node's rendered policy.
+* `sheed_node_sync` — payload `<node_id>`; used for inbound, user template,
+  package, and route changes that affect a node's rendered policy.
 
 Every master process runs a `PgListener` and feeds events into its actor:
 
@@ -359,11 +362,11 @@ blue/green panels, and gives operators one audit trail.
 4. `INSERT ... ON CONFLICT (provider_id, order_id) DO NOTHING`. If another
    transaction won, re-read and reconcile.
 5. Load/create the subscription, clamp `now` to `last_event_at`, advance with
-   zero bytes, activate the package, bump the control version, upsert, notify.
+   zero bytes, activate the quota, bump the control version, upsert, notify.
 6. Commit.
 
 Any error rolls the whole transaction back. There is no state where a voucher
-is burned without its package, or a package is granted twice.
+is burned without its quota, or a quota is activated twice.
 
 ---
 

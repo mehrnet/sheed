@@ -9,12 +9,12 @@ use sheed_api::{
     ActionSpec, Confirm, DangerLevel, Field, FieldKind, MANIFEST_VERSION, Manifest, NavItem,
     Principal,
 };
-use sheed_billing::{Amount, Package, Schedule, Subscription};
+use sheed_billing::{Amount, Quota, Schedule, Subscription};
 use sheed_control::DrainReason;
 use sheed_store::{
     InboundInput, InboundUserInput, Job, JobLog, JournalAppend, JournalEntry, JournalFilter,
-    NotificationCursor, NotificationFilter, NotificationInput, OutboundInput, PackageInput,
-    PersistedSubscription, RedeemOutcome, RedeemTarget, StoreError,
+    NotificationCursor, NotificationFilter, NotificationInput, OutboundInput,
+    PersistedSubscription, RedeemOutcome, RedeemTarget, StoreError, UserTemplateInput,
 };
 
 use crate::api::{ApiState, redacted_value};
@@ -90,20 +90,20 @@ fn schedule_field() -> Field {
         .advanced()
 }
 
-fn quota_package(input: &Map<String, Value>) -> Result<Package, ActionError> {
+fn data_quota(input: &Map<String, Value>) -> Result<Quota, ActionError> {
     let gb = get_u64(input, "gb")?;
     let gb = u32::try_from(gb).map_err(|_| ActionError::bad_request("gb is too large"))?;
-    build_package(input, Amount::Quota { gb })
+    build_quota(input, Amount::Quota { gb })
 }
 
-fn roaming_package(input: &Map<String, Value>) -> Result<Package, ActionError> {
+fn roaming_quota(input: &Map<String, Value>) -> Result<Quota, ActionError> {
     let rate = get_u64(input, "centi_per_gb")?;
     let rate =
         u32::try_from(rate).map_err(|_| ActionError::bad_request("centi_per_gb is too large"))?;
-    build_package(input, Amount::Roaming { centi_per_gb: rate })
+    build_quota(input, Amount::Roaming { centi_per_gb: rate })
 }
 
-fn build_package(input: &Map<String, Value>, amount: Amount) -> Result<Package, ActionError> {
+fn build_quota(input: &Map<String, Value>, amount: Amount) -> Result<Quota, ActionError> {
     let duration_h = u16::try_from(get_u64(input, "duration_h")?)
         .map_err(|_| ActionError::bad_request("duration_h is too large"))?;
     let priority = u8::try_from(get_u64(input, "priority")?)
@@ -121,7 +121,7 @@ fn build_package(input: &Map<String, Value>, amount: Amount) -> Result<Package, 
                 .map_err(|error| ActionError::bad_request(format!("invalid schedule: {error}")))?,
         ),
     };
-    Ok(Package {
+    Ok(Quota {
         amount,
         schedule,
         duration_h,
@@ -661,7 +661,7 @@ pub fn specs() -> Vec<ActionSpec> {
                     .description("Enter centi units: 100 centi = 1.00 credit."),
                 Field::new("gb", "Starter data (GiB)", FieldKind::Integer)
                     .min(0)
-                    .description("Optional starter quota package. Leave empty for no package."),
+                    .description("Optional starter quota. Leave empty for no quota."),
                 Field::new("duration_h", "Starter validity (hours)", FieldKind::Integer)
                     .default_value(720)
                     .min(1)
@@ -674,19 +674,21 @@ pub fn specs() -> Vec<ActionSpec> {
                 .default_value(0)
                 .min(0)
                 .max(255),
-                Field::new("burnable", "Starter package may be burned", FieldKind::Boolean)
+                Field::new("burnable", "Starter quota may be burned", FieldKind::Boolean)
                     .default_value(false),
             ],
         )
-        .result("The created user id, name, balance, and starter package."),
+        .result("The created user id, name, balance, and starter quota."),
         ActionSpec::new(
             "subscriptions.activate_quota",
-            "Activate quota package",
-            "Activate an all-day or windowed prepaid quota package.",
+            "Add quota",
+            "Activate an all-day or windowed prepaid quota under a package.",
             "subscriptions",
             vec!["subscriptions.write".into()],
             vec![
                 sub_id(),
+                Field::new("package_id", "Package ID (optional)", FieldKind::String)
+                    .description("Package that owns this quota. Omit for an account-level top-up."),
                 Field::new("gb", "Quota (GiB)", FieldKind::Integer)
                     .required()
                     .min(1)
@@ -768,21 +770,21 @@ pub fn specs() -> Vec<ActionSpec> {
         )
         .danger(DangerLevel::Warning),
         ActionSpec::new(
-            "subscriptions.burn",
-            "Burn package",
-            "Forfeit a package's remaining quota or budget.",
+            "subscriptions.burn_quota",
+            "Burn quota",
+            "Forfeit a quota's remaining bytes or budget.",
             "subscriptions",
             vec!["subscriptions.write".into()],
             vec![
                 sub_id(),
-                Field::new("package_id", "Package ID", FieldKind::Integer)
+                Field::new("quota_id", "Quota ID", FieldKind::Integer)
                     .required()
                     .min(0),
             ],
         )
         .confirm(
             Confirm::new(
-                "Burn this package?",
+                "Burn this quota?",
                 "Remaining quota/budget is forfeited immediately.",
             )
             .confirm_label("Burn")
@@ -790,14 +792,14 @@ pub fn specs() -> Vec<ActionSpec> {
         )
         .danger(DangerLevel::Danger),
         ActionSpec::new(
-            "subscriptions.void_package",
-            "Void package",
-            "Void an activated package as an operator compensation. The burnable flag is ignored.",
+            "subscriptions.void_quota",
+            "Void quota",
+            "Void an activated quota as operator compensation. The burnable flag is ignored.",
             "subscriptions",
             vec!["subscriptions.write".into()],
             vec![
                 sub_id(),
-                Field::new("package_id", "Package ID", FieldKind::Integer)
+                Field::new("quota_id", "Quota ID", FieldKind::Integer)
                     .required()
                     .min(0),
             ],
@@ -904,8 +906,8 @@ pub fn specs() -> Vec<ActionSpec> {
         .danger(DangerLevel::Warning),
         ActionSpec::new(
             "subscriptions.batch_activate_quota",
-            "Activate quota package on selected",
-            "Grant the same quota package to every selected user.",
+            "Add quota to selected",
+            "Add the same quota to every selected user.",
             "subscriptions",
             vec!["subscriptions.write".into()],
             vec![
@@ -932,14 +934,14 @@ pub fn specs() -> Vec<ActionSpec> {
             ],
         )
         .confirm(Confirm::new(
-            "Activate a quota package on the selected users?",
-            "This grants a new package on every selected user.",
+            "Add a quota to the selected users?",
+            "This adds a new quota to every selected user.",
         ))
         .danger(DangerLevel::Warning),
         ActionSpec::new(
             "subscriptions.batch_activate_roaming",
             "Activate roaming pass on selected",
-            "Grant the same roaming pass to every selected user.",
+            "Add the same roaming quota to every selected user.",
             "subscriptions",
             vec!["subscriptions.write".into()],
             vec![
@@ -967,7 +969,7 @@ pub fn specs() -> Vec<ActionSpec> {
         )
         .confirm(Confirm::new(
             "Activate a roaming pass on the selected users?",
-            "This grants a new balance-funded package on every selected user.",
+            "This adds a new balance-funded quota to every selected user.",
         ))
         .danger(DangerLevel::Warning),
         ActionSpec::new(
@@ -986,7 +988,7 @@ pub fn specs() -> Vec<ActionSpec> {
         )
         .confirm(Confirm::new(
             "Set the device count on the selected users?",
-            "Package eligibility is re-evaluated for every selected user.",
+            "Quota eligibility is re-evaluated for every selected user.",
         ))
         .danger(DangerLevel::Warning),
         ActionSpec::new(
@@ -1055,28 +1057,14 @@ pub fn specs() -> Vec<ActionSpec> {
         ActionSpec::new(
             "subscriptions.access",
             "User access and route",
-            "Read a user's fwmark, package grants, allowed inbounds/outbounds, and routes.",
+            "Read a user's fwmark, packages, quotas, allowed inbounds/outbounds, and routes.",
             "subscriptions",
             vec!["subscriptions.read".into()],
             vec![sub_id()],
         )
         .safe()
         .audit_read()
-        .result("Access grants and route plan."),
-        ActionSpec::new(
-            "subscriptions.set_packages",
-            "Set user packages",
-            "Replace the packages that grant access to this user.",
-            "subscriptions",
-            vec!["subscriptions.write".into()],
-            vec![
-                sub_id(),
-                Field::new("package_ids", "Packages (JSON)", FieldKind::Json)
-                    .required()
-                    .description("JSON array of package IDs."),
-            ],
-        )
-        .result("Updated access grants."),
+        .result("Packages, quotas, and route plan."),
         ActionSpec::new(
             "subscriptions.set_user",
             "Set public user",
@@ -1090,40 +1078,40 @@ pub fn specs() -> Vec<ActionSpec> {
         )
         .result("Updated user."),
         ActionSpec::new(
-            "subscriptions.grant_package",
-            "Grant package",
-            "Activate a package on this user with its own quota and subscription URL.",
+            "subscriptions.add_package",
+            "Add package",
+            "Issue a user template to this user with its own quota and subscription URL.",
             "subscriptions",
             vec!["subscriptions.write".into()],
             vec![
                 sub_id(),
-                Field::new("package_id", "Package ID", FieldKind::String)
+                Field::new("template_id", "Template ID", FieldKind::String)
                     .required()
-                    .description("Catalog package to activate for this user."),
+                    .description("User template to issue to this package."),
             ],
         )
         .confirm(
             Confirm::new(
-                "Grant this package?",
-                "A package grant is created with its own quota and public subscription URL.",
+                "Add this package?",
+                "The package gets its own quota and public subscription URL.",
             )
-            .confirm_label("Grant")
+            .confirm_label("Add")
             .danger(DangerLevel::Warning),
         )
-        .result("Package grant and its subscription URL."),
+        .result("Package and its subscription URL."),
         ActionSpec::new(
-            "subscriptions.revoke_grant",
-            "Revoke package grant",
-            "Revoke one package grant and invalidate its subscription URL.",
+            "subscriptions.revoke_package",
+            "Revoke package",
+            "Revoke one package and invalidate its subscription URL.",
             "subscriptions",
             vec!["subscriptions.write".into()],
             vec![
-                Field::new("grant_id", "Grant ID", FieldKind::String).required(),
+                Field::new("package_id", "Package ID", FieldKind::String).required(),
             ],
         )
         .confirm(
             Confirm::new(
-                "Revoke this grant?",
+                "Revoke this package?",
                 "The package's access is removed and its subscription URL stops working.",
             )
             .confirm_label("Revoke")
@@ -1133,7 +1121,7 @@ pub fn specs() -> Vec<ActionSpec> {
         ActionSpec::new(
             "subscriptions.set_access",
             "Set direct access",
-            "Replace explicit inbound and outbound grants for this user.",
+            "Replace explicit inbound and outbound access for this user.",
             "subscriptions",
             vec!["subscriptions.write".into()],
             vec![
@@ -1146,7 +1134,7 @@ pub fn specs() -> Vec<ActionSpec> {
                     .description("JSON array of outbound IDs."),
             ],
         )
-        .result("Updated access grants."),
+        .result("Updated access and quotas."),
         ActionSpec::new(
             "subscriptions.set_route",
             "Set user route",
@@ -1435,37 +1423,37 @@ pub fn specs() -> Vec<ActionSpec> {
         )
         .danger(DangerLevel::Danger),
         ActionSpec::new(
-            "packages.list",
-            "List packages",
-            "List sellable access bundles of inbounds and outbounds.",
-            "packages",
+            "user_templates.list",
+            "List user templates",
+            "List reusable templates of inbounds and outbounds.",
+            "user_templates",
             vec!["subscriptions.read".into()],
             vec![],
         )
         .safe()
         .audit_read()
-        .result("Package summaries."),
+        .result("User template summaries."),
         ActionSpec::new(
-            "packages.get",
-            "Package details",
-            "Read one package with its allowed inbounds and outbounds.",
-            "packages",
+            "user_templates.get",
+            "User template details",
+            "Read one user template with its allowed inbounds and outbounds.",
+            "user_templates",
             vec!["subscriptions.read".into()],
             vec![
-                Field::new("package_id", "Package ID", FieldKind::String).required(),
+                Field::new("template_id", "Template ID", FieldKind::String).required(),
             ],
         )
         .safe()
         .audit_read()
-        .result("Package definition and access sets."),
+        .result("User template definition and access sets."),
         ActionSpec::new(
-            "packages.import",
-            "Import package",
-            "Create or fully replace a package and its access bundles.",
-            "packages",
+            "user_templates.import",
+            "Import user template",
+            "Create or fully replace a user template and its access bundles.",
+            "user_templates",
             vec!["subscriptions.write".into()],
             vec![
-                Field::new("package_id", "Package ID", FieldKind::String).advanced(),
+                Field::new("template_id", "Template ID", FieldKind::String).advanced(),
                 Field::new("name", "Name", FieldKind::String).required(),
                 Field::new("description", "Description", FieldKind::Text),
                 Field::new("quota_gb", "Quota (GiB)", FieldKind::Integer)
@@ -1491,21 +1479,21 @@ pub fn specs() -> Vec<ActionSpec> {
         )
         .confirm(
             Confirm::new(
-                "Import this package?",
-                "The package name, description, and access bundles are replaced.",
+                "Import this user template?",
+                "The template name, description, and access bundles are replaced.",
             )
             .confirm_label("Import")
             .danger(DangerLevel::Warning),
         )
         .danger(DangerLevel::Warning),
         ActionSpec::new(
-            "packages.set_access",
-            "Set package access",
-            "Replace the inbounds and outbounds granted by a package.",
-            "packages",
+            "user_templates.set_access",
+            "Set user template access",
+            "Replace the inbounds and outbounds allowed by a user template.",
+            "user_templates",
             vec!["subscriptions.write".into()],
             vec![
-                Field::new("package_id", "Package ID", FieldKind::String).required(),
+                Field::new("template_id", "Template ID", FieldKind::String).required(),
                 Field::new("inbound_ids", "Inbounds (JSON)", FieldKind::Json)
                     .required()
                     .description("JSON array of inbound IDs."),
@@ -1514,21 +1502,21 @@ pub fn specs() -> Vec<ActionSpec> {
                     .description("JSON array of outbound IDs."),
             ],
         )
-        .result("Updated package."),
+        .result("Updated user template."),
         ActionSpec::new(
-            "packages.delete",
-            "Delete package",
-            "Remove a package. Subscriptions lose its derived access.",
-            "packages",
+            "user_templates.delete",
+            "Delete user template",
+            "Remove a user template. Issued packages keep their materialized access.",
+            "user_templates",
             vec!["subscriptions.write".into()],
             vec![
-                Field::new("package_id", "Package ID", FieldKind::String).required(),
+                Field::new("template_id", "Template ID", FieldKind::String).required(),
             ],
         )
         .confirm(
             Confirm::new(
-                "Delete this package?",
-                "Subscriptions using this package lose its inbound and outbound grants.",
+                "Delete this user template?",
+                "New packages will no longer be issued from this template.",
             )
             .confirm_label("Delete")
             .danger(DangerLevel::Danger),
@@ -1720,8 +1708,8 @@ pub fn specs() -> Vec<ActionSpec> {
                 | "subscriptions.debit"
                 | "subscriptions.activate_quota"
                 | "subscriptions.activate_roaming"
-                | "subscriptions.burn"
-                | "subscriptions.void_package"
+                | "subscriptions.burn_quota"
+                | "subscriptions.void_quota"
                 | "subscriptions.set_devices"
                 | "subscriptions.assign"
                 | "subscriptions.unassign"
@@ -1768,8 +1756,8 @@ pub fn manifest(principal: &Principal, now: u64) -> Manifest {
             actions: Vec::new(),
         },
         NavItem {
-            id: "packages".into(),
-            label: "Packages".into(),
+            id: "user_templates".into(),
+            label: "User templates".into(),
             icon: "package".into(),
             order: 25,
             actions: Vec::new(),
@@ -1871,37 +1859,36 @@ pub async fn execute(
         "subscriptions.get" => get_subscription(state, input).await,
         "subscriptions.channels" => list_channels(state, input).await,
         "subscriptions.access" => get_subscription_access(state, input).await,
-        "subscriptions.set_packages" => set_subscription_packages(state, input, now).await,
         "subscriptions.set_access" => set_subscription_access(state, input, now).await,
         "subscriptions.set_route" => set_subscription_route(state, input, now).await,
         "subscriptions.clear_route" => clear_subscription_route(state, input, now).await,
         "subscriptions.create" => create(state, input, now).await,
         "subscriptions.create_empty" => create_empty(state, input, now).await,
-        "subscriptions.activate_quota" => activate(state, input, now, quota_package(input)?).await,
+        "subscriptions.activate_quota" => activate(state, input, now, data_quota(input)?).await,
         "subscriptions.activate_roaming" => {
-            activate(state, input, now, roaming_package(input)?).await
+            activate(state, input, now, roaming_quota(input)?).await
         }
         "subscriptions.credit" => credit(state, input, now).await,
         "subscriptions.debit" => debit(state, input, now).await,
         "subscriptions.batch_credit" => batch_credit(state, input, now).await,
         "subscriptions.batch_debit" => batch_debit(state, input, now).await,
         "subscriptions.batch_activate_quota" => {
-            batch_activate(state, input, now, quota_package(input)?).await
+            batch_activate(state, input, now, data_quota(input)?).await
         }
         "subscriptions.batch_activate_roaming" => {
-            batch_activate(state, input, now, roaming_package(input)?).await
+            batch_activate(state, input, now, roaming_quota(input)?).await
         }
         "subscriptions.batch_set_devices" => batch_set_devices(state, input, now).await,
         "subscriptions.batch_assign" => batch_assign(state, input).await,
         "subscriptions.batch_unassign" => batch_unassign(state, input).await,
-        "subscriptions.burn" => burn(state, input, now).await,
-        "subscriptions.void_package" => void_package(state, input, now).await,
+        "subscriptions.burn_quota" => burn_quota(state, input, now).await,
+        "subscriptions.void_quota" => void_quota(state, input, now).await,
         "subscriptions.set_devices" => set_devices(state, input, now).await,
         "subscriptions.assign" => assign(state, input).await,
         "subscriptions.unassign" => unassign(state, input).await,
         "subscriptions.set_user" => set_subscription_user(state, input).await,
-        "subscriptions.grant_package" => grant_package(state, input, now).await,
-        "subscriptions.revoke_grant" => revoke_grant(state, input, now).await,
+        "subscriptions.add_package" => add_package(state, input, now).await,
+        "subscriptions.revoke_package" => revoke_package(state, input, now).await,
         "subscriptions.set_assignments" => {
             set_assignments(state, principal, input, request_id, now).await
         }
@@ -1920,11 +1907,11 @@ pub async fn execute(
         "outbounds.assign" => assign_outbound(state, input, now).await,
         "outbounds.set_enabled" => set_outbound_enabled(state, input, now).await,
         "outbounds.delete" => delete_outbound(state, input).await,
-        "packages.list" => list_packages(state).await,
-        "packages.get" => get_package(state, input).await,
-        "packages.import" => import_package(state, input, now).await,
-        "packages.set_access" => set_package_access(state, input, now).await,
-        "packages.delete" => delete_package(state, input).await,
+        "user_templates.list" => list_user_templates(state).await,
+        "user_templates.get" => get_user_template(state, input).await,
+        "user_templates.import" => import_user_template(state, input, now).await,
+        "user_templates.set_access" => set_user_template_access(state, input, now).await,
+        "user_templates.delete" => delete_user_template(state, input).await,
         "inbounds.list" => list_inbounds(state).await,
         "inbounds.get" => get_inbound(state, input).await,
         "inbounds.import" => import_inbound(state, input, now).await,
@@ -1953,8 +1940,8 @@ pub async fn preview(
         "subscriptions.debit" => preview_balance(state, input, false).await,
         "subscriptions.activate_quota" => preview_activate(state, input, now, false).await,
         "subscriptions.activate_roaming" => preview_activate(state, input, now, true).await,
-        "subscriptions.burn" => preview_burn(state, input, false).await,
-        "subscriptions.void_package" => preview_burn(state, input, true).await,
+        "subscriptions.burn_quota" => preview_burn(state, input, false).await,
+        "subscriptions.void_quota" => preview_burn(state, input, true).await,
         "subscriptions.set_devices" => preview_set_devices(state, input, now).await,
         "subscriptions.assign" => preview_assign(state, input, true).await,
         "subscriptions.unassign" => preview_assign(state, input, false).await,
@@ -2028,20 +2015,20 @@ async fn preview_activate(
     roaming: bool,
 ) -> Result<Value, ActionError> {
     let id = get_u64(input, "subscription_id")?;
-    let package = if roaming {
-        roaming_package(input)?
+    let quota = if roaming {
+        roaming_quota(input)?
     } else {
-        quota_package(input)?
+        data_quota(input)?
     };
-    package.validate().map_err(billing_action_error)?;
+    quota.validate().map_err(billing_action_error)?;
     let persisted = load_preview_subscription(state, id).await?;
     let snapshot = persisted.subscription.snapshot();
-    let next_id = snapshot.next_package_id;
-    let expires_at = now.saturating_add(u64::from(package.duration_h) * 3600);
+    let next_id = snapshot.next_quota_id;
+    let expires_at = now.saturating_add(u64::from(quota.duration_h) * 3600);
     let kind = if roaming {
-        "roaming pass"
+        "roaming quota"
     } else {
-        "quota package"
+        "data quota"
     };
     let action_id = if roaming {
         "subscriptions.activate_roaming"
@@ -2050,21 +2037,22 @@ async fn preview_activate(
     };
     Ok(preview_json(
         action_id,
-        &format!("A new {kind} will be activated as package #{next_id}."),
+        &format!("A new {kind} will be activated as quota #{next_id}."),
         &format!(
-            "User #{id} will have {} package(s) after activation.",
-            snapshot.packages.len() + 1
+            "User #{id} will have {} quota(s) after activation.",
+            snapshot.quotas.len() + 1
         ),
         json!([{
-            "field": "packages",
-            "before": snapshot.packages.len(),
-            "after": snapshot.packages.len() + 1,
+            "field": "quotas",
+            "before": snapshot.quotas.len(),
+            "after": snapshot.quotas.len() + 1,
         }]),
         Vec::new(),
         json!({
             "subscription_id": id,
-            "package_id": next_id,
-            "terms": package,
+            "quota_id": next_id,
+            "package_id": input.get("package_id").cloned().unwrap_or(Value::Null),
+            "terms": quota,
             "expires_at": expires_at,
         }),
     ))
@@ -2076,37 +2064,37 @@ async fn preview_burn(
     void: bool,
 ) -> Result<Value, ActionError> {
     let id = get_u64(input, "subscription_id")?;
-    let package_id = get_u64(input, "package_id")?;
+    let quota_id = get_u64(input, "quota_id")?;
     let persisted = load_preview_subscription(state, id).await?;
-    let package = persisted.subscription.package(package_id).ok_or_else(|| {
-        ActionError::not_found(format!("package {package_id} on user {id} does not exist"))
+    let quota = persisted.subscription.quota(quota_id).ok_or_else(|| {
+        ActionError::not_found(format!("quota {quota_id} on user {id} does not exist"))
     })?;
     let mut warnings = Vec::new();
-    if package.burned() || package.exhausted() {
-        warnings.push("Package is already spent; the action will be rejected.".into());
+    if quota.burned() || quota.exhausted() {
+        warnings.push("Quota is already spent; the action will be rejected.".into());
     }
-    if !void && !package.terms().burnable {
-        warnings.push("Package is not burnable; the action will be rejected.".into());
+    if !void && !quota.terms().burnable {
+        warnings.push("Quota is not burnable; the action will be rejected.".into());
     }
     let action_id = if void {
-        "subscriptions.void_package"
+        "subscriptions.void_quota"
     } else {
-        "subscriptions.burn"
+        "subscriptions.burn_quota"
     };
     Ok(preview_json(
         action_id,
-        &format!("Package #{package_id} will be marked spent."),
+        &format!("Quota #{quota_id} will be marked spent."),
         "Remaining quota or budget will be forfeited.",
         json!([
-            {"field": "burned", "before": package.burned(), "after": true},
-            {"field": "remaining_bytes", "before": package.remaining_bytes(), "after": 0},
+            {"field": "burned", "before": quota.burned(), "after": true},
+            {"field": "remaining_bytes", "before": quota.remaining_bytes(), "after": 0},
         ]),
         warnings,
         json!({
             "subscription_id": id,
-            "package_id": package_id,
-            "remaining_bytes": package.remaining_bytes(),
-            "burnable": package.terms().burnable,
+            "quota_id": quota_id,
+            "remaining_bytes": quota.remaining_bytes(),
+            "burnable": quota.terms().burnable,
         }),
     ))
 }
@@ -2125,9 +2113,9 @@ async fn preview_set_devices(
     let eligible = |value: u32| {
         persisted
             .subscription
-            .packages()
+            .quotas()
             .iter()
-            .filter(|package| package.is_eligible(now, balance, value))
+            .filter(|quota| quota.is_eligible(now, balance, value))
             .count()
     };
     let before_eligible = eligible(before);
@@ -2135,17 +2123,17 @@ async fn preview_set_devices(
     let mut warnings = Vec::new();
     if after_eligible < before_eligible {
         warnings.push(format!(
-            "{} package(s) may become ineligible.",
+            "{} quota(s) may become ineligible.",
             before_eligible - after_eligible
         ));
     }
     Ok(preview_json(
         "subscriptions.set_devices",
         &format!("Active devices will change from {before} to {devices}."),
-        &format!("{after_eligible} package(s) will be eligible with the new device count."),
+        &format!("{after_eligible} quota(s) will be eligible with the new device count."),
         json!([
             {"field": "active_devices", "before": before, "after": devices},
-            {"field": "eligible_packages", "before": before_eligible, "after": after_eligible},
+            {"field": "eligible_quotas", "before": before_eligible, "after": after_eligible},
         ]),
         warnings,
         json!({"subscription_id": id, "devices": devices}),
@@ -2515,7 +2503,7 @@ async fn routing_graph(state: &ApiState, now: u64) -> Result<Value, ActionError>
         }
         let status = if assigned.is_empty() {
             "warning"
-        } else if subscription.active_package_id.is_some() && subscription.remaining_bytes > 0 {
+        } else if subscription.active_quota_id.is_some() && subscription.remaining_bytes > 0 {
             "success"
         } else {
             "warning"
@@ -2535,6 +2523,7 @@ async fn routing_graph(state: &ApiState, now: u64) -> Result<Value, ActionError>
                 {"label": "Balance", "value": money(subscription.balance_centi)},
                 {"label": "Remaining", "value": human_bytes(subscription.remaining_bytes)},
                 {"label": "Packages", "value": subscription.packages.to_string()},
+                {"label": "Quotas", "value": subscription.quotas.to_string()},
             ],
             "details": {
                 "subscription_id": subscription.id,
@@ -2542,7 +2531,8 @@ async fn routing_graph(state: &ApiState, now: u64) -> Result<Value, ActionError>
                 "balance_centi": subscription.balance_centi,
                 "remaining_bytes": subscription.remaining_bytes,
                 "packages": subscription.packages,
-                "active_package_id": subscription.active_package_id,
+                "quotas": subscription.quotas,
+                "active_quota_id": subscription.active_quota_id,
                 "last_event_at": subscription.last_event_at,
             },
         }));
@@ -2665,9 +2655,10 @@ async fn list_subscriptions(
             "name": item.name,
             "control_version": item.control_version,
             "balance_centi": item.balance_centi,
-            "active_package_id": item.active_package_id,
+            "active_quota_id": item.active_quota_id,
             "remaining_bytes": item.remaining_bytes,
             "packages": item.packages,
+            "quotas": item.quotas,
             "last_event_at": item.last_event_at,
         })).collect::<Vec<_>>(),
         "next_cursor": page.next_cursor.map(|cursor| cursor.to_string()),
@@ -2697,11 +2688,11 @@ async fn list_channels(state: &ApiState, input: &Map<String, Value>) -> Result<V
             .subscription_access(channel.id)
             .await
             .map_err(store_error)?;
-        for grant in access.grants.iter().filter(|grant| !grant.revoked) {
+        for package in access.packages.iter().filter(|package| !package.revoked) {
             let candidate = (
-                grant.created_at,
-                grant.grant_id.clone(),
-                grant.token.clone(),
+                package.created_at,
+                package.package_id.clone(),
+                package.token.clone(),
             );
             if canonical.as_ref().is_none_or(|current| {
                 candidate.0 < current.0 || (candidate.0 == current.0 && candidate.1 < current.1)
@@ -2713,18 +2704,23 @@ async fn list_channels(state: &ApiState, input: &Map<String, Value>) -> Result<V
             "subscription_id": channel.id,
             "name": channel.name,
             "packages": channel.packages,
-            "active_package_id": channel.active_package_id,
+            "quotas": channel.quotas,
+            "active_quota_id": channel.active_quota_id,
             "remaining_bytes": channel.remaining_bytes,
-            "grants": access.grants.iter().map(|grant| json!({
-                "grant_id": grant.grant_id,
-                "package_id": grant.package_id,
-                "created_at": grant.created_at,
-                "revoked": grant.revoked,
+            "package_list": access.packages.iter().map(|package| json!({
+                "package_id": package.package_id,
+                "template_id": package.template_id,
+                "name": package.name,
+                "created_at": package.created_at,
+                "revoked": package.revoked,
+                "inbound_ids": package.inbound_ids,
+                "outbound_ids": package.outbound_ids,
+                "quota_ids": package.quota_ids,
             })).collect::<Vec<_>>(),
         }));
     }
     let canonical_url = canonical
-        .map(|(_, grant_id, token)| format!("/sub/{grant_id}/{token}"))
+        .map(|(_, package_id, token)| format!("/sub/{package_id}/{token}"))
         .unwrap_or_default();
     Ok(json!({
         "user_id": user_id,
@@ -2757,13 +2753,29 @@ async fn get_subscription(
         .await
         .map_err(store_error)?
         .unwrap_or(id);
+    let access = state
+        .store
+        .subscription_access(id)
+        .await
+        .map_err(store_error)?;
+    let quota_packages = state.store.quota_packages(id).await.map_err(store_error)?;
+    let mut summary = subscription_json(&persisted.subscription, persisted.control_version);
+    summary["packages"] = json!(
+        access
+            .packages
+            .iter()
+            .filter(|package| !package.revoked)
+            .count()
+    );
     Ok(json!({
         "subscription_id": id,
         "user_id": user_id,
         "name": name,
         "control_version": persisted.control_version,
         "snapshot": persisted.subscription.snapshot(),
-        "summary": subscription_json(&persisted.subscription, persisted.control_version),
+        "summary": summary,
+        "packages": access.packages.iter().map(|package| package_json(state, package)).collect::<Vec<_>>(),
+        "quota_packages": quota_packages,
         "assignments": assignments.iter().map(|node| node.to_string()).collect::<Vec<_>>(),
     }))
 }
@@ -2784,14 +2796,14 @@ async fn create(
     };
     let starter_gb = starter_gb.filter(|gb| *gb > 0);
 
-    let mut package_input = input.clone();
-    package_input
+    let mut quota_input = input.clone();
+    quota_input
         .entry("duration_h".to_owned())
         .or_insert_with(|| json!(720));
-    package_input
+    quota_input
         .entry("priority".to_owned())
         .or_insert_with(|| json!(10));
-    package_input
+    quota_input
         .entry("device_limit".to_owned())
         .or_insert_with(|| json!(0));
 
@@ -2801,10 +2813,10 @@ async fn create(
         .await
         .map_err(store_error)?;
     let mut subscription = Subscription::with_balance(id, balance);
-    let package_id = match starter_gb {
+    let quota_id = match starter_gb {
         Some(_) => Some(
             subscription
-                .activate(quota_package(&package_input)?, now)
+                .activate(data_quota(&quota_input)?, now)
                 .map_err(billing_action_error)?,
         ),
         None => None,
@@ -2826,7 +2838,7 @@ async fn create(
             "subscription_id": id,
             "name": name,
             "balance_centi": balance,
-            "package_id": package_id,
+            "quota_id": quota_id,
         }),
         now,
     )
@@ -2835,7 +2847,7 @@ async fn create(
         "subscription_id": id,
         "name": name,
         "balance_centi": balance,
-        "package_id": package_id,
+        "quota_id": quota_id,
         "created": true,
     }))
 }
@@ -2892,33 +2904,56 @@ async fn activate(
     state: &ApiState,
     input: &Map<String, Value>,
     now: u64,
-    package: Package,
+    quota: Quota,
 ) -> Result<Value, ActionError> {
     let id = get_u64(input, "subscription_id")?;
+    let package_id = get_optional_string(input, "package_id")?;
+    if let Some(package_id) = &package_id {
+        let package = state
+            .store
+            .package(package_id)
+            .await
+            .map_err(store_error)?
+            .filter(|package| package.subscription_id == id && !package.revoked)
+            .ok_or_else(|| ActionError::not_found("package not found"))?;
+        let _ = package;
+    }
     let persisted = state
         .store
-        .activate(id, package, now)
+        .activate(id, quota, now)
         .await
         .map_err(store_error)?
         .ok_or_else(|| ActionError::not_found(format!("user {id} does not exist")))?;
-    let package_id = persisted
+    let quota_id = persisted
         .subscription
-        .packages()
+        .quotas()
         .last()
-        .map(|package| package.id());
+        .map(|quota| quota.id());
+    if let (Some(package_id), Some(quota_id)) = (&package_id, quota_id) {
+        state
+            .store
+            .set_quota_package(id, quota_id, package_id)
+            .await
+            .map_err(store_error)?;
+    }
     notify_subscription(
         state,
         id,
-        "subscription.activated",
+        "subscription.quota_activated",
         "info",
-        format!("User #{id} package activated"),
-        package_id.map(|package_id| format!("Package #{package_id} activated")),
-        json!({ "subscription_id": id, "package_id": package_id }),
+        format!("User #{id} quota activated"),
+        quota_id.map(|quota_id| format!("Quota #{quota_id} activated")),
+        json!({
+            "subscription_id": id,
+            "quota_id": quota_id,
+            "package_id": package_id,
+        }),
         now,
     )
     .await;
     Ok(json!({
         "subscription_id": id,
+        "quota_id": quota_id,
         "package_id": package_id,
         "control_version": persisted.control_version,
         "summary": subscription_json(&persisted.subscription, persisted.control_version),
@@ -3049,12 +3084,12 @@ async fn batch_activate(
     state: &ApiState,
     input: &Map<String, Value>,
     now: u64,
-    package: Package,
+    quota: Quota,
 ) -> Result<Value, ActionError> {
     let ids = subscription_ids(input)?;
     let changed = state
         .store
-        .batch_activate(&ids, package, now)
+        .batch_activate(&ids, quota, now)
         .await
         .map_err(store_error)?;
     Ok(batch_json(&changed))
@@ -3169,51 +3204,49 @@ fn subscription_ids(input: &Map<String, Value>) -> Result<Vec<u64>, ActionError>
     Ok(ids)
 }
 
-async fn burn(
+async fn burn_quota(
     state: &ApiState,
     input: &Map<String, Value>,
     now: u64,
 ) -> Result<Value, ActionError> {
     let id = get_u64(input, "subscription_id")?;
-    let package_id = get_u64(input, "package_id")?;
+    let quota_id = get_u64(input, "quota_id")?;
     let persisted = state
         .store
-        .burn(id, package_id, now)
+        .burn_quota(id, quota_id, now)
         .await
         .map_err(store_error)?
         .ok_or_else(|| {
             ActionError::conflict(format!(
-                "package {package_id} on user {id} is not burnable or is already spent"
+                "quota {quota_id} on user {id} is not burnable or is already spent"
             ))
         })?;
     Ok(json!({
         "subscription_id": id,
-        "package_id": package_id,
+        "quota_id": quota_id,
         "burned": true,
         "control_version": persisted.control_version,
     }))
 }
 
-async fn void_package(
+async fn void_quota(
     state: &ApiState,
     input: &Map<String, Value>,
     now: u64,
 ) -> Result<Value, ActionError> {
     let id = get_u64(input, "subscription_id")?;
-    let package_id = get_u64(input, "package_id")?;
+    let quota_id = get_u64(input, "quota_id")?;
     let persisted = state
         .store
-        .void_package(id, package_id, now)
+        .void_quota(id, quota_id, now)
         .await
         .map_err(store_error)?
         .ok_or_else(|| {
-            ActionError::conflict(format!(
-                "package {package_id} on user {id} is already spent"
-            ))
+            ActionError::conflict(format!("quota {quota_id} on user {id} is already spent"))
         })?;
     Ok(json!({
         "subscription_id": id,
-        "package_id": package_id,
+        "quota_id": quota_id,
         "voided": true,
         "control_version": persisted.control_version,
     }))
@@ -4433,52 +4466,59 @@ fn outbound_detail_json(outbound: sheed_store::OutboundRecord) -> Value {
     })
 }
 
-fn package_json(package: sheed_store::PackageRecord) -> Value {
+fn user_template_json(template: sheed_store::UserTemplateRecord) -> Value {
     json!({
-        "package_id": package.id,
+        "template_id": template.template_id,
+        "name": template.name,
+        "description": template.description,
+        "enabled": template.enabled,
+        "quota_gb": template.quota_gb,
+        "duration_h": template.duration_h,
+        "device_limit": template.device_limit,
+        "burnable": template.burnable,
+        "inbound_ids": template.inbound_ids,
+        "outbound_ids": template.outbound_ids,
+        "created_at": template.created_at,
+        "updated_at": template.updated_at,
+    })
+}
+
+fn subscription_url(state: &ApiState, package: &sheed_store::PackageRecord) -> String {
+    format!(
+        "{}/sub/{}/{}",
+        state.public_url, package.package_id, package.token
+    )
+}
+
+fn package_json(state: &ApiState, package: &sheed_store::PackageRecord) -> Value {
+    json!({
+        "package_id": package.package_id,
+        "template_id": package.template_id,
         "name": package.name,
         "description": package.description,
-        "enabled": package.enabled,
         "quota_gb": package.quota_gb,
         "duration_h": package.duration_h,
         "device_limit": package.device_limit,
         "burnable": package.burnable,
+        "created_at": package.created_at,
+        "revoked": package.revoked,
         "inbound_ids": package.inbound_ids,
         "outbound_ids": package.outbound_ids,
-        "created_at": package.created_at,
-        "updated_at": package.updated_at,
+        "quota_ids": package.quota_ids,
+        "subscription_url": subscription_url(state, package),
     })
-}
-
-fn grant_json(state: &ApiState, grant: &sheed_store::PackageGrant) -> Value {
-    json!({
-        "grant_id": grant.grant_id,
-        "package_id": grant.package_id,
-        "billing_package_id": grant.billing_package_id,
-        "created_at": grant.created_at,
-        "revoked": grant.revoked,
-        "subscription_url": subscription_url(state, grant),
-    })
-}
-
-fn subscription_url(state: &ApiState, grant: &sheed_store::PackageGrant) -> String {
-    format!(
-        "{}/sub/{}/{}",
-        state.public_url, grant.grant_id, grant.token
-    )
 }
 
 fn subscription_access_json(state: &ApiState, access: sheed_store::SubscriptionAccess) -> Value {
-    let grants = access
-        .grants
-        .iter()
-        .map(|grant| grant_json(state, grant))
-        .collect::<Vec<_>>();
     json!({
         "subscription_id": access.subscription_id,
         "fwmark": access.fwmark,
-        "package_ids": access.package_ids,
-        "grants": grants,
+        "template_ids": access.template_ids,
+        "packages": access
+            .packages
+            .iter()
+            .map(|package| package_json(state, package))
+            .collect::<Vec<_>>(),
         "inbound_ids": access.inbound_ids,
         "outbound_ids": access.outbound_ids,
         "routes": access.routes.into_iter().map(|route| json!({
@@ -4660,27 +4700,34 @@ async fn delete_outbound(
     Ok(json!({ "outbound_id": id, "deleted": true }))
 }
 
-async fn list_packages(state: &ApiState) -> Result<Value, ActionError> {
-    let packages = state.store.list_packages().await.map_err(store_error)?;
+async fn list_user_templates(state: &ApiState) -> Result<Value, ActionError> {
+    let templates = state
+        .store
+        .list_user_templates()
+        .await
+        .map_err(store_error)?;
     Ok(json!({
-        "packages": packages.into_iter().map(package_json).collect::<Vec<_>>()
+        "templates": templates.into_iter().map(user_template_json).collect::<Vec<_>>()
     }))
 }
 
-async fn get_package(state: &ApiState, input: &Map<String, Value>) -> Result<Value, ActionError> {
-    let id = get_str(input, "package_id")?;
-    let package = state
+async fn get_user_template(
+    state: &ApiState,
+    input: &Map<String, Value>,
+) -> Result<Value, ActionError> {
+    let id = get_str(input, "template_id")?;
+    let template = state
         .store
-        .list_packages()
+        .list_user_templates()
         .await
         .map_err(store_error)?
         .into_iter()
-        .find(|package| package.id == id)
-        .ok_or_else(|| ActionError::not_found("package not found"))?;
-    Ok(package_json(package))
+        .find(|template| template.template_id == id)
+        .ok_or_else(|| ActionError::not_found("user template not found"))?;
+    Ok(user_template_json(template))
 }
 
-async fn import_package(
+async fn import_user_template(
     state: &ApiState,
     input: &Map<String, Value>,
     now: u64,
@@ -4689,11 +4736,11 @@ async fn import_package(
     let outbound_ids = get_string_ids(input, "outbound_ids")?;
     ensure_known_inbounds(state, &inbound_ids).await?;
     ensure_known_outbounds(state, &outbound_ids).await?;
-    let package = state
+    let template = state
         .store
-        .upsert_package(
-            PackageInput {
-                id: get_optional_string(input, "package_id")?,
+        .upsert_user_template(
+            UserTemplateInput {
+                template_id: get_optional_string(input, "template_id")?,
                 name: get_str(input, "name")?.to_owned(),
                 description: get_optional_string(input, "description")?.unwrap_or_default(),
                 enabled: input
@@ -4723,34 +4770,38 @@ async fn import_package(
         )
         .await
         .map_err(store_error)?;
-    Ok(package_json(package))
+    Ok(user_template_json(template))
 }
 
-async fn set_package_access(
+async fn set_user_template_access(
     state: &ApiState,
     input: &Map<String, Value>,
     now: u64,
 ) -> Result<Value, ActionError> {
-    let id = get_str(input, "package_id")?;
+    let id = get_str(input, "template_id")?;
     let inbound_ids = get_string_ids(input, "inbound_ids")?;
     let outbound_ids = get_string_ids(input, "outbound_ids")?;
     ensure_known_inbounds(state, &inbound_ids).await?;
     ensure_known_outbounds(state, &outbound_ids).await?;
-    let package = state
+    let template = state
         .store
-        .set_package_access(id, &inbound_ids, &outbound_ids, now)
+        .set_user_template_access(id, &inbound_ids, &outbound_ids, now)
         .await
         .map_err(store_error)?;
-    Ok(package_json(package))
+    Ok(user_template_json(template))
 }
 
-async fn delete_package(
+async fn delete_user_template(
     state: &ApiState,
     input: &Map<String, Value>,
 ) -> Result<Value, ActionError> {
-    let id = get_str(input, "package_id")?;
-    state.store.delete_package(id).await.map_err(store_error)?;
-    Ok(json!({ "package_id": id, "deleted": true }))
+    let id = get_str(input, "template_id")?;
+    state
+        .store
+        .delete_user_template(id)
+        .await
+        .map_err(store_error)?;
+    Ok(json!({ "template_id": id, "deleted": true }))
 }
 
 async fn get_subscription_access(
@@ -4767,71 +4818,46 @@ async fn get_subscription_access(
     Ok(subscription_access_json(state, access))
 }
 
-async fn set_subscription_packages(
-    state: &ApiState,
-    input: &Map<String, Value>,
-    now: u64,
-) -> Result<Value, ActionError> {
-    let id = get_u64(input, "subscription_id")?;
-    ensure_subscription(state, id).await?;
-    let package_ids = get_string_ids(input, "package_ids")?;
-    let known: std::collections::BTreeSet<String> = state
-        .store
-        .list_packages()
-        .await
-        .map_err(store_error)?
-        .into_iter()
-        .map(|package| package.id)
-        .collect();
-    ensure_known(&package_ids, &known, "package")?;
-    let access = state
-        .store
-        .set_subscription_packages(id, &package_ids, now)
-        .await
-        .map_err(store_error)?;
-    Ok(subscription_access_json(state, access))
-}
-
-/// Activate a catalog package on a subscription.
+/// Issue one user template as a package on a subscription.
 ///
-/// The catalog carries access bindings plus default terms; granting mints a
-/// billing package from those defaults so this grant has its own quota, and
-/// issues a stable grant id with a fresh subscription token.
-async fn grant_package(
+/// The template supplies access and default quota terms. A package gets its
+/// own stable id, subscription URL, materialized inbounds/outbounds, and an
+/// initial quota when the template has a data allowance.
+async fn add_package(
     state: &ApiState,
     input: &Map<String, Value>,
     now: u64,
 ) -> Result<Value, ActionError> {
     let subscription_id = get_u64(input, "subscription_id")?;
     ensure_subscription(state, subscription_id).await?;
-    let package_id = get_str(input, "package_id")?.to_owned();
-    let package = state
+    let template_id = get_str(input, "template_id")?.to_owned();
+    let template = state
         .store
-        .list_packages()
+        .list_user_templates()
         .await
         .map_err(store_error)?
         .into_iter()
-        .find(|package| package.id == package_id)
-        .ok_or_else(|| ActionError::not_found("package not found"))?;
-    if !package.enabled {
-        return Err(ActionError::bad_request("package is disabled"));
+        .find(|template| template.template_id == template_id)
+        .ok_or_else(|| ActionError::not_found("user template not found"))?;
+    if !template.enabled {
+        return Err(ActionError::bad_request("user template is disabled"));
     }
 
-    let billing_package_id = if package.quota_gb > 0 {
-        let gb = u32::try_from(package.quota_gb)
-            .map_err(|_| ActionError::bad_request("package quota is too large"))?;
-        let duration_h = if package.duration_h == 0 {
+    let quota_id = if template.quota_gb > 0 {
+        let gb = u32::try_from(template.quota_gb)
+            .map_err(|_| ActionError::bad_request("template quota is too large"))?;
+        let duration_h = if template.duration_h == 0 {
             720
         } else {
-            package.duration_h
+            template.duration_h
         };
-        let terms = Package {
+        let terms = Quota {
             amount: Amount::Quota { gb },
             schedule: None,
             duration_h,
-            device_limit: package.device_limit,
+            device_limit: template.device_limit,
             priority: 0,
-            burnable: package.burnable,
+            burnable: template.burnable,
         };
         let persisted = state
             .store
@@ -4841,24 +4867,18 @@ async fn grant_package(
             .ok_or_else(|| ActionError::not_found("subscription not found"))?;
         persisted
             .subscription
-            .packages()
+            .quotas()
             .last()
-            .map(|package| package.id())
+            .map(|quota| quota.id())
     } else {
         None
     };
 
     // Two ULIDs give roughly 260 bits of entropy for the URL bearer token.
     let token = format!("{}{}", sheed_id::new(), sheed_id::new());
-    let grant = state
+    let package = state
         .store
-        .grant_package(
-            subscription_id,
-            &package_id,
-            billing_package_id,
-            &token,
-            now,
-        )
+        .add_package(subscription_id, &template_id, quota_id, &token, now)
         .await
         .map_err(store_error)?;
 
@@ -4907,7 +4927,7 @@ async fn grant_package(
                     inbound_id,
                     subscription_id,
                     &credentials,
-                    &grant.grant_id,
+                    &package.package_id,
                     now,
                 )
                 .await
@@ -4917,25 +4937,26 @@ async fn grant_package(
     notify_subscription(
         state,
         subscription_id,
-        "subscription.package_granted",
+        "subscription.package_added",
         "info",
-        format!("User #{subscription_id} granted {}", package.name),
-        Some(format!("Grant {}", grant.grant_id)),
+        format!("User #{subscription_id} added package {}", template.name),
+        Some(format!("Package {}", package.package_id)),
         json!({
             "subscription_id": subscription_id,
-            "grant_id": grant.grant_id,
-            "package_id": package_id,
+            "package_id": package.package_id,
+            "template_id": template_id,
+            "quota_id": quota_id,
         }),
         now,
     )
     .await;
     Ok(json!({
-        "grant": grant_json(state, &grant),
-        "subscription_url": subscription_url(state, &grant),
+        "package": package_json(state, &package),
+        "subscription_url": subscription_url(state, &package),
     }))
 }
 
-/// Credentials for a granted OpenVPN user. The panel issues the client
+/// Credentials for a package's OpenVPN user. The panel issues the client
 /// certificate when the inbound's auth mode needs one and allocates the next
 /// free tunnel address.
 fn openvpn_credentials(
@@ -4986,52 +5007,43 @@ fn openvpn_next_ip(settings: &Value, used: &[Value]) -> Option<String> {
         .map(|ip| ip.to_string())
 }
 
-async fn revoke_grant(
+async fn revoke_package(
     state: &ApiState,
     input: &Map<String, Value>,
     now: u64,
 ) -> Result<Value, ActionError> {
-    let grant_id = get_str(input, "grant_id")?.to_owned();
-    let grant = state
+    let package_id = get_str(input, "package_id")?.to_owned();
+    let package = state
         .store
-        .package_grant(&grant_id)
+        .package(&package_id)
         .await
         .map_err(store_error)?
-        .ok_or_else(|| ActionError::not_found("grant not found"))?;
+        .ok_or_else(|| ActionError::not_found("package not found"))?;
     let subscription_id = state
         .store
-        .revoke_package_grant(&grant_id, now)
+        .revoke_package(&package_id, now)
         .await
         .map_err(store_error)?
-        .ok_or_else(|| ActionError::not_found("grant not found"))?;
+        .ok_or_else(|| ActionError::not_found("package not found"))?;
 
     // Drop credentials for inbounds this subscription no longer has through
-    // any grant or explicit grant.
+    // any package or explicit access binding.
     let access = state
         .store
         .subscription_access(subscription_id)
         .await
         .map_err(store_error)?;
-    if let Some(package) = state
-        .store
-        .list_packages()
-        .await
-        .map_err(store_error)?
-        .into_iter()
-        .find(|package| package.id == grant.package_id)
-    {
-        for inbound_id in &package.inbound_ids {
-            if !access.inbound_ids.contains(inbound_id) {
-                state
-                    .store
-                    .delete_inbound_user(inbound_id, subscription_id, now)
-                    .await
-                    .map_err(store_error)?;
-            }
+    for inbound_id in &package.inbound_ids {
+        if !access.inbound_ids.contains(inbound_id) {
+            state
+                .store
+                .delete_inbound_user(inbound_id, subscription_id, now)
+                .await
+                .map_err(store_error)?;
         }
     }
     Ok(json!({
-        "grant_id": grant_id,
+        "package_id": package_id,
         "subscription_id": subscription_id,
         "revoked": true,
     }))
@@ -5088,14 +5100,14 @@ async fn set_subscription_route(
         .map_err(store_error)?;
     if !access.outbound_ids.iter().any(|id| id == &outbound_id) {
         return Err(ActionError::bad_request(
-            "outbound is not granted to this user",
+            "outbound is not allowed for this user",
         ));
     }
     if let Some(inbound_id) = &inbound_id
         && !access.inbound_ids.iter().any(|id| id == inbound_id)
     {
         return Err(ActionError::bad_request(
-            "inbound is not granted to this user",
+            "inbound is not allowed for this user",
         ));
     }
     let access = state
@@ -6451,9 +6463,9 @@ fn subscription_json(subscription: &Subscription, control_version: i64) -> Value
         "subscription_id": subscription.id(),
         "control_version": control_version,
         "balance_centi": subscription.balance_centi(),
-        "active_package_id": subscription.active().map(|package| package.id()),
+        "active_quota_id": subscription.active().map(|quota| quota.id()),
         "remaining_bytes": subscription.estimated_remaining_bytes(),
-        "packages": subscription.packages().len(),
+        "quotas": subscription.quotas().len(),
         "last_event_at": subscription.last_event_at(),
     })
 }

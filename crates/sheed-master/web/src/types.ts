@@ -158,8 +158,8 @@ export interface OutboundDetail extends OutboundSummary {
   settings: unknown;
 }
 
-export interface PackageSummary {
-  package_id: string;
+export interface UserTemplateSummary {
+  template_id: string;
   name: string;
   description: string | null;
   enabled: boolean;
@@ -171,6 +171,23 @@ export interface PackageSummary {
   outbound_ids: string[];
   created_at: number;
   updated_at: number;
+}
+
+export interface PackageSummary {
+  package_id: string;
+  template_id: string;
+  name: string;
+  description: string;
+  quota_gb: number;
+  duration_h: number;
+  device_limit: number;
+  burnable: boolean;
+  created_at: number;
+  revoked: boolean;
+  inbound_ids: string[];
+  outbound_ids: string[];
+  quota_ids: number[];
+  subscription_url: string;
 }
 
 export interface NavItem {
@@ -202,26 +219,32 @@ export interface SubscriptionSummary {
   name: string | null;
   control_version: number;
   balance_centi: number;
-  active_package_id: number | null;
+  active_quota_id: number | null;
   remaining_bytes: number;
   packages: number;
+  quotas: number;
   last_event_at: number;
 }
 
-export interface SubscriptionChannelGrant {
-  grant_id: string;
+export interface SubscriptionPackageRef {
   package_id: string;
+  template_id: string;
+  name: string;
   created_at: number;
   revoked: boolean;
+  inbound_ids: string[];
+  outbound_ids: string[];
+  quota_ids: number[];
 }
 
 export interface SubscriptionChannel {
   subscription_id: number;
   name: string | null;
   packages: number;
-  active_package_id: number | null;
+  quotas: number;
+  active_quota_id: number | null;
   remaining_bytes: number;
-  grants: SubscriptionChannelGrant[];
+  package_list: SubscriptionPackageRef[];
 }
 
 export interface SubscriptionChannels {
@@ -242,7 +265,7 @@ export type PackageAmount =
   | { Quota: { gb: number } }
   | { Roaming: { centi_per_gb: number } };
 
-export interface PackageSnapshot {
+export interface QuotaSnapshot {
   id: number;
   terms: {
     amount: PackageAmount;
@@ -267,25 +290,16 @@ export interface SubscriptionSnapshot {
   balance_centi: number;
   last_event_at: number;
   active_devices: number;
-  next_package_id: number;
+  next_quota_id: number;
   next_activation_seq: number;
-  packages: PackageSnapshot[];
-}
-
-export interface PackageGrant {
-  grant_id: string;
-  package_id: string;
-  billing_package_id: number | null;
-  created_at: number;
-  revoked: boolean;
-  subscription_url: string;
+  quotas: QuotaSnapshot[];
 }
 
 export interface SubscriptionAccess {
   subscription_id: number;
   fwmark: number;
-  package_ids: string[];
-  grants: PackageGrant[];
+  template_ids: string[];
+  packages: PackageSummary[];
   inbound_ids: string[];
   outbound_ids: string[];
   routes: Array<{ inbound_id: string | null; outbound_id: string; fwmark: number }>;
@@ -495,26 +509,20 @@ export interface LiveSnapshot {
   nodes: LiveNode[];
 }
 
-// Public subscription page (`/sub/<grant>/<token>`). The shape is produced by
+// Public subscription page (`/sub/<package>/<token>`). The shape is produced by
 // the panel's `subscription_grant` handler with `?format=json`.
-export interface SubscriptionGrantView {
-  grant_id: string;
-  billing_package_id: number | null;
-  created_at: number;
-  revoked: boolean;
-  queued: boolean;
-  plan: string | null;
-  quota_gb: number | null;
-  duration_h: number | null;
-  device_limit: number | null;
+export interface SubscriptionQuotaView {
+  quota_id: number;
   total_bytes: number | null;
   remaining_bytes: number | null;
   used_bytes: number | null;
   expires_at: number | null;
-  exhausted: boolean | null;
-  burned: boolean | null;
+  queued: boolean;
+  burned: boolean;
+  exhausted: boolean;
   expired: boolean;
   active: boolean;
+  burnable: boolean;
 }
 
 export interface SubscriptionProfileOption {
@@ -541,28 +549,27 @@ export interface SubscriptionPackageView {
   channel_id: number;
   channel_name: string | null;
   package_id: string;
+  template_id: string;
   name: string | null;
   description: string | null;
   quota_gb: number | null;
   duration_h: number | null;
   device_limit: number | null;
   burnable: boolean | null;
+  created_at: number;
   total_bytes: number;
   remaining_bytes: number;
   used_bytes: number;
   expires_at: number | null;
   active: boolean;
   revoked: boolean;
-  burned: boolean;
-  exhausted: boolean;
-  expired: boolean;
-  grants: SubscriptionGrantView[];
+  quotas: SubscriptionQuotaView[];
   profiles: SubscriptionProfile[];
 }
 
 export interface SubscriptionView {
   subscription_id: number;
-  grant_id: string;
+  package_id: string;
   name: string | null;
   subscription_url: string;
   packages: SubscriptionPackageView[];

@@ -2,7 +2,7 @@
 //!
 //! The panel is the source of truth: it creates the CA once per instance,
 //! issues the server certificate for each inbound, and issues one client
-//! certificate per subscription grant. Every issuance is attributed to the
+//! certificate per subscription package. Every issuance is attributed to the
 //! action that triggered it in the journal.
 
 use std::fs;

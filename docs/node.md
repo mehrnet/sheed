@@ -24,7 +24,7 @@ is exactly one user authority, and no node can create a competing user record.
 | Database | Postgres | local state only |
 | HTTP API | Yes | **No** |
 | Control connection | Parent/child panels, nodes | Dials the owning panel |
-| Main job | users, billing, grants, audit | apply assignments, meter, report |
+| Main job | users, billing, packages, quotas, audit | apply assignments, meter, report |
 | Binary | `sheed` | `sheed-node` |
 
 A node can run on a customer VPS with no Postgres and no public API. It only
@@ -503,8 +503,8 @@ listener and a per-inbound uPSK store:
 }
 ```
 
-The panel generates `server_psk` on import when it is empty. Each granted
-subscription receives a `username` and a `u_psk` of the method's key length.
+The panel generates `server_psk` on import when it is empty. Each subscription
+with a package receives a `username` and a `u_psk` of the method's key length.
 The node writes `state/shadowsocks-users/<inbound-id>.json` with mode `0600`
 and starts `shadowsocks_binary` with `shadowsocks_args` followed by the config
 path when `apply = true`.
@@ -833,7 +833,7 @@ issues the server certificate, and injects `ca_pem`, `cert_pem`, `key_pem`, and
 `state/openvpn-*.crt|key` and renders `verify-client-cert require`; certificate
 files never leave the panel and node.
 
-Granting a package with an OpenVPN inbound provisions `username`, `password`,
+Issuing a package with an OpenVPN inbound provisions `username`, `password`,
 and a client certificate issued with the username as common name. The public
 subscription URL renders an `.ovpn` profile with the CA and client certificate
 embedded.

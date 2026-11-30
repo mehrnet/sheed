@@ -1,6 +1,6 @@
-//! Credential provisioning for granted inbounds.
+//! Credential provisioning for package inbounds.
 //!
-//! When a package is granted, the subscription needs a user record in every
+//! When a package is issued, the subscription needs a user record in every
 //! inbound the package allows. The panel owns every record; this module
 //! generates the credentials it can derive (WireGuard keypairs and addresses).
 //! Protocols the panel cannot derive are still stored by the panel, with the

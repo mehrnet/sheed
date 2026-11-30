@@ -8,7 +8,7 @@ kernel, and never require a per-subscription balance lease.
 
 The stack is split into two binaries:
 
-* **`sheed`** — the panel: UI/API, users, subscriptions, billing, grants, audit,
+* **`sheed`** — the panel: UI/API, users, subscriptions, billing, packages, quotas, audit,
   and remote CLI/API control.
 * **`sheed-node`** — the data-plane node: no login, no panel API, no user
   database; it dials its owning panel, applies assignments, and reports usage.
@@ -25,7 +25,7 @@ key, certificates, runtime paths, and services.
 |---|---|
 | [`crates/sheed-id`](crates/sheed-id) | Machine-appointed ULID identifiers for panels, nodes, and future resources; no human-chosen numeric ids. |
 | [`crates/muv`](crates/muv) | `muv` voucher envelope: 512-bit AES-256-SIV key, 31-byte payload, 47-byte ciphertext, exactly 64 Base62 characters. |
-| [`crates/sheed-billing`](crates/sheed-billing) | Pure, deterministic package selection, calendar windows, quota/roaming consumption, balance, burn, throttling, redemption, and soft multi-node accounting. |
+| [`crates/sheed-billing`](crates/sheed-billing) | Pure, deterministic quota selection, calendar windows, quota/roaming consumption, balance, burn, throttling, redemption, and soft multi-node accounting. |
 | [`crates/sheed-control`](crates/sheed-control) | Node↔master control protocol, sequenced usage reports, snapshots/acks, resync, master hub, and the node poll loop. |
 | [`crates/sheed-store`](crates/sheed-store) | Postgres-authoritative state, row-locked report/tick transactions, assignments, atomic voucher redemption, and LISTEN/NOTIFY. |
 | [`crates/sheed-api`](crates/sheed-api) | Shared action-manifest contract: actions, fields, choices, permissions, confirmations, and input validation. |
@@ -194,14 +194,14 @@ current scope.
 
 ## What the engine guarantees
 
-* Packages are self-describing. The master has no product catalog and no price
+* Quotas are self-describing. The master has no product catalog and no price
   tag; `product_id` is reporting metadata only.
 * Selection is exactly `(priority, expires_at, activation_seq)`, with `0` as
   the highest priority. Activation is immediate; there is no queue or stacking.
 * Calendar validity starts at activation. Consumption happens only inside the
-  package's one daily window, in 15-minute slots, with a per-package fixed UTC
+  quota's one daily window, in 15-minute slots, with a per-quota fixed UTC
   offset and no DST.
-* A package ends at validity, quota, or (for roaming) balance. Roaming drains a
+* A quota ends at validity, quota, or (for roaming) balance. Roaming drains a
   shared centi-unit balance at a per-GiB rate with exact floor rounding and a
   carried remainder.
 * Vouchers are offline-minted with a shared 512-bit key. `(provider_id,
@@ -218,7 +218,7 @@ current scope.
 crates/muv/                 token envelope, base62, AES-256-SIV
 crates/sheed-id/            machine-appointed ULID identifiers
 crates/sheed-billing/       billing core
-  src/package.rs            order_opts v1 codec
+  src/quota.rs              order_opts v1 codec
   src/time.rs               schedule/window arithmetic
   src/state.rs              subscription, selection, charging, balance
   src/redemption.rs         claim, uniqueness, idempotent replay

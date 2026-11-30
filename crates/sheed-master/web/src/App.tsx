@@ -15,7 +15,7 @@ import { Nodes } from "./pages/Nodes";
 import { Fleet } from "./pages/Fleet";
 import { Inbounds } from "./pages/Inbounds";
 import { Outbounds } from "./pages/Outbounds";
-import { Packages } from "./pages/Packages";
+import { UserTemplates } from "./pages/Packages";
 import { Routing } from "./pages/Routing";
 import { Vouchers } from "./pages/Vouchers";
 import { Logs } from "./pages/Logs";
@@ -142,9 +142,9 @@ export default function App() {
         return (
           <Outbounds manifest={current} refresh={refreshTick()} focus={routeId()} />
         );
-      case "packages":
+      case "user_templates":
         return (
-          <Packages manifest={current} refresh={refreshTick()} focus={routeId()} />
+          <UserTemplates manifest={current} refresh={refreshTick()} focus={routeId()} />
         );
       case "vouchers":
         return <Vouchers manifest={current} />;
