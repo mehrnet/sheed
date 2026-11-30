@@ -1,0 +1,10 @@
+/srv/sheed/node/logs/*.log /srv/sheed/node/state/*.log {
+    weekly
+    rotate 8
+    compress
+    delaycompress
+    missingok
+    notifempty
+    copytruncate
+    create 0600 root root
+}

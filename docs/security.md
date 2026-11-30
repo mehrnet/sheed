@@ -259,8 +259,9 @@ The HTTP panel uses a separate credential system from node mTLS:
   Remote invocations can instead pass `--token`, or `--user`/`--password` for
   automatic login. No token is shared between instances by default.
 
-There is no API token-revocation action yet; set `api_tokens.revoked = TRUE` in
-Postgres. There is also no admin/viewer user-creation endpoint yet. See
+API tokens can be revoked with `account.tokens.revoke`; package subscription
+URLs can be rotated with `subscriptions.rotate_package_token`. There is no
+admin/viewer user-creation endpoint yet. See
 [`api.md`](api.md) and [`instances.md`](instances.md) for the full contract.
 
 ---

@@ -6,17 +6,17 @@
 
 use std::future::Future;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::{
     Extension, Json, Router,
     body::Bytes,
     extract::{
-        ConnectInfo, OriginalUri, Path, Query, Request, State, WebSocketUpgrade,
+        ConnectInfo, DefaultBodyLimit, OriginalUri, Path, Query, Request, State, WebSocketUpgrade,
         ws::{Message as WsMessage, WebSocket},
     },
-    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
+    http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
     routing::{get, post},
@@ -27,12 +27,13 @@ use sha2::{Digest, Sha256};
 use sheed_api::{ActionSpec, ApiErrorBody, FieldKind, Manifest, Principal};
 use sheed_store::{IdempotencyState, JournalAppend, PanelPrincipal, PgStore, StoreError};
 use tokio::net::TcpListener;
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, watch};
 
 use crate::actions::{self, ActionError};
 use crate::events::{ApiEvent, EventHub};
 use crate::live::{LiveMetrics, LiveSnapshot};
 use crate::metrics::Metrics;
+use crate::ratelimit::LoginLimiter;
 use crate::server::{LifecycleState, ServerHandle};
 use crate::{MasterKey, ServerError};
 
@@ -61,6 +62,11 @@ pub struct ApiState {
     pub public_url: String,
     /// Instance certificate directory, used for panel-owned CAs.
     pub certs_dir: std::path::PathBuf,
+    /// Per-process login and password-spray limiter.
+    pub login_limiter: Arc<Mutex<LoginLimiter>>,
+    /// Bounds concurrent action execution so one client cannot exhaust the
+    /// panel's database/CPU budget.
+    pub action_slots: Arc<Semaphore>,
 }
 
 impl ApiState {
@@ -85,11 +91,24 @@ impl ApiState {
             metrics: Arc::new(Metrics::new()),
             public_url: "http://127.0.0.1:54330".to_owned(),
             certs_dir: std::path::PathBuf::from("certs"),
+            login_limiter: Arc::new(Mutex::new(LoginLimiter::from_env())),
+            action_slots: Arc::new(Semaphore::new(
+                std::env::var("SHEED_ACTION_CONCURRENCY")
+                    .ok()
+                    .and_then(|value| value.parse::<usize>().ok())
+                    .filter(|value| *value > 0)
+                    .unwrap_or(64),
+            )),
         }
     }
 
     pub fn with_certs_dir(mut self, dir: std::path::PathBuf) -> Self {
         self.certs_dir = dir;
+        self
+    }
+
+    pub fn with_login_limiter(mut self, limiter: LoginLimiter) -> Self {
+        self.login_limiter = Arc::new(Mutex::new(limiter));
         self
     }
 
@@ -287,8 +306,46 @@ pub fn router(state: ApiState) -> Router {
         .route("/sub/{package_id}/{token}", get(subscription_package))
         .route("/api/v1/live/metrics/ws", get(live_metrics_socket))
         .fallback(spa_fallback)
+        .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
+        .layer(middleware::from_fn(security_headers))
         .layer(middleware::from_fn(request_context))
         .with_state(state)
+}
+
+async fn security_headers(request: Request, next: Next) -> Response {
+    let https = request
+        .headers()
+        .get("x-forwarded-proto")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.eq_ignore_ascii_case("https"));
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        ),
+    );
+    headers.insert(
+        HeaderName::from_static("permissions-policy"),
+        HeaderValue::from_static("camera=(), microphone=(), geolocation=()"),
+    );
+    if https {
+        headers.insert(
+            header::STRICT_TRANSPORT_SECURITY,
+            HeaderValue::from_static("max-age=31536000; includeSubDomains"),
+        );
+    }
+    response
 }
 
 pub async fn serve_api<F>(
@@ -316,7 +373,13 @@ where
         "pid": std::process::id(),
     }));
     let _ = state.store.append_journal(entry).await;
-    crate::alerts::spawn(state.store.clone(), state.events.clone());
+    crate::backup::spawn(state.store.clone());
+    crate::alerts::spawn(
+        state.store.clone(),
+        state.events.clone(),
+        state.live.clone(),
+        state.certs_dir.clone(),
+    );
     crate::rollups::spawn(state.store.clone());
     crate::sinks::spawn(state.store.clone());
     crate::checkpoints::spawn(state.store.clone());
@@ -516,7 +579,37 @@ async fn login(
     Json(body): Json<Credentials>,
 ) -> Result<Json<AuthResponse>, ApiFailure> {
     let username = body.username.trim().to_owned();
+    let limiter_keys = vec![
+        format!("ip:{}", meta.actor_ip.as_deref().unwrap_or("unknown")),
+        format!("user:{}", username.to_ascii_lowercase()),
+    ];
+    let retry_after = state
+        .login_limiter
+        .lock()
+        .map_err(|_| ApiFailure::internal("login limiter is unavailable"))?
+        .check(&limiter_keys);
+    if let Some(retry_after) = retry_after {
+        Metrics::inc(&state.metrics.auth_failures);
+        journal_security(
+            &state,
+            Some(&username),
+            "Login rate limited",
+            "failure",
+            Some("rate_limited"),
+            Some("password"),
+            &meta,
+            json!({ "retry_after_seconds": retry_after.as_secs() }),
+        )
+        .await;
+        return Err(ApiFailure::too_many_requests(format!(
+            "too many login attempts; retry after {} seconds",
+            retry_after.as_secs().max(1)
+        )));
+    }
     if let Err(error) = validate_credentials(&body) {
+        if let Ok(mut limiter) = state.login_limiter.lock() {
+            limiter.record_failure(&limiter_keys);
+        }
         journal_security(
             &state,
             Some(&username),
@@ -538,6 +631,9 @@ async fn login(
     {
         Some(owner) => owner,
         None => {
+            if let Ok(mut limiter) = state.login_limiter.lock() {
+                limiter.record_failure(&limiter_keys);
+            }
             Metrics::inc(&state.metrics.auth_failures);
             tracing::warn!(user = %username, request_id = %meta.request_id, "login failed");
             journal_security(
@@ -559,6 +655,9 @@ async fn login(
         .create_panel_session(owner.user_id, "login", now_secs())
         .await
         .map_err(store_failure)?;
+    if let Ok(mut limiter) = state.login_limiter.lock() {
+        limiter.record_success(&limiter_keys);
+    }
     Metrics::inc(&state.metrics.logins);
     tracing::info!(user = %owner.username, request_id = %meta.request_id, "login succeeded");
     journal_security(
@@ -604,6 +703,11 @@ async fn run_action(
     body: Bytes,
 ) -> Result<Json<Value>, ApiFailure> {
     let principal = authenticate(&state, &headers, &meta).await?;
+    let _permit = state
+        .action_slots
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| ApiFailure::too_many_requests("too many concurrent actions"))?;
     let Some(spec) = actions::find(&action_id) else {
         journal_security(
             &state,
@@ -913,6 +1017,11 @@ async fn preview_action(
     body: Bytes,
 ) -> Result<Json<Value>, ApiFailure> {
     let principal = authenticate(&state, &headers, &meta).await?;
+    let _permit = state
+        .action_slots
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| ApiFailure::too_many_requests("too many concurrent actions"))?;
     let spec = actions::find(&action_id)
         .ok_or_else(|| ApiFailure::not_found(format!("unknown action `{action_id}`")))?;
     if !spec.can(&principal) {
@@ -2528,6 +2637,10 @@ impl ApiFailure {
 
     fn forbidden(message: impl Into<String>) -> Self {
         Self::new(StatusCode::FORBIDDEN, "forbidden", message)
+    }
+
+    fn too_many_requests(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::TOO_MANY_REQUESTS, "rate_limited", message)
     }
 
     fn not_found(message: impl Into<String>) -> Self {

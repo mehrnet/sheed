@@ -1,0 +1,193 @@
+# Hardening and operations
+
+This document covers the operational guardrails around the panel and nodes.
+The goal is to make failures visible, bounded, and recoverable without
+requiring a manual database edit.
+
+## CI and local gates
+
+- `.github/workflows/ci.yml` runs format, clippy, workspace tests, focused
+  regressions, web typecheck/build, and the privileged kernel harness.
+- `.github/workflows/security.yml` runs RustSec and production npm audits.
+- `.github/workflows/staging-smoke.yml` runs real OpenVPN/AmneziaWG traffic on
+  a self-hosted staging runner.
+- `scripts/ci-local.sh` mirrors the core checks locally.
+- `.githooks/pre-push` is optional. Install it with:
+
+  ```bash
+  scripts/install-hooks.sh
+  ```
+
+  Bypass one push with `SKIP_CI=1 git push ...`.
+
+If GitHub-hosted jobs fail before any step runs, fix the repository's Actions
+runner/billing configuration first. The workflow cannot start without a runner.
+
+## Node preflight and deployment
+
+Run the new binary against the existing configuration **before** stopping the
+old service:
+
+```bash
+sheed-node -C /srv/sheed/node check
+sheed-node -C /srv/sheed/node check --json
+```
+
+`check` verifies the config schema, token/key permissions, certificates, tool
+binaries, directories, last-good state, executor status, and kernel access. It
+does not change the data plane.
+
+Deploy a node safely:
+
+```bash
+scripts/deploy-node.sh \
+  --host root@node.example \
+  --binary target/x86_64-unknown-linux-musl/release/sheed-node
+```
+
+The script backs up the binary/config, runs `check`, restarts the service,
+verifies the process, and restores the previous binary on failure. If
+`SHEED_PANEL_URL`, `SHEED_API_TOKEN`, and `SHEED_NODE_ID` are set, it also waits
+for `policy_matches: true`.
+
+## Panel deployment and backups
+
+```bash
+scripts/deploy-panel.sh \
+  --host root@panel.example \
+  --binary target/x86_64-unknown-linux-musl/release/sheed
+```
+
+The panel deploy requests `system.backup` through the running panel, backs up
+the config/binary, restarts, and waits for `/readyz`. A failed readiness check
+rolls the binary and config back.
+
+Scheduled backups are controlled by:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `SHEED_BACKUP_INTERVAL_SECS` | `86400` | Backup interval; `0` disables the scheduler |
+| `SHEED_BACKUP_DIR` | `backups` | Output directory |
+| `SHEED_BACKUP_RETENTION_DAYS` | `7` | Delete older `sheed-<timestamp>.dump` files |
+
+Each backup is written with `pg_dump --format=custom`, verified with
+`pg_restore --list`, and serialized across panel processes with a PostgreSQL
+advisory lock. Restore with:
+
+```bash
+scripts/restore-backup.sh --backup /path/sheed-....dump \
+  --database postgres://.../sheed_lab --yes
+```
+
+Restore into a staging database first. Keep encrypted offsite copies and test a
+restore on a schedule.
+
+## Alerts
+
+The alert evaluator runs every `SHEED_ALERT_INTERVAL_SECS` (default 30) and
+records firings in the unified journal. Current rules include:
+
+- authentication failures and rate limiting
+- failed/stuck jobs
+- offline nodes
+- low balance (optional threshold)
+- node policy mismatch
+- node apply errors
+- excessive blackholed routes
+- core with active sessions not running
+- elevated core authentication failures
+- expiring certificates
+- stale backups
+- elevated proxy connect errors
+
+Useful settings:
+
+```bash
+SHEED_ALERT_BLACKHOLED_ROUTES=50
+SHEED_ALERT_PROXY_ERRORS=100
+SHEED_ALERT_PROXY_WINDOW_SECS=300
+SHEED_ALERT_CORE_AUTH_FAILURES=100
+SHEED_ALERT_CERT_DAYS=30
+SHEED_ALERT_CERT_INTERVAL_SECS=3600
+SHEED_ALERT_BACKUP_MAX_AGE_SECS=172800
+SHEED_ALERT_REQUIRE_BACKUP=1
+SHEED_ALERT_WEBHOOK=https://...
+SHEED_ACTION_CONCURRENCY=64
+```
+
+Certificate expiry checks use `openssl x509 -checkend` over `.crt` files below
+the panel `certs/` directory. If `openssl` is unavailable the rule is skipped.
+
+## Staging traffic smoke test
+
+`scripts/staging-smoke.py` creates an isolated network namespace, downloads the
+OpenVPN and AmneziaWG profiles for one subscription/node, sends real HTTP
+traffic through both tunnels, and verifies that quota decreases.
+
+```bash
+sudo -E python3 scripts/staging-smoke.py \
+  --panel-url https://panel.example \
+  --token "$SHEED_API_TOKEN" \
+  --subscription-id 23 \
+  --node-id 01... \
+  --protocols openvpn,amneziawg \
+  --openvpn /opt/sheed-node/bin/openvpn \
+  --awg-quick /opt/sheed-node/bin/awg-quick
+```
+
+Use a dedicated staging subscription. It consumes a few KiB of quota per run.
+
+## Recovery checks
+
+`scripts/chaos-recovery.sh` restarts nodes/panels or kills a supervised core and
+waits for the panel to report a matching policy:
+
+```bash
+scripts/chaos-recovery.sh --host root@node --node-id 01... --restart-node
+scripts/chaos-recovery.sh --host root@node --node-id 01... --kill-core openvpn
+scripts/chaos-recovery.sh --host root@panel --node-id 01... --restart-panel
+```
+
+The script needs a panel token file and panel URL. It does not modify the
+database.
+
+## Database invariants
+
+Before a release or after a restore:
+
+```bash
+DATABASE_URL=postgres://... scripts/check-db-invariants.sh
+```
+
+It rejects duplicate route marks/package tokens, orphan assignments and users,
+duplicate listener ports, unassigned listener outbounds, short public tokens,
+and routes without an outbound.
+
+Apply migrations only after a successful backup. `deploy-panel.sh` takes one
+automatically. Migrations are transactional per file through `sqlx`; a failure
+leaves the panel unready, and the deploy script restores the previous binary.
+
+## Authentication and transport
+
+- Login is rate-limited per source IP and per username:
+  `SHEED_LOGIN_MAX_ATTEMPTS` (10), `SHEED_LOGIN_WINDOW_SECS` (300),
+  `SHEED_LOGIN_BLOCK_SECS` (900).
+- The panel sends `X-Content-Type-Options`, `X-Frame-Options`, Referrer-Policy,
+  CSP, Permissions-Policy, and HSTS when the edge reports HTTPS.
+- JSON/action bodies are capped at 2 MiB and concurrent actions are capped by
+  `SHEED_ACTION_CONCURRENCY` (64 by default).
+- API tokens can be revoked with `account.tokens.revoke`.
+- Package subscription URLs can be rotated with
+  `subscriptions.rotate_package_token`; the old URL stops working immediately.
+- Keep the node CA private key offline where possible. Node tokens and keys are
+  mode `0600`.
+
+## Process and log limits
+
+- `packaging/panel/systemd/sheed-panel.service.in` is a hardened unit template.
+- `packaging/node/systemd/sheed-node.service.in` already uses
+  `NoNewPrivileges`, a restricted capability set, `ProtectSystem`, and a
+  private `/tmp`.
+- `packaging/node/logrotate/sheed-node` rotates core/OpenVPN logs.
+- Monitor disk usage for `/srv/sheed/node/state`, `/srv/sheed/node/logs`, and
+  the SQLite metrics database.

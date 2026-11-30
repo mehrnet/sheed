@@ -8,8 +8,10 @@ use muv::MasterKey;
 use serde_json::{Value, json};
 use sheed_api::Manifest;
 use sheed_master::api::router;
+use sheed_master::ratelimit::LoginLimiter;
 use sheed_master::{ApiState, server::LifecycleState};
 use sheed_store::{JournalAppend, NotificationInput, PgStore};
+use std::time::Duration;
 use tokio::sync::watch;
 use tower::ServiceExt;
 
@@ -579,6 +581,75 @@ async fn preview_is_dry_run_and_journal_lists_actions_and_jobs(pool: sqlx::PgPoo
     .await;
     assert_eq!(status, StatusCode::OK, "{value}");
     assert_eq!(value["entries"].as_array().unwrap().len(), 0);
+}
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn login_is_rate_limited_and_security_headers_are_sent(pool: sqlx::PgPool) {
+    let state = state(pool.clone()).with_login_limiter(LoginLimiter::new(
+        Duration::from_secs(60),
+        2,
+        Duration::from_secs(60),
+    ));
+    let app = router(state);
+    let _ = seed_owner(&pool).await;
+
+    let response = app
+        .clone()
+        .oneshot(request("GET", "/").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response
+            .headers()
+            .get(header::X_CONTENT_TYPE_OPTIONS)
+            .and_then(|value| value.to_str().ok()),
+        Some("nosniff")
+    );
+    assert_eq!(
+        response
+            .headers()
+            .get(header::X_FRAME_OPTIONS)
+            .and_then(|value| value.to_str().ok()),
+        Some("DENY")
+    );
+    assert!(
+        response
+            .headers()
+            .get(header::CONTENT_SECURITY_POLICY)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.contains("frame-ancestors 'none'"))
+    );
+
+    for _ in 0..2 {
+        let response = app
+            .clone()
+            .oneshot(
+                request("POST", "/api/v1/auth/login")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({"username":"root","password":"wrong password"}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    let response = app
+        .oneshot(
+            request("POST", "/api/v1/auth/login")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({"username":"root","password":"correct horse battery staple"})
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
 }
 
 #[sqlx::test(migrations = "../sheed-store/migrations")]
@@ -2453,8 +2524,39 @@ async fn packages_issue_and_serve_a_subscription_url(pool: sqlx::PgPool) {
     assert_eq!(served["package_id"], grant_id);
     assert_eq!(served["packages"][0]["name"], "VIP");
 
+    // Rotating the package token invalidates the old public URL immediately.
+    let (status, rotated) = action(
+        &app,
+        &token,
+        "subscriptions.rotate_package_token",
+        json!({ "package_id": grant_id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{rotated}");
+    let rotated_url = rotated["subscription_url"].as_str().unwrap();
+    let rotated_path = format!(
+        "/{}",
+        rotated_url
+            .splitn(4, '/')
+            .nth(3)
+            .unwrap_or_default()
+            .trim_start_matches('/')
+    );
+    let response = app
+        .clone()
+        .oneshot(request("GET", &rotated_path).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let response = app
+        .clone()
+        .oneshot(request("GET", &path).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
     // A wrong token must look exactly like an unknown grant.
-    let tampered = path
+    let tampered = rotated_path
         .rsplit_once('/')
         .map(|(head, _)| format!("{head}/wrong"))
         .unwrap();
@@ -2474,7 +2576,7 @@ async fn packages_issue_and_serve_a_subscription_url(pool: sqlx::PgPool) {
     .await;
     assert_eq!(status, StatusCode::OK, "{revoked}");
     let response = app
-        .oneshot(request("GET", &path).body(Body::empty()).unwrap())
+        .oneshot(request("GET", &rotated_path).body(Body::empty()).unwrap())
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::NOT_FOUND);

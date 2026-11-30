@@ -141,6 +141,7 @@ impl KernelRouter {
     }
 
     pub fn apply(&mut self, desired: &KernelDesired) -> Result<ApplyReport> {
+        validate_desired(desired)?;
         let desired_outbounds = self.desired_outbounds(desired)?;
         let desired_rules = desired_rules(desired)?;
         let desired_sources = desired_sources(desired)?;
@@ -928,6 +929,36 @@ fn parse_accounting_rules(output: &str) -> Vec<AccountingRule> {
     rules
 }
 
+/// Reject a desired state that could install an unreachable or orphaned mark.
+pub fn validate_desired(desired: &KernelDesired) -> Result<()> {
+    let tables: BTreeSet<u32> = desired
+        .outbounds
+        .iter()
+        .map(|outbound| outbound.table)
+        .collect();
+    for route in &desired.routes {
+        if let RouteTarget::Table(table) = route.target
+            && !tables.contains(&table)
+        {
+            bail!(
+                "mark {} targets table {table} but no outbound owns that table",
+                route.fwmark
+            );
+        }
+    }
+    let marks: BTreeSet<u64> = desired.routes.iter().map(|route| route.fwmark).collect();
+    for source in &desired.sources {
+        if !marks.contains(&source.fwmark) {
+            bail!(
+                "source {} maps to mark {} without a routing rule",
+                source.address,
+                source.fwmark
+            );
+        }
+    }
+    Ok(())
+}
+
 fn desired_rules(desired: &KernelDesired) -> Result<BTreeMap<u64, RouteTarget>> {
     let mut out = BTreeMap::new();
     for route in &desired.routes {
@@ -1277,6 +1308,20 @@ table inet sheed {
             router.rules.get(&1_000_000),
             Some(&RouteTarget::Table(OUTBOUND_TABLE_BASE))
         );
+    }
+
+    #[test]
+    fn sources_without_rules_are_rejected() {
+        let mut desired = desired();
+        desired.routes.clear();
+        assert!(validate_desired(&desired).is_err());
+    }
+
+    #[test]
+    fn routes_with_missing_outbound_tables_are_rejected() {
+        let mut desired = desired();
+        desired.outbounds.clear();
+        assert!(validate_desired(&desired).is_err());
     }
 
     #[test]

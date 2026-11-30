@@ -20,12 +20,14 @@ use httparse::Header;
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, copy, copy_bidirectional};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, watch};
 
 use crate::shadowsocks_stats::SharedUsage;
 
 const MAX_HEADER: usize = 64 * 1024;
 const UDP_IDLE: Duration = Duration::from_secs(60);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_CONNECTIONS: usize = 1024;
 const MAX_UDP_TARGETS: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -300,6 +302,7 @@ async fn run(settings: ProxySettings, mut shutdown: watch::Receiver<bool>) -> Re
     let listener = TcpListener::bind(&address)
         .await
         .with_context(|| format!("binding proxy listener {address}"))?;
+    let limit = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     loop {
         tokio::select! {
             changed = shutdown.changed() => {
@@ -309,9 +312,14 @@ async fn run(settings: ProxySettings, mut shutdown: watch::Receiver<bool>) -> Re
             }
             accepted = listener.accept() => {
                 let (stream, peer) = accepted.context("accepting proxy connection")?;
+                let Ok(permit) = limit.clone().try_acquire_owned() else {
+                    eprintln!("proxy client {peer}: connection limit reached");
+                    continue;
+                };
                 let settings = settings.clone();
                 let connection_shutdown = shutdown.clone();
                 tokio::spawn(async move {
+                    let _permit = permit;
                     let mut listener_kill = Kill::new(connection_shutdown.clone());
                     let result = tokio::select! {
                         result = handle_client(
@@ -340,6 +348,12 @@ fn benign(error: &anyhow::Error) -> bool {
                 | io::ErrorKind::ConnectionReset
                 | io::ErrorKind::BrokenPipe
                 | io::ErrorKind::NotConnected
+                // A blackholed policy table reports EINVAL on connect. That is
+                // an expected fail-closed result for an exhausted user, not a
+                // listener failure.
+                | io::ErrorKind::InvalidInput
+                | io::ErrorKind::NetworkUnreachable
+                | io::ErrorKind::HostUnreachable
         )
     )
 }
@@ -432,6 +446,17 @@ async fn connect_marked(target: SocketAddr, mark: u32) -> Result<TcpStream> {
         return Err(error).with_context(|| format!("connecting to {target}"));
     }
     Ok(stream)
+}
+
+async fn connect_proxy(target: SocketAddr, mark: u32) -> Result<TcpStream> {
+    tokio::time::timeout(CONNECT_TIMEOUT, connect_marked(target, mark))
+        .await
+        .map_err(|_| {
+            anyhow::anyhow!(
+                "connecting to {target}: timed out after {}s",
+                CONNECT_TIMEOUT.as_secs()
+            )
+        })?
 }
 
 /// Bind a UDP socket with the group fwmark applied.
@@ -556,7 +581,7 @@ async fn socks5(
 
     match command {
         0x01 => {
-            let mut outbound = connect_marked(target, mark).await?;
+            let mut outbound = connect_proxy(target, mark).await?;
             let bound = outbound.local_addr().unwrap_or(target);
             stream.write_all(&socks_reply(0x00, bound)).await?;
             let (to_target, to_client) = copy_until(&mut stream, &mut outbound, &mut kill).await?;
@@ -783,7 +808,7 @@ async fn http(
     if method.eq_ignore_ascii_case("CONNECT") {
         let target = parse_authority(&path, 443)?;
         let target = resolve_host(&target.0, target.1).await?;
-        let mut outbound = connect_marked(target, mark).await?;
+        let mut outbound = connect_proxy(target, mark).await?;
         stream
             .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
             .await?;
@@ -797,7 +822,7 @@ async fn http(
 
     let (target, host, origin_path) = http_target(&path, request.headers).await?;
     let outgoing = rewrite_http_request(&method, &origin_path, &host, request.headers, &header);
-    let mut outbound = connect_marked(target, mark).await?;
+    let mut outbound = connect_proxy(target, mark).await?;
     let content_length = content_length(request.headers);
     outbound.write_all(&outgoing).await?;
     if !body.is_empty() {
@@ -1470,5 +1495,13 @@ mod tests {
         record(&config, Some(9), 123);
         assert_eq!(config.usage.lock().unwrap().get(&9).copied(), Some(123));
         let _ = Arc::clone(&config.usage);
+    }
+
+    #[test]
+    fn fail_closed_connect_errors_are_not_noise() {
+        let error = anyhow::Error::from(io::Error::from(io::ErrorKind::InvalidInput));
+        assert!(benign(&error));
+        let error = anyhow::Error::from(io::Error::from(io::ErrorKind::TimedOut));
+        assert!(!benign(&error));
     }
 }

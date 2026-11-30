@@ -87,6 +87,13 @@ enum Command {
     /// Show whether the node process is running and what it is configured to do.
     Status,
 
+    /// Validate configuration and runtime prerequisites without changing the data plane.
+    Check {
+        /// Emit a machine-readable report.
+        #[arg(long)]
+        json: bool,
+    },
+
     /// Run the node control loop in the foreground.
     Run,
 }
@@ -208,6 +215,26 @@ async fn run() -> Result<()> {
             match runtime::running_pid(&instance) {
                 Some(pid) => println!("state: running (pid {pid})"),
                 None => println!("state: not running"),
+            }
+        }
+        Command::Check { json } => {
+            let report = sheed_node::check::check(&instance)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!("check: {}", if report.ok { "ok" } else { "failed" });
+                for (key, value) in &report.details {
+                    println!("  {key}: {value}");
+                }
+                for warning in &report.warnings {
+                    println!("  warning: {warning}");
+                }
+                for error in &report.errors {
+                    println!("  error: {error}");
+                }
+            }
+            if !report.ok {
+                std::process::exit(1);
             }
         }
         Command::Run => {

@@ -743,6 +743,21 @@ Next:
   AmneziaWG, OpenVPN, L2TP, and IKEv2;
 - desired-state acknowledgement, native usage meters, and relay/forward tasks.
 
+## 6.1 Preflight before restart
+
+Before replacing the binary or restarting the service, run the new binary
+against the existing configuration:
+
+```bash
+sheed-node -C /srv/sheed/node check
+sheed-node -C /srv/sheed/node check --json
+```
+
+The check validates the config schema, token/key permissions, certificates,
+core binaries, directories, last-good state, executor status, and kernel
+access without changing the data plane. `scripts/deploy-node.sh` runs it and
+restores the previous binary automatically if the service does not come back.
+
 ## 7. Engine verification
 
 Generated configs can be checked against real engines on a build or test host:

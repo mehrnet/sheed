@@ -14,6 +14,7 @@
 pub mod actions;
 pub mod alerts;
 pub mod api;
+pub mod backup;
 pub mod checkpoints;
 pub mod events;
 pub mod links;
@@ -23,6 +24,7 @@ pub mod notifications;
 pub mod openvpn;
 pub mod otlp;
 pub mod provision;
+pub mod ratelimit;
 pub mod rollups;
 pub mod server;
 pub mod sinks;
@@ -243,7 +245,7 @@ impl MasterService {
         match message {
             Message::Hello(hello) => self.on_hello(connection_id, hello, now).await,
             Message::Report(report) => self.on_report(connection_id, report, now).await,
-            Message::Heartbeat(heartbeat) => self.on_heartbeat(connection_id, heartbeat, now),
+            Message::Heartbeat(heartbeat) => self.on_heartbeat(connection_id, heartbeat, now).await,
             Message::NodeLog(batch) => self.on_node_log(connection_id, batch, now).await,
             Message::NodeMetrics(metrics) => {
                 self.on_node_metrics(connection_id, *metrics, now)?;
@@ -720,6 +722,7 @@ impl MasterService {
                 protocol_error(ErrorCode::StaleEpoch, "report epoch does not match session"),
             )]);
         }
+        self.store.touch_node(session.node_id, now).await?;
         if report.entries.len() > MAX_REPORTS_PER_MESSAGE {
             return Ok(vec![(
                 connection_id,
@@ -835,7 +838,7 @@ impl MasterService {
         Ok(Vec::new())
     }
 
-    fn on_heartbeat(
+    async fn on_heartbeat(
         &mut self,
         connection_id: ConnectionId,
         heartbeat: sheed_control::Heartbeat,
@@ -856,6 +859,7 @@ impl MasterService {
                 ),
             )]);
         }
+        self.store.touch_node(session.node_id, now).await?;
         Ok(vec![(
             connection_id,
             Message::HeartbeatAck(HeartbeatAck {

@@ -5,8 +5,8 @@ use std::time::Duration;
 use muv::MasterKey;
 use sheed_billing::{Amount, GB, Quota, Schedule};
 use sheed_control::{
-    Assign, ConnectionId, ErrorCode, Hello, MasterConfig, Message, MetricRollup, MetricsAck,
-    MetricsBatch, NodeCapabilities, NodeHealth, NodeId, NodeMetrics, NodeStateReport,
+    Assign, ConnectionId, ErrorCode, Heartbeat, Hello, MasterConfig, Message, MetricRollup,
+    MetricsAck, MetricsBatch, NodeCapabilities, NodeHealth, NodeId, NodeMetrics, NodeStateReport,
     PROTOCOL_VERSION, Report, ReportEntry, RouteMetrics, Snapshot,
 };
 use sheed_master::{MasterService, PeerIdentity, ServiceEvent};
@@ -136,6 +136,49 @@ async fn bootstrap(service: &mut MasterService, package: Quota) {
     service.insert_empty_subscription(SUB, T0).await.unwrap();
     service.activate(SUB, package, T0).await.unwrap();
     service.assign(node_a(), SUB, T0).await.unwrap();
+}
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn heartbeat_refreshes_node_liveness(pool: sqlx::PgPool) {
+    let mut service = make_service(pool.clone(), key());
+    service
+        .store()
+        .upsert_node(node_a(), "token", [5u8; 32], T0)
+        .await
+        .unwrap();
+    let conn = service.connect();
+    service
+        .handle(conn, hello(node_a(), EPOCH_A), T0)
+        .await
+        .unwrap();
+    service
+        .handle(
+            conn,
+            Message::Heartbeat(Heartbeat {
+                epoch: EPOCH_A,
+                nonce: 1,
+            }),
+            T0 + 30,
+        )
+        .await
+        .unwrap();
+    let node = service
+        .store()
+        .list_nodes()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|node| node.id == node_a())
+        .unwrap();
+    assert_eq!(node.last_seen_at, Some(T0 + 30));
+    assert!(
+        service
+            .store()
+            .offline_nodes(T0 + 29)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[sqlx::test(migrations = "../sheed-store/migrations")]

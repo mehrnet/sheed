@@ -116,7 +116,11 @@ cargo clippy --workspace --all-targets -- -D warnings
 CI additionally runs the privileged kernel-routing harness, verifies the
 committed web bundle matches the source, and runs focused regression tests for
 OpenVPN/AmneziaWG profile downloads, default routes, CCD generation, and
-routing isolation.
+routing isolation. `scripts/ci-local.sh` mirrors these checks locally, and
+optional pre-push hooks can be installed with `scripts/install-hooks.sh`.
+
+Operational hardening, deployment, backup/restore, alerts, staging smoke tests,
+and recovery checks are documented in [`docs/hardening.md`](docs/hardening.md).
 
 ## Panel API, CLI, and web shell
 
@@ -259,6 +263,7 @@ docs/billing.md             normative billing specification
 docs/control-protocol.md    normative control protocol
 docs/persistence.md         Postgres master, transactions, blue/green, server
 docs/lifecycle.md           readiness, drain, and blue/green runbook
+docs/hardening.md           CI gates, preflight, backups, alerts, staging smoke
 docs/security.md            mTLS, node certificates, tokens, revocation
 docs/api.md                 action-manifest API, CLI, and web shell
 docs/instances.md           installation/instance layout and multi-deployment

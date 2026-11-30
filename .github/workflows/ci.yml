@@ -49,10 +49,16 @@ jobs:
           cargo test -p sheed-node --lib failing_amneziawg_refresh_does_not_block_openvpn
           cargo test -p sheed-node --lib data_plane_failure_still_applies_kernel_routes_without_fail_closed
           cargo test -p sheed-node --lib openvpn_inbound_writes_config_auth_and_ccd
+          cargo test -p sheed-node --test cli
+          cargo test -p sheed-node --test properties
+          cargo test -p sheed-master --lib backup::tests
+          cargo test -p sheed-master --test service heartbeat_refreshes_node_liveness
           cargo test -p sheed-master --test api openvpn_inbounds_get_panel_certificates_and_a_client_profile
           cargo test -p sheed-master --test api amneziawg_package_profiles_and_download_are_served
           cargo test -p sheed-master --test api create_subscription_can_issue_a_user_template
           cargo test -p sheed-master --test api subscription_url_serves_a_page_and_json
+          cargo test -p sheed-master --test api login_is_rate_limited_and_security_headers_are_sent
+          cargo test -p sheed-master --test api packages_issue_and_serve_a_subscription_url
 
   web:
     name: web typecheck and build

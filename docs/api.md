@@ -260,6 +260,7 @@ Infrastructure identifiers (`node_id`) are machine-appointed ULIDs: 26-character
 | `subscriptions.batch_assign` / `batch_unassign` | `subscriptions.write` | `subscriptions`, `node_id` (ULID) | Assigns or removes the whole selection from one node. |
 | `subscriptions.access` | `subscriptions.read` | `subscription_id` | Stable fwmark, packages, quotas, explicit access, and route plan. Safe. |
 | `subscriptions.add_package` | `subscriptions.write` | `subscription_id`, `template_id` | Issues a user template as a package: copies inbounds/outbounds, mints an initial quota when the template has a data allowance, provisions missing credentials, and returns a package URL. |
+| `subscriptions.rotate_package_token` | `subscriptions.write` | `package_id` | Rotates the package bearer token and returns the new public URL. The old URL is invalid immediately. |
 | `subscriptions.revoke_package` | `subscriptions.write` | `package_id` | Revokes one package, removes its access and now-unused credentials, and invalidates its URL. Danger. |
 | `subscriptions.set_access` | `subscriptions.write` | `subscription_id`, `inbound_ids` (JSON), `outbound_ids` (JSON) | Replaces explicit access bindings. Invalid routes are pruned. |
 | `subscriptions.set_route` | `subscriptions.write` | `subscription_id`, `outbound_id`, `inbound_id` (advanced) | Selects the route; omitted `inbound_id` is the subscription-wide default. The outbound and optional inbound must already be allowed. |

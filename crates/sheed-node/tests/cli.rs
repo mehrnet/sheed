@@ -92,3 +92,48 @@ fn status_reports_not_running() {
         .success()
         .stdout(predicate::str::contains("state: not running"));
 }
+
+#[test]
+fn check_reports_missing_certificates_as_errors() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path().join("node-5");
+    sheed_node()
+        .args(["-C", root.to_str().unwrap(), "init"])
+        .assert()
+        .success();
+
+    let output = sheed_node()
+        .args(["-C", root.to_str().unwrap(), "check", "--json"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["ok"], false);
+    assert!(report["errors"].as_array().unwrap().iter().any(|error| {
+        error
+            .as_str()
+            .unwrap_or_default()
+            .contains("CA certificate")
+    }));
+}
+
+#[test]
+fn check_rejects_stale_unknown_config_fields() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path().join("node-6");
+    sheed_node()
+        .args(["-C", root.to_str().unwrap(), "init"])
+        .assert()
+        .success();
+
+    let config_path = root.join("sheed-node.toml");
+    let mut config = std::fs::read_to_string(&config_path).unwrap();
+    config.push_str("halfmt_config = \"state/halfmt.toml\"\n");
+    std::fs::write(&config_path, config).unwrap();
+
+    sheed_node()
+        .args(["-C", root.to_str().unwrap(), "check"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("unknown field `halfmt_config`"));
+}

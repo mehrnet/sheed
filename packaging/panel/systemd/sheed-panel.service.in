@@ -1,0 +1,35 @@
+[Unit]
+Description=sheed panel
+Documentation=https://github.com/mehrnet/sheed
+After=network-online.target
+Wants=network-online.target
+# Add postgresql.service here when Postgres runs on the same host.
+
+[Service]
+Type=simple
+# Run as a dedicated service account with access only to the instance
+# directory. The panel binds a loopback HTTP port; TLS terminates at the edge.
+# User=sheed-panel
+# Group=sheed-panel
+ExecStart=@PREFIX@/bin/sheed -C @INSTANCE@ serve
+WorkingDirectory=@INSTANCE@
+Environment=SHEED_BACKUP_DIR=@INSTANCE@/backups
+Restart=on-failure
+RestartSec=2
+LimitNOFILE=65536
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=@INSTANCE@
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

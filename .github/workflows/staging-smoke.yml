@@ -1,0 +1,49 @@
+name: staging-smoke
+
+on:
+  workflow_dispatch:
+    inputs:
+      panel_url:
+        description: Panel base URL
+        required: true
+        default: https://padid-test.mehrnet.com
+      subscription_id:
+        description: Dedicated staging subscription id
+        required: true
+      node_id:
+        description: Node id whose profiles to test
+        required: true
+      protocols:
+        description: Comma-separated protocols
+        required: true
+        default: openvpn,amneziawg
+
+permissions:
+  contents: read
+
+concurrency:
+  group: staging-smoke
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    name: real tunnel traffic
+    # This job needs root, kernel modules, openvpn, awg-quick, and outbound
+    # network access. Register a dedicated runner with these labels.
+    runs-on: [self-hosted, linux, sheed-staging]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify tools
+        run: |
+          for tool in ip iptables curl openvpn awg-quick; do
+            command -v "$tool" >/dev/null || { echo "missing $tool"; exit 1; }
+          done
+      - name: Run tunnel smoke
+        env:
+          SHEED_PANEL_URL: ${{ inputs.panel_url }}
+          SHEED_API_TOKEN: ${{ secrets.SHEED_STAGING_API_TOKEN }}
+          SHEED_SUBSCRIPTION_ID: ${{ inputs.subscription_id }}
+          SHEED_NODE_ID: ${{ inputs.node_id }}
+          SHEED_SMOKE_PROTOCOLS: ${{ inputs.protocols }}
+        run: sudo -E python3 scripts/staging-smoke.py

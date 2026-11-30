@@ -1104,6 +1104,25 @@ pub fn specs() -> Vec<ActionSpec> {
         )
         .result("Package and its subscription URL."),
         ActionSpec::new(
+            "subscriptions.rotate_package_token",
+            "Rotate package URL",
+            "Generate a new bearer token for one package's public subscription URL.",
+            "subscriptions",
+            vec!["subscriptions.write".into()],
+            vec![
+                Field::new("package_id", "Package ID", FieldKind::String).required(),
+            ],
+        )
+        .confirm(
+            Confirm::new(
+                "Rotate this package URL?",
+                "The old URL stops working immediately. Clients must import the new URL.",
+            )
+            .confirm_label("Rotate")
+            .danger(DangerLevel::Warning),
+        )
+        .result("Package and its new subscription URL."),
+        ActionSpec::new(
             "subscriptions.revoke_package",
             "Revoke package",
             "Revoke one package and invalidate its subscription URL.",
@@ -1892,6 +1911,7 @@ pub async fn execute(
         "subscriptions.unassign" => unassign(state, input).await,
         "subscriptions.set_user" => set_subscription_user(state, input).await,
         "subscriptions.add_package" => add_package(state, input, now).await,
+        "subscriptions.rotate_package_token" => rotate_package_token(state, input, now).await,
         "subscriptions.revoke_package" => revoke_package(state, input, now).await,
         "subscriptions.set_assignments" => {
             set_assignments(state, principal, input, request_id, now).await
@@ -3731,81 +3751,20 @@ async fn backup_database(
     input: &Map<String, Value>,
     now: u64,
 ) -> Result<Value, ActionError> {
-    let url = state.store.database_url().ok_or_else(|| {
-        ActionError::unavailable("this process does not have a database URL for backups")
-    })?;
     let label = input
         .get("label")
         .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(|value| value.chars().take(64).collect::<String>());
-    let directory = std::env::var("SHEED_BACKUP_DIR").unwrap_or_else(|_| "backups".into());
-    tokio::fs::create_dir_all(&directory)
+        .map(|value| value.trim().chars().take(64).collect::<String>())
+        .filter(|value| !value.is_empty());
+    let directory = crate::backup::backup_directory();
+    let report = crate::backup::run(&state.store, &directory, label, now)
         .await
-        .map_err(|error| ActionError::internal(format!("creating backup directory: {error}")))?;
-    let filename = format!("sheed-{now}.dump");
-    let path = std::path::Path::new(&directory).join(&filename);
-    let mut started = JournalAppend::new("backup", "info", "Backup started", now);
-    started.source_id = Some(filename.clone());
-    started.status = Some("running".into());
-    started.context = Some(json!({ "path": path.display().to_string(), "label": label }));
-    let _ = state.store.append_journal(started).await;
-
-    let output = tokio::process::Command::new("pg_dump")
-        .arg("--dbname")
-        .arg(url)
-        .arg("--format=custom")
-        .arg("--file")
-        .arg(&path)
-        .output()
-        .await;
-    let mut entry = JournalAppend::new("backup", "info", "Backup completed", now);
-    entry.source_id = Some(filename.clone());
-    match output {
-        Ok(output) if output.status.success() => {
-            let size = tokio::fs::metadata(&path)
-                .await
-                .map(|metadata| metadata.len())
-                .unwrap_or(0);
-            entry.status = Some("success".into());
-            entry.context = Some(json!({
-                "path": path.display().to_string(),
-                "size_bytes": size,
-                "label": label,
-            }));
-            let _ = state.store.append_journal(entry).await;
-            Ok(json!({
-                "path": path.display().to_string(),
-                "size_bytes": size,
-                "label": label,
-            }))
-        }
-        Ok(output) => {
-            let detail = String::from_utf8_lossy(&output.stderr)
-                .chars()
-                .take(512)
-                .collect::<String>();
-            entry.level = "error".into();
-            entry.message = "Backup failed".into();
-            entry.status = Some("failure".into());
-            entry.error_code = Some("pg_dump_failed".into());
-            entry.context = Some(json!({ "path": path.display().to_string(), "detail": detail }));
-            let _ = state.store.append_journal(entry).await;
-            Err(ActionError::internal(format!("pg_dump failed: {detail}")))
-        }
-        Err(error) => {
-            entry.level = "error".into();
-            entry.message = "Backup failed".into();
-            entry.status = Some("failure".into());
-            entry.error_code = Some("pg_dump_unavailable".into());
-            entry.context = Some(json!({ "detail": error.to_string() }));
-            let _ = state.store.append_journal(entry).await;
-            Err(ActionError::internal(format!(
-                "could not run pg_dump: {error}"
-            )))
-        }
-    }
+        .map_err(|error| ActionError::internal(format!("backup failed: {error:#}")))?;
+    Ok(json!({
+        "path": report.path.display().to_string(),
+        "size_bytes": report.size_bytes,
+        "label": report.label,
+    }))
 }
 
 async fn list_alerts(state: &ApiState, input: &Map<String, Value>) -> Result<Value, ActionError> {
@@ -4866,6 +4825,49 @@ async fn get_subscription_access(
         .await
         .map_err(store_error)?;
     Ok(subscription_access_json(state, access))
+}
+
+/// Rotate the public bearer token for one package.
+async fn rotate_package_token(
+    state: &ApiState,
+    input: &Map<String, Value>,
+    now: u64,
+) -> Result<Value, ActionError> {
+    let package_id = get_str(input, "package_id")?;
+    let current = state
+        .store
+        .package(package_id)
+        .await
+        .map_err(store_error)?
+        .ok_or_else(|| ActionError::not_found("package not found"))?;
+    if current.revoked {
+        return Err(ActionError::bad_request("package is revoked"));
+    }
+    let token = format!("{}{}", sheed_id::new(), sheed_id::new());
+    let package = state
+        .store
+        .rotate_package_token(package_id, &token)
+        .await
+        .map_err(store_error)?
+        .ok_or_else(|| ActionError::not_found("package not found"))?;
+    notify_subscription(
+        state,
+        package.subscription_id,
+        "subscription.url_rotated",
+        "info",
+        format!("User #{} rotated a package URL", package.subscription_id),
+        Some(format!("Package {}", package.package_id)),
+        json!({
+            "subscription_id": package.subscription_id,
+            "package_id": package.package_id,
+        }),
+        now,
+    )
+    .await;
+    Ok(json!({
+        "package_id": package.package_id,
+        "subscription_url": subscription_url(state, &package),
+    }))
 }
 
 /// Issue one user template as a package on a subscription.

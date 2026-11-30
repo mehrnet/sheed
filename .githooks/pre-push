@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Local push gate. Install with: scripts/install-hooks.sh
+# Skip once with: SKIP_CI=1 git push ...
+set -euo pipefail
+if [ "${SKIP_CI:-0}" = "1" ]; then
+  echo "pre-push: SKIP_CI=1, skipping local CI"
+  exit 0
+fi
+exec "$(git rev-parse --show-toplevel)/scripts/ci-local.sh"

@@ -975,7 +975,13 @@ impl Projection {
                 DataPlaneKind::Openvpn => (
                     self.openvpn_process
                         .as_mut()
-                        .is_some_and(ProcessSupervisor::is_running),
+                        .is_some_and(ProcessSupervisor::is_running)
+                        || self.openvpn_groups.values_mut().any(|group| {
+                            group
+                                .process
+                                .as_mut()
+                                .is_some_and(ProcessSupervisor::is_running)
+                        }),
                     self.configured_users(&["openvpn"]),
                 ),
                 DataPlaneKind::L2tp => (
@@ -993,7 +999,13 @@ impl Projection {
                 DataPlaneKind::Shadowsocks => (
                     self.shadowsocks_process
                         .as_mut()
-                        .is_some_and(ProcessSupervisor::is_running),
+                        .is_some_and(ProcessSupervisor::is_running)
+                        || self.shadowsocks_groups.values_mut().any(|group| {
+                            group
+                                .process
+                                .as_mut()
+                                .is_some_and(ProcessSupervisor::is_running)
+                        }),
                     self.configured_users(&["shadowsocks"]),
                 ),
                 DataPlaneKind::Hysteria2 => {

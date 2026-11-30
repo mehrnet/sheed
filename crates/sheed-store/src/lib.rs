@@ -2056,6 +2056,27 @@ impl PgStore {
             .ok_or(StoreError::Conflict("package not found"))
     }
 
+    /// Rotate the bearer token behind a package's public subscription URL.
+    pub async fn rotate_package_token(
+        &self,
+        package_id: &str,
+        token: &str,
+    ) -> Result<Option<PackageRecord>, StoreError> {
+        let mut tx = self.pool.begin().await?;
+        let subscription_id: Option<i64> = sqlx::query_scalar(
+            "UPDATE packages SET token = $2 WHERE package_id = $1 RETURNING subscription_id",
+        )
+        .bind(package_id)
+        .bind(token)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some(subscription_id) = subscription_id {
+            notify_subscription_nodes(&mut tx, u64_from_i64(subscription_id)?).await?;
+        }
+        tx.commit().await?;
+        self.package(package_id).await
+    }
+
     pub async fn package(&self, package_id: &str) -> Result<Option<PackageRecord>, StoreError> {
         let row = sqlx::query(
             "SELECT package_id, subscription_id, template_id, name, description,
@@ -4867,6 +4888,58 @@ impl PgStore {
              WHERE source = $1 AND (status = 'failure' OR level = 'error') AND created_at >= $2",
         )
         .bind(source)
+        .bind(now_i64(since)?)
+        .fetch_one(&self.pool)
+        .await?;
+        u64::try_from(count).map_err(|_| StoreError::Corrupt("negative journal count"))
+    }
+
+    /// Try to hold a PostgreSQL advisory lock for the lifetime of the returned
+    /// connection. Used to serialize backups across panel processes.
+    pub async fn try_advisory_lock(
+        &self,
+        key: i64,
+    ) -> Result<Option<sqlx::pool::PoolConnection<sqlx::Postgres>>, StoreError> {
+        let mut connection = self.pool.acquire().await?;
+        let acquired: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
+            .bind(key)
+            .fetch_one(&mut *connection)
+            .await?;
+        if acquired {
+            Ok(Some(connection))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Timestamp of the most recent successful database backup journal entry.
+    pub async fn last_backup_completed_at(&self) -> Result<Option<u64>, StoreError> {
+        let value: Option<i64> = sqlx::query_scalar(
+            "SELECT MAX(created_at) FROM journal
+             WHERE source = 'backup'
+               AND message = 'Backup completed'
+               AND status = 'success'",
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        value.map(u64_from_i64).transpose()
+    }
+
+    /// Count journal messages from one source containing a literal needle.
+    pub async fn journal_message_count_since(
+        &self,
+        source: &str,
+        needle: &str,
+        since: u64,
+    ) -> Result<u64, StoreError> {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM journal
+             WHERE source = $1
+               AND message ILIKE '%' || $2 || '%'
+               AND created_at >= $3",
+        )
+        .bind(source)
+        .bind(needle)
         .bind(now_i64(since)?)
         .fetch_one(&self.pool)
         .await?;

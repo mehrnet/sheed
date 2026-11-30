@@ -5,30 +5,46 @@
 //! duplicate alerts. Every firing is written to the journal as an `alert` entry
 //! and optionally POSTed to `SHEED_ALERT_WEBHOOK`.
 
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::Duration;
 
 use sheed_store::{JournalAppend, NotificationInput, PgStore};
 
 use crate::events::EventHub;
+use crate::live::LiveMetrics;
 
 const REMINDER_SECS_DEFAULT: u64 = 3_600;
 
-pub fn spawn(store: PgStore, events: EventHub) {
+pub fn spawn(store: PgStore, events: EventHub, live: LiveMetrics, certs_dir: PathBuf) {
     tokio::spawn(async move {
         let interval = std::env::var("SHEED_ALERT_INTERVAL_SECS")
             .ok()
             .and_then(|value| value.parse::<u64>().ok())
             .filter(|value| *value >= 5)
             .unwrap_or(30);
+        let mut certs_checked_at = 0u64;
         loop {
             tokio::time::sleep(Duration::from_secs(interval)).await;
             let now = now_secs();
-            evaluate(&store, &events, now).await;
+            let cert_interval = env_u64("SHEED_ALERT_CERT_INTERVAL_SECS", 3_600);
+            let check_certs = now.saturating_sub(certs_checked_at) >= cert_interval;
+            if check_certs {
+                certs_checked_at = now;
+            }
+            evaluate(&store, &events, &live, &certs_dir, now, check_certs).await;
         }
     });
 }
 
-async fn evaluate(store: &PgStore, events: &EventHub, now: u64) {
+async fn evaluate(
+    store: &PgStore,
+    events: &EventHub,
+    live: &LiveMetrics,
+    certs_dir: &Path,
+    now: u64,
+    check_certs: bool,
+) {
     match store
         .journal_failures_since("security", now.saturating_sub(300))
         .await
@@ -132,6 +148,298 @@ async fn evaluate(store: &PgStore, events: &EventHub, now: u64) {
             }
             Ok(_) => resolve(store, "low_balance").await,
             Err(_) => {}
+        }
+    }
+
+    evaluate_node_health(store, events, live, now).await;
+    if check_certs {
+        evaluate_certificates(store, events, certs_dir, now).await;
+    }
+    evaluate_backup_age(store, events, now).await;
+    evaluate_proxy_errors(store, events, now).await;
+}
+
+async fn evaluate_node_health(store: &PgStore, events: &EventHub, live: &LiveMetrics, now: u64) {
+    let snapshot = live.snapshot();
+    let mismatched: Vec<String> = snapshot
+        .nodes
+        .iter()
+        .filter(|node| node.online && node.policy_matches == Some(false))
+        .map(|node| node.node_id.to_string())
+        .collect();
+    if mismatched.is_empty() {
+        resolve(store, "node_policy_mismatch").await;
+    } else {
+        fire(
+            store,
+            events,
+            now,
+            "node_policy_mismatch",
+            "error",
+            "Nodes have not applied the expected policy",
+            mismatched.len() as u64,
+            serde_json::json!({ "node_ids": mismatched }),
+        )
+        .await;
+    }
+
+    let errors: Vec<serde_json::Value> = snapshot
+        .nodes
+        .iter()
+        .filter(|node| node.online)
+        .filter_map(|node| {
+            node.state.as_ref().and_then(|state| {
+                state.last_error.as_ref().map(|error| {
+                    serde_json::json!({
+                        "node_id": node.node_id.to_string(),
+                        "error": error.chars().take(512).collect::<String>(),
+                    })
+                })
+            })
+        })
+        .collect();
+    if errors.is_empty() {
+        resolve(store, "node_apply_error").await;
+    } else {
+        fire(
+            store,
+            events,
+            now,
+            "node_apply_error",
+            "error",
+            "Nodes report policy apply errors",
+            errors.len() as u64,
+            serde_json::json!({ "errors": errors }),
+        )
+        .await;
+    }
+
+    let failed_cores: Vec<serde_json::Value> = snapshot
+        .nodes
+        .iter()
+        .filter(|node| node.online)
+        .flat_map(|node| {
+            node.cores
+                .iter()
+                .filter(|core| !core.running && (core.sessions > 0 || core.requests > 0))
+                .map(move |core| {
+                    serde_json::json!({
+                        "node_id": node.node_id.to_string(),
+                        "core": core.core,
+                        "sessions": core.sessions,
+                        "requests": core.requests,
+                    })
+                })
+        })
+        .collect();
+    if failed_cores.is_empty() {
+        resolve(store, "node_core_failed").await;
+    } else {
+        fire(
+            store,
+            events,
+            now,
+            "node_core_failed",
+            "error",
+            "A core with active sessions is not running",
+            failed_cores.len() as u64,
+            serde_json::json!({ "cores": failed_cores }),
+        )
+        .await;
+    }
+
+    let core_auth_failures: u64 = snapshot
+        .nodes
+        .iter()
+        .filter(|node| node.online)
+        .flat_map(|node| node.cores.iter())
+        .map(|core| core.auth_failures)
+        .sum();
+    let core_auth_limit = env_u64("SHEED_ALERT_CORE_AUTH_FAILURES", 100);
+    if core_auth_failures > core_auth_limit {
+        fire(
+            store,
+            events,
+            now,
+            "core_auth_failures",
+            "warn",
+            "Core authentication failures are elevated",
+            core_auth_failures,
+            serde_json::json!({ "threshold": core_auth_limit }),
+        )
+        .await;
+    } else {
+        resolve(store, "core_auth_failures").await;
+    }
+
+    let blackholed: u64 = snapshot
+        .nodes
+        .iter()
+        .filter(|node| node.online)
+        .filter_map(|node| node.state.as_ref())
+        .map(|state| u64::from(state.blackholed_routes))
+        .sum();
+    let limit = env_u64("SHEED_ALERT_BLACKHOLED_ROUTES", 50);
+    if blackholed > limit {
+        fire(
+            store,
+            events,
+            now,
+            "node_blackholed_routes",
+            "warn",
+            "Many routes are blackholed",
+            blackholed,
+            serde_json::json!({ "threshold": limit, "blackholed_routes": blackholed }),
+        )
+        .await;
+    } else {
+        resolve(store, "node_blackholed_routes").await;
+    }
+}
+
+async fn evaluate_certificates(store: &PgStore, events: &EventHub, certs_dir: &Path, now: u64) {
+    let days = env_u64("SHEED_ALERT_CERT_DAYS", 30).clamp(1, 3650);
+    let Some(expiring) = expiring_certificates(certs_dir, days * 86_400) else {
+        return;
+    };
+    if expiring.is_empty() {
+        resolve(store, "certificates_expiring").await;
+    } else {
+        fire(
+            store,
+            events,
+            now,
+            "certificates_expiring",
+            "warn",
+            "Certificates are expiring soon",
+            expiring.len() as u64,
+            serde_json::json!({ "within_days": days, "paths": expiring }),
+        )
+        .await;
+    }
+}
+
+async fn evaluate_backup_age(store: &PgStore, events: &EventHub, now: u64) {
+    let max_age = env_u64("SHEED_ALERT_BACKUP_MAX_AGE_SECS", 172_800);
+    match store.last_backup_completed_at().await {
+        Ok(Some(at)) => {
+            let age = now.saturating_sub(at);
+            if age > max_age {
+                fire(
+                    store,
+                    events,
+                    now,
+                    "backup_stale",
+                    "warn",
+                    "The last database backup is too old",
+                    age,
+                    serde_json::json!({ "last_backup_at": at, "max_age_secs": max_age }),
+                )
+                .await;
+            } else {
+                resolve(store, "backup_stale").await;
+            }
+        }
+        Ok(None) if env_flag("SHEED_ALERT_REQUIRE_BACKUP") => {
+            fire(
+                store,
+                events,
+                now,
+                "backup_stale",
+                "warn",
+                "No successful database backup has been recorded",
+                0,
+                serde_json::json!({ "max_age_secs": max_age }),
+            )
+            .await;
+        }
+        Ok(None) => resolve(store, "backup_stale").await,
+        Err(_) => {}
+    }
+}
+
+async fn evaluate_proxy_errors(store: &PgStore, events: &EventHub, now: u64) {
+    let window = env_u64("SHEED_ALERT_PROXY_WINDOW_SECS", 300).clamp(30, 86_400);
+    let threshold = env_u64("SHEED_ALERT_PROXY_ERRORS", 100);
+    match store
+        .journal_message_count_since("node", "proxy client", now.saturating_sub(window))
+        .await
+    {
+        Ok(count) if count > threshold => {
+            fire(
+                store,
+                events,
+                now,
+                "proxy_connect_errors",
+                "warn",
+                "Proxy listeners are failing to connect",
+                count,
+                serde_json::json!({ "window_seconds": window, "threshold": threshold }),
+            )
+            .await;
+        }
+        Ok(_) => resolve(store, "proxy_connect_errors").await,
+        Err(_) => {}
+    }
+}
+
+fn env_u64(name: &str, default: u64) -> u64 {
+    std::env::var(name)
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(default)
+}
+
+fn env_flag(name: &str) -> bool {
+    std::env::var(name)
+        .ok()
+        .is_some_and(|value| matches!(value.trim(), "1" | "true" | "yes" | "on"))
+}
+
+fn expiring_certificates(root: &Path, within_secs: u64) -> Option<Vec<String>> {
+    if !root.exists() {
+        return Some(Vec::new());
+    }
+    if Command::new("openssl").arg("version").output().is_err() {
+        return None;
+    }
+    let mut paths = Vec::new();
+    collect_certificates(root, 0, &mut paths);
+    let mut expiring = Vec::new();
+    for path in paths {
+        let status = Command::new("openssl")
+            .args([
+                "x509",
+                "-checkend",
+                &within_secs.to_string(),
+                "-noout",
+                "-in",
+            ])
+            .arg(&path)
+            .status();
+        if status.is_ok_and(|status| !status.success()) {
+            expiring.push(path.display().to_string());
+        }
+    }
+    Some(expiring)
+}
+
+fn collect_certificates(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    if depth > 3 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_dir() {
+            collect_certificates(&path, depth + 1, out);
+        } else if path.extension().and_then(|value| value.to_str()) == Some("crt") {
+            out.push(path);
         }
     }
 }
