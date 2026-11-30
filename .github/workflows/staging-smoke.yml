@@ -33,7 +33,7 @@ jobs:
     runs-on: [self-hosted, linux, sheed-staging]
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Verify tools
         run: |
           for tool in ip iptables curl openvpn awg-quick; do
