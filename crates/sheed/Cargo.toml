@@ -32,7 +32,7 @@ tokio-socks = "0.5"
 tokio-rustls = "0.26"
 futures-util = "0.3"
 http = "1"
-toml = "0.8"
+toml = "1.2"
 
 [dev-dependencies]
 assert_cmd = "2"
