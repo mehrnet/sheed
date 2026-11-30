@@ -9,7 +9,6 @@ import {
   createSignal,
   For,
   onCleanup,
-  onMount,
   Show,
 } from "solid-js";
 import qrcode from "qrcode-generator";
@@ -25,24 +24,14 @@ import { BrandMark } from "../components/BrandMark";
 import { Icon } from "../components/Icon";
 import { IconSprite } from "../components/IconSprite";
 import { copyText } from "../clipboard";
+import { locale, setLocale } from "../i18n";
+import { pt, publicProtocolGuide } from "../public-i18n";
 
 type Viewer =
   | { kind: "url" }
   | { kind: "profile"; label: string; url: string; filename: string }
   | { kind: "details"; package: SubscriptionPackageView }
   | { kind: "protocol"; protocol: string };
-
-interface ProtocolGuideClient {
-  name: string;
-  note: string;
-  url?: string;
-}
-
-interface ProtocolGuide {
-  summary: string;
-  clients: ProtocolGuideClient[];
-  importHint: string;
-}
 
 interface EndpointCard {
   profile: SubscriptionProfile;
@@ -87,12 +76,15 @@ function formatBytes(bytes: number): string {
 }
 
 function formatDate(seconds: number | null): string {
-  if (!seconds) return "No expiry";
-  return new Date(seconds * 1000).toLocaleDateString(undefined, {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-  });
+  if (!seconds) return pt("noExpiry");
+  return new Date(seconds * 1000).toLocaleDateString(
+    locale() === "fa" ? "fa-IR" : undefined,
+    {
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+    },
+  );
 }
 
 function protocolLabel(protocol: string): string {
@@ -120,198 +112,51 @@ function protocolLabel(protocol: string): string {
   }
 }
 
-function protocolGuide(protocol: string): ProtocolGuide {
-  switch (protocol) {
-    case "amneziawg":
-      return {
-        summary:
-          "AmneziaWG is a WireGuard-compatible tunnel with traffic obfuscation for restrictive networks. Use an AmneziaWG-capable client, not a plain WireGuard app.",
-        clients: [
-          {
-            name: "AmneziaVPN",
-            note: "Windows, macOS, Linux, Android, and iOS.",
-            url: "https://amnezia.org/",
-          },
-          {
-            name: "AmneziaWG-compatible client",
-            note: "Use any client that supports the AmneziaWG obfuscation profile.",
-          },
-        ],
-        importHint:
-          "Download the .conf file and import it into the client. If your client accepts share links, you can use the wireguard:// link instead.",
-      };
-    case "openvpn":
-      return {
-        summary:
-          "OpenVPN is a mature VPN protocol supported by most desktop and mobile operating systems. The client certificate and key are embedded in this profile.",
-        clients: [
-          {
-            name: "OpenVPN Connect",
-            note: "Official client for Windows, macOS, Android, and iOS.",
-            url: "https://openvpn.net/client/",
-          },
-          {
-            name: "Tunnelblick",
-            note: "OpenVPN client for macOS.",
-            url: "https://tunnelblick.net/",
-          },
-          {
-            name: "OpenVPN GUI",
-            note: "OpenVPN client for Windows.",
-            url: "https://openvpn.net/community-downloads/",
-          },
-        ],
-        importHint:
-          "Download the .ovpn file and import it into your OpenVPN client. No separate certificate files are needed.",
-      };
-    case "shadowsocks":
-      return {
-        summary:
-          "Shadowsocks is a lightweight encrypted proxy. This profile uses Shadowsocks 2022, so the client must support 2022-blake3 methods.",
-        clients: [
-          {
-            name: "v2rayNG",
-            note: "Android client with Shadowsocks 2022 support.",
-            url: "https://github.com/2dust/v2rayNG",
-          },
-          {
-            name: "Hiddify",
-            note: "Windows, macOS, Linux, Android, and iOS.",
-            url: "https://hiddify.com/",
-          },
-          {
-            name: "NekoBox",
-            note: "Android client with Shadowsocks 2022 support; NekoRay is the Windows counterpart.",
-            url: "https://github.com/MatsuriDayo/NekoBoxForAndroid",
-          },
-        ],
-        importHint:
-          "Open the downloaded .txt in your client, import the ss:// link, or add the subscription URL.",
-      };
-    case "hysteria2":
-      return {
-        summary:
-          "Hysteria 2 is a QUIC-based proxy designed for high speed on unstable or high-latency networks. The link includes the TLS server name and certificate pin.",
-        clients: [
-          {
-            name: "Hiddify",
-            note: "Windows, macOS, Linux, Android, and iOS.",
-            url: "https://hiddify.com/",
-          },
-          {
-            name: "NekoBox",
-            note: "Android client with Hysteria 2 support; NekoRay is the Windows counterpart.",
-            url: "https://github.com/MatsuriDayo/NekoBoxForAndroid",
-          },
-          {
-            name: "sing-box",
-            note: "Cross-platform client and core.",
-            url: "https://sing-box.sagernet.org/",
-          },
-          {
-            name: "Hysteria 2 client",
-            note: "Official Hysteria client.",
-            url: "https://v2.hysteria.network/",
-          },
-        ],
-        importHint:
-          "Import the hysteria2:// link or add the subscription URL. Keep the TLS server name and certificate pin exactly as provided.",
-      };
-    case "wireguard":
-      return {
-        summary:
-          "WireGuard is a modern, fast VPN tunnel. Use any official WireGuard client that can import a .conf file.",
-        clients: [
-          {
-            name: "WireGuard",
-            note: "Official client for Windows, macOS, Linux, Android, and iOS.",
-            url: "https://www.wireguard.com/install/",
-          },
-        ],
-        importHint:
-          "Download the .conf file and import it into the WireGuard app. If your client accepts share links, you can use the wireguard:// link instead.",
-      };
-    case "socks":
-    case "http":
-    case "mixed":
-      return {
-        summary:
-          protocol === "mixed"
-            ? "This endpoint accepts both SOCKS5 and HTTP proxy connections. It does not add encryption by itself."
-            : `This endpoint is a ${protocolLabel(protocol)} proxy. It does not add encryption by itself.`,
-        clients: [
-          {
-            name: "System proxy settings",
-            note: "Use the proxy host, port, and credentials in your operating system or browser.",
-          },
-          {
-            name: "v2rayNG / Hiddify / NekoBox",
-            note: "Clients that can import a proxy URI or subscription URL.",
-            url: "https://hiddify.com/",
-          },
-          {
-            name: "Proxifier or SwitchyOmega",
-            note: "Desktop tools for routing traffic through a proxy.",
-          },
-        ],
-        importHint:
-          "Import the proxy URI or enter the host and port manually. Add the username and password if the endpoint requires authentication.",
-      };
-    default:
-      return {
-        summary:
-          "Import this profile in a client that supports the protocol shown above.",
-        clients: [
-          {
-            name: "Compatible client",
-            note: "Use the client recommended by the protocol maintainer.",
-          },
-        ],
-        importHint:
-          "Use the Download button for a config file, or import the share link shown in View / QR.",
-      };
-  }
-}
-
 function packageDuration(pkg: SubscriptionPackageView): string {
-  if (!pkg.duration_h) return "No expiry";
-  if (pkg.duration_h % 24 === 0) return `${pkg.duration_h / 24} days`;
-  return `${pkg.duration_h}h`;
+  if (!pkg.duration_h) return pt("noExpiry");
+  if (pkg.duration_h % 24 === 0) {
+    return pt("days", { count: pkg.duration_h / 24 });
+  }
+  return pt("hours", { count: pkg.duration_h });
 }
 
 function packageDevices(pkg: SubscriptionPackageView): string {
-  return pkg.device_limit ? `${pkg.device_limit} devices` : "Unlimited devices";
+  return pkg.device_limit
+    ? pt("devices", { count: pkg.device_limit })
+    : pt("unlimitedDevices");
 }
 
 function packageStatus(pkg: SubscriptionPackageView): {
   label: string;
   tone: string;
 } {
-  if (pkg.revoked) return { label: "revoked", tone: "bad" };
-  if (pkg.active) return { label: "active", tone: "ok" };
-  if (pkg.quotas.length === 0) return { label: "active", tone: "ok" };
+  if (pkg.revoked) return { label: pt("status.revoked"), tone: "bad" };
+  if (pkg.active) return { label: pt("status.active"), tone: "ok" };
+  if (pkg.quotas.length === 0) {
+    return { label: pt("status.active"), tone: "ok" };
+  }
   if (pkg.quotas.every((quota) => quota.burned)) {
-    return { label: "burned", tone: "bad" };
+    return { label: pt("status.burned"), tone: "bad" };
   }
   if (pkg.quotas.every((quota) => quota.exhausted)) {
-    return { label: "exhausted", tone: "bad" };
+    return { label: pt("status.exhausted"), tone: "bad" };
   }
   if (pkg.quotas.every((quota) => quota.expired)) {
-    return { label: "expired", tone: "bad" };
+    return { label: pt("status.expired"), tone: "bad" };
   }
-  return { label: "queued", tone: "" };
+  return { label: pt("status.queued"), tone: "" };
 }
 
 function quotaStatus(quota: SubscriptionQuotaView): {
   label: string;
   tone: string;
 } {
-  if (quota.burned) return { label: "burned", tone: "bad" };
-  if (quota.exhausted) return { label: "exhausted", tone: "bad" };
-  if (quota.queued) return { label: "queued", tone: "" };
-  if (quota.expired) return { label: "expired", tone: "bad" };
-  if (quota.active) return { label: "active", tone: "ok" };
-  return { label: "paused", tone: "" };
+  if (quota.burned) return { label: pt("status.burned"), tone: "bad" };
+  if (quota.exhausted) return { label: pt("status.exhausted"), tone: "bad" };
+  if (quota.queued) return { label: pt("status.queued"), tone: "" };
+  if (quota.expired) return { label: pt("status.expired"), tone: "bad" };
+  if (quota.active) return { label: pt("status.active"), tone: "ok" };
+  return { label: pt("status.paused"), tone: "" };
 }
 
 function quotaRemaining(quota: SubscriptionQuotaView): number {
@@ -327,11 +172,11 @@ function quotaUsed(quota: SubscriptionQuotaView): number {
 
 function packageQuotaLabel(pkg: SubscriptionPackageView): string | null {
   if (pkg.total_bytes > 0) return null;
-  if (pkg.revoked) return "Revoked";
+  if (pkg.revoked) return pt("status.revoked");
   if (pkg.quotas.length > 0 && pkg.quotas.every((quota) => quota.burned)) {
-    return "Burned";
+    return pt("status.burned");
   }
-  return "Access only";
+  return pt("accessOnly");
 }
 
 function percent(remaining: number, total: number): number {
@@ -426,7 +271,7 @@ function QuotaRing(props: {
         class="quota-ring"
         viewBox="0 0 120 120"
         role="img"
-        aria-label="Remaining quota"
+        aria-label={pt("remainingQuota")}
       >
         <defs>
           <linearGradient
@@ -541,8 +386,8 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
     return (await response.json()) as SubscriptionView;
   });
 
-  onMount(() => {
-    document.title = "sheed · subscription";
+  createEffect(() => {
+    document.title = pt("page.title");
   });
 
   const [viewer, setViewer] = createSignal<Viewer | null>(null);
@@ -603,12 +448,16 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
   const viewerTitle = () => {
     const current = viewer();
     if (!current) return "";
-    if (current.kind === "url") return "Subscription URL";
+    if (current.kind === "url") return pt("subscriptionUrl");
     if (current.kind === "details") {
-      return `${current.package.name ?? current.package.package_id} details`;
+      return pt("packageDetails", {
+        name: current.package.name ?? current.package.package_id,
+      });
     }
     if (current.kind === "protocol") {
-      return `How to connect · ${protocolLabel(current.protocol)}`;
+      return pt("connectTitle", {
+        protocol: protocolLabel(current.protocol),
+      });
     }
     return current.label;
   };
@@ -626,7 +475,7 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
       setQrSvg(qr.createSvgTag({ cellSize: 4, margin: 2, scalable: true }));
     } catch {
       setQrError(
-        "This profile is too large for a QR code. Use the download button instead.",
+        pt("qrTooLarge"),
       );
     }
   }
@@ -710,9 +559,17 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
           </span>
           <span class="brand-name">sheed</span>
         </div>
-        <a class="sub-header-link" href="/">
-          Panel
-        </a>
+        <select
+          class="sub-language-select"
+          value={locale()}
+          onChange={(event) =>
+            setLocale(event.currentTarget.value as "en" | "fa")
+          }
+          aria-label={pt("language.label")}
+        >
+          <option value="en">EN (LTR)</option>
+          <option value="fa">FA (RTL)</option>
+        </select>
       </header>
 
       <Show
@@ -722,12 +579,11 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
             <div class="card">
               <Show
                 when={data.error}
-                fallback={<p class="muted">Loading subscription…</p>}
+                fallback={<p class="muted">{pt("loading")}</p>}
               >
                 {(error) => (
                   <p class="muted">
-                    Could not load this subscription ({String(error())}). Check
-                    that the link is complete and still active.
+                    {pt("loadError", { error: String(error()) })}
                   </p>
                 )}
               </Show>
@@ -739,9 +595,9 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
           <main class="sub-main">
             <section class="card sub-hero">
               <div>
-                <p class="sub-eyebrow">Subscription</p>
+                <p class="sub-eyebrow">{pt("subscription")}</p>
                 <h1 class="sub-title">
-                  {view().name ?? `Subscription #${view().subscription_id}`}
+                  {view().name ?? pt("subscriptionNumber", { id: view().subscription_id })}
                 </h1>
                 <p class="muted small mono">
                   {window.location.origin}
@@ -749,13 +605,13 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
                 </p>
                 <div class="sub-actions">
                   <button type="button" class="sub-action" onClick={copyUrl}>
-                    <Icon name="copy" size={15} /> Copy sub URL
+                    <Icon name="copy" size={15} /> {pt("copySubUrl")}
                   </button>
                   <a class="sub-action" href={`${view().subscription_url}?format=links`}>
-                    <Icon name="link" size={15} /> v2rayNG links
+                    <Icon name="link" size={15} /> {pt("v2rayLinks")}
                   </a>
                   <button type="button" class="sub-action" onClick={openUrl}>
-                    <Icon name="eye" size={15} /> QR
+                    <Icon name="eye" size={15} /> {pt("qr")}
                   </button>
                 </div>
               </div>
@@ -763,30 +619,34 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
 
             <For each={packages()}>
               {(pkg) => {
-                const status = packageStatus(pkg);
-                const quotaLabel = packageQuotaLabel(pkg);
+                const status = () => packageStatus(pkg);
+                const quotaLabel = () => packageQuotaLabel(pkg);
                 return (
                   <section class="card sub-package-card">
                     <div class="sub-package-head">
                       <div class="sub-package-title">
-                        <p class="sub-eyebrow">Package</p>
+                        <p class="sub-eyebrow">{pt("package")}</p>
                         <h2>{pkg.name ?? pkg.package_id}</h2>
                         <Show when={pkg.description}>
-                          <p class="muted small">{pkg.description}</p>
+                          <p class="muted small"><bdi>{pkg.description}</bdi></p>
                         </Show>
                         <div class="sub-meta">
                           <Show
                             when={pkg.total_bytes > 0}
                             fallback={
-                              <span>{quotaLabel ?? "No byte quota"}</span>
+                              <span>{quotaLabel() ?? pt("noByteQuota")}</span>
                             }
                           >
                             <span>
-                              {formatBytes(pkg.used_bytes)} used of{" "}
-                              {formatBytes(pkg.total_bytes)}
+                              {pt("usedOf", {
+                                used: formatBytes(pkg.used_bytes),
+                                total: formatBytes(pkg.total_bytes),
+                              })}
                             </span>
                             <span>
-                              {formatBytes(pkg.remaining_bytes)} remaining
+                              {pt("remaining", {
+                                value: formatBytes(pkg.remaining_bytes),
+                              })}
                             </span>
                           </Show>
                           <span>{packageDuration(pkg)}</span>
@@ -795,11 +655,11 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
                             when={pkg.expires_at}
                             fallback={
                               <Show when={pkg.total_bytes > 0}>
-                                <span>Starts when active</span>
+                                <span>{pt("startsWhenActive")}</span>
                               </Show>
                             }
                           >
-                            <span>Expires {formatDate(pkg.expires_at)}</span>
+                            <span>{pt("expires", { date: formatDate(pkg.expires_at) })}</span>
                           </Show>
                         </div>
                         <div class="sub-actions">
@@ -808,7 +668,7 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
                             class="sub-action"
                             onClick={() => openDetails(pkg)}
                           >
-                            <Icon name="eye" size={15} /> Details
+                            <Icon name="eye" size={15} /> {pt("details")}
                           </button>
                         </div>
                       </div>
@@ -816,8 +676,8 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
                         <Show
                           when={pkg.total_bytes > 0}
                           fallback={
-                            <span class={`sub-badge ${status.tone}`}>
-                              {status.label}
+                            <span class={`sub-badge ${status().tone}`}>
+                              {status().label}
                             </span>
                           }
                         >
@@ -828,10 +688,10 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
                             center={`${Math.round(
                               percent(pkg.remaining_bytes, pkg.total_bytes),
                             )}%`}
-                            caption="remaining"
+                            caption={pt("remainingCaption")}
                           />
-                          <span class={`sub-badge ${status.tone}`}>
-                            {status.label}
+                          <span class={`sub-badge ${status().tone}`}>
+                            {status().label}
                           </span>
                         </Show>
                       </div>
@@ -840,9 +700,7 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
                     <Show
                       when={protocolSections(pkg).length > 0}
                       fallback={
-                        <p class="muted small">
-                          No configs available for this package yet.
-                        </p>
+                        <p class="muted small">{pt("noConfigs")}</p>
                       }
                     >
                       <For each={protocolSections(pkg)}>
@@ -857,8 +715,12 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
                                 type="button"
                                 class="sub-info-button"
                                 onClick={() => openProtocolInfo(section.protocol)}
-                                title={`About ${protocolLabel(section.protocol)}`}
-                                aria-label={`About ${protocolLabel(section.protocol)}`}
+                                title={pt("about", {
+                                  protocol: protocolLabel(section.protocol),
+                                })}
+                                aria-label={pt("about", {
+                                  protocol: protocolLabel(section.protocol),
+                                })}
                               >
                                 <Icon name="info" size={15} />
                               </button>
@@ -894,14 +756,15 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
                                         )}
                                       >
                                         <Icon name="download" size={15} />{" "}
-                                        Download
+                                        {pt("download")}
                                       </a>
                                       <button
                                         type="button"
                                         class="sub-action"
                                         onClick={() => void openProfile(row)}
                                       >
-                                        <Icon name="eye" size={15} /> View / QR
+                                        <Icon name="eye" size={15} />{" "}
+                                        {pt("viewQr")}
                                       </button>
                                     </div>
                                   </div>
@@ -919,9 +782,7 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
 
             <Show when={packages().length === 0}>
               <section class="card">
-                <p class="muted">
-                  No packages are attached to this subscription.
-                </p>
+                <p class="muted">{pt("noPackages")}</p>
               </section>
             </Show>
           </main>
@@ -946,12 +807,12 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
                 <h2>{viewerTitle()}</h2>
                 <p class="muted small">
                   {viewer()?.kind === "url"
-                    ? "Scan this with your client, or copy the link."
+                    ? pt("urlSubtitle")
                     : viewer()?.kind === "details"
-                      ? "Every quota under this package."
+                      ? pt("detailsSubtitle")
                       : viewer()?.kind === "protocol"
-                        ? "Use a compatible client to import this profile."
-                        : "Scan this with the app, or use the text below."}
+                        ? pt("protocolSubtitle")
+                        : pt("profileSubtitle")}
                 </p>
               </div>
               <button
@@ -959,12 +820,12 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
                 class="sub-action"
                 onClick={() => setViewer(null)}
               >
-                <Icon name="x" size={15} /> Close
+                <Icon name="x" size={15} /> {pt("close")}
               </button>
             </header>
             <Show when={protocolView()}>
               {(current) => {
-                const guide = protocolGuide(current().protocol);
+                const guide = publicProtocolGuide(current().protocol);
                 return (
                   <div class="protocol-guide">
                     <p>{guide.summary}</p>
@@ -995,11 +856,13 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
               }}
             </Show>
             <Show when={configLoading()}>
-              <p class="muted small">Loading profile…</p>
+              <p class="muted small">{pt("loadingProfile")}</p>
             </Show>
             <Show when={configError()}>
               {(error) => (
-                <p class="muted small">Could not load the profile: {error()}</p>
+                <p class="muted small">
+                  {pt("profileError", { error: error() })}
+                </p>
               )}
             </Show>
             <Show when={qrSvg()}>
@@ -1014,41 +877,46 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
                 <div class="sub-list">
                   <For each={pkg().quotas}>
                     {(quota) => {
-                      const status = quotaStatus(quota);
+                      const status = () => quotaStatus(quota);
                       return (
                         <article
                           class={`sub-item sub-grant-item ${quota.queued ? "queued" : ""}`}
                         >
                           <div class="sub-grant-body">
                             <div class="sub-item-head">
-                              <strong class="mono">Quota #{quota.quota_id}</strong>
-                              <span class={`sub-badge ${status.tone}`}>
-                                {status.label}
+                              <strong class="mono">{pt("quota", { id: quota.quota_id })}</strong>
+                              <span class={`sub-badge ${status().tone}`}>
+                                {status().label}
                               </span>
                             </div>
                             <div class="sub-meta">
                               <Show
                                 when={(quota.total_bytes ?? 0) > 0}
-                                fallback={<span>Access only</span>}
+                                fallback={<span>{pt("accessOnly")}</span>}
                               >
                                 <span>
-                                  {formatBytes(quotaUsed(quota))} used of{" "}
-                                  {formatBytes(quota.total_bytes ?? 0)}
+                                  {pt("usedOf", {
+                                    used: formatBytes(quotaUsed(quota)),
+                                    total: formatBytes(quota.total_bytes ?? 0),
+                                  })}
                                 </span>
                                 <span>
-                                  {formatBytes(quotaRemaining(quota))}{" "}
-                                  remaining
+                                  {pt("remaining", {
+                                    value: formatBytes(quotaRemaining(quota)),
+                                  })}
                                 </span>
                               </Show>
                               <Show
                                 when={quota.queued}
                                 fallback={
                                   <span>
-                                    Expires {formatDate(quota.expires_at)}
+                                    {pt("expires", {
+                                      date: formatDate(quota.expires_at),
+                                    })}
                                   </span>
                                 }
                               >
-                                <span>Starts when active</span>
+                                <span>{pt("startsWhenActive")}</span>
                               </Show>
                             </div>
                           </div>
@@ -1064,7 +932,7 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
                                   quota.total_bytes ?? 0,
                                 ),
                               )}%`}
-                              caption={quota.queued ? "queued" : "remaining"}
+                              caption={quota.queued ? pt("status.queued") : pt("remainingCaption")}
                             />
                           </Show>
                         </article>
@@ -1082,7 +950,7 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
                   {data()?.subscription_url}
                 </code>
                 <button type="button" class="sub-action" onClick={copyUrl}>
-                  <Icon name="copy" size={15} /> Copy
+                  <Icon name="copy" size={15} /> {pt("copy")}
                 </button>
               </div>
             </Show>
@@ -1097,14 +965,14 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
                       class="sub-action"
                       onClick={() => void copyText(text())}
                     >
-                      <Icon name="copy" size={15} /> Copy
+                      <Icon name="copy" size={15} /> {pt("copy")}
                     </button>
                     <button
                       type="button"
                       class="sub-action"
                       onClick={() => downloadText(text(), viewerFilename())}
                     >
-                      <Icon name="download" size={15} /> Download
+                      <Icon name="download" size={15} /> {pt("download")}
                     </button>
                   </div>
                 </>
@@ -1115,7 +983,7 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
       </Show>
 
       <footer class="sub-footer muted small">
-        Powered by sheed · quota is updated as your devices report usage.
+        {pt("footer")}
       </footer>
     </div>
   );
