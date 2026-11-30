@@ -9,7 +9,13 @@ if [ "${1:-}" != "strip" ] || [ "$#" -lt 2 ]; then
   exec /usr/bin/wg-quick "$@"
 fi
 source_config="$2"
-work="$(mktemp -d /tmp/sheed-wg-quick.XXXXXX)"
+umask 022
+if mkdir -p /etc/wireguard 2>/dev/null && [ -w /etc/wireguard ]; then
+  work="/etc/wireguard/sheed-wg-quick-$$"
+else
+  work="$(mktemp -d /tmp/sheed-wg-quick.XXXXXX)"
+fi
+mkdir -p "$work"
 trap 'rm -rf "$work"' EXIT
 config="$work/$(basename "$source_config")"
 cp "$source_config" "$config"
