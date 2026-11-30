@@ -110,7 +110,13 @@ eval "$(./scripts/dev-postgres.sh)"
 cargo test --workspace
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
+(cd crates/sheed-master/web && npm ci && npm run check && npm run build)
 ```
+
+CI additionally runs the privileged kernel-routing harness, verifies the
+committed web bundle matches the source, and runs focused regression tests for
+OpenVPN/AmneziaWG profile downloads, default routes, CCD generation, and
+routing isolation.
 
 ## Panel API, CLI, and web shell
 

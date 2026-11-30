@@ -246,23 +246,6 @@ function configFilename(
   return `${slug(profileBase(profile))}-${index}-${kind}.${extension}`;
 }
 
-function downloadText(text: string, filename: string) {
-  const extension = filename.slice(filename.lastIndexOf(".") + 1);
-  const type =
-    extension === "ovpn"
-      ? "application/x-openvpn-profile"
-      : extension === "conf"
-        ? "application/x-wireguard-profile"
-        : "text/plain;charset=utf-8";
-  const blob = new Blob([text], { type });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = filename;
-  anchor.click();
-  URL.revokeObjectURL(url);
-}
-
 function QuotaRing(props: {
   total: number;
   remaining: number;
@@ -472,6 +455,11 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
   const viewerFilename = () => {
     const current = viewer();
     return current?.kind === "profile" ? current.filename : "sheed.conf";
+  };
+
+  const viewerUrl = () => {
+    const current = viewer();
+    return current?.kind === "profile" ? current.url : "";
   };
 
   function makeQr(text: string) {
@@ -974,13 +962,13 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
                     >
                       <Icon name="copy" size={15} /> {pt("copy")}
                     </button>
-                    <button
-                      type="button"
+                    <a
                       class="sub-action"
-                      onClick={() => downloadText(text(), viewerFilename())}
+                      href={viewerUrl()}
+                      download={viewerFilename()}
                     >
                       <Icon name="download" size={15} /> {pt("download")}
-                    </button>
+                    </a>
                   </div>
                 </>
               )}

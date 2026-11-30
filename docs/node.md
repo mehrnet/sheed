@@ -771,12 +771,15 @@ sudo scripts/verify-kernel-live.sh
 
 It creates a throwaway network namespace, applies `KernelRouter`,
 `KernelAccounting`, and `KernelShaper` to a test interface, reads the counters,
-and tears everything down. It needs working `nft`/`tc` netlink support and the
-netfilter/`clsact` kernel modules. CI runs it in the `kernel` job, runs the
-real WireGuard/OpenVPN engine checks in the `engines` job, and loads the
-generated swanctl config into a real `charon` in the `strongswan` job, and
-builds/loads accel-ppp in the `accel-ppp` job. Real L2TP sessions still need a
-host with the L2TP/PPP kernel modules.
+and tears everything down. It also applies a policy with a deliberately broken
+AmneziaWG renderer and asserts the kernel still installs the user's route
+instead of fail-closing it. This covers the regression where one failing
+protocol blackholed every tunnel user. The harness needs working `nft`/`tc`
+netlink support and the netfilter/`clsact` kernel modules. CI runs it in the
+`kernel` job, runs the real WireGuard/OpenVPN engine checks in the `engines`
+job, loads the generated swanctl config into a real `charon` in the
+`strongswan` job, and builds/loads accel-ppp in the `accel-ppp` job. Real L2TP
+sessions still need a host with the L2TP/PPP kernel modules.
 
 The full checklist and acceptance criteria are in
 [`../TODO.md`](../TODO.md), starting with the panel contracts and the

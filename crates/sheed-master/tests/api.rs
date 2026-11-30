@@ -3649,6 +3649,205 @@ async fn subscription_url_serves_a_page_and_json(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn amneziawg_package_profiles_and_download_are_served(pool: sqlx::PgPool) {
+    let app = router(state(pool.clone()));
+    let token = seed_owner(&pool).await;
+
+    let (status, _) = action(
+        &app,
+        &token,
+        "subscriptions.create_empty",
+        json!({ "subscription_id": 1 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, _) = action(
+        &app,
+        &token,
+        "nodes.provision",
+        json!({
+            "node_id": NODE_ID,
+            "token": "node-secret",
+            "cert_fingerprint": "55".repeat(32)
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = action(
+        &app,
+        &token,
+        "nodes.set_address",
+        json!({ "node_id": NODE_ID, "address": "awg.test" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, inbound) = action(
+        &app,
+        &token,
+        "inbounds.import",
+        json!({
+            "name": "awg-main",
+            "protocol": "amneziawg",
+            "settings": {
+                "interface": {
+                    "private_key": "yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=",
+                    "address": "10.66.0.1/24",
+                    "listen_port": 51820,
+                    "jc": 4,
+                    "jmin": 40,
+                    "jmax": 70,
+                    "s1": 50,
+                    "s2": 100,
+                    "h1": 1,
+                    "h2": 2,
+                    "h3": 3,
+                    "h4": 4
+                }
+            },
+            "node_ids": [NODE_ID],
+            "users": [],
+            "enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{inbound}");
+    let inbound_id = inbound["inbound_id"].as_str().unwrap().to_owned();
+
+    let (status, outbound) = action(
+        &app,
+        &token,
+        "outbounds.import",
+        json!({
+            "name": "lab-direct",
+            "protocol": "direct",
+            "settings": {
+                "display_name": "Germany · Frankfurt",
+                "country": "DE",
+                "country_name": "Germany"
+            },
+            "node_ids": [NODE_ID],
+            "enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{outbound}");
+    let outbound_id = outbound["outbound_id"].as_str().unwrap().to_owned();
+
+    let (status, template) = action(
+        &app,
+        &token,
+        "user_templates.import",
+        json!({
+            "name": "AWG package",
+            "description": "AmneziaWG only",
+            "quota_gb": 1,
+            "duration_h": 720,
+            "device_limit": 3,
+            "burnable": true,
+            "inbound_ids": [inbound_id],
+            "outbound_ids": [outbound_id.clone()],
+            "enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{template}");
+    let template_id = template["template_id"].as_str().unwrap().to_owned();
+
+    let (status, granted) = action(
+        &app,
+        &token,
+        "subscriptions.add_package",
+        json!({ "subscription_id": 1, "template_id": template_id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{granted}");
+    let (status, detail) = action(
+        &app,
+        &token,
+        "inbounds.get",
+        json!({ "inbound_id": inbound_id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    assert_eq!(detail["users"][0]["subscription_id"], 1);
+    assert!(
+        detail["users"][0]["credentials"]["private_key"]
+            .as_str()
+            .is_some_and(|key| !key.is_empty())
+    );
+
+    // Package issuance must create a default route; otherwise the public page
+    // has no profile to download.
+    let (status, access) = action(
+        &app,
+        &token,
+        "subscriptions.access",
+        json!({ "subscription_id": 1 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{access}");
+    let routes = access["routes"].as_array().unwrap();
+    assert_eq!(routes.len(), 1, "{access}");
+    assert!(routes[0]["inbound_id"].is_null(), "{access}");
+    assert_eq!(routes[0]["outbound_id"], outbound_id);
+
+    let url = granted["subscription_url"].as_str().unwrap();
+    let path = url
+        .splitn(4, '/')
+        .nth(3)
+        .unwrap_or_default()
+        .trim_start_matches('/');
+    let base = format!("/{path}");
+
+    let response = app
+        .clone()
+        .oneshot(
+            request("GET", &format!("{base}?format=json"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let view: serde_json::Value = serde_json::from_str(&body_text(response).await).unwrap();
+    let profiles = view["packages"][0]["profiles"].as_array().unwrap();
+    assert_eq!(profiles.len(), 1, "{view}");
+    let options = profiles[0]["endpoints"][0]["options"].as_array().unwrap();
+    assert_eq!(options.len(), 1, "{view}");
+    assert_eq!(options[0]["protocol"], "amneziawg");
+    let download = options[0]["url"].as_str().unwrap();
+    assert!(download.contains("format=wireguard"), "{download}");
+
+    let response = app
+        .oneshot(request("GET", download).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers().get(header::CONTENT_TYPE).unwrap(),
+        "application/x-wireguard-profile"
+    );
+    assert_eq!(
+        response.headers().get(header::CONTENT_DISPOSITION).unwrap(),
+        "attachment; filename=\"sheed.conf\""
+    );
+    let config = body_text(response).await;
+    assert!(config.starts_with("[Interface]"), "{config}");
+    assert!(config.contains("PrivateKey = "), "{config}");
+    assert!(config.contains("Address = 10.66.0.2/32"), "{config}");
+    assert!(config.contains("Jc = 4"), "{config}");
+    assert!(config.contains("Jmin = 40"), "{config}");
+    assert!(config.contains("Jmax = 70"), "{config}");
+    assert!(config.contains("S1 = 50"), "{config}");
+    assert!(config.contains("S2 = 100"), "{config}");
+    assert!(config.contains("H1 = 1"), "{config}");
+    assert!(config.contains("Endpoint = awg.test:51820"), "{config}");
+    assert!(config.contains("AllowedIPs = 0.0.0.0/0"), "{config}");
+}
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
 async fn subscription_urls_show_all_packages_and_share_the_canonical_url(pool: sqlx::PgPool) {
     let app = router(state(pool.clone()));
     let token = seed_owner(&pool).await;

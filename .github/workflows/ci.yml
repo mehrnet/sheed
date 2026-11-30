@@ -43,6 +43,38 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --workspace --all-targets
+      - name: Regression coverage
+        run: |
+          cargo test -p sheed-node --lib amneziawg_peer_removal_uses_awg
+          cargo test -p sheed-node --lib failing_amneziawg_refresh_does_not_block_openvpn
+          cargo test -p sheed-node --lib data_plane_failure_still_applies_kernel_routes_without_fail_closed
+          cargo test -p sheed-node --lib openvpn_inbound_writes_config_auth_and_ccd
+          cargo test -p sheed-master --test api openvpn_inbounds_get_panel_certificates_and_a_client_profile
+          cargo test -p sheed-master --test api amneziawg_package_profiles_and_download_are_served
+          cargo test -p sheed-master --test api create_subscription_can_issue_a_user_template
+          cargo test -p sheed-master --test api subscription_url_serves_a_page_and_json
+
+  web:
+    name: web typecheck and build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: crates/sheed-master/web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: crates/sheed-master/web/package-lock.json
+      - name: Install
+        run: npm ci
+      - name: Typecheck
+        run: npm run check
+      - name: Build
+        run: npm run build
+      - name: Verify committed assets are current
+        run: test -z "$(git status --porcelain -- dist)"
 
   kernel:
     name: privileged kernel routing
@@ -59,7 +91,7 @@ jobs:
         run: sudo modprobe sch_ingress cls_flower act_police || true
       - name: Build live-test example
         run: cargo build -p sheed-node --example kernel_live
-      - name: Apply kernel policy in a network namespace
+      - name: Apply kernel policy and data-plane failure regression in a network namespace
         run: sudo env "PATH=$PATH" "CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-target}" scripts/verify-kernel-live.sh --no-build
 
   engines:
