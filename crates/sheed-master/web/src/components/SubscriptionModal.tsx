@@ -90,8 +90,16 @@ export function SubscriptionModal(props: {
     );
     return candidates[0] ?? packages()[0];
   });
-  const subscriptionUrl = () =>
-    canonicalUrl() || canonicalPackage()?.subscription_url || "";
+  const subscriptionUrl = () => {
+    const value = canonicalUrl() || canonicalPackage()?.subscription_url || "";
+    if (!value) return "";
+    if (/^https?:\/\//i.test(value)) return value;
+    try {
+      return new URL(value, window.location.origin).toString();
+    } catch {
+      return value;
+    }
+  };
   const activePackages = createMemo(() => packages().filter((pkg) => !pkg.revoked));
   const packageGroups = createMemo<PackageGroup[]>(() => {
     const groups = new Map<string, PackageGroup>();

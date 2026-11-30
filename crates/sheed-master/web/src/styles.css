@@ -2165,11 +2165,12 @@ body.modal-open .toast { bottom: auto; top: 1rem; }
 }
 .sub-badge.ok { color: var(--ok); background: var(--ok-soft); }
 .sub-badge.bad { color: var(--danger); background: var(--danger-soft); }
-.sub-count {
-  min-width: 1.5rem; height: 1.5rem; display: grid; place-items: center;
-  border-radius: 999px; background: var(--panel-2);
-  color: var(--muted); font-size: 0.7rem; font-weight: 700;
+.sub-info-button {
+  width: 1.6rem; height: 1.6rem; display: grid; place-items: center;
+  border: 0.0625rem solid var(--line); border-radius: 999px;
+  background: transparent; color: var(--muted); cursor: pointer; flex: none;
 }
+.sub-info-button:hover { color: var(--text); border-color: var(--accent); }
 .sub-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.75rem; }
 .sub-action {
   display: inline-flex; align-items: center; gap: 0.35rem;
@@ -2244,6 +2245,26 @@ body.modal-open .toast { bottom: auto; top: 1rem; }
   background: var(--panel-solid); box-shadow: 0 1.5rem 4rem rgba(0, 0, 0, 0.45);
 }
 .sub-modal-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; margin-bottom: 0.75rem; }
+.protocol-guide p { margin: 0 0 0.75rem; }
+.protocol-guide-list {
+  display: flex; flex-direction: column; gap: 0.5rem;
+  margin: 0 0 0.75rem; padding: 0; list-style: none;
+}
+.protocol-guide-list li {
+  display: flex; flex-direction: column; gap: 0.1rem;
+  padding: 0.6rem 0.7rem; border: 0.0625rem solid var(--line);
+  border-radius: 0.55rem; background: var(--panel-2);
+}
+.protocol-guide-list a {
+  color: var(--accent-text); font-size: 0.72rem;
+  overflow-wrap: anywhere; text-decoration: none;
+}
+.protocol-guide-list a:hover { text-decoration: underline; }
+.protocol-guide-import {
+  padding: 0.6rem 0.7rem; border-left: 0.1875rem solid var(--accent);
+  border-radius: 0 0.45rem 0.45rem 0; background: var(--accent-soft);
+  color: var(--text); font-size: 0.78rem;
+}
 .sub-qr { width: min(18rem, 100%); margin: 0 auto 1rem; padding: 0.75rem; border-radius: 0.75rem; background: #fff; }
 .sub-qr svg { display: block; width: 100%; height: auto; }
 .sub-config {

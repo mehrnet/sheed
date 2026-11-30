@@ -2720,7 +2720,12 @@ async fn list_channels(state: &ApiState, input: &Map<String, Value>) -> Result<V
         }));
     }
     let canonical_url = canonical
-        .map(|(_, package_id, token)| format!("/sub/{package_id}/{token}"))
+        .map(|(_, package_id, token)| {
+            format!(
+                "{}/sub/{package_id}/{token}",
+                state.public_url.trim_end_matches('/')
+            )
+        })
         .unwrap_or_default();
     Ok(json!({
         "user_id": user_id,

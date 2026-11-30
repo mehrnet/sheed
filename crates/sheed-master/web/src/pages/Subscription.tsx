@@ -29,7 +29,20 @@ import { copyText } from "../clipboard";
 type Viewer =
   | { kind: "url" }
   | { kind: "profile"; label: string; url: string; filename: string }
-  | { kind: "details"; package: SubscriptionPackageView };
+  | { kind: "details"; package: SubscriptionPackageView }
+  | { kind: "protocol"; protocol: string };
+
+interface ProtocolGuideClient {
+  name: string;
+  note: string;
+  url?: string;
+}
+
+interface ProtocolGuide {
+  summary: string;
+  clients: ProtocolGuideClient[];
+  importHint: string;
+}
 
 interface EndpointCard {
   profile: SubscriptionProfile;
@@ -104,6 +117,159 @@ function protocolLabel(protocol: string): string {
       return "L2TP";
     default:
       return protocol;
+  }
+}
+
+function protocolGuide(protocol: string): ProtocolGuide {
+  switch (protocol) {
+    case "amneziawg":
+      return {
+        summary:
+          "AmneziaWG is a WireGuard-compatible tunnel with traffic obfuscation for restrictive networks. Use an AmneziaWG-capable client, not a plain WireGuard app.",
+        clients: [
+          {
+            name: "AmneziaVPN",
+            note: "Windows, macOS, Linux, Android, and iOS.",
+            url: "https://amnezia.org/",
+          },
+          {
+            name: "AmneziaWG-compatible client",
+            note: "Use any client that supports the AmneziaWG obfuscation profile.",
+          },
+        ],
+        importHint:
+          "Download the .conf file and import it into the client. If your client accepts share links, you can use the wireguard:// link instead.",
+      };
+    case "openvpn":
+      return {
+        summary:
+          "OpenVPN is a mature VPN protocol supported by most desktop and mobile operating systems. The client certificate and key are embedded in this profile.",
+        clients: [
+          {
+            name: "OpenVPN Connect",
+            note: "Official client for Windows, macOS, Android, and iOS.",
+            url: "https://openvpn.net/client/",
+          },
+          {
+            name: "Tunnelblick",
+            note: "OpenVPN client for macOS.",
+            url: "https://tunnelblick.net/",
+          },
+          {
+            name: "OpenVPN GUI",
+            note: "OpenVPN client for Windows.",
+            url: "https://openvpn.net/community-downloads/",
+          },
+        ],
+        importHint:
+          "Download the .ovpn file and import it into your OpenVPN client. No separate certificate files are needed.",
+      };
+    case "shadowsocks":
+      return {
+        summary:
+          "Shadowsocks is a lightweight encrypted proxy. This profile uses Shadowsocks 2022, so the client must support 2022-blake3 methods.",
+        clients: [
+          {
+            name: "v2rayNG",
+            note: "Android client with Shadowsocks 2022 support.",
+            url: "https://github.com/2dust/v2rayNG",
+          },
+          {
+            name: "Hiddify",
+            note: "Windows, macOS, Linux, Android, and iOS.",
+            url: "https://hiddify.com/",
+          },
+          {
+            name: "NekoBox",
+            note: "Android client with Shadowsocks 2022 support; NekoRay is the Windows counterpart.",
+            url: "https://github.com/MatsuriDayo/NekoBoxForAndroid",
+          },
+        ],
+        importHint:
+          "Open the downloaded .txt in your client, import the ss:// link, or add the subscription URL.",
+      };
+    case "hysteria2":
+      return {
+        summary:
+          "Hysteria 2 is a QUIC-based proxy designed for high speed on unstable or high-latency networks. The link includes the TLS server name and certificate pin.",
+        clients: [
+          {
+            name: "Hiddify",
+            note: "Windows, macOS, Linux, Android, and iOS.",
+            url: "https://hiddify.com/",
+          },
+          {
+            name: "NekoBox",
+            note: "Android client with Hysteria 2 support; NekoRay is the Windows counterpart.",
+            url: "https://github.com/MatsuriDayo/NekoBoxForAndroid",
+          },
+          {
+            name: "sing-box",
+            note: "Cross-platform client and core.",
+            url: "https://sing-box.sagernet.org/",
+          },
+          {
+            name: "Hysteria 2 client",
+            note: "Official Hysteria client.",
+            url: "https://v2.hysteria.network/",
+          },
+        ],
+        importHint:
+          "Import the hysteria2:// link or add the subscription URL. Keep the TLS server name and certificate pin exactly as provided.",
+      };
+    case "wireguard":
+      return {
+        summary:
+          "WireGuard is a modern, fast VPN tunnel. Use any official WireGuard client that can import a .conf file.",
+        clients: [
+          {
+            name: "WireGuard",
+            note: "Official client for Windows, macOS, Linux, Android, and iOS.",
+            url: "https://www.wireguard.com/install/",
+          },
+        ],
+        importHint:
+          "Download the .conf file and import it into the WireGuard app. If your client accepts share links, you can use the wireguard:// link instead.",
+      };
+    case "socks":
+    case "http":
+    case "mixed":
+      return {
+        summary:
+          protocol === "mixed"
+            ? "This endpoint accepts both SOCKS5 and HTTP proxy connections. It does not add encryption by itself."
+            : `This endpoint is a ${protocolLabel(protocol)} proxy. It does not add encryption by itself.`,
+        clients: [
+          {
+            name: "System proxy settings",
+            note: "Use the proxy host, port, and credentials in your operating system or browser.",
+          },
+          {
+            name: "v2rayNG / Hiddify / NekoBox",
+            note: "Clients that can import a proxy URI or subscription URL.",
+            url: "https://hiddify.com/",
+          },
+          {
+            name: "Proxifier or SwitchyOmega",
+            note: "Desktop tools for routing traffic through a proxy.",
+          },
+        ],
+        importHint:
+          "Import the proxy URI or enter the host and port manually. Add the username and password if the endpoint requires authentication.",
+      };
+    default:
+      return {
+        summary:
+          "Import this profile in a client that supports the protocol shown above.",
+        clients: [
+          {
+            name: "Compatible client",
+            note: "Use the client recommended by the protocol maintainer.",
+          },
+        ],
+        importHint:
+          "Use the Download button for a config file, or import the share link shown in View / QR.",
+      };
   }
 }
 
@@ -429,12 +595,20 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
     return current?.kind === "details" ? current.package : null;
   };
 
+  const protocolView = () => {
+    const current = viewer();
+    return current?.kind === "protocol" ? current : null;
+  };
+
   const viewerTitle = () => {
     const current = viewer();
     if (!current) return "";
     if (current.kind === "url") return "Subscription URL";
     if (current.kind === "details") {
       return `${current.package.name ?? current.package.package_id} details`;
+    }
+    if (current.kind === "protocol") {
+      return `How to connect · ${protocolLabel(current.protocol)}`;
     }
     return current.label;
   };
@@ -498,6 +672,14 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
 
   function openDetails(pkg: SubscriptionPackageView) {
     setViewer({ kind: "details", package: pkg });
+    setConfig(null);
+    setConfigError(null);
+    setQrSvg(null);
+    setQrError(null);
+  }
+
+  function openProtocolInfo(protocol: string) {
+    setViewer({ kind: "protocol", protocol });
     setConfig(null);
     setConfigError(null);
     setQrSvg(null);
@@ -671,9 +853,15 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
                                 <ProtocolIcon protocol={section.protocol} />
                                 {protocolLabel(section.protocol)}
                               </h3>
-                              <span class="sub-count">
-                                {section.rows.length}
-                              </span>
+                              <button
+                                type="button"
+                                class="sub-info-button"
+                                onClick={() => openProtocolInfo(section.protocol)}
+                                title={`About ${protocolLabel(section.protocol)}`}
+                                aria-label={`About ${protocolLabel(section.protocol)}`}
+                              >
+                                <Icon name="info" size={15} />
+                              </button>
                             </div>
                             <div class="sub-list">
                               <For each={section.rows}>
@@ -761,7 +949,9 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
                     ? "Scan this with your client, or copy the link."
                     : viewer()?.kind === "details"
                       ? "Every quota under this package."
-                      : "Scan this with the app, or use the text below."}
+                      : viewer()?.kind === "protocol"
+                        ? "Use a compatible client to import this profile."
+                        : "Scan this with the app, or use the text below."}
                 </p>
               </div>
               <button
@@ -772,6 +962,38 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
                 <Icon name="x" size={15} /> Close
               </button>
             </header>
+            <Show when={protocolView()}>
+              {(current) => {
+                const guide = protocolGuide(current().protocol);
+                return (
+                  <div class="protocol-guide">
+                    <p>{guide.summary}</p>
+                    <ul class="protocol-guide-list">
+                      <For each={guide.clients}>
+                        {(client) => (
+                          <li>
+                            <strong>{client.name}</strong>
+                            <span class="muted small">{client.note}</span>
+                            <Show when={client.url}>
+                              {(url) => (
+                                <a
+                                  href={url()}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                >
+                                  {url()}
+                                </a>
+                              )}
+                            </Show>
+                          </li>
+                        )}
+                      </For>
+                    </ul>
+                    <p class="protocol-guide-import">{guide.importHint}</p>
+                  </div>
+                );
+              }}
+            </Show>
             <Show when={configLoading()}>
               <p class="muted small">Loading profile…</p>
             </Show>
