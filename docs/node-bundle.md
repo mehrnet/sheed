@@ -148,6 +148,10 @@ builds to the GitHub release.
 - Source-built cores are pinned to a commit or tag in `packaging/cores.json`;
   the build refuses moving branch refs. The resolved short commit is recorded in
   `manifest.json`.
+- Core logs are capped by `packaging/node/logrotate/sheed-node` at 100 MB and
+  checked every five minutes by `sheed-node-logrotate.timer`. The bundled
+  Shadowsocks core runs at `error` level; its UDP warning loop can otherwise
+  produce hundreds of megabytes per minute.
 - The bundle ships static `ip`, `nft`, and `conntrack`. The node's systemd
   unit puts the bundle `bin/` first on `PATH`, so kernel routing uses the
   bundled tools; the host tools are a fallback when a binary is absent.

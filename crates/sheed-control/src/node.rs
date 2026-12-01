@@ -184,6 +184,7 @@ struct SubscriptionRuntime {
     last_sample: u64,
     enabled: bool,
     applied_rate_bps: u64,
+    applied_enabled: bool,
     /// Confirmed by the current assignment-sync generation.
     confirmed: bool,
     /// Request id from the most recent Assign or Snapshot for this subscription.
@@ -414,9 +415,11 @@ impl NodeSession {
             } else {
                 0
             };
-            if rate != runtime.applied_rate_bps {
-                sink.apply(*subscription_id, rate, runtime.enabled);
+            let enabled = runtime.enabled && rate > 0;
+            if rate != runtime.applied_rate_bps || enabled != runtime.applied_enabled {
+                sink.apply(*subscription_id, rate, enabled);
                 runtime.applied_rate_bps = rate;
+                runtime.applied_enabled = enabled;
             }
         }
 
@@ -516,9 +519,11 @@ impl NodeSession {
                 } else {
                     0
                 };
-                if rate != runtime.applied_rate_bps {
-                    sink.apply(*subscription_id, rate, runtime.enabled);
+                let enabled = runtime.enabled && rate > 0;
+                if rate != runtime.applied_rate_bps || enabled != runtime.applied_enabled {
+                    sink.apply(*subscription_id, rate, enabled);
                     runtime.applied_rate_bps = rate;
+                    runtime.applied_enabled = enabled;
                 }
             }
         }
@@ -618,6 +623,7 @@ impl NodeSession {
                 last_sample: baseline,
                 enabled: false,
                 applied_rate_bps: 0,
+                applied_enabled: false,
                 confirmed: true,
                 request_id: assign.request_id,
             },
@@ -687,9 +693,11 @@ impl NodeSession {
         } else {
             0
         };
-        if rate != runtime.applied_rate_bps {
-            sink.apply(snapshot.subscription_id, rate, runtime.enabled);
+        let enabled = runtime.enabled && rate > 0;
+        if rate != runtime.applied_rate_bps || enabled != runtime.applied_enabled {
+            sink.apply(snapshot.subscription_id, rate, enabled);
             runtime.applied_rate_bps = rate;
+            runtime.applied_enabled = enabled;
         }
         Ok(())
     }
@@ -716,9 +724,11 @@ impl NodeSession {
         } else {
             0
         };
-        if rate != runtime.applied_rate_bps {
-            sink.apply(resync.subscription_id, rate, runtime.enabled);
+        let enabled = runtime.enabled && rate > 0;
+        if rate != runtime.applied_rate_bps || enabled != runtime.applied_enabled {
+            sink.apply(resync.subscription_id, rate, enabled);
             runtime.applied_rate_bps = rate;
+            runtime.applied_enabled = enabled;
         }
         if pending.is_empty() {
             return Ok(Vec::new());
@@ -1275,6 +1285,13 @@ mod tests {
             }
             other => panic!("unexpected: {other:?}"),
         }
+
+        // The local estimate hits zero before the next master snapshot. The
+        // node must turn that into a hard block, not an unshaped zero rate.
+        meter.add(SUB, 50);
+        session.on_tick(1_500, &mut meter, &mut sink);
+        assert_eq!(session.estimated_remaining(SUB), Some(0));
+        assert_eq!(sink.applied.get(&SUB), Some(&(0, false)));
     }
 
     #[test]

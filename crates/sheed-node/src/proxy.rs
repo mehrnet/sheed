@@ -52,6 +52,17 @@ impl AuthMode {
     }
 }
 
+/// Private mark for authenticated proxy sessions. Zero falls back to the
+/// listener's shared group mark.
+pub(crate) fn proxy_session_mark(
+    route: &sheed_control::PolicyRoute,
+    group: &sheed_control::ListenerGroup,
+) -> u32 {
+    crate::kernel::proxy_mark(route.fwmark)
+        .and_then(|mark| u32::try_from(mark).ok())
+        .unwrap_or_else(|| u32::try_from(group.fwmark).unwrap_or(0))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProxyUser {
     pub username: String,

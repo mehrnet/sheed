@@ -15,7 +15,7 @@ use sheed_control::Meter;
 use crate::kernel::KernelAccounting;
 use crate::shadowsocks_stats::SharedUsage;
 
-const REFRESH_INTERVAL: Duration = Duration::from_secs(1);
+const REFRESH_INTERVAL: Duration = Duration::from_millis(500);
 
 pub struct KernelMeter {
     accounting: Option<KernelAccounting>,
