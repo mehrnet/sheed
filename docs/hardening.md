@@ -197,9 +197,13 @@ leaves the panel unready, and the deploy script restores the previous binary.
   limiter (for example Redis or the database) before horizontal scaling.
 - Package subscription URLs can be rotated with
   `subscriptions.rotate_package_token`; the old URL stops working immediately.
-- Keep the node CA private key offline where possible. Node tokens and keys are
-  mode `0600`. The panel reads the CA key from `SHEED_NODE_CA_KEY` rather than
-  the instance directory.
+- Keep the node CA private key offline. The live panel has only the public CA
+  certificate; `nodes.enroll` returns `unavailable` because the signing key is
+  absent. Issue new node certificates on the offline host with
+  `sheed node-cert --ca-key <offline-key>` and provision the token and
+  fingerprint with `nodes.provision`. Node tokens and keys are mode `0600`.
+  The panel still accepts `SHEED_NODE_CA_KEY` for deployments that choose to
+  keep the key on the panel.
 
 ## Backup and monitoring
 
