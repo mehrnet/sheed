@@ -273,7 +273,8 @@ These are intentionally visible rather than silently accepted:
 
 - PITR has WAL archiving and weekly base backups, but no streaming standby or
   automatic failover. A panel-host loss still needs a manual restore on another
-  host.
+  host. The WAL archive and base backups are local; only the encrypted logical
+  dumps are uploaded off-host automatically.
 - The off-box probe records failures locally until `SHEED_HEALTH_WEBHOOK` points
   at a real paging service. A monitor host outage is not detected by the probe
   itself.
