@@ -177,7 +177,10 @@ old selection; this is the documented, deterministic rule, not a guess.
 
 Charging spills: when a quota exhausts, the engine re-selects and continues
 with the next eligible quota. `ChargeReport` aggregates per quota and
-reports `unconsumed` bytes when no quota can pay.
+reports `unconsumed` bytes when no quota can pay. The store records those bytes
+as overusage against the last quota charged in the report (or the most recently
+activated exhausted quota), so the ledger can display a negative remaining
+balance without rewriting the billing snapshot.
 
 Conservation within one charge:
 
@@ -275,7 +278,7 @@ meter/limiter. `ThrottlePolicy` is a table of absolute thresholds:
 
 `rate_for(remaining)`:
 
-1. `remaining == 0` → `0` (hard stop);
+1. `remaining == 0` → `0` (hard stop; the node installs a drop filter);
 2. first tier with `remaining <= threshold` → that tier's rate;
 3. otherwise → full rate.
 

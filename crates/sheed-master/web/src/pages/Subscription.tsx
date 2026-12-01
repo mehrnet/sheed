@@ -64,15 +64,17 @@ const RING_RADIUS = 52;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 
 function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  if (!Number.isFinite(bytes) || bytes === 0) return "0 B";
+  const negative = bytes < 0;
+  let value = Math.abs(bytes);
   const units = ["B", "KiB", "MiB", "GiB", "TiB"];
-  let value = bytes;
   let unit = 0;
   while (value >= 1024 && unit < units.length - 1) {
     value /= 1024;
     unit += 1;
   }
-  return `${value.toFixed(value >= 10 || unit === 0 ? 0 : 2)} ${units[unit]}`;
+  const amount = value.toFixed(value >= 10 || unit === 0 ? 0 : 2);
+  return `${negative ? "-" : ""}${amount} ${units[unit]}`;
 }
 
 function formatDate(seconds: number | null): string {
@@ -160,7 +162,9 @@ function quotaStatus(quota: SubscriptionQuotaView): {
 }
 
 function quotaRemaining(quota: SubscriptionQuotaView): number {
-  if (quota.burned || quota.expired) return 0;
+  if (quota.burned) return 0;
+  if (quota.net_remaining_bytes != null) return quota.net_remaining_bytes;
+  if (quota.expired) return 0;
   const total = quota.total_bytes ?? 0;
   return Math.min(quota.remaining_bytes ?? 0, total);
 }
@@ -640,7 +644,7 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
                             </span>
                             <span>
                               {pt("remaining", {
-                                value: formatBytes(pkg.remaining_bytes),
+                                value: formatBytes(pkg.net_remaining_bytes ?? pkg.remaining_bytes),
                               })}
                             </span>
                           </Show>
@@ -678,10 +682,10 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
                         >
                           <QuotaRing
                             total={pkg.total_bytes}
-                            remaining={pkg.remaining_bytes}
+                            remaining={pkg.net_remaining_bytes ?? pkg.remaining_bytes}
                             gradientId={`quota-gradient-${pkg.channel_id}-${pkg.package_id}`}
                             center={`${Math.round(
-                              percent(pkg.remaining_bytes, pkg.total_bytes),
+                              percent(pkg.net_remaining_bytes ?? pkg.remaining_bytes, pkg.total_bytes),
                             )}%`}
                             caption={pt("remainingCaption")}
                           />

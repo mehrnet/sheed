@@ -222,6 +222,8 @@ export interface SubscriptionSummary {
   balance_centi: number;
   active_quota_id: number | null;
   remaining_bytes: number;
+  overage_bytes?: number;
+  net_remaining_bytes?: number;
   packages: number;
   quotas: number;
   last_event_at: number;
@@ -280,6 +282,8 @@ export interface QuotaSnapshot {
   expires_at: number;
   activation_seq: number;
   remaining_bytes: number;
+  overage_bytes?: number;
+  net_remaining_bytes?: number;
   roam_remainder_num: number;
   burned: boolean;
   exhausted: boolean;
@@ -516,6 +520,8 @@ export interface SubscriptionQuotaView {
   quota_id: number;
   total_bytes: number | null;
   remaining_bytes: number | null;
+  overage_bytes?: number;
+  net_remaining_bytes?: number | null;
   used_bytes: number | null;
   expires_at: number | null;
   queued: boolean;
@@ -560,6 +566,8 @@ export interface SubscriptionPackageView {
   created_at: number;
   total_bytes: number;
   remaining_bytes: number;
+  overage_bytes?: number;
+  net_remaining_bytes?: number;
   used_bytes: number;
   expires_at: number | null;
   active: boolean;

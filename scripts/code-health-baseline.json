@@ -4,10 +4,10 @@
     "web": 1500
   },
   "files": {
-    "crates/sheed-master/src/actions.rs": 6648,
-    "crates/sheed-master/src/api.rs": 2581,
+    "crates/sheed-master/src/actions.rs": 6655,
+    "crates/sheed-master/src/api.rs": 2602,
     "crates/sheed-master/tests/api.rs": 4866,
-    "crates/sheed-node/src/data_plane.rs": 7208,
-    "crates/sheed-store/src/lib.rs": 6310
+    "crates/sheed-node/src/data_plane.rs": 7204,
+    "crates/sheed-store/src/lib.rs": 6312
   }
 }

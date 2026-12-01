@@ -21,6 +21,7 @@ use crate::api::{ApiState, redacted_value};
 
 mod account;
 mod mfa;
+mod overage;
 mod tokens;
 
 #[derive(Debug, Clone)]
@@ -2795,7 +2796,13 @@ async fn get_subscription(
         .await
         .map_err(store_error)?;
     let quota_packages = state.store.quota_packages(id).await.map_err(store_error)?;
+    let (snapshot, overage_bytes) =
+        overage::snapshot(state, id, persisted.subscription.snapshot()).await?;
     let mut summary = subscription_json(&persisted.subscription, persisted.control_version);
+    summary["overage_bytes"] = json!(overage_bytes);
+    summary["net_remaining_bytes"] = json!(
+        i128::from(summary["remaining_bytes"].as_u64().unwrap_or(0)) - i128::from(overage_bytes)
+    );
     summary["packages"] = json!(
         access
             .packages
@@ -2808,7 +2815,7 @@ async fn get_subscription(
         "user_id": user_id,
         "name": name,
         "control_version": persisted.control_version,
-        "snapshot": persisted.subscription.snapshot(),
+        "snapshot": snapshot,
         "summary": summary,
         "packages": access.packages.iter().map(|package| package_json(state, package)).collect::<Vec<_>>(),
         "quota_packages": quota_packages,

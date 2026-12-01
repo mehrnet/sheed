@@ -435,7 +435,7 @@ export function SubscriptionModal(props: {
                       class="table-info-button"
                     />
                   </div>
-                  <div class="detail-stat-value">{bytes(detail().summary.remaining_bytes)}</div>
+                  <div class="detail-stat-value">{bytes(detail().summary.net_remaining_bytes ?? detail().summary.remaining_bytes)}</div>
                   <div class="stat-detail">{num(detail().summary.packages)} {t("subscription.remainingUnit")}</div>
                 </div>
 
@@ -883,7 +883,8 @@ function quotaExpiry(quota: QuotaSnapshot): string {
 
 function quotaQuota(quota: QuotaSnapshot): string {
   const amount = quota.terms.amount;
-  if (!("Quota" in amount)) return bytes(quota.remaining_bytes);
+  const remaining = quota.net_remaining_bytes ?? quota.remaining_bytes;
+  if (!("Quota" in amount)) return bytes(remaining);
   const total = amount.Quota.gb * 1024 ** 3;
-  return `${bytes(quota.remaining_bytes)} / ${bytes(total)}`;
+  return `${bytes(remaining)} / ${bytes(total)}`;
 }

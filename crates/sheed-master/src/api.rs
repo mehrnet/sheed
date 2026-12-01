@@ -1420,6 +1420,7 @@ fn build_package_views(
     inbounds: &[Value],
     outbounds: &[Value],
     canonical_url: &str,
+    overage: &std::collections::BTreeMap<u64, u64>,
     now: u64,
 ) -> Vec<Value> {
     let active_quota_id = persisted
@@ -1451,6 +1452,7 @@ fn build_package_views(
         let mut quota_views = Vec::with_capacity(quota_ids.len());
         let mut total_bytes = 0u64;
         let mut remaining_bytes = 0u64;
+        let mut overage_bytes = 0u64;
         let mut expires_at: Option<u64> = None;
         let mut any_active = false;
         for quota_id in quota_ids {
@@ -1459,6 +1461,9 @@ fn build_package_views(
             };
             let total = quota.terms().quota_bytes();
             let remaining = quota.remaining_bytes();
+            let over = overage.get(&quota.id()).copied().unwrap_or(0);
+            overage_bytes = overage_bytes.saturating_add(over);
+            let net_remaining = i128::from(remaining) - i128::from(over);
             let queued = quota.queued();
             let expires = (!queued).then_some(quota.expires_at());
             let expired = expires.is_some_and(|expiry| expiry <= now);
@@ -1481,8 +1486,11 @@ fn build_package_views(
                 "quota_id": quota.id(),
                 "total_bytes": total,
                 "remaining_bytes": remaining,
+                "overage_bytes": over,
+                "net_remaining_bytes": net_remaining
+                    .clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64,
                 "used_bytes": total
-                    .map(|total| total.saturating_sub(remaining)),
+                    .map(|total| total.saturating_sub(remaining).saturating_add(over)),
                 "expires_at": expires,
                 "queued": queued,
                 "burned": quota.burned(),
@@ -1523,7 +1531,13 @@ fn build_package_views(
             "outbound_ids": package.outbound_ids,
             "total_bytes": total_bytes,
             "remaining_bytes": remaining_bytes,
-            "used_bytes": total_bytes.saturating_sub(remaining_bytes),
+            "overage_bytes": overage_bytes,
+            "net_remaining_bytes": (i128::from(remaining_bytes) - i128::from(overage_bytes))
+                .clamp(i128::from(i64::MIN), i128::from(i64::MAX))
+                as i64,
+            "used_bytes": total_bytes
+                .saturating_sub(remaining_bytes)
+                .saturating_add(overage_bytes),
             "expires_at": expires_at,
             "active": active,
             "quotas": quota_views,
@@ -1810,6 +1824,11 @@ async fn subscription_package(
             .map_err(|error| ApiFailure::internal(format!("reading channel name: {error}")))?;
         let inbounds = filter_access_inbounds(&all_inbounds, &access);
         let outbounds = filter_access_outbounds(&all_outbounds, &access);
+        let overage = state
+            .store
+            .quota_overage(channel_id)
+            .await
+            .map_err(|error| ApiFailure::internal(format!("reading quota overage: {error}")))?;
         channels.push((
             channel_id,
             channel_name,
@@ -1817,11 +1836,12 @@ async fn subscription_package(
             persisted,
             inbounds,
             outbounds,
+            overage,
         ));
     }
     let canonical = channels
         .iter()
-        .flat_map(|(_, _, access, _, _, _)| access.packages.iter())
+        .flat_map(|(_, _, access, _, _, _, _)| access.packages.iter())
         .filter(|package| !package.revoked)
         .min_by_key(|package| (package.created_at, package.package_id.clone()));
     let (canonical_package_id, canonical_token) = canonical
@@ -1833,17 +1853,17 @@ async fn subscription_package(
         .and_then(|id| {
             channels
                 .iter()
-                .find(|(channel_id, _, _, _, _, _)| *channel_id == id)
-                .and_then(|(_, name, _, _, _, _)| name.clone())
+                .find(|(channel_id, _, _, _, _, _, _)| *channel_id == id)
+                .and_then(|(_, name, _, _, _, _, _)| name.clone())
         })
         .or_else(|| {
             channels
                 .iter()
-                .find(|(channel_id, _, _, _, _, _)| *channel_id == package.subscription_id)
-                .and_then(|(_, name, _, _, _, _)| name.clone())
+                .find(|(channel_id, _, _, _, _, _, _)| *channel_id == package.subscription_id)
+                .and_then(|(_, name, _, _, _, _, _)| name.clone())
         });
     let mut packages = Vec::new();
-    for (channel_id, channel_name, access, persisted, inbounds, outbounds) in &channels {
+    for (channel_id, channel_name, access, persisted, inbounds, outbounds, overage) in &channels {
         packages.extend(build_package_views(
             *channel_id,
             channel_name.clone(),
@@ -1852,6 +1872,7 @@ async fn subscription_package(
             inbounds,
             outbounds,
             &canonical_url,
+            overage,
             now,
         ));
     }
