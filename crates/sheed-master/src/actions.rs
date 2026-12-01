@@ -2689,6 +2689,8 @@ async fn list_subscriptions(
             "balance_centi": item.balance_centi,
             "active_quota_id": item.active_quota_id,
             "remaining_bytes": item.remaining_bytes,
+            "overage_bytes": item.overage_bytes,
+            "net_remaining_bytes": item.net_remaining_bytes,
             "packages": item.packages,
             "quotas": item.quotas,
             "last_event_at": item.last_event_at,
@@ -2739,6 +2741,8 @@ async fn list_channels(state: &ApiState, input: &Map<String, Value>) -> Result<V
             "quotas": channel.quotas,
             "active_quota_id": channel.active_quota_id,
             "remaining_bytes": channel.remaining_bytes,
+            "overage_bytes": channel.overage_bytes,
+            "net_remaining_bytes": channel.net_remaining_bytes,
             "package_list": access.packages.iter().map(|package| json!({
                 "package_id": package.package_id,
                 "template_id": package.template_id,

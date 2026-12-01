@@ -70,4 +70,15 @@ async fn subscriptions_get_reports_negative_quota(pool: sqlx::PgPool) {
         value["summary"]["net_remaining_bytes"].as_i64(),
         Some(-(GB as i64))
     );
+
+    let (status, value) = action(&app, &token, "subscriptions.list", json!({ "limit": 10 })).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let listed = value["subscriptions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["subscription_id"].as_u64() == Some(1))
+        .unwrap();
+    assert_eq!(listed["overage_bytes"].as_u64(), Some(GB));
+    assert_eq!(listed["net_remaining_bytes"].as_i64(), Some(-(GB as i64)));
 }
