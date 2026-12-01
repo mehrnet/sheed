@@ -1,0 +1,44 @@
+# Dependency policy for `cargo deny check`.
+#
+# Run locally with:
+#   cargo deny check
+#   cargo machete
+
+[graph]
+all-features = false
+
+[advisories]
+ignore = [
+    { id = "RUSTSEC-2025-0134", reason = "rustls-pemfile is a thin wrapper over rustls-pki-types; replace when the PEM call sites migrate" },
+    { id = "RUSTSEC-2026-0543", reason = "chrono is only a dev-dependency; replace with time or jiff before it reaches runtime code" },
+]
+
+[licenses]
+confidence-threshold = 0.8
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+    "Zlib",
+    "MPL-2.0",
+    "CC0-1.0",
+    "OpenSSL",
+    "Unlicense",
+    "BSL-1.0",
+    "CDLA-Permissive-2.0",
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "warn"
+highlight = "all"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

@@ -14,6 +14,23 @@ permissions:
   issues: write
 
 jobs:
+  supply-chain:
+    name: dependency policy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+      - name: cargo-deny
+        run: cargo deny check
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-machete
+      - name: cargo-machete
+        run: cargo machete
+
   audit:
     name: dependency audits
     runs-on: ubuntu-latest
