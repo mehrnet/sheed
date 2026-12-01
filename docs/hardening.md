@@ -199,6 +199,9 @@ leaves the panel unready, and the deploy script restores the previous binary.
 - Run backups from the external `sheed-backup.timer`, not an in-process
   scheduler. Set `SHEED_BACKUP_GPG_RECIPIENT` to encrypt dumps with a public key
   and `SHEED_BACKUP_UPLOAD_CMD` to copy the finished file off-host.
+- PostgreSQL archives WAL to `<instance>/wal-archive` and
+  `sheed-pg-basebackup.timer` writes a weekly base backup. See
+  [`pitr.md`](pitr.md); both directories must be shipped off-host.
 - `scripts/health-check.sh` checks the panel, nodes, backup age, certificate
   expiry, and disk. Run it from the panel and alert through
   `SHEED_HEALTH_WEBHOOK`.
