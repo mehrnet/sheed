@@ -179,7 +179,20 @@ leaves the panel unready, and the deploy script restores the previous binary.
   `SHEED_ALLOW_PUBLIC_API=1` is set deliberately. Keep the API on loopback and
   terminate TLS at the edge.
 - Node control is loopback on the panel; remote nodes reach it through an mTLS
-  passthrough frontend. Restrict that frontend to known node IPs where possible.
+  passthrough frontend. Restrict that frontend to known node IPs. The live
+  HAProxy uses:
+
+  ```haproxy
+  frontend panel_control
+      bind <panel-public-ip>:54331
+      mode tcp
+      acl sheed_node src <fi-node-ip>
+      tcp-request connection reject if !sheed_node
+      default_backend panel_control
+  ```
+
+  The panel still verifies the client certificate fingerprint and token; the
+  ACL is defense in depth, not authentication.
 - Nginx access logs redact `/sub/<package>/<token>` to `/sub/[redacted]`.
   Access logs are mode `0600` and rotated by `packaging/panel/logrotate`.
 - The panel systemd unit runs as the unprivileged `sheed-panel` account.
