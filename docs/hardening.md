@@ -185,11 +185,34 @@ leaves the panel unready, and the deploy script restores the previous binary.
 - The panel systemd unit runs as the unprivileged `sheed-panel` account.
 - JSON/action bodies are capped at 2 MiB and concurrent actions are capped by
   `SHEED_ACTION_CONCURRENCY` (64 by default).
-- API tokens can be revoked with `account.tokens.revoke`.
+- API tokens can be revoked with `account.tokens.revoke`. New API tokens expire
+  after 90 days by default (`expires_in_days`, 0–365; 0 means no expiry), and
+  browser login sessions expire after 30 days.
 - Package subscription URLs can be rotated with
   `subscriptions.rotate_package_token`; the old URL stops working immediately.
 - Keep the node CA private key offline where possible. Node tokens and keys are
-  mode `0600`.
+  mode `0600`. The panel reads the CA key from `SHEED_NODE_CA_KEY` rather than
+  the instance directory.
+
+## Backup and monitoring
+
+- Run backups from the external `sheed-backup.timer`, not an in-process
+  scheduler. Set `SHEED_BACKUP_GPG_RECIPIENT` to encrypt dumps with a public key
+  and `SHEED_BACKUP_UPLOAD_CMD` to copy the finished file off-host.
+- `scripts/health-check.sh` checks the panel, nodes, backup age, certificate
+  expiry, and disk. Run it from the panel and alert through
+  `SHEED_HEALTH_WEBHOOK`.
+- `scripts/external-health-check.sh` is the off-box probe. Run it on an
+  independent host and point `SHEED_HEALTH_WEBHOOK` at a real paging service;
+  the local timer cannot detect a panel-host outage by itself.
+- `sheed-certbot-renew.timer` renews certificates daily and reloads nginx after
+  a successful renewal.
+
+## Dependency policy
+
+- `cargo deny check` enforces advisory, license, source, and duplicate-version
+  policy from `deny.toml`. The two ignored advisories are documented there.
+- `cargo machete` rejects unused dependencies.
 
 ## Process and log limits
 

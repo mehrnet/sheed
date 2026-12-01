@@ -1,0 +1,11 @@
+[Unit]
+Description=Probe sheed public endpoints every two minutes
+Documentation=https://github.com/mehrnet/sheed
+
+[Timer]
+OnBootSec=1m
+OnUnitActiveSec=2m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

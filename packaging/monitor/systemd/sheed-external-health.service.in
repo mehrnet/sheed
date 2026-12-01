@@ -1,0 +1,14 @@
+[Unit]
+Description=External sheed public endpoint probe
+Documentation=https://github.com/mehrnet/sheed
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=-@CONFIG@
+ExecStart=@PREFIX@/bin/sheed-external-health-check
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
