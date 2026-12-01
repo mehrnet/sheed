@@ -13,6 +13,7 @@ ExecStart=@PREFIX@/bin/sheed -C @INSTANCE@ backup --json
 Nice=10
 IOSchedulingClass=best-effort
 IOSchedulingPriority=7
+UMask=0077
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict

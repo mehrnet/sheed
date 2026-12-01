@@ -198,7 +198,14 @@ leaves the panel unready, and the deploy script restores the previous binary.
 
 - Run backups from the external `sheed-backup.timer`, not an in-process
   scheduler. Set `SHEED_BACKUP_GPG_RECIPIENT` to encrypt dumps with a public key
-  and `SHEED_BACKUP_UPLOAD_CMD` to copy the finished file off-host.
+  and `SHEED_BACKUP_UPLOAD_CMD` to copy the finished file off-host. The panel
+  reads the same `backup.env`, so manual `system.backup` actions also encrypt
+  and upload.
+- `scripts/upload-backup-offsite.sh` uploads over SFTP to a restricted
+  `internal-sftp` account. Keep the GPG private key on a different host from
+  the panel; the panel only needs the public key.
+- Run a restore drill after changing the backup path. The 2026-12-01 drill
+  restored an encrypted dump into a scratch database and verified row counts.
 - PostgreSQL archives WAL to `<instance>/wal-archive` and
   `sheed-pg-basebackup.timer` writes a weekly base backup. See
   [`pitr.md`](pitr.md); both directories must be shipped off-host.
@@ -210,6 +217,15 @@ leaves the panel unready, and the deploy script restores the previous binary.
   the local timer cannot detect a panel-host outage by itself.
 - `sheed-certbot-renew.timer` renews certificates daily and reloads nginx after
   a successful renewal.
+
+## Log and token exposure
+
+- Access logs redact `/sub/<package>/<token>` and are mode `0600`.
+- The historical access log was world-readable before redaction. It was
+  truncated and no other local copies were found. If that log was shipped to a
+  logging service, object store, or backup, rotate the affected package tokens
+  with `subscriptions.rotate_package_token`; existing subscription URLs then
+  stop working immediately, so rotation is a deliberate user-visible action.
 
 ## Dependency policy
 

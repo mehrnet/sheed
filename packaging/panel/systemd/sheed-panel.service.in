@@ -16,6 +16,7 @@ Group=sheed-panel
 ExecStart=@PREFIX@/bin/sheed -C @INSTANCE@ serve
 WorkingDirectory=@INSTANCE@
 Environment=SHEED_BACKUP_DIR=@INSTANCE@/backups
+EnvironmentFile=-@INSTANCE@/backup.env
 Restart=on-failure
 RestartSec=2
 LimitNOFILE=65536
