@@ -305,6 +305,22 @@ async fn apply_reports_conserves_and_overdraws_exactly(pool: sqlx::PgPool) {
         other => panic!("unexpected: {other:?}"),
     }
 
+    let overage = store.quota_overage(1).await.unwrap();
+    assert_eq!(overage.get(&0), Some(&(GB + 100)));
+
+    store
+        .apply_reports(
+            &[ReportUpdate {
+                subscription_id: 1,
+                bytes: 500,
+            }],
+            NOW + 3,
+        )
+        .await
+        .unwrap();
+    let overage = store.quota_overage(1).await.unwrap();
+    assert_eq!(overage.get(&0), Some(&(GB + 600)));
+
     let loaded = store.load_subscription(1).await.unwrap().unwrap();
     assert_eq!(loaded.subscription.estimated_remaining_bytes(), 0);
 }

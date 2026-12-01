@@ -136,10 +136,15 @@ export function ConfirmDialog(props: {
 
 export function bytes(value: number): string {
   if (value === 0) return "0 B";
+  const negative = value < 0;
+  const magnitude = Math.abs(value);
   const units = ["B", "KiB", "MiB", "GiB", "TiB"];
-  const exponent = Math.min(Math.floor(Math.log(value) / Math.log(1024)), units.length - 1);
-  const amount = value / 1024 ** exponent;
-  return `${amount >= 100 ? amount.toFixed(0) : amount.toFixed(1)} ${units[exponent]}`;
+  const exponent = Math.min(
+    Math.floor(Math.log(magnitude) / Math.log(1024)),
+    units.length - 1,
+  );
+  const amount = magnitude / 1024 ** exponent;
+  return `${negative ? "-" : ""}${amount >= 100 ? amount.toFixed(0) : amount.toFixed(1)} ${units[exponent]}`;
 }
 
 export function centi(value: number): string {

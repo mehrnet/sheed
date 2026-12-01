@@ -24,7 +24,7 @@ and connection routing.
 
 ## 2. Snapshot format
 
-`sheed-billing::snapshot::SubscriptionSnapshot` (schema version **1**) is a
+`sheed-billing::snapshot::SubscriptionSnapshot` (schema version **2**) is a
 postcard-serialized blob containing:
 
 * subscription id, balance, `last_event_at`, active device count;
@@ -50,7 +50,11 @@ stored outside the billing snapshot:
 * subscription routes (`subscription_inbounds`, `subscription_outbounds`,
   `subscription_routes`);
 * a stable per-subscription `fwmark` in `subscriptions` for kernel policy
-  routing.
+  routing;
+* `subscription_quota_overage` bytes consumed after a quota exhausted, keyed by
+  subscription and quota. This stays outside the postcard snapshot so existing
+  states remain readable; the UI derives `net_remaining_bytes = remaining -
+  overage`.
 
 ---
 

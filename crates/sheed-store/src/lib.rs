@@ -27,6 +27,7 @@ use sqlx::postgres::{PgListener, PgPool, PgPoolOptions, PgRow, Postgres};
 use sqlx::{Row, Transaction};
 
 mod metrics;
+mod overage;
 mod tokens;
 mod totp;
 pub use metrics::MetricRollupRow;
@@ -5243,6 +5244,7 @@ impl PgStore {
             };
             let effective = now.max(item.subscription.last_event_at());
             let charge = item.subscription.advance(effective, update.bytes)?;
+            crate::overage::record(&mut tx, item, &charge, now).await?;
             item.control_version = item.control_version.saturating_add(1);
             item.next_event_at = next_event_at(&item.subscription)?;
             upsert_subscription(&mut tx, item, now_i64(effective)?, true).await?;
