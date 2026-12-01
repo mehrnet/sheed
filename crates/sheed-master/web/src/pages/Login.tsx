@@ -1,5 +1,5 @@
 import { createSignal, Show } from "solid-js";
-import { errorMessage, login } from "../api";
+import { ApiError, errorMessage, login } from "../api";
 import { Icon } from "../components/Icon";
 import { BrandMark } from "../components/BrandMark";
 import { t } from "../i18n";
@@ -7,6 +7,8 @@ import { t } from "../i18n";
 export function Login(props: { onAuthenticated: () => Promise<void> }) {
   const [username, setUsername] = createSignal("");
   const [password, setPassword] = createSignal("");
+  const [totpCode, setTotpCode] = createSignal("");
+  const [needsTotp, setNeedsTotp] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [loading, setLoading] = createSignal(false);
 
@@ -15,10 +17,15 @@ export function Login(props: { onAuthenticated: () => Promise<void> }) {
     setLoading(true);
     setError(null);
     try {
-      await login(username(), password());
+      await login(username(), password(), needsTotp() ? totpCode() : undefined);
       await props.onAuthenticated();
     } catch (cause) {
-      setError(errorMessage(cause));
+      if (cause instanceof ApiError && cause.code === "totp_required") {
+        setNeedsTotp(true);
+        setError(null);
+      } else {
+        setError(errorMessage(cause));
+      }
     } finally {
       setLoading(false);
     }
@@ -62,12 +69,32 @@ export function Login(props: { onAuthenticated: () => Promise<void> }) {
               onInput={(event) => setPassword(event.currentTarget.value)}
             />
           </div>
+          <Show when={needsTotp()}>
+            <div class="field">
+              <label for="login-totp">{t("auth.totp")}</label>
+              <input
+                id="login-totp"
+                type="text"
+                inputmode="numeric"
+                autocomplete="one-time-code"
+                maxlength="6"
+                placeholder="123456"
+                value={totpCode()}
+                onInput={(event) => setTotpCode(event.currentTarget.value)}
+              />
+              <p class="muted small">{t("auth.totpHint")}</p>
+            </div>
+          </Show>
           <Show when={error()}>
             <div class="inline-error" role="alert">
               <Icon name="alert" size={16} /> {error()}
             </div>
           </Show>
-          <button class="primary wide" type="submit" disabled={loading() || !username() || !password()}>
+          <button
+            class="primary wide"
+            type="submit"
+            disabled={loading() || !username() || !password() || (needsTotp() && totpCode().length !== 6)}
+          >
             <Show when={loading()} fallback={<>{t("auth.signIn")} <Icon name="arrow-right" class="directional" size={16} /></>}>
               <span class="spinner" /> {t("auth.signingIn")}
             </Show>

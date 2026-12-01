@@ -19,6 +19,8 @@ use sheed_store::{
 
 use crate::api::{ApiState, redacted_value};
 
+mod account;
+mod mfa;
 mod tokens;
 
 #[derive(Debug, Clone)]
@@ -1723,71 +1725,6 @@ fn routing_specs() -> Vec<ActionSpec> {
     ]
 }
 
-fn account_specs() -> Vec<ActionSpec> {
-    vec![
-        ActionSpec::new(
-            "access.token.create",
-            "Create API token",
-            "Create a bearer token for the CLI or automation. It is shown once.",
-            "account",
-            vec!["auth.write".into()],
-            vec![
-                Field::new("name", "Token name", FieldKind::String).default_value("cli"),
-                Field::new(
-                    "expires_in_days",
-                    "Expires in days (0 = never)",
-                    FieldKind::Integer,
-                )
-                .default_value("90"),
-            ],
-        )
-        .confirm(
-            Confirm::new(
-                "Create an API token?",
-                "The raw token is displayed once. Store it securely.",
-            )
-            .confirm_label("Create token"),
-        )
-        .danger(DangerLevel::Warning),
-        ActionSpec::new(
-            "account.password.change",
-            "Change password",
-            "Update the password for the signed-in panel account.",
-            "account",
-            vec![],
-            vec![
-                Field::new("current_password", "Current password", FieldKind::Secret).required(),
-                Field::new("new_password", "New password", FieldKind::Secret).required(),
-            ],
-        )
-        .result("Password updated."),
-        ActionSpec::new(
-            "account.settings.get",
-            "Read account settings",
-            "Read the signed-in panel account's password change time and API tokens.",
-            "account",
-            vec![],
-            vec![],
-        )
-        .safe()
-        .result("Password change time and API tokens."),
-        ActionSpec::new(
-            "account.tokens.revoke",
-            "Revoke API tokens",
-            "Revoke one or more API tokens belonging to the signed-in panel account.",
-            "account",
-            vec!["auth.write".into()],
-            vec![
-                Field::new("token_ids", "API tokens", FieldKind::Json)
-                    .required()
-                    .description("JSON array of API token ids."),
-            ],
-        )
-        .danger(DangerLevel::Warning)
-        .result("Number of tokens revoked."),
-    ]
-}
-
 pub fn specs() -> Vec<ActionSpec> {
     let mut specs = Vec::new();
     specs.extend(overview_specs());
@@ -1802,7 +1739,7 @@ pub fn specs() -> Vec<ActionSpec> {
     specs.extend(user_templates_specs());
     specs.extend(inbounds_specs());
     specs.extend(routing_specs());
-    specs.extend(account_specs());
+    specs.extend(account::specs());
     for spec in &mut specs {
         spec.previewable = matches!(
             spec.id.as_str(),
@@ -2023,6 +1960,9 @@ pub async fn execute(
         "inbounds.delete" => delete_inbound(state, input).await,
         "routing.graph" => routing_graph(state, now).await,
         "access.token.create" => tokens::create(state, principal, input, now).await,
+        "account.mfa.enroll" => mfa::enroll(state, principal, input, now).await,
+        "account.mfa.enable" => mfa::enable(state, principal, input, now).await,
+        "account.mfa.disable" => mfa::disable(state, principal, input, now).await,
         "account.password.change" => change_password(state, principal, input, now).await,
         "account.settings.get" => account_settings(state, principal).await,
         "account.tokens.revoke" => revoke_tokens(state, principal, input).await,
@@ -6523,8 +6463,15 @@ async fn account_settings(state: &ApiState, principal: &Principal) -> Result<Val
         .list_api_tokens(principal.user_id)
         .await
         .map_err(store_error)?;
+    let mfa_enabled = state
+        .store
+        .totp_state(principal.user_id)
+        .await
+        .map_err(store_error)?
+        .is_some_and(|state| state.enabled);
     Ok(json!({
         "password_changed_at": password_changed_at,
+        "mfa_enabled": mfa_enabled,
         "tokens": tokens
             .iter()
             .map(|token| json!({

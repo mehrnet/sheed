@@ -29,6 +29,7 @@ pub mod rollups;
 pub mod server;
 pub mod sinks;
 pub mod telemetry;
+pub mod totp;
 
 use std::collections::{BTreeMap, BTreeSet};
 

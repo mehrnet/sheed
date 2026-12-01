@@ -28,7 +28,9 @@ use sqlx::{Row, Transaction};
 
 mod metrics;
 mod tokens;
+mod totp;
 pub use metrics::MetricRollupRow;
+pub use totp::TotpState;
 
 pub const SUBSCRIPTION_CHANNEL: &str = "sheed_subscription";
 pub const ASSIGNMENTS_CHANNEL: &str = "sheed_assignments";

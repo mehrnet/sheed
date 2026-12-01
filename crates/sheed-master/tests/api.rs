@@ -1,82 +1,27 @@
 //! Action-manifest API tests.
 
+mod common;
+
+use common::*;
+
 use axum::body::Body;
-use axum::http::{Request, StatusCode, header};
+use axum::http::{StatusCode, header};
 use base64::Engine;
 use http_body_util::BodyExt;
-use muv::MasterKey;
 use serde_json::{Value, json};
 use sheed_api::Manifest;
 use sheed_master::api::router;
 use sheed_master::ratelimit::LoginLimiter;
-use sheed_master::{ApiState, server::LifecycleState};
 use sheed_store::{JournalAppend, NotificationInput, PgStore};
 use std::time::Duration;
-use tokio::sync::watch;
 use tower::ServiceExt;
 
 const NODE_ID: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
 const SECOND_NODE_ID: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAX";
 const MISSING_NODE_ID: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
-const PASSWORD: &str = "correct horse battery staple";
-
-fn key() -> MasterKey {
-    MasterKey::from_bytes(core::array::from_fn(|i| (i as u8).wrapping_mul(31)))
-}
-
-fn state(pool: sqlx::PgPool) -> ApiState {
-    let (_tx, rx) = watch::channel(LifecycleState::Serving);
-    // Keep generated material (for example the OpenVPN CA) out of the repo.
-    let certs = std::env::temp_dir().join(format!("sheed-api-certs-{}", sheed_id::new()));
-    ApiState::new(PgStore::from_pool(pool), key(), rx, None).with_certs_dir(certs)
-}
-
-async fn body(response: axum::response::Response) -> Value {
-    let bytes = response.into_body().collect().await.unwrap().to_bytes();
-    serde_json::from_slice(&bytes)
-        .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).to_string()))
-}
-
 async fn body_text(response: axum::response::Response) -> String {
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
     String::from_utf8_lossy(&bytes).into_owned()
-}
-
-fn request(method: &str, path: &str) -> axum::http::request::Builder {
-    Request::builder().method(method).uri(path)
-}
-
-async fn seed_owner(pool: &sqlx::PgPool) -> String {
-    let store = PgStore::from_pool(pool.clone());
-    let owner = store
-        .create_owner("root", PASSWORD, 1_800_000_000)
-        .await
-        .unwrap();
-    store
-        .create_api_token(owner.user_id, "test", 1_800_000_000, None)
-        .await
-        .unwrap()
-}
-
-async fn action(
-    app: &axum::Router,
-    token: &str,
-    action_id: &str,
-    input: Value,
-) -> (StatusCode, Value) {
-    let response = app
-        .clone()
-        .oneshot(
-            request("POST", &format!("/api/v1/actions/{action_id}"))
-                .header(header::CONTENT_TYPE, "application/json")
-                .header(header::AUTHORIZATION, format!("Bearer {token}"))
-                .body(Body::from(input.to_string()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    let status = response.status();
-    (status, body(response).await)
 }
 
 async fn preview(
