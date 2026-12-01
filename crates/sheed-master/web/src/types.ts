@@ -222,8 +222,8 @@ export interface SubscriptionSummary {
   balance_centi: number;
   active_quota_id: number | null;
   remaining_bytes: number;
-  overage_bytes?: number;
-  net_remaining_bytes?: number;
+  overage_bytes: number;
+  net_remaining_bytes: number;
   packages: number;
   quotas: number;
   last_event_at: number;
@@ -247,6 +247,8 @@ export interface SubscriptionChannel {
   quotas: number;
   active_quota_id: number | null;
   remaining_bytes: number;
+  overage_bytes: number;
+  net_remaining_bytes: number;
   package_list: SubscriptionPackageRef[];
 }
 

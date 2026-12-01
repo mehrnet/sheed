@@ -478,6 +478,8 @@ pub struct SubscriptionSummary {
     pub balance_centi: u64,
     pub active_quota_id: Option<u64>,
     pub remaining_bytes: u64,
+    pub overage_bytes: u64,
+    pub net_remaining_bytes: i64,
     pub packages: usize,
     pub quotas: usize,
     pub last_event_at: u64,
@@ -2568,7 +2570,10 @@ impl PgStore {
             "SELECT id, user_id, name, control_version, state, next_event_at,
                     (SELECT COUNT(*) FROM packages p
                      WHERE p.subscription_id = subscriptions.id
-                       AND p.revoked = FALSE) AS package_count
+                       AND p.revoked = FALSE) AS package_count,
+                    COALESCE((SELECT SUM(bytes) FROM subscription_quota_overage o
+                              WHERE o.subscription_id = subscriptions.id), 0)::bigint
+                        AS overage_bytes
              FROM subscriptions
              WHERE ($1::text IS NULL OR id::text ILIKE $1 ESCAPE '\\' OR name ILIKE $1 ESCAPE '\\')
                AND ($2::bigint IS NULL OR id > $2)
@@ -2587,6 +2592,8 @@ impl PgStore {
                 let item = decode_subscription(row)?;
                 let name: Option<String> = row.try_get("name")?;
                 let user_id: i64 = row.try_get("user_id")?;
+                let remaining_bytes = item.subscription.estimated_remaining_bytes();
+                let overage_bytes = u64_from_i64(row.try_get("overage_bytes")?)?;
                 Ok(SubscriptionSummary {
                     id: item.id,
                     user_id: u64_from_i64(user_id)?,
@@ -2594,7 +2601,11 @@ impl PgStore {
                     control_version: item.control_version,
                     balance_centi: item.subscription.balance_centi(),
                     active_quota_id: item.subscription.active().map(|quota| quota.id()),
-                    remaining_bytes: item.subscription.estimated_remaining_bytes(),
+                    remaining_bytes,
+                    overage_bytes,
+                    net_remaining_bytes: i64::try_from(remaining_bytes)
+                        .unwrap_or(i64::MAX)
+                        .saturating_sub(i64::try_from(overage_bytes).unwrap_or(i64::MAX)),
                     packages: usize::try_from(row.try_get::<i64, _>("package_count")?)
                         .unwrap_or(usize::MAX),
                     quotas: item.subscription.quotas().len(),
@@ -2749,6 +2760,13 @@ impl PgStore {
                 continue;
             };
             let name = self.subscription_name(id).await?;
+            let remaining_bytes = item.subscription.estimated_remaining_bytes();
+            let overage_bytes = self
+                .quota_overage(id)
+                .await?
+                .values()
+                .copied()
+                .fold(0u64, u64::saturating_add);
             summaries.push(SubscriptionSummary {
                 id,
                 user_id,
@@ -2756,7 +2774,11 @@ impl PgStore {
                 control_version: item.control_version,
                 balance_centi: item.subscription.balance_centi(),
                 active_quota_id: item.subscription.active().map(|quota| quota.id()),
-                remaining_bytes: item.subscription.estimated_remaining_bytes(),
+                remaining_bytes,
+                overage_bytes,
+                net_remaining_bytes: i64::try_from(remaining_bytes)
+                    .unwrap_or(i64::MAX)
+                    .saturating_sub(i64::try_from(overage_bytes).unwrap_or(i64::MAX)),
                 packages: usize::try_from(self.count_packages(id).await?).unwrap_or(usize::MAX),
                 quotas: item.subscription.quotas().len(),
                 last_event_at: item.subscription.last_event_at(),
