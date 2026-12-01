@@ -261,8 +261,9 @@ function Convergence(props: { node: LiveNode }) {
 function Sparkline(props: { points: LivePoint[] }) {
   const path = createMemo(() => {
     const recent = props.points.slice(-60);
-    if (recent.length < 2) return "";
+    if (recent.length < 2) return "M0,15 L100,15";
     const max = Math.max(1, ...recent.map((point) => point.rx_bps + point.tx_bps));
+    if (max <= 1) return "M0,15 L100,15";
     return recent
       .map((point, index) => {
         const x = (index / (recent.length - 1)) * 100;
