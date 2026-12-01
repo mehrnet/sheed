@@ -151,6 +151,27 @@ async fn evaluate(
         }
     }
 
+    match store
+        .journal_failures_since("backup", now.saturating_sub(86_400))
+        .await
+    {
+        Ok(count) if count > 0 => {
+            fire(
+                store,
+                events,
+                now,
+                "backup_failed",
+                "error",
+                "Database backups failed recently",
+                count,
+                serde_json::json!({ "window_seconds": 86_400, "count": count }),
+            )
+            .await;
+        }
+        Ok(_) => resolve(store, "backup_failed").await,
+        Err(_) => {}
+    }
+
     evaluate_node_health(store, events, live, now).await;
     if check_certs {
         evaluate_certificates(store, events, certs_dir, now).await;

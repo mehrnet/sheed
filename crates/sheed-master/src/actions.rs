@@ -6269,7 +6269,7 @@ async fn enroll_node(
     let node_id = sheed_id::new();
     let token = format!("{}{}", sheed_id::new(), sheed_id::new());
     let ca_path = state.certs_dir.join("ca.crt");
-    let key_path = state.certs_dir.join("ca.key");
+    let key_path = crate::node_ca_key_path(&state.certs_dir);
     let ca_pem = std::fs::read_to_string(&ca_path).map_err(|error| {
         ActionError::unavailable(format!("reading {}: {error}", ca_path.display()))
     })?;

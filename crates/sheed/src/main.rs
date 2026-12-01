@@ -145,6 +145,14 @@ enum Command {
         dns_names: Vec<String>,
     },
 
+    /// Create a database backup outside the panel process.
+    Backup {
+        #[arg(long)]
+        label: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+
     /// Create the owner account directly in the instance database (CLI only).
     Setup {
         #[arg(long)]
@@ -295,6 +303,31 @@ async fn run() -> Result<()> {
                 },
             )
             .await?;
+        }
+        Command::Backup { label, json } => {
+            let instance = instance.require_config()?;
+            let database_url = instance.database_url()?;
+            let store = PgStore::connect(&database_url)
+                .await
+                .context("connecting to the instance database")?;
+            let report = sheed_master::backup::run(
+                &store,
+                &sheed_master::backup::backup_directory(),
+                label,
+                now_secs(),
+            )
+            .await?;
+            let value = json!({
+                "path": report.path.display().to_string(),
+                "size_bytes": report.size_bytes,
+                "label": report.label,
+            });
+            if json {
+                println!("{}", serde_json::to_string_pretty(&value)?);
+            } else {
+                println!("backup: {}", report.path.display());
+                println!("size:   {} bytes", report.size_bytes);
+            }
         }
         Command::Service { command } => {
             let instance = instance.require_config()?;
@@ -459,6 +492,7 @@ fn issue_node_cert(
         .unwrap_or_else(|| instance.certs_dir().join("ca.crt"));
     let key_path = ca_key
         .map(|path| config::resolve(&instance.root, &path.to_string_lossy()))
+        .or_else(|| std::env::var_os("SHEED_NODE_CA_KEY").map(std::path::PathBuf::from))
         .unwrap_or_else(|| instance.certs_dir().join("ca.key"));
     let ca_pem = std::fs::read_to_string(&ca_path)
         .with_context(|| format!("reading {}", ca_path.display()))?;

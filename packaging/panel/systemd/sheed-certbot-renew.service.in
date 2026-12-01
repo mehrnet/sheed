@@ -1,0 +1,8 @@
+[Unit]
+Description=Renew sheed TLS certificates
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/certbot renew --quiet --deploy-hook "systemctl reload sheed-nginx"

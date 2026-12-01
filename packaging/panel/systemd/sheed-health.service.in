@@ -1,0 +1,15 @@
+[Unit]
+Description=sheed deployment health check
+Documentation=https://github.com/mehrnet/sheed
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=-@INSTANCE@/health.env
+ExecStart=@PREFIX@/bin/sheed-health-check
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=@INSTANCE@

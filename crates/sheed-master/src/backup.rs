@@ -129,30 +129,94 @@ pub async fn run(
         bail!("backup verification failed: {detail}");
     }
 
-    let size_bytes = tokio::fs::metadata(&path)
+    let mut final_path = path;
+    if let Ok(recipient) = std::env::var("SHEED_BACKUP_GPG_RECIPIENT")
+        && !recipient.trim().is_empty()
+    {
+        let encrypted = final_path.with_extension("dump.gpg");
+        let output = tokio::process::Command::new("gpg")
+            .args([
+                "--batch",
+                "--yes",
+                "--trust-model",
+                "always",
+                "--recipient",
+                recipient.trim(),
+                "--output",
+            ])
+            .arg(&encrypted)
+            .arg("--encrypt")
+            .arg(&final_path)
+            .output()
+            .await
+            .context("running gpg for backup encryption")?;
+        if !output.status.success() {
+            let detail = String::from_utf8_lossy(&output.stderr)
+                .chars()
+                .take(512)
+                .collect::<String>();
+            bail!("gpg backup encryption failed: {detail}");
+        }
+        let _ = tokio::fs::remove_file(&final_path).await;
+        final_path = encrypted;
+    }
+
+    let size_bytes = tokio::fs::metadata(&final_path)
         .await
         .map(|metadata| metadata.len())
         .unwrap_or(0);
+    let file_name = final_path
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or(&filename)
+        .to_owned();
     let mut entry = JournalAppend::new("backup", "info", "Backup completed", now);
-    entry.source_id = Some(filename);
+    entry.source_id = Some(file_name);
     entry.status = Some("success".into());
     entry.context = Some(serde_json::json!({
-        "path": path.display().to_string(),
+        "path": final_path.display().to_string(),
         "size_bytes": size_bytes,
         "label": label,
     }));
     let _ = store.append_journal(entry).await;
 
+    if let Ok(command) = std::env::var("SHEED_BACKUP_UPLOAD_CMD")
+        && !command.trim().is_empty()
+    {
+        let output = tokio::process::Command::new("sh")
+            .arg("-c")
+            .arg(command)
+            .env("SHEED_BACKUP_FILE", &final_path)
+            .output()
+            .await
+            .context("running backup upload command")?;
+        if !output.status.success() {
+            let detail = String::from_utf8_lossy(&output.stderr)
+                .chars()
+                .take(512)
+                .collect::<String>();
+            let mut failure = JournalAppend::new("backup", "error", "Backup upload failed", now);
+            failure.status = Some("failure".into());
+            failure.error_code = Some("backup_upload_failed".into());
+            failure.context = Some(serde_json::json!({
+                "path": final_path.display().to_string(),
+                "detail": detail,
+            }));
+            let _ = store.append_journal(failure).await;
+            bail!("backup upload failed: {detail}");
+        }
+    }
+
     let retention_days = std::env::var("SHEED_BACKUP_RETENTION_DAYS")
         .ok()
         .and_then(|value| value.parse::<u64>().ok())
         .unwrap_or(7);
-    if let Err(error) = prune_old_backups(directory, retention_days, now, &path) {
+    if let Err(error) = prune_old_backups(directory, retention_days, now, &final_path) {
         eprintln!("pruning old backups: {error:#}");
     }
 
     Ok(BackupReport {
-        path,
+        path: final_path,
         size_bytes,
         label,
     })
@@ -180,9 +244,11 @@ fn prune_old_backups(
         let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
             continue;
         };
-        let Some(timestamp) = name
-            .strip_prefix("sheed-")
-            .and_then(|value| value.strip_suffix(".dump"))
+        let stem = name
+            .strip_suffix(".dump.gpg")
+            .or_else(|| name.strip_suffix(".dump"));
+        let Some(timestamp) = stem
+            .and_then(|value| value.strip_prefix("sheed-"))
             .and_then(|value| value.parse::<u64>().ok())
         else {
             continue;
@@ -219,10 +285,13 @@ mod tests {
         std::fs::write(&old, b"old").unwrap();
         let unrelated = dir.path().join("notes.txt");
         std::fs::write(&unrelated, b"keep").unwrap();
+        let old_encrypted = dir.path().join("sheed-101.dump.gpg");
+        std::fs::write(&old_encrypted, b"old encrypted").unwrap();
         let removed = prune_old_backups(dir.path(), 1, now, &keep).unwrap();
-        assert_eq!(removed, 1);
+        assert_eq!(removed, 2);
         assert!(keep.exists());
         assert!(!old.exists());
+        assert!(!old_encrypted.exists());
         assert!(unrelated.exists());
     }
 }

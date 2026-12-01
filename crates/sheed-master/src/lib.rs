@@ -1527,6 +1527,14 @@ pub enum ServiceError {
     Corrupt(&'static str),
 }
 
+/// Resolve the node CA signing key, allowing a secret kept outside the
+/// world-readable instance directory.
+pub fn node_ca_key_path(certs_dir: &std::path::Path) -> std::path::PathBuf {
+    std::env::var_os("SHEED_NODE_CA_KEY")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| certs_dir.join("ca.key"))
+}
+
 fn unix_now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

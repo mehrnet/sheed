@@ -35,6 +35,18 @@ if [ ! -f "$BACKUP" ]; then
   echo "backup not found: $BACKUP" >&2
   exit 2
 fi
+DECRYPTED=""
+if [ "${BACKUP%.gpg}" != "$BACKUP" ]; then
+  command -v gpg >/dev/null 2>&1 || {
+    echo "gpg is required to restore an encrypted backup" >&2
+    exit 2
+  }
+  DECRYPTED="$(mktemp "${TMPDIR:-/tmp}/sheed-restore.XXXXXX.dump")"
+  trap 'rm -f "$DECRYPTED"' EXIT
+  echo "==> decrypting backup"
+  gpg --batch --yes --output "$DECRYPTED" --decrypt "$BACKUP"
+  BACKUP="$DECRYPTED"
+fi
 if [ "$CONFIRM" -ne 1 ]; then
   echo "refusing to restore without --yes; this will drop existing objects in the target database" >&2
   exit 2

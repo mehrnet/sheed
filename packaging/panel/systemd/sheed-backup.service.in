@@ -1,0 +1,20 @@
+[Unit]
+Description=sheed database backup
+Documentation=https://github.com/mehrnet/sheed
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=sheed-panel
+Group=sheed-panel
+EnvironmentFile=-@INSTANCE@/backup.env
+ExecStart=@PREFIX@/bin/sheed -C @INSTANCE@ backup --json
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=@INSTANCE@
