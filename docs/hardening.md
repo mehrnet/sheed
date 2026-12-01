@@ -188,6 +188,13 @@ leaves the panel unready, and the deploy script restores the previous binary.
 - API tokens can be revoked with `account.tokens.revoke`. New API tokens expire
   after 90 days by default (`expires_in_days`, 0–365; 0 means no expiry), and
   browser login sessions expire after 30 days.
+- Owners can enroll TOTP with `account.mfa.enroll`, confirm it with
+  `account.mfa.enable`, and turn it off with `account.mfa.disable`. Once enabled,
+  password logins require a six-digit code; replayed steps are rejected. Keep a
+  recovery session or API token before enrolling, and do not enable MFA until
+  the authenticator has imported the secret.
+- The login limiter is still per process. Multiple panel processes need a shared
+  limiter (for example Redis or the database) before horizontal scaling.
 - Package subscription URLs can be rotated with
   `subscriptions.rotate_package_token`; the old URL stops working immediately.
 - Keep the node CA private key offline where possible. Node tokens and keys are

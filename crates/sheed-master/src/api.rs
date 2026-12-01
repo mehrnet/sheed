@@ -37,6 +37,8 @@ use crate::ratelimit::LoginLimiter;
 use crate::server::{LifecycleState, ServerHandle};
 use crate::{MasterKey, ServerError};
 
+mod login;
+
 const INDEX_HTML: &str = include_str!("../web/dist/index.html");
 const APP_JS: &str = include_str!("../web/dist/app.js");
 const STYLE_CSS: &str = include_str!("../web/dist/style.css");
@@ -292,7 +294,7 @@ pub fn router(state: ApiState) -> Router {
         .route("/favicon.svg", get(favicon))
         .route("/fonts/{name}", get(font))
         .route("/api/v1/setup", get(setup_status))
-        .route("/api/v1/auth/login", post(login))
+        .route("/api/v1/auth/login", post(login::login))
         .route("/api/v1/me", get(me))
         .route("/api/v1/manifest", get(manifest))
         .route("/api/v1/actions/{id}", post(run_action))
@@ -520,6 +522,7 @@ struct SetupStatus {
 struct Credentials {
     username: String,
     password: String,
+    totp_code: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -531,110 +534,6 @@ struct AuthResponse {
 async fn setup_status(State(state): State<ApiState>) -> Result<Json<SetupStatus>, ApiFailure> {
     let needs_setup = !state.store.owner_exists().await.map_err(store_failure)?;
     Ok(Json(SetupStatus { needs_setup }))
-}
-
-async fn login(
-    State(state): State<ApiState>,
-    Extension(meta): Extension<RequestMeta>,
-    Json(body): Json<Credentials>,
-) -> Result<Json<AuthResponse>, ApiFailure> {
-    let username = body.username.trim().to_owned();
-    let limiter_keys = vec![
-        format!("ip:{}", meta.actor_ip.as_deref().unwrap_or("unknown")),
-        format!("user:{}", username.to_ascii_lowercase()),
-    ];
-    let retry_after = state
-        .login_limiter
-        .lock()
-        .map_err(|_| ApiFailure::internal("login limiter is unavailable"))?
-        .check(&limiter_keys);
-    if let Some(retry_after) = retry_after {
-        Metrics::inc(&state.metrics.auth_failures);
-        journal_security(
-            &state,
-            Some(&username),
-            "Login rate limited",
-            "failure",
-            Some("rate_limited"),
-            Some("password"),
-            &meta,
-            json!({ "retry_after_seconds": retry_after.as_secs() }),
-        )
-        .await;
-        return Err(ApiFailure::too_many_requests(format!(
-            "too many login attempts; retry after {} seconds",
-            retry_after.as_secs().max(1)
-        )));
-    }
-    if let Err(error) = validate_credentials(&body) {
-        if let Ok(mut limiter) = state.login_limiter.lock() {
-            limiter.record_failure(&limiter_keys);
-        }
-        journal_security(
-            &state,
-            Some(&username),
-            "Login rejected",
-            "failure",
-            Some(error.code.as_str()),
-            Some("password"),
-            &meta,
-            json!({ "reason": error.message }),
-        )
-        .await;
-        return Err(error);
-    }
-    let owner = match state
-        .store
-        .verify_login(&username, &body.password)
-        .await
-        .map_err(store_failure)?
-    {
-        Some(owner) => owner,
-        None => {
-            if let Ok(mut limiter) = state.login_limiter.lock() {
-                limiter.record_failure(&limiter_keys);
-            }
-            Metrics::inc(&state.metrics.auth_failures);
-            tracing::warn!(user = %username, request_id = %meta.request_id, "login failed");
-            journal_security(
-                &state,
-                Some(&username),
-                "Login failed",
-                "failure",
-                Some("unauthorized"),
-                Some("password"),
-                &meta,
-                json!({ "reason": "invalid credentials" }),
-            )
-            .await;
-            return Err(ApiFailure::unauthorized());
-        }
-    };
-    let token = state
-        .store
-        .create_panel_session(owner.user_id, "login", now_secs())
-        .await
-        .map_err(store_failure)?;
-    if let Ok(mut limiter) = state.login_limiter.lock() {
-        limiter.record_success(&limiter_keys);
-    }
-    Metrics::inc(&state.metrics.logins);
-    tracing::info!(user = %owner.username, request_id = %meta.request_id, "login succeeded");
-    journal_security(
-        &state,
-        Some(&owner.username),
-        "Login succeeded",
-        "success",
-        None,
-        Some("password"),
-        &meta,
-        json!({ "user_id": owner.user_id, "role": owner.role }),
-    )
-    .await;
-    Ok(Json(AuthResponse {
-        token,
-        principal: to_principal(owner),
-    }))
 }
 
 async fn me(
@@ -2597,6 +2496,10 @@ impl ApiFailure {
             "unauthorized",
             "missing or invalid bearer token",
         )
+    }
+
+    fn unauthorized_with_code(code: &'static str, message: impl Into<String>) -> Self {
+        Self::new(StatusCode::UNAUTHORIZED, code, message)
     }
 
     fn forbidden(message: impl Into<String>) -> Self {

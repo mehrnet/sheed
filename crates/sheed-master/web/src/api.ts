@@ -80,13 +80,14 @@ export async function setupStatus(): Promise<{ needs_setup: boolean }> {
 export async function login(
   username: string,
   password: string,
+  totpCode?: string,
 ): Promise<{ token: string; principal: { username: string; role: string } }> {
   const response = await request<{
     token: string;
     principal: { username: string; role: string };
   }>("/api/v1/auth/login", {
     method: "POST",
-    body: JSON.stringify({ username, password }),
+    body: JSON.stringify({ username, password, totp_code: totpCode || null }),
   }, false);
   setToken(response.token);
   return response;
