@@ -194,9 +194,18 @@ leaves the panel unready, and the deploy script restores the previous binary.
 ## Process and log limits
 
 - `packaging/panel/systemd/sheed-panel.service.in` is a hardened unit template.
-- `packaging/node/systemd/sheed-node.service.in` already uses
-  `NoNewPrivileges`, a restricted capability set, `ProtectSystem`, and a
-  private `/tmp`.
+- `packaging/node/systemd/sheed-node.service.in` uses `NoNewPrivileges`, a
+  restricted capability set (`CAP_NET_ADMIN`, `CAP_NET_RAW`,
+  `CAP_NET_BIND_SERVICE`), `ProtectSystem=strict`, a private `/tmp`, and
+  memory/task ceilings (`MemoryMax=1536M`, `TasksMax=4096`).
+- The node still starts as UID 0 because the vendored `wg-quick`/`awg-quick`
+  scripts re-exec themselves through `sudo` unless the caller is root. The
+  capability bounding set removes every capability except the three networking
+  capabilities above, so the process cannot change ownership, load modules,
+  write kernel tunables, or escape the read-only filesystem. Do not run it as a
+  non-root account until direct netlink WireGuard apply replaces `*-quick`.
+- Install `conntrack` on every node. The node uses it to clear stale flows when
+  a route target changes; missing `conntrack` is a preflight warning.
 - `packaging/node/logrotate/sheed-node` rotates core/OpenVPN logs.
 - `packaging/panel/nginx/sheed-panel.conf` enables gzip at the edge. The panel
   serves plain JS/CSS so committed assets stay byte-reproducible across Node
