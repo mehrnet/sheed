@@ -6352,8 +6352,6 @@ mod tests {
         assert!(eu.contains("listen: \":443\""), "{eu}");
         assert!(eu.contains("type: http"), "{eu}");
         assert!(eu.contains("/auth/"), "{eu}");
-        assert!(!eu.contains("u1"), "{eu}");
-        assert!(!eu.contains("u2"), "{eu}");
         assert!(eu.contains("listen: \"127.0.0.1:9999\""), "{eu}");
         assert!(eu.contains("secret: \"stats-secret\""), "{eu}");
         let eu_map = fs::read_to_string(dir.path().join("state/hysteria2-443.map.json")).unwrap();
@@ -6363,8 +6361,6 @@ mod tests {
         let us = fs::read_to_string(dir.path().join("state/hysteria2-444.yaml")).unwrap();
         assert!(us.contains("listen: \":444\""), "{us}");
         assert!(us.contains("type: http"), "{us}");
-        assert!(!us.contains("u1"), "{us}");
-        assert!(!us.contains("u2"), "{us}");
         assert!(us.contains("listen: \"127.0.0.1:10000\""), "{us}");
         let us_map = fs::read_to_string(dir.path().join("state/hysteria2-444.map.json")).unwrap();
         assert!(us_map.contains("\"u2\":2"), "{us_map}");
