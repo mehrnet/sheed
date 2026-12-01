@@ -446,8 +446,9 @@ async fn setup_owner(
             StoreError::Conflict(_) => anyhow::anyhow!("owner account already exists"),
             other => other.into(),
         })?;
+    let now = now_secs();
     let token = store
-        .create_api_token(owner.user_id, "cli", now_secs())
+        .create_api_token(owner.user_id, "cli", now, Some(now + 90 * 24 * 3600))
         .await?;
 
     let token_path = save_token.unwrap_or_else(|| instance.token_path());

@@ -447,6 +447,12 @@ function TokenDeleteModal(props: {
                               when: relative(token.last_used_at),
                             })
                           : t("settings.tokenNeverUsed")}
+                        <Show when={token.expires_at}>
+                          <span class="dot-sep">·</span>
+                          {t("settings.tokenExpires", {
+                            when: relative(token.expires_at!),
+                          })}
+                        </Show>
                       </span>
                     </span>
                   </label>

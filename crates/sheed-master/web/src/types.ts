@@ -10,6 +10,7 @@ export interface ApiTokenSummary {
   name: string;
   created_at: number;
   last_used_at: number | null;
+  expires_at: number | null;
   revoked: boolean;
 }
 

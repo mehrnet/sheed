@@ -500,7 +500,7 @@ async fn owner_login_and_api_tokens(pool: sqlx::PgPool) {
     assert!(store.verify_login("root", "wrong").await.unwrap().is_none());
 
     let token = store
-        .create_api_token(owner.user_id, "cli", NOW)
+        .create_api_token(owner.user_id, "cli", NOW, None)
         .await
         .unwrap();
     let principal = store.authenticate_api_token(&token).await.unwrap().unwrap();
@@ -521,6 +521,18 @@ async fn owner_login_and_api_tokens(pool: sqlx::PgPool) {
     let listed = store.list_api_tokens(owner.user_id).await.unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].name, "cli");
+
+    let expired = store
+        .create_api_token(owner.user_id, "expired", NOW, Some(1))
+        .await
+        .unwrap();
+    assert!(
+        store
+            .authenticate_api_token(&expired)
+            .await
+            .unwrap()
+            .is_none()
+    );
 
     assert!(store.revoke_api_token(&token).await.unwrap());
     assert!(

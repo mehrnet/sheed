@@ -53,7 +53,7 @@ async fn seed_owner(pool: &sqlx::PgPool) -> String {
         .await
         .unwrap();
     store
-        .create_api_token(owner.user_id, "test", 1_800_000_000)
+        .create_api_token(owner.user_id, "test", 1_800_000_000, None)
         .await
         .unwrap()
 }
@@ -1212,7 +1212,7 @@ async fn account_settings_lists_and_revokes_api_tokens(pool: sqlx::PgPool) {
     // Keep one bearer token alive so revoking the "test" token does not
     // invalidate the credential used to make the following requests.
     let keeper = store
-        .create_api_token(owner.user_id, "automation", 1_800_000_001)
+        .create_api_token(owner.user_id, "automation", 1_800_000_001, None)
         .await
         .unwrap();
 

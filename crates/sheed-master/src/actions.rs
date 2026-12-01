@@ -19,6 +19,8 @@ use sheed_store::{
 
 use crate::api::{ApiState, redacted_value};
 
+mod tokens;
+
 #[derive(Debug, Clone)]
 pub struct ActionError {
     pub status: u16,
@@ -1729,7 +1731,15 @@ fn account_specs() -> Vec<ActionSpec> {
             "Create a bearer token for the CLI or automation. It is shown once.",
             "account",
             vec!["auth.write".into()],
-            vec![Field::new("name", "Token name", FieldKind::String).default_value("cli")],
+            vec![
+                Field::new("name", "Token name", FieldKind::String).default_value("cli"),
+                Field::new(
+                    "expires_in_days",
+                    "Expires in days (0 = never)",
+                    FieldKind::Integer,
+                )
+                .default_value("90"),
+            ],
         )
         .confirm(
             Confirm::new(
@@ -2012,7 +2022,7 @@ pub async fn execute(
         "inbounds.set_enabled" => set_inbound_enabled(state, input, now).await,
         "inbounds.delete" => delete_inbound(state, input).await,
         "routing.graph" => routing_graph(state, now).await,
-        "access.token.create" => create_token(state, principal, input, now).await,
+        "access.token.create" => tokens::create(state, principal, input, now).await,
         "account.password.change" => change_password(state, principal, input, now).await,
         "account.settings.get" => account_settings(state, principal).await,
         "account.tokens.revoke" => revoke_tokens(state, principal, input).await,
@@ -2043,7 +2053,7 @@ pub async fn preview(
         "nodes.revoke" => preview_node_revoke(state, input).await,
         "nodes.sync" => preview_node_sync(state, input).await,
         "jobs.replay" => preview_job_replay(state, input).await,
-        "access.token.create" => Ok(preview_token(input)),
+        "access.token.create" => Ok(tokens::preview(input)),
         _ => Err(ActionError::bad_request(format!(
             "action `{action_id}` does not support preview"
         ))),
@@ -2483,18 +2493,6 @@ async fn preview_job_replay(
         warnings,
         json!({"job_id": job_id, "kind": job.kind, "payload": job.payload}),
     ))
-}
-
-fn preview_token(input: &Map<String, Value>) -> Value {
-    let name = input.get("name").and_then(Value::as_str).unwrap_or("cli");
-    preview_json(
-        "access.token.create",
-        &format!("API token `{name}` will be created."),
-        "The raw token is shown once and cannot be retrieved later.",
-        json!([]),
-        vec!["Store the token securely; it will not be shown again.".into()],
-        json!({"name": name}),
-    )
 }
 
 async fn load_preview_subscription(
@@ -6485,21 +6483,6 @@ async fn drain(
         "deadline": deadline,
         "reason": format!("{reason:?}"),
     }))
-}
-
-async fn create_token(
-    state: &ApiState,
-    principal: &Principal,
-    input: &Map<String, Value>,
-    now: u64,
-) -> Result<Value, ActionError> {
-    let name = input.get("name").and_then(Value::as_str).unwrap_or("cli");
-    let token = state
-        .store
-        .create_api_token(principal.user_id, name, now)
-        .await
-        .map_err(store_error)?;
-    Ok(json!({ "token": token, "name": name, "shown_once": true }))
 }
 
 async fn change_password(
