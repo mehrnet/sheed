@@ -82,6 +82,17 @@ pub async fn serve(instance: Instance, options: ServeOptions) -> Result<()> {
     let api_listener = TcpListener::bind(&config.api.listen)
         .await
         .with_context(|| format!("binding API listener {}", config.api.listen))?;
+    let api_local = api_listener
+        .local_addr()
+        .context("reading API listener address")?;
+    if !api_local.ip().is_loopback()
+        && std::env::var("SHEED_ALLOW_PUBLIC_API").ok().as_deref() != Some("1")
+    {
+        bail!(
+            "refusing non-loopback API listener {api_local}; terminate TLS at a \
+             loopback proxy or set SHEED_ALLOW_PUBLIC_API=1 for a deliberate deployment"
+        );
+    }
     let control_listener = if options.no_control {
         None
     } else {
@@ -104,6 +115,14 @@ pub async fn serve(instance: Instance, options: ServeOptions) -> Result<()> {
                  pass --insecure-control for a loopback-only development setup"
             );
         }
+    }
+    if let Some(listener) = &control_listener
+        && let Ok(local) = listener.local_addr()
+        && !local.ip().is_loopback()
+    {
+        eprintln!(
+            "warning: control listener {local} is reachable off-host; keep mTLS enabled and firewall it"
+        );
     }
 
     let (handle, actor) = spawn(service).await.context("starting control actor")?;

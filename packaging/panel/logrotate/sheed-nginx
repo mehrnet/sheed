@@ -1,0 +1,10 @@
+/var/log/sheed-nginx/access.log /var/log/sheed-nginx/error.log {
+    weekly
+    rotate 8
+    compress
+    delaycompress
+    missingok
+    notifempty
+    copytruncate
+    create 0600 root root
+}
