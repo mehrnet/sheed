@@ -261,3 +261,21 @@ leaves the panel unready, and the deploy script restores the previous binary.
   versions.
 - Monitor disk usage for `/srv/sheed/node/state`, `/srv/sheed/node/logs`, and
   the SQLite metrics database.
+
+## Residual risks
+
+These are intentionally visible rather than silently accepted:
+
+- PITR has WAL archiving and weekly base backups, but no streaming standby or
+  automatic failover. A panel-host loss still needs a manual restore on another
+  host.
+- The off-box probe records failures locally until `SHEED_HEALTH_WEBHOOK` points
+  at a real paging service. A monitor host outage is not detected by the probe
+  itself.
+- The node starts as UID 0 with a three-capability bounding set because
+  `wg-quick`/`awg-quick` require root. Direct netlink WireGuard apply is the
+  prerequisite for an unprivileged node account.
+- Login rate limiting is per panel process. Add a shared limiter before running
+  more than one panel process.
+- The staging smoke workflow still needs a self-hosted runner and a dedicated
+  staging subscription. Production deploys do not yet require a canary gate.
