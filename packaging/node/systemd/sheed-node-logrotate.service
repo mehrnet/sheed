@@ -1,0 +1,7 @@
+[Unit]
+Description=Rotate sheed-node core logs
+Documentation=https://github.com/mehrnet/sheed
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/logrotate /etc/logrotate.d/sheed-node

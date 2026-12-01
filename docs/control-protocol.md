@@ -157,7 +157,9 @@ Snapshot {
 
 Rules:
 
-* `remaining_bytes == 0` or `enabled == false` → the node applies rate 0.
+* `remaining_bytes == 0` or `enabled == false` → the node installs a hard-drop
+  traffic filter for the subscription's marks. A zero rate is a stop, not
+  "unshaped".
 * Older versions are ignored.
 * An **equal** version is ignored unless it advances `acked_report_seq`; an
   ack-only update clears acknowledged in-flight reports but does not change

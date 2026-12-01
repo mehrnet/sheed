@@ -1,5 +1,5 @@
 /srv/sheed/node/logs/*.log /srv/sheed/node/state/*.log {
-    weekly
+    size 100M
     rotate 8
     compress
     delaycompress

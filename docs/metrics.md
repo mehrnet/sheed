@@ -143,3 +143,9 @@ The billing ledger is the only quota authority. The master re-plans a node
 when a subscription report changes the active balance; nodes apply the new
 blackhole policy and core cutoffs immediately. There is no separate route-usage
 rollup quota path.
+
+The node also tracks unreported and in-flight bytes against the latest snapshot.
+When that local estimate reaches zero, it installs a hard-drop `tc` filter
+immediately instead of removing shaping. The master's blackhole policy and auth
+cutoffs follow on the next report; the local drop bounds overage to the meter
+sampling window rather than the full report interval.

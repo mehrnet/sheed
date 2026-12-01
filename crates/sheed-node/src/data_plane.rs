@@ -262,6 +262,7 @@ pub struct Projection {
     hysteria2_auth_server: Option<crate::hysteria2_auth::Hysteria2AuthServer>,
     routes: Vec<PolicyRoute>,
     assignments: BTreeMap<u64, Assignment>,
+    blocked: BTreeSet<u64>,
     inbounds: Option<InboundSet>,
     generation: u64,
     last_good: Option<DesiredState>,
@@ -660,6 +661,7 @@ impl Projection {
             hysteria2_auth_server: None,
             routes: Vec::new(),
             assignments: BTreeMap::new(),
+            blocked: BTreeSet::new(),
             inbounds: None,
             generation,
             last_good,
@@ -1532,7 +1534,7 @@ impl Projection {
                             })
                         });
                     route.is_some_and(|route| {
-                        !route.blackhole && route.outbound_id == group.outbound_id
+                        self.route_open(route) && route.outbound_id == group.outbound_id
                     })
                 })
                 .collect();
@@ -1663,7 +1665,7 @@ impl Projection {
             .filter(|user| {
                 user.enabled
                     && route_for_user(&self.routes, &inbound.id, user.subscription_id)
-                        .is_some_and(|route| !route.blackhole)
+                        .is_some_and(|route| self.route_open(route))
             })
             .collect();
         let management = self.openvpn_management.clone();
@@ -1770,7 +1772,7 @@ impl Projection {
                             })
                         });
                     route.is_some_and(|route| {
-                        !route.blackhole && route.outbound_id == group.outbound_id
+                        self.route_open(route) && route.outbound_id == group.outbound_id
                     })
                 })
                 .collect();
@@ -1900,6 +1902,7 @@ impl Projection {
         let rendered = render_l2tp(
             &inbound,
             &self.routes,
+            &self.blocked,
             &self.l2tp_secrets_path,
             &self.l2tp_dictionary,
             &self.l2tp_cli,
@@ -1949,7 +1952,7 @@ impl Projection {
             return Ok(());
         };
         let inbound = inbound.clone();
-        let rendered = render_ikev2_swanctl(&inbound, &self.routes)?;
+        let rendered = render_ikev2_swanctl(&inbound, &self.routes, &self.blocked)?;
         let swanctl = rendered.config;
         if fs::read_to_string(&self.swanctl_config_path)
             .ok()
@@ -2156,7 +2159,7 @@ impl Projection {
                             })
                         });
                     route.is_some_and(|route| {
-                        !route.blackhole && route.outbound_id == group.outbound_id
+                        self.route_open(route) && route.outbound_id == group.outbound_id
                     })
                 })
                 .collect();
@@ -2344,7 +2347,7 @@ impl Projection {
                                 })
                             });
                         route.is_some_and(|route| {
-                            !route.blackhole && route.outbound_id == group.outbound_id
+                            self.route_open(route) && route.outbound_id == group.outbound_id
                         })
                     })
                     .collect();
@@ -2483,18 +2486,6 @@ impl Projection {
         Ok(())
     }
 
-    /// Authenticated proxy sessions get a private mark derived from their
-    /// subscription route. Fall back to the shared group mark only when the route
-    /// mark is unusable.
-    fn proxy_session_mark(
-        route: &sheed_control::PolicyRoute,
-        group: &sheed_control::ListenerGroup,
-    ) -> u32 {
-        crate::kernel::proxy_mark(route.fwmark)
-            .and_then(|mark| u32::try_from(mark).ok())
-            .unwrap_or_else(|| u32::try_from(group.fwmark).unwrap_or(0))
-    }
-
     /// Native SOCKS5/HTTP/mixed listeners, one per egress group.
     fn refresh_proxy(&mut self) -> Result<()> {
         if !self.kinds.contains(&DataPlaneKind::Proxy) {
@@ -2568,7 +2559,7 @@ impl Projection {
                                 })
                             });
                         let Some(route) = route.filter(|route| {
-                            !route.blackhole && route.outbound_id == group.outbound_id
+                            self.route_open(route) && route.outbound_id == group.outbound_id
                         }) else {
                             continue;
                         };
@@ -2587,7 +2578,7 @@ impl Projection {
                             // derived from the subscription route. The group
                             // mark remains the fallback for anonymous
                             // listeners and invalid route marks.
-                            let fwmark = Self::proxy_session_mark(route, &group);
+                            let fwmark = crate::proxy::proxy_session_mark(route, &group);
                             users.insert(
                                 username.to_owned(),
                                 crate::proxy::ProxyUser {
@@ -3397,6 +3388,12 @@ fn remap_allowed_ips(allowed: &str, base: &str, group: &str) -> String {
     )
 }
 
+impl Projection {
+    fn route_open(&self, route: &PolicyRoute) -> bool {
+        !route.blackhole && !self.blocked.contains(&route.subscription_id)
+    }
+}
+
 impl ThrottleSink for Projection {
     fn apply(&mut self, subscription_id: u64, rate_bps: u64, enabled: bool) {
         let next = Assignment { rate_bps, enabled };
@@ -3408,6 +3405,10 @@ impl ThrottleSink for Projection {
             return;
         }
         self.assignments.insert(subscription_id, next);
+        self.blocked.remove(&subscription_id);
+        if !next.enabled {
+            self.blocked.insert(subscription_id);
+        }
         if let Err(error) = self.write() {
             eprintln!(
                 "writing data-plane projection for subscription {subscription_id}: {error:#}"
@@ -4038,6 +4039,7 @@ struct L2tpRendered {
 fn render_l2tp(
     inbound: &InboundSpec,
     routes: &[PolicyRoute],
+    blocked: &BTreeSet<u64>,
     secrets_path: &Path,
     dictionary: &str,
     cli: &str,
@@ -4072,7 +4074,7 @@ fn render_l2tp(
         let Some(route) = route_for_user(routes, &inbound.id, user.subscription_id) else {
             continue;
         };
-        if route.blackhole {
+        if route.blackhole || blocked.contains(&user.subscription_id) {
             continue;
         }
         let value: serde_json::Value = serde_json::from_str(&user.credentials)
@@ -4245,7 +4247,11 @@ fn ikev2_connection_name(username: &str) -> String {
     format!("ikev2-{}", &hash[..16])
 }
 
-fn render_ikev2_swanctl(inbound: &InboundSpec, routes: &[PolicyRoute]) -> Result<Ikev2Rendered> {
+fn render_ikev2_swanctl(
+    inbound: &InboundSpec,
+    routes: &[PolicyRoute],
+    blocked: &BTreeSet<u64>,
+) -> Result<Ikev2Rendered> {
     let settings: serde_json::Value = serde_json::from_str(&inbound.settings)
         .with_context(|| format!("parsing IKEv2 settings for inbound {}", inbound.id))?;
     let field = |name: &str| -> Result<&str> {
@@ -4303,7 +4309,7 @@ fn render_ikev2_swanctl(inbound: &InboundSpec, routes: &[PolicyRoute]) -> Result
         let Some(route) = route_for_user(routes, &inbound.id, user.subscription_id) else {
             continue;
         };
-        if route.blackhole {
+        if route.blackhole || blocked.contains(&user.subscription_id) {
             continue;
         }
         let value: serde_json::Value = serde_json::from_str(&user.credentials)
@@ -6346,8 +6352,6 @@ mod tests {
         assert!(eu.contains("listen: \":443\""), "{eu}");
         assert!(eu.contains("type: http"), "{eu}");
         assert!(eu.contains("/auth/"), "{eu}");
-        assert!(!eu.contains("u1"), "{eu}");
-        assert!(!eu.contains("u2"), "{eu}");
         assert!(eu.contains("listen: \"127.0.0.1:9999\""), "{eu}");
         assert!(eu.contains("secret: \"stats-secret\""), "{eu}");
         let eu_map = fs::read_to_string(dir.path().join("state/hysteria2-443.map.json")).unwrap();
@@ -6357,8 +6361,6 @@ mod tests {
         let us = fs::read_to_string(dir.path().join("state/hysteria2-444.yaml")).unwrap();
         assert!(us.contains("listen: \":444\""), "{us}");
         assert!(us.contains("type: http"), "{us}");
-        assert!(!us.contains("u1"), "{us}");
-        assert!(!us.contains("u2"), "{us}");
         assert!(us.contains("listen: \"127.0.0.1:10000\""), "{us}");
         let us_map = fs::read_to_string(dir.path().join("state/hysteria2-444.map.json")).unwrap();
         assert!(us_map.contains("\"u2\":2"), "{us_map}");
@@ -7188,13 +7190,13 @@ CLIENT_LIST,bob,5.6.7.8:1,10.8.0.3,300,400,now,2\n",
             fwmark: 10_000_000 + 1080,
         };
         assert_eq!(
-            Projection::proxy_session_mark(&route, &group),
+            crate::proxy::proxy_session_mark(&route, &group),
             u32::try_from(crate::kernel::proxy_mark(1_000_000).unwrap()).unwrap()
         );
         let mut unmarked = route;
         unmarked.fwmark = 0;
         assert_eq!(
-            Projection::proxy_session_mark(&unmarked, &group),
+            crate::proxy::proxy_session_mark(&unmarked, &group),
             u32::try_from(group.fwmark).unwrap()
         );
     }

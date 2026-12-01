@@ -276,7 +276,14 @@ leaves the panel unready, and the deploy script restores the previous binary.
   non-root account until direct netlink WireGuard apply replaces `*-quick`.
 - Install `conntrack` on every node. The node uses it to clear stale flows when
   a route target changes; missing `conntrack` is a preflight warning.
-- `packaging/node/logrotate/sheed-node` rotates core/OpenVPN logs.
+- A zero throttle rate is a hard `tc` drop filter, not "unshaped". When the
+  node's local estimate reaches zero it also removes the subscription from
+  protocol auth maps and terminates its sessions, without waiting for the next
+  master policy.
+- `packaging/node/logrotate/sheed-node` rotates core/OpenVPN logs at 100 MB,
+  and `sheed-node-logrotate.timer` checks every five minutes. Shadowsocks runs
+  at `error` level because its UDP warning loop can write hundreds of megabytes
+  per minute.
 - `packaging/panel/nginx/sheed-panel.conf` enables gzip at the edge. The panel
   serves plain JS/CSS so committed assets stay byte-reproducible across Node
   versions.

@@ -14,6 +14,7 @@ use crate::wireguard_apply::{CommandRunner, CommandSpec, SystemRunner};
 pub struct ShapeSpec {
     pub fwmark: u64,
     pub interface: String,
+    /// Bits per second. Zero installs a hard-drop filter.
     pub rate_bps: u64,
     /// Burst in bytes.
     pub burst_bytes: u64,
@@ -67,9 +68,6 @@ impl KernelShaper {
         let mut desired: BTreeMap<u64, &ShapeSpec> = BTreeMap::new();
         let mut used_prefs: BTreeMap<String, BTreeSet<u16>> = BTreeMap::new();
         for spec in specs {
-            if spec.rate_bps == 0 {
-                bail!("shape mark {} has zero rate", spec.fwmark);
-            }
             if spec.interface.trim().is_empty() {
                 bail!("shape mark {} has no interface", spec.fwmark);
             }
@@ -192,30 +190,36 @@ impl KernelShaper {
     }
 
     fn add_filter(&mut self, mark: u64, spec: &ShapeSpec, pref: u16) -> Result<()> {
-        self.run(CommandSpec::new(
-            "tc",
-            [
-                "filter",
-                "replace",
-                "dev",
-                &spec.interface,
-                "egress",
-                "pref",
-                &pref.to_string(),
-                "protocol",
-                "all",
-                "handle",
-                &mark.to_string(),
-                "fw",
-                "action",
-                "police",
-                "rate",
-                &format!("{}bit", spec.rate_bps),
-                "burst",
-                &spec.burst_bytes.to_string(),
-                "drop",
-            ],
-        ))
+        let mut args = vec![
+            "filter".to_owned(),
+            "replace".to_owned(),
+            "dev".to_owned(),
+            spec.interface.clone(),
+            "egress".to_owned(),
+            "pref".to_owned(),
+            pref.to_string(),
+            "protocol".to_owned(),
+            "all".to_owned(),
+            "handle".to_owned(),
+            mark.to_string(),
+            "fw".to_owned(),
+            "action".to_owned(),
+        ];
+        if spec.rate_bps == 0 {
+            // Zero is a hard stop, not "unshaped". A missing police action
+            // here would let an exhausted quota run at line rate.
+            args.push("drop".to_owned());
+        } else {
+            args.extend([
+                "police".to_owned(),
+                "rate".to_owned(),
+                format!("{}bit", spec.rate_bps),
+                "burst".to_owned(),
+                spec.burst_bytes.to_string(),
+                "drop".to_owned(),
+            ]);
+        }
+        self.run(CommandSpec::new("tc", args))
     }
 
     fn delete_filter(&mut self, interface: &str, pref: u16) -> Result<()> {
@@ -490,6 +494,19 @@ mod tests {
         let calls = calls.lock().unwrap();
         assert_eq!(calls.len(), 1);
         assert!(calls[0].args.contains(&"20000000bit".to_owned()));
+    }
+
+    #[test]
+    fn zero_rate_installs_a_drop_filter() {
+        let (runner, calls) = FakeRunner::with(vec![ok("qdisc clsact 0: root")]);
+        let mut shaper = KernelShaper::with_runner(Box::new(runner));
+        let report = shaper.apply(&[spec(1_000_000, 0)]).unwrap();
+        assert_eq!(report.added, 1);
+        let calls = calls.lock().unwrap();
+        let filter = &calls.last().unwrap().args;
+        assert!(filter.contains(&"action".to_owned()));
+        assert!(filter.contains(&"drop".to_owned()));
+        assert!(!filter.contains(&"police".to_owned()));
     }
 
     #[test]

@@ -378,9 +378,6 @@ impl NodeExecutor {
             let Some(rate_bps) = self.shape_rates.get(subscription_id).copied() else {
                 continue;
             };
-            if rate_bps == 0 {
-                continue;
-            }
             specs.push(ShapeSpec {
                 fwmark: *mark,
                 interface: interface.clone(),
