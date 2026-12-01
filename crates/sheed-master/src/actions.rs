@@ -6532,6 +6532,7 @@ async fn account_settings(state: &ApiState, principal: &Principal) -> Result<Val
                 "name": token.name,
                 "created_at": token.created_at,
                 "last_used_at": token.last_used_at,
+                "expires_at": token.expires_at,
                 "revoked": token.revoked,
             }))
             .collect::<Vec<_>>(),
