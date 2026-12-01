@@ -213,9 +213,10 @@ leaves the panel unready, and the deploy script restores the previous binary.
   the panel; the panel only needs the public key.
 - Run a restore drill after changing the backup path. The 2026-12-01 drill
   restored an encrypted dump into a scratch database and verified row counts.
-- PostgreSQL archives WAL to `<instance>/wal-archive` and
-  `sheed-pg-basebackup.timer` writes a weekly base backup. See
-  [`pitr.md`](pitr.md); both directories must be shipped off-host.
+- PostgreSQL archives WAL to `<instance>/wal-archive` with a one-hour timeout,
+  `sheed-prune-wal.timer` keeps 21 days, and `sheed-pg-basebackup.timer` writes
+  a weekly base backup. See [`pitr.md`](pitr.md); both directories must be
+  shipped off-host.
 - `scripts/health-check.sh` checks the panel, nodes, backup age, certificate
   expiry, and disk. Run it from the panel and alert through
   `SHEED_HEALTH_WEBHOOK`.

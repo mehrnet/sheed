@@ -1,0 +1,20 @@
+[Unit]
+Description=Prune archived sheed PostgreSQL WAL segments
+Documentation=https://github.com/mehrnet/sheed
+After=postgresql.service
+Requires=postgresql.service
+
+[Service]
+Type=oneshot
+User=postgres
+Group=postgres
+EnvironmentFile=-@INSTANCE@/pg-basebackup.env
+ExecStart=@PREFIX@/bin/sheed-prune-wal
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=@INSTANCE@/wal-archive

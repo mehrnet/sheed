@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily prune of archived sheed PostgreSQL WAL
+Documentation=https://github.com/mehrnet/sheed
+
+[Timer]
+OnCalendar=*-*-* 03:45:00
+RandomizedDelaySec=15m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

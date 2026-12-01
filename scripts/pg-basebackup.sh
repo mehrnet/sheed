@@ -6,7 +6,7 @@
 set -euo pipefail
 
 DEST="${SHEED_PG_BASEBACKUP_DIR:-/srv/sheed/pg-basebackups}"
-KEEP="${SHEED_PG_BASEBACKUP_KEEP:-4}"
+KEEP="${SHEED_PG_BASEBACKUP_KEEP:-2}"
 SOCKET_DIR="${SHEED_PG_SOCKET_DIR:-/var/run/postgresql}"
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 TMP="$DEST/.tmp-$STAMP"
