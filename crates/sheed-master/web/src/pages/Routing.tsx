@@ -1,4 +1,4 @@
-import { createEffect, createSignal, on, onMount, Show } from "solid-js";
+import { createEffect, createSignal, For, on, onMount, Show } from "solid-js";
 import { errorMessage, runAction } from "../api";
 import { FlowGraph, type FlowEdge, type FlowNode } from "../components/FlowGraph";
 import { Icon } from "../components/Icon";
@@ -112,17 +112,51 @@ export function Routing(props: { refresh: number }) {
                 </div>
               }
             >
-              <FlowGraph
-                nodes={current().nodes}
-                edges={current().edges}
-                emptyLabel={t("routing.emptyTitle")}
-              />
+              <div class="routing-graph">
+                <FlowGraph
+                  nodes={current().nodes}
+                  edges={current().edges}
+                  emptyLabel={t("routing.emptyTitle")}
+                />
+              </div>
+              <section class="routing-mobile-list">
+                <h3>{t("routing.countAssignments")}</h3>
+                <For each={mobileAssignments(current())}>
+                  {(row) => (
+                    <div class="routing-mobile-row">
+                      <span class="status-dot ok" />
+                      <span class="routing-mobile-from">{row.title}</span>
+                      <Icon name="arrow-right" class="directional" size={13} />
+                      <span class="routing-mobile-to">{row.nodes.join(", ")}</span>
+                    </div>
+                  )}
+                </For>
+              </section>
             </Show>
           </>
         )}
       </Show>
     </div>
   );
+}
+
+function mobileAssignments(graph: RoutingGraph): { title: string; nodes: string[] }[] {
+  const byUser = new Map<string, { title: string; nodes: Set<string> }>();
+  for (const edge of graph.edges) {
+    const from = graph.nodes.find((node) => node.id === edge.from);
+    const to = graph.nodes.find((node) => node.id === edge.to);
+    const key = edge.from;
+    const entry = byUser.get(key) ?? {
+      title: from?.title ?? edge.from,
+      nodes: new Set<string>(),
+    };
+    entry.nodes.add(to?.title ?? edge.to);
+    byUser.set(key, entry);
+  }
+  return [...byUser.values()].map((entry) => ({
+    title: entry.title,
+    nodes: [...entry.nodes],
+  }));
 }
 
 function CountCard(props: {

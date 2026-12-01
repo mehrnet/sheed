@@ -98,7 +98,10 @@ export function Menu(props: {
         aria-label={props.title ?? t("common.moreActions")}
         title={props.title ?? t("common.moreActions")}
       >
-        <Icon name={props.label ? props.icon ?? "server" : "more"} size={props.label ? 16 : 19} />
+        <Icon
+          name={props.icon ?? (props.label ? "server" : "more")}
+          size={props.label ? 16 : 19}
+        />
         <Show when={props.label}>
           <span class="menu-trigger-label">{props.label}</span>
           <Icon name="chevron-down" size={14} />

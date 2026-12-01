@@ -148,6 +148,8 @@ export default function App() {
         );
       case "vouchers":
         return <Vouchers manifest={current} />;
+      case "fleet":
+        return <Fleet />;
       case "routing":
         return <Routing refresh={refreshTick()} />;
       case "logs":

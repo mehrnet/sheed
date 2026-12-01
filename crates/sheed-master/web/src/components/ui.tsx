@@ -7,6 +7,9 @@ import { isTopModal, modalDepth, newModalId, registerModal } from "../modalStack
 export function Loading(props: { label?: string; rows?: number }) {
   return (
     <div class="loading-block" aria-live="polite">
+      <Show when={props.label}>
+        <p class="loading-label muted small">{props.label}</p>
+      </Show>
       <div class="skeleton skeleton-title" />
       <ForRows count={props.rows ?? 4} />
       <span class="sr-only">{props.label ?? t("common.loading")}</span>
