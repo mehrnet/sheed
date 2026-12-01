@@ -197,9 +197,13 @@ leaves the panel unready, and the deploy script restores the previous binary.
   limiter (for example Redis or the database) before horizontal scaling.
 - Package subscription URLs can be rotated with
   `subscriptions.rotate_package_token`; the old URL stops working immediately.
-- Keep the node CA private key offline where possible. Node tokens and keys are
-  mode `0600`. The panel reads the CA key from `SHEED_NODE_CA_KEY` rather than
-  the instance directory.
+- Keep the node CA private key offline. The live panel has only the public CA
+  certificate; `nodes.enroll` returns `unavailable` because the signing key is
+  absent. Issue new node certificates on the offline host with
+  `sheed node-cert --ca-key <offline-key>` and provision the token and
+  fingerprint with `nodes.provision`. Node tokens and keys are mode `0600`.
+  The panel still accepts `SHEED_NODE_CA_KEY` for deployments that choose to
+  keep the key on the panel.
 
 ## Backup and monitoring
 
@@ -269,7 +273,8 @@ These are intentionally visible rather than silently accepted:
 
 - PITR has WAL archiving and weekly base backups, but no streaming standby or
   automatic failover. A panel-host loss still needs a manual restore on another
-  host.
+  host. The WAL archive and base backups are local; only the encrypted logical
+  dumps are uploaded off-host automatically.
 - The off-box probe records failures locally until `SHEED_HEALTH_WEBHOOK` points
   at a real paging service. A monitor host outage is not detected by the probe
   itself.
