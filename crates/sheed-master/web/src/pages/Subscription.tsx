@@ -482,7 +482,7 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
   async function openProfile(row: ConfigRow) {
     setViewer({
       kind: "profile",
-      label: `${row.base}${superscript(row.index)} · ${protocolLabel(row.option.protocol)}`,
+      label: `${row.base}${row.index > 1 ? superscript(row.index) : ""} · ${protocolLabel(row.option.protocol)}`,
       url: row.option.url,
       filename: configFilename(row.profile, row.index, row.option),
     });
@@ -598,7 +598,7 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
                 <h1 class="sub-title">
                   {view().name ?? pt("subscriptionNumber", { id: view().subscription_id })}
                 </h1>
-                <p class="muted small mono">
+                <p class="muted small mono sub-url-text">
                   {window.location.origin}
                   {view().subscription_url}
                 </p>
@@ -626,9 +626,6 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
                       <div class="sub-package-title">
                         <p class="sub-eyebrow">{pt("package")}</p>
                         <h2>{pkg.name ?? pkg.package_id}</h2>
-                        <Show when={pkg.description}>
-                          <p class="muted small"><bdi>{pkg.description}</bdi></p>
-                        </Show>
                         <div class="sub-meta">
                           <Show
                             when={pkg.total_bytes > 0}
@@ -642,7 +639,12 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
                                 total: formatBytes(pkg.total_bytes),
                               })}
                             </span>
-                            <span>
+                            <span
+                              classList={{
+                                "negative-value":
+                                  (pkg.net_remaining_bytes ?? pkg.remaining_bytes) < 0,
+                              }}
+                            >
                               {pt("remaining", {
                                 value: formatBytes(pkg.net_remaining_bytes ?? pkg.remaining_bytes),
                               })}
@@ -736,7 +738,7 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
                                           {countryFlag(row.profile.country)}{" "}
                                         </Show>
                                         {row.base}
-                                        {superscript(row.index)}
+                                        {row.index > 1 ? superscript(row.index) : ""}
                                       </strong>
                                       <Show when={profileDetail(row.profile)}>
                                         <span class="muted small">
@@ -899,7 +901,7 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
                                     total: formatBytes(quota.total_bytes ?? 0),
                                   })}
                                 </span>
-                                <span>
+                                <span classList={{ "negative-value": quotaRemaining(quota) < 0 }}>
                                   {pt("remaining", {
                                     value: formatBytes(quotaRemaining(quota)),
                                   })}

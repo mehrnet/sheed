@@ -547,7 +547,15 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
                             </span>
                           )}
                         </td>
-                        <td class="numeric">{bytes(item.net_remaining_bytes ?? item.remaining_bytes)}</td>
+                        <td
+                          class="numeric"
+                          classList={{
+                            "negative-value":
+                              (item.net_remaining_bytes ?? item.remaining_bytes) < 0,
+                          }}
+                        >
+                          {bytes(item.net_remaining_bytes ?? item.remaining_bytes)}
+                        </td>
                         <td class="numeric">{num(item.packages)}</td>
                         <td class="numeric">{num(item.quotas)}</td>
                         <td>{relative(item.last_event_at)}</td>
