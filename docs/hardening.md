@@ -228,7 +228,9 @@ leaves the panel unready, and the deploy script restores the previous binary.
   independent host and point `SHEED_HEALTH_WEBHOOK` at a real paging service;
   the local timer cannot detect a panel-host outage by itself.
 - `sheed-certbot-renew.timer` renews certificates daily and reloads nginx after
-  a successful renewal.
+  a successful renewal. Nginx allows TLS 1.2/1.3 with ECDHE AEAD ciphers only.
+  Let's Encrypt certificates no longer carry OCSP responder URLs, so OCSP
+  stapling is intentionally disabled rather than left as a no-op warning.
 
 ## Log and token exposure
 
