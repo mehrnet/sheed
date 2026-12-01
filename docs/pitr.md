@@ -7,12 +7,20 @@ deletes and corruption between dumps.
 
 ## Schedule
 
-- `sheed-pg-basebackup.timer` runs Sunday at 02:30 UTC and keeps four base
+- PostgreSQL uses `archive_timeout = 1h`, so an idle server still closes a WAL
+  segment hourly. This keeps local archive growth near 384 MB/day instead of
+  23 GB/day at a one-minute timeout.
+- `sheed-prune-wal.timer` deletes archived segments older than 21 days. Keep the
+  WAL window longer than the oldest base backup.
+- `sheed-pg-basebackup.timer` runs Sunday at 02:30 UTC and keeps two base
   backups.
 - The panel writes transactionally consistent logical dumps through
   `sheed-backup.timer`; keep both kinds.
 - Ship `wal-archive/` and `pg-basebackups/` to the same off-host storage as the
   encrypted dumps. Without off-host copies, a disk loss loses both.
+- A one-hour archive timeout gives a one-hour recovery point objective. Shorten
+  it only after adding enough disk and offsite WAL retention for the higher
+  churn.
 
 ## Restore to a point in time
 

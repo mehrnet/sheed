@@ -213,9 +213,10 @@ leaves the panel unready, and the deploy script restores the previous binary.
   the panel; the panel only needs the public key.
 - Run a restore drill after changing the backup path. The 2026-12-01 drill
   restored an encrypted dump into a scratch database and verified row counts.
-- PostgreSQL archives WAL to `<instance>/wal-archive` and
-  `sheed-pg-basebackup.timer` writes a weekly base backup. See
-  [`pitr.md`](pitr.md); both directories must be shipped off-host.
+- PostgreSQL archives WAL to `<instance>/wal-archive` with a one-hour timeout,
+  `sheed-prune-wal.timer` keeps 21 days, and `sheed-pg-basebackup.timer` writes
+  a weekly base backup. See [`pitr.md`](pitr.md); both directories must be
+  shipped off-host.
 - `scripts/health-check.sh` checks the panel, nodes, backup age, certificate
   expiry, and disk. Run it from the panel and alert through
   `SHEED_HEALTH_WEBHOOK`.
@@ -261,3 +262,21 @@ leaves the panel unready, and the deploy script restores the previous binary.
   versions.
 - Monitor disk usage for `/srv/sheed/node/state`, `/srv/sheed/node/logs`, and
   the SQLite metrics database.
+
+## Residual risks
+
+These are intentionally visible rather than silently accepted:
+
+- PITR has WAL archiving and weekly base backups, but no streaming standby or
+  automatic failover. A panel-host loss still needs a manual restore on another
+  host.
+- The off-box probe records failures locally until `SHEED_HEALTH_WEBHOOK` points
+  at a real paging service. A monitor host outage is not detected by the probe
+  itself.
+- The node starts as UID 0 with a three-capability bounding set because
+  `wg-quick`/`awg-quick` require root. Direct netlink WireGuard apply is the
+  prerequisite for an unprivileged node account.
+- Login rate limiting is per panel process. Add a shared limiter before running
+  more than one panel process.
+- The staging smoke workflow still needs a self-hosted runner and a dedicated
+  staging subscription. Production deploys do not yet require a canary gate.
