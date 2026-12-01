@@ -7,10 +7,12 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-# Run as a dedicated service account with access only to the instance
-# directory. The panel binds a loopback HTTP port; TLS terminates at the edge.
-# User=sheed-panel
-# Group=sheed-panel
+# Create this service account before installing:
+#   useradd --system --home-dir @INSTANCE@ --shell /usr/sbin/nologin sheed-panel
+#   chown -R sheed-panel:sheed-panel @INSTANCE@
+# The panel binds loopback HTTP only; TLS terminates at the edge.
+User=sheed-panel
+Group=sheed-panel
 ExecStart=@PREFIX@/bin/sheed -C @INSTANCE@ serve
 WorkingDirectory=@INSTANCE@
 Environment=SHEED_BACKUP_DIR=@INSTANCE@/backups

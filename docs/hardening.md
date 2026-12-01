@@ -175,6 +175,14 @@ leaves the panel unready, and the deploy script restores the previous binary.
   `SHEED_LOGIN_BLOCK_SECS` (900).
 - The panel sends `X-Content-Type-Options`, `X-Frame-Options`, Referrer-Policy,
   CSP, Permissions-Policy, and HSTS when the edge reports HTTPS.
+- The panel API refuses a non-loopback listener unless
+  `SHEED_ALLOW_PUBLIC_API=1` is set deliberately. Keep the API on loopback and
+  terminate TLS at the edge.
+- Node control is loopback on the panel; remote nodes reach it through an mTLS
+  passthrough frontend. Restrict that frontend to known node IPs where possible.
+- Nginx access logs redact `/sub/<package>/<token>` to `/sub/[redacted]`.
+  Access logs are mode `0600` and rotated by `packaging/panel/logrotate`.
+- The panel systemd unit runs as the unprivileged `sheed-panel` account.
 - JSON/action bodies are capped at 2 MiB and concurrent actions are capped by
   `SHEED_ACTION_CONCURRENCY` (64 by default).
 - API tokens can be revoked with `account.tokens.revoke`.
