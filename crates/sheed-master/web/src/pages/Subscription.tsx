@@ -31,7 +31,7 @@ import { pt, publicProtocolGuide } from "../public-i18n";
 import { cityLabel, countryLabel } from "../location";
 
 type Viewer =
-  | { kind: "url" }
+  | { kind: "share"; label: string; url: string; filename: string }
   | { kind: "profile"; label: string; url: string; filename: string }
   | { kind: "details"; package: SubscriptionPackageView }
   | { kind: "protocol"; protocol: string };
@@ -230,22 +230,40 @@ function profileDetail(profile: SubscriptionProfile): string {
   return parts.length > 1 ? cityLabel(parts.slice(1).join("·").trim()) : "";
 }
 
+function profileExtension(protocol: string): string {
+  if (protocol === "openvpn") return "ovpn";
+  if (
+    protocol === "shadowsocks" ||
+    protocol === "hysteria2" ||
+    protocol === "socks" ||
+    protocol === "http" ||
+    protocol === "mixed"
+  ) {
+    return "txt";
+  }
+  return "conf";
+}
+
+function protocolShareUrl(value: string): string {
+  const url = new URL(value, window.location.origin);
+  url.searchParams.delete("node");
+  return url.toString();
+}
+
+function protocolFilename(
+  pkg: SubscriptionPackageView,
+  protocol: string,
+): string {
+  return `${slug(pkg.name ?? pkg.package_id)}-${slug(protocol)}-global.${profileExtension(protocol)}`;
+}
+
 function configFilename(
   profile: SubscriptionProfile,
   index: number,
   option: SubscriptionProfileOption,
   packageName: string,
 ): string {
-  const extension =
-    option.protocol === "openvpn"
-      ? "ovpn"
-      : option.protocol === "shadowsocks"
-          || option.protocol === "hysteria2"
-          || option.protocol === "socks"
-          || option.protocol === "http"
-          || option.protocol === "mixed"
-        ? "txt"
-        : "conf";
+  const extension = profileExtension(option.protocol);
   const kind =
     option.protocol === "openvpn"
       ? "openvpn"
@@ -315,7 +333,7 @@ function ProtocolIcon(props: { protocol: string; size?: number }) {
         width={size()}
         height={size()}
         viewBox="0 0 32 32"
-        fill="currentColor"
+        fill="#EA7E20"
         aria-hidden="true"
       >
         <path d="M16 0.484c-8.818 0-16 7.109-16 15.865 0 5.813 3.146 10.87 7.859 13.604l1.026-6.766c-1.568-1.724-2.448-3.964-2.458-6.292 0-5.198 4.24-9.438 9.505-9.438s9.5 4.24 9.5 9.438c0 2.458-0.953 4.646-2.458 6.359l1.026 6.771c4.786-2.734 8-7.87 8-13.677 0-8.755-7.182-15.865-16-15.865zM15.932 11.359c-2.797-0.005-5.068 2.266-5.063 5.063-0.010 2.109 1.302 4 3.281 4.719l-1.979 10.391h7.521l-1.911-10.391c1.844-0.755 3.214-2.531 3.214-4.719 0.005-2.797-2.266-5.068-5.063-5.063z" />
@@ -402,6 +420,7 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
   const [configError, setConfigError] = createSignal<string | null>(null);
   const [qrSvg, setQrSvg] = createSignal<string | null>(null);
   const [qrError, setQrError] = createSignal<string | null>(null);
+  const [qrNote, setQrNote] = createSignal<string | null>(null);
 
   const packages = (): SubscriptionPackageView[] => data()?.packages ?? [];
 
@@ -460,7 +479,7 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
   const viewerTitle = () => {
     const current = viewer();
     if (!current) return "";
-    if (current.kind === "url") return pt("subscriptionUrl");
+    if (current.kind === "share") return current.label;
     if (current.kind === "details") {
       return pt("packageDetails", {
         name: current.package.name ?? current.package.package_id,
@@ -476,26 +495,29 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
 
   const viewerFilename = () => {
     const current = viewer();
-    return current?.kind === "profile"
+    return current?.kind === "profile" || current?.kind === "share"
       ? current.filename
       : "sheed-subscription.txt";
   };
 
   const viewerUrl = () => {
     const current = viewer();
-    return current?.kind === "profile" ? current.url : "";
+    return current?.kind === "profile" || current?.kind === "share"
+      ? current.url
+      : "";
   };
 
-  function makeQr(text: string) {
+  function makeQr(text: string): boolean {
     try {
       const qr = qrcode(0, "L");
       qr.addData(text);
       qr.make();
       setQrSvg(qr.createSvgTag({ cellSize: 4, margin: 2, scalable: true }));
+      setQrError(null);
+      return true;
     } catch {
-      setQrError(
-        pt("qrTooLarge"),
-      );
+      setQrError(null);
+      return false;
     }
   }
 
@@ -510,6 +532,7 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
     setConfigError(null);
     setQrSvg(null);
     setQrError(null);
+    setQrNote(null);
     setConfigLoading(true);
     let text: string;
     try {
@@ -524,18 +547,56 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
     } finally {
       setConfigLoading(false);
     }
-    makeQr(text);
+    if (!makeQr(text)) setQrError(pt("qrTooLarge"));
   }
 
-  function openUrl() {
-    const view = data();
-    if (!view) return;
-    setViewer({ kind: "url" });
+  async function openProtocolShare(
+    section: ProtocolSection,
+    pkg: SubscriptionPackageView,
+  ) {
+    const first = section.rows[0];
+    if (!first) return;
+    const url = protocolShareUrl(first.option.url);
+    setViewer({
+      kind: "share",
+      label: `${pkg.name ?? pkg.package_id} · ${protocolLabel(section.protocol)} · ${first.base}${first.index > 1 ? superscript(first.index) : ""}`,
+      url,
+      filename: protocolFilename(pkg, section.protocol),
+    });
     setConfig(null);
     setConfigError(null);
     setQrSvg(null);
     setQrError(null);
-    makeQr(`${window.location.origin}${view.subscription_url}`);
+    setQrNote(null);
+    setConfigLoading(true);
+    try {
+      const response = await fetch(url);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const text = await response.text();
+      const importable =
+        section.protocol === "wireguard" ||
+        section.protocol === "amneziawg" ||
+        section.protocol === "shadowsocks" ||
+        section.protocol === "hysteria2" ||
+        section.protocol === "socks" ||
+        section.protocol === "http" ||
+        section.protocol === "mixed";
+      if (importable && text.length <= 1200 && makeQr(text)) return;
+      if (makeQr(url)) {
+        setQrNote(pt("qrUrlFallback"));
+      } else {
+        setQrError(pt("qrTooLarge"));
+      }
+    } catch (error) {
+      setConfigError(error instanceof Error ? error.message : String(error));
+      if (makeQr(url)) {
+        setQrNote(pt("qrUrlFallback"));
+      } else {
+        setQrError(pt("qrTooLarge"));
+      }
+    } finally {
+      setConfigLoading(false);
+    }
   }
 
   function openDetails(pkg: SubscriptionPackageView) {
@@ -544,6 +605,7 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
     setConfigError(null);
     setQrSvg(null);
     setQrError(null);
+    setQrNote(null);
   }
 
   function openProtocolInfo(protocol: string) {
@@ -552,6 +614,7 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
     setConfigError(null);
     setQrSvg(null);
     setQrError(null);
+    setQrNote(null);
   }
 
   createEffect(() => {
@@ -615,9 +678,6 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
                 <div class="sub-actions">
                   <button type="button" class="sub-action" onClick={copyUrl}>
                     <Icon name="copy" size={15} /> {pt("copySubUrl")}
-                  </button>
-                  <button type="button" class="sub-action" onClick={openUrl}>
-                    <Icon name="eye" size={15} /> {pt("qr")}
                   </button>
                 </div>
               </div>
@@ -722,19 +782,29 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
                                 <ProtocolIcon protocol={section.protocol} />
                                 {protocolLabel(section.protocol)}
                               </h3>
-                              <button
-                                type="button"
-                                class="sub-info-button"
-                                onClick={() => openProtocolInfo(section.protocol)}
-                                title={pt("about", {
-                                  protocol: protocolLabel(section.protocol),
-                                })}
-                                aria-label={pt("about", {
-                                  protocol: protocolLabel(section.protocol),
-                                })}
-                              >
-                                <Icon name="info" size={15} />
-                              </button>
+                              <div class="sub-protocol-actions">
+                                <button
+                                  type="button"
+                                  class="sub-action"
+                                  onClick={() => void openProtocolShare(section, pkg)}
+                                  title={pt("qr")}
+                                >
+                                  <Icon name="qr" size={15} /> {pt("qr")}
+                                </button>
+                                <button
+                                  type="button"
+                                  class="sub-info-button"
+                                  onClick={() => openProtocolInfo(section.protocol)}
+                                  title={pt("about", {
+                                    protocol: protocolLabel(section.protocol),
+                                  })}
+                                  aria-label={pt("about", {
+                                    protocol: protocolLabel(section.protocol),
+                                  })}
+                                >
+                                  <Icon name="info" size={15} />
+                                </button>
+                              </div>
                             </div>
                             <div class="sub-list">
                               <For each={section.rows}>
@@ -818,8 +888,8 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
               <div>
                 <h2>{viewerTitle()}</h2>
                 <p class="muted small">
-                  {viewer()?.kind === "url"
-                    ? pt("urlSubtitle")
+                  {viewer()?.kind === "share"
+                    ? pt("shareSubtitle")
                     : viewer()?.kind === "details"
                       ? pt("detailsSubtitle")
                       : viewer()?.kind === "protocol"
@@ -879,6 +949,9 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
             </Show>
             <Show when={qrSvg()}>
               {(svg) => <div class="sub-qr" innerHTML={svg()} />}
+            </Show>
+            <Show when={qrNote()}>
+              {(note) => <p class="muted small">{note()}</p>}
             </Show>
             <Show when={!qrSvg() && qrError()}>
               {(error) => <p class="muted small">{error()}</p>}
@@ -955,15 +1028,25 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
               )}
             </Show>
 
-            <Show when={viewer()?.kind === "url"}>
+            <Show when={viewer()?.kind === "share"}>
               <div class="sub-url">
-                <code class="mono">
-                  {window.location.origin}
-                  {data()?.subscription_url}
-                </code>
-                <button type="button" class="sub-action" onClick={copyUrl}>
+                <code class="mono">{viewerUrl()}</code>
+                <button
+                  type="button"
+                  class="sub-action"
+                  onClick={() => void copyText(viewerUrl())}
+                >
                   <Icon name="copy" size={15} /> {pt("copy")}
                 </button>
+              </div>
+              <div class="sub-actions">
+                <a
+                  class="sub-action"
+                  href={viewerUrl()}
+                  download={viewerFilename()}
+                >
+                  <Icon name="download" size={15} /> {pt("download")}
+                </a>
               </div>
             </Show>
 

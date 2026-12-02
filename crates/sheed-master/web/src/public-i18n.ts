@@ -44,6 +44,9 @@ const en: Record<string, string> = {
   "packageDetails": "{name} details",
   "connectTitle": "How to connect · {protocol}",
   "urlSubtitle": "Scan this with your client, or copy the link.",
+  "shareSubtitle": "Scan this with the app, or copy the URL.",
+  "qrUrlFallback":
+    "This profile is too large for a practical QR code, so the QR contains the download URL.",
   "detailsSubtitle": "Every quota under this package.",
   "protocolSubtitle": "Use a compatible client to import this profile.",
   "profileSubtitle": "Scan this with the app, or use the text below.",
@@ -165,6 +168,9 @@ const fa: Record<string, string> = {
   "packageDetails": "جزئیات {name}",
   "connectTitle": "نحوه اتصال · {protocol}",
   "urlSubtitle": "این را با کلاینت خود اسکن کنید یا پیوند را کپی کنید.",
+  "shareSubtitle": "این را با برنامه اسکن کنید یا نشانی را کپی کنید.",
+  "qrUrlFallback":
+    "این پروفایل برای کد QR عملی بزرگ‌تر از حد است؛ بنابراین کد QR نشانی دانلود را در خود دارد.",
   "detailsSubtitle": "همه سهمیه‌های این بسته.",
   "protocolSubtitle": "این پروفایل را در یک کلاینت سازگار وارد کنید.",
   "profileSubtitle": "این را با برنامه اسکن کنید یا از متن زیر استفاده کنید.",

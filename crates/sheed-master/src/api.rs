@@ -1231,7 +1231,6 @@ fn build_profiles(
     inbound_ids: &[String],
     outbound_ids: &[String],
     base_path: &str,
-    channel_id: u64,
 ) -> Vec<Value> {
     let mut profile_map: std::collections::BTreeMap<String, serde_json::Map<String, Value>> =
         std::collections::BTreeMap::new();
@@ -1353,9 +1352,8 @@ fn build_profiles(
                 _ => &[(protocol, None)],
             };
             for (option_protocol, scheme) in variants {
-                let mut url = format!(
-                    "{base_path}?format={format}&subscription={channel_id}&inbound={inbound_id}&node={node_id}"
-                );
+                let mut url =
+                    format!("{base_path}?format={format}&inbound={inbound_id}&node={node_id}");
                 if let Some(scheme) = scheme {
                     url.push_str("&scheme=");
                     url.push_str(scheme);
@@ -1419,7 +1417,6 @@ fn build_package_views(
     persisted: Option<&sheed_store::PersistedSubscription>,
     inbounds: &[Value],
     outbounds: &[Value],
-    canonical_url: &str,
     overage: &std::collections::BTreeMap<u64, u64>,
     now: u64,
 ) -> Vec<Value> {
@@ -1500,6 +1497,7 @@ fn build_package_views(
                 "burnable": quota.terms().burnable,
             }));
         }
+        let package_url = format!("/sub/{}/{}", package.package_id, package.token);
         let profiles = if package.revoked {
             Vec::new()
         } else {
@@ -1509,8 +1507,7 @@ fn build_package_views(
                 &access.routes,
                 &package.inbound_ids,
                 &package.outbound_ids,
-                canonical_url,
-                channel_id,
+                &package_url,
             )
         };
         let active = any_active || (quota_views.is_empty() && !package.revoked);
@@ -1518,7 +1515,7 @@ fn build_package_views(
             "channel_id": channel_id,
             "channel_name": channel_name,
             "package_id": package.package_id,
-            "subscription_url": format!("/sub/{}/{}", package.package_id, package.token),
+            "subscription_url": package_url,
             "template_id": package.template_id,
             "name": package.name,
             "description": package.description,
@@ -1734,33 +1731,13 @@ async fn subscription_package(
                 .into_response());
         }
         Some("links" | "base64") => {
-            let ids = match query.subscription {
-                Some(channel_id) => vec![channel_id],
-                None => vec![package.subscription_id],
-            };
-            let mut links = Vec::new();
-            for channel_id in ids {
-                let access = if channel_id == package.subscription_id {
-                    current_access.clone()
-                } else {
-                    state
-                        .store
-                        .subscription_access(channel_id)
-                        .await
-                        .map_err(|error| {
-                            ApiFailure::internal(format!("reading channel access: {error}"))
-                        })?
-                };
-                links.extend(
-                    subscription_links(
-                        &state,
-                        &access,
-                        query.inbound.as_deref(),
-                        query.node.as_deref(),
-                    )
-                    .await?,
-                );
-            }
+            let links = subscription_links(
+                &state,
+                &selected_access,
+                query.inbound.as_deref(),
+                query.node.as_deref(),
+            )
+            .await?;
             if links.is_empty() {
                 return Err(ApiFailure::not_found(
                     "this package has no shareable inbound",
@@ -1903,7 +1880,6 @@ async fn subscription_package(
             persisted.as_ref(),
             inbounds,
             outbounds,
-            &canonical_url,
             overage,
             now,
         ));
