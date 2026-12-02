@@ -26,6 +26,7 @@ import { IconSprite } from "../components/IconSprite";
 import { copyText } from "../clipboard";
 import { locale, setLocale } from "../i18n";
 import { pt, publicProtocolGuide } from "../public-i18n";
+import { cityLabel, countryLabel } from "../location";
 
 type Viewer =
   | { kind: "url" }
@@ -213,8 +214,8 @@ function slug(value: string): string {
 
 function profileBase(profile: SubscriptionProfile): string {
   return (
-    profile.country_name ??
-    profile.display_name?.split("·")[0]?.trim() ??
+    countryLabel(profile.country, profile.country_name) ||
+    profile.display_name?.split("·")[0]?.trim() ||
     profile.name
   ).trim();
 }
@@ -223,7 +224,7 @@ function profileDetail(profile: SubscriptionProfile): string {
   const display = profile.display_name;
   if (!display) return "";
   const parts = display.split("·");
-  return parts.length > 1 ? parts.slice(1).join("·").trim() : "";
+  return parts.length > 1 ? cityLabel(parts.slice(1).join("·").trim()) : "";
 }
 
 function configFilename(

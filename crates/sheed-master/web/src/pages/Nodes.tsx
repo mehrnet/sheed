@@ -10,6 +10,7 @@ import { nodesHintDetails } from "../hints";
 import { dateTime, num, t, tOr } from "../i18n";
 import { showToast } from "../toast";
 import { copyText } from "../clipboard";
+import { locationLabel } from "../location";
 
 export function Nodes(props: { manifest: Manifest; refresh: number }) {
   const [nodes, setNodes] = createSignal<NodeSummary[]>([]);
@@ -141,7 +142,7 @@ export function Nodes(props: { manifest: Manifest; refresh: number }) {
             </div>
           }
         >
-          <section class="table-card">
+          <section class="table-card responsive-table">
             <p class="table-scroll-hint">
               <Icon name="arrow-right" class="directional" size={13} />
               {t("common.scrollTable")}
@@ -166,7 +167,10 @@ export function Nodes(props: { manifest: Manifest; refresh: number }) {
                         <td class="sticky-identity">
                           <span class="cell-with-icon copy-value">
                             <span class="cell-icon"><Icon name="server" size={15} /></span>
-                            <span class="mono strong">{node.node_id}</span>
+                            <span class="user-cell-copy">
+                              <span class="mono strong">{node.node_id}</span>
+                              <span class="user-cell-name">{locationLabel(node)}</span>
+                            </span>
                             <button
                               class="icon-button copy-inline"
                               onClick={() => void copyText(node.node_id)}
@@ -177,18 +181,18 @@ export function Nodes(props: { manifest: Manifest; refresh: number }) {
                             </button>
                           </span>
                         </td>
-                        <td>
+                        <td data-label={t("nodes.colStatus")}>
                           <span class={`node-status ${node.revoked ? "bad" : "ok"}`}>
                             <span class="status-dot" />
                             {node.revoked ? t("nodes.revoked") : t("nodes.active")}
                           </span>
                         </td>
-                        <td>
+                        <td data-label={t("nodes.colConvergence")}>
                           <Convergence node={node} />
                         </td>
-                        <td>{node.last_seen_at ? relative(node.last_seen_at) : "—"}</td>
-                        <td>{dateTime(node.created_at)}</td>
-                        <td>
+                        <td data-label={t("nodes.colLastSeen")}>{node.last_seen_at ? relative(node.last_seen_at) : "—"}</td>
+                        <td data-label={t("nodes.colCreated")}>{dateTime(node.created_at)}</td>
+                        <td data-label={t("nodes.colFingerprint")}>
                           <span class="copy-value">
                             <span class="mono subtle" title={node.cert_fingerprint}>
                               {node.cert_fingerprint.slice(0, 12)}…
@@ -213,6 +217,7 @@ export function Nodes(props: { manifest: Manifest; refresh: number }) {
                                 aria-label={t("nodes.sync")}
                               >
                                 <Icon name="refresh" size={17} />
+                                <span class="action-label">{t("nodes.syncShort")}</span>
                               </button>
                             </Show>
                             <button
@@ -222,6 +227,9 @@ export function Nodes(props: { manifest: Manifest; refresh: number }) {
                               aria-label={node.revoked ? t("nodes.restore") : t("nodes.revoke")}
                             >
                               <Icon name={node.revoked ? "check" : "shield-off"} size={17} />
+                              <span class="action-label">
+                                {node.revoked ? t("nodes.restoreShort") : t("nodes.revokeShort")}
+                              </span>
                             </button>
                           </div>
                         </td>

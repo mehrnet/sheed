@@ -193,7 +193,7 @@ export function Inbounds(props: { manifest: Manifest; refresh: number }) {
             </div>
           }
         >
-          <section class="table-card">
+          <section class="table-card responsive-table">
             <p class="table-scroll-hint">
               <Icon name="arrow-right" class="directional" size={13} />
               {t("common.scrollTable")}
@@ -222,32 +222,32 @@ export function Inbounds(props: { manifest: Manifest; refresh: number }) {
                             <span class="user-cell-name mono">{inbound.inbound_id}</span>
                           </div>
                         </td>
-                        <td>
+                        <td data-label={t("inbounds.colProtocol")}>
                           <span class="mono strong">{protocolLabel(inbound.protocol)}</span>
                         </td>
-                        <td>
+                        <td data-label={t("inbounds.colStatus")}>
                           <span class={`node-status ${inbound.enabled ? "ok" : "bad"}`}>
                             <span class="status-dot" />
                             {inbound.enabled ? t("inbounds.enabled") : t("inbounds.disabled")}
                           </span>
                         </td>
-                        <td>
+                        <td data-label={t("inbounds.colNodes")}>
                           <Show when={inbound.nodes.length > 0} fallback={<span class="subtle">—</span>}>
                             <span class="mono" title={inbound.nodes.join(", ")}>
                               {num(inbound.nodes.length)}
                             </span>
                           </Show>
                         </td>
-                        <td>
+                        <td data-label={t("inbounds.colOutbounds")}>
                           <OutboundHealth outbounds={inbound.outbounds ?? []} />
                         </td>
-                        <td>
+                        <td data-label={t("inbounds.colUsers")}>
                           {t("inbounds.usersCount", {
                             enabled: num(inbound.enabled_users),
                             total: num(inbound.users),
                           })}
                         </td>
-                        <td>{dateTime(inbound.updated_at)}</td>
+                        <td data-label={t("inbounds.colUpdated")}>{dateTime(inbound.updated_at)}</td>
                         <td class="row-action">
                           <div class="row-actions">
                             <Show when={importAction()}>
@@ -264,6 +264,7 @@ export function Inbounds(props: { manifest: Manifest; refresh: number }) {
                                 >
                                   <span class="spinner" />
                                 </Show>
+                                <span class="action-label">{t("inbounds.editShort")}</span>
                               </button>
                             </Show>
                             <Show when={assignAction()}>
@@ -274,6 +275,7 @@ export function Inbounds(props: { manifest: Manifest; refresh: number }) {
                                 aria-label={t("inbounds.assign")}
                               >
                                 <Icon name="link" size={17} />
+                                <span class="action-label">{t("inbounds.assignShort")}</span>
                               </button>
                             </Show>
                             <Show when={enabledAction()}>
@@ -284,6 +286,9 @@ export function Inbounds(props: { manifest: Manifest; refresh: number }) {
                                 aria-label={inbound.enabled ? t("inbounds.disable") : t("inbounds.enable")}
                               >
                                 <Icon name="power" size={17} />
+                                <span class="action-label">
+                                  {inbound.enabled ? t("inbounds.disableShort") : t("inbounds.enableShort")}
+                                </span>
                               </button>
                             </Show>
                             <Show when={deleteAction()}>
@@ -294,6 +299,7 @@ export function Inbounds(props: { manifest: Manifest; refresh: number }) {
                                 aria-label={t("inbounds.delete")}
                               >
                                 <Icon name="x" size={17} />
+                                <span class="action-label">{t("inbounds.deleteShort")}</span>
                               </button>
                             </Show>
                           </div>
