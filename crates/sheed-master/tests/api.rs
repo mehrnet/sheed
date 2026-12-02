@@ -4229,8 +4229,9 @@ async fn subscription_urls_show_all_packages_and_share_the_canonical_url(pool: s
         .as_str()
         .unwrap();
     assert!(vip_config.contains(&vip_inbound_id));
-    assert!(vip_config.contains(&economy_grant_id));
-    assert!(!vip_config.contains(&vip_grant_id));
+    assert!(vip_config.contains(&vip_grant_id));
+    assert!(!vip_config.contains(&economy_grant_id));
+    assert!(!vip_config.contains("subscription="));
 }
 
 #[sqlx::test(migrations = "../sheed-store/migrations")]
@@ -4856,7 +4857,9 @@ async fn multi_channel_user_aggregates_packages_and_active_quotas(pool: sqlx::Pg
     let pro_config = pro["profiles"][0]["endpoints"][0]["options"][0]["url"]
         .as_str()
         .unwrap();
-    assert!(pro_config.contains("subscription=2"), "{pro_config}");
+    assert!(pro_config.contains(&pro_grant_id), "{pro_config}");
+    assert!(!pro_config.contains(&eco_grant_id), "{pro_config}");
+    assert!(!pro_config.contains("subscription="), "{pro_config}");
 
     let pro_path = pro_url
         .splitn(4, '/')

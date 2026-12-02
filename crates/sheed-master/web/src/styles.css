@@ -2321,6 +2321,8 @@ body.modal-open .toast { bottom: auto; top: 1rem; }
   display: flex; align-items: center; gap: 0.4rem;
   margin: 0; font-size: 0.9rem; letter-spacing: -0.01em;
 }
+.sub-protocol-actions { display: flex; align-items: center; gap: 0.4rem; flex: none; }
+.sub-protocol-actions .sub-action { padding: 0.32rem 0.5rem; }
 .sub-protocol-head h3 svg { color: var(--accent); flex: none; }
 .sub-protocol-head h3 svg.protocol-hysteria { color: var(--text); }
 .sub-grant-item {
