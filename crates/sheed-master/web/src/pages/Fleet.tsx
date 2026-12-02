@@ -1,10 +1,11 @@
 import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
-import { errorMessage, eventTicket, fetchLiveMetrics, liveMetricsUrl } from "../api";
-import type { LiveNode, LivePoint, LiveSnapshot } from "../types";
+import { errorMessage, eventTicket, fetchLiveMetrics, liveMetricsUrl, runAction } from "../api";
+import type { LiveNode, LivePoint, LiveSnapshot, NodeSummary } from "../types";
 import { Icon } from "../components/Icon";
 import { PageHeader } from "../components/PageHeader";
 import { ErrorPanel, Loading, bytes, relative } from "../components/ui";
 import { num, t } from "../i18n";
+import { locationLabel } from "../location";
 
 type Status = "connecting" | "live" | "polling" | "offline";
 
@@ -12,6 +13,23 @@ export function Fleet() {
   const [snapshot, setSnapshot] = createSignal<LiveSnapshot | null>(null);
   const [status, setStatus] = createSignal<Status>("connecting");
   const [error, setError] = createSignal<string | null>(null);
+  const [nodeLabels, setNodeLabels] = createSignal<Record<string, string>>({});
+
+  async function loadNodeLabels() {
+    try {
+      const response = await runAction<{ nodes: NodeSummary[] }>("nodes.list", {});
+      setNodeLabels(
+        Object.fromEntries(
+          response.nodes.map((node) => [
+            node.node_id,
+            locationLabel(node) || node.address || node.node_id,
+          ]),
+        ),
+      );
+    } catch {
+      // The live snapshot still renders; labels are an enhancement.
+    }
+  }
 
   let stopped = false;
   let socket: WebSocket | null = null;
@@ -65,6 +83,7 @@ export function Fleet() {
   }
 
   onMount(() => {
+    void loadNodeLabels();
     void connect();
     poller = window.setInterval(() => {
       if (!stopped && Date.now() - lastMessage > 3_000) void poll();
@@ -129,7 +148,9 @@ export function Fleet() {
           fallback={<div class="empty-state"><p class="muted">{t("fleet.empty")}</p></div>}
         >
           <section class="fleet-grid">
-            <For each={nodes()}>{(node) => <NodeCard node={node} />}</For>
+            <For each={nodes()}>
+              {(node) => <NodeCard node={node} label={nodeLabels()[node.node_id]} />}
+            </For>
           </section>
         </Show>
       </Show>
@@ -154,7 +175,7 @@ function Stat(props: {
   );
 }
 
-function NodeCard(props: { node: LiveNode }) {
+function NodeCard(props: { node: LiveNode; label?: string }) {
   const mem = createMemo(() => {
     const { mem_used_bytes, mem_total_bytes } = props.node.health;
     return mem_total_bytes > 0 ? (mem_used_bytes / mem_total_bytes) * 100 : 0;
@@ -162,9 +183,12 @@ function NodeCard(props: { node: LiveNode }) {
   return (
     <article class={`fleet-card ${props.node.online ? "online" : "offline"}`}>
       <header>
-        <div class="fleet-node-id">
+        <div class="fleet-node-id" title={props.node.node_id}>
           <span class={`status-dot ${props.node.online ? "ok" : "bad"}`} />
-          <span class="mono strong">{props.node.node_id.slice(0, 12)}</span>
+          <div>
+            <span class="strong">{props.label ?? props.node.node_id.slice(0, 12)}</span>
+            <span class="muted small mono">{props.node.node_id.slice(0, 12)}</span>
+          </div>
         </div>
         <span class="muted small">
           {props.node.online ? relative(props.node.updated_at) : t("fleet.offline")}

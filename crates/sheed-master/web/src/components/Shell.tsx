@@ -17,6 +17,8 @@ import { NotificationBell } from "./Notifications";
 import { Menu } from "./Menu";
 import { t, tOr } from "../i18n";
 
+const MOBILE_PRIMARY_IDS = ["overview", "subscriptions", "nodes", "inbounds"];
+
 export function Shell(props: {
   manifest: Manifest;
   title: string;
@@ -25,6 +27,10 @@ export function Shell(props: {
   children: JSX.Element;
 }) {
   const navItems = () => [...props.manifest.navigation].sort((a, b) => a.order - b.order);
+  const mobilePrimary = () =>
+    MOBILE_PRIMARY_IDS.flatMap((id) => navItems().find((item) => item.id === id) ?? []);
+  const mobileMore = () =>
+    navItems().filter((item) => !MOBILE_PRIMARY_IDS.includes(item.id));
   const navPath = (item: NavItem) => {
     if (item.id === "overview") return "/";
     if (item.id === "subscriptions") return "/users";
@@ -133,7 +139,7 @@ export function Shell(props: {
 
       <nav class="bottom-nav" aria-label={t("common.primaryNav")}>
         <div class="bottom-nav-inner">
-          <For each={navItems()}>
+          <For each={mobilePrimary()}>
             {(item) => (
               <button
                 class={`bottom-nav-item ${isActive(item) ? "active" : ""}`}
@@ -145,6 +151,26 @@ export function Shell(props: {
               </button>
             )}
           </For>
+          <Show when={mobileMore().length > 0}>
+            <Menu
+              title={t("common.more")}
+              label={t("common.more")}
+              icon="more"
+              active={mobileMore().some(isActive)}
+            >
+              <For each={mobileMore()}>
+                {(item) => (
+                  <button
+                    class={`menu-item ${isActive(item) ? "active" : ""}`}
+                    onClick={() => navigate(navPath(item))}
+                  >
+                    <Icon name={item.icon} size={15} />
+                    <span>{tOr(`nav.${item.id}`, item.label)}</span>
+                  </button>
+                )}
+              </For>
+            </Menu>
+          </Show>
         </div>
       </nav>
     </div>

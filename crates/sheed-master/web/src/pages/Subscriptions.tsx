@@ -472,7 +472,7 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
       </Show>
 
       <Show when={items().length > 0}>
-        <section class="table-card">
+        <section class="table-card responsive-table">
           <p class="table-scroll-hint">
             <Icon name="arrow-right" class="directional" size={13} />
             {t("common.scrollTable")}
@@ -536,8 +536,8 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
                             </span>
                           </span>
                         </td>
-                        <td class="numeric">{centi(item.balance_centi)}</td>
-                        <td>
+                        <td class="numeric" data-label={t("subscriptions.colBalance")}>{centi(item.balance_centi)}</td>
+                        <td data-label={t("subscriptions.colActiveQuota")}>
                           {item.active_quota_id === null ? (
                             <span class="muted">—</span>
                           ) : (
@@ -549,6 +549,7 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
                         </td>
                         <td
                           class="numeric"
+                          data-label={t("subscriptions.colRemaining")}
                           classList={{
                             "negative-value":
                               (item.net_remaining_bytes ?? item.remaining_bytes) < 0,
@@ -556,9 +557,9 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
                         >
                           {bytes(item.net_remaining_bytes ?? item.remaining_bytes)}
                         </td>
-                        <td class="numeric">{num(item.packages)}</td>
-                        <td class="numeric">{num(item.quotas)}</td>
-                        <td>{relative(item.last_event_at)}</td>
+                        <td class="numeric" data-label={t("subscriptions.colPackages")}>{num(item.packages)}</td>
+                        <td class="numeric" data-label={t("subscriptions.colQuotas")}>{num(item.quotas)}</td>
+                        <td data-label={t("subscriptions.colLastEvent")}>{relative(item.last_event_at)}</td>
                       </tr>
                     )}
                   </For>
