@@ -2645,10 +2645,18 @@ async fn granting_a_package_provisions_inbound_credentials(pool: sqlx::PgPool) {
         response.headers().get(header::CONTENT_TYPE).unwrap(),
         "application/x-wireguard-profile"
     );
-    assert_eq!(
-        response.headers().get(header::CONTENT_DISPOSITION).unwrap(),
-        "attachment; filename=\"sheed.conf\""
+    let disposition = response
+        .headers()
+        .get(header::CONTENT_DISPOSITION)
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(
+        disposition.starts_with("attachment; filename=\"user-1-"),
+        "{disposition}"
     );
+    assert!(disposition.contains("wireguard"), "{disposition}");
+    assert!(disposition.ends_with(".conf\""), "{disposition}");
     let config = body_text(response).await;
     assert!(config.contains("Address = 10.77.0.2/32"), "{config}");
     assert!(config.contains("Endpoint = vpn.test:51820"), "{config}");
@@ -3244,10 +3252,18 @@ async fn openvpn_inbounds_get_panel_certificates_and_a_client_profile(pool: sqlx
         response.headers().get(header::CONTENT_TYPE).unwrap(),
         "application/x-openvpn-profile"
     );
-    assert_eq!(
-        response.headers().get(header::CONTENT_DISPOSITION).unwrap(),
-        "attachment; filename=\"sheed.ovpn\""
+    let disposition = response
+        .headers()
+        .get(header::CONTENT_DISPOSITION)
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(
+        disposition.starts_with("attachment; filename=\"user-1-"),
+        "{disposition}"
     );
+    assert!(disposition.contains("openvpn"), "{disposition}");
+    assert!(disposition.ends_with(".ovpn\""), "{disposition}");
     let profile = body_text(response).await;
     assert!(profile.contains("remote vpn.test 1194"), "{profile}");
     assert!(profile.contains("auth-user-pass"), "{profile}");
@@ -3393,10 +3409,18 @@ async fn openvpn_cert_mode_profile_embeds_a_client_certificate(pool: sqlx::PgPoo
         response.headers().get(header::CONTENT_TYPE).unwrap(),
         "application/x-openvpn-profile"
     );
-    assert_eq!(
-        response.headers().get(header::CONTENT_DISPOSITION).unwrap(),
-        "attachment; filename=\"sheed.ovpn\""
+    let disposition = response
+        .headers()
+        .get(header::CONTENT_DISPOSITION)
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(
+        disposition.starts_with("attachment; filename=\"user-1-"),
+        "{disposition}"
     );
+    assert!(disposition.contains("openvpn"), "{disposition}");
+    assert!(disposition.ends_with(".ovpn\""), "{disposition}");
     let profile = body_text(response).await;
     assert!(profile.contains("remote vpn.test 1194"), "{profile}");
     assert!(profile.contains("<cert>"), "{profile}");
@@ -3872,10 +3896,18 @@ async fn amneziawg_package_profiles_and_download_are_served(pool: sqlx::PgPool) 
         response.headers().get(header::CONTENT_TYPE).unwrap(),
         "application/x-wireguard-profile"
     );
-    assert_eq!(
-        response.headers().get(header::CONTENT_DISPOSITION).unwrap(),
-        "attachment; filename=\"sheed.conf\""
+    let disposition = response
+        .headers()
+        .get(header::CONTENT_DISPOSITION)
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(
+        disposition.starts_with("attachment; filename=\"user-1-"),
+        "{disposition}"
     );
+    assert!(disposition.contains("wireguard"), "{disposition}");
+    assert!(disposition.ends_with(".conf\""), "{disposition}");
     let config = body_text(response).await;
     assert!(config.starts_with("[Interface]"), "{config}");
     assert!(config.contains("PrivateKey = "), "{config}");

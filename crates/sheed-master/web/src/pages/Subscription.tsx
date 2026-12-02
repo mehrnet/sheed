@@ -21,10 +21,12 @@ import type {
   SubscriptionView,
 } from "../types";
 import { BrandMark } from "../components/BrandMark";
+import { AmneziaWgIcon } from "../components/AmneziaWgIcon";
+import { PublicSettingsMenu } from "../components/PublicSettingsMenu";
 import { Icon } from "../components/Icon";
 import { IconSprite } from "../components/IconSprite";
 import { copyText } from "../clipboard";
-import { locale, setLocale } from "../i18n";
+import { locale } from "../i18n";
 import { pt, publicProtocolGuide } from "../public-i18n";
 import { cityLabel, countryLabel } from "../location";
 
@@ -39,6 +41,7 @@ interface EndpointCard {
   endpoint: SubscriptionEndpoint;
   index: number;
   base: string;
+  packageName: string;
 }
 
 interface ConfigRow extends EndpointCard {
@@ -231,6 +234,7 @@ function configFilename(
   profile: SubscriptionProfile,
   index: number,
   option: SubscriptionProfileOption,
+  packageName: string,
 ): string {
   const extension =
     option.protocol === "openvpn"
@@ -248,7 +252,11 @@ function configFilename(
       : option.protocol === "wireguard" || option.protocol === "amneziawg"
         ? "wireguard"
         : option.protocol;
-  return `${slug(profileBase(profile))}-${index}-${kind}.${extension}`;
+  const location = [profileBase(profile), profileDetail(profile)]
+    .filter(Boolean)
+    .map(slug)
+    .join("-");
+  return `${slug(packageName)}-${location}-${index}-${kind}.${extension}`;
 }
 
 function QuotaRing(props: {
@@ -314,7 +322,10 @@ function ProtocolIcon(props: { protocol: string; size?: number }) {
       </svg>
     );
   }
-  if (props.protocol === "wireguard" || props.protocol === "amneziawg") {
+  if (props.protocol === "amneziawg") {
+    return <AmneziaWgIcon size={size()} />;
+  }
+  if (props.protocol === "wireguard") {
     return (
       <svg
         width={size()}
@@ -402,7 +413,13 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
       for (const endpoint of profile.endpoints) {
         const index = (counters.get(base) ?? 0) + 1;
         counters.set(base, index);
-        cards.push({ profile, endpoint, index, base });
+        cards.push({
+          profile,
+          endpoint,
+          index,
+          base,
+          packageName: pkg.name ?? pkg.package_id,
+        });
       }
     }
     return cards;
@@ -459,7 +476,9 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
 
   const viewerFilename = () => {
     const current = viewer();
-    return current?.kind === "profile" ? current.filename : "sheed.conf";
+    return current?.kind === "profile"
+      ? current.filename
+      : "sheed-subscription.txt";
   };
 
   const viewerUrl = () => {
@@ -485,7 +504,7 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
       kind: "profile",
       label: `${row.base}${row.index > 1 ? superscript(row.index) : ""} · ${protocolLabel(row.option.protocol)}`,
       url: row.option.url,
-      filename: configFilename(row.profile, row.index, row.option),
+      filename: configFilename(row.profile, row.index, row.option, row.packageName),
     });
     setConfig(null);
     setConfigError(null);
@@ -559,17 +578,7 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
           </span>
           <span class="brand-name">sheed</span>
         </div>
-        <select
-          class="sub-language-select"
-          value={locale()}
-          onChange={(event) =>
-            setLocale(event.currentTarget.value as "en" | "fa")
-          }
-          aria-label={pt("language.label")}
-        >
-          <option value="en">EN (LTR)</option>
-          <option value="fa">FA (RTL)</option>
-        </select>
+        <PublicSettingsMenu />
       </header>
 
       <Show
@@ -607,9 +616,6 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
                   <button type="button" class="sub-action" onClick={copyUrl}>
                     <Icon name="copy" size={15} /> {pt("copySubUrl")}
                   </button>
-                  <a class="sub-action" href={`${view().subscription_url}?format=links`}>
-                    <Icon name="link" size={15} /> {pt("v2rayLinks")}
-                  </a>
                   <button type="button" class="sub-action" onClick={openUrl}>
                     <Icon name="eye" size={15} /> {pt("qr")}
                   </button>
@@ -672,6 +678,9 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
                           >
                             <Icon name="eye" size={15} /> {pt("details")}
                           </button>
+                          <a class="sub-action" href={`${pkg.subscription_url}?format=links`}>
+                            <Icon name="link" size={15} /> {pt("v2rayLinks")}
+                          </a>
                         </div>
                       </div>
                       <div class="sub-package-quota">
@@ -755,6 +764,7 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
                                           row.profile,
                                           row.index,
                                           row.option,
+                                          row.packageName,
                                         )}
                                       >
                                         <Icon name="download" size={15} />{" "}

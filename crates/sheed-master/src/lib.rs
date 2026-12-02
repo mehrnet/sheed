@@ -28,6 +28,7 @@ pub mod ratelimit;
 pub mod rollups;
 pub mod server;
 pub mod sinks;
+mod subscription_files;
 pub mod telemetry;
 pub mod totp;
 

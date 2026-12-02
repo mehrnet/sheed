@@ -1,7 +1,7 @@
 import { createSignal } from "solid-js";
 
 export type Direction = "ltr" | "rtl";
-export const THEME_CODES = ["dark", "black", "light"] as const;
+export const THEME_CODES = ["system", "dark", "black", "light"] as const;
 export type Theme = (typeof THEME_CODES)[number];
 export const LOCALE_CODES = ["en", "fa"] as const;
 export type LocaleCode = (typeof LOCALE_CODES)[number];
@@ -11,6 +11,7 @@ const LOCALE_KEY = "sheed_locale";
 
 // Browser chrome follows the active theme, matching the old control app.
 const THEME_COLORS: Record<Theme, string> = {
+  system: "#0f1417",
   dark: "#0f1417",
   black: "#000000",
   light: "#f7faf8",
@@ -270,6 +271,7 @@ const en: Record<string, string> = {
   "danger.warning": "Warning",
   "danger.danger": "Danger",
 
+  "theme.system": "System",
   "theme.dark": "Dark",
   "theme.black": "Black",
   "theme.light": "Light",
@@ -843,7 +845,7 @@ const en: Record<string, string> = {
   "routing.infoTitle": "Subscription routing",
   "routing.info": "The default route applies to every inbound without an override. A route may only use an outbound allowed by a package or explicit access.",
   "subscription.subscriptionUrl": "Subscription URL",
-  "subscription.copyLinks": "Copy v2rayNG link",
+  "subscription.copyLinks": "Copy v2ray link",
   "subscription.copyWireguard": "Copy WireGuard profile",
   "subscription.copyOpenvpn": "Copy OpenVPN profile",
   "subscription.noPackages": "No packages yet.",
@@ -1154,6 +1156,7 @@ const fa: Record<string, string> = {
   "danger.warning": "هشدار",
   "danger.danger": "خطر",
 
+  "theme.system": "سیستم",
   "theme.dark": "تیره",
   "theme.black": "سیاه",
   "theme.light": "روشن",
@@ -1727,7 +1730,7 @@ const fa: Record<string, string> = {
   "routing.infoTitle": "مسیریابی اشتراک",
   "routing.info": "مسیر پیش‌فرض برای همهٔ ورودی‌هایی است که بازنویسی ندارند. هر مسیر فقط می‌تواند از خروجی مجاز بسته یا دسترسی صریح استفاده کند.",
   "subscription.subscriptionUrl": "نشانی اشتراک",
-  "subscription.copyLinks": "کپی لینک v2rayNG",
+  "subscription.copyLinks": "کپی لینک v2ray",
   "subscription.copyWireguard": "کپی پروفایل WireGuard",
   "subscription.copyOpenvpn": "کپی پروفایل OpenVPN",
   "subscription.noPackages": "هنوز بسته‌ای وجود ندارد.",
@@ -2099,12 +2102,21 @@ const BY_CODE = new Map(LOCALES.map((definition) => [definition.code, definition
 function readTheme(): Theme {
   const value = localStorage.getItem(THEME_KEY);
   if (value === "midnight") return "black";
-  return value === "light" || value === "black" || value === "dark" ? value : "dark";
+  return value === "light" || value === "black" || value === "dark" || value === "system"
+    ? value
+    : "system";
 }
 
 function readLocale(): LocaleCode {
   const value = localStorage.getItem(LOCALE_KEY);
-  return value === "fa" || value === "en" ? value : DEFAULT_LOCALE;
+  if (value === "fa" || value === "en") return value;
+  if (typeof navigator !== "undefined") {
+    const languages = navigator.languages?.length
+      ? navigator.languages
+      : [navigator.language];
+    if (languages.some((tag) => tag.toLowerCase().startsWith("fa"))) return "fa";
+  }
+  return DEFAULT_LOCALE;
 }
 
 const [theme, setThemeSignal] = createSignal<Theme>(readTheme());
@@ -2130,13 +2142,22 @@ export function currentLocale(): LocaleDefinition {
   return BY_CODE.get(locale()) ?? BY_CODE.get(DEFAULT_LOCALE)!;
 }
 
+function resolvedTheme(): Exclude<Theme, "system"> {
+  const active = theme();
+  if (active !== "system") return active;
+  return typeof window !== "undefined" &&
+    window.matchMedia("(prefers-color-scheme: dark)").matches
+    ? "dark"
+    : "light";
+}
+
 export function applyAppearance() {
   const root = document.documentElement;
   const definition = currentLocale();
-  root.dataset.theme = theme();
+  root.dataset.theme = resolvedTheme();
   root.lang = definition.code;
   root.dir = definition.dir;
-  const themeColor = THEME_COLORS[theme()];
+  const themeColor = THEME_COLORS[resolvedTheme()];
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) meta.setAttribute("content", themeColor);
 }
@@ -2181,4 +2202,10 @@ export function elapsed(value: number): string {
   if (seconds < 3600) return t("time.minutes", { count: num(Math.floor(seconds / 60)) });
   if (seconds < 86400) return t("time.hours", { count: num(Math.floor(seconds / 3600)) });
   return t("time.days", { count: num(Math.floor(seconds / 86400)) });
+}
+
+if (typeof window !== "undefined" && window.matchMedia) {
+  window.matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change", () => {
+    if (theme() === "system") applyAppearance();
+  });
 }
