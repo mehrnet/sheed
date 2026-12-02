@@ -558,6 +558,7 @@ export interface SubscriptionPackageView {
   channel_id: number;
   channel_name: string | null;
   package_id: string;
+  subscription_url: string;
   template_id: string;
   name: string | null;
   description: string | null;

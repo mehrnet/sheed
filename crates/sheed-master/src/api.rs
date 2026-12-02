@@ -1518,6 +1518,7 @@ fn build_package_views(
             "channel_id": channel_id,
             "channel_name": channel_name,
             "package_id": package.package_id,
+            "subscription_url": format!("/sub/{}/{}", package.package_id, package.token),
             "template_id": package.template_id,
             "name": package.name,
             "description": package.description,
@@ -1574,6 +1575,11 @@ async fn subscription_package(
         )
             .into_response());
     }
+    let subscription_name = state
+        .store
+        .subscription_name(package.subscription_id)
+        .await
+        .map_err(|error| ApiFailure::internal(format!("reading subscription name: {error}")))?;
     let user_id = state
         .store
         .user_id_for_subscription(package.subscription_id)
@@ -1666,7 +1672,7 @@ async fn subscription_package(
                     })?
             }
         }
-        None => current_access.clone(),
+        None => crate::subscription_files::restrict_access(&current_access, &package),
     };
     match query.format.as_deref() {
         Some("wireguard") => {
@@ -1677,12 +1683,25 @@ async fn subscription_package(
                 query.node.as_deref(),
             )
             .await?;
+            let filename = crate::subscription_files::subscription_filename(
+                subscription_name.as_deref(),
+                user_id,
+                &package.name,
+                &package.package_id,
+                "wireguard",
+                query.node.as_deref(),
+                &nodes,
+                "conf",
+            );
             return Ok((
                 [
-                    (header::CONTENT_TYPE, "application/x-wireguard-profile"),
+                    (
+                        header::CONTENT_TYPE,
+                        "application/x-wireguard-profile".to_owned(),
+                    ),
                     (
                         header::CONTENT_DISPOSITION,
-                        "attachment; filename=\"sheed.conf\"",
+                        format!("attachment; filename=\"{filename}\""),
                     ),
                 ],
                 config,
@@ -1717,7 +1736,7 @@ async fn subscription_package(
         Some("links" | "base64") => {
             let ids = match query.subscription {
                 Some(channel_id) => vec![channel_id],
-                None => channel_ids.clone(),
+                None => vec![package.subscription_id],
             };
             let mut links = Vec::new();
             for channel_id in ids {
@@ -1764,12 +1783,25 @@ async fn subscription_package(
                 query.node.as_deref(),
             )
             .await?;
+            let filename = crate::subscription_files::subscription_filename(
+                subscription_name.as_deref(),
+                user_id,
+                &package.name,
+                &package.package_id,
+                "openvpn",
+                query.node.as_deref(),
+                &nodes,
+                "ovpn",
+            );
             return Ok((
                 [
-                    (header::CONTENT_TYPE, "application/x-openvpn-profile"),
+                    (
+                        header::CONTENT_TYPE,
+                        "application/x-openvpn-profile".to_owned(),
+                    ),
                     (
                         header::CONTENT_DISPOSITION,
-                        "attachment; filename=\"sheed.ovpn\"",
+                        format!("attachment; filename=\"{filename}\""),
                     ),
                 ],
                 profile,

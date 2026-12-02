@@ -15,6 +15,7 @@ import { Icon } from "./Icon";
 import { AccountSettings } from "./AccountSettings";
 
 function themeIcon(value: string): string {
+  if (value === "system") return "contrast";
   if (value === "light") return "sun";
   if (value === "black") return "contrast";
   return "moon";

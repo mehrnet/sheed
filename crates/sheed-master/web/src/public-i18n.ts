@@ -11,7 +11,7 @@ const en: Record<string, string> = {
   "subscription": "Subscription",
   "subscriptionNumber": "Subscription #{id}",
   "copySubUrl": "Copy sub URL",
-  "v2rayLinks": "v2rayNG links",
+  "v2rayLinks": "v2ray links",
   "qr": "QR",
   "package": "Package",
   "noByteQuota": "No byte quota",
@@ -58,11 +58,9 @@ const en: Record<string, string> = {
     "Powered by sheed · quota is updated as your devices report usage.",
 
   "guide.amneziawg.summary":
-    "AmneziaWG is a WireGuard-compatible tunnel with traffic obfuscation for restrictive networks. Use an AmneziaWG-capable client, not a plain WireGuard app.",
-  "guide.amneziawg.amnezia.note":
-    "Windows, macOS, Linux, Android, and iOS.",
+    "AmneziaWG is a WireGuard-compatible tunnel with traffic obfuscation for restrictive networks. Use the AmneziaWG app, not a plain WireGuard app.",
   "guide.amneziawg.compatible.note":
-    "Use any client that supports the AmneziaWG obfuscation profile.",
+    "Use the AmneziaWG app on Windows, macOS, Linux, Android, or iOS.",
   "guide.amneziawg.hint":
     "Download the .conf file and import it into the client. If your client accepts share links, you can use the wireguard:// link instead.",
 
@@ -134,7 +132,7 @@ const fa: Record<string, string> = {
   "subscription": "اشتراک",
   "subscriptionNumber": "اشتراک #{id}",
   "copySubUrl": "کپی نشانی اشتراک",
-  "v2rayLinks": "پیوندهای v2rayNG",
+  "v2rayLinks": "لینک‌های v2ray",
   "qr": "کد QR",
   "package": "بسته",
   "noByteQuota": "بدون سهمیه حجمی",
@@ -181,9 +179,7 @@ const fa: Record<string, string> = {
     "قدرت‌گرفته از sheed · سهمیه با گزارش مصرف دستگاه‌ها به‌روزرسانی می‌شود.",
 
   "guide.amneziawg.summary":
-    "AmneziaWG یک تونل سازگار با WireGuard همراه با پنهان‌سازی ترافیک برای شبکه‌های محدود است. از کلاینتی استفاده کنید که از AmneziaWG پشتیبانی می‌کند، نه WireGuard ساده.",
-  "guide.amneziawg.amnezia.note":
-    "ویندوز، مک‌اواس، لینوکس، اندروید و iOS.",
+    "AmneziaWG یک تونل سازگار با WireGuard همراه با پنهان‌سازی ترافیک برای شبکه‌های محدود است. از برنامه AmneziaWG استفاده کنید، نه WireGuard ساده.",
   "guide.amneziawg.compatible.note":
     "از هر کلاینتی استفاده کنید که پروفایل پنهان‌سازی AmneziaWG را پشتیبانی کند.",
   "guide.amneziawg.hint":
@@ -279,13 +275,8 @@ const guideSpecs: Record<
     hintKey: "guide.amneziawg.hint",
     clients: [
       {
-        key: "guide.amneziawg.amnezia.note",
-        name: "AmneziaVPN",
-        url: "https://amnezia.org/",
-      },
-      {
         key: "guide.amneziawg.compatible.note",
-        name: "AmneziaWG-compatible client",
+        name: "AmneziaWG",
       },
     ],
   },
