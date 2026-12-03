@@ -218,8 +218,7 @@ pub fn shadowsocks_v2rayng_outbound(
     });
     if ws.tls {
         stream["tlsSettings"] = serde_json::json!({
-            "serverName": ws.host.trim(),
-            "allowInsecure": false
+            "serverName": ws.host.trim()
         });
     }
     Some(serde_json::json!({
@@ -249,7 +248,10 @@ pub fn shadowsocks_v2rayng_config(
     subscription_id: u64,
     remark: &str,
 ) -> Option<Value> {
-    let outbound = shadowsocks_v2rayng_outbound(inbound, subscription_id, remark)?;
+    let mut outbound = shadowsocks_v2rayng_outbound(inbound, subscription_id, remark)?;
+    // Routing rules reference this tag; keep the human-readable remark at the
+    // config level instead.
+    outbound["tag"] = serde_json::json!("proxy");
     Some(serde_json::json!({
         "remarks": remark.trim(),
         "log": { "loglevel": "warning" },
@@ -329,12 +331,16 @@ pub fn shadowsocks_v2rayng_config(
                 },
                 {
                     "type": "field",
-                    "domain": ["geosite:private"],
-                    "outboundTag": "direct"
-                },
-                {
-                    "type": "field",
-                    "ip": ["geoip:private"],
+                    "ip": [
+                        "127.0.0.0/8",
+                        "10.0.0.0/8",
+                        "172.16.0.0/12",
+                        "192.168.0.0/16",
+                        "169.254.0.0/16",
+                        "::1/128",
+                        "fc00::/7",
+                        "fe80::/10"
+                    ],
                     "outboundTag": "direct"
                 }
             ]
@@ -859,7 +865,13 @@ mod tests {
         let config = shadowsocks_v2rayng_config(&record, 7, "SS WS").unwrap();
         assert_eq!(config["remarks"], "SS WS");
         assert_eq!(config["outbounds"][0]["protocol"], "shadowsocks");
+        assert_eq!(config["outbounds"][0]["tag"], "proxy");
         assert_eq!(config["outbounds"][0]["streamSettings"]["security"], "tls");
+        assert!(
+            config["outbounds"][0]["streamSettings"]["tlsSettings"]
+                .get("allowInsecure")
+                .is_none()
+        );
         let inbounds = config["inbounds"].as_array().unwrap();
         assert!(
             inbounds
@@ -886,10 +898,14 @@ mod tests {
                 .as_array()
                 .is_some_and(|domains| domains.iter().any(|domain| domain == "regexp:\\.ir$"))
         }));
+        assert!(rules.iter().all(|rule| {
+            let text = rule.to_string();
+            !text.contains("geosite:") && !text.contains("geoip:")
+        }));
         assert!(rules.iter().any(|rule| {
-            rule["domain"]
+            rule["ip"]
                 .as_array()
-                .is_some_and(|domains| domains.iter().any(|domain| domain == "geosite:private"))
+                .is_some_and(|ips| ips.iter().any(|ip| ip == "192.168.0.0/16"))
         }));
     }
 
