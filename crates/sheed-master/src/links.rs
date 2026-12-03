@@ -253,7 +253,33 @@ pub fn shadowsocks_v2rayng_config(
     Some(serde_json::json!({
         "remarks": remark.trim(),
         "log": { "loglevel": "warning" },
-        "inbounds": [],
+        "inbounds": [
+            {
+                "tag": "socks",
+                "listen": "127.0.0.1",
+                "port": 10808,
+                "protocol": "socks",
+                "settings": {
+                    "auth": "noauth",
+                    "udp": true
+                },
+                "sniffing": {
+                    "enabled": true,
+                    "destOverride": ["http", "tls", "quic"]
+                }
+            },
+            {
+                "tag": "http",
+                "listen": "127.0.0.1",
+                "port": 10809,
+                "protocol": "http",
+                "settings": {},
+                "sniffing": {
+                    "enabled": true,
+                    "destOverride": ["http", "tls", "quic"]
+                }
+            }
+        ],
         "outbounds": [
             outbound,
             {
@@ -264,16 +290,42 @@ pub fn shadowsocks_v2rayng_config(
                 "protocol": "blackhole",
                 "settings": {},
                 "tag": "block"
+            },
+            {
+                "protocol": "dns",
+                "tag": "dns-out"
             }
         ],
+        "dns": {
+            "servers": [
+                "https://8.8.8.8/dns-query",
+                "https://1.1.1.1/dns-query"
+            ],
+            "queryStrategy": "UseIPv4"
+        },
         "routing": {
             "domainStrategy": "AsIs",
             "rules": [
                 {
                     "type": "field",
+                    "port": "53",
+                    "outboundTag": "dns-out"
+                },
+                {
+                    "type": "field",
                     "network": "udp",
                     "port": "443",
                     "outboundTag": "block"
+                },
+                {
+                    "type": "field",
+                    "ip": ["1.1.1.1", "8.8.8.8"],
+                    "outboundTag": "proxy"
+                },
+                {
+                    "type": "field",
+                    "domain": ["regexp:\\.ir$"],
+                    "outboundTag": "direct"
                 },
                 {
                     "type": "field",
@@ -808,14 +860,31 @@ mod tests {
         assert_eq!(config["remarks"], "SS WS");
         assert_eq!(config["outbounds"][0]["protocol"], "shadowsocks");
         assert_eq!(config["outbounds"][0]["streamSettings"]["security"], "tls");
-        assert!(config["inbounds"].as_array().unwrap().is_empty());
+        let inbounds = config["inbounds"].as_array().unwrap();
+        assert!(
+            inbounds
+                .iter()
+                .any(|inbound| { inbound["protocol"] == "socks" && inbound["port"] == 10808 })
+        );
+        assert!(
+            inbounds
+                .iter()
+                .any(|inbound| { inbound["protocol"] == "http" && inbound["port"] == 10809 })
+        );
         assert_eq!(config["outbounds"][0]["mux"]["enabled"], false);
+        assert_eq!(config["dns"]["queryStrategy"], "UseIPv4");
         let rules = config["routing"]["rules"].as_array().unwrap();
+        assert!(rules.iter().any(|rule| rule["port"] == "53"));
         assert!(rules.iter().all(|rule| {
             let text = rule.to_string();
             !text.contains("geosite:ir")
                 && !text.contains("geoip:ir")
                 && !text.contains("domain:ir")
+        }));
+        assert!(rules.iter().any(|rule| {
+            rule["domain"]
+                .as_array()
+                .is_some_and(|domains| domains.iter().any(|domain| domain == "regexp:\\.ir$"))
         }));
         assert!(rules.iter().any(|rule| {
             rule["domain"]
