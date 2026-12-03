@@ -1735,7 +1735,49 @@ async fn subscription_package(
             )
                 .into_response());
         }
-        Some("links" | "base64") => {
+        Some("links") => {
+            let has_websocket = all_inbounds.iter().any(|inbound| {
+                let Some(id) = inbound.get("id").and_then(Value::as_str) else {
+                    return false;
+                };
+                selected_access
+                    .inbound_ids
+                    .iter()
+                    .any(|candidate| candidate == id)
+                    && inbound.get("websocket").and_then(Value::as_bool) == Some(true)
+            });
+            if has_websocket {
+                let config = subscription_v2rayng_configs(
+                    &state,
+                    &selected_access,
+                    query.inbound.as_deref(),
+                    query.node.as_deref(),
+                )
+                .await?;
+                return Ok(([(header::CACHE_CONTROL, "no-store")], Json(config)).into_response());
+            }
+            let links = subscription_links(
+                &state,
+                &selected_access,
+                query.inbound.as_deref(),
+                query.node.as_deref(),
+            )
+            .await?;
+            if links.is_empty() {
+                return Err(ApiFailure::not_found(
+                    "this package has no shareable inbound",
+                ));
+            }
+            return Ok((
+                [
+                    (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+                    (header::CACHE_CONTROL, "no-store"),
+                ],
+                crate::links::encode_subscription(&links),
+            )
+                .into_response());
+        }
+        Some("base64") => {
             let links = subscription_links(
                 &state,
                 &selected_access,
@@ -1790,8 +1832,18 @@ async fn subscription_package(
             )
                 .into_response());
         }
-        Some("v2rayng" | "custom-outbound") => {
-            let outbound = subscription_v2rayng(
+        Some("v2rayng") => {
+            let config = subscription_v2rayng_configs(
+                &state,
+                &selected_access,
+                query.inbound.as_deref(),
+                query.node.as_deref(),
+            )
+            .await?;
+            return Ok(([(header::CACHE_CONTROL, "no-store")], Json(config)).into_response());
+        }
+        Some("custom-outbound") => {
+            let outbound = subscription_custom_outbound(
                 &state,
                 &selected_access,
                 query.inbound.as_deref(),
@@ -2341,9 +2393,62 @@ async fn subscription_links(
     Ok(links)
 }
 
+/// Render one or more full Xray custom configs for v2rayNG's custom-config
+/// importer (supported by releases before custom-outbound import existed).
+async fn subscription_v2rayng_configs(
+    state: &ApiState,
+    access: &sheed_store::SubscriptionAccess,
+    inbound_filter: Option<&str>,
+    node_filter: Option<&str>,
+) -> Result<Value, ApiFailure> {
+    let inbounds = state
+        .store
+        .list_inbounds()
+        .await
+        .map_err(|error| ApiFailure::internal(format!("reading inbounds: {error}")))?;
+    let nodes = state
+        .store
+        .list_nodes()
+        .await
+        .map_err(|error| ApiFailure::internal(format!("reading nodes: {error}")))?;
+    let mut configs = Vec::new();
+    for inbound in inbounds
+        .iter()
+        .filter(|inbound| inbound.enabled && access.inbound_ids.contains(&inbound.id))
+    {
+        if inbound_filter.is_some_and(|filter| filter != inbound.id.as_str()) {
+            continue;
+        }
+        for node_id in &inbound.nodes {
+            if node_filter.is_some_and(|filter| filter != node_id.as_str()) {
+                continue;
+            }
+            let Some(node) = nodes.iter().find(|node| node.id.to_string() == *node_id) else {
+                continue;
+            };
+            let remark = match node.display_name.as_deref().map(str::trim) {
+                Some(name) if !name.is_empty() => format!("{} · {name}", inbound.name),
+                _ => inbound.name.clone(),
+            };
+            if let Some(config) =
+                crate::links::shadowsocks_v2rayng_config(inbound, access.subscription_id, &remark)
+            {
+                configs.push(config);
+            }
+        }
+    }
+    match configs.len() {
+        0 => Err(ApiFailure::not_found(
+            "this package has no v2rayNG-compatible Shadowsocks WebSocket inbound",
+        )),
+        1 => Ok(configs.pop().expect("one config")),
+        _ => Ok(Value::Array(configs)),
+    }
+}
+
 /// Render an Xray custom outbound for clients that cannot import a plugin
 /// query from a standard `ss://` link (notably v2rayNG).
-async fn subscription_v2rayng(
+async fn subscription_custom_outbound(
     state: &ApiState,
     access: &sheed_store::SubscriptionAccess,
     inbound_filter: Option<&str>,

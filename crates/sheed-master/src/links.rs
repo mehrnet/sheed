@@ -236,6 +236,28 @@ pub fn shadowsocks_v2rayng_outbound(
     }))
 }
 
+/// Wrap a Shadowsocks WS outbound in a minimal full Xray config.
+///
+/// v2rayNG releases before custom-outbound import support accept this via the
+/// long-standing custom-config importer. The client adds its own TUN inbound.
+pub fn shadowsocks_v2rayng_config(
+    inbound: &InboundRecord,
+    subscription_id: u64,
+    remark: &str,
+) -> Option<Value> {
+    let outbound = shadowsocks_v2rayng_outbound(inbound, subscription_id, remark)?;
+    Some(serde_json::json!({
+        "remarks": remark.trim(),
+        "log": { "loglevel": "warning" },
+        "inbounds": [],
+        "outbounds": [outbound],
+        "routing": {
+            "domainStrategy": "AsIs",
+            "rules": []
+        }
+    }))
+}
+
 /// SHA-256 of the server certificate's DER, lower-case hex without separators.
 ///
 /// `pinSHA256` lets a client verify a self-signed certificate instead of
@@ -716,6 +738,46 @@ mod tests {
             outbound["streamSettings"]["tlsSettings"]["serverName"],
             "test.m2x.ir"
         );
+    }
+
+    #[test]
+    fn shadowsocks_v2rayng_config_wraps_the_outbound_for_older_clients() {
+        let record = InboundRecord {
+            id: "ss-ws".into(),
+            name: "SS WS".into(),
+            protocol: "shadowsocks".into(),
+            settings: json!({
+                "method": "2022-blake3-aes-256-gcm",
+                "port": 8088,
+                "server_psk": "qQln3GlVCZi5iJUObJVNCw==",
+                "transport": "websocket",
+                "ws": {
+                    "host": "test.m2x.ir",
+                    "path": "/api/v1/stream",
+                    "client_port": 443,
+                    "tls": true
+                }
+            }),
+            enabled: true,
+            generation: 1,
+            nodes: vec!["node-1".into()],
+            users: vec![InboundUserRecord {
+                subscription_id: 7,
+                credentials: json!({
+                    "username": "u123",
+                    "u_psk": "oE/s2z9Q8EWORAB8B3UCxw=="
+                }),
+                enabled: true,
+            }],
+            created_at: 0,
+            updated_at: 0,
+        };
+        let config = shadowsocks_v2rayng_config(&record, 7, "SS WS").unwrap();
+        assert_eq!(config["remarks"], "SS WS");
+        assert_eq!(config["outbounds"][0]["protocol"], "shadowsocks");
+        assert_eq!(config["outbounds"][0]["streamSettings"]["security"], "tls");
+        assert!(config["inbounds"].as_array().unwrap().is_empty());
+        assert_eq!(config["routing"]["rules"].as_array().unwrap().len(), 0);
     }
 
     #[test]
