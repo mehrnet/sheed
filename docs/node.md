@@ -572,8 +572,12 @@ authority without changing the TLS SNI/Host header.
 The generated link uses SIP003 syntax:
 
 ```text
-ss://...@test.m2x.ir:443?plugin=v2ray-plugin%3Btls%3Bhost%3Dtest.m2x.ir%3Bpath%3D%2Fapi%2Fv1%2Fstream#...
+ss://...@test.m2x.ir:443?plugin=v2ray-plugin%3Btls%3Bhost%3Dtest.m2x.ir%3Bpath%3D%2Fapi%2Fv1%2Fstream%3Bmux%3D0#...
 ```
+
+The node and generated links both use `mux=0`. The v2ray-plugin mux mode
+must match on both ends; a client that forces `mux=1` needs a matching origin.
+
 
 Only TCP is carried over WebSocket. UDP traffic uses the normal Shadowsocks
 listener or another protocol. Clients must support the `v2ray-plugin` SIP003

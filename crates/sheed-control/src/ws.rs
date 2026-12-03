@@ -44,6 +44,9 @@ impl WsTransport {
         options.push_str(self.host.trim());
         options.push_str(";path=");
         options.push_str(self.path.trim());
+        // v2ray-plugin's mux mode must match the server. SS clients commonly
+        // default to no mux, so make it explicit in generated links.
+        options.push_str(";mux=0");
         options
     }
 

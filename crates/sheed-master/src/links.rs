@@ -701,6 +701,7 @@ mod tests {
         let link = shadowsocks_link(&record, 7, "origin.example.test", "SS WS").unwrap();
         assert!(link.contains("@185.143.233.64:8088?"), "{link}");
         assert!(link.contains("plugin=v2ray-plugin%3Bhost%3D"), "{link}");
+        assert!(link.contains("%3Bmux%3D0"), "{link}");
     }
 
     #[test]
