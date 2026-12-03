@@ -749,8 +749,20 @@ and user key in the userinfo:
 ss://<method>:<identity-key>:<user-key>@<host>:<port>#<name>
 ```
 
+WebSocket Shadowsocks inbounds add a SIP003 plugin query:
+
+```text
+ss://…@test.m2x.ir:443?plugin=v2ray-plugin%3Btls%3Bhost%3Dtest.m2x.ir%3Bpath%3D%2Fapi%2Fv1%2Fstream%3Bmux%3D0#<name>
+```
+
 Hysteria 2 inbounds produce `hysteria2://<user>:<password>@<host>:<port>/?...#<name>`
 with `sni`, `insecure`, and salamander `obfs` parameters from the settings.
+
+`?format=v2rayng` (alias `custom-outbound`) returns an Xray custom outbound JSON
+for clients such as v2rayNG that cannot preserve a SIP003 plugin query in an
+`ss://` link. The JSON uses `protocol: shadowsocks`, the SS2022
+`identity-key:user-key` password, and `streamSettings` with `network: ws`,
+`security: tls`, the configured path, and the CDN hostname.
 
 The client private key is the URL userinfo and `publickey` is derived from the
 inbound's server private key. The name combines the inbound name with the node

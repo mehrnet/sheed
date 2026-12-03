@@ -537,6 +537,7 @@ export interface SubscriptionQuotaView {
 export interface SubscriptionProfileOption {
   protocol: string;
   url: string;
+  websocket?: boolean;
 }
 
 export interface SubscriptionEndpoint {
