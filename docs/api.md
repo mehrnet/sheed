@@ -768,8 +768,9 @@ that cannot preserve a SIP003 plugin query in an `ss://` link. It uses
 `ws.client_host` is set, the outbound dials that address while TLS SNI and the
 WebSocket Host remain `ws.host`.
 
-The generated config intentionally contains no SOCKS inbound, DNS module,
-stats, or policy block; the client supplies its own TUN/local inbound. It
+The generated config contains loopback SOCKS/HTTP inbounds because v2rayNG's
+custom-config/HEV path does not inject one. It contains no DNS module, stats,
+or policy block; the client supplies its own TUN. It
 routes private destinations direct, blocks UDP/443 (QUIC) because the
 WebSocket transport is TCP-only, and sends everything else through the proxy. `?format=custom-outbound` returns just the outbound object
 for newer clients; `?format=v2rayng` is the compatibility form for v2rayNG
