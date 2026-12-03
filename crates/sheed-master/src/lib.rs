@@ -16,6 +16,7 @@ pub mod alerts;
 pub mod api;
 pub mod backup;
 pub mod checkpoints;
+pub mod docs;
 pub mod events;
 pub mod links;
 pub mod live;

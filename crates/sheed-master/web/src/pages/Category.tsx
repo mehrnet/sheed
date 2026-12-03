@@ -14,7 +14,7 @@ export function Category(props: { category: string; manifest: Manifest }) {
     props.manifest.actions.filter(
       (action) =>
         action.category === props.category &&
-        !action.safe &&
+        (props.category === "panel" || !action.safe) &&
         !action.id.startsWith("subscriptions.batch_") &&
         !action.id.startsWith("subscriptions.void_"),
     );

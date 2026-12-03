@@ -1,0 +1,151 @@
+//! Panel account and bearer-token administration.
+
+use super::*;
+
+#[derive(Debug, Clone)]
+pub struct PanelUserSummary {
+    pub user_id: u64,
+    pub username: String,
+    pub role: String,
+    pub disabled: bool,
+    pub created_at: u64,
+    pub password_changed_at: Option<u64>,
+    pub mfa_enabled: bool,
+}
+
+impl PgStore {
+    pub async fn list_panel_users(&self) -> Result<Vec<PanelUserSummary>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT id, username, role, disabled, created_at, password_changed_at, totp_enabled
+             FROM panel_users ORDER BY id",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(panel_user_from_row).collect()
+    }
+
+    pub async fn panel_user(&self, user_id: u64) -> Result<Option<PanelUserSummary>, StoreError> {
+        let row = sqlx::query(
+            "SELECT id, username, role, disabled, created_at, password_changed_at, totp_enabled
+             FROM panel_users WHERE id = $1",
+        )
+        .bind(id_i64(user_id)?)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref().map(panel_user_from_row).transpose()
+    }
+
+    pub async fn create_panel_user(
+        &self,
+        username: &str,
+        password: &str,
+        role: &str,
+        now: u64,
+    ) -> Result<PanelUserSummary, StoreError> {
+        if !matches!(role, "admin" | "viewer") {
+            return Err(StoreError::Conflict("role must be admin or viewer"));
+        }
+        let password_hash = hash_password(password)?;
+        let row = sqlx::query(
+            "INSERT INTO panel_users (username, password_hash, role, created_at, password_changed_at)
+             VALUES ($1, $2, $3, $4, $4)
+             RETURNING id, username, role, disabled, created_at, password_changed_at, totp_enabled",
+        )
+        .bind(username)
+        .bind(password_hash)
+        .bind(role)
+        .bind(now_i64(now)?)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(map_conflict("username already exists"))?;
+        panel_user_from_row(&row)
+    }
+
+    pub async fn update_panel_user(
+        &self,
+        user_id: u64,
+        role: Option<&str>,
+        disabled: Option<bool>,
+    ) -> Result<Option<PanelUserSummary>, StoreError> {
+        let mut tx = self.pool.begin().await?;
+        let row = sqlx::query(
+            "UPDATE panel_users
+             SET role = COALESCE($2, role), disabled = COALESCE($3, disabled)
+             WHERE id = $1 AND role <> 'owner'
+             RETURNING id, username, role, disabled, created_at, password_changed_at, totp_enabled",
+        )
+        .bind(id_i64(user_id)?)
+        .bind(role)
+        .bind(disabled)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if disabled == Some(true) {
+            sqlx::query(
+                "UPDATE api_tokens SET revoked = TRUE WHERE user_id = $1 AND revoked = FALSE",
+            )
+            .bind(id_i64(user_id)?)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        row.as_ref().map(panel_user_from_row).transpose()
+    }
+
+    /// Reset a non-owner password and revoke every existing bearer token for
+    /// that account. Returns false when the account is missing or is the owner.
+    pub async fn reset_panel_user_password(
+        &self,
+        user_id: u64,
+        password: &str,
+        now: u64,
+    ) -> Result<bool, StoreError> {
+        let password_hash = hash_password(password)?;
+        let mut tx = self.pool.begin().await?;
+        let row = sqlx::query(
+            "UPDATE panel_users
+             SET password_hash = $2, password_changed_at = $3
+             WHERE id = $1 AND role <> 'owner'
+             RETURNING id",
+        )
+        .bind(id_i64(user_id)?)
+        .bind(password_hash)
+        .bind(now_i64(now)?)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if row.is_none() {
+            tx.rollback().await?;
+            return Ok(false);
+        }
+        sqlx::query("UPDATE api_tokens SET revoked = TRUE WHERE user_id = $1 AND revoked = FALSE")
+            .bind(id_i64(user_id)?)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+
+    /// Delete a non-owner panel account. Tokens are removed by the foreign-key
+    /// cascade.
+    pub async fn delete_panel_user(&self, user_id: u64) -> Result<bool, StoreError> {
+        let result = sqlx::query("DELETE FROM panel_users WHERE id = $1 AND role <> 'owner'")
+            .bind(id_i64(user_id)?)
+            .execute(&self.pool)
+            .await?;
+        Ok(result.rows_affected() > 0)
+    }
+}
+
+fn panel_user_from_row(row: &PgRow) -> Result<PanelUserSummary, StoreError> {
+    let id: i64 = row.try_get("id")?;
+    let created_at: i64 = row.try_get("created_at")?;
+    let password_changed_at: Option<i64> = row.try_get("password_changed_at")?;
+    Ok(PanelUserSummary {
+        user_id: u64_from_i64(id)?,
+        username: row.try_get("username")?,
+        role: row.try_get("role")?,
+        disabled: row.try_get("disabled")?,
+        created_at: u64_from_i64(created_at)?,
+        password_changed_at: password_changed_at.map(u64_from_i64).transpose()?,
+        mfa_enabled: row.try_get("totp_enabled")?,
+    })
+}

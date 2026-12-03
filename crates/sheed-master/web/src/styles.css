@@ -1154,6 +1154,7 @@ tr.selected td { background: var(--accent-soft); }
   background: transparent; color: var(--text); font-size: 0.75rem; text-align: start;
 }
 .menu-item:hover { background: var(--panel-2); }
+.account-docs-item { text-decoration: none; }
 .menu-item.danger { color: var(--danger); }
 .menu-label {
   padding: 0.4375rem 0.5625rem 0.25rem; color: var(--faint); font-size: 0.7188rem;

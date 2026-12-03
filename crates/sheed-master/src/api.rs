@@ -289,6 +289,8 @@ pub fn router(state: ApiState) -> Router {
         .route("/readyz", get(readyz))
         .route("/metrics", get(metrics))
         .route("/", get(index))
+        .route("/docs", get(api_docs))
+        .route("/api/v1/docs", get(api_docs_json))
         .route("/app.js", get(app_js))
         .route("/style.css", get(style_css))
         .route("/favicon.svg", get(favicon))
@@ -466,6 +468,21 @@ async fn readyz(State(state): State<ApiState>) -> Response {
     } else {
         (StatusCode::SERVICE_UNAVAILABLE, "not ready").into_response()
     }
+}
+
+async fn api_docs() -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        Html(crate::docs::render_html()),
+    )
+        .into_response()
+}
+
+async fn api_docs_json() -> Json<Value> {
+    Json(crate::docs::render_json())
 }
 
 async fn index() -> Response {

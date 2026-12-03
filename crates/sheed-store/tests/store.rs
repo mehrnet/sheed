@@ -489,6 +489,105 @@ async fn node_auth_binds_token_and_certificate(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test]
+async fn panel_user_lifecycle_and_owner_protection(pool: sqlx::PgPool) {
+    let store = PgStore::from_pool(pool);
+    let owner = store
+        .create_owner("root", "correct horse battery staple", NOW)
+        .await
+        .unwrap();
+
+    let admin = store
+        .create_panel_user("ops", "ops-password", "admin", NOW)
+        .await
+        .unwrap();
+    assert_eq!(admin.username, "ops");
+    assert_eq!(admin.role, "admin");
+    assert!(!admin.disabled);
+
+    let login = store
+        .verify_login("ops", "ops-password")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(login.user_id, admin.user_id);
+    assert_eq!(login.role, "admin");
+
+    let token = store
+        .create_api_token(admin.user_id, "ops-cli", NOW, None)
+        .await
+        .unwrap();
+    assert!(
+        store
+            .authenticate_api_token(&token)
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    let updated = store
+        .update_panel_user(admin.user_id, Some("viewer"), Some(false))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(updated.role, "viewer");
+
+    // A password reset revokes every existing token for the account.
+    assert!(
+        store
+            .reset_panel_user_password(admin.user_id, "ops-password-2", NOW + 1)
+            .await
+            .unwrap()
+    );
+    assert!(
+        store
+            .authenticate_api_token(&token)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .verify_login("ops", "ops-password-2")
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    let disabled = store
+        .update_panel_user(admin.user_id, None, Some(true))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(disabled.disabled);
+    assert!(
+        store
+            .verify_login("ops", "ops-password-2")
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // The single owner cannot be modified or deleted through these methods.
+    assert!(
+        store
+            .update_panel_user(owner.user_id, Some("admin"), Some(true))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        !store
+            .reset_panel_user_password(owner.user_id, "new-owner-password", NOW + 2)
+            .await
+            .unwrap()
+    );
+    assert!(!store.delete_panel_user(owner.user_id).await.unwrap());
+
+    assert!(store.delete_panel_user(admin.user_id).await.unwrap());
+    assert!(store.panel_user(admin.user_id).await.unwrap().is_none());
+}
+
+#[sqlx::test]
 async fn owner_login_and_api_tokens(pool: sqlx::PgPool) {
     let store = PgStore::from_pool(pool);
     assert!(!store.owner_exists().await.unwrap());

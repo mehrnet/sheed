@@ -22,6 +22,7 @@ use crate::api::{ApiState, redacted_value};
 mod account;
 mod mfa;
 mod overage;
+mod panel;
 mod tokens;
 
 #[derive(Debug, Clone)]
@@ -1741,6 +1742,7 @@ pub fn specs() -> Vec<ActionSpec> {
     specs.extend(inbounds_specs());
     specs.extend(routing_specs());
     specs.extend(account::specs());
+    specs.extend(panel::specs());
     for spec in &mut specs {
         spec.previewable = matches!(
             spec.id.as_str(),
@@ -1835,6 +1837,13 @@ pub fn manifest(principal: &Principal, now: u64) -> Manifest {
             label: "Routing".into(),
             icon: "route".into(),
             order: 33,
+            actions: Vec::new(),
+        },
+        NavItem {
+            id: "panel".into(),
+            label: "Panel".into(),
+            icon: "settings".into(),
+            order: 90,
             actions: Vec::new(),
         },
         NavItem {
@@ -1967,6 +1976,13 @@ pub async fn execute(
         "account.password.change" => change_password(state, principal, input, now).await,
         "account.settings.get" => account_settings(state, principal).await,
         "account.tokens.revoke" => revoke_tokens(state, principal, input).await,
+        "panel.users.list" => panel::list_users(state).await,
+        "panel.users.create" => panel::create_user(state, input, now).await,
+        "panel.users.update" => panel::update_user(state, input).await,
+        "panel.users.password.reset" => panel::reset_password(state, input, now).await,
+        "panel.users.delete" => panel::delete_user(state, principal, input).await,
+        "panel.tokens.list" => panel::list_tokens(state, input).await,
+        "panel.tokens.revoke" => panel::revoke_tokens(state, input).await,
         _ => Err(ActionError::not_found(format!(
             "unknown action `{action_id}`"
         ))),

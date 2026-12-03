@@ -172,6 +172,20 @@ The response is filtered to the caller's permissions.
 Field types: `string`, `text`, `secret`, `integer`, `boolean`, `select`, `json`.
 Danger levels: `normal`, `warning`, `danger`.
 
+### 3.1 Public documentation
+
+The complete management API is published at:
+
+```text
+GET /docs
+GET /api/v1/docs
+```
+
+`/docs` is a public HTML reference generated from the live action manifest.
+`/api/v1/docs` is the same catalog as JSON, including endpoints, roles, action
+ids, permissions, fields, defaults, and examples. Neither route requires a
+bearer token. The HTML page is linked from the account menu as **API documentation**.
+
 - `safe: true` means the action is read-only and can be retried freely.
 - `safe: false` is a mutation. **There is no idempotency-key replay cache yet**
   (see §8), so do not blindly retry mutating requests.
@@ -291,7 +305,17 @@ Infrastructure identifiers (`node_id`) are machine-appointed ULIDs: 26-character
 | `nodes.revoke` | `nodes.write` | `node_id` (ULID), `revoked` (default true) | Danger. Missing node is `404`. |
 | `nodes.drain` | `nodes.write`, `system.write` | `deadline_seconds` (default 30, 1–3600), `reason` (`upgrade`/`shutdown`/`maintenance`) | Danger. `503` if no control server is attached. |
 | `routing.graph` | `system.read` | — | User→node assignment topology with live billing/node counters. Safe. |
-| `access.token.create` | `auth.write` | `name` (default `cli`) | Raw token is shown once. |
+| `access.token.create` | `auth.write` | `name` (default `cli`), `expires_in_days` (default 90, 0 = never) | Raw token is shown once. |
+| `account.settings.get` | — | — | Signed-in account password-change time, MFA state, and token metadata. Safe. |
+| `account.password.change` | — | `current_password`, `new_password` | Changes the signed-in account password. |
+| `account.tokens.revoke` | `auth.write` | `token_ids` (JSON array) | Revokes tokens owned by the signed-in account. |
+| `panel.users.list` | `panel.users.read` | — | List owner/admin/viewer accounts with MFA and disabled state. Safe. |
+| `panel.users.create` | `panel.users.write` | `username`, `password`, `role` (`viewer`/`admin`) | Creates an admin or viewer account. Owner only. |
+| `panel.users.update` | `panel.users.write` | `user_id`, optional `role`, optional `disabled` | Changes an admin/viewer role or disables the account. The owner is protected. |
+| `panel.users.password.reset` | `panel.users.write` | `user_id`, `new_password` | Resets an admin/viewer password and revokes every token for the account. |
+| `panel.users.delete` | `panel.users.write` | `user_id` | Deletes an admin/viewer account and its tokens. The owner is protected. |
+| `panel.tokens.list` | `panel.users.read` | `user_id` | Lists API-token metadata for one panel account. Safe. |
+| `panel.tokens.revoke` | `panel.users.write` | `user_id`, `token_ids` (JSON array) | Revokes selected tokens for one panel account. |
 
 ### 4.2 Example
 
@@ -496,14 +520,17 @@ Roles are stored in `panel_users.role`. Permissions are derived from the role in
 | Role | Permissions |
 |---|---|
 | `owner` | `*` |
-| `admin` | `subscriptions.read`, `subscriptions.write`, `vouchers.write`, `nodes.read`, `nodes.write`, `system.read` |
-| `viewer` | `subscriptions.read`, `nodes.read`, `system.read` |
+| `admin` | `subscriptions.read`, `subscriptions.write`, `vouchers.write`, `nodes.read`, `nodes.write`, `system.read`, `audit.read` |
+| `viewer` | `subscriptions.read`, `nodes.read`, `system.read`, `audit.read` |
 
 An action is visible and executable only when the principal holds **all** of its
 listed permissions. The manifest filters actions and empty navigation groups.
 
-There is currently no API action for creating `admin`/`viewer` users or for
-changing a password. Owner setup is the only user-creation path.
+The owner can create and manage `admin`/`viewer` panel accounts through the
+owner-only `panel.users.*` and `panel.tokens.*` actions. Admins and viewers
+cannot manage panel accounts. The single owner account cannot be disabled,
+deleted, or have its password reset through these actions; use the local CLI or
+the signed-in account actions instead.
 
 ---
 
@@ -654,8 +681,8 @@ never appear in a URL.
 
 ## 8. Known gaps
 
-- **No idempotency keys.** Mutating actions have no replay cache. A retried
-  `subscriptions.credit` can credit twice. `safe: true` actions are read-only.
+- **Idempotency is opt-in.** Mutating actions replay only when the client sends
+  an `Idempotency-Key`; clients that omit it can still repeat a mutation.
 - **Undo is client-side compensation.** It runs the inverse action (credit↔debit,
   assign↔unassign, restore devices, void a new package, restore revocation) and
   can fail if state changed since the original action. It is not a server-side
@@ -671,11 +698,9 @@ never appear in a URL.
 - **The routing graph is the current assignment topology.** Kernel firewall
   rules, multi-hop relays, and packet-level counters are not modeled yet; the
   `FlowGraph` component is ready to render them when nodes report that data.
-- **No token revocation action.** Revoke `api_tokens.revoked` in Postgres, or
-  add an action when needed.
-- **No user or password management actions.** Only the single owner exists.
-- **No per-instance admin/viewer creation endpoint yet.** The role permission
-  sets exist in the store, but only the owner can be created through the API.
+- **Panel account management is owner-only.** Admin/viewer accounts can be
+  created, disabled, password-reset, and deleted, but only the owner can perform
+  those operations. There is still one owner account per instance.
 - **No CSRF concern for the web shell** because it uses bearer tokens from
   `localStorage`, not cookies. Put the public edge behind HTTPS and do not
   expose the loopback listener.
