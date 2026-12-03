@@ -762,10 +762,19 @@ with `sni`, `insecure`, and salamander `obfs` parameters from the settings.
 
 `?format=v2rayng` returns a full Xray custom config JSON for v2rayNG releases
 that cannot preserve a SIP003 plugin query in an `ss://` link. It uses
-`protocol: shadowsocks`, the SS2022 `identity-key:user-key` password, and
-`streamSettings` with `network: ws`, `security: tls`, the configured path, and
-the CDN hostname. `?format=custom-outbound` returns just the outbound object for
-newer clients; `?format=v2rayng` is the compatibility form for v2rayNG 2.3.15.
+`protocol: shadowsocks`, the SS2022 `identity-key:user-key` password, explicit
+`mux: {enabled: false}`, and `streamSettings` with `network: ws`,
+`security: tls`, the configured path, and the CDN hostname. When
+`ws.client_host` is set, the outbound dials that address while TLS SNI and the
+WebSocket Host remain `ws.host`.
+
+The generated config intentionally contains no SOCKS inbound, DNS module,
+stats, or policy block; the client supplies its own TUN/local inbound. It
+routes `geosite:ir`/`geoip:ir` and private destinations direct, blocks UDP/443
+(QUIC) because the WebSocket transport is TCP-only, and sends everything else
+through the proxy. `?format=custom-outbound` returns just the outbound object
+for newer clients; `?format=v2rayng` is the compatibility form for v2rayNG
+2.3.15.
 
 The client private key is the URL userinfo and `publickey` is derived from the
 inbound's server private key. The name combines the inbound name with the node
