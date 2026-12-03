@@ -734,9 +734,11 @@ returns a WireGuard profile instead:
 * `404` when the package has no provisioned WireGuard/AmneziaWG inbound or no
   serving node has an address.
 
-`?format=links` (or `?format=base64`) returns a v2ray-style subscription: the
-base64 of one share link per package inbound and public node, separated by
-newlines. WireGuard inbounds produce:
+`?format=links` returns a v2ray-style subscription: the base64 of one share link
+per package inbound and public node, separated by newlines. If the package has a
+Shadowsocks WebSocket inbound, `?format=links` instead returns an Xray custom
+config JSON suitable for v2rayNG. `?format=base64` always returns the base64
+link list. WireGuard inbounds produce:
 
 ```text
 wireguard://<client-private-key>@<host>:<port>?publickey=<server-public-key>&address=<client-address>&mtu=<mtu>[&presharedkey=…][&keepalive=…]#<name>
@@ -758,11 +760,12 @@ ss://…@test.m2x.ir:443?plugin=v2ray-plugin%3Btls%3Bhost%3Dtest.m2x.ir%3Bpath%3
 Hysteria 2 inbounds produce `hysteria2://<user>:<password>@<host>:<port>/?...#<name>`
 with `sni`, `insecure`, and salamander `obfs` parameters from the settings.
 
-`?format=v2rayng` (alias `custom-outbound`) returns an Xray custom outbound JSON
-for clients such as v2rayNG that cannot preserve a SIP003 plugin query in an
-`ss://` link. The JSON uses `protocol: shadowsocks`, the SS2022
-`identity-key:user-key` password, and `streamSettings` with `network: ws`,
-`security: tls`, the configured path, and the CDN hostname.
+`?format=v2rayng` returns a full Xray custom config JSON for v2rayNG releases
+that cannot preserve a SIP003 plugin query in an `ss://` link. It uses
+`protocol: shadowsocks`, the SS2022 `identity-key:user-key` password, and
+`streamSettings` with `network: ws`, `security: tls`, the configured path, and
+the CDN hostname. `?format=custom-outbound` returns just the outbound object for
+newer clients; `?format=v2rayng` is the compatibility form for v2rayNG 2.3.15.
 
 The client private key is the URL userinfo and `publickey` is derived from the
 inbound's server private key. The name combines the inbound name with the node
