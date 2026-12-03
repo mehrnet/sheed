@@ -1367,6 +1367,10 @@ fn build_profiles(
                 options.push(serde_json::json!({
                     "protocol": option_protocol,
                     "url": url,
+                    "websocket": inbound
+                        .get("websocket")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
                 }));
             }
         }
@@ -1631,6 +1635,7 @@ async fn subscription_package(
                 "name": inbound.name,
                 "protocol": inbound.protocol,
                 "enabled": inbound.enabled,
+                "websocket": sheed_control::ws_transport(&inbound.settings).is_some(),
                 "nodes": endpoints,
             })
         })
@@ -1784,6 +1789,16 @@ async fn subscription_package(
                 profile,
             )
                 .into_response());
+        }
+        Some("v2rayng" | "custom-outbound") => {
+            let outbound = subscription_v2rayng(
+                &state,
+                &selected_access,
+                query.inbound.as_deref(),
+                query.node.as_deref(),
+            )
+            .await?;
+            return Ok(([(header::CACHE_CONTROL, "no-store")], Json(outbound)).into_response());
         }
         Some("auto") => {
             if let Ok(config) = wireguard_config(&state, &selected_access, None, None).await {
@@ -2324,6 +2339,54 @@ async fn subscription_links(
         }
     }
     Ok(links)
+}
+
+/// Render an Xray custom outbound for clients that cannot import a plugin
+/// query from a standard `ss://` link (notably v2rayNG).
+async fn subscription_v2rayng(
+    state: &ApiState,
+    access: &sheed_store::SubscriptionAccess,
+    inbound_filter: Option<&str>,
+    node_filter: Option<&str>,
+) -> Result<Value, ApiFailure> {
+    let inbounds = state
+        .store
+        .list_inbounds()
+        .await
+        .map_err(|error| ApiFailure::internal(format!("reading inbounds: {error}")))?;
+    let nodes = state
+        .store
+        .list_nodes()
+        .await
+        .map_err(|error| ApiFailure::internal(format!("reading nodes: {error}")))?;
+    for inbound in inbounds
+        .iter()
+        .filter(|inbound| inbound.enabled && access.inbound_ids.contains(&inbound.id))
+    {
+        if inbound_filter.is_some_and(|filter| filter != inbound.id.as_str()) {
+            continue;
+        }
+        for node_id in &inbound.nodes {
+            if node_filter.is_some_and(|filter| filter != node_id.as_str()) {
+                continue;
+            }
+            let Some(node) = nodes.iter().find(|node| node.id.to_string() == *node_id) else {
+                continue;
+            };
+            let remark = match node.display_name.as_deref().map(str::trim) {
+                Some(name) if !name.is_empty() => format!("{} · {name}", inbound.name),
+                _ => inbound.name.clone(),
+            };
+            if let Some(outbound) =
+                crate::links::shadowsocks_v2rayng_outbound(inbound, access.subscription_id, &remark)
+            {
+                return Ok(outbound);
+            }
+        }
+    }
+    Err(ApiFailure::not_found(
+        "this package has no v2rayNG-compatible Shadowsocks WebSocket inbound",
+    ))
 }
 
 /// Effective outbound for a subscription on one inbound.

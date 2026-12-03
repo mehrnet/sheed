@@ -189,6 +189,53 @@ pub fn shadowsocks_link_with_group(
     Some(link)
 }
 
+/// Build an Xray custom outbound for clients, such as v2rayNG, that cannot
+/// preserve a SIP003 `plugin` query in an `ss://` link.
+pub fn shadowsocks_v2rayng_outbound(
+    inbound: &InboundRecord,
+    subscription_id: u64,
+    remark: &str,
+) -> Option<Value> {
+    if inbound.protocol != "shadowsocks" || !inbound.enabled {
+        return None;
+    }
+    let ws = sheed_control::ws_transport(&inbound.settings)?;
+    ws.validate().ok()?;
+    let method = inbound.settings.get("method")?.as_str()?;
+    let server_psk = inbound.settings.get("server_psk")?.as_str()?;
+    let user = inbound
+        .users
+        .iter()
+        .find(|user| user.subscription_id == subscription_id && user.enabled)?;
+    let u_psk = user.credentials.get("u_psk")?.as_str()?;
+    let mut stream = serde_json::json!({
+        "network": "ws",
+        "security": if ws.tls { "tls" } else { "none" },
+        "wsSettings": {
+            "path": ws.path.trim(),
+            "host": ws.host.trim()
+        }
+    });
+    if ws.tls {
+        stream["tlsSettings"] = serde_json::json!({
+            "serverName": ws.host.trim(),
+            "allowInsecure": false
+        });
+    }
+    Some(serde_json::json!({
+        "tag": remark.trim(),
+        "protocol": "shadowsocks",
+        "settings": {
+            "address": ws.link_host(),
+            "port": ws.client_port,
+            "method": method,
+            "password": format!("{server_psk}:{u_psk}"),
+            "level": 0
+        },
+        "streamSettings": stream
+    }))
+}
+
 /// SHA-256 of the server certificate's DER, lower-case hex without separators.
 ///
 /// `pinSHA256` lets a client verify a self-signed certificate instead of
@@ -615,6 +662,59 @@ mod tests {
         assert!(
             group_link.contains("@ss.example.test:8390#"),
             "{group_link}"
+        );
+    }
+
+    #[test]
+    fn shadowsocks_v2rayng_outbound_uses_xray_ws_tls_settings() {
+        let record = InboundRecord {
+            id: "ss-ws".into(),
+            name: "SS WS".into(),
+            protocol: "shadowsocks".into(),
+            settings: json!({
+                "method": "2022-blake3-aes-256-gcm",
+                "port": 8088,
+                "server_psk": "qQln3GlVCZi5iJUObJVNCw==",
+                "transport": "websocket",
+                "ws": {
+                    "host": "test.m2x.ir",
+                    "path": "/api/v1/stream",
+                    "client_port": 443,
+                    "tls": true
+                }
+            }),
+            enabled: true,
+            generation: 1,
+            nodes: vec!["node-1".into()],
+            users: vec![InboundUserRecord {
+                subscription_id: 7,
+                credentials: json!({
+                    "username": "u123",
+                    "u_psk": "oE/s2z9Q8EWORAB8B3UCxw=="
+                }),
+                enabled: true,
+            }],
+            created_at: 0,
+            updated_at: 0,
+        };
+        let outbound = shadowsocks_v2rayng_outbound(&record, 7, "SS WS").unwrap();
+        assert_eq!(outbound["protocol"], "shadowsocks");
+        assert_eq!(outbound["tag"], "SS WS");
+        assert_eq!(outbound["settings"]["address"], "test.m2x.ir");
+        assert_eq!(outbound["settings"]["port"], 443);
+        assert_eq!(
+            outbound["settings"]["password"],
+            "qQln3GlVCZi5iJUObJVNCw==:oE/s2z9Q8EWORAB8B3UCxw=="
+        );
+        assert_eq!(outbound["streamSettings"]["network"], "ws");
+        assert_eq!(outbound["streamSettings"]["security"], "tls");
+        assert_eq!(
+            outbound["streamSettings"]["wsSettings"]["path"],
+            "/api/v1/stream"
+        );
+        assert_eq!(
+            outbound["streamSettings"]["tlsSettings"]["serverName"],
+            "test.m2x.ir"
         );
     }
 

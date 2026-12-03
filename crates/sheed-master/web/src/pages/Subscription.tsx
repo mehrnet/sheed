@@ -33,6 +33,12 @@ import { cityLabel, countryLabel } from "../location";
 type Viewer =
   | { kind: "share"; label: string; url: string; filename: string }
   | { kind: "profile"; label: string; url: string; filename: string }
+  | {
+      kind: "v2rayng";
+      label: string;
+      url: string;
+      filename: string;
+    }
   | { kind: "details"; package: SubscriptionPackageView }
   | { kind: "protocol"; protocol: string };
 
@@ -495,14 +501,18 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
 
   const viewerFilename = () => {
     const current = viewer();
-    return current?.kind === "profile" || current?.kind === "share"
+    return current?.kind === "profile" ||
+      current?.kind === "share" ||
+      current?.kind === "v2rayng"
       ? current.filename
       : "sheed-subscription.txt";
   };
 
   const viewerUrl = () => {
     const current = viewer();
-    return current?.kind === "profile" || current?.kind === "share"
+    return current?.kind === "profile" ||
+      current?.kind === "share" ||
+      current?.kind === "v2rayng"
       ? current.url
       : "";
   };
@@ -548,6 +558,32 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
       setConfigLoading(false);
     }
     if (!makeQr(text)) setQrError(pt("qrTooLarge"));
+  }
+
+  async function openV2rayNg(row: ConfigRow) {
+    const url = new URL(row.option.url, window.location.origin);
+    url.searchParams.set("format", "v2rayng");
+    setViewer({
+      kind: "v2rayng",
+      label: `${row.base}${row.index > 1 ? superscript(row.index) : ""} · v2rayNG`,
+      url: url.toString(),
+      filename: `${slug(row.packageName)}-${slug(row.base)}-${row.index}-v2rayng.json`,
+    });
+    setConfig(null);
+    setConfigError(null);
+    setQrSvg(null);
+    setQrError(null);
+    setQrNote(null);
+    setConfigLoading(true);
+    try {
+      const response = await fetch(url);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      setConfig(await response.text());
+    } catch (error) {
+      setConfigError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setConfigLoading(false);
+    }
   }
 
   async function openProtocolShare(
@@ -848,6 +884,15 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
                                         <Icon name="eye" size={15} />{" "}
                                         {pt("viewQr")}
                                       </button>
+                                      <Show when={row.option.websocket}>
+                                        <button
+                                          type="button"
+                                          class="sub-action"
+                                          onClick={() => void openV2rayNg(row)}
+                                        >
+                                          <Icon name="code" size={15} /> v2rayNG
+                                        </button>
+                                      </Show>
                                     </div>
                                   </div>
                                 )}
@@ -890,7 +935,9 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
                 <p class="muted small">
                   {viewer()?.kind === "share"
                     ? pt("shareSubtitle")
-                    : viewer()?.kind === "details"
+                    : viewer()?.kind === "v2rayng"
+                      ? pt("v2rayngSubtitle")
+                      : viewer()?.kind === "details"
                       ? pt("detailsSubtitle")
                       : viewer()?.kind === "protocol"
                         ? pt("protocolSubtitle")
@@ -1028,7 +1075,11 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
               )}
             </Show>
 
-            <Show when={viewer()?.kind === "share"}>
+            <Show
+              when={
+                viewer()?.kind === "share" || viewer()?.kind === "v2rayng"
+              }
+            >
               <div class="sub-url">
                 <code class="mono">{viewerUrl()}</code>
                 <button
@@ -1039,15 +1090,17 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
                   <Icon name="copy" size={15} /> {pt("copy")}
                 </button>
               </div>
-              <div class="sub-actions">
-                <a
-                  class="sub-action"
-                  href={viewerUrl()}
-                  download={viewerFilename()}
-                >
-                  <Icon name="download" size={15} /> {pt("download")}
-                </a>
-              </div>
+              <Show when={viewer()?.kind === "share"}>
+                <div class="sub-actions">
+                  <a
+                    class="sub-action"
+                    href={viewerUrl()}
+                    download={viewerFilename()}
+                  >
+                    <Icon name="download" size={15} /> {pt("download")}
+                  </a>
+                </div>
+              </Show>
             </Show>
 
             <Show when={config()}>
