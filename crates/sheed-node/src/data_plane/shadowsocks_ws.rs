@@ -1,0 +1,314 @@
+//! Shadowsocks WebSocket transport orchestration.
+//!
+//! Each WebSocket-enabled Shadowsocks inbound gets:
+//! - a loopback-only `shadowsocks-go` listener, and
+//! - a public `v2ray-plugin` server that forwards WebSocket TCP streams to it.
+//!
+//! TLS is normally terminated by the CDN/reverse proxy in front of the node,
+//! so the origin plugin listens on plain HTTP.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+use sheed_control::{InboundSpec, ListenerGroup, WsTransport};
+
+use crate::process::{ProcessSpec, ProcessSupervisor};
+
+use super::{
+    Projection, inbound_ws_transport, render_shadowsocks_listener, stats_address, write_atomic,
+};
+
+pub(super) struct ShadowsocksWsGroup {
+    pub config_path: PathBuf,
+    pub users_path: PathBuf,
+    pub map_path: PathBuf,
+    pub api: String,
+    pub server: String,
+    pub public_port: u16,
+    pub upstream_port: u16,
+    pub process: Option<ProcessSupervisor>,
+    pub transport_process: Option<ProcessSupervisor>,
+    pub last_signature: Option<String>,
+    pub last_users_signature: Option<String>,
+    pub last_plugin_signature: Option<String>,
+    pub last_users: BTreeMap<String, String>,
+}
+
+pub(super) fn refresh(projection: &mut Projection) -> Result<()> {
+    let Some(set) = projection.inbounds.as_ref() else {
+        return Ok(());
+    };
+    let inbounds: Vec<InboundSpec> = set
+        .inbounds
+        .iter()
+        .filter(|inbound| {
+            inbound.enabled
+                && inbound.protocol == "shadowsocks"
+                && inbound_ws_transport(inbound).is_some()
+        })
+        .cloned()
+        .collect();
+    if inbounds.is_empty() {
+        stop(projection)?;
+        return Ok(());
+    }
+
+    let raw_group_count = projection.shadowsocks_groups.len();
+    let mut next = BTreeMap::new();
+    let mut kicks = Vec::new();
+
+    for (ws_index, inbound) in inbounds.iter().enumerate() {
+        let settings: serde_json::Value = serde_json::from_str(&inbound.settings)
+            .with_context(|| format!("parsing Shadowsocks settings for {}", inbound.id))?;
+        let ws = sheed_control::ws_transport(&settings).with_context(|| {
+            format!("Shadowsocks inbound {} has invalid ws settings", inbound.id)
+        })?;
+        ws.validate().map_err(anyhow::Error::msg)?;
+        let groups: Vec<ListenerGroup> = projection
+            .groups
+            .iter()
+            .filter(|group| group.inbound_id == inbound.id)
+            .cloned()
+            .collect();
+        if groups.is_empty() {
+            continue;
+        }
+
+        for (group_index, group) in groups.into_iter().enumerate() {
+            let public_port = group.port;
+            let upstream_port = ws.upstream_port(public_port);
+            if upstream_port == public_port {
+                bail!(
+                    "Shadowsocks inbound {} needs a ws.upstream_port different from {}",
+                    inbound.id,
+                    public_port
+                );
+            }
+            let users = projection.group_users(inbound, &group);
+            if users.is_empty() {
+                continue;
+            }
+
+            let key = format!(
+                "{}\u{0}{}\u{0}{}",
+                inbound.id, group.outbound_id, public_port
+            );
+            let config_path = projection
+                .shadowsocks_config_path
+                .with_file_name(format!("shadowsocks-ws-{public_port}.json"));
+            let users_path = projection
+                .shadowsocks_users_path
+                .join(format!("{}-ws-{public_port}.json", inbound.id));
+            let map_path = users_path.with_extension("map.json");
+            let api = stats_address(
+                &projection.shadowsocks_api,
+                raw_group_count + ws_index * 8 + group_index,
+            );
+            let rendered = render_shadowsocks_listener(
+                inbound,
+                &settings,
+                &group,
+                &users,
+                &users_path,
+                &api,
+                &projection.shadowsocks_api_secret,
+                "127.0.0.1",
+                upstream_port,
+            )?;
+            write_atomic(&users_path, rendered.users.as_bytes(), true)?;
+            write_atomic(&map_path, rendered.map.as_bytes(), true)?;
+            write_atomic(&config_path, rendered.config.as_bytes(), true)?;
+
+            let plugin_args = plugin_args(&ws, public_port, upstream_port);
+            let plugin_signature = plugin_args.join("\u{0}");
+            let current_users: BTreeMap<String, String> =
+                serde_json::from_str(&rendered.users).unwrap_or_default();
+            let mut entry = projection
+                .shadowsocks_ws_groups
+                .remove(&key)
+                .unwrap_or_else(|| ShadowsocksWsGroup {
+                    config_path: config_path.clone(),
+                    users_path: users_path.clone(),
+                    map_path: map_path.clone(),
+                    api: api.clone(),
+                    server: inbound.id.clone(),
+                    public_port,
+                    upstream_port,
+                    process: None,
+                    transport_process: None,
+                    last_signature: None,
+                    last_users_signature: None,
+                    last_plugin_signature: None,
+                    last_users: BTreeMap::new(),
+                });
+            let previous_users = entry.last_users.clone();
+            let revoked: Vec<String> = previous_users
+                .iter()
+                .filter(|(username, psk)| current_users.get(*username) != Some(*psk))
+                .map(|(username, _)| username.clone())
+                .collect();
+
+            if projection.apply && entry.process.is_none() {
+                let mut spec = ProcessSpec::new(
+                    "shadowsocks-ws",
+                    projection.shadowsocks_binary.clone(),
+                    config_path.with_file_name(format!("shadowsocks-ws-{public_port}.log")),
+                );
+                spec.args = projection.shadowsocks_args.clone();
+                spec.args.push(config_path.display().to_string());
+                spec.workdir = config_path.parent().map(Path::to_path_buf);
+                entry.process = Some(ProcessSupervisor::new(spec));
+            }
+            if projection.apply && entry.transport_process.is_none() {
+                let mut spec = ProcessSpec::new(
+                    "v2ray-plugin",
+                    projection.v2ray_plugin_binary.clone(),
+                    config_path.with_file_name(format!("v2ray-plugin-{public_port}.log")),
+                );
+                spec.args = plugin_args.clone();
+                spec.workdir = config_path.parent().map(Path::to_path_buf);
+                entry.transport_process = Some(ProcessSupervisor::new(spec));
+            }
+
+            if let Some(process) = &mut entry.process {
+                if !process.is_running() {
+                    process.start()?;
+                } else if entry.last_signature.as_deref() != Some(rendered.signature.as_str()) {
+                    process.restart()?;
+                } else if entry.last_users_signature.as_deref()
+                    != Some(rendered.users_signature.as_str())
+                {
+                    process.signal("USR1")?;
+                    if !revoked.is_empty() {
+                        kicks.push(crate::shadowsocks_stats::KickRequest {
+                            api: api.clone(),
+                            secret: projection.shadowsocks_api_secret.clone(),
+                            server: inbound.id.clone(),
+                            users: revoked,
+                        });
+                    }
+                }
+            }
+            if let Some(process) = &mut entry.transport_process {
+                if !process.is_running() {
+                    process.start()?;
+                } else if entry.last_plugin_signature.as_deref() != Some(plugin_signature.as_str())
+                {
+                    process.restart()?;
+                }
+            }
+
+            entry.config_path = config_path;
+            entry.users_path = users_path;
+            entry.map_path = map_path;
+            entry.api = api;
+            entry.server = inbound.id.clone();
+            entry.public_port = public_port;
+            entry.upstream_port = upstream_port;
+            entry.last_signature = Some(rendered.signature);
+            entry.last_users_signature = Some(rendered.users_signature);
+            entry.last_plugin_signature = Some(plugin_signature);
+            entry.last_users = current_users;
+            next.insert(key, entry);
+        }
+    }
+
+    for (_, mut entry) in std::mem::take(&mut projection.shadowsocks_ws_groups) {
+        stop_entry(&mut entry)?;
+    }
+    projection.shadowsocks_ws_groups = next;
+    crate::shadowsocks_stats::spawn_kicks(kicks);
+    Ok(())
+}
+
+pub(super) fn stop(projection: &mut Projection) -> Result<()> {
+    for (_, mut entry) in std::mem::take(&mut projection.shadowsocks_ws_groups) {
+        stop_entry(&mut entry)?;
+    }
+    Ok(())
+}
+
+fn stop_entry(entry: &mut ShadowsocksWsGroup) -> Result<()> {
+    if let Some(process) = &mut entry.transport_process {
+        process.stop()?;
+    }
+    if let Some(process) = &mut entry.process {
+        process.stop()?;
+    }
+    let _ = fs::remove_file(&entry.config_path);
+    let _ = fs::remove_file(&entry.users_path);
+    let _ = fs::remove_file(&entry.map_path);
+    Ok(())
+}
+
+fn plugin_args(ws: &WsTransport, public_port: u16, upstream_port: u16) -> Vec<String> {
+    let listen = ws.listen.trim();
+    let listen = if listen.is_empty() { "0.0.0.0" } else { listen };
+    vec![
+        "-server".to_owned(),
+        "-localAddr".to_owned(),
+        listen.to_owned(),
+        "-localPort".to_owned(),
+        public_port.to_string(),
+        "-remoteAddr".to_owned(),
+        "127.0.0.1".to_owned(),
+        "-remotePort".to_owned(),
+        upstream_port.to_string(),
+        "-mode".to_owned(),
+        "websocket".to_owned(),
+        "-host".to_owned(),
+        ws.host.trim().to_owned(),
+        "-path".to_owned(),
+        ws.path.trim().to_owned(),
+        "-loglevel".to_owned(),
+        "warning".to_owned(),
+        "-disableAccessLog".to_owned(),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ws() -> WsTransport {
+        WsTransport {
+            host: "test.m2x.ir".into(),
+            path: "/api/v1/stream".into(),
+            listen: "0.0.0.0".into(),
+            upstream_port: Some(18088),
+            client_host: None,
+            client_port: 443,
+            tls: true,
+        }
+    }
+
+    #[test]
+    fn plugin_args_listen_publicly_and_forward_to_loopback() {
+        let args = plugin_args(&ws(), 8088, 18088);
+        assert_eq!(
+            args,
+            [
+                "-server",
+                "-localAddr",
+                "0.0.0.0",
+                "-localPort",
+                "8088",
+                "-remoteAddr",
+                "127.0.0.1",
+                "-remotePort",
+                "18088",
+                "-mode",
+                "websocket",
+                "-host",
+                "test.m2x.ir",
+                "-path",
+                "/api/v1/stream",
+                "-loglevel",
+                "warning",
+                "-disableAccessLog",
+            ]
+        );
+    }
+}

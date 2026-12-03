@@ -85,7 +85,7 @@ const en: Record<string, string> = {
   "guide.shadowsocks.nekobox.note":
     "Android client with Shadowsocks 2022 support; NekoRay is the Windows counterpart.",
   "guide.shadowsocks.hint":
-    "Open the downloaded .txt in your client, import the ss:// link, or add the subscription URL.",
+    "Import the ss:// link or add the subscription URL. If the link asks for v2ray-plugin/WebSocket support, use a client that bundles the plugin.",
 
   "guide.hysteria2.summary":
     "Hysteria 2 is a QUIC-based proxy designed for high speed on unstable or high-latency networks. The link includes the TLS server name and certificate pin.",

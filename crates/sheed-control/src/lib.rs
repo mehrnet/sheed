@@ -9,6 +9,7 @@ pub mod master;
 pub mod node;
 pub mod protocol;
 pub mod runtime;
+pub mod ws;
 
 pub use frame::{read_frame, read_message, write_frame, write_message};
 pub use master::{MasterConfig, MasterError, MasterHub, Registry, ReportOutcome};
@@ -32,3 +33,4 @@ pub use runtime::{
     run_node_connection, run_node_connection_with_logs, run_node_forever,
     run_node_forever_with_logs, unix_time_ms,
 };
+pub use ws::{WsTransport, ws_transport};

@@ -165,12 +165,13 @@ def extract_release(
             copied = list(core["binaries"])
         else:
             copied = []
-            for binary in core["binaries"]:
+            for binary in core_binaries(core, arch):
                 matches = [path for path in temp_dir.rglob(binary) if path.is_file()]
                 if not matches:
                     fail(f"{asset} does not contain {binary}")
-                copy_executable(matches[0], bin_dir / binary)
-                copied.append(binary)
+                destination = install_name(core, binary)
+                copy_executable(matches[0], bin_dir / destination)
+                copied.append(destination)
     return {
         "kind": "release",
         "version": core["version"],
@@ -199,6 +200,15 @@ def extract_archive(archive: Path, destination: Path) -> None:
         tar.extractall(destination, filter="data")
 
 
+def core_binaries(core: dict, arch: str) -> list[str]:
+    by_arch = core.get("binaries_by_arch", {})
+    return list(by_arch.get(arch, core.get("binaries", [])))
+
+
+def install_name(core: dict, binary: str) -> str:
+    return core.get("install_as", binary)
+
+
 def github_release(core_name: str, core: dict, arch: str, cache: Path, bin_dir: Path) -> dict:
     tag = core["tag"]
     asset = core["assets"][arch]
@@ -219,12 +229,13 @@ def github_release(core_name: str, core: dict, arch: str, cache: Path, bin_dir: 
     with tempfile.TemporaryDirectory() as temp:
         temp_dir = Path(temp)
         extract_archive(archive, temp_dir)
-        for binary in core["binaries"]:
+        for binary in core_binaries(core, arch):
             matches = [path for path in temp_dir.rglob(binary) if path.is_file()]
             if not matches:
                 fail(f"{asset} does not contain {binary}")
-            copy_executable(matches[0], bin_dir / binary)
-            copied.append(binary)
+            destination = install_name(core, binary)
+            copy_executable(matches[0], bin_dir / destination)
+            copied.append(destination)
     return {
         "kind": "github-release",
         "version": core["version"],
