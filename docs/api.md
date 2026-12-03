@@ -273,6 +273,7 @@ Infrastructure identifiers (`node_id`) are machine-appointed ULIDs: 26-character
 | `inbounds.list` | `nodes.read` | — | Panel-owned inbounds with protocol, enabled state, assigned nodes, and user counts. Safe. |
 | `inbounds.get` | `nodes.write` | `inbound_id` | One inbound with its settings, assigned nodes, and per-user credentials. Safe. |
 | `inbounds.import` | `nodes.write` | `inbound_id` (advanced), `name`, `protocol` (`wireguard`/`amneziawg`/`openvpn`/`shadowsocks`/`hysteria2`/`socks`/`http`/`mixed`/`l2tp`/`ikev2`), `settings` (JSON), `node_ids` (JSON), `users` (JSON), `enabled` | Creates or fully replaces an inbound and its user credentials, then syncs assigned nodes. |
+| `inbounds.import` (Shadowsocks WS) | `nodes.write` | Same fields; set `settings.transport = "websocket"` and `settings.ws = {host, path, upstream_port, client_port, tls}` | Runs a loopback `shadowsocks-go` listener behind a public `v2ray-plugin` WebSocket transport. Generated links use SIP003 `plugin=v2ray-plugin;...` options. |
 | `inbounds.assign` | `nodes.write` | `inbound_id`, `node_ids` (JSON) | Replaces the nodes that receive the inbound. |
 | `inbounds.set_enabled` | `nodes.write` | `inbound_id`, `enabled` | Enables/disables the inbound on all assigned nodes without deleting credentials. |
 | `inbounds.delete` | `nodes.write` | `inbound_id` | Danger; removes the inbound and credentials from assigned nodes. |

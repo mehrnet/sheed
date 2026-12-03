@@ -54,6 +54,7 @@ shadowsocks_api = "127.0.0.1:6100"
 shadowsocks_api_secret = ""
 shadowsocks_binary = "shadowsocks-go"
 shadowsocks_args = ["-logLevel", "error", "-confPath"]
+v2ray_plugin_binary = "@PREFIX@/bin/v2ray-plugin"
 hysteria2_config = "state/hysteria2.yaml"
 hysteria2_stats = "127.0.0.1:9999"
 hysteria2_stats_secret = ""

@@ -148,11 +148,21 @@ pub fn shadowsocks_link_with_group(
         return None;
     }
     let method = inbound.settings.get("method")?.as_str()?;
-    let port = match group {
-        Some(group) => u64::from(group.port),
-        None => inbound.settings.get("port")?.as_u64()?,
+    let ws = sheed_control::ws_transport(&inbound.settings);
+    let port = match &ws {
+        Some(ws) => u64::from(ws.client_port),
+        None => match group {
+            Some(group) => u64::from(group.port),
+            None => inbound.settings.get("port")?.as_u64()?,
+        },
     };
     if !(1..=u16::MAX as u64).contains(&port) {
+        return None;
+    }
+    let host = ws
+        .as_ref()
+        .map_or_else(|| host.trim(), sheed_control::WsTransport::link_host);
+    if host.is_empty() {
         return None;
     }
     let server_psk = inbound.settings.get("server_psk")?.as_str()?;
@@ -168,6 +178,10 @@ pub fn shadowsocks_link_with_group(
         percent_encode(u_psk)
     );
     let mut link = format!("ss://{userinfo}@{}:{}", format_host(host), port);
+    if let Some(ws) = &ws {
+        link.push_str("?plugin=");
+        link.push_str(&percent_encode(&ws.plugin_options()));
+    }
     if !remark.trim().is_empty() {
         link.push('#');
         link.push_str(&percent_encode(remark.trim()));
@@ -602,6 +616,91 @@ mod tests {
             group_link.contains("@ss.example.test:8390#"),
             "{group_link}"
         );
+    }
+
+    #[test]
+    fn shadowsocks_websocket_link_adds_v2ray_plugin_options() {
+        let record = InboundRecord {
+            id: "ss-ws".into(),
+            name: "SS WS".into(),
+            protocol: "shadowsocks".into(),
+            settings: json!({
+                "method": "2022-blake3-aes-256-gcm",
+                "port": 8088,
+                "server_psk": "qQln3GlVCZi5iJUObJVNCw==",
+                "transport": "websocket",
+                "ws": {
+                    "host": "test.m2x.ir",
+                    "path": "/api/v1/stream",
+                    "client_port": 443,
+                    "tls": true
+                }
+            }),
+            enabled: true,
+            generation: 1,
+            nodes: vec!["node-1".into()],
+            users: vec![InboundUserRecord {
+                subscription_id: 7,
+                credentials: json!({
+                    "username": "u123",
+                    "u_psk": "oE/s2z9Q8EWORAB8B3UCxw=="
+                }),
+                enabled: true,
+            }],
+            created_at: 0,
+            updated_at: 0,
+        };
+        let link = shadowsocks_link(&record, 7, "origin.example.test", "SS WS").unwrap();
+        assert!(link.contains("@test.m2x.ir:443?"), "{link}");
+        assert!(
+            link.contains(
+                "plugin=v2ray-plugin%3Btls%3Bhost%3Dtest.m2x.ir%3Bpath%3D%2Fapi%2Fv1%2Fstream"
+            ),
+            "{link}"
+        );
+        assert!(link.ends_with("#SS%20WS"), "{link}");
+    }
+
+    #[test]
+    fn shadowsocks_websocket_link_can_use_a_client_host_override() {
+        let mut record = InboundRecord {
+            id: "ss-ws".into(),
+            name: "SS WS".into(),
+            protocol: "shadowsocks".into(),
+            settings: json!({
+                "method": "2022-blake3-aes-256-gcm",
+                "port": 8088,
+                "server_psk": "qQln3GlVCZi5iJUObJVNCw==",
+                "transport": "websocket",
+                "ws": {
+                    "host": "test.m2x.ir",
+                    "path": "/api/v1/stream",
+                    "client_host": "185.143.233.64",
+                    "client_port": 443,
+                    "tls": true
+                }
+            }),
+            enabled: true,
+            generation: 1,
+            nodes: vec!["node-1".into()],
+            users: vec![InboundUserRecord {
+                subscription_id: 7,
+                credentials: json!({
+                    "username": "u123",
+                    "u_psk": "oE/s2z9Q8EWORAB8B3UCxw=="
+                }),
+                enabled: true,
+            }],
+            created_at: 0,
+            updated_at: 0,
+        };
+        let link = shadowsocks_link(&record, 7, "origin.example.test", "SS WS").unwrap();
+        assert!(link.contains("@185.143.233.64:443?"), "{link}");
+        record.settings["ws"]["tls"] = json!(false);
+        record.settings["ws"]["client_port"] = json!(8088);
+        let link = shadowsocks_link(&record, 7, "origin.example.test", "SS WS").unwrap();
+        assert!(link.contains("@185.143.233.64:8088?"), "{link}");
+        assert!(link.contains("plugin=v2ray-plugin%3Bhost%3D"), "{link}");
     }
 
     #[test]

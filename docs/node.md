@@ -118,6 +118,7 @@ shadowsocks_api = "127.0.0.1:6100"
 shadowsocks_api_secret = ""
 shadowsocks_binary = "shadowsocks-go"
 shadowsocks_args = ["service"]
+v2ray_plugin_binary = "/opt/sheed-node/bin/v2ray-plugin"
 hysteria2_config = "state/hysteria2.yaml"
 hysteria2_stats = "127.0.0.1:9999"
 hysteria2_stats_secret = ""
@@ -535,6 +536,48 @@ Shadowsocks serves all users on one port, and shadowsocks-go marks outbound
 sockets per client rather than per user. Kernel routing therefore treats the
 whole Shadowsocks listener as one egress group; per-user byte accounting comes
 from the management API, not nftables marks.
+
+#### Shadowsocks over WebSocket
+
+A Shadowsocks inbound can carry TCP through `v2ray-plugin` while keeping the
+same `shadowsocks-go` core and Shadowsocks 2022 credentials:
+
+```json
+{
+  "method": "2022-blake3-aes-256-gcm",
+  "port": 8088,
+  "server_psk": "<base64 identity key>",
+  "transport": "websocket",
+  "ws": {
+    "host": "test.m2x.ir",
+    "path": "/api/v1/stream",
+    "listen": "0.0.0.0",
+    "upstream_port": 18088,
+    "client_port": 443,
+    "tls": true
+  }
+}
+```
+
+The node renders the Shadowsocks listener on `127.0.0.1:<upstream_port>` and
+starts `v2ray_plugin_binary` on `port` with the configured Host and path. The
+plugin process forwards TCP streams to the loopback Shadowsocks listener.
+
+TLS is normally terminated by the CDN or reverse proxy in front of the node, so
+the origin plugin runs plain HTTP. `ws.tls` only controls the generated client
+`ss://` link; set it to `false` together with `client_port` when testing plain
+WebSocket directly against the origin. `ws.client_host` can override the link
+authority without changing the TLS SNI/Host header.
+
+The generated link uses SIP003 syntax:
+
+```text
+ss://...@test.m2x.ir:443?plugin=v2ray-plugin%3Btls%3Bhost%3Dtest.m2x.ir%3Bpath%3D%2Fapi%2Fv1%2Fstream#...
+```
+
+Only TCP is carried over WebSocket. UDP traffic uses the normal Shadowsocks
+listener or another protocol. Clients must support the `v2ray-plugin` SIP003
+transport.
 
 ### Hysteria 2
 

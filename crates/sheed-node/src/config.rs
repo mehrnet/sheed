@@ -213,6 +213,8 @@ pub struct DataPlaneSection {
     pub shadowsocks_binary: String,
     /// Arguments before the generated config path.
     pub shadowsocks_args: Vec<String>,
+    /// v2ray-plugin binary used for Shadowsocks WebSocket transport.
+    pub v2ray_plugin_binary: String,
     /// Generated Hysteria 2 config path (one file per egress group).
     pub hysteria2_config: String,
     /// Local Hysteria 2 traffic-stats base address.
@@ -268,6 +270,7 @@ impl Default for DataPlaneSection {
                 "error".to_owned(),
                 "-confPath".to_owned(),
             ],
+            v2ray_plugin_binary: "v2ray-plugin".to_owned(),
             hysteria2_config: "state/hysteria2.yaml".to_owned(),
             hysteria2_stats: "127.0.0.1:9999".to_owned(),
             hysteria2_stats_secret: String::new(),

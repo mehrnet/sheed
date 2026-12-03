@@ -5833,14 +5833,37 @@ fn validate_shadowsocks(settings: &Value, users: &[InboundUserInput]) -> Result<
             "Shadowsocks `method` must be 2022-blake3-aes-128-gcm or 2022-blake3-aes-256-gcm",
         )
     })?;
-    if settings
+    let port = settings
         .get("port")
         .and_then(Value::as_u64)
-        .is_none_or(|port| !(1..=u16::MAX as u64).contains(&port))
-    {
-        return Err(ActionError::bad_request(
-            "Shadowsocks settings need `port` between 1 and 65535",
-        ));
+        .filter(|port| (1..=u16::MAX as u64).contains(port))
+        .ok_or_else(|| {
+            ActionError::bad_request("Shadowsocks settings need `port` between 1 and 65535")
+        })?;
+    if let Some(transport) = settings.get("transport") {
+        let transport = transport
+            .as_str()
+            .ok_or_else(|| ActionError::bad_request("Shadowsocks `transport` must be a string"))?;
+        if matches!(transport, "websocket" | "ws" | "v2ray-plugin") {
+            let ws = settings
+                .get("ws")
+                .ok_or_else(|| ActionError::bad_request("Shadowsocks WS settings need `ws`"))?;
+            let ws: sheed_control::WsTransport =
+                serde_json::from_value(ws.clone()).map_err(|error| {
+                    ActionError::bad_request(format!("invalid Shadowsocks `ws` settings: {error}"))
+                })?;
+            ws.validate()
+                .map_err(|error| ActionError::bad_request(error.to_string()))?;
+            if ws.upstream_port == Some(u16::try_from(port).unwrap_or(0)) {
+                return Err(ActionError::bad_request(
+                    "Shadowsocks `ws.upstream_port` must differ from `port`",
+                ));
+            }
+        } else if transport != "tcp" {
+            return Err(ActionError::bad_request(
+                "Shadowsocks `transport` must be tcp or websocket",
+            ));
+        }
     }
     let server_psk = settings
         .get("server_psk")

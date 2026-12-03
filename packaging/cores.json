@@ -142,6 +142,31 @@
       "script": "set -e; apk add --no-cache build-base linux-headers bison flex autoconf automake libtool pkgconf git gettext-dev libtirpc-dev >/dev/null; FLAGS=\"-D__UAPI_DEF_IN_ADDR=0 -D__UAPI_DEF_IN_IPPROTO=0 -D__UAPI_DEF_IN_PKTINFO=0 -D__UAPI_DEF_IP_MREQ=0 -D__UAPI_DEF_SOCKADDR_IN=0 -D__UAPI_DEF_IN_CLASS=0 -D__UAPI_DEF_IN6_ADDR=0 -D__UAPI_DEF_IN6_ADDR_ALT=0 -D__UAPI_DEF_SOCKADDR_IN6=0 -D__UAPI_DEF_IPV6_MREQ=0 -D__UAPI_DEF_IPPROTO_V6=0 -D__UAPI_DEF_IPV6_OPTIONS=0 -D__UAPI_DEF_IN6_PKTINFO=0 -D__UAPI_DEF_IP6_MTUINFO=0 -include netinet/in.h\"; build_lib() { git clone -q --depth 1 --branch \"$2\" \"https://git.netfilter.org/$1\" \"/tmp/$1\" >/dev/null 2>&1; cd \"/tmp/$1\"; sh autogen.sh >/dev/null 2>&1; PKG_CONFIG_PATH=/usr/local/lib/pkgconfig ./configure --disable-shared --enable-static --prefix=/usr/local CPPFLAGS=\"$3\" >/dev/null 2>&1; make -j2 >/dev/null 2>&1; make install >/dev/null 2>&1; }; build_lib libmnl libmnl-1.0.5 \"\"; build_lib libnfnetlink libnfnetlink-1.0.2 \"\"; build_lib libnetfilter_conntrack libnetfilter_conntrack-1.0.9 \"$FLAGS\"; cd /src; sh autogen.sh >/dev/null 2>&1; PKG_CONFIG_PATH=/usr/local/lib/pkgconfig ./configure --disable-shared --enable-static --prefix=/usr/local --disable-cthelper --disable-cttimeout CPPFLAGS=\"$FLAGS\" LDFLAGS=\"-L/usr/local/lib\" >/dev/null 2>&1; make -j2 >/dev/null 2>&1; cd src; gcc -static -o conntrack conntrack.o ../extensions/.libs/libct_proto_dccp.a ../extensions/.libs/libct_proto_gre.a ../extensions/.libs/libct_proto_icmp.a ../extensions/.libs/libct_proto_icmpv6.a ../extensions/.libs/libct_proto_sctp.a ../extensions/.libs/libct_proto_tcp.a ../extensions/.libs/libct_proto_udp.a ../extensions/.libs/libct_proto_udplite.a ../extensions/.libs/libct_proto_unknown.a /usr/local/lib/libnetfilter_conntrack.a /usr/local/lib/libmnl.a /usr/local/lib/libnfnetlink.a",
       "binary": "src/conntrack",
       "note": "Static conntrack CLI; libmnl, libnfnetlink, and libnetfilter_conntrack are built statically from source because Alpine only ships shared versions. conntrackd, cthelper, and cttimeout are disabled."
+    },
+    "v2ray-plugin": {
+      "kind": "github-release",
+      "status": "ready",
+      "repo": "shadowsocks/v2ray-plugin",
+      "tag": "v1.5.0",
+      "version": "1.5.0",
+      "assets": {
+        "amd64": "v2ray-plugin-linux-amd64-v1.5.0.tar.gz",
+        "arm64": "v2ray-plugin-linux-arm64-v1.5.0.tar.gz"
+      },
+      "sha256": {
+        "amd64": "f326c48a0f91f8ab536a864c6a2dba6b587ea1df537b2c43af0bfb7922ed05c4",
+        "arm64": "96870e810a548e4f7e186016b1df76b24b59a60ffd9cd852586ef830479aeff6"
+      },
+      "binaries_by_arch": {
+        "amd64": [
+          "v2ray-plugin_linux_amd64"
+        ],
+        "arm64": [
+          "v2ray-plugin_linux_arm64"
+        ]
+      },
+      "install_as": "v2ray-plugin",
+      "note": "SIP003 WebSocket transport plugin. It forwards TCP streams to the existing shadowsocks-go listener; no proxy core."
     }
   }
 }
