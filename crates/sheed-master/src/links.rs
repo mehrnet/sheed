@@ -225,6 +225,10 @@ pub fn shadowsocks_v2rayng_outbound(
     Some(serde_json::json!({
         "tag": remark.trim(),
         "protocol": "shadowsocks",
+        "mux": {
+            "enabled": false,
+            "concurrency": -1
+        },
         "settings": {
             "address": ws.link_host(),
             "port": ws.client_port,
@@ -250,10 +254,48 @@ pub fn shadowsocks_v2rayng_config(
         "remarks": remark.trim(),
         "log": { "loglevel": "warning" },
         "inbounds": [],
-        "outbounds": [outbound],
+        "outbounds": [
+            outbound,
+            {
+                "protocol": "freedom",
+                "tag": "direct"
+            },
+            {
+                "protocol": "blackhole",
+                "settings": {},
+                "tag": "block"
+            }
+        ],
         "routing": {
             "domainStrategy": "AsIs",
-            "rules": []
+            "rules": [
+                {
+                    "type": "field",
+                    "network": "udp",
+                    "port": "443",
+                    "outboundTag": "block"
+                },
+                {
+                    "type": "field",
+                    "domain": ["geosite:ir", "domain:ir"],
+                    "outboundTag": "direct"
+                },
+                {
+                    "type": "field",
+                    "ip": ["geoip:ir"],
+                    "outboundTag": "direct"
+                },
+                {
+                    "type": "field",
+                    "domain": ["geosite:private"],
+                    "outboundTag": "direct"
+                },
+                {
+                    "type": "field",
+                    "ip": ["geoip:private"],
+                    "outboundTag": "direct"
+                }
+            ]
         }
     }))
 }
@@ -777,7 +819,18 @@ mod tests {
         assert_eq!(config["outbounds"][0]["protocol"], "shadowsocks");
         assert_eq!(config["outbounds"][0]["streamSettings"]["security"], "tls");
         assert!(config["inbounds"].as_array().unwrap().is_empty());
-        assert_eq!(config["routing"]["rules"].as_array().unwrap().len(), 0);
+        assert_eq!(config["outbounds"][0]["mux"]["enabled"], false);
+        let rules = config["routing"]["rules"].as_array().unwrap();
+        assert!(rules.iter().any(|rule| {
+            rule["domain"]
+                .as_array()
+                .is_some_and(|domains| domains.iter().any(|domain| domain == "geosite:ir"))
+        }));
+        assert!(rules.iter().any(|rule| {
+            rule["ip"]
+                .as_array()
+                .is_some_and(|ips| ips.iter().any(|ip| ip == "geoip:ir"))
+        }));
     }
 
     #[test]
