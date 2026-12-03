@@ -277,16 +277,6 @@ pub fn shadowsocks_v2rayng_config(
                 },
                 {
                     "type": "field",
-                    "domain": ["geosite:ir", "domain:ir"],
-                    "outboundTag": "direct"
-                },
-                {
-                    "type": "field",
-                    "ip": ["geoip:ir"],
-                    "outboundTag": "direct"
-                },
-                {
-                    "type": "field",
                     "domain": ["geosite:private"],
                     "outboundTag": "direct"
                 },
@@ -821,15 +811,16 @@ mod tests {
         assert!(config["inbounds"].as_array().unwrap().is_empty());
         assert_eq!(config["outbounds"][0]["mux"]["enabled"], false);
         let rules = config["routing"]["rules"].as_array().unwrap();
+        assert!(rules.iter().all(|rule| {
+            let text = rule.to_string();
+            !text.contains("geosite:ir")
+                && !text.contains("geoip:ir")
+                && !text.contains("domain:ir")
+        }));
         assert!(rules.iter().any(|rule| {
             rule["domain"]
                 .as_array()
-                .is_some_and(|domains| domains.iter().any(|domain| domain == "geosite:ir"))
-        }));
-        assert!(rules.iter().any(|rule| {
-            rule["ip"]
-                .as_array()
-                .is_some_and(|ips| ips.iter().any(|ip| ip == "geoip:ir"))
+                .is_some_and(|domains| domains.iter().any(|domain| domain == "geosite:private"))
         }));
     }
 

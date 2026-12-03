@@ -770,9 +770,8 @@ WebSocket Host remain `ws.host`.
 
 The generated config intentionally contains no SOCKS inbound, DNS module,
 stats, or policy block; the client supplies its own TUN/local inbound. It
-routes `geosite:ir`/`geoip:ir` and private destinations direct, blocks UDP/443
-(QUIC) because the WebSocket transport is TCP-only, and sends everything else
-through the proxy. `?format=custom-outbound` returns just the outbound object
+routes private destinations direct, blocks UDP/443 (QUIC) because the
+WebSocket transport is TCP-only, and sends everything else through the proxy. `?format=custom-outbound` returns just the outbound object
 for newer clients; `?format=v2rayng` is the compatibility form for v2rayNG
 2.3.15.
 
