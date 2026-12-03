@@ -211,6 +211,16 @@ export function AccountMenu(props: {
             <Icon name="settings" size={16} /> {t("settings.open")}
           </button>
 
+          <a
+            class="menu-item account-docs-item"
+            href="/docs"
+            target="_blank"
+            rel="noreferrer"
+            role="menuitem"
+          >
+            <Icon name="code" size={16} /> {t("common.apiDocs")}
+          </a>
+
           <button class="account-signout" onClick={props.onLogout} role="menuitem">
             <Icon name="logout" size={16} />
             {t("common.signOut")}

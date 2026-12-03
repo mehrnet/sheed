@@ -4898,3 +4898,111 @@ async fn multi_channel_user_aggregates_packages_and_active_quotas(pool: sqlx::Pg
             .contains(&eco_grant_id)
     );
 }
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn panel_management_actions_and_public_docs(pool: sqlx::PgPool) {
+    let app = router(state(pool.clone()));
+
+    let response = app
+        .clone()
+        .oneshot(request("GET", "/docs").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let docs = body_text(response).await;
+    assert!(docs.contains("panel.users.create"), "{docs}");
+    assert!(docs.contains("Panel management API"), "{docs}");
+
+    let response = app
+        .clone()
+        .oneshot(request("GET", "/api/v1/docs").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let docs = body(response).await;
+    assert!(
+        docs["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|action| { action["id"] == "panel.users.create" })
+    );
+
+    let token = seed_owner(&pool).await;
+    let (status, created) = action(
+        &app,
+        &token,
+        "panel.users.create",
+        json!({"username":"ops","password":"ops-password","role":"admin"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let user_id = created["user"]["user_id"].as_u64().unwrap();
+    assert_eq!(created["user"]["role"], "admin");
+
+    let (status, listed) = action(&app, &token, "panel.users.list", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert_eq!(listed["users"].as_array().unwrap().len(), 2);
+
+    let response = app
+        .clone()
+        .oneshot(
+            request("GET", "/api/v1/manifest")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let owner_manifest = body(response).await;
+    assert!(
+        owner_manifest["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|action| { action["id"] == "panel.users.create" })
+    );
+
+    let admin_token = PgStore::from_pool(pool.clone())
+        .create_api_token(user_id, "ops-api", 1_800_000_000, None)
+        .await
+        .unwrap();
+    let response = app
+        .clone()
+        .oneshot(
+            request("GET", "/api/v1/manifest")
+                .header(header::AUTHORIZATION, format!("Bearer {admin_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let admin_manifest = body(response).await;
+    assert!(
+        !admin_manifest["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|action| { action["id"] == "panel.users.create" })
+    );
+
+    let (status, updated) = action(
+        &app,
+        &token,
+        "panel.users.update",
+        json!({"user_id":user_id,"disabled":true}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    assert_eq!(updated["user"]["disabled"], true);
+
+    let (status, deleted) = action(
+        &app,
+        &token,
+        "panel.users.delete",
+        json!({"user_id":user_id}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{deleted}");
+    assert_eq!(deleted["deleted"], true);
+}

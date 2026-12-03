@@ -1,0 +1,447 @@
+//! Public API documentation generated from the live action manifest.
+
+use std::fmt::Write;
+
+use serde_json::{Map, Value, json};
+use sheed_api::{ActionSpec, Field, FieldKind};
+
+use crate::actions;
+
+const CATEGORY_ORDER: &[&str] = &[
+    "overview",
+    "panel",
+    "subscriptions",
+    "vouchers",
+    "user_templates",
+    "fleet",
+    "nodes",
+    "inbounds",
+    "outbounds",
+    "routing",
+    "account",
+    "logs",
+];
+
+const ENDPOINTS: &[(&str, &str, &str, &str)] = &[
+    (
+        "GET",
+        "/api/v1/setup",
+        "public",
+        "Whether the panel still needs its first owner.",
+    ),
+    (
+        "POST",
+        "/api/v1/auth/login",
+        "public",
+        "Exchange a username and password for a bearer token.",
+    ),
+    (
+        "GET",
+        "/api/v1/me",
+        "bearer",
+        "Read the current principal, role, and permissions.",
+    ),
+    (
+        "GET",
+        "/api/v1/manifest",
+        "bearer",
+        "Read the permission-filtered navigation and action manifest.",
+    ),
+    (
+        "POST",
+        "/api/v1/actions/{id}",
+        "bearer",
+        "Execute one management action.",
+    ),
+    (
+        "POST",
+        "/api/v1/actions/{id}/preview",
+        "bearer",
+        "Preview a previewable action without mutating state.",
+    ),
+    (
+        "GET",
+        "/api/v1/events/poll",
+        "bearer",
+        "Poll server-sent events with a ticket.",
+    ),
+    (
+        "GET",
+        "/api/v1/live/metrics",
+        "bearer",
+        "Read live node and usage metrics.",
+    ),
+    (
+        "GET",
+        "/api/v1/docs",
+        "public",
+        "Machine-readable documentation and action catalog.",
+    ),
+    (
+        "GET",
+        "/sub/{{package_id}}/{{token}}",
+        "public token",
+        "Public subscription payload and client links.",
+    ),
+];
+
+pub fn render_html() -> String {
+    let mut out = String::with_capacity(96 * 1024);
+    let specs = actions::specs();
+    let _ = write!(
+        out,
+        r##"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>sheed panel API</title>
+<style>
+:root {{ color-scheme: light dark; --bg:#f6f8f7; --panel:#fff; --text:#17201d; --muted:#5e6b66; --line:#d9e2dd; --accent:#6b4bd6; --code:#f0f3f1; }}
+@media (prefers-color-scheme: dark) {{ :root {{ --bg:#0b1110; --panel:#111917; --text:#e8f0ec; --muted:#9eaaa4; --line:#26332f; --accent:#b9a6ff; --code:#0a0f0e; }} }}
+* {{ box-sizing: border-box; }}
+body {{ margin:0; background:var(--bg); color:var(--text); font:16px/1.6 system-ui, -apple-system, Segoe UI, sans-serif; }}
+a {{ color:var(--accent); }}
+header {{ position:sticky; top:0; z-index:2; background:color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter:blur(12px); border-bottom:1px solid var(--line); }}
+.wrap {{ width:min(76rem, 100% - 2rem); margin:0 auto; }}
+.bar {{ display:flex; align-items:center; gap:1rem; min-height:3.5rem; }}
+.brand {{ font-weight:800; letter-spacing:-.03em; font-size:1.05rem; text-decoration:none; color:var(--text); }}
+.brand span {{ color:var(--accent); }}
+.bar nav {{ margin-left:auto; display:flex; gap:.9rem; flex-wrap:wrap; font-size:.85rem; }}
+main {{ padding:2.5rem 0 5rem; }}
+h1 {{ font-size:clamp(2rem, 5vw, 3.4rem); line-height:1.05; letter-spacing:-.05em; margin:0 0 .75rem; }}
+h2 {{ font-size:1.5rem; letter-spacing:-.03em; margin:2.5rem 0 .8rem; }}
+h3 {{ font-size:1.02rem; margin:0; letter-spacing:-.01em; }}
+p {{ margin:.5rem 0; }}
+.lede {{ font-size:1.08rem; color:var(--muted); max-width:58rem; }}
+.grid {{ display:grid; grid-template-columns:repeat(auto-fit, minmax(16rem, 1fr)); gap:1rem; }}
+.card {{ background:var(--panel); border:1px solid var(--line); border-radius:1rem; padding:1.1rem; }}
+.card h3 {{ margin-bottom:.35rem; }}
+.muted {{ color:var(--muted); }}
+.small {{ font-size:.82rem; }}
+code, pre {{ font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }}
+code {{ background:var(--code); border:1px solid var(--line); border-radius:.35rem; padding:.1rem .32rem; font-size:.86em; }}
+pre {{ background:var(--code); border:1px solid var(--line); border-radius:.7rem; padding:.9rem; overflow:auto; font-size:.8rem; line-height:1.5; }}
+table {{ width:100%; border-collapse:collapse; font-size:.85rem; }}
+th, td {{ text-align:left; vertical-align:top; padding:.55rem .6rem; border-bottom:1px solid var(--line); }}
+th {{ color:var(--muted); font-weight:650; font-size:.72rem; text-transform:uppercase; letter-spacing:.07em; }}
+.action {{ background:var(--panel); border:1px solid var(--line); border-radius:1rem; padding:1rem; margin:.8rem 0; }}
+.action-head {{ display:flex; gap:.75rem; align-items:flex-start; justify-content:space-between; flex-wrap:wrap; }}
+.pill {{ display:inline-block; border:1px solid var(--line); border-radius:999px; padding:.1rem .45rem; font-size:.68rem; color:var(--muted); }}
+.pill.danger {{ color:#b23b3b; border-color:#d99; }}
+.pill.safe {{ color:#187a55; border-color:#8cc; }}
+.path {{ font-size:.78rem; word-break:break-all; }}
+.cat-nav {{ display:flex; gap:.4rem; flex-wrap:wrap; margin:1rem 0 2rem; }}
+.cat-nav a {{ text-decoration:none; border:1px solid var(--line); border-radius:999px; padding:.25rem .6rem; font-size:.78rem; background:var(--panel); }}
+.note {{ border-left:3px solid var(--accent); background:color-mix(in srgb, var(--accent) 8%, var(--panel)); padding:.65rem .8rem; border-radius:0 .6rem .6rem 0; }}
+.anchor {{ scroll-margin-top:4.5rem; }}
+@media (max-width:700px) {{ .bar {{ align-items:flex-start; padding:.7rem 0; }} .bar nav {{ margin-left:0; }} table {{ font-size:.78rem; }} th,td {{ padding:.45rem .35rem; }} }}
+</style>
+</head>
+<body>
+<header><div class="wrap bar"><a class="brand" href="/">sheed<span> API</span></a><nav><a href="#auth">Auth</a><a href="#roles">Roles</a><a href="#endpoints">Endpoints</a><a href="#actions">Actions</a><a href="/api/v1/docs">JSON</a><a href="/">Panel</a></nav></div></header>
+<main class="wrap">
+<h1>Panel management API</h1>
+<p class="lede">One permission-aware action contract for subscriptions, quotas, nodes, inbounds, outbounds, accounts, logs, backups, and the panel itself. The manifest is the source of truth: the CLI and web UI render exactly what this page documents.</p>
+<div class="note">Base URL: <code>https://&lt;panel-host&gt;</code>. All action endpoints use bearer authentication and JSON bodies. Unknown fields are rejected; missing required fields return <code>400</code>.</div>
+
+<h2 id="auth" class="anchor">Authentication</h2>
+<div class="grid">
+<div class="card"><h3>1. Sign in</h3><p class="small muted">Exchange a panel username and password. The raw token is returned once.</p><pre>curl -sS https://panel.example/api/v1/auth/login \\
+  -H 'Content-Type: application/json' \\
+  -d '{{"username":"root","password":"..."}}'</pre></div>
+<div class="card"><h3>2. Authorize</h3><p class="small muted">Send the token on every management request.</p><pre>Authorization: Bearer &lt;token&gt;</pre></div>
+<div class="card"><h3>3. Discover</h3><p class="small muted">Read the filtered manifest before calling an action.</p><pre>curl -sS https://panel.example/api/v1/manifest \\
+  -H 'Authorization: Bearer &lt;token&gt;'</pre></div>
+</div>
+<p class="small muted">The first owner is created locally with <code>sheed -C /srv/sheed/panel setup --username root</code>. There is no remote owner-creation endpoint.</p>
+
+<h2 id="roles" class="anchor">Roles and permissions</h2>
+<table><thead><tr><th>Role</th><th>Can do</th></tr></thead><tbody>
+<tr><td><code>owner</code></td><td>Everything, including panel account and token management.</td></tr>
+<tr><td><code>admin</code></td><td>Users, packages, vouchers, nodes, inbounds, outbounds, routing, system reads, audit reads. Cannot manage panel accounts.</td></tr>
+<tr><td><code>viewer</code></td><td>Read-only subscriptions, nodes, system, and audit. Cannot mutate or manage panel accounts.</td></tr>
+</tbody></table>
+<p class="small muted">Actions require every listed permission. The manifest hides actions the principal cannot execute. Panel account actions use the owner-only <code>panel.users.read</code> and <code>panel.users.write</code> permissions.</p>
+
+<h2 id="endpoints" class="anchor">HTTP endpoints</h2>
+<table><thead><tr><th>Method</th><th>Path</th><th>Auth</th><th>Purpose</th></tr></thead><tbody>
+"##
+    );
+    for (method, path, auth, purpose) in ENDPOINTS {
+        let _ = writeln!(
+            out,
+            "<tr><td><code>{}</code></td><td><code>{}</code></td><td>{}</td><td>{}</td></tr>",
+            escape(method),
+            escape(path),
+            escape(auth),
+            escape(purpose)
+        );
+    }
+    let _ = write!(
+        out,
+        r##"</tbody></table>
+<p class="small muted">Action path: <code>POST /api/v1/actions/{{id}}</code>. A preview, when available, is <code>POST /api/v1/actions/{{id}}/preview</code>. Mutations accept an optional <code>Idempotency-Key</code> header.</p>
+
+<h2 id="actions" class="anchor">Action catalog</h2>
+<div class="cat-nav">
+"##
+    );
+    for category in categories(&specs) {
+        let _ = writeln!(
+            out,
+            "<a href=\"#category-{}\">{}</a>",
+            escape(&anchor(&category)),
+            escape(&category_title(&category))
+        );
+    }
+    let _ = writeln!(out, "</div>");
+    for category in categories(&specs) {
+        let category_actions: Vec<&ActionSpec> = specs
+            .iter()
+            .filter(|action| action.category == category)
+            .collect();
+        if category_actions.is_empty() {
+            continue;
+        }
+        let _ = writeln!(
+            out,
+            "<h2 id=\"category-{}\" class=\"anchor\">{}</h2>",
+            escape(&anchor(&category)),
+            escape(&category_title(&category))
+        );
+        for action in category_actions {
+            render_action(&mut out, action);
+        }
+    }
+    let _ = write!(
+        out,
+        r##"<h2 id="errors" class="anchor">Errors and replay</h2>
+<p><code>400</code> validation, <code>401</code> missing or invalid bearer token, <code>403</code> missing permission, <code>404</code> missing resource, <code>409</code> conflict, <code>429</code> too many concurrent actions, <code>503</code> detached control server.</p>
+<p>Mutating actions accept an <code>Idempotency-Key</code> header; a retry with the same key returns the cached result. Reusing a key for a different action returns <code>409</code>.</p>
+<p class="small muted">Generated from the live action manifest. Machine-readable version: <a href="/api/v1/docs">/api/v1/docs</a>.</p>
+</main></body></html>"##
+    );
+    out
+}
+
+fn render_action(out: &mut String, action: &ActionSpec) {
+    let _ = writeln!(
+        out,
+        "<article class=\"action\" id=\"action-{}\"><div class=\"action-head\"><div><h3>{}</h3><p class=\"muted small\">{}</p></div><div><span class=\"pill\">{}</span>{}{}</div></div><p class=\"path\"><code>{}</code> <code>{}</code></p>",
+        escape(&anchor(&action.id)),
+        escape(&action.title),
+        escape(&action.description),
+        escape(&action.category),
+        if action.safe {
+            " <span class=\"pill safe\">safe</span>"
+        } else {
+            ""
+        },
+        if action.previewable {
+            " <span class=\"pill\">preview</span>"
+        } else {
+            ""
+        },
+        escape(&action.method),
+        escape(&action.path)
+    );
+    if !action.permissions.is_empty() {
+        let permissions = action
+            .permissions
+            .iter()
+            .map(|permission| format!("<code>{}</code>", escape(permission)))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let _ = writeln!(
+            out,
+            "<p class=\"small muted\">Permissions: {permissions}</p>"
+        );
+    }
+    if let Some(confirm) = &action.confirm {
+        let _ = writeln!(
+            out,
+            "<p class=\"small\"><span class=\"pill danger\">{}</span> {}</p>",
+            escape(&confirm.confirm_label),
+            escape(&confirm.body)
+        );
+    }
+    if !action.fields.is_empty() {
+        let _ = writeln!(
+            out,
+            "<table><thead><tr><th>Field</th><th>Type</th><th>Required</th><th>Default</th><th>Notes</th></tr></thead><tbody>"
+        );
+        for field in &action.fields {
+            let _ = writeln!(
+                out,
+                "<tr><td><code>{}</code></td><td>{}</td><td>{}</td><td>{}</td><td>{}{}</td></tr>",
+                escape(&field.name),
+                escape(field_kind(field.kind)),
+                if field.required { "yes" } else { "no" },
+                field
+                    .default
+                    .as_ref()
+                    .map(|value| format!("<code>{}</code>", escape(&value.to_string())))
+                    .unwrap_or_else(|| "—".into()),
+                escape(&field.description),
+                if field.choices.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        " Choices: {}.",
+                        field
+                            .choices
+                            .iter()
+                            .map(|choice| format!("<code>{}</code>", escape(&choice.value)))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                }
+            );
+        }
+        let _ = writeln!(out, "</tbody></table>");
+    }
+    let example = example_body(action);
+    let _ = writeln!(
+        out,
+        "<pre>curl -sS -X POST https://panel.example{} \\\n  -H 'Authorization: Bearer &lt;token&gt;' \\\n  -H 'Content-Type: application/json' \\\n  -d '{}'</pre>",
+        escape(&action.path),
+        escape(&example)
+    );
+    let _ = writeln!(out, "</article>");
+}
+
+fn example_body(action: &ActionSpec) -> String {
+    let mut object = Map::new();
+    for field in &action.fields {
+        object.insert(field.name.clone(), example_value(field));
+    }
+    serde_json::to_string(&Value::Object(object)).unwrap_or_else(|_| "{}".into())
+}
+
+fn example_value(field: &Field) -> Value {
+    if let Some(default) = &field.default {
+        return default.clone();
+    }
+    match field.kind {
+        FieldKind::String | FieldKind::Text | FieldKind::Secret => {
+            Value::String(format!("<{}>", field.label))
+        }
+        FieldKind::Integer => Value::from(field.min.unwrap_or(0)),
+        FieldKind::Boolean => Value::Bool(false),
+        FieldKind::Select => field
+            .choices
+            .first()
+            .map(|choice| Value::String(choice.value.clone()))
+            .unwrap_or_else(|| Value::String("<choice>".into())),
+        FieldKind::Json => json!({}),
+    }
+}
+
+fn categories(specs: &[ActionSpec]) -> Vec<String> {
+    let mut categories = Vec::new();
+    for action in specs {
+        if !categories.contains(&action.category) {
+            categories.push(action.category.clone());
+        }
+    }
+    categories.sort_by_key(|category| {
+        CATEGORY_ORDER
+            .iter()
+            .position(|candidate| *candidate == category)
+            .unwrap_or(CATEGORY_ORDER.len())
+    });
+    categories
+}
+
+fn category_title(category: &str) -> String {
+    match category {
+        "overview" => "Overview and system",
+        "panel" => "Panel accounts and tokens",
+        "subscriptions" => "Users, packages, and quotas",
+        "vouchers" => "Vouchers",
+        "user_templates" => "User templates",
+        "fleet" => "Fleet",
+        "nodes" => "Nodes",
+        "inbounds" => "Inbounds",
+        "outbounds" => "Outbounds",
+        "routing" => "Routing",
+        "logs" => "Logs, journal, and backups",
+        "account" => "Signed-in account",
+        other => other,
+    }
+    .to_owned()
+}
+
+fn field_kind(kind: FieldKind) -> &'static str {
+    match kind {
+        FieldKind::String => "string",
+        FieldKind::Text => "text",
+        FieldKind::Secret => "secret",
+        FieldKind::Integer => "integer",
+        FieldKind::Boolean => "boolean",
+        FieldKind::Select => "select",
+        FieldKind::Json => "json",
+    }
+}
+
+fn anchor(value: &str) -> String {
+    value
+        .chars()
+        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
+        .collect()
+}
+
+fn escape(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+pub fn render_json() -> Value {
+    json!({
+        "version": 1,
+        "title": "sheed panel management API",
+        "generated_at": std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_secs())
+            .unwrap_or(0),
+        "roles": [
+            { "role": "owner", "permissions": ["*"] },
+            { "role": "admin", "permissions": ["subscriptions.read", "subscriptions.write", "vouchers.write", "nodes.read", "nodes.write", "system.read", "audit.read"] },
+            { "role": "viewer", "permissions": ["subscriptions.read", "nodes.read", "system.read", "audit.read"] }
+        ],
+        "endpoints": ENDPOINTS.iter().map(|(method, path, auth, purpose)| json!({
+            "method": method,
+            "path": path,
+            "auth": auth,
+            "description": purpose,
+        })).collect::<Vec<_>>(),
+        "actions": actions::specs(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn docs_include_panel_management_and_all_actions() {
+        let html = render_html();
+        assert!(html.contains("panel.users.create"));
+        assert!(html.contains("panel.tokens.revoke"));
+        assert!(html.contains("Panel accounts and tokens"));
+        assert!(html.contains("POST /api/v1/actions/"));
+        let json = render_json();
+        assert_eq!(json["version"], 1);
+        assert!(
+            json["actions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|action| { action["id"] == "panel.users.create" })
+        );
+    }
+}

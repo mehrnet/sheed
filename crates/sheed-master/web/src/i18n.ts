@@ -45,6 +45,7 @@ const en: Record<string, string> = {
   "nav.user_templates": "User templates",
   "nav.routing": "Routing",
   "nav.logs": "Logs",
+  "nav.panel": "Panel",
   "nav.access": "Access",
 
   "common.actions": "Actions",
@@ -76,6 +77,7 @@ const en: Record<string, string> = {
   "common.theme": "Theme",
   "common.appearance": "Appearance",
   "common.account": "Account",
+  "common.apiDocs": "API documentation",
   "common.pageInfo": "Page information",
   "common.signOut": "Sign out",
   "common.updated": "Updated",
@@ -927,6 +929,7 @@ const fa: Record<string, string> = {
   "nav.user_templates": "قالب‌های کاربر",
   "nav.routing": "مسیریابی",
   "nav.logs": "گزارش‌ها",
+  "nav.panel": "پنل",
   "nav.access": "دسترسی",
 
   "common.actions": "عملیات",
@@ -958,6 +961,7 @@ const fa: Record<string, string> = {
   "common.theme": "پوسته",
   "common.appearance": "ظاهر",
   "common.account": "حساب",
+  "common.apiDocs": "مستندات API",
   "common.pageInfo": "اطلاعات صفحه",
   "common.signOut": "خروج",
   "common.updated": "به‌روزرسانی شد",

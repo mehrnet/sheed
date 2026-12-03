@@ -28,9 +28,11 @@ use sqlx::{Row, Transaction};
 
 mod metrics;
 mod overage;
+mod panel;
 mod tokens;
 mod totp;
 pub use metrics::MetricRollupRow;
+pub use panel::PanelUserSummary;
 pub use totp::TotpState;
 
 pub const SUBSCRIPTION_CHANNEL: &str = "sheed_subscription";

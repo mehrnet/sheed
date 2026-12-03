@@ -260,9 +260,10 @@ The HTTP panel uses a separate credential system from node mTLS:
   automatic login. No token is shared between instances by default.
 
 API tokens can be revoked with `account.tokens.revoke`; package subscription
-URLs can be rotated with `subscriptions.rotate_package_token`. There is no
-admin/viewer user-creation endpoint yet. See
-[`api.md`](api.md) and [`instances.md`](instances.md) for the full contract.
+URLs can be rotated with `subscriptions.rotate_package_token`. The owner can
+create and manage `admin`/`viewer` accounts with the owner-only
+`panel.users.*` actions, and revoke their tokens with `panel.tokens.revoke`.
+See [`api.md`](api.md) and [`instances.md`](instances.md) for the full contract.
 
 ---
 
