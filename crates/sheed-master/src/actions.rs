@@ -23,6 +23,7 @@ mod account;
 mod mfa;
 mod overage;
 mod panel;
+mod subscription_pages;
 mod tokens;
 
 #[derive(Debug, Clone)]
@@ -1812,6 +1813,18 @@ pub fn permission_scopes() -> Vec<PermissionScope> {
             description: "Create, scope, disable, reset, and delete panel admin accounts and their tokens.",
             group: "Panel",
         },
+        PermissionScope {
+            id: "subscriptions.templates.read",
+            label: "Read subscription page",
+            description: "Read subscription page templates, settings, and per-user overrides.",
+            group: "Subscriptions",
+        },
+        PermissionScope {
+            id: "subscriptions.templates.write",
+            label: "Manage subscription page",
+            description: "Manage page templates, admin-wide defaults, and per-user overrides.",
+            group: "Subscriptions",
+        },
     ]
 }
 
@@ -1835,6 +1848,7 @@ pub fn specs() -> Vec<ActionSpec> {
     specs.extend(routing_specs());
     specs.extend(account::specs());
     specs.extend(panel::specs());
+    specs.extend(subscription_pages::specs());
     for spec in &mut specs {
         spec.previewable = matches!(
             spec.id.as_str(),
@@ -1880,6 +1894,13 @@ pub fn manifest(principal: &Principal, now: u64) -> Manifest {
             label: "Users".into(),
             icon: "users".into(),
             order: 10,
+            actions: Vec::new(),
+        },
+        NavItem {
+            id: "subscription".into(),
+            label: "Subscription".into(),
+            icon: "book".into(),
+            order: 15,
             actions: Vec::new(),
         },
         NavItem {
@@ -2075,6 +2096,25 @@ pub async fn execute(
         "panel.admins.delete" => panel::delete_admin(state, principal, input).await,
         "panel.tokens.list" => panel::list_tokens(state, principal, input).await,
         "panel.tokens.revoke" => panel::revoke_tokens(state, principal, input).await,
+        "subscription.settings.get" => subscription_pages::settings_get(state).await,
+        "subscription.settings.update" => {
+            subscription_pages::settings_update(state, input, now).await
+        }
+        "subscription.templates.create" => {
+            subscription_pages::create_template(state, input, now).await
+        }
+        "subscription.templates.update" => {
+            subscription_pages::update_template(state, input, now).await
+        }
+        "subscription.templates.delete" => subscription_pages::delete_template(state, input).await,
+        "subscription.overrides.get" => subscription_pages::get_override(state, input).await,
+        "subscription.overrides.update" => {
+            subscription_pages::update_override(state, input, now).await
+        }
+        "subscription.overrides.delete" => subscription_pages::delete_override(state, input).await,
+        "subscription.templates.preview" => {
+            subscription_pages::preview_template(state, input).await
+        }
         _ => Err(ActionError::not_found(format!(
             "unknown action `{action_id}`"
         ))),

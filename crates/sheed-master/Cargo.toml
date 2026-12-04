@@ -17,6 +17,7 @@ sheed-transport = { path = "../sheed-transport" }
 anyhow = "1"
 axum = { version = "0.8", features = ["ws"] }
 hex = "0.4"
+minijinja = { version = "2", features = ["json"] }
 rand = "0.8"
 base64 = "0.22"
 curve25519-dalek = "5.1"

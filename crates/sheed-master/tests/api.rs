@@ -3441,6 +3441,242 @@ async fn openvpn_cert_mode_profile_embeds_a_client_certificate(pool: sqlx::PgPoo
 }
 
 #[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn subscription_page_templates_and_overrides(pool: sqlx::PgPool) {
+    let app = router(state(pool.clone()));
+    let token = seed_owner(&pool).await;
+
+    let (status, created) = action(
+        &app,
+        &token,
+        "subscriptions.create_empty",
+        json!({ "subscription_id": 1, "name": "grantee" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+
+    let (status, package) = action(
+        &app,
+        &token,
+        "user_templates.import",
+        json!({
+            "name": "VIP",
+            "description": "one location",
+            "quota_gb": 10,
+            "duration_h": 720,
+            "device_limit": 3,
+            "burnable": false,
+            "inbound_ids": [],
+            "outbound_ids": [],
+            "enabled": true,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{package}");
+    let template_id = package["template_id"].as_str().unwrap().to_owned();
+
+    let (status, granted) = action(
+        &app,
+        &token,
+        "subscriptions.add_package",
+        json!({ "subscription_id": 1, "template_id": template_id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{granted}");
+    let url = granted["subscription_url"].as_str().unwrap().to_owned();
+    let path = format!(
+        "/{}",
+        url.splitn(4, '/')
+            .nth(3)
+            .unwrap_or_default()
+            .trim_start_matches('/')
+    );
+
+    let (status, invalid) = action(
+        &app,
+        &token,
+        "subscription.templates.create",
+        json!({
+            "name": "Broken",
+            "content": "{% if %}"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{invalid}");
+
+    let (status, template) = action(
+        &app,
+        &token,
+        "subscription.templates.create",
+        json!({
+            "name": "Branded",
+            "description": "default page",
+            "content": "<html><body><h1>{{ settings.title }}</h1><p>{{ name }}</p>{% for p in packages %}<span>{{ p.name }}</span>{% endfor %}<a href=\"{{ settings.support_url }}\">{{ settings.support_url }}</a></body></html>"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{template}");
+    let default_template = template["template"]["template_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let (status, updated) = action(
+        &app,
+        &token,
+        "subscription.settings.update",
+        json!({
+            "default_template_id": default_template,
+            "settings": {"title": "Default title", "support_url": "https://support.test"}
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    assert_eq!(updated["settings"]["title"], "Default title");
+
+    let response = app
+        .clone()
+        .oneshot(
+            request("GET", &path)
+                .header("accept", "text/html")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok()),
+        Some("text/html; charset=utf-8")
+    );
+    assert!(
+        response
+            .headers()
+            .get(header::CONTENT_SECURITY_POLICY)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.contains("sandbox")),
+        "custom templates must be sandboxed"
+    );
+    let html = body_text(response).await;
+    assert!(html.contains("Default title"), "{html}");
+    assert!(html.contains("grantee"), "{html}");
+    assert!(html.contains("VIP"), "{html}");
+
+    let response = app
+        .clone()
+        .oneshot(request("GET", &path).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let view = body(response).await;
+    assert_eq!(view["settings"]["title"], "Default title");
+    assert_eq!(view["page_template"]["id"], default_template);
+
+    let (status, user_template) = action(
+        &app,
+        &token,
+        "subscription.templates.create",
+        json!({
+            "name": "User page",
+            "content": "<html><body><p>USER {{ settings.title }}</p></body></html>"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{user_template}");
+    let user_template_id = user_template["template"]["template_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let (status, override_page) = action(
+        &app,
+        &token,
+        "subscription.overrides.update",
+        json!({
+            "user_id": 1,
+            "template_id": user_template_id,
+            "settings": {"title": "User title"}
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{override_page}");
+    let (status, effective) = action(
+        &app,
+        &token,
+        "subscription.overrides.get",
+        json!({"user_id": 1}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{effective}");
+    assert_eq!(effective["effective"]["template_id"], user_template_id);
+    assert_eq!(effective["override"]["settings"]["title"], "User title");
+
+    let response = app
+        .clone()
+        .oneshot(
+            request("GET", &path)
+                .header("accept", "text/html")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let html = body_text(response).await;
+    assert!(html.contains("USER User title"), "{html}");
+    assert!(!html.contains("Default title"), "{html}");
+
+    let (status, preview) = action(
+        &app,
+        &token,
+        "subscription.templates.preview",
+        json!({"content": "<p>{{ name }} / {{ settings.title }}</p>", "settings": {"title": "Preview title"}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert!(
+        preview["html"]
+            .as_str()
+            .unwrap()
+            .contains("Sample subscription")
+    );
+
+    let (status, removed) = action(
+        &app,
+        &token,
+        "subscription.overrides.delete",
+        json!({"user_id": 1}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{removed}");
+    assert_eq!(removed["deleted"], true);
+
+    let (status, deleted) = action(
+        &app,
+        &token,
+        "subscription.templates.delete",
+        json!({"template_id": default_template}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{deleted}");
+    assert_eq!(deleted["deleted"], true);
+
+    let response = app
+        .clone()
+        .oneshot(
+            request("GET", &path)
+                .header("accept", "text/html")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = body_text(response).await;
+    assert!(html.contains("<div id=\"root\">"), "{html}");
+}
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
 async fn subscription_url_serves_a_page_and_json(pool: sqlx::PgPool) {
     let app = router(state(pool.clone()));
     let token = seed_owner(&pool).await;
