@@ -291,6 +291,19 @@ impl Field {
                     return Err(format!("`{}` has an invalid choice", self.label));
                 }
             }
+            FieldKind::MultiSelect => {
+                let selected = value
+                    .as_array()
+                    .ok_or_else(|| format!("`{}` must be an array", self.label))?;
+                for item in selected {
+                    let item = item
+                        .as_str()
+                        .ok_or_else(|| format!("`{}` must contain strings", self.label))?;
+                    if !self.choices.iter().any(|choice| choice.value == item) {
+                        return Err(format!("`{}` has an invalid choice", self.label));
+                    }
+                }
+            }
             FieldKind::Json => {}
         }
         Ok(())
@@ -306,6 +319,7 @@ pub enum FieldKind {
     Integer,
     Boolean,
     Select,
+    MultiSelect,
     Json,
 }
 
@@ -394,16 +408,20 @@ mod tests {
                 Field::new("mode", "Mode", FieldKind::Select)
                     .choices([("manual", "Manual"), ("adjustment", "Adjustment")])
                     .default_value("manual"),
+                Field::new("tags", "Tags", FieldKind::MultiSelect)
+                    .choices([("alpha", "Alpha"), ("beta", "Beta")]),
             ],
         )
     }
 
     #[test]
     fn validates_and_applies_defaults() {
-        let input = serde_json::json!({"subscription_id": 7, "centi": 500});
+        let input =
+            serde_json::json!({"subscription_id": 7, "centi": 500, "tags": ["alpha", "beta"]});
         let normalized = action().validate_input(&input).unwrap();
         assert_eq!(normalized["subscription_id"], 7);
         assert_eq!(normalized["mode"], "manual");
+        assert_eq!(normalized["tags"], serde_json::json!(["alpha", "beta"]));
         assert!(!normalized.contains_key("note"));
     }
 
@@ -441,6 +459,33 @@ mod tests {
         assert!(
             action
                 .validate_input(&serde_json::json!({
+                    "subscription_id": 1,
+                    "centi": 1,
+                    "tags": "alpha"
+                }))
+                .is_err()
+        );
+        assert!(
+            action
+                .validate_input(&serde_json::json!({
+                    "subscription_id": 1,
+                    "centi": 1,
+                    "tags": ["alpha", "gamma"]
+                }))
+                .is_err()
+        );
+        assert!(
+            action
+                .validate_input(&serde_json::json!({
+                    "subscription_id": 1,
+                    "centi": 1,
+                    "tags": ["alpha", 7]
+                }))
+                .is_err()
+        );
+        assert!(
+            action
+                .validate_input(&serde_json::json!({
                     "subscription_id": "one",
                     "centi": 1
                 }))
@@ -458,8 +503,8 @@ mod tests {
         };
         let viewer = Principal {
             user_id: 2,
-            username: "viewer".into(),
-            role: "viewer".into(),
+            username: "member".into(),
+            role: "member".into(),
             permissions: vec!["subscriptions.read".into()],
         };
         let action = action();

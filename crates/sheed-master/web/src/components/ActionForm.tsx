@@ -70,6 +70,24 @@ export function ActionForm(props: {
         body[field.name] = Boolean(raw);
         continue;
       }
+      if (field.type === "multi_select") {
+        const selected = Array.isArray(raw) ? raw.filter((item) => typeof item === "string") : [];
+        if (selected.length === 0) {
+          if (field.required) {
+            throw new Error(
+              `${tOr(`field.${field.name}.label`, field.label)} ${t("common.required")}`,
+            );
+          }
+          continue;
+        }
+        if (!selected.every((item) => field.choices.some((choice) => choice.value === item))) {
+          throw new Error(
+            `${tOr(`field.${field.name}.label`, field.label)}: ${t("common.invalidChoice")}`,
+          );
+        }
+        body[field.name] = selected;
+        continue;
+      }
       const text = typeof raw === "string" ? raw.trim() : raw;
       const empty = text === "" || text === null || text === undefined;
       if (empty) {
@@ -596,6 +614,7 @@ function initialValues(
     if (initial && field.name in initial) value = initial[field.name];
     else if (field.default !== null && field.default !== undefined) value = field.default;
     else if (field.type === "boolean") value = false;
+    else if (field.type === "multi_select") value = [];
     else value = "";
     values[field.name] =
       field.type === "json" && typeof value !== "string" ? JSON.stringify(value) : value;
@@ -606,6 +625,46 @@ function initialValues(
 function FieldControl(props: { field: Field; value: unknown; onChange: (value: unknown) => void }) {
   const inputId = `modal-field-${props.field.name}`;
   const label = () => tOr(`field.${props.field.name}.label`, props.field.label);
+  if (props.field.type === "multi_select") {
+    const selected = () =>
+      Array.isArray(props.value) ? (props.value as string[]) : [];
+    return (
+      <div class="field">
+        <label>
+          {label()}
+          <Show when={props.field.required}><span class="required">*</span></Show>
+        </label>
+        <div class="multi-select">
+          <For each={props.field.choices}>
+            {(choice) => {
+              const checked = () => selected().includes(choice.value);
+              return (
+                <label class="checkbox-row" for={`${inputId}-${choice.value}`}>
+                  <input
+                    id={`${inputId}-${choice.value}`}
+                    type="checkbox"
+                    checked={checked()}
+                    onChange={(event) => {
+                      const next = event.currentTarget.checked
+                        ? [...selected(), choice.value]
+                        : selected().filter((value) => value !== choice.value);
+                      props.onChange(next);
+                    }}
+                  />
+                  <span>{tOr(`choice.${choice.value}`, choice.label)}</span>
+                </label>
+              );
+            }}
+          </For>
+        </div>
+        <Show when={props.field.description}>
+          <div class="hint">
+            {tOr(`field.${props.field.name}.description`, props.field.description)}
+          </div>
+        </Show>
+      </div>
+    );
+  }
   return (
     <div class={`field ${props.field.type === "boolean" ? "field-boolean" : ""}`}>
       <Show when={props.field.type !== "boolean"}>

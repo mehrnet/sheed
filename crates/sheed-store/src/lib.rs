@@ -812,8 +812,9 @@ impl PgStore {
     ) -> Result<PanelPrincipal, StoreError> {
         let password_hash = hash_password(password)?;
         let id: i64 = sqlx::query_scalar(
-            "INSERT INTO panel_users (username, password_hash, role, created_at, password_changed_at)
-             VALUES ($1, $2, 'owner', $3, $3)
+            "INSERT INTO panel_users
+                 (username, password_hash, role, permissions, created_at, password_changed_at)
+             VALUES ($1, $2, 'owner', jsonb_build_array('*'), $3, $3)
              RETURNING id",
         )
         .bind(username)
@@ -822,7 +823,12 @@ impl PgStore {
         .fetch_one(&self.pool)
         .await
         .map_err(map_conflict("owner account already exists"))?;
-        Ok(principal(u64_from_i64(id)?, username.to_owned(), "owner"))
+        Ok(principal(
+            u64_from_i64(id)?,
+            username.to_owned(),
+            "owner",
+            vec!["*".to_owned()],
+        ))
     }
 
     /// Verify a username/password pair. Returns `None` for invalid credentials.
@@ -832,7 +838,8 @@ impl PgStore {
         password: &str,
     ) -> Result<Option<PanelPrincipal>, StoreError> {
         let row = sqlx::query(
-            "SELECT id, password_hash, role, disabled FROM panel_users WHERE username = $1",
+            "SELECT id, password_hash, role, disabled, permissions
+             FROM panel_users WHERE username = $1",
         )
         .bind(username)
         .fetch_optional(&self.pool)
@@ -850,10 +857,14 @@ impl PgStore {
         }
         let id: i64 = row.try_get("id")?;
         let role: String = row.try_get("role")?;
+        let permissions: serde_json::Value = row.try_get("permissions")?;
+        let permissions: Vec<String> = serde_json::from_value(permissions)
+            .map_err(|_| StoreError::Corrupt("panel permissions are not a string array"))?;
         Ok(Some(principal(
             u64_from_i64(id)?,
             username.to_owned(),
             &role,
+            permissions,
         )))
     }
 
@@ -6217,38 +6228,21 @@ fn sha256(data: &[u8]) -> [u8; 32] {
     Sha256::digest(data).into()
 }
 
-fn permissions_for_role(role: &str) -> Vec<String> {
-    let permissions: &[&str] = match role {
-        "owner" => &["*"],
-        "admin" => &[
-            "subscriptions.read",
-            "subscriptions.write",
-            "vouchers.write",
-            "nodes.read",
-            "nodes.write",
-            "system.read",
-            "audit.read",
-        ],
-        "viewer" => &[
-            "subscriptions.read",
-            "nodes.read",
-            "system.read",
-            "audit.read",
-        ],
-        _ => &[],
-    };
-    permissions
-        .iter()
-        .map(|permission| (*permission).to_owned())
-        .collect()
-}
-
-fn principal(user_id: u64, username: String, role: &str) -> PanelPrincipal {
+fn principal(
+    user_id: u64,
+    username: String,
+    role: &str,
+    permissions: Vec<String>,
+) -> PanelPrincipal {
     PanelPrincipal {
         user_id,
         username,
         role: role.to_owned(),
-        permissions: permissions_for_role(role),
+        permissions: if role == "owner" {
+            vec!["*".to_owned()]
+        } else {
+            permissions
+        },
     }
 }
 

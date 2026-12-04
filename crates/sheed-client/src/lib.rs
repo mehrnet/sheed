@@ -365,6 +365,7 @@ fn kind_name(kind: FieldKind) -> &'static str {
         FieldKind::Integer => "integer",
         FieldKind::Boolean => "boolean",
         FieldKind::Select => "select",
+        FieldKind::MultiSelect => "multi_select",
         FieldKind::Json => "json",
     }
 }
@@ -462,6 +463,33 @@ fn parse_field_value(field: &Field, raw: &str) -> Result<Value> {
             }
             Value::String(raw.to_owned())
         }
+        FieldKind::MultiSelect => {
+            let selected: Vec<String> = if raw.trim_start().starts_with('[') {
+                serde_json::from_str(raw)
+                    .with_context(|| format!("`{}` must be a JSON string array", field.label))?
+            } else {
+                raw.split([',', ' '])
+                    .map(str::trim)
+                    .filter(|item| !item.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            };
+            for item in &selected {
+                if !field.choices.iter().any(|choice| choice.value == *item) {
+                    let choices = field
+                        .choices
+                        .iter()
+                        .map(|choice| choice.value.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    bail!(
+                        "`{}` must contain only these choices: {choices}",
+                        field.label
+                    );
+                }
+            }
+            Value::Array(selected.into_iter().map(Value::String).collect())
+        }
         FieldKind::String | FieldKind::Text | FieldKind::Secret => Value::String(raw.to_owned()),
     };
     Ok(value)
@@ -511,6 +539,8 @@ mod tests {
                 Field::new("enabled", "Enabled", FieldKind::Boolean),
                 Field::new("mode", "Mode", FieldKind::Select)
                     .choices([("fast", "Fast"), ("safe", "Safe")]),
+                Field::new("scopes", "Scopes", FieldKind::MultiSelect)
+                    .choices([("fast", "Fast"), ("safe", "Safe")]),
                 Field::new("extra", "Extra", FieldKind::Json),
             ],
             confirm: None,
@@ -532,6 +562,7 @@ mod tests {
                 "count=3".into(),
                 "enabled=yes".into(),
                 "mode=safe".into(),
+                "scopes=safe, fast".into(),
                 "extra={\"a\":1}".into(),
             ],
             None,
@@ -541,7 +572,24 @@ mod tests {
         assert_eq!(body["count"], 3);
         assert_eq!(body["enabled"], true);
         assert_eq!(body["mode"], "safe");
+        assert_eq!(body["scopes"], serde_json::json!(["safe", "fast"]));
         assert_eq!(body["extra"]["a"], 1);
+    }
+
+    #[test]
+    fn parses_multi_select_json_array() {
+        let action = action();
+        let body = build_input(
+            &action,
+            &[
+                "text=hello".into(),
+                "count=1".into(),
+                "scopes=[\"fast\",\"safe\"]".into(),
+            ],
+            None,
+        )
+        .unwrap();
+        assert_eq!(body["scopes"], serde_json::json!(["fast", "safe"]));
     }
 
     #[test]
@@ -550,6 +598,18 @@ mod tests {
         assert!(build_input(&action, &["bogus=1".into()], None).is_err());
         assert!(build_input(&action, &["count=no".into()], None).is_err());
         assert!(build_input(&action, &["mode=slow".into()], None).is_err());
+        assert!(
+            build_input(
+                &action,
+                &[
+                    "text=hello".into(),
+                    "count=1".into(),
+                    "scopes=fast,slow".into()
+                ],
+                None
+            )
+            .is_err()
+        );
         assert!(build_input(&action, &["text=hello".into()], None).is_err());
     }
 

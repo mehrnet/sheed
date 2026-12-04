@@ -281,6 +281,7 @@ const en: Record<string, string> = {
   "role.owner": "Owner",
   "role.admin": "Admin",
   "role.viewer": "Viewer",
+  "role.member": "Member",
 
   "auth.welcomeBack": "Welcome back",
   "auth.subtitle": "Sign in to this panel instance.",
@@ -1168,6 +1169,7 @@ const fa: Record<string, string> = {
   "role.owner": "مالک",
   "role.admin": "مدیر",
   "role.viewer": "بیننده",
+  "role.member": "عضو",
 
   "auth.welcomeBack": "خوش آمدید",
   "auth.subtitle": "به این نمونه پنل وارد شوید.",

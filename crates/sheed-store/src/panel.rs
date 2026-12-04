@@ -8,6 +8,7 @@ pub struct PanelUserSummary {
     pub username: String,
     pub role: String,
     pub disabled: bool,
+    pub permissions: Vec<String>,
     pub created_at: u64,
     pub password_changed_at: Option<u64>,
     pub mfa_enabled: bool,
@@ -16,7 +17,7 @@ pub struct PanelUserSummary {
 impl PgStore {
     pub async fn list_panel_users(&self) -> Result<Vec<PanelUserSummary>, StoreError> {
         let rows = sqlx::query(
-            "SELECT id, username, role, disabled, created_at, password_changed_at, totp_enabled
+            "SELECT id, username, role, disabled, permissions, created_at, password_changed_at, totp_enabled
              FROM panel_users ORDER BY id",
         )
         .fetch_all(&self.pool)
@@ -26,7 +27,7 @@ impl PgStore {
 
     pub async fn panel_user(&self, user_id: u64) -> Result<Option<PanelUserSummary>, StoreError> {
         let row = sqlx::query(
-            "SELECT id, username, role, disabled, created_at, password_changed_at, totp_enabled
+            "SELECT id, username, role, disabled, permissions, created_at, password_changed_at, totp_enabled
              FROM panel_users WHERE id = $1",
         )
         .bind(id_i64(user_id)?)
@@ -39,21 +40,21 @@ impl PgStore {
         &self,
         username: &str,
         password: &str,
-        role: &str,
+        permissions: &[String],
         now: u64,
     ) -> Result<PanelUserSummary, StoreError> {
-        if !matches!(role, "admin" | "viewer") {
-            return Err(StoreError::Conflict("role must be admin or viewer"));
-        }
         let password_hash = hash_password(password)?;
+        let permissions = serde_json::to_value(permissions)
+            .map_err(|_| StoreError::Corrupt("panel permissions are not JSON"))?;
         let row = sqlx::query(
-            "INSERT INTO panel_users (username, password_hash, role, created_at, password_changed_at)
-             VALUES ($1, $2, $3, $4, $4)
-             RETURNING id, username, role, disabled, created_at, password_changed_at, totp_enabled",
+            "INSERT INTO panel_users
+                 (username, password_hash, role, permissions, created_at, password_changed_at)
+             VALUES ($1, $2, 'member', $3, $4, $4)
+             RETURNING id, username, role, disabled, permissions, created_at, password_changed_at, totp_enabled",
         )
         .bind(username)
         .bind(password_hash)
-        .bind(role)
+        .bind(permissions)
         .bind(now_i64(now)?)
         .fetch_one(&self.pool)
         .await
@@ -64,18 +65,22 @@ impl PgStore {
     pub async fn update_panel_user(
         &self,
         user_id: u64,
-        role: Option<&str>,
+        permissions: Option<&[String]>,
         disabled: Option<bool>,
     ) -> Result<Option<PanelUserSummary>, StoreError> {
+        let permissions = permissions
+            .map(serde_json::to_value)
+            .transpose()
+            .map_err(|_| StoreError::Corrupt("panel permissions are not JSON"))?;
         let mut tx = self.pool.begin().await?;
         let row = sqlx::query(
             "UPDATE panel_users
-             SET role = COALESCE($2, role), disabled = COALESCE($3, disabled)
+             SET permissions = COALESCE($2, permissions), disabled = COALESCE($3, disabled)
              WHERE id = $1 AND role <> 'owner'
-             RETURNING id, username, role, disabled, created_at, password_changed_at, totp_enabled",
+             RETURNING id, username, role, disabled, permissions, created_at, password_changed_at, totp_enabled",
         )
         .bind(id_i64(user_id)?)
-        .bind(role)
+        .bind(permissions)
         .bind(disabled)
         .fetch_optional(&mut *tx)
         .await?;
@@ -139,11 +144,15 @@ fn panel_user_from_row(row: &PgRow) -> Result<PanelUserSummary, StoreError> {
     let id: i64 = row.try_get("id")?;
     let created_at: i64 = row.try_get("created_at")?;
     let password_changed_at: Option<i64> = row.try_get("password_changed_at")?;
+    let permissions: serde_json::Value = row.try_get("permissions")?;
+    let permissions: Vec<String> = serde_json::from_value(permissions)
+        .map_err(|_| StoreError::Corrupt("panel permissions are not a string array"))?;
     Ok(PanelUserSummary {
         user_id: u64_from_i64(id)?,
         username: row.try_get("username")?,
         role: row.try_get("role")?,
         disabled: row.try_get("disabled")?,
+        permissions,
         created_at: u64_from_i64(created_at)?,
         password_changed_at: password_changed_at.map(u64_from_i64).transpose()?,
         mfa_enabled: row.try_get("totp_enabled")?,
