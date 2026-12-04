@@ -15,6 +15,7 @@ use sheed_master::{actions, docs};
 const ACTION_PREFIXES: &[&str] = &[
     "access",
     "account",
+    "api_keys",
     "alerts",
     "inbounds",
     "jobs",

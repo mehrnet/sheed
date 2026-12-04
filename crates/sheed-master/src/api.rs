@@ -788,16 +788,16 @@ async fn run_action(
                     true,
                 )
                 .await;
-                if action_id == "access.token.create" {
+                if action_id == "api_keys.create" {
                     journal_security(
                         &state,
                         Some(&principal.username),
-                        "API token created",
+                        "API key created",
                         "success",
                         None,
                         Some("bearer"),
                         &meta,
-                        json!({ "name": value.get("name") }),
+                        json!({ "name": value.get("key").and_then(|key| key.get("name")) }),
                     )
                     .await;
                 }

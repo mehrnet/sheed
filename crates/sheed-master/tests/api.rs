@@ -707,11 +707,16 @@ async fn login_bearer_and_auth_errors(pool: sqlx::PgPool) {
     assert_eq!(body(response).await["username"], "root");
 
     // A browser login token authenticates, but it is a session rather than
-    // an API token and must not appear in the account settings list.
-    let (status, settings) = action(&app, &token, "account.settings.get", json!({})).await;
-    assert_eq!(status, StatusCode::OK, "{settings}");
-    let tokens = settings["tokens"].as_array().unwrap();
-    assert!(tokens.iter().all(|item| item["name"] != "login"));
+    // an API key and must not appear in the key list.
+    let (status, keys) = action(&app, &token, "api_keys.list", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{keys}");
+    assert!(
+        keys["keys"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["name"] != "login")
+    );
 
     let (status, value) = action(
         &app,
@@ -1149,53 +1154,196 @@ async fn change_password_requires_the_current_password(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test(migrations = "../sheed-store/migrations")]
-async fn account_settings_lists_and_revokes_api_tokens(pool: sqlx::PgPool) {
+async fn api_keys_lifecycle_and_scope_limits(pool: sqlx::PgPool) {
     let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let owner_token = seed_owner(&pool).await;
     let store = PgStore::from_pool(pool.clone());
-    let owner = store.verify_login("root", PASSWORD).await.unwrap().unwrap();
-    // Keep one bearer token alive so revoking the "test" token does not
-    // invalidate the credential used to make the following requests.
-    let keeper = store
-        .create_api_token(owner.user_id, "automation", 1_800_000_001, None)
-        .await
-        .unwrap();
 
-    let (status, value) = action(&app, &keeper, "account.settings.get", json!({})).await;
-    assert_eq!(status, StatusCode::OK, "{value}");
-    assert!(value["password_changed_at"].as_u64().is_some());
-    let tokens = value["tokens"].as_array().unwrap();
-    assert_eq!(tokens.len(), 2);
-    let test_token = tokens
-        .iter()
-        .find(|item| item["name"] == "test")
-        .expect("seeded token should be listed");
-    let test_token_id = test_token["token_id"].as_u64().unwrap();
-    assert_eq!(test_token["revoked"], false);
-
-    let (status, value) = action(
+    let (status, created) = action(
         &app,
-        &keeper,
-        "account.tokens.revoke",
-        json!({ "token_ids": [test_token_id] }),
+        &owner_token,
+        "api_keys.create",
+        json!({
+            "name": "restricted",
+            "description": "read only",
+            "expires_in_days": 30,
+            "inherit_permissions": false,
+            "permissions": ["subscriptions.read", "api_keys.read"]
+        }),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{value}");
-    assert_eq!(value["revoked"], 1);
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let key_id = created["key"]["key_id"].as_u64().unwrap();
+    let raw_key = created["token"].as_str().unwrap().to_owned();
+    assert_eq!(created["key"]["permissions"][0], "subscriptions.read");
 
-    let (status, value) = action(&app, &keeper, "account.settings.get", json!({})).await;
-    assert_eq!(status, StatusCode::OK, "{value}");
-    let tokens = value["tokens"].as_array().unwrap();
-    let test_token = tokens.iter().find(|item| item["name"] == "test").unwrap();
-    let keeper_token = tokens
-        .iter()
-        .find(|item| item["name"] == "automation")
-        .unwrap();
-    assert_eq!(test_token["revoked"], true);
-    assert_eq!(keeper_token["revoked"], false);
+    // The key can list its own metadata but cannot create more keys.
+    let (status, listed) = action(&app, &raw_key, "api_keys.list", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert!(
+        listed["keys"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|key| key["key_id"] == key_id)
+    );
+    let (status, denied) = action(
+        &app,
+        &raw_key,
+        "api_keys.create",
+        json!({ "name": "escalated" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{denied}");
 
-    let (status, _) = action(&app, &token, "account.settings.get", json!({})).await;
+    // Removing api_keys.read from the key immediately removes that access.
+    let (status, updated) = action(
+        &app,
+        &owner_token,
+        "api_keys.update",
+        json!({
+            "key_id": key_id,
+            "permissions_mode": "custom",
+            "permissions": ["subscriptions.read"]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    assert_eq!(updated["key"]["permissions"], json!(["subscriptions.read"]));
+    let (status, denied) = action(&app, &raw_key, "api_keys.list", json!({})).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{denied}");
+
+    let (status, manager_key) = action(
+        &app,
+        &owner_token,
+        "api_keys.create",
+        json!({
+            "name": "scoped manager",
+            "inherit_permissions": false,
+            "permissions": ["subscriptions.read", "api_keys.read", "api_keys.create"]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{manager_key}");
+    let manager_raw = manager_key["token"].as_str().unwrap().to_owned();
+    let (status, denied) = action(
+        &app,
+        &manager_raw,
+        "api_keys.create",
+        json!({
+            "name": "escalated key",
+            "inherit_permissions": false,
+            "permissions": ["nodes.write"]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{denied}");
+
+    // A custom key cannot exceed its owning admin.
+    let (status, admin) = action(
+        &app,
+        &owner_token,
+        "panel.admins.create",
+        json!({
+            "username": "keys-admin",
+            "password": "keys-admin-password",
+            "permissions": [
+                "subscriptions.read",
+                "api_keys.read",
+                "api_keys.create",
+                "api_keys.update",
+                "api_keys.delete"
+            ]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{admin}");
+    let admin_id = admin["admin"]["admin_id"].as_u64().unwrap();
+    let (status, denied) = action(
+        &app,
+        &owner_token,
+        "api_keys.create",
+        json!({
+            "admin_id": admin_id,
+            "name": "too-wide",
+            "inherit_permissions": false,
+            "permissions": ["nodes.write"]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{denied}");
+
+    let (status, target_key) = action(
+        &app,
+        &owner_token,
+        "api_keys.create",
+        json!({
+            "admin_id": admin_id,
+            "name": "target key",
+            "inherit_permissions": false,
+            "permissions": ["subscriptions.read"]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{target_key}");
+    let target_raw = target_key["token"].as_str().unwrap().to_owned();
+    let (status, subscriptions) = action(&app, &target_raw, "subscriptions.list", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{subscriptions}");
+    let (status, denied) = action(&app, &target_raw, "api_keys.list", json!({})).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{denied}");
+
+    // Reducing the owning admin's permissions immediately limits its keys.
+    let (status, narrowed) = action(
+        &app,
+        &owner_token,
+        "panel.admins.update",
+        json!({ "admin_id": admin_id, "permissions": ["api_keys.read"] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{narrowed}");
+    let (status, denied) = action(&app, &target_raw, "subscriptions.list", json!({})).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{denied}");
+
+    // A scoped admin cannot manage the owner's keys.
+    let admin_token = store
+        .create_api_key(admin_id, "admin-session", "", None, 1_800_000_000, None)
+        .await
+        .unwrap()
+        .0;
+    let (status, denied) = action(
+        &app,
+        &admin_token,
+        "api_keys.list",
+        json!({ "admin_id": 1 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{denied}");
+
+    // Revocation invalidates the raw key, and deleted metadata disappears.
+    let target_key_id = target_key["key"]["key_id"].as_u64().unwrap();
+    let (status, revoked) = action(
+        &app,
+        &owner_token,
+        "api_keys.update",
+        json!({ "key_id": target_key_id, "revoked": true }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{revoked}");
+    let (status, _) = action(&app, &target_raw, "subscriptions.list", json!({})).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, deleted) = action(
+        &app,
+        &owner_token,
+        "api_keys.delete",
+        json!({ "key_id": target_key_id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{deleted}");
+    assert_eq!(deleted["deleted"], true);
+
+    let (status, settings) = action(&app, &owner_token, "account.settings.get", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{settings}");
+    assert!(settings.get("tokens").is_none());
 }
 
 #[sqlx::test(migrations = "../sheed-store/migrations")]
@@ -5227,9 +5375,10 @@ async fn panel_admin_management_actions_and_public_docs(pool: sqlx::PgPool) {
     );
 
     let admin_token = PgStore::from_pool(pool.clone())
-        .create_api_token(admin_id, "ops-api", 1_800_000_000, None)
+        .create_api_key(admin_id, "ops-api", "", None, 1_800_000_000, None)
         .await
-        .unwrap();
+        .unwrap()
+        .0;
     let response = app
         .clone()
         .oneshot(
@@ -5295,9 +5444,10 @@ async fn scoped_panel_admins_cannot_escalate_permissions(pool: sqlx::PgPool) {
     assert_eq!(status, StatusCode::OK, "{manager}");
     let manager_id = manager["admin"]["admin_id"].as_u64().unwrap();
     let manager_token = PgStore::from_pool(pool.clone())
-        .create_api_token(manager_id, "scoped-api", 1_800_000_000, None)
+        .create_api_key(manager_id, "scoped-api", "", None, 1_800_000_000, None)
         .await
-        .unwrap();
+        .unwrap()
+        .0;
 
     // A scoped manager sees itself, but not the owner or more-privileged admins.
     let (status, listed) = action(&app, &manager_token, "panel.admins.list", json!({})).await;

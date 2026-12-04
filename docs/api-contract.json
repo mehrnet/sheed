@@ -4,56 +4,6 @@
       "audit_read": false,
       "category": "account",
       "confirm": {
-        "body": "The raw token is displayed once. Store it securely.",
-        "confirm_label": "Create token",
-        "danger": "warning",
-        "title": "Create an API token?"
-      },
-      "danger": "warning",
-      "description": "Create a bearer token for the CLI or automation. It is shown once.",
-      "fields": [
-        {
-          "advanced": false,
-          "choices": [],
-          "default": "cli",
-          "description": "",
-          "label": "Token name",
-          "max": null,
-          "min": null,
-          "name": "name",
-          "placeholder": null,
-          "required": false,
-          "type": "string"
-        },
-        {
-          "advanced": false,
-          "choices": [],
-          "default": "90",
-          "description": "",
-          "label": "Expires in days (0 = never)",
-          "max": null,
-          "min": null,
-          "name": "expires_in_days",
-          "placeholder": null,
-          "required": false,
-          "type": "integer"
-        }
-      ],
-      "id": "access.token.create",
-      "method": "POST",
-      "path": "/api/v1/actions/access.token.create",
-      "permissions": [
-        "auth.write"
-      ],
-      "previewable": true,
-      "result": "JSON object",
-      "safe": false,
-      "title": "Create API token"
-    },
-    {
-      "audit_read": false,
-      "category": "account",
-      "confirm": {
         "body": "Password-only login will be possible again.",
         "confirm_label": "Disable",
         "danger": "warning",
@@ -195,48 +145,16 @@
       "category": "account",
       "confirm": null,
       "danger": "normal",
-      "description": "Read the signed-in panel account's password change time and API tokens.",
+      "description": "Read the signed-in panel account's password change time and MFA state.",
       "fields": [],
       "id": "account.settings.get",
       "method": "POST",
       "path": "/api/v1/actions/account.settings.get",
       "permissions": [],
       "previewable": false,
-      "result": "Password change time and API tokens.",
+      "result": "Password change time and MFA state.",
       "safe": true,
       "title": "Read account settings"
-    },
-    {
-      "audit_read": false,
-      "category": "account",
-      "confirm": null,
-      "danger": "warning",
-      "description": "Revoke one or more API tokens belonging to the signed-in panel account.",
-      "fields": [
-        {
-          "advanced": false,
-          "choices": [],
-          "default": null,
-          "description": "JSON array of API token ids.",
-          "label": "API tokens",
-          "max": null,
-          "min": null,
-          "name": "token_ids",
-          "placeholder": null,
-          "required": true,
-          "type": "json"
-        }
-      ],
-      "id": "account.tokens.revoke",
-      "method": "POST",
-      "path": "/api/v1/actions/account.tokens.revoke",
-      "permissions": [
-        "auth.write"
-      ],
-      "previewable": false,
-      "result": "Number of tokens revoked.",
-      "safe": false,
-      "title": "Revoke API tokens"
     },
     {
       "audit_read": false,
@@ -301,6 +219,459 @@
       "result": "Alert states and recent alert entries.",
       "safe": true,
       "title": "List alerts"
+    },
+    {
+      "audit_read": false,
+      "category": "api_keys",
+      "confirm": {
+        "body": "The raw key is displayed once. Its scopes can never exceed the owning admin's permissions.",
+        "confirm_label": "Create key",
+        "danger": "warning",
+        "title": "Create this API key?"
+      },
+      "danger": "warning",
+      "description": "Create an API key for yourself or, as the owner, for another admin. The raw key is shown once.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "Defaults to the signed-in admin. Only the owner can target another admin.",
+          "label": "Admin ID",
+          "max": null,
+          "min": 1,
+          "name": "admin_id",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "Human-readable key name.",
+          "label": "Name",
+          "max": null,
+          "min": null,
+          "name": "name",
+          "placeholder": null,
+          "required": true,
+          "type": "string"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Description",
+          "max": null,
+          "min": null,
+          "name": "description",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": 90,
+          "description": "",
+          "label": "Expires in days (0 = never)",
+          "max": 365,
+          "min": 0,
+          "name": "expires_in_days",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": true,
+          "description": "When enabled, the key follows the owning admin's current scopes.",
+          "label": "Inherit admin permissions",
+          "max": null,
+          "min": null,
+          "name": "inherit_permissions",
+          "placeholder": null,
+          "required": false,
+          "type": "boolean"
+        },
+        {
+          "advanced": false,
+          "choices": [
+            {
+              "label": "Users — Read users and packages",
+              "value": "subscriptions.read"
+            },
+            {
+              "label": "Users — Manage users and packages",
+              "value": "subscriptions.write"
+            },
+            {
+              "label": "Users — Redeem vouchers",
+              "value": "vouchers.write"
+            },
+            {
+              "label": "Infrastructure — Read infrastructure",
+              "value": "nodes.read"
+            },
+            {
+              "label": "Infrastructure — Manage infrastructure",
+              "value": "nodes.write"
+            },
+            {
+              "label": "System — Read system",
+              "value": "system.read"
+            },
+            {
+              "label": "System — Manage system",
+              "value": "system.write"
+            },
+            {
+              "label": "System — Run backups",
+              "value": "backups.write"
+            },
+            {
+              "label": "Audit — Read audit data",
+              "value": "audit.read"
+            },
+            {
+              "label": "Account — Manage own credentials",
+              "value": "auth.write"
+            },
+            {
+              "label": "Account — Read API keys",
+              "value": "api_keys.read"
+            },
+            {
+              "label": "Account — Create API keys",
+              "value": "api_keys.create"
+            },
+            {
+              "label": "Account — Update API keys",
+              "value": "api_keys.update"
+            },
+            {
+              "label": "Account — Delete API keys",
+              "value": "api_keys.delete"
+            },
+            {
+              "label": "Panel — Read panel admins",
+              "value": "panel.admins.read"
+            },
+            {
+              "label": "Panel — Manage panel admins",
+              "value": "panel.admins.write"
+            },
+            {
+              "label": "Subscriptions — Read subscription page",
+              "value": "subscriptions.templates.read"
+            },
+            {
+              "label": "Subscriptions — Manage subscription page",
+              "value": "subscriptions.templates.write"
+            }
+          ],
+          "default": null,
+          "description": "Used when inherit permissions is disabled.",
+          "label": "Key permission scopes",
+          "max": null,
+          "min": null,
+          "name": "permissions",
+          "placeholder": null,
+          "required": false,
+          "type": "multi_select"
+        }
+      ],
+      "id": "api_keys.create",
+      "method": "POST",
+      "path": "/api/v1/actions/api_keys.create",
+      "permissions": [
+        "api_keys.create"
+      ],
+      "previewable": false,
+      "result": "The created API key and its one-time secret.",
+      "safe": false,
+      "title": "Create API key"
+    },
+    {
+      "audit_read": false,
+      "category": "api_keys",
+      "confirm": {
+        "body": "The key record is removed permanently. Use update to revoke it instead.",
+        "confirm_label": "Delete key",
+        "danger": "danger",
+        "title": "Delete this API key?"
+      },
+      "danger": "danger",
+      "description": "Permanently delete an API key. Revoked keys can still be listed until deleted.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Key ID",
+          "max": null,
+          "min": 1,
+          "name": "key_id",
+          "placeholder": null,
+          "required": true,
+          "type": "integer"
+        }
+      ],
+      "id": "api_keys.delete",
+      "method": "POST",
+      "path": "/api/v1/actions/api_keys.delete",
+      "permissions": [
+        "api_keys.delete"
+      ],
+      "previewable": false,
+      "result": "API key deleted.",
+      "safe": false,
+      "title": "Delete API key"
+    },
+    {
+      "audit_read": false,
+      "category": "api_keys",
+      "confirm": null,
+      "danger": "normal",
+      "description": "List API-key metadata for the signed-in admin or another admin (owner only).",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "Defaults to the signed-in admin.",
+          "label": "Admin ID",
+          "max": null,
+          "min": 1,
+          "name": "admin_id",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": false,
+          "description": "",
+          "label": "Include revoked",
+          "max": null,
+          "min": null,
+          "name": "include_revoked",
+          "placeholder": null,
+          "required": false,
+          "type": "boolean"
+        }
+      ],
+      "id": "api_keys.list",
+      "method": "POST",
+      "path": "/api/v1/actions/api_keys.list",
+      "permissions": [
+        "api_keys.read"
+      ],
+      "previewable": false,
+      "result": "API-key metadata without raw secrets.",
+      "safe": true,
+      "title": "List API keys"
+    },
+    {
+      "audit_read": false,
+      "category": "api_keys",
+      "confirm": null,
+      "danger": "warning",
+      "description": "Change a key's name, description, expiry, permission mode, or revocation state.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Key ID",
+          "max": null,
+          "min": 1,
+          "name": "key_id",
+          "placeholder": null,
+          "required": true,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "Human-readable key name.",
+          "label": "Name",
+          "max": null,
+          "min": null,
+          "name": "name",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Description",
+          "max": null,
+          "min": null,
+          "name": "description",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "Leave empty to keep the current expiry.",
+          "label": "Expires in days (0 = never)",
+          "max": 365,
+          "min": 0,
+          "name": "expires_in_days",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [
+            {
+              "label": "Keep current",
+              "value": "keep"
+            },
+            {
+              "label": "Inherit admin",
+              "value": "inherit"
+            },
+            {
+              "label": "Custom scopes",
+              "value": "custom"
+            }
+          ],
+          "default": "keep",
+          "description": "",
+          "label": "Permission mode",
+          "max": null,
+          "min": null,
+          "name": "permissions_mode",
+          "placeholder": null,
+          "required": false,
+          "type": "select"
+        },
+        {
+          "advanced": false,
+          "choices": [
+            {
+              "label": "Users — Read users and packages",
+              "value": "subscriptions.read"
+            },
+            {
+              "label": "Users — Manage users and packages",
+              "value": "subscriptions.write"
+            },
+            {
+              "label": "Users — Redeem vouchers",
+              "value": "vouchers.write"
+            },
+            {
+              "label": "Infrastructure — Read infrastructure",
+              "value": "nodes.read"
+            },
+            {
+              "label": "Infrastructure — Manage infrastructure",
+              "value": "nodes.write"
+            },
+            {
+              "label": "System — Read system",
+              "value": "system.read"
+            },
+            {
+              "label": "System — Manage system",
+              "value": "system.write"
+            },
+            {
+              "label": "System — Run backups",
+              "value": "backups.write"
+            },
+            {
+              "label": "Audit — Read audit data",
+              "value": "audit.read"
+            },
+            {
+              "label": "Account — Manage own credentials",
+              "value": "auth.write"
+            },
+            {
+              "label": "Account — Read API keys",
+              "value": "api_keys.read"
+            },
+            {
+              "label": "Account — Create API keys",
+              "value": "api_keys.create"
+            },
+            {
+              "label": "Account — Update API keys",
+              "value": "api_keys.update"
+            },
+            {
+              "label": "Account — Delete API keys",
+              "value": "api_keys.delete"
+            },
+            {
+              "label": "Panel — Read panel admins",
+              "value": "panel.admins.read"
+            },
+            {
+              "label": "Panel — Manage panel admins",
+              "value": "panel.admins.write"
+            },
+            {
+              "label": "Subscriptions — Read subscription page",
+              "value": "subscriptions.templates.read"
+            },
+            {
+              "label": "Subscriptions — Manage subscription page",
+              "value": "subscriptions.templates.write"
+            }
+          ],
+          "default": null,
+          "description": "Used when inherit permissions is disabled.",
+          "label": "Key permission scopes",
+          "max": null,
+          "min": null,
+          "name": "permissions",
+          "placeholder": null,
+          "required": false,
+          "type": "multi_select"
+        },
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Revoked",
+          "max": null,
+          "min": null,
+          "name": "revoked",
+          "placeholder": null,
+          "required": false,
+          "type": "boolean"
+        }
+      ],
+      "id": "api_keys.update",
+      "method": "POST",
+      "path": "/api/v1/actions/api_keys.update",
+      "permissions": [
+        "api_keys.update"
+      ],
+      "previewable": false,
+      "result": "The updated API key.",
+      "safe": false,
+      "title": "Update API key"
     },
     {
       "audit_read": false,
@@ -3064,6 +3435,22 @@
               "value": "auth.write"
             },
             {
+              "label": "Account — Read API keys",
+              "value": "api_keys.read"
+            },
+            {
+              "label": "Account — Create API keys",
+              "value": "api_keys.create"
+            },
+            {
+              "label": "Account — Update API keys",
+              "value": "api_keys.update"
+            },
+            {
+              "label": "Account — Delete API keys",
+              "value": "api_keys.delete"
+            },
+            {
               "label": "Panel — Read panel admins",
               "value": "panel.admins.read"
             },
@@ -3274,6 +3661,22 @@
               "value": "auth.write"
             },
             {
+              "label": "Account — Read API keys",
+              "value": "api_keys.read"
+            },
+            {
+              "label": "Account — Create API keys",
+              "value": "api_keys.create"
+            },
+            {
+              "label": "Account — Update API keys",
+              "value": "api_keys.update"
+            },
+            {
+              "label": "Account — Delete API keys",
+              "value": "api_keys.delete"
+            },
+            {
               "label": "Panel — Read panel admins",
               "value": "panel.admins.read"
             },
@@ -3325,89 +3728,6 @@
       "result": "The updated panel admin.",
       "safe": false,
       "title": "Update panel admin"
-    },
-    {
-      "audit_read": true,
-      "category": "panel",
-      "confirm": null,
-      "danger": "normal",
-      "description": "List API tokens for one panel admin, without the raw bearer values.",
-      "fields": [
-        {
-          "advanced": false,
-          "choices": [],
-          "default": null,
-          "description": "",
-          "label": "Admin ID",
-          "max": null,
-          "min": 1,
-          "name": "admin_id",
-          "placeholder": null,
-          "required": true,
-          "type": "integer"
-        }
-      ],
-      "id": "panel.tokens.list",
-      "method": "POST",
-      "path": "/api/v1/actions/panel.tokens.list",
-      "permissions": [
-        "panel.admins.read"
-      ],
-      "previewable": false,
-      "result": "Token metadata.",
-      "safe": true,
-      "title": "List panel tokens"
-    },
-    {
-      "audit_read": false,
-      "category": "panel",
-      "confirm": {
-        "body": "Every selected bearer token stops authenticating immediately.",
-        "confirm_label": "Revoke tokens",
-        "danger": "warning",
-        "title": "Revoke these tokens?"
-      },
-      "danger": "warning",
-      "description": "Revoke selected API tokens belonging to one panel admin.",
-      "fields": [
-        {
-          "advanced": false,
-          "choices": [],
-          "default": null,
-          "description": "",
-          "label": "Admin ID",
-          "max": null,
-          "min": 1,
-          "name": "admin_id",
-          "placeholder": null,
-          "required": true,
-          "type": "integer"
-        },
-        {
-          "advanced": false,
-          "choices": [],
-          "default": null,
-          "description": "JSON array of API token ids.",
-          "label": "Token IDs (JSON)",
-          "max": null,
-          "min": null,
-          "name": "token_ids",
-          "placeholder": null,
-          "required": true,
-          "type": "json"
-        }
-      ],
-      "id": "panel.tokens.revoke",
-      "method": "POST",
-      "path": "/api/v1/actions/panel.tokens.revoke",
-      "permissions": [
-        "panel.admins.read",
-        "panel.admins.write"
-      ],
-      "previewable": false,
-      "result": "Number of revoked tokens.",
-      "safe": false,
-      "title": "Revoke panel tokens"
     },
     {
       "audit_read": false,
@@ -6182,6 +6502,30 @@
     }
   ],
   "scopes": [
+    {
+      "description": "Create API keys for your own account; the owner may create keys for any admin.",
+      "group": "Account",
+      "id": "api_keys.create",
+      "label": "Create API keys"
+    },
+    {
+      "description": "Permanently delete API keys you are allowed to manage.",
+      "group": "Account",
+      "id": "api_keys.delete",
+      "label": "Delete API keys"
+    },
+    {
+      "description": "Read API-key metadata for your own account; the owner may read any admin's keys.",
+      "group": "Account",
+      "id": "api_keys.read",
+      "label": "Read API keys"
+    },
+    {
+      "description": "Rename, re-scope, expire, or revoke API keys you are allowed to manage.",
+      "group": "Account",
+      "id": "api_keys.update",
+      "label": "Update API keys"
+    },
     {
       "description": "Read the journal, archives, checkpoints, alerts, and notification history.",
       "group": "Audit",

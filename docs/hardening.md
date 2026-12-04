@@ -198,10 +198,10 @@ leaves the panel unready, and the deploy script restores the previous binary.
 - The panel systemd unit runs as the unprivileged `sheed-panel` account.
 - JSON/action bodies are capped at 2 MiB and concurrent actions are capped by
   `SHEED_ACTION_CONCURRENCY` (64 by default).
-- API tokens can be revoked with `account.tokens.revoke`. New API tokens expire
-  after 90 days by default (`expires_in_days`, 0–365; 0 means no expiry), and
-  browser login sessions expire after 30 days. Existing rows without an expiry
-  are backfilled from `created_at` by migration `0037`.
+- API keys can be listed, re-scoped, revoked, or deleted with `api_keys.*`.
+  New keys expire after 90 days by default (`expires_in_days`, 0–365; 0 means
+  no expiry), and browser login sessions expire after 30 days. Existing rows
+  without an expiry are backfilled from `created_at` by migration `0037`.
 - Owners can enroll TOTP with `account.mfa.enroll`, confirm it with
   `account.mfa.enable`, and turn it off with `account.mfa.disable`. Once enabled,
   password logins require a six-digit code; replayed steps are rejected. Keep a

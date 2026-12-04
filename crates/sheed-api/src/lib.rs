@@ -37,7 +37,7 @@ impl Principal {
     }
 
     pub fn is_owner(&self) -> bool {
-        self.role == "owner"
+        self.role == "owner" && self.permissions.iter().any(|permission| permission == "*")
     }
 }
 

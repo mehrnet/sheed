@@ -20,11 +20,11 @@ use sheed_store::{
 use crate::api::{ApiState, redacted_value};
 
 mod account;
+mod api_keys;
 mod mfa;
 mod overage;
 mod panel;
 mod subscription_pages;
-mod tokens;
 
 #[derive(Debug, Clone)]
 pub struct ActionError {
@@ -46,6 +46,14 @@ impl ActionError {
         Self {
             status: 404,
             code: "not_found",
+            message: message.into(),
+        }
+    }
+
+    pub fn forbidden(message: impl Into<String>) -> Self {
+        Self {
+            status: 403,
+            code: "forbidden",
             message: message.into(),
         }
     }
@@ -1802,6 +1810,30 @@ pub fn permission_scopes() -> Vec<PermissionScope> {
             group: "Account",
         },
         PermissionScope {
+            id: "api_keys.read",
+            label: "Read API keys",
+            description: "Read API-key metadata for your own account; the owner may read any admin's keys.",
+            group: "Account",
+        },
+        PermissionScope {
+            id: "api_keys.create",
+            label: "Create API keys",
+            description: "Create API keys for your own account; the owner may create keys for any admin.",
+            group: "Account",
+        },
+        PermissionScope {
+            id: "api_keys.update",
+            label: "Update API keys",
+            description: "Rename, re-scope, expire, or revoke API keys you are allowed to manage.",
+            group: "Account",
+        },
+        PermissionScope {
+            id: "api_keys.delete",
+            label: "Delete API keys",
+            description: "Permanently delete API keys you are allowed to manage.",
+            group: "Account",
+        },
+        PermissionScope {
             id: "panel.admins.read",
             label: "Read panel admins",
             description: "Read panel admin accounts and their API-token metadata.",
@@ -1848,6 +1880,7 @@ pub fn specs() -> Vec<ActionSpec> {
     specs.extend(routing_specs());
     specs.extend(account::specs());
     specs.extend(panel::specs());
+    specs.extend(api_keys::specs());
     specs.extend(subscription_pages::specs());
     for spec in &mut specs {
         spec.previewable = matches!(
@@ -1866,7 +1899,6 @@ pub fn specs() -> Vec<ActionSpec> {
                 | "nodes.revoke"
                 | "nodes.sync"
                 | "jobs.replay"
-                | "access.token.create"
         );
     }
     specs
@@ -1950,6 +1982,13 @@ pub fn manifest(principal: &Principal, now: u64) -> Manifest {
             label: "Routing".into(),
             icon: "route".into(),
             order: 33,
+            actions: Vec::new(),
+        },
+        NavItem {
+            id: "api_keys".into(),
+            label: "API keys".into(),
+            icon: "key".into(),
+            order: 89,
             actions: Vec::new(),
         },
         NavItem {
@@ -2082,20 +2121,20 @@ pub async fn execute(
         "inbounds.set_enabled" => set_inbound_enabled(state, input, now).await,
         "inbounds.delete" => delete_inbound(state, input).await,
         "routing.graph" => routing_graph(state, now).await,
-        "access.token.create" => tokens::create(state, principal, input, now).await,
+        "api_keys.list" => api_keys::list(state, principal, input).await,
+        "api_keys.create" => api_keys::create(state, principal, input, now).await,
+        "api_keys.update" => api_keys::update(state, principal, input, now).await,
+        "api_keys.delete" => api_keys::delete(state, principal, input).await,
         "account.mfa.enroll" => mfa::enroll(state, principal, input, now).await,
         "account.mfa.enable" => mfa::enable(state, principal, input, now).await,
         "account.mfa.disable" => mfa::disable(state, principal, input, now).await,
         "account.password.change" => change_password(state, principal, input, now).await,
         "account.settings.get" => account_settings(state, principal).await,
-        "account.tokens.revoke" => revoke_tokens(state, principal, input).await,
         "panel.admins.list" => panel::list_admins(state, principal).await,
         "panel.admins.create" => panel::create_admin(state, principal, input, now).await,
         "panel.admins.update" => panel::update_admin(state, principal, input).await,
         "panel.admins.password.reset" => panel::reset_password(state, principal, input, now).await,
         "panel.admins.delete" => panel::delete_admin(state, principal, input).await,
-        "panel.tokens.list" => panel::list_tokens(state, principal, input).await,
-        "panel.tokens.revoke" => panel::revoke_tokens(state, principal, input).await,
         "subscription.settings.get" => subscription_pages::settings_get(state).await,
         "subscription.settings.update" => {
             subscription_pages::settings_update(state, input, now).await
@@ -2142,7 +2181,6 @@ pub async fn preview(
         "nodes.revoke" => preview_node_revoke(state, input).await,
         "nodes.sync" => preview_node_sync(state, input).await,
         "jobs.replay" => preview_job_replay(state, input).await,
-        "access.token.create" => Ok(tokens::preview(input)),
         _ => Err(ActionError::bad_request(format!(
             "action `{action_id}` does not support preview"
         ))),
@@ -6640,11 +6678,6 @@ async fn account_settings(state: &ApiState, principal: &Principal) -> Result<Val
             StoreError::Auth(message) => ActionError::bad_request(message),
             other => store_error(other),
         })?;
-    let tokens = state
-        .store
-        .list_api_tokens(principal.user_id)
-        .await
-        .map_err(store_error)?;
     let mfa_enabled = state
         .store
         .totp_state(principal.user_id)
@@ -6654,56 +6687,7 @@ async fn account_settings(state: &ApiState, principal: &Principal) -> Result<Val
     Ok(json!({
         "password_changed_at": password_changed_at,
         "mfa_enabled": mfa_enabled,
-        "tokens": tokens
-            .iter()
-            .map(|token| json!({
-                "token_id": token.id,
-                "name": token.name,
-                "created_at": token.created_at,
-                "last_used_at": token.last_used_at,
-                "expires_at": token.expires_at,
-                "revoked": token.revoked,
-            }))
-            .collect::<Vec<_>>(),
     }))
-}
-
-async fn revoke_tokens(
-    state: &ApiState,
-    principal: &Principal,
-    input: &Map<String, Value>,
-) -> Result<Value, ActionError> {
-    let ids = token_ids(input)?;
-    let revoked = state
-        .store
-        .revoke_api_tokens(principal.user_id, &ids)
-        .await
-        .map_err(store_error)?;
-    Ok(json!({ "revoked": revoked, "token_ids": ids }))
-}
-
-fn token_ids(input: &Map<String, Value>) -> Result<Vec<u64>, ActionError> {
-    let array = input
-        .get("token_ids")
-        .and_then(Value::as_array)
-        .ok_or_else(|| ActionError::bad_request("`token_ids` must be an array of ids"))?;
-    if array.is_empty() {
-        return Err(ActionError::bad_request("select at least one token"));
-    }
-    if array.len() > 100 {
-        return Err(ActionError::bad_request("at most 100 tokens per call"));
-    }
-    let mut ids = array
-        .iter()
-        .map(|value| {
-            value
-                .as_u64()
-                .ok_or_else(|| ActionError::bad_request("token ids must be integers"))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    ids.sort_unstable();
-    ids.dedup();
-    Ok(ids)
 }
 
 fn subscription_json(subscription: &Subscription, control_version: i64) -> Value {

@@ -127,6 +127,9 @@ export function actionIcon(id: string): string {
     case "vouchers.redeem": return "ticket";
     case "nodes.list": return "server";
     case "nodes.provision": return "server-plus";
+    case "api_keys.list": return "key";
+    case "api_keys.update": return "key";
+    case "api_keys.delete": return "trash";
     case "nodes.revoke": return "shield-off";
     case "nodes.drain": return "power";
     case "nodes.sync": return "refresh";
@@ -140,7 +143,7 @@ export function actionIcon(id: string): string {
     case "jobs.get": return "eye";
     case "jobs.replay": return "refresh";
     case "routing.graph": return "route";
-    case "access.token.create": return "key-plus";
+    case "api_keys.create": return "key-plus";
     case "user_templates.list": return "package";
     case "user_templates.get": return "eye";
     case "user_templates.import": return "plus";

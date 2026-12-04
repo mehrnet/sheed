@@ -521,9 +521,10 @@ async fn panel_admin_lifecycle_and_owner_protection(pool: sqlx::PgPool) {
     assert_eq!(login.permissions, scopes);
 
     let token = store
-        .create_api_token(admin.admin_id, "ops-cli", NOW, None)
+        .create_api_key(admin.admin_id, "ops-cli", "", None, NOW, None)
         .await
-        .unwrap();
+        .unwrap()
+        .0;
     assert!(
         store
             .authenticate_api_token(&token)
@@ -712,7 +713,7 @@ async fn subscription_page_templates_and_overrides(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test]
-async fn owner_login_and_api_tokens(pool: sqlx::PgPool) {
+async fn owner_login_and_api_keys(pool: sqlx::PgPool) {
     let store = PgStore::from_pool(pool);
     assert!(!store.owner_exists().await.unwrap());
 
@@ -739,12 +740,71 @@ async fn owner_login_and_api_tokens(pool: sqlx::PgPool) {
     assert!(store.verify_login("root", "wrong").await.unwrap().is_none());
 
     let token = store
-        .create_api_token(owner.user_id, "cli", NOW, None)
+        .create_api_key(owner.user_id, "cli", "", None, NOW, None)
         .await
-        .unwrap();
+        .unwrap()
+        .0;
     let principal = store.authenticate_api_token(&token).await.unwrap().unwrap();
     assert_eq!(principal.user_id, owner.user_id);
     assert_eq!(principal.role, "owner");
+    assert_eq!(principal.permissions, vec!["*"]);
+
+    let scopes = vec!["subscriptions.read".to_owned(), "api_keys.read".to_owned()];
+    let (restricted, restricted_key) = store
+        .create_api_key(
+            owner.user_id,
+            "restricted",
+            "read only",
+            Some(&scopes),
+            NOW,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        restricted_key.permissions.as_deref(),
+        Some(scopes.as_slice())
+    );
+    let restricted_principal = store
+        .authenticate_api_token(&restricted)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(restricted_principal.permissions, scopes);
+
+    let updated_key = store
+        .update_api_key(
+            restricted_key.key_id,
+            Some("renamed"),
+            Some("updated"),
+            Some(Some(&["nodes.read".to_owned()])),
+            Some(None),
+            Some(true),
+            NOW + 2,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(updated_key.name, "renamed");
+    assert_eq!(updated_key.description, "updated");
+    assert_eq!(updated_key.permissions, Some(vec!["nodes.read".to_owned()]));
+    assert!(updated_key.revoked);
+    assert_eq!(updated_key.expires_at, None);
+    assert!(
+        store
+            .authenticate_api_token(&restricted)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(store.delete_api_key(restricted_key.key_id).await.unwrap());
+    assert!(
+        store
+            .api_key(restricted_key.key_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
 
     let session = store
         .create_panel_session(owner.user_id, "login", NOW)
@@ -757,14 +817,15 @@ async fn owner_login_and_api_tokens(pool: sqlx::PgPool) {
             .unwrap()
             .is_some()
     );
-    let listed = store.list_api_tokens(owner.user_id).await.unwrap();
+    let listed = store.list_api_keys(owner.user_id, false).await.unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].name, "cli");
 
     let expired = store
-        .create_api_token(owner.user_id, "expired", NOW, Some(1))
+        .create_api_key(owner.user_id, "expired", "", None, NOW, Some(1))
         .await
-        .unwrap();
+        .unwrap()
+        .0;
     assert!(
         store
             .authenticate_api_token(&expired)

@@ -5,18 +5,27 @@ export interface Principal {
   permissions: string[];
 }
 
-export interface ApiTokenSummary {
-  token_id: number;
+export interface ApiKeySummary {
+  key_id: number;
+  admin_id: number;
   name: string;
+  description: string;
+  permissions: string[] | null;
   created_at: number;
+  updated_at: number;
   last_used_at: number | null;
   expires_at: number | null;
   revoked: boolean;
 }
 
+export interface ApiKeyPage {
+  admin_id: number;
+  keys: ApiKeySummary[];
+}
+
 export interface AccountSettingsData {
   password_changed_at: number | null;
-  tokens: ApiTokenSummary[];
+  mfa_enabled: boolean;
 }
 
 export type FieldKind =
