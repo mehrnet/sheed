@@ -156,11 +156,12 @@ th {{ color:var(--muted); font-weight:650; font-size:.72rem; text-transform:uppe
 </div>
 <p class="small muted">The first owner is created locally with <code>sheed -C /srv/sheed/panel setup --username root</code>. There is no remote owner-creation endpoint.</p>
 
-<h2 id="scopes" class="anchor">Owner and permission scopes</h2>
+<h2 id="scopes" class="anchor">Owner and admin accounts</h2>
 <table><thead><tr><th>Account</th><th>Access</th></tr></thead><tbody>
 <tr><td><code>owner</code></td><td>Superuser with <code>*</code>. Exactly one owner exists.</td></tr>
-<tr><td><code>member</code></td><td>Any combination of the permission scopes below. There are no fixed admin/viewer bundles.</td></tr>
+<tr><td><code>admin</code></td><td>A panel login with any combination of the permission scopes below. No fixed role bundle is implied.</td></tr>
 </tbody></table>
+<p class="note"><strong>Users are subscriptions.</strong> A user is a customer account managed through the <code>subscriptions.*</code> scopes. Only the owner and admins can sign in to the panel.</p>
 <h3>Permission scopes</h3>
 <table><thead><tr><th>Scope</th><th>Group</th><th>Allows</th></tr></thead><tbody>
 <tr><td><code>subscriptions.read</code></td><td>Users</td><td>Read users, packages, quotas, assignments, and subscription access.</td></tr>
@@ -173,10 +174,10 @@ th {{ color:var(--muted); font-weight:650; font-size:.72rem; text-transform:uppe
 <tr><td><code>backups.write</code></td><td>System</td><td>Run database backups without granting other system mutations.</td></tr>
 <tr><td><code>audit.read</code></td><td>Audit</td><td>Read the journal, archives, checkpoints, alerts, and notification history.</td></tr>
 <tr><td><code>auth.write</code></td><td>Account</td><td>Create and revoke the signed-in account's API tokens and manage MFA.</td></tr>
-<tr><td><code>panel.users.read</code></td><td>Panel</td><td>Read panel accounts and their API-token metadata.</td></tr>
-<tr><td><code>panel.users.write</code></td><td>Panel</td><td>Create, scope, disable, reset, and delete panel accounts and their tokens.</td></tr>
+<tr><td><code>panel.admins.read</code></td><td>Panel</td><td>Read panel admin accounts and their API-token metadata.</td></tr>
+<tr><td><code>panel.admins.write</code></td><td>Panel</td><td>Create, scope, disable, reset, and delete panel admin accounts and their tokens.</td></tr>
 </tbody></table>
-<p class="small muted">Actions require every listed permission. The manifest hides actions the principal cannot execute. A scoped member can only grant scopes it already holds, and cannot modify the owner or a more-privileged account.</p>
+<p class="small muted">Actions require every listed permission. The manifest hides actions the principal cannot execute. A scoped admin can only grant scopes it already holds, and cannot modify the owner or a more-privileged admin.</p>
 
 <h2 id="endpoints" class="anchor">HTTP endpoints</h2>
 <table><thead><tr><th>Method</th><th>Path</th><th>Auth</th><th>Purpose</th></tr></thead><tbody>
@@ -372,7 +373,7 @@ fn categories(specs: &[ActionSpec]) -> Vec<String> {
 fn category_title(category: &str) -> String {
     match category {
         "overview" => "Overview and system",
-        "panel" => "Panel accounts and tokens",
+        "panel" => "Panel admins and tokens",
         "subscriptions" => "Users, packages, and quotas",
         "vouchers" => "Vouchers",
         "user_templates" => "User templates",
@@ -425,6 +426,11 @@ pub fn render_json() -> Value {
             .map(|duration| duration.as_secs())
             .unwrap_or(0),
         "owner": { "role": "owner", "permissions": ["*"] },
+        "account_model": {
+            "panel_accounts": ["owner", "admin"],
+            "admin_permissions": "Each admin has an explicit array of permission scopes.",
+            "subscription_users": "Customers managed through subscriptions.*; they are not panel logins."
+        },
         "scopes": actions::permission_scopes().into_iter().map(|scope| json!({
             "id": scope.id,
             "group": scope.group,
@@ -448,9 +454,9 @@ mod tests {
     #[test]
     fn docs_include_panel_management_and_all_actions() {
         let html = render_html();
-        assert!(html.contains("panel.users.create"));
+        assert!(html.contains("panel.admins.create"));
         assert!(html.contains("panel.tokens.revoke"));
-        assert!(html.contains("Panel accounts and tokens"));
+        assert!(html.contains("Panel admins and tokens"));
         assert!(html.contains("POST /api/v1/actions/"));
         let json = render_json();
         assert_eq!(json["version"], 1);
@@ -459,7 +465,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|action| { action["id"] == "panel.users.create" })
+                .any(|action| { action["id"] == "panel.admins.create" })
         );
     }
 }

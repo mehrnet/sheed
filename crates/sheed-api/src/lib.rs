@@ -501,18 +501,18 @@ mod tests {
             role: "owner".into(),
             permissions: vec!["*".into()],
         };
-        let viewer = Principal {
+        let admin = Principal {
             user_id: 2,
-            username: "member".into(),
-            role: "member".into(),
+            username: "ops".into(),
+            role: "admin".into(),
             permissions: vec!["subscriptions.read".into()],
         };
         let action = action();
         assert!(action.can(&owner));
-        assert!(!action.can(&viewer));
+        assert!(!action.can(&admin));
         assert!(owner.is_owner());
-        assert!(viewer.can("subscriptions.read"));
-        assert!(!viewer.can("subscriptions.write"));
+        assert!(admin.can("subscriptions.read"));
+        assert!(!admin.can("subscriptions.write"));
     }
 
     #[test]

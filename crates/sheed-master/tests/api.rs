@@ -1230,7 +1230,7 @@ async fn acknowledging_an_alert_notification_silences_the_rule(pool: sqlx::PgPoo
             .await
             .unwrap()
     );
-    let users = store.panel_user_ids().await.unwrap();
+    let users = store.panel_admin_ids().await.unwrap();
     let notification = store
         .create_notification(
             &NotificationInput {
@@ -4900,7 +4900,7 @@ async fn multi_channel_user_aggregates_packages_and_active_quotas(pool: sqlx::Pg
 }
 
 #[sqlx::test(migrations = "../sheed-store/migrations")]
-async fn panel_management_actions_and_public_docs(pool: sqlx::PgPool) {
+async fn panel_admin_management_actions_and_public_docs(pool: sqlx::PgPool) {
     let app = router(state(pool.clone()));
 
     let response = app
@@ -4910,9 +4910,10 @@ async fn panel_management_actions_and_public_docs(pool: sqlx::PgPool) {
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let docs = body_text(response).await;
-    assert!(docs.contains("panel.users.create"), "{docs}");
+    assert!(docs.contains("panel.admins.create"), "{docs}");
     assert!(docs.contains("Panel management API"), "{docs}");
-    assert!(docs.contains("Owner and permission scopes"), "{docs}");
+    assert!(docs.contains("Owner and admin accounts"), "{docs}");
+    assert!(docs.contains("Users are subscriptions"), "{docs}");
     assert!(docs.contains("backups.write"), "{docs}");
 
     let response = app
@@ -4927,7 +4928,7 @@ async fn panel_management_actions_and_public_docs(pool: sqlx::PgPool) {
             .as_array()
             .unwrap()
             .iter()
-            .any(|action| { action["id"] == "panel.users.create" })
+            .any(|action| { action["id"] == "panel.admins.create" })
     );
     let scopes = docs["scopes"].as_array().unwrap();
     let scope_ids = scopes
@@ -4935,6 +4936,8 @@ async fn panel_management_actions_and_public_docs(pool: sqlx::PgPool) {
         .map(|scope| scope["id"].as_str().unwrap())
         .collect::<Vec<_>>();
     assert!(scope_ids.contains(&"backups.write"));
+    assert!(scope_ids.contains(&"panel.admins.write"));
+    assert_eq!(docs["account_model"]["panel_accounts"][1], "admin");
     for action in docs["actions"].as_array().unwrap() {
         for permission in action["permissions"].as_array().unwrap() {
             let permission = permission.as_str().unwrap();
@@ -4950,7 +4953,7 @@ async fn panel_management_actions_and_public_docs(pool: sqlx::PgPool) {
     let (status, created) = action(
         &app,
         &token,
-        "panel.users.create",
+        "panel.admins.create",
         json!({
             "username":"ops",
             "password":"ops-password",
@@ -4959,13 +4962,13 @@ async fn panel_management_actions_and_public_docs(pool: sqlx::PgPool) {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{created}");
-    let user_id = created["user"]["user_id"].as_u64().unwrap();
-    assert_eq!(created["user"]["role"], "member");
-    assert_eq!(created["user"]["permissions"][0], "subscriptions.read");
+    let admin_id = created["admin"]["admin_id"].as_u64().unwrap();
+    assert_eq!(created["admin"]["role"], "admin");
+    assert_eq!(created["admin"]["permissions"][0], "subscriptions.read");
 
-    let (status, listed) = action(&app, &token, "panel.users.list", json!({})).await;
+    let (status, listed) = action(&app, &token, "panel.admins.list", json!({})).await;
     assert_eq!(status, StatusCode::OK, "{listed}");
-    assert_eq!(listed["users"].as_array().unwrap().len(), 2);
+    assert_eq!(listed["admins"].as_array().unwrap().len(), 2);
 
     let response = app
         .clone()
@@ -4983,11 +4986,11 @@ async fn panel_management_actions_and_public_docs(pool: sqlx::PgPool) {
             .as_array()
             .unwrap()
             .iter()
-            .any(|action| { action["id"] == "panel.users.create" })
+            .any(|action| { action["id"] == "panel.admins.create" })
     );
 
     let admin_token = PgStore::from_pool(pool.clone())
-        .create_api_token(user_id, "ops-api", 1_800_000_000, None)
+        .create_api_token(admin_id, "ops-api", 1_800_000_000, None)
         .await
         .unwrap();
     let response = app
@@ -5006,24 +5009,24 @@ async fn panel_management_actions_and_public_docs(pool: sqlx::PgPool) {
             .as_array()
             .unwrap()
             .iter()
-            .any(|action| { action["id"] == "panel.users.create" })
+            .any(|action| { action["id"] == "panel.admins.create" })
     );
 
     let (status, updated) = action(
         &app,
         &token,
-        "panel.users.update",
-        json!({"user_id":user_id,"disabled":true}),
+        "panel.admins.update",
+        json!({"admin_id":admin_id,"disabled":true}),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{updated}");
-    assert_eq!(updated["user"]["disabled"], true);
+    assert_eq!(updated["admin"]["disabled"], true);
 
     let (status, deleted) = action(
         &app,
         &token,
-        "panel.users.delete",
-        json!({"user_id":user_id}),
+        "panel.admins.delete",
+        json!({"admin_id":admin_id}),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{deleted}");
@@ -5031,20 +5034,20 @@ async fn panel_management_actions_and_public_docs(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test(migrations = "../sheed-store/migrations")]
-async fn scoped_panel_users_cannot_escalate_permissions(pool: sqlx::PgPool) {
+async fn scoped_panel_admins_cannot_escalate_permissions(pool: sqlx::PgPool) {
     let app = router(state(pool.clone()));
     let token = seed_owner(&pool).await;
 
     let manager_scopes = json!([
-        "panel.users.read",
-        "panel.users.write",
+        "panel.admins.read",
+        "panel.admins.write",
         "subscriptions.read",
         "backups.write"
     ]);
     let (status, manager) = action(
         &app,
         &token,
-        "panel.users.create",
+        "panel.admins.create",
         json!({
             "username":"scoped",
             "password":"scoped-password",
@@ -5053,24 +5056,24 @@ async fn scoped_panel_users_cannot_escalate_permissions(pool: sqlx::PgPool) {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{manager}");
-    let manager_id = manager["user"]["user_id"].as_u64().unwrap();
+    let manager_id = manager["admin"]["admin_id"].as_u64().unwrap();
     let manager_token = PgStore::from_pool(pool.clone())
         .create_api_token(manager_id, "scoped-api", 1_800_000_000, None)
         .await
         .unwrap();
 
-    // A scoped manager sees itself, but not the owner or more-privileged users.
-    let (status, listed) = action(&app, &manager_token, "panel.users.list", json!({})).await;
+    // A scoped manager sees itself, but not the owner or more-privileged admins.
+    let (status, listed) = action(&app, &manager_token, "panel.admins.list", json!({})).await;
     assert_eq!(status, StatusCode::OK, "{listed}");
-    let users = listed["users"].as_array().unwrap();
-    assert_eq!(users.len(), 1, "{listed}");
-    assert_eq!(users[0]["user_id"], manager_id);
+    let admins = listed["admins"].as_array().unwrap();
+    assert_eq!(admins.len(), 1, "{listed}");
+    assert_eq!(admins[0]["admin_id"], manager_id);
 
     // It can grant scopes it holds.
     let (status, lower) = action(
         &app,
         &manager_token,
-        "panel.users.create",
+        "panel.admins.create",
         json!({
             "username":"lower",
             "password":"lower-password",
@@ -5084,7 +5087,7 @@ async fn scoped_panel_users_cannot_escalate_permissions(pool: sqlx::PgPool) {
     let (status, denied) = action(
         &app,
         &manager_token,
-        "panel.users.create",
+        "panel.admins.create",
         json!({
             "username":"escalated",
             "password":"escalated-password",
@@ -5098,12 +5101,12 @@ async fn scoped_panel_users_cannot_escalate_permissions(pool: sqlx::PgPool) {
     let (status, denied) = action(
         &app,
         &manager_token,
-        "panel.users.update",
+        "panel.admins.update",
         json!({
-            "user_id":manager_id,
+            "admin_id":manager_id,
             "permissions":[
-                "panel.users.read",
-                "panel.users.write",
+                "panel.admins.read",
+                "panel.admins.write",
                 "subscriptions.read",
                 "backups.write",
                 "nodes.write"
@@ -5117,8 +5120,8 @@ async fn scoped_panel_users_cannot_escalate_permissions(pool: sqlx::PgPool) {
     let (status, denied) = action(
         &app,
         &manager_token,
-        "panel.users.delete",
-        json!({"user_id":1}),
+        "panel.admins.delete",
+        json!({"admin_id":1}),
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{denied}");

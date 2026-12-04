@@ -24,7 +24,7 @@ pub async fn create_panel(
     events: &EventHub,
     input: NotificationInput,
 ) -> Result<Notification, StoreError> {
-    let users = store.panel_user_ids().await?;
+    let users = store.panel_admin_ids().await?;
     let notification = store.create_notification(&input, &users, &[]).await?;
     after_create(store, events, &notification).await;
     Ok(notification)
@@ -41,8 +41,8 @@ pub async fn create_subscription(
         ));
     };
     // Keep a subscription recipient (for the customer side) and fan out to
-    // panel users so admins still get independent read/ack state.
-    let users = store.panel_user_ids().await?;
+    // panel admins so they still get independent read/ack state.
+    let users = store.panel_admin_ids().await?;
     let notification = store
         .create_notification(&input, &users, &[subscription_id])
         .await?;

@@ -489,7 +489,7 @@ async fn node_auth_binds_token_and_certificate(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test]
-async fn panel_user_lifecycle_and_owner_protection(pool: sqlx::PgPool) {
+async fn panel_admin_lifecycle_and_owner_protection(pool: sqlx::PgPool) {
     let store = PgStore::from_pool(pool);
     let owner = store
         .create_owner("root", "correct horse battery staple", NOW)
@@ -502,11 +502,11 @@ async fn panel_user_lifecycle_and_owner_protection(pool: sqlx::PgPool) {
         "system.read".to_owned(),
     ];
     let admin = store
-        .create_panel_user("ops", "ops-password", &scopes, NOW)
+        .create_panel_admin("ops", "ops-password", &scopes, NOW)
         .await
         .unwrap();
     assert_eq!(admin.username, "ops");
-    assert_eq!(admin.role, "member");
+    assert_eq!(admin.role, "admin");
     assert_eq!(admin.permissions, scopes);
     assert!(!admin.disabled);
 
@@ -515,12 +515,12 @@ async fn panel_user_lifecycle_and_owner_protection(pool: sqlx::PgPool) {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(login.user_id, admin.user_id);
-    assert_eq!(login.role, "member");
+    assert_eq!(login.user_id, admin.admin_id);
+    assert_eq!(login.role, "admin");
     assert_eq!(login.permissions, scopes);
 
     let token = store
-        .create_api_token(admin.user_id, "ops-cli", NOW, None)
+        .create_api_token(admin.admin_id, "ops-cli", NOW, None)
         .await
         .unwrap();
     assert!(
@@ -533,7 +533,7 @@ async fn panel_user_lifecycle_and_owner_protection(pool: sqlx::PgPool) {
 
     let narrowed = vec!["subscriptions.read".to_owned()];
     let updated = store
-        .update_panel_user(admin.user_id, Some(&narrowed), Some(false))
+        .update_panel_admin(admin.admin_id, Some(&narrowed), Some(false))
         .await
         .unwrap()
         .unwrap();
@@ -542,7 +542,7 @@ async fn panel_user_lifecycle_and_owner_protection(pool: sqlx::PgPool) {
     // A password reset revokes every existing token for the account.
     assert!(
         store
-            .reset_panel_user_password(admin.user_id, "ops-password-2", NOW + 1)
+            .reset_panel_admin_password(admin.admin_id, "ops-password-2", NOW + 1)
             .await
             .unwrap()
     );
@@ -562,7 +562,7 @@ async fn panel_user_lifecycle_and_owner_protection(pool: sqlx::PgPool) {
     );
 
     let disabled = store
-        .update_panel_user(admin.user_id, None, Some(true))
+        .update_panel_admin(admin.admin_id, None, Some(true))
         .await
         .unwrap()
         .unwrap();
@@ -578,21 +578,21 @@ async fn panel_user_lifecycle_and_owner_protection(pool: sqlx::PgPool) {
     // The single owner cannot be modified or deleted through these methods.
     assert!(
         store
-            .update_panel_user(owner.user_id, Some(&narrowed), Some(true))
+            .update_panel_admin(owner.user_id, Some(&narrowed), Some(true))
             .await
             .unwrap()
             .is_none()
     );
     assert!(
         !store
-            .reset_panel_user_password(owner.user_id, "new-owner-password", NOW + 2)
+            .reset_panel_admin_password(owner.user_id, "new-owner-password", NOW + 2)
             .await
             .unwrap()
     );
-    assert!(!store.delete_panel_user(owner.user_id).await.unwrap());
+    assert!(!store.delete_panel_admin(owner.user_id).await.unwrap());
 
-    assert!(store.delete_panel_user(admin.user_id).await.unwrap());
-    assert!(store.panel_user(admin.user_id).await.unwrap().is_none());
+    assert!(store.delete_panel_admin(admin.admin_id).await.unwrap());
+    assert!(store.panel_admin(admin.admin_id).await.unwrap().is_none());
 }
 
 #[sqlx::test]
@@ -1284,7 +1284,7 @@ async fn notifications_are_read_and_acknowledged_per_user(pool: sqlx::PgPool) {
     for (id, name) in [(1i64, "alice"), (2, "bob")] {
         sqlx::query(
             "INSERT INTO panel_users (id, username, password_hash, role, created_at)
-             VALUES ($1, $2, 'hash', 'member', $3)",
+             VALUES ($1, $2, 'hash', 'admin', $3)",
         )
         .bind(id)
         .bind(name)

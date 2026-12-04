@@ -45,7 +45,7 @@ const en: Record<string, string> = {
   "nav.user_templates": "User templates",
   "nav.routing": "Routing",
   "nav.logs": "Logs",
-  "nav.panel": "Panel",
+  "nav.panel": "Admins",
   "nav.access": "Access",
 
   "common.actions": "Actions",
@@ -280,8 +280,6 @@ const en: Record<string, string> = {
 
   "role.owner": "Owner",
   "role.admin": "Admin",
-  "role.viewer": "Viewer",
-  "role.member": "Member",
 
   "auth.welcomeBack": "Welcome back",
   "auth.subtitle": "Sign in to this panel instance.",
@@ -909,7 +907,7 @@ const en: Record<string, string> = {
   "app.routeNotFound": "The route does not exist.",
   "app.backToOverview": "Back to overview",
   "app.actionNotFound": "Action not found",
-  "app.actionUnavailable": "This action is not available to your role.",
+  "app.actionUnavailable": "This action is not available with your permission scopes.",
   "app.updated": "Updated",
   "app.notFound": "Not found",
   "app.notFoundTitle": "Page not found",
@@ -930,7 +928,7 @@ const fa: Record<string, string> = {
   "nav.user_templates": "قالب‌های کاربر",
   "nav.routing": "مسیریابی",
   "nav.logs": "گزارش‌ها",
-  "nav.panel": "پنل",
+  "nav.panel": "مدیران",
   "nav.access": "دسترسی",
 
   "common.actions": "عملیات",
@@ -1168,8 +1166,6 @@ const fa: Record<string, string> = {
 
   "role.owner": "مالک",
   "role.admin": "مدیر",
-  "role.viewer": "بیننده",
-  "role.member": "عضو",
 
   "auth.welcomeBack": "خوش آمدید",
   "auth.subtitle": "به این نمونه پنل وارد شوید.",
@@ -1797,7 +1793,7 @@ const fa: Record<string, string> = {
   "app.routeNotFound": "این مسیر وجود ندارد.",
   "app.backToOverview": "بازگشت به نمای کلی",
   "app.actionNotFound": "عملیات پیدا نشد",
-  "app.actionUnavailable": "این عملیات برای نقش شما در دسترس نیست.",
+  "app.actionUnavailable": "این عملیات با دامنه‌های دسترسی شما در دسترس نیست.",
   "app.updated": "به‌روزرسانی شد",
   "app.notFound": "پیدا نشد",
   "app.notFoundTitle": "صفحه پیدا نشد",
