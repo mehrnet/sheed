@@ -375,10 +375,40 @@
           ],
           "default": null,
           "description": "Used when inherit permissions is disabled.",
-          "label": "Key permission scopes",
+          "label": "All-data key scopes",
           "max": null,
           "min": null,
           "name": "permissions",
+          "placeholder": null,
+          "required": false,
+          "type": "multi_select"
+        },
+        {
+          "advanced": false,
+          "choices": [
+            {
+              "label": "Users — Read users and packages",
+              "value": "subscriptions.read"
+            },
+            {
+              "label": "Users — Manage users and packages",
+              "value": "subscriptions.write"
+            },
+            {
+              "label": "Subscriptions — Read subscription page",
+              "value": "subscriptions.templates.read"
+            },
+            {
+              "label": "Subscriptions — Manage subscription page",
+              "value": "subscriptions.templates.write"
+            }
+          ],
+          "default": null,
+          "description": "Scopes limited to subscription users this key's admin owns.",
+          "label": "Own-data scopes",
+          "max": null,
+          "min": null,
+          "name": "own_permissions",
           "placeholder": null,
           "required": false,
           "type": "multi_select"
@@ -640,10 +670,40 @@
           ],
           "default": null,
           "description": "Used when inherit permissions is disabled.",
-          "label": "Key permission scopes",
+          "label": "All-data key scopes",
           "max": null,
           "min": null,
           "name": "permissions",
+          "placeholder": null,
+          "required": false,
+          "type": "multi_select"
+        },
+        {
+          "advanced": false,
+          "choices": [
+            {
+              "label": "Users — Read users and packages",
+              "value": "subscriptions.read"
+            },
+            {
+              "label": "Users — Manage users and packages",
+              "value": "subscriptions.write"
+            },
+            {
+              "label": "Subscriptions — Read subscription page",
+              "value": "subscriptions.templates.read"
+            },
+            {
+              "label": "Subscriptions — Manage subscription page",
+              "value": "subscriptions.templates.write"
+            }
+          ],
+          "default": null,
+          "description": "Scopes limited to subscription users this key's admin owns.",
+          "label": "Own-data scopes",
+          "max": null,
+          "min": null,
+          "name": "own_permissions",
           "placeholder": null,
           "required": false,
           "type": "multi_select"
@@ -3469,12 +3529,42 @@
           ],
           "default": null,
           "description": "Select the exact panel actions this admin may use.",
-          "label": "Permission scopes",
+          "label": "All-data scopes",
           "max": null,
           "min": null,
           "name": "permissions",
           "placeholder": null,
           "required": true,
+          "type": "multi_select"
+        },
+        {
+          "advanced": false,
+          "choices": [
+            {
+              "label": "Users — Read users and packages",
+              "value": "subscriptions.read"
+            },
+            {
+              "label": "Users — Manage users and packages",
+              "value": "subscriptions.write"
+            },
+            {
+              "label": "Subscriptions — Read subscription page",
+              "value": "subscriptions.templates.read"
+            },
+            {
+              "label": "Subscriptions — Manage subscription page",
+              "value": "subscriptions.templates.write"
+            }
+          ],
+          "default": null,
+          "description": "Scopes limited to subscription users this admin owns.",
+          "label": "Own-data scopes",
+          "max": null,
+          "min": null,
+          "name": "own_permissions",
+          "placeholder": null,
+          "required": false,
           "type": "multi_select"
         }
       ],
@@ -3695,10 +3785,40 @@
           ],
           "default": null,
           "description": "Select the exact panel actions this admin may use.",
-          "label": "Permission scopes",
+          "label": "All-data scopes",
           "max": null,
           "min": null,
           "name": "permissions",
+          "placeholder": null,
+          "required": false,
+          "type": "multi_select"
+        },
+        {
+          "advanced": false,
+          "choices": [
+            {
+              "label": "Users — Read users and packages",
+              "value": "subscriptions.read"
+            },
+            {
+              "label": "Users — Manage users and packages",
+              "value": "subscriptions.write"
+            },
+            {
+              "label": "Subscriptions — Read subscription page",
+              "value": "subscriptions.templates.read"
+            },
+            {
+              "label": "Subscriptions — Manage subscription page",
+              "value": "subscriptions.templates.write"
+            }
+          ],
+          "default": null,
+          "description": "Scopes limited to subscription users this admin owns.",
+          "label": "Own-data scopes",
+          "max": null,
+          "min": null,
+          "name": "own_permissions",
           "placeholder": null,
           "required": false,
           "type": "multi_select"

@@ -226,7 +226,7 @@ th {{ color:var(--muted); font-weight:650; font-size:.72rem; text-transform:uppe
 <tr><td><code>subscriptions.templates.read</code></td><td>Subscriptions</td><td>Read subscription page templates, settings, and per-user overrides.</td></tr>
 <tr><td><code>subscriptions.templates.write</code></td><td>Subscriptions</td><td>Manage page templates, admin-wide defaults, and per-user overrides.</td></tr>
 </tbody></table>
-<p class="small muted">Actions require every listed permission. The manifest hides actions the principal cannot execute. A scoped admin can only grant scopes it already holds, and cannot modify the owner or a more-privileged admin.</p>
+<p class="small muted">Actions require every listed permission. The manifest hides actions the principal cannot execute. Subscription scopes can be <strong>all-data</strong> or <strong>own-data</strong>; own-data limits an admin or API key to subscriptions whose <code>managed_by</code> is that admin. A scoped admin can only grant scopes it already holds, and cannot modify the owner or a more-privileged admin.</p>
 
 <h2 id="page-templates" class="anchor">Subscription page templates</h2>
 <p>The public subscription URL serves the built-in SolidJS page unless an admin selects a custom template. The effective page is resolved as <strong>per-user override → admin-wide default → built-in page</strong>. Settings are merged in the same order, with per-user keys overriding default keys.</p>

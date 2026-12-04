@@ -32,6 +32,7 @@ fn manifest() -> Manifest {
             username: "root".into(),
             role: "owner".into(),
             permissions: vec!["*".into()],
+            own_permissions: Vec::new(),
         },
         navigation: vec![NavItem {
             id: "overview".into(),

@@ -142,6 +142,8 @@ returns. The same binary can control a local instance or any remote instance.
 API keys are managed with the `api_keys.*` actions; each key belongs to one
 admin and either inherits that admin's permissions or uses a restricted scope
 set. Key management itself is gated by separate read/create/update/delete scopes.
+Subscription scopes can also be granted as own-data, limiting an admin to users
+whose `managed_by` is that admin; all-data scopes see the whole panel.
 
 ```bash
 cargo build -p sheed

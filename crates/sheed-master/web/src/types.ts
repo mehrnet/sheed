@@ -3,6 +3,7 @@ export interface Principal {
   username: string;
   role: string;
   permissions: string[];
+  own_permissions: string[];
 }
 
 export interface ApiKeySummary {
@@ -11,6 +12,7 @@ export interface ApiKeySummary {
   name: string;
   description: string;
   permissions: string[] | null;
+  own_permissions: string[];
   created_at: number;
   updated_at: number;
   last_used_at: number | null;

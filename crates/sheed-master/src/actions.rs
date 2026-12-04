@@ -1864,6 +1864,21 @@ pub fn known_permission_scope(id: &str) -> bool {
     permission_scopes().iter().any(|scope| scope.id == id)
 }
 
+/// Scopes that can be granted with own-data semantics. These currently cover
+/// subscription users and their packages/quotas.
+pub fn ownable_permission_scopes() -> Vec<PermissionScope> {
+    permission_scopes()
+        .into_iter()
+        .filter(|scope| scope.id.starts_with("subscriptions."))
+        .collect()
+}
+
+pub fn known_ownable_permission_scope(id: &str) -> bool {
+    ownable_permission_scopes()
+        .iter()
+        .any(|scope| scope.id == id)
+}
+
 pub fn specs() -> Vec<ActionSpec> {
     let mut specs = Vec::new();
     specs.extend(overview_specs());
@@ -2024,6 +2039,85 @@ pub fn manifest(principal: &Principal, now: u64) -> Manifest {
     }
 }
 
+/// Enforce own-vs-all subscription ranges for actions that target existing
+/// subscription users. All-data scopes bypass the per-row check.
+async fn ensure_subscription_data_scope(
+    state: &ApiState,
+    principal: &Principal,
+    action_id: &str,
+    input: &Map<String, Value>,
+) -> Result<(), ActionError> {
+    if !action_id.starts_with("subscriptions.") {
+        return Ok(());
+    }
+    let scope = match action_id {
+        "subscriptions.list"
+        | "subscriptions.get"
+        | "subscriptions.channels"
+        | "subscriptions.access" => "subscriptions.read",
+        _ => "subscriptions.write",
+    };
+    if principal.can_all(scope) {
+        return Ok(());
+    }
+    if !principal.can_own(scope) {
+        return Ok(());
+    }
+    if matches!(action_id, "subscriptions.list" | "subscriptions.create") {
+        return Ok(());
+    }
+    let mut targets = Vec::new();
+    if action_id != "subscriptions.create_empty"
+        && let Some(id) = input.get("subscription_id").and_then(Value::as_u64)
+    {
+        targets.push(id);
+    }
+    if let Some(values) = input.get("subscriptions").and_then(Value::as_array) {
+        for value in values {
+            let id = value
+                .as_u64()
+                .ok_or_else(|| ActionError::bad_request("subscription ids must be integers"))?;
+            targets.push(id);
+        }
+    }
+    if let Some(package_id) = input.get("package_id").and_then(Value::as_str) {
+        if let Some(id) = state
+            .store
+            .package_subscription_id(package_id)
+            .await
+            .map_err(store_error)?
+        {
+            targets.push(id);
+        } else {
+            return Err(ActionError::not_found("package not found"));
+        }
+    }
+    if action_id == "subscriptions.set_user"
+        && let Some(id) = input.get("user_id").and_then(Value::as_u64)
+    {
+        targets.push(id);
+    }
+    if action_id == "subscriptions.create_empty"
+        && let Some(id) = input.get("user_id").and_then(Value::as_u64)
+    {
+        targets.push(id);
+    }
+    targets.sort_unstable();
+    targets.dedup();
+    for id in targets {
+        let manager = state
+            .store
+            .subscription_manager(id)
+            .await
+            .map_err(store_error)?
+            .ok_or_else(|| ActionError::not_found(format!("user {id} does not exist")))?;
+        if manager != Some(principal.user_id) {
+            return Err(ActionError::not_found(format!("user {id} does not exist")));
+        }
+    }
+    Ok(())
+}
+
 pub async fn execute(
     state: &ApiState,
     principal: &Principal,
@@ -2032,6 +2126,7 @@ pub async fn execute(
     request_id: Option<&str>,
     now: u64,
 ) -> Result<Value, ActionError> {
+    ensure_subscription_data_scope(state, principal, action_id, input).await?;
     match action_id {
         "server.status" => server_status(state, now).await,
         "jobs.list" => list_jobs(state, input).await,
@@ -2056,15 +2151,15 @@ pub async fn execute(
         "notifications.hook.delete" => delete_notification_hook(state, input).await,
         "notifications.send" => send_notification(state, input, now).await,
         "journal.get" => get_journal_entry(state, input).await,
-        "subscriptions.list" => list_subscriptions(state, input).await,
+        "subscriptions.list" => list_subscriptions(state, principal, input).await,
         "subscriptions.get" => get_subscription(state, input).await,
         "subscriptions.channels" => list_channels(state, input).await,
         "subscriptions.access" => get_subscription_access(state, input).await,
         "subscriptions.set_access" => set_subscription_access(state, input, now).await,
         "subscriptions.set_route" => set_subscription_route(state, input, now).await,
         "subscriptions.clear_route" => clear_subscription_route(state, input, now).await,
-        "subscriptions.create" => create(state, input, now).await,
-        "subscriptions.create_empty" => create_empty(state, input, now).await,
+        "subscriptions.create" => create(state, principal, input, now).await,
+        "subscriptions.create_empty" => create_empty(state, principal, input, now).await,
         "subscriptions.activate_quota" => activate(state, input, now, data_quota(input)?).await,
         "subscriptions.activate_roaming" => {
             activate(state, input, now, roaming_quota(input)?).await
@@ -2844,6 +2939,7 @@ async fn server_status(state: &ApiState, now: u64) -> Result<Value, ActionError>
 
 async fn list_subscriptions(
     state: &ApiState,
+    principal: &Principal,
     input: &Map<String, Value>,
 ) -> Result<Value, ActionError> {
     let limit = input.get("limit").and_then(Value::as_u64).unwrap_or(25) as usize;
@@ -2861,9 +2957,14 @@ async fn list_subscriptions(
                 .map_err(|_| ActionError::bad_request("`cursor` is not a valid user cursor"))
         })
         .transpose()?;
+    let managed_by = if principal.can_all("subscriptions.read") {
+        None
+    } else {
+        Some(principal.user_id)
+    };
     let page = state
         .store
-        .list_subscriptions_page(query, cursor, limit)
+        .list_subscriptions_page_scoped(query, cursor, limit, managed_by)
         .await
         .map_err(store_error)?;
     Ok(json!({
@@ -3015,6 +3116,7 @@ async fn get_subscription(
 
 async fn create(
     state: &ApiState,
+    principal: &Principal,
     input: &Map<String, Value>,
     now: u64,
 ) -> Result<Value, ActionError> {
@@ -3074,6 +3176,11 @@ async fn create(
         .insert_subscription_named(&subscription, name.as_deref(), 1, now)
         .await
         .map_err(store_error)?;
+    state
+        .store
+        .set_subscription_manager(id, principal.user_id)
+        .await
+        .map_err(store_error)?;
     let mut package = None;
     let mut package_id = None;
     let mut quota_id = quota_id;
@@ -3128,6 +3235,7 @@ async fn create(
 
 async fn create_empty(
     state: &ApiState,
+    principal: &Principal,
     input: &Map<String, Value>,
     now: u64,
 ) -> Result<Value, ActionError> {
@@ -3143,6 +3251,11 @@ async fn create_empty(
             StoreError::Conflict(_) => ActionError::conflict(format!("user {id} already exists")),
             other => store_error(other),
         })?;
+    state
+        .store
+        .set_subscription_manager(id, principal.user_id)
+        .await
+        .map_err(store_error)?;
     notify_subscription(
         state,
         id,

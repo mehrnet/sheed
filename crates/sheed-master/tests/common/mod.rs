@@ -41,7 +41,7 @@ pub async fn seed_owner(pool: &sqlx::PgPool) -> String {
         .await
         .unwrap();
     store
-        .create_api_key(owner.user_id, "test", "", None, 1_800_000_000, None)
+        .create_api_key(owner.user_id, "test", "", None, None, 1_800_000_000, None)
         .await
         .unwrap()
         .0

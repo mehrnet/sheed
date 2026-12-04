@@ -42,6 +42,7 @@ fn key_fields(include_key_id: bool, creating: bool) -> Vec<Field> {
             .description("When enabled, the key follows the owning admin's current scopes."),
         );
         fields.push(permission_field());
+        fields.push(own_permission_field());
     } else {
         fields.push(
             Field::new(
@@ -63,6 +64,7 @@ fn key_fields(include_key_id: bool, creating: bool) -> Vec<Field> {
                 .default_value("keep"),
         );
         fields.push(permission_field());
+        fields.push(own_permission_field());
         fields.push(Field::new("revoked", "Revoked", FieldKind::Boolean).advanced());
     }
     if include_key_id {
@@ -77,13 +79,22 @@ fn key_fields(include_key_id: bool, creating: bool) -> Vec<Field> {
 }
 
 fn permission_field() -> Field {
-    let mut field = Field::new(
-        "permissions",
-        "Key permission scopes",
-        FieldKind::MultiSelect,
-    )
-    .description("Used when inherit permissions is disabled.");
+    let mut field = Field::new("permissions", "All-data key scopes", FieldKind::MultiSelect)
+        .description("Used when inherit permissions is disabled.");
     field.choices = crate::actions::permission_scopes()
+        .into_iter()
+        .map(|scope| Choice {
+            value: scope.id.to_owned(),
+            label: format!("{} — {}", scope.group, scope.label),
+        })
+        .collect();
+    field
+}
+
+fn own_permission_field() -> Field {
+    let mut field = Field::new("own_permissions", "Own-data scopes", FieldKind::MultiSelect)
+        .description("Scopes limited to subscription users this key's admin owns.");
+    field.choices = crate::actions::ownable_permission_scopes()
         .into_iter()
         .map(|scope| Choice {
             value: scope.id.to_owned(),
@@ -179,6 +190,7 @@ fn key_json(key: &sheed_store::ApiKeySummary) -> Value {
         "name": key.name,
         "description": key.description,
         "permissions": key.permissions,
+        "own_permissions": key.own_permissions,
         "created_at": key.created_at,
         "updated_at": key.updated_at,
         "last_used_at": key.last_used_at,
@@ -255,6 +267,65 @@ fn validate_scopes(
         {
             return Err(ActionError::bad_request(format!(
                 "key scope `{scope}` exceeds the owning admin's permissions"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn parse_own_scopes(input: &Map<String, Value>) -> Result<Option<Vec<String>>, ActionError> {
+    let Some(value) = input.get("own_permissions") else {
+        return Ok(None);
+    };
+    let array = value
+        .as_array()
+        .ok_or_else(|| ActionError::bad_request("`own_permissions` must be an array"))?;
+    let mut scopes = Vec::with_capacity(array.len());
+    for item in array {
+        let scope = item
+            .as_str()
+            .ok_or_else(|| ActionError::bad_request("own permission scopes must be strings"))?;
+        if !crate::actions::known_ownable_permission_scope(scope) {
+            return Err(ActionError::bad_request(format!(
+                "`{scope}` cannot be granted as an own-data key scope"
+            )));
+        }
+        if !scopes.contains(&scope.to_owned()) {
+            scopes.push(scope.to_owned());
+        }
+    }
+    Ok(Some(scopes))
+}
+
+fn validate_own_scopes(
+    principal: &Principal,
+    admin: &PanelAdminSummary,
+    scopes: &[String],
+) -> Result<(), ActionError> {
+    if !principal.is_owner() {
+        for scope in scopes {
+            if !principal.can(scope) {
+                return Err(ActionError::bad_request(format!(
+                    "you cannot grant own-data key scope `{scope}` that you do not hold"
+                )));
+            }
+        }
+    }
+    if admin.role == "owner" {
+        return Ok(());
+    }
+    for scope in scopes {
+        if !admin
+            .own_permissions
+            .iter()
+            .any(|permission| permission == scope)
+            && !admin
+                .permissions
+                .iter()
+                .any(|permission| permission == "*" || permission == scope)
+        {
+            return Err(ActionError::bad_request(format!(
+                "own-data key scope `{scope}` exceeds the owning admin's permissions"
             )));
         }
     }
@@ -357,20 +428,24 @@ pub(super) async fn create(
     }
     let expires_at = (days > 0).then(|| now.saturating_add(days * 86_400));
     let scopes = parse_scopes(input)?;
-    let inherit = optional_bool(input, "inherit_permissions").unwrap_or(scopes.is_none());
-    if inherit && scopes.is_some() {
+    let own_scopes = parse_own_scopes(input)?;
+    let inherit = optional_bool(input, "inherit_permissions")
+        .unwrap_or(scopes.is_none() && own_scopes.is_none());
+    if inherit && (scopes.is_some() || own_scopes.is_some()) {
         return Err(ActionError::bad_request(
             "disable `inherit_permissions` before providing key scopes",
         ));
     }
     if !inherit {
-        let scopes = scopes
-            .as_deref()
-            .filter(|scopes| !scopes.is_empty())
-            .ok_or_else(|| {
-                ActionError::bad_request("`permissions` is required when inheritance is disabled")
-            })?;
-        validate_scopes(principal, &admin, scopes)?;
+        let all = scopes.as_deref().unwrap_or(&[]);
+        let own = own_scopes.as_deref().unwrap_or(&[]);
+        if all.is_empty() && own.is_empty() {
+            return Err(ActionError::bad_request(
+                "provide at least one all-data or own-data key scope",
+            ));
+        }
+        validate_scopes(principal, &admin, all)?;
+        validate_own_scopes(principal, &admin, own)?;
     }
     let (token, key) = state
         .store
@@ -378,7 +453,12 @@ pub(super) async fn create(
             admin_id,
             name,
             &description,
-            if inherit { None } else { scopes.as_deref() },
+            if inherit {
+                None
+            } else {
+                Some(scopes.as_deref().unwrap_or(&[]))
+            },
+            if inherit { None } else { own_scopes.as_deref() },
             now,
             expires_at,
         )
@@ -415,24 +495,31 @@ pub(super) async fn update(
         validate_description(description)?;
     }
     let scopes = parse_scopes(input)?;
+    let own_scopes = parse_own_scopes(input)?;
     let mode = input
         .get("permissions_mode")
         .and_then(Value::as_str)
-        .unwrap_or_else(|| if scopes.is_some() { "custom" } else { "keep" });
-    let permissions_update = match mode {
-        "keep" => None,
-        "inherit" => Some(None),
+        .unwrap_or_else(|| {
+            if scopes.is_some() || own_scopes.is_some() {
+                "custom"
+            } else {
+                "keep"
+            }
+        });
+    let (permissions_update, own_permissions_update) = match mode {
+        "keep" => (None, None),
+        "inherit" => (Some(None), Some(None)),
         "custom" => {
-            let scopes = scopes
-                .as_deref()
-                .filter(|scopes| !scopes.is_empty())
-                .ok_or_else(|| {
-                    ActionError::bad_request(
-                        "`permissions` is required when permission mode is `custom`",
-                    )
-                })?;
-            validate_scopes(principal, &admin, scopes)?;
-            Some(Some(scopes.to_vec()))
+            let all = scopes.as_deref().unwrap_or(&[]);
+            let own = own_scopes.as_deref().unwrap_or(&[]);
+            if all.is_empty() && own.is_empty() {
+                return Err(ActionError::bad_request(
+                    "provide at least one all-data or own-data key scope",
+                ));
+            }
+            validate_scopes(principal, &admin, all)?;
+            validate_own_scopes(principal, &admin, own)?;
+            (Some(Some(all.to_vec())), Some(Some(own.to_vec())))
         }
         other => {
             return Err(ActionError::bad_request(format!(
@@ -456,6 +543,7 @@ pub(super) async fn update(
     if name.is_none()
         && description.is_none()
         && permissions_update.is_none()
+        && own_permissions_update.is_none()
         && expires_at.is_none()
         && revoked.is_none()
     {
@@ -470,6 +558,9 @@ pub(super) async fn update(
             name.as_deref().map(str::trim),
             description.as_deref(),
             permissions_update.as_ref().map(|scopes| scopes.as_deref()),
+            own_permissions_update
+                .as_ref()
+                .map(|scopes| scopes.as_deref()),
             expires_at,
             revoked,
             now,
