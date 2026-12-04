@@ -11,6 +11,7 @@ import { IconSprite } from "./components/IconSprite";
 import { BrandMark } from "./components/BrandMark";
 import { Overview } from "./pages/Overview";
 import { Subscriptions } from "./pages/Subscriptions";
+import { SubscriptionSettings } from "./pages/SubscriptionSettings";
 import { Nodes } from "./pages/Nodes";
 import { Fleet } from "./pages/Fleet";
 import { Inbounds } from "./pages/Inbounds";
@@ -134,6 +135,8 @@ export default function App() {
         return <Overview refresh={refreshTick()} />;
       case "subscriptions":
         return <Subscriptions refresh={refreshTick()} manifest={current} />;
+      case "subscription":
+        return <SubscriptionSettings refresh={refreshTick()} manifest={current} />;
       case "nodes":
         return <Nodes manifest={current} refresh={refreshTick()} />;
       case "inbounds":

@@ -316,6 +316,15 @@ Infrastructure identifiers (`node_id`) are machine-appointed ULIDs: 26-character
 | `panel.admins.delete` | `panel.admins.read`, `panel.admins.write` | `admin_id` | Deletes an admin account and its tokens. The owner is protected. |
 | `panel.tokens.list` | `panel.admins.read` | `admin_id` | Lists API-token metadata for one panel admin. Safe. |
 | `panel.tokens.revoke` | `panel.admins.read`, `panel.admins.write` | `admin_id`, `token_ids` (JSON array) | Revokes selected tokens for one panel admin. |
+| `subscription.settings.get` | `subscriptions.templates.read` | — | Default template, page settings, and all templates. Safe. |
+| `subscription.settings.update` | `subscriptions.templates.read`, `subscriptions.templates.write` | optional `default_template_id`, optional `settings` (JSON object) | Sets the admin-wide default. Empty template id selects the built-in page. |
+| `subscription.templates.create` | `subscriptions.templates.read`, `subscriptions.templates.write` | `name`, optional `description`, `content` (HTML/Jinja), optional `enabled` | Creates a page template. |
+| `subscription.templates.update` | `subscriptions.templates.read`, `subscriptions.templates.write` | `template_id`, optional `name`, `description`, `content`, `enabled` | Changes a page template. |
+| `subscription.templates.delete` | `subscriptions.templates.read`, `subscriptions.templates.write` | `template_id` | Danger; assignments fall back to the default or built-in page. |
+| `subscription.overrides.get` | `subscriptions.templates.read` | `user_id` | User override plus the effective template and settings. Safe. |
+| `subscription.overrides.update` | `subscriptions.templates.read`, `subscriptions.templates.write` | `user_id`, optional `template_id`, optional `settings` (JSON object) | Overrides the default for one user. Empty template id inherits the default. |
+| `subscription.overrides.delete` | `subscriptions.templates.read`, `subscriptions.templates.write` | `user_id` | Removes the user's override. |
+| `subscription.templates.preview` | `subscriptions.templates.read` | optional `template_id` or `content`, optional `settings` | Renders sample subscription data to HTML. Safe. |
 
 ### 4.2 Example
 
@@ -534,6 +543,8 @@ in to the panel.
 | `auth.write` | Manage the signed-in admin's API tokens and MFA |
 | `panel.admins.read` | Read panel admins and token metadata |
 | `panel.admins.write` | Create, scope, disable, reset, and delete panel admins and their tokens |
+| `subscriptions.templates.read` | Read subscription page templates, settings, and overrides |
+| `subscriptions.templates.write` | Manage subscription page templates, defaults, and overrides |
 
 An action is visible and executable only when the principal holds **all** of its
 listed permissions. The manifest filters actions and empty navigation groups.
@@ -544,6 +555,63 @@ through panel actions. An admin holding both `panel.admins.read` and
 scopes it already holds and only for accounts whose scopes are a subset of its
 own. This prevents privilege escalation. Admins are created and updated with
 `panel.admins.create` and `panel.admins.update`; there is no role selector.
+
+### 5.1 Subscription page templates
+
+The public `/sub/{package}/{token}` URL serves the built-in SolidJS page unless
+an admin selects a custom template. The effective page is resolved in this
+order:
+
+1. The user's override (`subscription_user_pages`).
+2. The admin-wide default (`subscription_page_settings`).
+3. The built-in page.
+
+Settings are merged in the same order. Per-user JSON keys override matching
+default keys recursively; arrays and scalars replace the inherited value.
+
+Templates are HTML with Jinja-compatible syntax and are rendered server-side.
+They receive these top-level values:
+
+| Value | Meaning |
+|---|---|
+| `name` | Subscription/user display name, when set |
+| `subscription_id`, `user_id` | Subscription and parent user ids |
+| `package_id` | Package that opened the URL |
+| `subscription_url` | Canonical subscription URL |
+| `packages` | Package cards with quotas, profiles, and endpoints |
+| `settings` | Default settings merged with the user's settings |
+| `page_template` | Selected template metadata (`id`, `name`) |
+
+Common settings are `title`, `subtitle`, `brand_name`, `eyebrow`,
+`support_url`, and `custom_css`. The built-in page applies `title`,
+`brand_name`, `eyebrow`, `subtitle`, and `custom_css`; custom templates can use
+any keys they need.
+
+```html
+<!doctype html>
+<html>
+  <head><title>{{ settings.title }}</title></head>
+  <body>
+    <h1>{{ settings.title }}</h1>
+    <p>{{ name }}</p>
+    {% for package in packages %}
+      <section>
+        <h2>{{ package.name }}</h2>
+        <a href="{{ package.subscription_url }}">Open</a>
+      </section>
+    {% endfor %}
+  </body>
+</html>
+```
+
+The panel renders the template source, it does not compile JSX. A JSX template
+must be prebuilt to HTML/JavaScript before storing it; the resulting HTML can use
+the same Jinja variables. JavaScript in the rendered document runs with a
+sandboxed, opaque origin, so it cannot read panel storage or call authenticated
+panel APIs. Only admins with both `subscriptions.templates.read` and
+`subscriptions.templates.write` can change
+templates or defaults. Previews use sample subscription data and render static
+HTML; scripts run only on the live subscription page.
 
 ---
 
@@ -714,6 +782,10 @@ never appear in a URL.
 - **Panel admin management is scope-gated.** Admins with `panel.admins.*` can
   manage less-privileged admins; only the owner can grant arbitrary scopes and
   there is still one owner account per instance.
+- **Subscription page templates are admin-authored HTML.** They are rendered
+  server-side with Jinja-compatible syntax, autoescaping by default, and only
+  receive the subscription view plus settings. JSX must be prebuilt to HTML;
+  the panel does not execute template JavaScript.
 - **No CSRF concern for the web shell** because it uses bearer tokens from
   `localStorage`, not cookies. Put the public edge behind HTTPS and do not
   expose the loopback listener.

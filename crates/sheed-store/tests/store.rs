@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use muv::MasterKey;
+use serde_json::json;
 fn nid(n: u128) -> sheed_id::Id {
     sheed_id::Id::from(n)
 }
@@ -593,6 +594,121 @@ async fn panel_admin_lifecycle_and_owner_protection(pool: sqlx::PgPool) {
 
     assert!(store.delete_panel_admin(admin.admin_id).await.unwrap());
     assert!(store.panel_admin(admin.admin_id).await.unwrap().is_none());
+}
+
+#[sqlx::test]
+async fn subscription_page_templates_and_overrides(pool: sqlx::PgPool) {
+    let store = PgStore::from_pool(pool.clone());
+    sqlx::query(
+        "INSERT INTO subscriptions (id, user_id, control_version, state, updated_at)
+         VALUES (1, 1, 1, $1, $2)",
+    )
+    .bind(vec![0u8])
+    .bind(NOW as i64)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let defaults = store.subscription_page_settings().await.unwrap();
+    assert_eq!(defaults.default_template_id, None);
+    assert_eq!(defaults.settings, json!({}));
+
+    let first = store
+        .create_subscription_template(
+            "Default",
+            "The default page",
+            "<h1>{{ name }}</h1>",
+            true,
+            NOW,
+        )
+        .await
+        .unwrap();
+    let second = store
+        .create_subscription_template("Alt", "", "<h1>alt</h1>", false, NOW)
+        .await
+        .unwrap();
+    assert_eq!(store.subscription_templates().await.unwrap().len(), 2);
+
+    let updated = store
+        .update_subscription_template(
+            &second.template_id,
+            Some("Alternative"),
+            Some("second page"),
+            None,
+            Some(true),
+            NOW + 1,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(updated.name, "Alternative");
+    assert_eq!(updated.description, "second page");
+    assert!(updated.enabled);
+
+    let settings = json!({"title": "Example", "support_url": "https://example.test"});
+    let page = store
+        .update_subscription_page_settings(Some(&first.template_id), Some(&settings), NOW + 2)
+        .await
+        .unwrap();
+    assert_eq!(
+        page.default_template_id.as_deref(),
+        Some(first.template_id.as_str())
+    );
+    assert_eq!(page.settings, settings);
+
+    let override_settings = json!({"title": "Override"});
+    let user_page = store
+        .set_subscription_user_page(
+            1,
+            Some(&second.template_id),
+            Some(&override_settings),
+            NOW + 3,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        user_page.template_id.as_deref(),
+        Some(second.template_id.as_str())
+    );
+    assert_eq!(
+        store
+            .subscription_user_page(1)
+            .await
+            .unwrap()
+            .unwrap()
+            .settings,
+        override_settings
+    );
+
+    let cleared = store
+        .set_subscription_user_page(1, Some(""), None, NOW + 4)
+        .await
+        .unwrap();
+    assert_eq!(cleared.template_id, None);
+    assert_eq!(cleared.settings, override_settings);
+
+    assert!(
+        store
+            .delete_subscription_template(&second.template_id)
+            .await
+            .unwrap()
+    );
+    assert!(
+        store
+            .delete_subscription_template(&first.template_id)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        store
+            .subscription_page_settings()
+            .await
+            .unwrap()
+            .default_template_id,
+        None
+    );
+    assert!(store.delete_subscription_user_page(1).await.unwrap());
+    assert!(store.subscription_user_page(1).await.unwrap().is_none());
 }
 
 #[sqlx::test]

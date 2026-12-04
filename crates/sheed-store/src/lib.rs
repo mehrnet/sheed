@@ -29,10 +29,14 @@ use sqlx::{Row, Transaction};
 mod metrics;
 mod overage;
 mod panel;
+mod subscription_pages;
 mod tokens;
 mod totp;
 pub use metrics::MetricRollupRow;
 pub use panel::PanelAdminSummary;
+pub use subscription_pages::{
+    SubscriptionPageSettings, SubscriptionTemplateRecord, SubscriptionUserPage,
+};
 pub use totp::TotpState;
 
 pub const SUBSCRIPTION_CHANNEL: &str = "sheed_subscription";

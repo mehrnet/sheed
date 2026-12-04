@@ -40,6 +40,9 @@ use crate::{MasterKey, ServerError};
 mod login;
 
 const INDEX_HTML: &str = include_str!("../web/dist/index.html");
+const CUSTOM_PAGE_CSP: &str = "sandbox allow-scripts allow-forms allow-popups allow-modals; \
+                               default-src * data: blob: 'unsafe-inline' 'unsafe-eval'; \
+                               base-uri 'none'";
 const APP_JS: &str = include_str!("../web/dist/app.js");
 const STYLE_CSS: &str = include_str!("../web/dist/style.css");
 const FAVICON_SVG: &str = include_str!("../web/public/favicon.svg");
@@ -331,12 +334,14 @@ async fn security_headers(request: Request, next: Next) -> Response {
         header::REFERRER_POLICY,
         HeaderValue::from_static("no-referrer"),
     );
-    headers.insert(
-        header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(
-            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
-        ),
-    );
+    if !headers.contains_key(header::CONTENT_SECURITY_POLICY) {
+        headers.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(
+                "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+            ),
+        );
+    }
     headers.insert(
         HeaderName::from_static("permissions-policy"),
         HeaderValue::from_static("camera=(), microphone=(), geolocation=()"),
@@ -1581,18 +1586,6 @@ async fn subscription_package(
         .map_err(|error| ApiFailure::internal(format!("reading package: {error}")))?
         .filter(|package| !package.revoked && token_matches(&package.token, &token))
         .ok_or_else(|| ApiFailure::not_found("unknown subscription"))?;
-    // A browser opening the subscription URL gets the web page; subscription
-    // clients keep getting the profile/JSON they ask for via `?format=`.
-    if query.format.is_none() && wants_html(&headers) {
-        return Ok((
-            [
-                (header::CONTENT_TYPE, "text/html; charset=utf-8"),
-                (header::CACHE_CONTROL, "no-cache"),
-            ],
-            INDEX_HTML,
-        )
-            .into_response());
-    }
     let subscription_name = state
         .store
         .subscription_name(package.subscription_id)
@@ -1968,15 +1961,58 @@ async fn subscription_package(
             now,
         ));
     }
-    Ok(Json(serde_json::json!({
+    let resolved = crate::subscription_page::resolve(&state.store, user_id)
+        .await
+        .map_err(|error| ApiFailure::internal(format!("reading subscription page: {error}")))?;
+    let page_template = resolved.template.as_ref().map(|template| {
+        serde_json::json!({
+            "id": template.template_id,
+            "name": template.name,
+        })
+    });
+    let view = serde_json::json!({
         "subscription_id": package.subscription_id,
         "user_id": user_id,
         "package_id": package.package_id,
         "name": name,
         "subscription_url": canonical_url,
+        "settings": resolved.settings,
+        "page_template": page_template,
         "packages": packages,
-    }))
-    .into_response())
+    });
+    if query.format.is_none() && wants_html(&headers) {
+        if let Some(template) = resolved.template {
+            match crate::subscription_page::render_template(&template.content, &view) {
+                Ok(html) => {
+                    return Ok((
+                        [
+                            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+                            (header::CACHE_CONTROL, "no-cache"),
+                            (header::CONTENT_SECURITY_POLICY, CUSTOM_PAGE_CSP),
+                        ],
+                        html,
+                    )
+                        .into_response());
+                }
+                Err(error) => {
+                    tracing::error!(
+                        template_id = %template.template_id,
+                        %error,
+                        "subscription template failed; serving built-in page"
+                    );
+                }
+            }
+        }
+        return Ok((
+            [
+                (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+                (header::CACHE_CONTROL, "no-cache"),
+            ],
+            INDEX_HTML,
+        )
+            .into_response());
+    }
+    Ok(Json(view).into_response())
 }
 
 fn wants_html(headers: &HeaderMap) -> bool {

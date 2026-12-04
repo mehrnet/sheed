@@ -593,5 +593,7 @@ export interface SubscriptionView {
   package_id: string;
   name: string | null;
   subscription_url: string;
+  settings: Record<string, unknown>;
+  page_template: { id: string | null; name: string | null } | null;
   packages: SubscriptionPackageView[];
 }

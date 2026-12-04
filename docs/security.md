@@ -253,6 +253,14 @@ The HTTP panel uses a separate credential system from node mTLS:
   scope server-side. An admin with panel-admin management scopes can only grant
   scopes it already holds and only manage accounts whose scopes are a subset of
   its own.
+* **Subscription page templates are admin-authored code.** Templates are
+  rendered server-side with Jinja-compatible HTML and receive only the
+  subscription view and merged settings. Autoescaping is enabled by default;
+  only admins with both `subscriptions.templates.read` and
+  `subscriptions.templates.write` can edit templates, defaults, or per-user
+  overrides. The panel does not compile JSX; precompile it to HTML
+  first. Rendered custom pages are sandboxed with an opaque origin so template
+  scripts cannot read panel storage or call authenticated panel APIs.
 * **Transport.** The panel listener is plain HTTP on loopback
   (`127.0.0.1:54330`). The public edge must terminate HTTPS. The web shell keeps
   the token in `localStorage` and sends it as `Authorization: Bearer`, so there

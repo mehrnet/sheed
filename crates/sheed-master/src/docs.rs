@@ -11,6 +11,7 @@ const CATEGORY_ORDER: &[&str] = &[
     "overview",
     "panel",
     "subscriptions",
+    "subscription",
     "vouchers",
     "user_templates",
     "fleet",
@@ -139,7 +140,7 @@ th {{ color:var(--muted); font-weight:650; font-size:.72rem; text-transform:uppe
 </style>
 </head>
 <body>
-<header><div class="wrap bar"><a class="brand" href="/">sheed<span> API</span></a><nav><a href="#auth">Auth</a><a href="#scopes">Scopes</a><a href="#endpoints">Endpoints</a><a href="#actions">Actions</a><a href="/api/v1/docs">JSON</a><a href="/">Panel</a></nav></div></header>
+<header><div class="wrap bar"><a class="brand" href="/">sheed<span> API</span></a><nav><a href="#auth">Auth</a><a href="#scopes">Scopes</a><a href="#page-templates">Templates</a><a href="#endpoints">Endpoints</a><a href="#actions">Actions</a><a href="/api/v1/docs">JSON</a><a href="/">Panel</a></nav></div></header>
 <main class="wrap">
 <h1>Panel management API</h1>
 <p class="lede">One permission-aware action contract for subscriptions, quotas, nodes, inbounds, outbounds, accounts, logs, backups, and the panel itself. The manifest is the source of truth: the CLI and web UI render exactly what this page documents.</p>
@@ -176,8 +177,21 @@ th {{ color:var(--muted); font-weight:650; font-size:.72rem; text-transform:uppe
 <tr><td><code>auth.write</code></td><td>Account</td><td>Create and revoke the signed-in account's API tokens and manage MFA.</td></tr>
 <tr><td><code>panel.admins.read</code></td><td>Panel</td><td>Read panel admin accounts and their API-token metadata.</td></tr>
 <tr><td><code>panel.admins.write</code></td><td>Panel</td><td>Create, scope, disable, reset, and delete panel admin accounts and their tokens.</td></tr>
+<tr><td><code>subscriptions.templates.read</code></td><td>Subscriptions</td><td>Read subscription page templates, settings, and per-user overrides.</td></tr>
+<tr><td><code>subscriptions.templates.write</code></td><td>Subscriptions</td><td>Manage page templates, admin-wide defaults, and per-user overrides.</td></tr>
 </tbody></table>
 <p class="small muted">Actions require every listed permission. The manifest hides actions the principal cannot execute. A scoped admin can only grant scopes it already holds, and cannot modify the owner or a more-privileged admin.</p>
+
+<h2 id="page-templates" class="anchor">Subscription page templates</h2>
+<p>The public subscription URL serves the built-in SolidJS page unless an admin selects a custom template. The effective page is resolved as <strong>per-user override → admin-wide default → built-in page</strong>. Settings are merged in the same order, with per-user keys overriding default keys.</p>
+<ul>
+<li>Templates are HTML with Jinja-compatible syntax and are rendered server-side.</li>
+<li>Top-level context includes <code>name</code>, <code>subscription_id</code>, <code>user_id</code>, <code>package_id</code>, <code>subscription_url</code>, <code>packages</code>, <code>settings</code>, and <code>page_template</code>.</li>
+<li>Precompiled JSX output can be stored as HTML. Template scripts run sandboxed with an opaque origin and cannot read panel storage.</li>
+<li>Common settings: <code>title</code>, <code>subtitle</code>, <code>brand_name</code>, <code>eyebrow</code>, <code>support_url</code>, and <code>custom_css</code>.</li>
+</ul>
+<pre>&lt;h1&gt;&#123;&#123; settings.title &#125;&#125;&lt;/h1&gt;
+&lt;p&gt;&#123;&#123; name &#125;&#125;&lt;/p&gt;</pre>
 
 <h2 id="endpoints" class="anchor">HTTP endpoints</h2>
 <table><thead><tr><th>Method</th><th>Path</th><th>Auth</th><th>Purpose</th></tr></thead><tbody>
@@ -375,6 +389,7 @@ fn category_title(category: &str) -> String {
         "overview" => "Overview and system",
         "panel" => "Panel admins and tokens",
         "subscriptions" => "Users, packages, and quotas",
+        "subscription" => "Subscription page templates",
         "vouchers" => "Vouchers",
         "user_templates" => "User templates",
         "fleet" => "Fleet",
@@ -431,6 +446,11 @@ pub fn render_json() -> Value {
             "admin_permissions": "Each admin has an explicit array of permission scopes.",
             "subscription_users": "Customers managed through subscriptions.*; they are not panel logins."
         },
+        "page_templates": {
+            "precedence": ["per-user override", "admin default", "built-in page"],
+            "engine": "HTML with Jinja-compatible syntax",
+            "context": ["name", "subscription_id", "user_id", "package_id", "subscription_url", "packages", "settings", "page_template"]
+        },
         "scopes": actions::permission_scopes().into_iter().map(|scope| json!({
             "id": scope.id,
             "group": scope.group,
@@ -455,6 +475,7 @@ mod tests {
     fn docs_include_panel_management_and_all_actions() {
         let html = render_html();
         assert!(html.contains("panel.admins.create"));
+        assert!(html.contains("subscription.templates.create"));
         assert!(html.contains("panel.tokens.revoke"));
         assert!(html.contains("Panel admins and tokens"));
         assert!(html.contains("POST /api/v1/actions/"));
@@ -466,6 +487,13 @@ mod tests {
                 .unwrap()
                 .iter()
                 .any(|action| { action["id"] == "panel.admins.create" })
+        );
+        assert!(
+            json["actions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|action| { action["id"] == "subscription.templates.create" })
         );
     }
 }

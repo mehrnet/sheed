@@ -1,0 +1,707 @@
+import { createEffect, createSignal, For, on, onMount, Show } from "solid-js";
+import { errorMessage, runAction } from "../api";
+import type { Confirm, Manifest } from "../types";
+import { Icon } from "../components/Icon";
+import { PageHeader } from "../components/PageHeader";
+import { ConfirmDialog, ErrorPanel, Loading } from "../components/ui";
+import { dateTime, t } from "../i18n";
+import { showToast } from "../toast";
+
+interface TemplateRecord {
+  template_id: string;
+  name: string;
+  description: string;
+  content: string;
+  enabled: boolean;
+  created_at: number;
+  updated_at: number;
+}
+
+interface SettingsData {
+  default_template_id: string | null;
+  settings: Record<string, unknown>;
+  updated_at: number;
+  templates: TemplateRecord[];
+}
+
+interface OverrideData {
+  user_id: number;
+  override: {
+    user_id: number;
+    template_id: string | null;
+    settings: Record<string, unknown>;
+    updated_at: number;
+  } | null;
+  effective: {
+    template_id: string | null;
+    template_name: string | null;
+    settings: Record<string, unknown>;
+  };
+}
+
+function jsonText(value: unknown): string {
+  return JSON.stringify(value ?? {}, null, 2);
+}
+
+function parseObject(text: string): Record<string, unknown> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text.trim() || "{}");
+  } catch {
+    throw new Error(t("subscriptionPage.invalidJson"));
+  }
+  if (!parsed || Array.isArray(parsed) || typeof parsed !== "object") {
+    throw new Error(t("subscriptionPage.invalidJson"));
+  }
+  return parsed as Record<string, unknown>;
+}
+
+export function SubscriptionSettings(props: { manifest: Manifest; refresh: number }) {
+  const [data, setData] = createSignal<SettingsData | null>(null);
+  const [loading, setLoading] = createSignal(true);
+  const [error, setError] = createSignal<string | null>(null);
+  const [saving, setSaving] = createSignal(false);
+  const [defaultTemplate, setDefaultTemplate] = createSignal("");
+  const [settingsText, setSettingsText] = createSignal("{}");
+  const [settingsError, setSettingsError] = createSignal<string | null>(null);
+
+  const [editorOpen, setEditorOpen] = createSignal(false);
+  const [editingId, setEditingId] = createSignal<string | null>(null);
+  const [name, setName] = createSignal("");
+  const [description, setDescription] = createSignal("");
+  const [content, setContent] = createSignal("");
+  const [enabled, setEnabled] = createSignal(true);
+  const [editorError, setEditorError] = createSignal<string | null>(null);
+  const [previewing, setPreviewing] = createSignal(false);
+  const [previewHtml, setPreviewHtml] = createSignal<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = createSignal<TemplateRecord | null>(null);
+
+  const [overrideUserId, setOverrideUserId] = createSignal("");
+  const [override, setOverride] = createSignal<OverrideData | null>(null);
+  const [overrideLoading, setOverrideLoading] = createSignal(false);
+  const [overrideError, setOverrideError] = createSignal<string | null>(null);
+  const [overrideTemplate, setOverrideTemplate] = createSignal("");
+  const [overrideSettings, setOverrideSettings] = createSignal("{}");
+  const [removeOverrideOpen, setRemoveOverrideOpen] = createSignal(false);
+
+  const canWrite = () =>
+    props.manifest.actions.some((action) => action.id === "subscription.templates.create");
+
+  async function load(resetEditors = true) {
+    setLoading(true);
+    setError(null);
+    try {
+      const response = await runAction<SettingsData>("subscription.settings.get", {});
+      setData(response);
+      if (resetEditors) {
+        setDefaultTemplate(response.default_template_id ?? "");
+        setSettingsText(jsonText(response.settings));
+        setSettingsError(null);
+      }
+    } catch (cause) {
+      setError(errorMessage(cause));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  onMount(() => void load());
+  createEffect(
+    on(
+      () => props.refresh,
+      () => {
+        if (!editorOpen()) void load(false);
+      },
+      { defer: true },
+    ),
+  );
+
+  async function saveSettings() {
+    setSettingsError(null);
+    let settings: Record<string, unknown>;
+    try {
+      settings = parseObject(settingsText());
+    } catch (cause) {
+      setSettingsError(errorMessage(cause));
+      return;
+    }
+    setSaving(true);
+    try {
+      await runAction("subscription.settings.update", {
+        default_template_id: defaultTemplate(),
+        settings,
+      });
+      showToast(t("subscriptionPage.saved"), { duration: 3_000 });
+      await load();
+    } catch (cause) {
+      setSettingsError(errorMessage(cause));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function openNew() {
+    setEditingId(null);
+    setName("");
+    setDescription("");
+    setContent("");
+    setEnabled(true);
+    setEditorError(null);
+    setEditorOpen(true);
+  }
+
+  function openEdit(template: TemplateRecord) {
+    setEditingId(template.template_id);
+    setName(template.name);
+    setDescription(template.description);
+    setContent(template.content);
+    setEnabled(template.enabled);
+    setEditorError(null);
+    setEditorOpen(true);
+  }
+
+  function closeEditor() {
+    setEditorOpen(false);
+    setEditorError(null);
+  }
+
+  async function saveTemplate() {
+    setEditorError(null);
+    if (!name().trim()) {
+      setEditorError(t("subscriptionPage.nameRequired"));
+      return;
+    }
+    if (!content().trim()) {
+      setEditorError(t("subscriptionPage.contentRequired"));
+      return;
+    }
+    setSaving(true);
+    try {
+      const fields = {
+        name: name().trim(),
+        description: description(),
+        content: content(),
+        enabled: enabled(),
+      };
+      if (editingId()) {
+        await runAction("subscription.templates.update", {
+          template_id: editingId(),
+          ...fields,
+        });
+      } else {
+        await runAction("subscription.templates.create", fields);
+      }
+      showToast(t("subscriptionPage.saved"), { duration: 3_000 });
+      closeEditor();
+      await load();
+    } catch (cause) {
+      setEditorError(errorMessage(cause));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function previewTemplate() {
+    setEditorError(null);
+    if (!content().trim()) {
+      setEditorError(t("subscriptionPage.contentRequired"));
+      return;
+    }
+    setPreviewing(true);
+    try {
+      const settings = parseObject(settingsText());
+      const result = await runAction<{ html: string }>("subscription.templates.preview", {
+        content: content(),
+        settings,
+      });
+      setPreviewHtml(result.html);
+    } catch (cause) {
+      setEditorError(errorMessage(cause));
+    } finally {
+      setPreviewing(false);
+    }
+  }
+
+  async function deleteTemplate() {
+    const template = deleteTarget();
+    if (!template) return;
+    setSaving(true);
+    try {
+      await runAction("subscription.templates.delete", { template_id: template.template_id });
+      setDeleteTarget(null);
+      if (editingId() === template.template_id) closeEditor();
+      showToast(t("subscriptionPage.saved"), { duration: 3_000 });
+      await load();
+    } catch (cause) {
+      setError(errorMessage(cause));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function loadOverride() {
+    const userId = Number(overrideUserId());
+    if (!Number.isInteger(userId) || userId < 1) {
+      setOverrideError(t("subscriptionPage.invalidUserId"));
+      return;
+    }
+    setOverrideLoading(true);
+    setOverrideError(null);
+    try {
+      const response = await runAction<OverrideData>("subscription.overrides.get", {
+        user_id: userId,
+      });
+      setOverride(response);
+      setOverrideTemplate(response.override?.template_id ?? "");
+      setOverrideSettings(jsonText(response.override?.settings ?? {}));
+    } catch (cause) {
+      setOverride(null);
+      setOverrideError(errorMessage(cause));
+    } finally {
+      setOverrideLoading(false);
+    }
+  }
+
+  async function saveOverride() {
+    const current = override();
+    if (!current) return;
+    setOverrideError(null);
+    let settings: Record<string, unknown>;
+    try {
+      settings = parseObject(overrideSettings());
+    } catch (cause) {
+      setOverrideError(errorMessage(cause));
+      return;
+    }
+    setSaving(true);
+    try {
+      await runAction("subscription.overrides.update", {
+        user_id: current.user_id,
+        template_id: overrideTemplate(),
+        settings,
+      });
+      showToast(t("subscriptionPage.saved"), { duration: 3_000 });
+      await loadOverride();
+    } catch (cause) {
+      setOverrideError(errorMessage(cause));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function removeOverride() {
+    const current = override();
+    if (!current) return;
+    setSaving(true);
+    try {
+      await runAction("subscription.overrides.delete", { user_id: current.user_id });
+      setRemoveOverrideOpen(false);
+      setOverride(null);
+      setOverrideTemplate("");
+      setOverrideSettings("{}");
+      showToast(t("subscriptionPage.overrideRemoved"), { duration: 3_000 });
+      await load(false);
+    } catch (cause) {
+      setOverrideError(errorMessage(cause));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const deleteConfirm = (): Confirm => ({
+    title: t("subscriptionPage.deleteTitle"),
+    body: t("subscriptionPage.deleteBody"),
+    confirm_label: t("common.delete"),
+    danger: "danger",
+  });
+
+  const removeConfirm = (): Confirm => ({
+    title: t("subscriptionPage.removeOverrideTitle"),
+    body: t("subscriptionPage.removeOverrideBody"),
+    confirm_label: t("subscriptionPage.removeOverride"),
+    danger: "warning",
+  });
+
+  return (
+    <div class="stack">
+      <PageHeader
+        title={t("subscriptionPage.title")}
+        info={t("subscriptionPage.subtitle")}
+      >
+        <Show when={canWrite()}>
+          <button class="primary" onClick={openNew}>
+            <Icon name="plus" size={16} /> {t("subscriptionPage.newTemplate")}
+          </button>
+        </Show>
+        <button class="secondary" onClick={() => void load()}>
+          <Icon name="refresh" size={16} /> {t("common.refresh")}
+        </button>
+      </PageHeader>
+
+      <Show when={error()}>
+        <ErrorPanel message={error()!} retry={() => void load()} />
+      </Show>
+
+      <Show when={loading()} fallback={
+        <Show when={data()}>
+          {(current) => (
+            <>
+              <section class="card form-card">
+                <div class="card-head">
+                  <div>
+                    <h2>{t("subscriptionPage.defaultTitle")}</h2>
+                    <p class="muted small">{t("subscriptionPage.defaultHint")}</p>
+                  </div>
+                </div>
+                <div class="form-grid">
+                  <label class="field">
+                    <span>{t("subscriptionPage.defaultTemplate")}</span>
+                    <select
+                      value={defaultTemplate()}
+                      disabled={!canWrite()}
+                      onChange={(event) => setDefaultTemplate(event.currentTarget.value)}
+                    >
+                      <option value="" selected={defaultTemplate() === ""}>
+                        {t("subscriptionPage.builtin")}
+                      </option>
+                      <For each={current().templates}>
+                        {(template) => (
+                          <option
+                            value={template.template_id}
+                            selected={defaultTemplate() === template.template_id}
+                          >
+                            {template.name}
+                            {template.enabled ? "" : ` (${t("subscriptionPage.disabled")})`}
+                          </option>
+                        )}
+                      </For>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>{t("subscriptionPage.settings")}</span>
+                    <textarea
+                      rows={8}
+                      value={settingsText()}
+                      disabled={!canWrite()}
+                      placeholder={'{"title":"My VPN","subtitle":"Choose a package"}'}
+                      onInput={(event) => setSettingsText(event.currentTarget.value)}
+                    />
+                  </label>
+                </div>
+                <p class="muted small">{t("subscriptionPage.settingsHint")}</p>
+                <Show when={settingsError()}>
+                  <p class="inline-error">{settingsError()}</p>
+                </Show>
+                <Show when={canWrite()}>
+                  <div class="form-actions">
+                    <span />
+                    <button class="primary" disabled={saving()} onClick={() => void saveSettings()}>
+                      <Icon name="check" size={16} /> {t("subscriptionPage.saveSettings")}
+                    </button>
+                  </div>
+                </Show>
+              </section>
+
+              <section class="table-card">
+                <div class="card-head">
+                  <div>
+                    <h2>{t("subscriptionPage.templatesTitle")}</h2>
+                    <p class="muted small">{t("subscriptionPage.templatesHint")}</p>
+                  </div>
+                </div>
+                <Show
+                  when={current().templates.length > 0}
+                  fallback={<p class="muted small">{t("subscriptionPage.emptyTemplates")}</p>}
+                >
+                  <div class="table-scroll">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>{t("subscriptionPage.name")}</th>
+                          <th>{t("subscriptionPage.status")}</th>
+                          <th>{t("subscriptionPage.updatedAt")}</th>
+                          <th />
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <For each={current().templates}>
+                          {(template) => (
+                            <tr>
+                              <td>
+                                <strong>{template.name}</strong>
+                                <Show when={template.description}>
+                                  <div class="muted small">{template.description}</div>
+                                </Show>
+                              </td>
+                              <td>
+                                {template.enabled
+                                  ? t("subscriptionPage.enabled")
+                                  : t("subscriptionPage.disabled")}
+                                <Show when={current().default_template_id === template.template_id}>
+                                  <span class="muted small">
+                                    {" "}· {t("subscriptionPage.defaultBadge")}
+                                  </span>
+                                </Show>
+                              </td>
+                              <td>{dateTime(template.updated_at)}</td>
+                              <td class="row-actions">
+                                <Show when={canWrite()}>
+                                  <button class="secondary" onClick={() => openEdit(template)}>
+                                    <Icon name="edit" size={15} /> {t("common.edit")}
+                                  </button>
+                                </Show>
+                                <Show when={canWrite()}>
+                                  <button
+                                    class="icon-button danger"
+                                    aria-label={t("common.delete")}
+                                    onClick={() => setDeleteTarget(template)}
+                                  >
+                                    <Icon name="trash" size={16} />
+                                  </button>
+                                </Show>
+                              </td>
+                            </tr>
+                          )}
+                        </For>
+                      </tbody>
+                    </table>
+                  </div>
+                </Show>
+              </section>
+
+              <Show when={editorOpen() && canWrite()}>
+                <section class="card form-card">
+                  <div class="card-head">
+                    <div>
+                      <h2>
+                        {editingId()
+                          ? t("subscriptionPage.editTemplate")
+                          : t("subscriptionPage.newTemplate")}
+                      </h2>
+                      <p class="muted small">{t("subscriptionPage.templateContentHint")}</p>
+                    </div>
+                    <button class="icon-button" aria-label={t("common.close")} onClick={closeEditor}>
+                      <Icon name="x" size={18} />
+                    </button>
+                  </div>
+                  <div class="form-grid">
+                    <label class="field">
+                      <span>{t("subscriptionPage.name")}</span>
+                      <input
+                        type="text"
+                        value={name()}
+                        onInput={(event) => setName(event.currentTarget.value)}
+                      />
+                    </label>
+                    <label class="field">
+                      <span>{t("subscriptionPage.description")}</span>
+                      <input
+                        type="text"
+                        value={description()}
+                        onInput={(event) => setDescription(event.currentTarget.value)}
+                      />
+                    </label>
+                  </div>
+                  <label class="field">
+                    <span>{t("subscriptionPage.content")}</span>
+                    <textarea
+                      rows={18}
+                      class="template-editor"
+                      value={content()}
+                      onInput={(event) => setContent(event.currentTarget.value)}
+                    />
+                  </label>
+                  <label class="checkbox-row">
+                    <input
+                      type="checkbox"
+                      checked={enabled()}
+                      onChange={(event) => setEnabled(event.currentTarget.checked)}
+                    />
+                    <span>{t("subscriptionPage.enabled")}</span>
+                  </label>
+                  <Show when={editorError()}>
+                    <p class="inline-error">{editorError()}</p>
+                  </Show>
+                  <div class="form-actions">
+                    <button
+                      class="secondary"
+                      disabled={previewing()}
+                      onClick={() => void previewTemplate()}
+                    >
+                      <Icon name="eye" size={16} /> {t("subscriptionPage.preview")}
+                    </button>
+                    <div class="row-actions">
+                      <button class="secondary" onClick={closeEditor}>
+                        {t("common.cancel")}
+                      </button>
+                      <button class="primary" disabled={saving()} onClick={() => void saveTemplate()}>
+                        <Icon name="check" size={16} /> {t("common.save")}
+                      </button>
+                    </div>
+                  </div>
+                </section>
+              </Show>
+
+              <section class="card form-card">
+                <div class="card-head">
+                  <div>
+                    <h2>{t("subscriptionPage.overrideTitle")}</h2>
+                    <p class="muted small">{t("subscriptionPage.overrideHint")}</p>
+                  </div>
+                </div>
+                <div class="form-grid">
+                  <label class="field">
+                    <span>{t("subscriptionPage.userId")}</span>
+                    <input
+                      type="number"
+                      min="1"
+                      value={overrideUserId()}
+                      onInput={(event) => setOverrideUserId(event.currentTarget.value)}
+                    />
+                  </label>
+                  <div class="field field-boolean">
+                    <button
+                      class="secondary"
+                      disabled={overrideLoading()}
+                      onClick={() => void loadOverride()}
+                    >
+                      <Icon name="search" size={16} /> {t("subscriptionPage.load")}
+                    </button>
+                  </div>
+                </div>
+                <Show when={overrideError()}>
+                  <p class="inline-error">{overrideError()}</p>
+                </Show>
+                <Show when={override()}>
+                  {(current) => (
+                    <>
+                      <p class="muted small">
+                        {t("subscriptionPage.effective")}:{" "}
+                        {current().effective.template_name ?? t("subscriptionPage.builtin")}
+                      </p>
+                      <div class="form-grid">
+                        <label class="field">
+                          <span>{t("subscriptionPage.template")}</span>
+                          <select
+                            value={overrideTemplate()}
+                            disabled={!canWrite()}
+                            onChange={(event) =>
+                              setOverrideTemplate(event.currentTarget.value)
+                            }
+                          >
+                            <option value="" selected={overrideTemplate() === ""}>
+                              {t("subscriptionPage.inherit")}
+                            </option>
+                            <For each={data()?.templates ?? []}>
+                              {(template) => (
+                                <option
+                                  value={template.template_id}
+                                  selected={overrideTemplate() === template.template_id}
+                                >
+                                  {template.name}
+                                </option>
+                              )}
+                            </For>
+                          </select>
+                        </label>
+                        <label class="field">
+                          <span>{t("subscriptionPage.settings")}</span>
+                          <textarea
+                            rows={8}
+                            value={overrideSettings()}
+                            disabled={!canWrite()}
+                            onInput={(event) =>
+                              setOverrideSettings(event.currentTarget.value)
+                            }
+                          />
+                        </label>
+                      </div>
+                      <Show when={!current().override}>
+                        <p class="muted small">{t("subscriptionPage.noOverride")}</p>
+                      </Show>
+                      <Show when={canWrite()}>
+                        <div class="form-actions">
+                          <button
+                            class="danger"
+                            disabled={saving() || !current().override}
+                            onClick={() => setRemoveOverrideOpen(true)}
+                          >
+                            <Icon name="trash" size={16} />{" "}
+                            {t("subscriptionPage.removeOverride")}
+                          </button>
+                          <button
+                            class="primary"
+                            disabled={saving()}
+                            onClick={() => void saveOverride()}
+                          >
+                            <Icon name="check" size={16} />{" "}
+                            {t("subscriptionPage.saveOverride")}
+                          </button>
+                        </div>
+                      </Show>
+                    </>
+                  )}
+                </Show>
+              </section>
+            </>
+          )}
+        </Show>
+      }>
+        <Loading label={t("subscriptionPage.loading")} rows={5} />
+      </Show>
+
+      <Show when={deleteTarget()}>
+        {(template) => (
+          <ConfirmDialog
+            confirm={deleteConfirm()}
+            onConfirm={() => void deleteTemplate()}
+            onCancel={() => setDeleteTarget(null)}
+          />
+        )}
+      </Show>
+
+      <Show when={removeOverrideOpen()}>
+        <ConfirmDialog
+          confirm={removeConfirm()}
+          onConfirm={() => void removeOverride()}
+          onCancel={() => setRemoveOverrideOpen(false)}
+        />
+      </Show>
+
+      <Show when={previewHtml()}>
+        <div
+          class="modal-backdrop action-backdrop modal-depth-8"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) setPreviewHtml(null);
+          }}
+        >
+          <div class="modal detail-modal template-preview-modal" role="dialog" aria-modal="true">
+            <header class="modal-bar">
+              <span class="modal-bar-icon"><Icon name="eye" size={22} /></span>
+              <div class="modal-bar-copy">
+                <h2>{t("subscriptionPage.preview")}</h2>
+                <p>{t("subscriptionPage.previewHint")}</p>
+              </div>
+              <div class="modal-bar-actions">
+                <button
+                  class="icon-button"
+                  aria-label={t("common.close")}
+                  onClick={() => setPreviewHtml(null)}
+                >
+                  <Icon name="x" size={18} />
+                </button>
+              </div>
+            </header>
+            <div class="modal-body template-preview-body">
+              <iframe
+                title={t("subscriptionPage.preview")}
+                sandbox="allow-scripts allow-forms allow-popups allow-modals"
+                srcdoc={previewHtml() ?? ""}
+              />
+            </div>
+          </div>
+        </div>
+      </Show>
+    </div>
+  );
+}

@@ -416,8 +416,13 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
     return (await response.json()) as SubscriptionView;
   });
 
+  const setting = (key: string): string | null => {
+    const value = data()?.settings?.[key];
+    return typeof value === "string" && value.trim() ? value : null;
+  };
+
   createEffect(() => {
-    document.title = pt("page.title");
+    document.title = setting("title") ?? pt("page.title");
   });
 
   const [viewer, setViewer] = createSignal<Viewer | null>(null);
@@ -675,7 +680,7 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
           <span class="brand-mark">
             <BrandMark />
           </span>
-          <span class="brand-name">sheed</span>
+          <span class="brand-name">{setting("brand_name") ?? "sheed"}</span>
         </div>
         <PublicSettingsMenu />
       </header>
@@ -701,12 +706,18 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
       >
         {(view) => (
           <main class="sub-main">
+            <Show when={setting("custom_css")}>
+              <style>{setting("custom_css")}</style>
+            </Show>
             <section class="card sub-hero">
               <div>
-                <p class="sub-eyebrow">{pt("subscription")}</p>
+                <p class="sub-eyebrow">{setting("eyebrow") ?? pt("subscription")}</p>
                 <h1 class="sub-title">
                   {view().name ?? pt("subscriptionNumber", { id: view().subscription_id })}
                 </h1>
+                <Show when={setting("subtitle")}>
+                  <p class="muted">{setting("subtitle")}</p>
+                </Show>
                 <p class="muted small mono sub-url-text">
                   {window.location.origin}
                   {view().subscription_url}
