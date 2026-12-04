@@ -152,15 +152,15 @@ fn overview_specs() -> Vec<ActionSpec> {
         ActionSpec::new(
             "notifications.list",
             "List notifications",
-            "Read panel and user notifications for the current user.",
+            "Read panel-admin and subscription-user notifications.",
             "overview",
             Vec::new(),
             vec![
                 Field::new("scope", "Scope", FieldKind::Select)
                     .choices([
                         ("all", "All"),
-                        ("panel", "Panel"),
-                        ("subscription", "Users"),
+                        ("panel", "Panel admins"),
+                        ("subscription", "Subscription users"),
                     ])
                     .default_value("all"),
                 Field::new("kind", "Kind", FieldKind::String),
@@ -212,7 +212,7 @@ fn overview_specs() -> Vec<ActionSpec> {
         ActionSpec::new(
             "notifications.read_all",
             "Mark all read",
-            "Mark every panel notification as read for the current user.",
+            "Mark every panel-admin notification as read.",
             "overview",
             Vec::new(),
             Vec::new(),
@@ -237,14 +237,14 @@ fn overview_specs() -> Vec<ActionSpec> {
         ActionSpec::new(
             "notifications.hook.create",
             "Create notification hook",
-            "Add an outbound webhook for panel or user notifications.",
+            "Add an outbound webhook for panel-admin or subscription-user notifications.",
             "overview",
             vec!["system.write".into()],
             vec![
                 Field::new("scope", "Scope", FieldKind::Select)
                     .choices([
-                        ("panel", "Panel"),
-                        ("subscription", "Users"),
+                        ("panel", "Panel admins"),
+                        ("subscription", "Subscription users"),
                         ("all", "All"),
                     ])
                     .default_value("all"),
@@ -270,12 +270,15 @@ fn overview_specs() -> Vec<ActionSpec> {
         ActionSpec::new(
             "notifications.send",
             "Send notification",
-            "Create a notification for panel users or one user.",
+            "Create a notification for all panel admins or one subscription user.",
             "overview",
             vec!["system.write".into()],
             vec![
                 Field::new("scope", "Scope", FieldKind::Select)
-                    .choices([("panel", "Panel"), ("subscription", "User")])
+                    .choices([
+                        ("panel", "Panel admins"),
+                        ("subscription", "Subscription user"),
+                    ])
                     .default_value("panel"),
                 Field::new("subscription_id", "User ID", FieldKind::Integer).advanced(),
                 Field::new("kind", "Kind", FieldKind::String).default_value("custom"),
@@ -1798,15 +1801,15 @@ pub fn permission_scopes() -> Vec<PermissionScope> {
             group: "Account",
         },
         PermissionScope {
-            id: "panel.users.read",
-            label: "Read panel accounts",
-            description: "Read panel accounts and their API-token metadata.",
+            id: "panel.admins.read",
+            label: "Read panel admins",
+            description: "Read panel admin accounts and their API-token metadata.",
             group: "Panel",
         },
         PermissionScope {
-            id: "panel.users.write",
-            label: "Manage panel accounts",
-            description: "Create, scope, disable, reset, and delete panel accounts and their tokens.",
+            id: "panel.admins.write",
+            label: "Manage panel admins",
+            description: "Create, scope, disable, reset, and delete panel admin accounts and their tokens.",
             group: "Panel",
         },
     ]
@@ -1930,7 +1933,7 @@ pub fn manifest(principal: &Principal, now: u64) -> Manifest {
         },
         NavItem {
             id: "panel".into(),
-            label: "Panel".into(),
+            label: "Admins".into(),
             icon: "settings".into(),
             order: 90,
             actions: Vec::new(),
@@ -2065,11 +2068,11 @@ pub async fn execute(
         "account.password.change" => change_password(state, principal, input, now).await,
         "account.settings.get" => account_settings(state, principal).await,
         "account.tokens.revoke" => revoke_tokens(state, principal, input).await,
-        "panel.users.list" => panel::list_users(state, principal).await,
-        "panel.users.create" => panel::create_user(state, principal, input, now).await,
-        "panel.users.update" => panel::update_user(state, principal, input).await,
-        "panel.users.password.reset" => panel::reset_password(state, principal, input, now).await,
-        "panel.users.delete" => panel::delete_user(state, principal, input).await,
+        "panel.admins.list" => panel::list_admins(state, principal).await,
+        "panel.admins.create" => panel::create_admin(state, principal, input, now).await,
+        "panel.admins.update" => panel::update_admin(state, principal, input).await,
+        "panel.admins.password.reset" => panel::reset_password(state, principal, input, now).await,
+        "panel.admins.delete" => panel::delete_admin(state, principal, input).await,
         "panel.tokens.list" => panel::list_tokens(state, principal, input).await,
         "panel.tokens.revoke" => panel::revoke_tokens(state, principal, input).await,
         _ => Err(ActionError::not_found(format!(

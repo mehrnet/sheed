@@ -20,7 +20,7 @@ out-of-band configuration that an outside party manages — every change goes
 through a panel action, which validates it against current access.
 
 Actions are **attributed**, not owned. The journal records the authenticated
-principal (owner or scoped member), client IP, user agent, request id, and outcome
+principal (owner or scoped admin), client IP, user agent, request id, and outcome
 for every action, so an audit can answer "who did this" without implying that
 the actor owns the record. The same rule applies to generated material: the
 panel issues it, and the journal records which action caused the issuance.
@@ -309,13 +309,13 @@ Infrastructure identifiers (`node_id`) are machine-appointed ULIDs: 26-character
 | `account.settings.get` | — | — | Signed-in account password-change time, MFA state, and token metadata. Safe. |
 | `account.password.change` | — | `current_password`, `new_password` | Changes the signed-in account password. |
 | `account.tokens.revoke` | `auth.write` | `token_ids` (JSON array) | Revokes tokens owned by the signed-in account. |
-| `panel.users.list` | `panel.users.read` | — | List panel accounts and their exact scopes. Safe. |
-| `panel.users.create` | `panel.users.read`, `panel.users.write` | `username`, `password`, `permissions` (JSON array of scopes) | Creates a scoped member account. The grantor can only assign scopes it holds. |
-| `panel.users.update` | `panel.users.read`, `panel.users.write` | `user_id`, optional `permissions` (JSON array), optional `disabled` | Replaces scopes or disables a member. The owner and more-privileged accounts are protected. |
-| `panel.users.password.reset` | `panel.users.read`, `panel.users.write` | `user_id`, `new_password` | Resets a member password and revokes every token for the account. |
-| `panel.users.delete` | `panel.users.read`, `panel.users.write` | `user_id` | Deletes a member account and its tokens. The owner is protected. |
-| `panel.tokens.list` | `panel.users.read` | `user_id` | Lists API-token metadata for one panel account. Safe. |
-| `panel.tokens.revoke` | `panel.users.read`, `panel.users.write` | `user_id`, `token_ids` (JSON array) | Revokes selected tokens for one panel account. |
+| `panel.admins.list` | `panel.admins.read` | — | List panel admins and their exact scopes. Safe. |
+| `panel.admins.create` | `panel.admins.read`, `panel.admins.write` | `username`, `password`, `permissions` (JSON array of scopes) | Creates a scoped admin. The grantor can only assign scopes it holds. |
+| `panel.admins.update` | `panel.admins.read`, `panel.admins.write` | `admin_id`, optional `permissions` (JSON array), optional `disabled` | Replaces scopes or disables an admin. The owner and more-privileged admins are protected. |
+| `panel.admins.password.reset` | `panel.admins.read`, `panel.admins.write` | `admin_id`, `new_password` | Resets an admin password and revokes every token for the account. |
+| `panel.admins.delete` | `panel.admins.read`, `panel.admins.write` | `admin_id` | Deletes an admin account and its tokens. The owner is protected. |
+| `panel.tokens.list` | `panel.admins.read` | `admin_id` | Lists API-token metadata for one panel admin. Safe. |
+| `panel.tokens.revoke` | `panel.admins.read`, `panel.admins.write` | `admin_id`, `token_ids` (JSON array) | Revokes selected tokens for one panel admin. |
 
 ### 4.2 Example
 
@@ -512,15 +512,18 @@ same key returns the cached result. Reusing a key for a different action returns
 
 ---
 
-## 5. Owner and permission scopes
+## 5. Owner and admin permission scopes
 
-There are no fixed admin/viewer roles. `panel_users.role` is either `owner` or
-`member`; every member has an explicit `permissions` JSON array of scopes.
+Panel accounts are either the single `owner` or `admin` accounts. Admins are
+panel logins with an explicit `permissions` JSON array of scopes; there are no
+fixed permission bundles. Subscription users are a separate concept: they are
+customer accounts managed through the `subscriptions.*` scopes and cannot sign
+in to the panel.
 
 | Scope | Allows |
 |---|---|
-| `subscriptions.read` | Read users, packages, quotas, assignments, and access |
-| `subscriptions.write` | Manage users, balances, quotas, packages, and user templates |
+| `subscriptions.read` | Read subscription users, packages, quotas, assignments, and access |
+| `subscriptions.write` | Manage subscription users, balances, quotas, packages, and user templates |
 | `vouchers.write` | Redeem vouchers |
 | `nodes.read` | Read nodes, inbounds, outbounds, assignments, and routing |
 | `nodes.write` | Manage nodes, inbounds, outbounds, assignments, and routing |
@@ -528,19 +531,19 @@ There are no fixed admin/viewer roles. `panel_users.role` is either `owner` or
 | `system.write` | Journal checkpoints/pruning, notifications, alerts, and node drain |
 | `backups.write` | Run database backups without other system mutations |
 | `audit.read` | Read the journal, archives, checkpoints, alerts, and notification history |
-| `auth.write` | Manage the signed-in account's API tokens and MFA |
-| `panel.users.read` | Read panel accounts and token metadata |
-| `panel.users.write` | Create, scope, disable, reset, and delete panel accounts and tokens |
+| `auth.write` | Manage the signed-in admin's API tokens and MFA |
+| `panel.admins.read` | Read panel admins and token metadata |
+| `panel.admins.write` | Create, scope, disable, reset, and delete panel admins and their tokens |
 
 An action is visible and executable only when the principal holds **all** of its
 listed permissions. The manifest filters actions and empty navigation groups.
 
 The owner has `*`, is unique, and cannot be disabled, deleted, or password-reset
-through panel actions. A member holding both `panel.users.read` and
-`panel.users.write` can manage other members, but only while granting scopes it
-already holds and only for accounts whose scopes are a subset of its own. This
-prevents privilege escalation. Scoped members are created and updated with
-`panel.users.create` and `panel.users.update`; there is no role selector.
+through panel actions. An admin holding both `panel.admins.read` and
+`panel.admins.write` can create and manage other admins, but only while granting
+scopes it already holds and only for accounts whose scopes are a subset of its
+own. This prevents privilege escalation. Admins are created and updated with
+`panel.admins.create` and `panel.admins.update`; there is no role selector.
 
 ---
 
@@ -708,9 +711,9 @@ never appear in a URL.
 - **The routing graph is the current assignment topology.** Kernel firewall
   rules, multi-hop relays, and packet-level counters are not modeled yet; the
   `FlowGraph` component is ready to render them when nodes report that data.
-- **Panel account management is scope-gated.** Members with `panel.users.*`
-  can manage less-privileged members; only the owner can grant arbitrary scopes
-  and there is still one owner account per instance.
+- **Panel admin management is scope-gated.** Admins with `panel.admins.*` can
+  manage less-privileged admins; only the owner can grant arbitrary scopes and
+  there is still one owner account per instance.
 - **No CSRF concern for the web shell** because it uses bearer tokens from
   `localStorage`, not cookies. Put the public edge behind HTTPS and do not
   expose the loopback listener.

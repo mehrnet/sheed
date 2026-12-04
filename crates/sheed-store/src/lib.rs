@@ -32,7 +32,7 @@ mod panel;
 mod tokens;
 mod totp;
 pub use metrics::MetricRollupRow;
-pub use panel::PanelUserSummary;
+pub use panel::PanelAdminSummary;
 pub use totp::TotpState;
 
 pub const SUBSCRIPTION_CHANNEL: &str = "sheed_subscription";
@@ -4182,7 +4182,7 @@ impl PgStore {
         Ok(None)
     }
 
-    pub async fn panel_user_ids(&self) -> Result<Vec<u64>, StoreError> {
+    pub async fn panel_admin_ids(&self) -> Result<Vec<u64>, StoreError> {
         let rows: Vec<i64> =
             sqlx::query_scalar("SELECT id FROM panel_users WHERE disabled = FALSE ORDER BY id")
                 .fetch_all(&self.pool)

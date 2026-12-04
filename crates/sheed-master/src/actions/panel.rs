@@ -1,14 +1,14 @@
-//! Panel-account management actions. Access is controlled by permission scopes.
+//! Panel-admin management actions. Access is controlled by permission scopes.
 
 use serde_json::{Map, Value, json};
 use sheed_api::{ActionSpec, Choice, Confirm, DangerLevel, Field, FieldKind, Principal};
 
 use super::{ActionError, ApiState, get_str, get_u64, store_error};
-use sheed_store::PanelUserSummary;
+use sheed_store::PanelAdminSummary;
 
 fn permission_field(name: &str, required: bool) -> Field {
     let mut field = Field::new(name, "Permission scopes", FieldKind::MultiSelect)
-        .description("Select the exact panel actions this account may use.");
+        .description("Select the exact panel actions this admin may use.");
     field.required = required;
     field.choices = crate::actions::permission_scopes()
         .into_iter()
@@ -23,22 +23,22 @@ fn permission_field(name: &str, required: bool) -> Field {
 pub(super) fn specs() -> Vec<ActionSpec> {
     vec![
         ActionSpec::new(
-            "panel.users.list",
-            "List panel users",
-            "List panel accounts and their exact permission scopes.",
+            "panel.admins.list",
+            "List panel admins",
+            "List panel admin accounts and their exact permission scopes.",
             "panel",
-            vec!["panel.users.read".into()],
+            vec!["panel.admins.read".into()],
             vec![],
         )
         .safe()
         .audit_read()
-        .result("Panel accounts."),
+        .result("Panel admins."),
         ActionSpec::new(
-            "panel.users.create",
-            "Create panel user",
-            "Create a scoped panel account that can sign in with a password.",
+            "panel.admins.create",
+            "Create panel admin",
+            "Create a scoped admin account that can sign in with a password.",
             "panel",
-            vec!["panel.users.read".into(), "panel.users.write".into()],
+            vec!["panel.admins.read".into(), "panel.admins.write".into()],
             vec![
                 Field::new("username", "Username", FieldKind::String).required(),
                 Field::new("password", "Password", FieldKind::Secret).required(),
@@ -48,20 +48,20 @@ pub(super) fn specs() -> Vec<ActionSpec> {
         .danger(DangerLevel::Warning)
         .confirm(
             Confirm::new(
-                "Create this panel account?",
-                "The account receives only the selected permission scopes.",
+                "Create this panel admin?",
+                "The admin receives only the selected permission scopes.",
             )
-            .confirm_label("Create account"),
+            .confirm_label("Create admin"),
         )
-        .result("The new panel account and its scopes."),
+        .result("The new panel admin and its scopes."),
         ActionSpec::new(
-            "panel.users.update",
-            "Update panel user",
-            "Replace an account's permission scopes or disable the account. The owner is protected.",
+            "panel.admins.update",
+            "Update panel admin",
+            "Replace an admin's permission scopes or disable the account. The owner is protected.",
             "panel",
-            vec!["panel.users.read".into(), "panel.users.write".into()],
+            vec!["panel.admins.read".into(), "panel.admins.write".into()],
             vec![
-                Field::new("user_id", "User ID", FieldKind::Integer)
+                Field::new("admin_id", "Admin ID", FieldKind::Integer)
                     .required()
                     .min(1),
                 permission_field("permissions", false),
@@ -69,15 +69,15 @@ pub(super) fn specs() -> Vec<ActionSpec> {
             ],
         )
         .danger(DangerLevel::Warning)
-        .result("The updated panel account."),
+        .result("The updated panel admin."),
         ActionSpec::new(
-            "panel.users.password.reset",
-            "Reset panel password",
-            "Set a new password for a scoped account and revoke every existing token for it.",
+            "panel.admins.password.reset",
+            "Reset panel admin password",
+            "Set a new password for a scoped admin and revoke every existing token for it.",
             "panel",
-            vec!["panel.users.read".into(), "panel.users.write".into()],
+            vec!["panel.admins.read".into(), "panel.admins.write".into()],
             vec![
-                Field::new("user_id", "User ID", FieldKind::Integer)
+                Field::new("admin_id", "Admin ID", FieldKind::Integer)
                     .required()
                     .min(1),
                 Field::new("new_password", "New password", FieldKind::Secret).required(),
@@ -87,19 +87,19 @@ pub(super) fn specs() -> Vec<ActionSpec> {
         .confirm(
             Confirm::new(
                 "Reset this password?",
-                "All API tokens and login sessions for the account are revoked immediately.",
+                "All API tokens and login sessions for the admin are revoked immediately.",
             )
             .confirm_label("Reset password"),
         )
         .result("Password reset and tokens revoked."),
         ActionSpec::new(
-            "panel.users.delete",
-            "Delete panel user",
-            "Delete a scoped account and all of its tokens. The owner is protected.",
+            "panel.admins.delete",
+            "Delete panel admin",
+            "Delete a scoped admin account and all of its tokens. The owner is protected.",
             "panel",
-            vec!["panel.users.read".into(), "panel.users.write".into()],
+            vec!["panel.admins.read".into(), "panel.admins.write".into()],
             vec![
-                Field::new("user_id", "User ID", FieldKind::Integer)
+                Field::new("admin_id", "Admin ID", FieldKind::Integer)
                     .required()
                     .min(1),
             ],
@@ -107,21 +107,21 @@ pub(super) fn specs() -> Vec<ActionSpec> {
         .danger(DangerLevel::Danger)
         .confirm(
             Confirm::new(
-                "Delete this panel account?",
-                "The account and all of its API tokens are removed. This cannot be undone.",
+                "Delete this panel admin?",
+                "The admin and all of its API tokens are removed. This cannot be undone.",
             )
-            .confirm_label("Delete account")
+            .confirm_label("Delete admin")
             .danger(DangerLevel::Danger),
         )
-        .result("Account deleted."),
+        .result("Admin deleted."),
         ActionSpec::new(
             "panel.tokens.list",
             "List panel tokens",
-            "List API tokens for one panel account, without the raw bearer values.",
+            "List API tokens for one panel admin, without the raw bearer values.",
             "panel",
-            vec!["panel.users.read".into()],
+            vec!["panel.admins.read".into()],
             vec![
-                Field::new("user_id", "User ID", FieldKind::Integer)
+                Field::new("admin_id", "Admin ID", FieldKind::Integer)
                     .required()
                     .min(1),
             ],
@@ -132,11 +132,11 @@ pub(super) fn specs() -> Vec<ActionSpec> {
         ActionSpec::new(
             "panel.tokens.revoke",
             "Revoke panel tokens",
-            "Revoke selected API tokens belonging to one panel account.",
+            "Revoke selected API tokens belonging to one panel admin.",
             "panel",
-            vec!["panel.users.read".into(), "panel.users.write".into()],
+            vec!["panel.admins.read".into(), "panel.admins.write".into()],
             vec![
-                Field::new("user_id", "User ID", FieldKind::Integer)
+                Field::new("admin_id", "Admin ID", FieldKind::Integer)
                     .required()
                     .min(1),
                 Field::new("token_ids", "Token IDs (JSON)", FieldKind::Json)
@@ -156,16 +156,16 @@ pub(super) fn specs() -> Vec<ActionSpec> {
     ]
 }
 
-fn user_json(user: &PanelUserSummary) -> Value {
+fn admin_json(admin: &PanelAdminSummary) -> Value {
     json!({
-        "user_id": user.user_id,
-        "username": user.username,
-        "role": user.role,
-        "disabled": user.disabled,
-        "permissions": user.permissions,
-        "created_at": user.created_at,
-        "password_changed_at": user.password_changed_at,
-        "mfa_enabled": user.mfa_enabled,
+        "admin_id": admin.admin_id,
+        "username": admin.username,
+        "role": admin.role,
+        "disabled": admin.disabled,
+        "permissions": admin.permissions,
+        "created_at": admin.created_at,
+        "password_changed_at": admin.password_changed_at,
+        "mfa_enabled": admin.mfa_enabled,
     })
 }
 
@@ -173,7 +173,7 @@ fn panel_error(error: sheed_store::StoreError) -> ActionError {
     match error {
         sheed_store::StoreError::Conflict(message) => ActionError::conflict(message),
         sheed_store::StoreError::NoSuchAccount(id) => {
-            ActionError::not_found(format!("panel user {id} does not exist"))
+            ActionError::not_found(format!("panel admin {id} does not exist"))
         }
         sheed_store::StoreError::Auth(message) => ActionError::bad_request(message),
         other => store_error(other),
@@ -230,49 +230,49 @@ fn ensure_grantable(principal: &Principal, permissions: &[String]) -> Result<(),
     Ok(())
 }
 
-fn manageable(principal: &Principal, user: &PanelUserSummary) -> bool {
-    if user.role == "owner" {
+fn manageable(principal: &Principal, admin: &PanelAdminSummary) -> bool {
+    if admin.role != "admin" {
         return false;
     }
     principal.is_owner()
-        || user
+        || admin
             .permissions
             .iter()
             .all(|permission| principal.can(permission))
 }
 
-async fn target_user(
+async fn target_admin(
     state: &ApiState,
     principal: &Principal,
-    user_id: u64,
-) -> Result<PanelUserSummary, ActionError> {
-    let user = state
+    admin_id: u64,
+) -> Result<PanelAdminSummary, ActionError> {
+    let admin = state
         .store
-        .panel_user(user_id)
+        .panel_admin(admin_id)
         .await
         .map_err(panel_error)?
-        .ok_or_else(|| ActionError::not_found("panel user not found"))?;
-    if !manageable(principal, &user) {
-        return Err(ActionError::not_found("panel user not found or protected"));
+        .ok_or_else(|| ActionError::not_found("panel admin not found"))?;
+    if !manageable(principal, &admin) {
+        return Err(ActionError::not_found("panel admin not found or protected"));
     }
-    Ok(user)
+    Ok(admin)
 }
 
-pub(super) async fn list_users(
+pub(super) async fn list_admins(
     state: &ApiState,
     principal: &Principal,
 ) -> Result<Value, ActionError> {
-    let users = state.store.list_panel_users().await.map_err(panel_error)?;
+    let admins = state.store.list_panel_admins().await.map_err(panel_error)?;
     Ok(json!({
-        "users": users
+        "admins": admins
             .iter()
-            .filter(|user| principal.is_owner() || manageable(principal, user))
-            .map(user_json)
+            .filter(|admin| principal.is_owner() || manageable(principal, admin))
+            .map(admin_json)
             .collect::<Vec<_>>()
     }))
 }
 
-pub(super) async fn create_user(
+pub(super) async fn create_admin(
     state: &ApiState,
     principal: &Principal,
     input: &Map<String, Value>,
@@ -292,21 +292,21 @@ pub(super) async fn create_user(
     }
     let permissions = parse_permissions(input, true)?.unwrap_or_default();
     ensure_grantable(principal, &permissions)?;
-    let user = state
+    let admin = state
         .store
-        .create_panel_user(username, password, &permissions, now)
+        .create_panel_admin(username, password, &permissions, now)
         .await
         .map_err(panel_error)?;
-    Ok(json!({ "user": user_json(&user) }))
+    Ok(json!({ "admin": admin_json(&admin) }))
 }
 
-pub(super) async fn update_user(
+pub(super) async fn update_admin(
     state: &ApiState,
     principal: &Principal,
     input: &Map<String, Value>,
 ) -> Result<Value, ActionError> {
-    let user_id = get_u64(input, "user_id")?;
-    target_user(state, principal, user_id).await?;
+    let admin_id = get_u64(input, "admin_id")?;
+    target_admin(state, principal, admin_id).await?;
     let permissions = parse_permissions(input, false)?;
     let disabled = input.get("disabled").and_then(Value::as_bool);
     if permissions.is_none() && disabled.is_none() {
@@ -317,13 +317,13 @@ pub(super) async fn update_user(
     if let Some(permissions) = &permissions {
         ensure_grantable(principal, permissions)?;
     }
-    let user = state
+    let admin = state
         .store
-        .update_panel_user(user_id, permissions.as_deref(), disabled)
+        .update_panel_admin(admin_id, permissions.as_deref(), disabled)
         .await
         .map_err(panel_error)?
-        .ok_or_else(|| ActionError::not_found("panel user not found or protected"))?;
-    Ok(json!({ "user": user_json(&user) }))
+        .ok_or_else(|| ActionError::not_found("panel admin not found or protected"))?;
+    Ok(json!({ "admin": admin_json(&admin) }))
 }
 
 pub(super) async fn reset_password(
@@ -332,8 +332,8 @@ pub(super) async fn reset_password(
     input: &Map<String, Value>,
     now: u64,
 ) -> Result<Value, ActionError> {
-    let user_id = get_u64(input, "user_id")?;
-    target_user(state, principal, user_id).await?;
+    let admin_id = get_u64(input, "admin_id")?;
+    target_admin(state, principal, admin_id).await?;
     let password = get_str(input, "new_password")?;
     if !(8..=256).contains(&password.len()) {
         return Err(ActionError::bad_request(
@@ -342,36 +342,36 @@ pub(super) async fn reset_password(
     }
     if !state
         .store
-        .reset_panel_user_password(user_id, password, now)
+        .reset_panel_admin_password(admin_id, password, now)
         .await
         .map_err(panel_error)?
     {
-        return Err(ActionError::not_found("panel user not found or protected"));
+        return Err(ActionError::not_found("panel admin not found or protected"));
     }
-    Ok(json!({ "user_id": user_id, "password_reset": true, "tokens_revoked": true }))
+    Ok(json!({ "admin_id": admin_id, "password_reset": true, "tokens_revoked": true }))
 }
 
-pub(super) async fn delete_user(
+pub(super) async fn delete_admin(
     state: &ApiState,
     principal: &Principal,
     input: &Map<String, Value>,
 ) -> Result<Value, ActionError> {
-    let user_id = get_u64(input, "user_id")?;
-    if user_id == principal.user_id {
+    let admin_id = get_u64(input, "admin_id")?;
+    if admin_id == principal.user_id {
         return Err(ActionError::bad_request(
-            "you cannot delete your own panel account",
+            "you cannot delete your own panel admin account",
         ));
     }
-    target_user(state, principal, user_id).await?;
+    target_admin(state, principal, admin_id).await?;
     if !state
         .store
-        .delete_panel_user(user_id)
+        .delete_panel_admin(admin_id)
         .await
         .map_err(panel_error)?
     {
-        return Err(ActionError::not_found("panel user not found or protected"));
+        return Err(ActionError::not_found("panel admin not found or protected"));
     }
-    Ok(json!({ "user_id": user_id, "deleted": true }))
+    Ok(json!({ "admin_id": admin_id, "deleted": true }))
 }
 
 pub(super) async fn list_tokens(
@@ -379,15 +379,15 @@ pub(super) async fn list_tokens(
     principal: &Principal,
     input: &Map<String, Value>,
 ) -> Result<Value, ActionError> {
-    let user_id = get_u64(input, "user_id")?;
-    target_user(state, principal, user_id).await?;
+    let admin_id = get_u64(input, "admin_id")?;
+    target_admin(state, principal, admin_id).await?;
     let tokens = state
         .store
-        .list_api_tokens(user_id)
+        .list_api_tokens(admin_id)
         .await
         .map_err(panel_error)?;
     Ok(json!({
-        "user_id": user_id,
+        "admin_id": admin_id,
         "tokens": tokens.iter().map(|token| json!({
             "token_id": token.id,
             "name": token.name,
@@ -404,13 +404,13 @@ pub(super) async fn revoke_tokens(
     principal: &Principal,
     input: &Map<String, Value>,
 ) -> Result<Value, ActionError> {
-    let user_id = get_u64(input, "user_id")?;
-    target_user(state, principal, user_id).await?;
+    let admin_id = get_u64(input, "admin_id")?;
+    target_admin(state, principal, admin_id).await?;
     let ids = super::token_ids(input)?;
     let revoked = state
         .store
-        .revoke_api_tokens(user_id, &ids)
+        .revoke_api_tokens(admin_id, &ids)
         .await
         .map_err(panel_error)?;
-    Ok(json!({ "user_id": user_id, "revoked": revoked, "token_ids": ids }))
+    Ok(json!({ "admin_id": admin_id, "revoked": revoked, "token_ids": ids }))
 }

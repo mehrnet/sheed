@@ -160,8 +160,8 @@ target/debug/sheed --api-url https://panel.example.com \
 ```
 
 Open `http://127.0.0.1:54330/` for the manifest-driven web shell. See
-[`docs/api.md`](docs/api.md) for the manifest schema, every action, role
-permissions, error shape, and known gaps (notably: no idempotency keys yet).
+[`docs/api.md`](docs/api.md) for the manifest schema, every action, permission
+scopes, error shape, and known gaps (notably: no idempotency keys yet).
 See [`docs/instances.md`](docs/instances.md) for the full configuration and
 multi-instance deployment model.
 

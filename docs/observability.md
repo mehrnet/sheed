@@ -77,7 +77,7 @@ storage.
 ## Notifications
 
 Alerts are notifications. Every alert firing fans out one notification per
-enabled panel user, and each user has independent read/ack state in
+enabled panel admin, and each admin has independent read/ack state in
 `notification_recipients`. A new condition fires immediately; while it stays
 active the rule reminds at most once per reminder window. Acknowledging an
 alert notification also acknowledges the shared alert rule, so reminders stop
