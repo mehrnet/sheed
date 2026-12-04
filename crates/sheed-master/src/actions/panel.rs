@@ -114,45 +114,6 @@ pub(super) fn specs() -> Vec<ActionSpec> {
             .danger(DangerLevel::Danger),
         )
         .result("Admin deleted."),
-        ActionSpec::new(
-            "panel.tokens.list",
-            "List panel tokens",
-            "List API tokens for one panel admin, without the raw bearer values.",
-            "panel",
-            vec!["panel.admins.read".into()],
-            vec![
-                Field::new("admin_id", "Admin ID", FieldKind::Integer)
-                    .required()
-                    .min(1),
-            ],
-        )
-        .safe()
-        .audit_read()
-        .result("Token metadata."),
-        ActionSpec::new(
-            "panel.tokens.revoke",
-            "Revoke panel tokens",
-            "Revoke selected API tokens belonging to one panel admin.",
-            "panel",
-            vec!["panel.admins.read".into(), "panel.admins.write".into()],
-            vec![
-                Field::new("admin_id", "Admin ID", FieldKind::Integer)
-                    .required()
-                    .min(1),
-                Field::new("token_ids", "Token IDs (JSON)", FieldKind::Json)
-                    .required()
-                    .description("JSON array of API token ids."),
-            ],
-        )
-        .danger(DangerLevel::Warning)
-        .confirm(
-            Confirm::new(
-                "Revoke these tokens?",
-                "Every selected bearer token stops authenticating immediately.",
-            )
-            .confirm_label("Revoke tokens"),
-        )
-        .result("Number of revoked tokens."),
     ]
 }
 
@@ -372,45 +333,4 @@ pub(super) async fn delete_admin(
         return Err(ActionError::not_found("panel admin not found or protected"));
     }
     Ok(json!({ "admin_id": admin_id, "deleted": true }))
-}
-
-pub(super) async fn list_tokens(
-    state: &ApiState,
-    principal: &Principal,
-    input: &Map<String, Value>,
-) -> Result<Value, ActionError> {
-    let admin_id = get_u64(input, "admin_id")?;
-    target_admin(state, principal, admin_id).await?;
-    let tokens = state
-        .store
-        .list_api_tokens(admin_id)
-        .await
-        .map_err(panel_error)?;
-    Ok(json!({
-        "admin_id": admin_id,
-        "tokens": tokens.iter().map(|token| json!({
-            "token_id": token.id,
-            "name": token.name,
-            "created_at": token.created_at,
-            "last_used_at": token.last_used_at,
-            "expires_at": token.expires_at,
-            "revoked": token.revoked,
-        })).collect::<Vec<_>>()
-    }))
-}
-
-pub(super) async fn revoke_tokens(
-    state: &ApiState,
-    principal: &Principal,
-    input: &Map<String, Value>,
-) -> Result<Value, ActionError> {
-    let admin_id = get_u64(input, "admin_id")?;
-    target_admin(state, principal, admin_id).await?;
-    let ids = super::token_ids(input)?;
-    let revoked = state
-        .store
-        .revoke_api_tokens(admin_id, &ids)
-        .await
-        .map_err(panel_error)?;
-    Ok(json!({ "admin_id": admin_id, "revoked": revoked, "token_ids": ids }))
 }

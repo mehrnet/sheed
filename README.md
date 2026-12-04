@@ -139,6 +139,9 @@ Code-size and duplication rules are documented in
 manifest is the single source of truth: the CLI and browser UI render the
 actions, fields, choices, permissions, and confirmation dialogs that the API
 returns. The same binary can control a local instance or any remote instance.
+API keys are managed with the `api_keys.*` actions; each key belongs to one
+admin and either inherits that admin's permissions or uses a restricted scope
+set. Key management itself is gated by separate read/create/update/delete scopes.
 
 ```bash
 cargo build -p sheed

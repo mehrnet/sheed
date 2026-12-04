@@ -216,7 +216,11 @@ th {{ color:var(--muted); font-weight:650; font-size:.72rem; text-transform:uppe
 <tr><td><code>system.write</code></td><td>System</td><td>Journal checkpoints and pruning, notification hooks and delivery, alerts, and node drain.</td></tr>
 <tr><td><code>backups.write</code></td><td>System</td><td>Run database backups without granting other system mutations.</td></tr>
 <tr><td><code>audit.read</code></td><td>Audit</td><td>Read the journal, archives, checkpoints, alerts, and notification history.</td></tr>
-<tr><td><code>auth.write</code></td><td>Account</td><td>Create and revoke the signed-in account's API tokens and manage MFA.</td></tr>
+<tr><td><code>auth.write</code></td><td>Account</td><td>Manage the signed-in admin's MFA.</td></tr>
+<tr><td><code>api_keys.read</code></td><td>Account</td><td>Read API-key metadata for your own account; the owner may read any admin's keys.</td></tr>
+<tr><td><code>api_keys.create</code></td><td>Account</td><td>Create API keys for your own account; the owner may create keys for any admin.</td></tr>
+<tr><td><code>api_keys.update</code></td><td>Account</td><td>Rename, re-scope, expire, or revoke API keys you are allowed to manage.</td></tr>
+<tr><td><code>api_keys.delete</code></td><td>Account</td><td>Permanently delete API keys you are allowed to manage.</td></tr>
 <tr><td><code>panel.admins.read</code></td><td>Panel</td><td>Read panel admin accounts and their API-token metadata.</td></tr>
 <tr><td><code>panel.admins.write</code></td><td>Panel</td><td>Create, scope, disable, reset, and delete panel admin accounts and their tokens.</td></tr>
 <tr><td><code>subscriptions.templates.read</code></td><td>Subscriptions</td><td>Read subscription page templates, settings, and per-user overrides.</td></tr>
@@ -432,6 +436,7 @@ fn category_title(category: &str) -> String {
         "panel" => "Panel admins and tokens",
         "subscriptions" => "Users, packages, and quotas",
         "subscription" => "Subscription page templates",
+        "api_keys" => "API keys",
         "vouchers" => "Vouchers",
         "user_templates" => "User templates",
         "fleet" => "Fleet",
@@ -519,7 +524,7 @@ mod tests {
         let html = render_html();
         assert!(html.contains("panel.admins.create"));
         assert!(html.contains("subscription.templates.create"));
-        assert!(html.contains("panel.tokens.revoke"));
+        assert!(html.contains("api_keys.create"));
         assert!(html.contains("Panel admins and tokens"));
         assert!(html.contains("POST /api/v1/actions/"));
         let json = render_json();

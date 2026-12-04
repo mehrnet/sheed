@@ -1,77 +1,73 @@
-//! API-token persistence and authentication.
+//! API-key persistence and authentication.
 
 use super::*;
 
 impl PgStore {
-    /// List the bearer tokens belonging to one panel account.
-    pub async fn list_api_tokens(&self, user_id: u64) -> Result<Vec<ApiTokenSummary>, StoreError> {
+    /// List API keys belonging to one panel account. Session tokens are hidden.
+    pub async fn list_api_keys(
+        &self,
+        user_id: u64,
+        include_revoked: bool,
+    ) -> Result<Vec<ApiKeySummary>, StoreError> {
         let rows = sqlx::query(
-            "SELECT id, name, created_at, last_used_at, expires_at, revoked
+            "SELECT id, user_id, name, description, permissions, created_at, updated_at,
+                    last_used_at, expires_at, revoked
              FROM api_tokens
-             WHERE user_id = $1 AND kind = 'api'
+             WHERE user_id = $1 AND kind = 'api' AND ($2 OR revoked = FALSE)
              ORDER BY revoked, created_at DESC, id DESC",
         )
         .bind(id_i64(user_id)?)
+        .bind(include_revoked)
         .fetch_all(&self.pool)
         .await?;
-        rows.iter()
-            .map(|row| {
-                let id: i64 = row.try_get("id")?;
-                let name: String = row.try_get("name")?;
-                let created_at: i64 = row.try_get("created_at")?;
-                let last_used_at: Option<i64> = row.try_get("last_used_at")?;
-                let expires_at: Option<i64> = row.try_get("expires_at")?;
-                let revoked: bool = row.try_get("revoked")?;
-                Ok(ApiTokenSummary {
-                    id: u64_from_i64(id)?,
-                    name,
-                    created_at: u64_from_i64(created_at)?,
-                    last_used_at: last_used_at.map(u64_from_i64).transpose()?,
-                    expires_at: expires_at.map(u64_from_i64).transpose()?,
-                    revoked,
-                })
-            })
-            .collect()
+        rows.iter().map(api_key_from_row).collect()
     }
 
-    /// Revoke a set of bearer tokens owned by one panel account.
-    pub async fn revoke_api_tokens(
-        &self,
-        user_id: u64,
-        token_ids: &[u64],
-    ) -> Result<u64, StoreError> {
-        let ids = token_ids
-            .iter()
-            .map(|id| id_i64(*id))
-            .collect::<Result<Vec<_>, _>>()?;
-        let result = sqlx::query(
-            "UPDATE api_tokens
-             SET revoked = TRUE
-             WHERE user_id = $1 AND id = ANY($2) AND revoked = FALSE AND kind = 'api'",
+    pub async fn api_key(&self, key_id: u64) -> Result<Option<ApiKeySummary>, StoreError> {
+        let row = sqlx::query(
+            "SELECT id, user_id, name, description, permissions, created_at, updated_at,
+                    last_used_at, expires_at, revoked
+             FROM api_tokens WHERE id = $1 AND kind = 'api'",
         )
-        .bind(id_i64(user_id)?)
-        .bind(&ids)
-        .execute(&self.pool)
+        .bind(id_i64(key_id)?)
+        .fetch_optional(&self.pool)
         .await?;
-        Ok(result.rows_affected())
+        row.as_ref().map(api_key_from_row).transpose()
     }
 
-    /// Create a bearer token. The raw value is returned once; only its hash is
-    /// stored. These tokens are shown in account settings and are separate
-    /// from browser login sessions.
-    pub async fn create_api_token(
+    /// Create an API key. `permissions = None` inherits the owning admin's
+    /// current permissions; `Some([])` creates a key with no action access.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_api_key(
         &self,
         user_id: u64,
         name: &str,
+        description: &str,
+        permissions: Option<&[String]>,
         now: u64,
         expires_at: Option<u64>,
-    ) -> Result<String, StoreError> {
-        self.insert_token(user_id, name, now, expires_at, "api")
-            .await
+    ) -> Result<(String, ApiKeySummary), StoreError> {
+        let (token, id) = self
+            .insert_token(
+                user_id,
+                name,
+                description,
+                now,
+                expires_at,
+                "api",
+                permissions,
+            )
+            .await?;
+        let key = self
+            .api_key(u64_from_i64(id)?)
+            .await?
+            .ok_or(StoreError::Corrupt("created API key disappeared"))?;
+        Ok((token, key))
     }
 
     /// Create a token for a browser login session. It authenticates exactly
-    /// like an API token, but is hidden from the API-token management UI.
+    /// like an API key, inherits the admin's permissions, and is hidden from
+    /// the API-key management UI.
     pub async fn create_panel_session(
         &self,
         user_id: u64,
@@ -79,36 +75,112 @@ impl PgStore {
         now: u64,
     ) -> Result<String, StoreError> {
         let expires_at = unix_now().saturating_add(30 * 24 * 3600);
-        self.insert_token(user_id, name, now, Some(expires_at), "session")
-            .await
+        let (token, _) = self
+            .insert_token(user_id, name, "", now, Some(expires_at), "session", None)
+            .await?;
+        Ok(token)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn insert_token(
         &self,
         user_id: u64,
         name: &str,
+        description: &str,
         now: u64,
         expires_at: Option<u64>,
         kind: &str,
-    ) -> Result<String, StoreError> {
+        permissions: Option<&[String]>,
+    ) -> Result<(String, i64), StoreError> {
         use rand::RngCore;
         let mut bytes = [0u8; 32];
         rand::rngs::OsRng.fill_bytes(&mut bytes);
         let token = hex::encode(bytes);
         let hash = sha256(token.as_bytes());
-        sqlx::query(
-            "INSERT INTO api_tokens (user_id, token_hash, name, kind, created_at, expires_at)
-             VALUES ($1, $2, $3, $4, $5, $6)",
+        let permissions = permissions
+            .map(serde_json::to_value)
+            .transpose()
+            .map_err(|_| StoreError::Corrupt("API-key permissions are not JSON"))?;
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO api_tokens
+                 (user_id, token_hash, name, description, kind, permissions, created_at,
+                  updated_at, expires_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $7, $8)
+             RETURNING id",
         )
         .bind(id_i64(user_id)?)
         .bind(&hash[..])
         .bind(name)
+        .bind(description)
         .bind(kind)
+        .bind(permissions)
         .bind(now_i64(now)?)
         .bind(expires_at.map(now_i64).transpose()?)
-        .execute(&self.pool)
+        .fetch_one(&self.pool)
         .await?;
-        Ok(token)
+        Ok((token, id))
+    }
+
+    /// Update an API key. `None` leaves a field unchanged; permissions and
+    /// expiry use a nested `Option` so callers can explicitly clear them.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn update_api_key(
+        &self,
+        key_id: u64,
+        name: Option<&str>,
+        description: Option<&str>,
+        permissions: Option<Option<&[String]>>,
+        expires_at: Option<Option<u64>>,
+        revoked: Option<bool>,
+        now: u64,
+    ) -> Result<Option<ApiKeySummary>, StoreError> {
+        let (set_permissions, permissions) = match permissions {
+            None => (false, None),
+            Some(None) => (true, None),
+            Some(Some(scopes)) => (
+                true,
+                Some(
+                    serde_json::to_value(scopes)
+                        .map_err(|_| StoreError::Corrupt("API-key permissions are not JSON"))?,
+                ),
+            ),
+        };
+        let (set_expiry, expires_at) = match expires_at {
+            None => (false, None),
+            Some(value) => (true, value.map(now_i64).transpose()?),
+        };
+        let row = sqlx::query(
+            "UPDATE api_tokens
+             SET name = COALESCE($2, name),
+                 description = COALESCE($3, description),
+                 permissions = CASE WHEN $4 THEN $5 ELSE permissions END,
+                 expires_at = CASE WHEN $6 THEN $7 ELSE expires_at END,
+                 revoked = COALESCE($8, revoked),
+                 updated_at = $9
+             WHERE id = $1 AND kind = 'api'
+             RETURNING id, user_id, name, description, permissions, created_at, updated_at,
+                       last_used_at, expires_at, revoked",
+        )
+        .bind(id_i64(key_id)?)
+        .bind(name)
+        .bind(description)
+        .bind(set_permissions)
+        .bind(permissions)
+        .bind(set_expiry)
+        .bind(expires_at)
+        .bind(revoked)
+        .bind(now_i64(now)?)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref().map(api_key_from_row).transpose()
+    }
+
+    pub async fn delete_api_key(&self, key_id: u64) -> Result<bool, StoreError> {
+        let result = sqlx::query("DELETE FROM api_tokens WHERE id = $1 AND kind = 'api'")
+            .bind(id_i64(key_id)?)
+            .execute(&self.pool)
+            .await?;
+        Ok(result.rows_affected() > 0)
     }
 
     pub async fn authenticate_api_token(
@@ -117,7 +189,8 @@ impl PgStore {
     ) -> Result<Option<PanelPrincipal>, StoreError> {
         let hash = sha256(token.as_bytes());
         let row = sqlx::query(
-            "SELECT u.id, u.username, u.role, u.permissions
+            "SELECT u.id, u.username, u.role, u.permissions AS admin_permissions,
+                    t.kind, t.permissions AS key_permissions
              FROM api_tokens t
              JOIN panel_users u ON u.id = t.user_id
              WHERE t.token_hash = $1 AND t.revoked = FALSE AND u.disabled = FALSE
@@ -133,9 +206,26 @@ impl PgStore {
         let id: i64 = row.try_get("id")?;
         let username: String = row.try_get("username")?;
         let role: String = row.try_get("role")?;
-        let permissions: serde_json::Value = row.try_get("permissions")?;
-        let permissions: Vec<String> = serde_json::from_value(permissions)
+        let admin_permissions: serde_json::Value = row.try_get("admin_permissions")?;
+        let admin_permissions: Vec<String> = serde_json::from_value(admin_permissions)
             .map_err(|_| StoreError::Corrupt("panel permissions are not a string array"))?;
+        let kind: String = row.try_get("kind")?;
+        let key_permissions: Option<serde_json::Value> = row.try_get("key_permissions")?;
+        let key_permissions = key_permissions
+            .map(serde_json::from_value::<Vec<String>>)
+            .transpose()
+            .map_err(|_| StoreError::Corrupt("API-key permissions are not a string array"))?;
+        let permissions = match (kind.as_str(), key_permissions) {
+            ("session", _) | (_, None) => admin_permissions,
+            (_, Some(scopes)) => scopes
+                .into_iter()
+                .filter(|scope| {
+                    admin_permissions
+                        .iter()
+                        .any(|permission| permission == "*" || permission == scope)
+                })
+                .collect(),
+        };
         let user_id = u64_from_i64(id)?;
         sqlx::query("UPDATE api_tokens SET last_used_at = $2 WHERE token_hash = $1")
             .bind(&hash[..])
@@ -153,4 +243,30 @@ impl PgStore {
             .await?;
         Ok(result.rows_affected() > 0)
     }
+}
+
+fn api_key_from_row(row: &PgRow) -> Result<ApiKeySummary, StoreError> {
+    let id: i64 = row.try_get("id")?;
+    let user_id: i64 = row.try_get("user_id")?;
+    let permissions: Option<serde_json::Value> = row.try_get("permissions")?;
+    let permissions = permissions
+        .map(serde_json::from_value::<Vec<String>>)
+        .transpose()
+        .map_err(|_| StoreError::Corrupt("API-key permissions are not a string array"))?;
+    let created_at: i64 = row.try_get("created_at")?;
+    let updated_at: i64 = row.try_get("updated_at")?;
+    let last_used_at: Option<i64> = row.try_get("last_used_at")?;
+    let expires_at: Option<i64> = row.try_get("expires_at")?;
+    Ok(ApiKeySummary {
+        key_id: u64_from_i64(id)?,
+        user_id: u64_from_i64(user_id)?,
+        name: row.try_get("name")?,
+        description: row.try_get("description")?,
+        permissions,
+        created_at: u64_from_i64(created_at)?,
+        updated_at: u64_from_i64(updated_at)?,
+        last_used_at: last_used_at.map(u64_from_i64).transpose()?,
+        expires_at: expires_at.map(u64_from_i64).transpose()?,
+        revoked: row.try_get("revoked")?,
+    })
 }

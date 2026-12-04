@@ -261,6 +261,13 @@ The HTTP panel uses a separate credential system from node mTLS:
   overrides. The panel does not compile JSX; precompile it to HTML
   first. Rendered custom pages are sandboxed with an opaque origin so template
   scripts cannot read panel storage or call authenticated panel APIs.
+* **API keys are admin-owned credentials.** Key management is gated by
+  separate `api_keys.read`, `api_keys.create`, `api_keys.update`, and
+  `api_keys.delete` scopes. Admins manage their own keys; only the owner can
+  target another admin. A key either inherits the owning admin's current
+  permissions or stores a subset that is intersected with the admin's current
+  permissions at authentication time, so reducing an admin's access also
+  reduces existing keys.
 * **Transport.** The panel listener is plain HTTP on loopback
   (`127.0.0.1:54330`). The public edge must terminate HTTPS. The web shell keeps
   the token in `localStorage` and sends it as `Authorization: Bearer`, so there
@@ -270,11 +277,11 @@ The HTTP panel uses a separate credential system from node mTLS:
   Remote invocations can instead pass `--token`, or `--user`/`--password` for
   automatic login. No token is shared between instances by default.
 
-API tokens can be revoked with `account.tokens.revoke`; package subscription
-URLs can be rotated with `subscriptions.rotate_package_token`. The owner, or an
-admin holding the `panel.admins.*` scopes, can create and manage less-privileged
-admins and revoke their tokens with `panel.tokens.revoke`. Subscription users
-are not panel logins.
+API keys can be listed, re-scoped, revoked, or deleted with `api_keys.*`;
+package subscription URLs can be rotated with
+`subscriptions.rotate_package_token`. The owner, or an admin holding the
+`panel.admins.*` scopes, can create and manage less-privileged admins.
+Subscription users are not panel logins.
 See [`api.md`](api.md) and [`instances.md`](instances.md) for the full contract.
 
 ---

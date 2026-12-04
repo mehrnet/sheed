@@ -1,6 +1,6 @@
 # Action-manifest API, CLI, and web shell
 
-<!-- api-contract: 790ffa28fc98653c9a13ac01bd2102cc3bcbfbe4463fccbb7899749a2dd4abd0 -->
+<!-- api-contract: 0c90eb515b1a3394a681d86b0b793514a98350525681e2df2952e29d8613d9e1 -->
 
 The hash above pins this document to the content-addressed contract in
 [`api-contract.json`](api-contract.json). The contract covers actions, fields,
@@ -109,9 +109,10 @@ Authorization: Bearer <token>
 `GET /api/v1/me` returns the current principal. Missing, revoked, unknown, or
 disabled-user tokens return `401`.
 
-Owners can mint additional tokens with the `access.token.create` action. Token
-rows can be revoked in Postgres (`api_tokens.revoked = TRUE`); there is no
-token-revocation action yet.
+API keys are managed through the `api_keys.*` actions. Each key belongs to one
+admin or the owner, can inherit that account's current permissions, and may be
+restricted to a smaller scope set. The raw key is shown once; only its hash is
+stored.
 
 ---
 
@@ -313,17 +314,17 @@ Infrastructure identifiers (`node_id`) are machine-appointed ULIDs: 26-character
 | `nodes.revoke` | `nodes.write` | `node_id` (ULID), `revoked` (default true) | Danger. Missing node is `404`. |
 | `nodes.drain` | `nodes.write`, `system.write` | `deadline_seconds` (default 30, 1–3600), `reason` (`upgrade`/`shutdown`/`maintenance`) | Danger. `503` if no control server is attached. |
 | `routing.graph` | `system.read` | — | User→node assignment topology with live billing/node counters. Safe. |
-| `access.token.create` | `auth.write` | `name` (default `cli`), `expires_in_days` (default 90, 0 = never) | Raw token is shown once. |
-| `account.settings.get` | — | — | Signed-in account password-change time, MFA state, and token metadata. Safe. |
+| `account.settings.get` | — | — | Signed-in account password-change time and MFA state. Safe. |
 | `account.password.change` | — | `current_password`, `new_password` | Changes the signed-in account password. |
-| `account.tokens.revoke` | `auth.write` | `token_ids` (JSON array) | Revokes tokens owned by the signed-in account. |
+| `api_keys.list` | `api_keys.read` | optional `admin_id`, optional `include_revoked` | Lists key metadata for yourself or, as the owner, another admin. Safe. |
+| `api_keys.create` | `api_keys.create` | optional `admin_id`, `name`, optional `description`, `expires_in_days` (default 90, 0 = never), `inherit_permissions`, optional `permissions` | Creates a key. Custom scopes cannot exceed the owning admin's permissions. Raw key shown once. |
+| `api_keys.update` | `api_keys.update` | `key_id`, optional `name`, `description`, `expires_in_days`, `permissions_mode` (`keep`/`inherit`/`custom`), optional `permissions`, optional `revoked` | Renames, re-scopes, expires, revokes, or restores a key. |
+| `api_keys.delete` | `api_keys.delete` | `key_id` | Permanently deletes a key. |
 | `panel.admins.list` | `panel.admins.read` | — | List panel admins and their exact scopes. Safe. |
 | `panel.admins.create` | `panel.admins.read`, `panel.admins.write` | `username`, `password`, `permissions` (JSON array of scopes) | Creates a scoped admin. The grantor can only assign scopes it holds. |
 | `panel.admins.update` | `panel.admins.read`, `panel.admins.write` | `admin_id`, optional `permissions` (JSON array), optional `disabled` | Replaces scopes or disables an admin. The owner and more-privileged admins are protected. |
-| `panel.admins.password.reset` | `panel.admins.read`, `panel.admins.write` | `admin_id`, `new_password` | Resets an admin password and revokes every token for the account. |
-| `panel.admins.delete` | `panel.admins.read`, `panel.admins.write` | `admin_id` | Deletes an admin account and its tokens. The owner is protected. |
-| `panel.tokens.list` | `panel.admins.read` | `admin_id` | Lists API-token metadata for one panel admin. Safe. |
-| `panel.tokens.revoke` | `panel.admins.read`, `panel.admins.write` | `admin_id`, `token_ids` (JSON array) | Revokes selected tokens for one panel admin. |
+| `panel.admins.password.reset` | `panel.admins.read`, `panel.admins.write` | `admin_id`, `new_password` | Resets an admin password and revokes every key and session for the account. |
+| `panel.admins.delete` | `panel.admins.read`, `panel.admins.write` | `admin_id` | Deletes an admin account and its keys. The owner is protected. |
 | `subscription.settings.get` | `subscriptions.templates.read` | — | Default template, page settings, and all templates. Safe. |
 | `subscription.settings.update` | `subscriptions.templates.read`, `subscriptions.templates.write` | optional `default_template_id`, optional `settings` (JSON object) | Sets the admin-wide default. Empty template id selects the built-in page. |
 | `subscription.templates.create` | `subscriptions.templates.read`, `subscriptions.templates.write` | `name`, optional `description`, `content` (HTML/Jinja), optional `enabled` | Creates a page template. |
@@ -548,9 +549,13 @@ in to the panel.
 | `system.write` | Journal checkpoints/pruning, notifications, alerts, and node drain |
 | `backups.write` | Run database backups without other system mutations |
 | `audit.read` | Read the journal, archives, checkpoints, alerts, and notification history |
-| `auth.write` | Manage the signed-in admin's API tokens and MFA |
-| `panel.admins.read` | Read panel admins and token metadata |
-| `panel.admins.write` | Create, scope, disable, reset, and delete panel admins and their tokens |
+| `auth.write` | Manage the signed-in admin's MFA |
+| `api_keys.read` | Read API-key metadata for your own account; the owner may read any admin's keys |
+| `api_keys.create` | Create API keys for your own account; the owner may create keys for any admin |
+| `api_keys.update` | Rename, re-scope, expire, or revoke keys you may manage |
+| `api_keys.delete` | Permanently delete keys you may manage |
+| `panel.admins.read` | Read panel admins and key metadata |
+| `panel.admins.write` | Create, scope, disable, reset, and delete panel admins |
 | `subscriptions.templates.read` | Read subscription page templates, settings, and overrides |
 | `subscriptions.templates.write` | Manage subscription page templates, defaults, and overrides |
 
@@ -620,6 +625,25 @@ panel APIs. Only admins with both `subscriptions.templates.read` and
 `subscriptions.templates.write` can change
 templates or defaults. Previews use sample subscription data and render static
 HTML; scripts run only on the live subscription page.
+
+### 5.2 API keys
+
+API keys are bound to one panel admin (or the owner). The four management
+scopes are independent: `api_keys.read`, `api_keys.create`, `api_keys.update`,
+and `api_keys.delete`. Admins can manage their own keys; only the owner can
+target another admin.
+
+A key either inherits the owning admin's current permissions or stores a custom
+scope set. Custom scopes are validated against the owning admin at create/update
+time, and authentication intersects stored key scopes with the admin's current
+permissions. Reducing an admin's permissions therefore immediately reduces every
+key that admin owns, including inherited keys. The raw key is returned once and
+only its SHA-256 hash is stored.
+
+`permissions_mode` on update is explicit: `keep` leaves scopes unchanged,
+`inherit` switches to the admin's current permissions, and `custom` requires a
+non-empty `permissions` array. Use `revoked` to disable a key without deleting
+its metadata.
 
 ---
 

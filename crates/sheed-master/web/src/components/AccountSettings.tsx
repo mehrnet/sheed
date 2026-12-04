@@ -1,21 +1,17 @@
-import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { createSignal, onCleanup, onMount, Show } from "solid-js";
 import { errorMessage, runAction } from "../api";
 import type {
   AccountSettingsData,
-  ActionSpec,
-  ApiTokenSummary,
   Manifest,
   Principal,
 } from "../types";
 import { Icon } from "./Icon";
-import { ActionModal } from "./ActionModal";
 import { ExtraActions } from "./ExtraActions";
-import { InfoHint } from "./InfoHint";
-import { apiTokensHintDetails } from "../hints";
 import { relative } from "./ui";
 import { showToast } from "../toast";
+import { navigate } from "../router";
 import { isTopModal, modalDepth, newModalId, registerModal } from "../modalStack";
-import { num, t, tOr } from "../i18n";
+import { t } from "../i18n";
 
 export function AccountSettings(props: {
   principal: Principal;
@@ -27,15 +23,11 @@ export function AccountSettings(props: {
   const [loading, setLoading] = createSignal(true);
   const [loadError, setLoadError] = createSignal<string | null>(null);
   const [passwordOpen, setPasswordOpen] = createSignal(false);
-  const [deleteOpen, setDeleteOpen] = createSignal(false);
-  const [selectedAction, setSelectedAction] = createSignal<ActionSpec | null>(null);
 
-  const tokenAction = () =>
-    props.manifest.actions.find((action) => action.id === "access.token.create");
+  const apiKeysAction = () =>
+    props.manifest.actions.find((action) => action.id === "api_keys.list");
   const passwordAction = () =>
     props.manifest.actions.find((action) => action.id === "account.password.change");
-  const activeTokens = () => (data()?.tokens ?? []).filter((token) => !token.revoked);
-  const tokenCount = () => activeTokens().length;
 
   const passwordDescription = () => {
     if (loading()) return t("settings.loading");
@@ -43,12 +35,6 @@ export function AccountSettings(props: {
     return t("settings.lastPasswordChange", {
       when: changedAt ? relative(changedAt) : t("settings.neverChanged"),
     });
-  };
-
-  const tokenDescription = () => {
-    if (loading()) return t("settings.loading");
-    if (tokenCount() === 1) return t("settings.tokenCountOne");
-    return t("settings.tokenCount", { count: num(tokenCount()) });
   };
 
   async function load() {
@@ -146,38 +132,22 @@ export function AccountSettings(props: {
                 </div>
               </article>
 
-              <Show when={tokenAction()}>
+              <Show when={apiKeysAction()}>
                 <article class="settings-card">
-                  <span class="settings-card-icon"><Icon name="code" size={20} /></span>
+                  <span class="settings-card-icon"><Icon name="key" size={20} /></span>
                   <div class="settings-card-copy">
-                    <div class="settings-card-title title-with-info">
-                      {t("settings.apiTokens")}
-                      <InfoHint
-                        title={t("settings.apiTokens")}
-                        info={t("apiTokens.info")}
-                        details={apiTokensHintDetails()}
-                        class="table-info-button"
-                      />
-                    </div>
-                    <p class="settings-card-desc">{tokenDescription()}</p>
+                    <div class="settings-card-title">{t("settings.apiKeys")}</div>
+                    <p class="settings-card-desc">{t("settings.apiKeysHint")}</p>
                   </div>
                   <div class="settings-card-actions">
                     <button
-                      class="primary compact"
+                      class="secondary compact"
                       onClick={() => {
-                        const action = tokenAction();
-                        if (action) setSelectedAction(action);
+                        props.onClose();
+                        navigate("/api_keys");
                       }}
-                      disabled={loading()}
                     >
-                      <Icon name="plus" size={14} /> {t("settings.create")}
-                    </button>
-                    <button
-                      class="secondary compact danger-hover"
-                      onClick={() => setDeleteOpen(true)}
-                      disabled={loading() || tokenCount() === 0}
-                    >
-                      <Icon name="key" size={14} /> {t("settings.delete")}
+                      <Icon name="key" size={14} /> {t("settings.manage")}
                     </button>
                   </div>
                 </article>
@@ -193,23 +163,6 @@ export function AccountSettings(props: {
           />
         </Show>
 
-        <Show when={deleteOpen()}>
-          <TokenDeleteModal
-            tokens={activeTokens()}
-            onClose={() => setDeleteOpen(false)}
-            onChanged={() => void load()}
-          />
-        </Show>
-
-        <Show when={selectedAction()}>
-          {(action) => (
-            <ActionModal
-              action={action()}
-              onClose={() => setSelectedAction(null)}
-              onExecuted={() => void load()}
-            />
-          )}
-        </Show>
       </div>
     </>
   );
@@ -348,156 +301,3 @@ function PasswordModal(props: {
   );
 }
 
-function TokenDeleteModal(props: {
-  tokens: ApiTokenSummary[];
-  onClose: () => void;
-  onChanged: () => void;
-}) {
-  const id = newModalId("account-tokens");
-  const [selected, setSelected] = createSignal<Set<number>>(new Set());
-  const [deleting, setDeleting] = createSignal(false);
-  const [error, setError] = createSignal<string | null>(null);
-
-  const isSelected = (tokenId: number) => selected().has(tokenId);
-  const selectedCount = () => selected().size;
-
-  function toggle(tokenId: number) {
-    setSelected((current) => {
-      const next = new Set(current);
-      if (next.has(tokenId)) next.delete(tokenId);
-      else next.add(tokenId);
-      return next;
-    });
-  }
-
-  onMount(() => {
-    const unregister = registerModal(id);
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && isTopModal(id)) props.onClose();
-    };
-    document.addEventListener("keydown", onKey);
-    onCleanup(() => {
-      document.removeEventListener("keydown", onKey);
-      unregister();
-    });
-  });
-
-  async function removeSelected() {
-    if (selectedCount() === 0) return;
-    setDeleting(true);
-    setError(null);
-    try {
-      await runAction("account.tokens.revoke", {
-        token_ids: [...selected()],
-      });
-      showToast(t("settings.tokensRevoked"));
-      props.onChanged();
-      props.onClose();
-    } catch (cause) {
-      setError(errorMessage(cause));
-    } finally {
-      setDeleting(false);
-    }
-  }
-
-  return (
-    <div
-      class={`modal-backdrop action-backdrop modal-depth-${Math.min(modalDepth(id), 8)}`}
-      onClick={(event) => {
-        if (event.target === event.currentTarget) props.onClose();
-      }}
-    >
-      <div
-        class="modal confirm-modal token-delete-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={`${id}-title`}
-      >
-        <header class="modal-bar">
-          <span class="modal-bar-icon danger"><Icon name="code" size={21} /></span>
-          <div class="modal-bar-copy">
-            <h2 id={`${id}-title`}>{t("settings.deleteTokensTitle")}</h2>
-            <p>{t("settings.deleteTokensHint")}</p>
-          </div>
-          <div class="modal-bar-actions">
-            <button class="icon-button" onClick={props.onClose} aria-label={t("common.close")}>
-              <Icon name="x" size={18} />
-            </button>
-          </div>
-        </header>
-
-        <div class="modal-body">
-          <Show
-            when={props.tokens.length > 0}
-            fallback={
-              <div class="token-select-empty">
-                <Icon name="code" size={22} />
-                <p>{t("settings.deleteTokensEmpty")}</p>
-              </div>
-            }
-          >
-            <div class="token-select-list">
-              <For each={props.tokens}>
-                {(token) => (
-                  <label
-                    class={`token-select ${isSelected(token.token_id) ? "selected" : ""}`}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={isSelected(token.token_id)}
-                      onChange={() => toggle(token.token_id)}
-                    />
-                    <span class="token-select-copy">
-                      <span class="token-select-name">{token.name}</span>
-                      <span class="token-select-meta">
-                        {t("settings.tokenCreated", { when: relative(token.created_at) })}
-                        <span class="dot-sep">·</span>
-                        {token.last_used_at
-                          ? t("settings.tokenLastUsed", {
-                              when: relative(token.last_used_at),
-                            })
-                          : t("settings.tokenNeverUsed")}
-                        <Show when={token.expires_at}>
-                          <span class="dot-sep">·</span>
-                          {t("settings.tokenExpires", {
-                            when: relative(token.expires_at!),
-                          })}
-                        </Show>
-                      </span>
-                    </span>
-                  </label>
-                )}
-              </For>
-            </div>
-          </Show>
-
-          <Show when={error()}>
-            <div class="inline-error" role="alert">
-              <Icon name="alert" size={16} /> {error()}
-            </div>
-          </Show>
-
-          <div class="settings-modal-actions">
-            <button type="button" class="secondary compact" onClick={props.onClose}>
-              {t("common.cancel")}
-            </button>
-            <button
-              type="button"
-              class="danger compact"
-              onClick={() => void removeSelected()}
-              disabled={deleting() || selectedCount() === 0}
-            >
-              <Show when={deleting()} fallback={<Icon name="x" size={15} />}>
-                <span class="spinner" />
-              </Show>
-              {deleting() ? t("common.loading") : t("settings.deleteSelected")}
-              <Show when={selectedCount() > 0}>
-                <span class="token-select-count">{num(selectedCount())}</span>
-              </Show>
-            </button>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}

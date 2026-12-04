@@ -262,10 +262,15 @@ pub struct PanelPrincipal {
 }
 
 #[derive(Debug, Clone)]
-pub struct ApiTokenSummary {
-    pub id: u64,
+pub struct ApiKeySummary {
+    pub key_id: u64,
+    pub user_id: u64,
     pub name: String,
+    pub description: String,
+    /// `None` inherits the owning admin's current permissions.
+    pub permissions: Option<Vec<String>>,
     pub created_at: u64,
+    pub updated_at: u64,
     pub last_used_at: Option<u64>,
     pub expires_at: Option<u64>,
     pub revoked: bool,
@@ -6242,11 +6247,7 @@ fn principal(
         user_id,
         username,
         role: role.to_owned(),
-        permissions: if role == "owner" {
-            vec!["*".to_owned()]
-        } else {
-            permissions
-        },
+        permissions,
     }
 }
 

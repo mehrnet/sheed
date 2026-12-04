@@ -5,30 +5,6 @@ use sheed_api::{ActionSpec, Confirm, DangerLevel, Field, FieldKind};
 pub(super) fn specs() -> Vec<ActionSpec> {
     vec![
         ActionSpec::new(
-            "access.token.create",
-            "Create API token",
-            "Create a bearer token for the CLI or automation. It is shown once.",
-            "account",
-            vec!["auth.write".into()],
-            vec![
-                Field::new("name", "Token name", FieldKind::String).default_value("cli"),
-                Field::new(
-                    "expires_in_days",
-                    "Expires in days (0 = never)",
-                    FieldKind::Integer,
-                )
-                .default_value("90"),
-            ],
-        )
-        .confirm(
-            Confirm::new(
-                "Create an API token?",
-                "The raw token is displayed once. Store it securely.",
-            )
-            .confirm_label("Create token"),
-        )
-        .danger(DangerLevel::Warning),
-        ActionSpec::new(
             "account.password.change",
             "Change password",
             "Update the password for the signed-in panel account.",
@@ -43,27 +19,13 @@ pub(super) fn specs() -> Vec<ActionSpec> {
         ActionSpec::new(
             "account.settings.get",
             "Read account settings",
-            "Read the signed-in panel account's password change time and API tokens.",
+            "Read the signed-in panel account's password change time and MFA state.",
             "account",
             vec![],
             vec![],
         )
         .safe()
-        .result("Password change time and API tokens."),
-        ActionSpec::new(
-            "account.tokens.revoke",
-            "Revoke API tokens",
-            "Revoke one or more API tokens belonging to the signed-in panel account.",
-            "account",
-            vec!["auth.write".into()],
-            vec![
-                Field::new("token_ids", "API tokens", FieldKind::Json)
-                    .required()
-                    .description("JSON array of API token ids."),
-            ],
-        )
-        .danger(DangerLevel::Warning)
-        .result("Number of tokens revoked."),
+        .result("Password change time and MFA state."),
         ActionSpec::new(
             "account.mfa.enroll",
             "Set up authenticator",

@@ -427,6 +427,9 @@ tr.row-leave { animation: row-leave 0.18s ease-in forwards; pointer-events: none
 }
 .field textarea { min-height: 5.375rem; resize: vertical; font-family: var(--mono); font-size: 0.75rem; }
 .template-editor { min-height: 20rem; }
+.api-keys-toolbar { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.75rem; }
+.inline-field { flex-direction: row; align-items: center; }
+.inline-field input { width: 9rem; }
 .template-preview-modal { width: min(72rem, calc(100vw - 2rem)); max-width: 72rem; }
 .template-preview-body { padding: 0; }
 .template-preview-body iframe { display: block; width: 100%; height: min(70vh, 48rem); border: 0; background: #fff; border-radius: 0 0 0.75rem 0.75rem; }

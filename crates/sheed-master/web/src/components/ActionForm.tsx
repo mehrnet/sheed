@@ -37,7 +37,7 @@ export function ActionForm(props: {
   const [previewing, setPreviewing] = createSignal(false);
   const [pending, setPending] = createSignal<Record<string, unknown> | null>(null);
   const tokenValue = () => {
-    if (props.action.id !== "access.token.create") return null;
+    if (props.action.id !== "api_keys.create") return null;
     const value = asRecord(result()).token;
     return typeof value === "string" ? value : null;
   };
@@ -413,7 +413,7 @@ function describe(actionId: string, body: Record<string, unknown>, result: unkno
       return t("result.jobReplayDetail", {
         id: String(data.job_id ?? body.job_id ?? ""),
       });
-    case "access.token.create":
+    case "api_keys.create":
       return t("result.tokenDetail");
     default:
       return "";
@@ -469,7 +469,7 @@ function summarize(actionId: string, body: Record<string, unknown>, result: unkn
         outcome: String(data.outcome ?? ""),
         id: String(data.subscription_id ?? ""),
       });
-    case "access.token.create":
+    case "api_keys.create":
       return t("result.tokenCreated");
     default:
       return t("result.completed");

@@ -448,8 +448,16 @@ async fn setup_owner(
         })?;
     let now = now_secs();
     let token = store
-        .create_api_token(owner.user_id, "cli", now, Some(now + 90 * 24 * 3600))
-        .await?;
+        .create_api_key(
+            owner.user_id,
+            "cli",
+            "Owner setup token",
+            None,
+            now,
+            Some(now + 90 * 24 * 3600),
+        )
+        .await?
+        .0;
 
     let token_path = save_token.unwrap_or_else(|| instance.token_path());
     config::write_private(&token_path, token.as_bytes())?;
