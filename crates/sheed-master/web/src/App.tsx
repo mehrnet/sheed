@@ -132,7 +132,7 @@ export default function App() {
   function renderRoutePage(key: string, current: Manifest) {
     switch (key) {
       case "overview":
-        return <Overview refresh={refreshTick()} />;
+        return <Overview refresh={refreshTick()} manifest={current} />;
       case "subscriptions":
         return <Subscriptions refresh={refreshTick()} manifest={current} />;
       case "subscription":

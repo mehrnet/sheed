@@ -2,6 +2,7 @@ import { createEffect, createSignal, For, on, onMount, Show } from "solid-js";
 import { errorMessage, runAction } from "../api";
 import type { ActionSpec, Job, Manifest, NodeSummary } from "../types";
 import { Icon } from "../components/Icon";
+import { ExtraActions } from "../components/ExtraActions";
 import { Menu } from "../components/Menu";
 import { ActionModal } from "../components/ActionModal";
 import { ErrorPanel, Loading, relative } from "../components/ui";
@@ -99,6 +100,11 @@ export function Nodes(props: { manifest: Manifest; refresh: number }) {
             </button>
           )}
         </Show>
+        <ExtraActions
+          manifest={props.manifest}
+          ids={["nodes.set_address", "nodes.set_location"]}
+          onExecuted={() => void load()}
+        />
         <Menu title={t("common.moreActions")}>
           <Show when={enrollAction()}>
             {(action) => (

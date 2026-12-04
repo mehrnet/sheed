@@ -55,6 +55,8 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
   let latestRows: SubscriptionSummary[] = [];
   const rowCache = new Map<number, SubscriptionSummary>();
 
+  const createEmptyAction = () =>
+    props.manifest.actions.find((action) => action.id === "subscriptions.create_empty");
   const createAction = () =>
     props.manifest.actions.find((action) => action.id === "subscriptions.create");
   const batchActions = () =>
@@ -409,6 +411,14 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
           <button class="menu-item" onClick={toggleAll}>
             <Icon name="check" size={15} /> {t("common.selectAllPage")}
           </button>
+          <Show when={createEmptyAction()}>
+            {(action) => (
+              <button class="menu-item" onClick={() => openAction(action())}>
+                <Icon name="user-plus" size={15} />
+                {tOr(`actions.${action().id}.title`, action().title)}
+              </button>
+            )}
+          </Show>
           <button class="menu-item" onClick={() => void load(cursor())}>
             <Icon name="refresh" size={15} /> {t("common.refresh")}
           </button>

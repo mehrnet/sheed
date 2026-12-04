@@ -9,6 +9,7 @@ import type {
 } from "../types";
 import { Icon } from "./Icon";
 import { ActionModal } from "./ActionModal";
+import { ExtraActions } from "./ExtraActions";
 import { InfoHint } from "./InfoHint";
 import { apiTokensHintDetails } from "../hints";
 import { relative } from "./ui";
@@ -95,6 +96,15 @@ export function AccountSettings(props: {
               <p>{t("settings.subtitle")}</p>
             </div>
             <div class="modal-bar-actions">
+              <ExtraActions
+                manifest={props.manifest}
+                ids={[
+                  "account.mfa.enroll",
+                  "account.mfa.enable",
+                  "account.mfa.disable",
+                ]}
+                onExecuted={() => void load()}
+              />
               <button class="icon-button" onClick={props.onClose} aria-label={t("common.close")}>
                 <Icon name="x" size={18} />
               </button>
