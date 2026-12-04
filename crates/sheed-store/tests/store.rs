@@ -496,12 +496,18 @@ async fn panel_user_lifecycle_and_owner_protection(pool: sqlx::PgPool) {
         .await
         .unwrap();
 
+    let scopes = vec![
+        "subscriptions.read".to_owned(),
+        "nodes.read".to_owned(),
+        "system.read".to_owned(),
+    ];
     let admin = store
-        .create_panel_user("ops", "ops-password", "admin", NOW)
+        .create_panel_user("ops", "ops-password", &scopes, NOW)
         .await
         .unwrap();
     assert_eq!(admin.username, "ops");
-    assert_eq!(admin.role, "admin");
+    assert_eq!(admin.role, "member");
+    assert_eq!(admin.permissions, scopes);
     assert!(!admin.disabled);
 
     let login = store
@@ -510,7 +516,8 @@ async fn panel_user_lifecycle_and_owner_protection(pool: sqlx::PgPool) {
         .unwrap()
         .unwrap();
     assert_eq!(login.user_id, admin.user_id);
-    assert_eq!(login.role, "admin");
+    assert_eq!(login.role, "member");
+    assert_eq!(login.permissions, scopes);
 
     let token = store
         .create_api_token(admin.user_id, "ops-cli", NOW, None)
@@ -524,12 +531,13 @@ async fn panel_user_lifecycle_and_owner_protection(pool: sqlx::PgPool) {
             .is_some()
     );
 
+    let narrowed = vec!["subscriptions.read".to_owned()];
     let updated = store
-        .update_panel_user(admin.user_id, Some("viewer"), Some(false))
+        .update_panel_user(admin.user_id, Some(&narrowed), Some(false))
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(updated.role, "viewer");
+    assert_eq!(updated.permissions, narrowed);
 
     // A password reset revokes every existing token for the account.
     assert!(
@@ -570,7 +578,7 @@ async fn panel_user_lifecycle_and_owner_protection(pool: sqlx::PgPool) {
     // The single owner cannot be modified or deleted through these methods.
     assert!(
         store
-            .update_panel_user(owner.user_id, Some("admin"), Some(true))
+            .update_panel_user(owner.user_id, Some(&narrowed), Some(true))
             .await
             .unwrap()
             .is_none()
@@ -1276,7 +1284,7 @@ async fn notifications_are_read_and_acknowledged_per_user(pool: sqlx::PgPool) {
     for (id, name) in [(1i64, "alice"), (2, "bob")] {
         sqlx::query(
             "INSERT INTO panel_users (id, username, password_hash, role, created_at)
-             VALUES ($1, $2, 'hash', 'admin', $3)",
+             VALUES ($1, $2, 'hash', 'member', $3)",
         )
         .bind(id)
         .bind(name)

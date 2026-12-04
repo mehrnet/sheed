@@ -247,9 +247,12 @@ The HTTP panel uses a separate credential system from node mTLS:
   `POST /api/v1/setup` is not routed (405). This prevents a remote race where an
   attacker creates the first owner through a proxied panel. `panel_users` still
   has a partial unique index on `role = 'owner'`.
-* **Roles** map to permission sets in `sheed-store`; `owner` has `*`. The
-  manifest filters actions the caller cannot execute, and the action endpoint
-  re-checks permissions server-side.
+* **Permission scopes** are stored per panel account as a JSON array; the owner
+  has `*`, and members have no implicit role bundle. The manifest filters
+  actions the caller cannot execute, and the action endpoint re-checks every
+  required scope server-side. A member with panel-user management scopes can
+  only grant scopes it already holds and only manage accounts whose scopes are a
+  subset of its own.
 * **Transport.** The panel listener is plain HTTP on loopback
   (`127.0.0.1:54330`). The public edge must terminate HTTPS. The web shell keeps
   the token in `localStorage` and sends it as `Authorization: Bearer`, so there
@@ -260,9 +263,9 @@ The HTTP panel uses a separate credential system from node mTLS:
   automatic login. No token is shared between instances by default.
 
 API tokens can be revoked with `account.tokens.revoke`; package subscription
-URLs can be rotated with `subscriptions.rotate_package_token`. The owner can
-create and manage `admin`/`viewer` accounts with the owner-only
-`panel.users.*` actions, and revoke their tokens with `panel.tokens.revoke`.
+URLs can be rotated with `subscriptions.rotate_package_token`. The owner, or a
+member holding the `panel.users.*` scopes, can create and manage less-privileged
+member accounts and revoke their tokens with `panel.tokens.revoke`.
 See [`api.md`](api.md) and [`instances.md`](instances.md) for the full contract.
 
 ---

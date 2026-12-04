@@ -594,7 +594,7 @@ fn logs_specs_2() -> Vec<ActionSpec> {
             "Back up database",
             "Run pg_dump and record the backup in the journal.",
             "logs",
-            vec!["system.write".into()],
+            vec!["backups.write".into()],
             vec![
                 Field::new("label", "Label", FieldKind::String)
                     .description("Optional label included in the journal entry."),
@@ -1727,6 +1727,95 @@ fn routing_specs() -> Vec<ActionSpec> {
     ]
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct PermissionScope {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub description: &'static str,
+    pub group: &'static str,
+}
+
+pub fn permission_scopes() -> Vec<PermissionScope> {
+    vec![
+        PermissionScope {
+            id: "subscriptions.read",
+            label: "Read users and packages",
+            description: "Read users, packages, quotas, assignments, and subscription access.",
+            group: "Users",
+        },
+        PermissionScope {
+            id: "subscriptions.write",
+            label: "Manage users and packages",
+            description: "Create users, change balances and quotas, issue packages, and edit user templates.",
+            group: "Users",
+        },
+        PermissionScope {
+            id: "vouchers.write",
+            label: "Redeem vouchers",
+            description: "Redeem voucher tokens and credit or bootstrap subscriptions.",
+            group: "Users",
+        },
+        PermissionScope {
+            id: "nodes.read",
+            label: "Read infrastructure",
+            description: "Read nodes, inbounds, outbounds, assignments, and routing topology.",
+            group: "Infrastructure",
+        },
+        PermissionScope {
+            id: "nodes.write",
+            label: "Manage infrastructure",
+            description: "Manage nodes, inbounds, outbounds, assignments, and routing.",
+            group: "Infrastructure",
+        },
+        PermissionScope {
+            id: "system.read",
+            label: "Read system",
+            description: "Read server status and routing graph data.",
+            group: "System",
+        },
+        PermissionScope {
+            id: "system.write",
+            label: "Manage system",
+            description: "Journal checkpoints and pruning, notification hooks and delivery, alerts, and node drain.",
+            group: "System",
+        },
+        PermissionScope {
+            id: "backups.write",
+            label: "Run backups",
+            description: "Run database backups without granting other system mutations.",
+            group: "System",
+        },
+        PermissionScope {
+            id: "audit.read",
+            label: "Read audit data",
+            description: "Read the journal, archives, checkpoints, alerts, and notification history.",
+            group: "Audit",
+        },
+        PermissionScope {
+            id: "auth.write",
+            label: "Manage own credentials",
+            description: "Create and revoke the signed-in account's API tokens and manage MFA.",
+            group: "Account",
+        },
+        PermissionScope {
+            id: "panel.users.read",
+            label: "Read panel accounts",
+            description: "Read panel accounts and their API-token metadata.",
+            group: "Panel",
+        },
+        PermissionScope {
+            id: "panel.users.write",
+            label: "Manage panel accounts",
+            description: "Create, scope, disable, reset, and delete panel accounts and their tokens.",
+            group: "Panel",
+        },
+    ]
+}
+
+pub fn known_permission_scope(id: &str) -> bool {
+    permission_scopes().iter().any(|scope| scope.id == id)
+}
+
 pub fn specs() -> Vec<ActionSpec> {
     let mut specs = Vec::new();
     specs.extend(overview_specs());
@@ -1976,13 +2065,13 @@ pub async fn execute(
         "account.password.change" => change_password(state, principal, input, now).await,
         "account.settings.get" => account_settings(state, principal).await,
         "account.tokens.revoke" => revoke_tokens(state, principal, input).await,
-        "panel.users.list" => panel::list_users(state).await,
-        "panel.users.create" => panel::create_user(state, input, now).await,
-        "panel.users.update" => panel::update_user(state, input).await,
-        "panel.users.password.reset" => panel::reset_password(state, input, now).await,
+        "panel.users.list" => panel::list_users(state, principal).await,
+        "panel.users.create" => panel::create_user(state, principal, input, now).await,
+        "panel.users.update" => panel::update_user(state, principal, input).await,
+        "panel.users.password.reset" => panel::reset_password(state, principal, input, now).await,
         "panel.users.delete" => panel::delete_user(state, principal, input).await,
-        "panel.tokens.list" => panel::list_tokens(state, input).await,
-        "panel.tokens.revoke" => panel::revoke_tokens(state, input).await,
+        "panel.tokens.list" => panel::list_tokens(state, principal, input).await,
+        "panel.tokens.revoke" => panel::revoke_tokens(state, principal, input).await,
         _ => Err(ActionError::not_found(format!(
             "unknown action `{action_id}`"
         ))),

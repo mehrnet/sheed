@@ -117,7 +117,7 @@ impl PgStore {
     ) -> Result<Option<PanelPrincipal>, StoreError> {
         let hash = sha256(token.as_bytes());
         let row = sqlx::query(
-            "SELECT u.id, u.username, u.role
+            "SELECT u.id, u.username, u.role, u.permissions
              FROM api_tokens t
              JOIN panel_users u ON u.id = t.user_id
              WHERE t.token_hash = $1 AND t.revoked = FALSE AND u.disabled = FALSE
@@ -133,13 +133,16 @@ impl PgStore {
         let id: i64 = row.try_get("id")?;
         let username: String = row.try_get("username")?;
         let role: String = row.try_get("role")?;
+        let permissions: serde_json::Value = row.try_get("permissions")?;
+        let permissions: Vec<String> = serde_json::from_value(permissions)
+            .map_err(|_| StoreError::Corrupt("panel permissions are not a string array"))?;
         let user_id = u64_from_i64(id)?;
         sqlx::query("UPDATE api_tokens SET last_used_at = $2 WHERE token_hash = $1")
             .bind(&hash[..])
             .bind(now_i64(unix_now())?)
             .execute(&self.pool)
             .await?;
-        Ok(Some(principal(user_id, username, &role)))
+        Ok(Some(principal(user_id, username, &role, permissions)))
     }
 
     pub async fn revoke_api_token(&self, token: &str) -> Result<bool, StoreError> {

@@ -19,7 +19,15 @@ export interface AccountSettingsData {
   tokens: ApiTokenSummary[];
 }
 
-export type FieldKind = "string" | "text" | "secret" | "integer" | "boolean" | "select" | "json";
+export type FieldKind =
+  | "string"
+  | "text"
+  | "secret"
+  | "integer"
+  | "boolean"
+  | "select"
+  | "multi_select"
+  | "json";
 export type DangerLevel = "normal" | "warning" | "danger";
 
 export interface Choice {

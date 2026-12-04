@@ -1155,6 +1155,9 @@ tr.selected td { background: var(--accent-soft); }
 }
 .menu-item:hover { background: var(--panel-2); }
 .account-docs-item { text-decoration: none; }
+.multi-select { display:grid; gap:.35rem; margin:.35rem 0; }
+.multi-select .checkbox-row { align-items:flex-start; }
+.multi-select .checkbox-row span { font-size:.78rem; }
 .menu-item.danger { color: var(--danger); }
 .menu-label {
   padding: 0.4375rem 0.5625rem 0.25rem; color: var(--faint); font-size: 0.7188rem;

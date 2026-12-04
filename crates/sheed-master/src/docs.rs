@@ -139,7 +139,7 @@ th {{ color:var(--muted); font-weight:650; font-size:.72rem; text-transform:uppe
 </style>
 </head>
 <body>
-<header><div class="wrap bar"><a class="brand" href="/">sheed<span> API</span></a><nav><a href="#auth">Auth</a><a href="#roles">Roles</a><a href="#endpoints">Endpoints</a><a href="#actions">Actions</a><a href="/api/v1/docs">JSON</a><a href="/">Panel</a></nav></div></header>
+<header><div class="wrap bar"><a class="brand" href="/">sheed<span> API</span></a><nav><a href="#auth">Auth</a><a href="#scopes">Scopes</a><a href="#endpoints">Endpoints</a><a href="#actions">Actions</a><a href="/api/v1/docs">JSON</a><a href="/">Panel</a></nav></div></header>
 <main class="wrap">
 <h1>Panel management API</h1>
 <p class="lede">One permission-aware action contract for subscriptions, quotas, nodes, inbounds, outbounds, accounts, logs, backups, and the panel itself. The manifest is the source of truth: the CLI and web UI render exactly what this page documents.</p>
@@ -156,13 +156,27 @@ th {{ color:var(--muted); font-weight:650; font-size:.72rem; text-transform:uppe
 </div>
 <p class="small muted">The first owner is created locally with <code>sheed -C /srv/sheed/panel setup --username root</code>. There is no remote owner-creation endpoint.</p>
 
-<h2 id="roles" class="anchor">Roles and permissions</h2>
-<table><thead><tr><th>Role</th><th>Can do</th></tr></thead><tbody>
-<tr><td><code>owner</code></td><td>Everything, including panel account and token management.</td></tr>
-<tr><td><code>admin</code></td><td>Users, packages, vouchers, nodes, inbounds, outbounds, routing, system reads, audit reads. Cannot manage panel accounts.</td></tr>
-<tr><td><code>viewer</code></td><td>Read-only subscriptions, nodes, system, and audit. Cannot mutate or manage panel accounts.</td></tr>
+<h2 id="scopes" class="anchor">Owner and permission scopes</h2>
+<table><thead><tr><th>Account</th><th>Access</th></tr></thead><tbody>
+<tr><td><code>owner</code></td><td>Superuser with <code>*</code>. Exactly one owner exists.</td></tr>
+<tr><td><code>member</code></td><td>Any combination of the permission scopes below. There are no fixed admin/viewer bundles.</td></tr>
 </tbody></table>
-<p class="small muted">Actions require every listed permission. The manifest hides actions the principal cannot execute. Panel account actions use the owner-only <code>panel.users.read</code> and <code>panel.users.write</code> permissions.</p>
+<h3>Permission scopes</h3>
+<table><thead><tr><th>Scope</th><th>Group</th><th>Allows</th></tr></thead><tbody>
+<tr><td><code>subscriptions.read</code></td><td>Users</td><td>Read users, packages, quotas, assignments, and subscription access.</td></tr>
+<tr><td><code>subscriptions.write</code></td><td>Users</td><td>Create users, change balances and quotas, issue packages, and edit user templates.</td></tr>
+<tr><td><code>vouchers.write</code></td><td>Users</td><td>Redeem voucher tokens and credit or bootstrap subscriptions.</td></tr>
+<tr><td><code>nodes.read</code></td><td>Infrastructure</td><td>Read nodes, inbounds, outbounds, assignments, and routing topology.</td></tr>
+<tr><td><code>nodes.write</code></td><td>Infrastructure</td><td>Manage nodes, inbounds, outbounds, assignments, and routing.</td></tr>
+<tr><td><code>system.read</code></td><td>System</td><td>Read server status and routing graph data.</td></tr>
+<tr><td><code>system.write</code></td><td>System</td><td>Journal checkpoints and pruning, notification hooks and delivery, alerts, and node drain.</td></tr>
+<tr><td><code>backups.write</code></td><td>System</td><td>Run database backups without granting other system mutations.</td></tr>
+<tr><td><code>audit.read</code></td><td>Audit</td><td>Read the journal, archives, checkpoints, alerts, and notification history.</td></tr>
+<tr><td><code>auth.write</code></td><td>Account</td><td>Create and revoke the signed-in account's API tokens and manage MFA.</td></tr>
+<tr><td><code>panel.users.read</code></td><td>Panel</td><td>Read panel accounts and their API-token metadata.</td></tr>
+<tr><td><code>panel.users.write</code></td><td>Panel</td><td>Create, scope, disable, reset, and delete panel accounts and their tokens.</td></tr>
+</tbody></table>
+<p class="small muted">Actions require every listed permission. The manifest hides actions the principal cannot execute. A scoped member can only grant scopes it already holds, and cannot modify the owner or a more-privileged account.</p>
 
 <h2 id="endpoints" class="anchor">HTTP endpoints</h2>
 <table><thead><tr><th>Method</th><th>Path</th><th>Auth</th><th>Purpose</th></tr></thead><tbody>
@@ -334,6 +348,7 @@ fn example_value(field: &Field) -> Value {
             .first()
             .map(|choice| Value::String(choice.value.clone()))
             .unwrap_or_else(|| Value::String("<choice>".into())),
+        FieldKind::MultiSelect => json!([]),
         FieldKind::Json => json!({}),
     }
 }
@@ -381,6 +396,7 @@ fn field_kind(kind: FieldKind) -> &'static str {
         FieldKind::Integer => "integer",
         FieldKind::Boolean => "boolean",
         FieldKind::Select => "select",
+        FieldKind::MultiSelect => "multi_select",
         FieldKind::Json => "json",
     }
 }
@@ -408,11 +424,13 @@ pub fn render_json() -> Value {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|duration| duration.as_secs())
             .unwrap_or(0),
-        "roles": [
-            { "role": "owner", "permissions": ["*"] },
-            { "role": "admin", "permissions": ["subscriptions.read", "subscriptions.write", "vouchers.write", "nodes.read", "nodes.write", "system.read", "audit.read"] },
-            { "role": "viewer", "permissions": ["subscriptions.read", "nodes.read", "system.read", "audit.read"] }
-        ],
+        "owner": { "role": "owner", "permissions": ["*"] },
+        "scopes": actions::permission_scopes().into_iter().map(|scope| json!({
+            "id": scope.id,
+            "group": scope.group,
+            "label": scope.label,
+            "description": scope.description,
+        })).collect::<Vec<_>>(),
         "endpoints": ENDPOINTS.iter().map(|(method, path, auth, purpose)| json!({
             "method": method,
             "path": path,

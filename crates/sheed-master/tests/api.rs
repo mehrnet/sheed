@@ -4912,6 +4912,8 @@ async fn panel_management_actions_and_public_docs(pool: sqlx::PgPool) {
     let docs = body_text(response).await;
     assert!(docs.contains("panel.users.create"), "{docs}");
     assert!(docs.contains("Panel management API"), "{docs}");
+    assert!(docs.contains("Owner and permission scopes"), "{docs}");
+    assert!(docs.contains("backups.write"), "{docs}");
 
     let response = app
         .clone()
@@ -4927,18 +4929,39 @@ async fn panel_management_actions_and_public_docs(pool: sqlx::PgPool) {
             .iter()
             .any(|action| { action["id"] == "panel.users.create" })
     );
+    let scopes = docs["scopes"].as_array().unwrap();
+    let scope_ids = scopes
+        .iter()
+        .map(|scope| scope["id"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert!(scope_ids.contains(&"backups.write"));
+    for action in docs["actions"].as_array().unwrap() {
+        for permission in action["permissions"].as_array().unwrap() {
+            let permission = permission.as_str().unwrap();
+            assert!(
+                scope_ids.contains(&permission),
+                "action {} uses undocumented scope {permission}",
+                action["id"]
+            );
+        }
+    }
 
     let token = seed_owner(&pool).await;
     let (status, created) = action(
         &app,
         &token,
         "panel.users.create",
-        json!({"username":"ops","password":"ops-password","role":"admin"}),
+        json!({
+            "username":"ops",
+            "password":"ops-password",
+            "permissions":["subscriptions.read","nodes.read"]
+        }),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{created}");
     let user_id = created["user"]["user_id"].as_u64().unwrap();
-    assert_eq!(created["user"]["role"], "admin");
+    assert_eq!(created["user"]["role"], "member");
+    assert_eq!(created["user"]["permissions"][0], "subscriptions.read");
 
     let (status, listed) = action(&app, &token, "panel.users.list", json!({})).await;
     assert_eq!(status, StatusCode::OK, "{listed}");
@@ -5005,4 +5028,114 @@ async fn panel_management_actions_and_public_docs(pool: sqlx::PgPool) {
     .await;
     assert_eq!(status, StatusCode::OK, "{deleted}");
     assert_eq!(deleted["deleted"], true);
+}
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn scoped_panel_users_cannot_escalate_permissions(pool: sqlx::PgPool) {
+    let app = router(state(pool.clone()));
+    let token = seed_owner(&pool).await;
+
+    let manager_scopes = json!([
+        "panel.users.read",
+        "panel.users.write",
+        "subscriptions.read",
+        "backups.write"
+    ]);
+    let (status, manager) = action(
+        &app,
+        &token,
+        "panel.users.create",
+        json!({
+            "username":"scoped",
+            "password":"scoped-password",
+            "permissions":manager_scopes
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{manager}");
+    let manager_id = manager["user"]["user_id"].as_u64().unwrap();
+    let manager_token = PgStore::from_pool(pool.clone())
+        .create_api_token(manager_id, "scoped-api", 1_800_000_000, None)
+        .await
+        .unwrap();
+
+    // A scoped manager sees itself, but not the owner or more-privileged users.
+    let (status, listed) = action(&app, &manager_token, "panel.users.list", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    let users = listed["users"].as_array().unwrap();
+    assert_eq!(users.len(), 1, "{listed}");
+    assert_eq!(users[0]["user_id"], manager_id);
+
+    // It can grant scopes it holds.
+    let (status, lower) = action(
+        &app,
+        &manager_token,
+        "panel.users.create",
+        json!({
+            "username":"lower",
+            "password":"lower-password",
+            "permissions":["subscriptions.read"]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{lower}");
+
+    // It cannot grant a scope it does not hold.
+    let (status, denied) = action(
+        &app,
+        &manager_token,
+        "panel.users.create",
+        json!({
+            "username":"escalated",
+            "password":"escalated-password",
+            "permissions":["nodes.write"]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{denied}");
+
+    // It cannot add the missing scope to itself.
+    let (status, denied) = action(
+        &app,
+        &manager_token,
+        "panel.users.update",
+        json!({
+            "user_id":manager_id,
+            "permissions":[
+                "panel.users.read",
+                "panel.users.write",
+                "subscriptions.read",
+                "backups.write",
+                "nodes.write"
+            ]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{denied}");
+
+    // It cannot touch the owner.
+    let (status, denied) = action(
+        &app,
+        &manager_token,
+        "panel.users.delete",
+        json!({"user_id":1}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{denied}");
+
+    // The backup scope is independent from other system mutations.
+    let response = app
+        .clone()
+        .oneshot(
+            request("GET", "/api/v1/manifest")
+                .header(header::AUTHORIZATION, format!("Bearer {manager_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let manifest = body(response).await;
+    let actions = manifest["actions"].as_array().unwrap();
+    assert!(actions.iter().any(|action| action["id"] == "system.backup"));
+    assert!(!actions.iter().any(|action| action["id"] == "journal.prune"));
 }
