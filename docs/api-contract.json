@@ -1,0 +1,6271 @@
+{
+  "actions": [
+    {
+      "audit_read": false,
+      "category": "account",
+      "confirm": {
+        "body": "The raw token is displayed once. Store it securely.",
+        "confirm_label": "Create token",
+        "danger": "warning",
+        "title": "Create an API token?"
+      },
+      "danger": "warning",
+      "description": "Create a bearer token for the CLI or automation. It is shown once.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": "cli",
+          "description": "",
+          "label": "Token name",
+          "max": null,
+          "min": null,
+          "name": "name",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": "90",
+          "description": "",
+          "label": "Expires in days (0 = never)",
+          "max": null,
+          "min": null,
+          "name": "expires_in_days",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        }
+      ],
+      "id": "access.token.create",
+      "method": "POST",
+      "path": "/api/v1/actions/access.token.create",
+      "permissions": [
+        "auth.write"
+      ],
+      "previewable": true,
+      "result": "JSON object",
+      "safe": false,
+      "title": "Create API token"
+    },
+    {
+      "audit_read": false,
+      "category": "account",
+      "confirm": {
+        "body": "Password-only login will be possible again.",
+        "confirm_label": "Disable",
+        "danger": "warning",
+        "title": "Disable two-factor login?"
+      },
+      "danger": "danger",
+      "description": "Turn off TOTP after verifying a current authenticator code.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Authenticator code",
+          "max": null,
+          "min": null,
+          "name": "code",
+          "placeholder": null,
+          "required": true,
+          "type": "string"
+        }
+      ],
+      "id": "account.mfa.disable",
+      "method": "POST",
+      "path": "/api/v1/actions/account.mfa.disable",
+      "permissions": [
+        "auth.write"
+      ],
+      "previewable": false,
+      "result": "TOTP disabled.",
+      "safe": false,
+      "title": "Disable authenticator"
+    },
+    {
+      "audit_read": false,
+      "category": "account",
+      "confirm": {
+        "body": "Future password logins will require the authenticator code.",
+        "confirm_label": "Enable",
+        "danger": "warning",
+        "title": "Enable two-factor login?"
+      },
+      "danger": "warning",
+      "description": "Enable TOTP after verifying a code from the authenticator app.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Authenticator code",
+          "max": null,
+          "min": null,
+          "name": "code",
+          "placeholder": null,
+          "required": true,
+          "type": "string"
+        }
+      ],
+      "id": "account.mfa.enable",
+      "method": "POST",
+      "path": "/api/v1/actions/account.mfa.enable",
+      "permissions": [
+        "auth.write"
+      ],
+      "previewable": false,
+      "result": "TOTP enabled.",
+      "safe": false,
+      "title": "Enable authenticator"
+    },
+    {
+      "audit_read": false,
+      "category": "account",
+      "confirm": {
+        "body": "Existing login sessions keep working. The next password login needs a six-digit code.",
+        "confirm_label": "Create secret",
+        "danger": "warning",
+        "title": "Set up an authenticator?"
+      },
+      "danger": "warning",
+      "description": "Create a pending TOTP secret for owner login. The secret is shown once.",
+      "fields": [],
+      "id": "account.mfa.enroll",
+      "method": "POST",
+      "path": "/api/v1/actions/account.mfa.enroll",
+      "permissions": [
+        "auth.write"
+      ],
+      "previewable": false,
+      "result": "Base32 secret and otpauth:// enrollment URL.",
+      "safe": false,
+      "title": "Set up authenticator"
+    },
+    {
+      "audit_read": false,
+      "category": "account",
+      "confirm": null,
+      "danger": "normal",
+      "description": "Update the password for the signed-in panel account.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Current password",
+          "max": null,
+          "min": null,
+          "name": "current_password",
+          "placeholder": null,
+          "required": true,
+          "type": "secret"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "New password",
+          "max": null,
+          "min": null,
+          "name": "new_password",
+          "placeholder": null,
+          "required": true,
+          "type": "secret"
+        }
+      ],
+      "id": "account.password.change",
+      "method": "POST",
+      "path": "/api/v1/actions/account.password.change",
+      "permissions": [],
+      "previewable": false,
+      "result": "Password updated.",
+      "safe": false,
+      "title": "Change password"
+    },
+    {
+      "audit_read": false,
+      "category": "account",
+      "confirm": null,
+      "danger": "normal",
+      "description": "Read the signed-in panel account's password change time and API tokens.",
+      "fields": [],
+      "id": "account.settings.get",
+      "method": "POST",
+      "path": "/api/v1/actions/account.settings.get",
+      "permissions": [],
+      "previewable": false,
+      "result": "Password change time and API tokens.",
+      "safe": true,
+      "title": "Read account settings"
+    },
+    {
+      "audit_read": false,
+      "category": "account",
+      "confirm": null,
+      "danger": "warning",
+      "description": "Revoke one or more API tokens belonging to the signed-in panel account.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "JSON array of API token ids.",
+          "label": "API tokens",
+          "max": null,
+          "min": null,
+          "name": "token_ids",
+          "placeholder": null,
+          "required": true,
+          "type": "json"
+        }
+      ],
+      "id": "account.tokens.revoke",
+      "method": "POST",
+      "path": "/api/v1/actions/account.tokens.revoke",
+      "permissions": [
+        "auth.write"
+      ],
+      "previewable": false,
+      "result": "Number of tokens revoked.",
+      "safe": false,
+      "title": "Revoke API tokens"
+    },
+    {
+      "audit_read": false,
+      "category": "logs",
+      "confirm": null,
+      "danger": "normal",
+      "description": "Mark an alert rule as acknowledged.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Rule",
+          "max": null,
+          "min": null,
+          "name": "rule",
+          "placeholder": null,
+          "required": true,
+          "type": "string"
+        }
+      ],
+      "id": "alerts.ack",
+      "method": "POST",
+      "path": "/api/v1/actions/alerts.ack",
+      "permissions": [
+        "system.write"
+      ],
+      "previewable": false,
+      "result": "The acknowledged alert rule.",
+      "safe": false,
+      "title": "Acknowledge alert"
+    },
+    {
+      "audit_read": false,
+      "category": "logs",
+      "confirm": null,
+      "danger": "normal",
+      "description": "Read alert state and recent alert journal entries.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": 100,
+          "description": "",
+          "label": "Limit",
+          "max": 500,
+          "min": 1,
+          "name": "limit",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        }
+      ],
+      "id": "alerts.list",
+      "method": "POST",
+      "path": "/api/v1/actions/alerts.list",
+      "permissions": [
+        "audit.read"
+      ],
+      "previewable": false,
+      "result": "Alert states and recent alert entries.",
+      "safe": true,
+      "title": "List alerts"
+    },
+    {
+      "audit_read": false,
+      "category": "inbounds",
+      "confirm": null,
+      "danger": "normal",
+      "description": "Replace the nodes that receive an inbound.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Inbound ID",
+          "max": null,
+          "min": null,
+          "name": "inbound_id",
+          "placeholder": null,
+          "required": true,
+          "type": "string"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "JSON array of node ULIDs.",
+          "label": "Nodes (JSON)",
+          "max": null,
+          "min": null,
+          "name": "node_ids",
+          "placeholder": null,
+          "required": true,
+          "type": "json"
+        }
+      ],
+      "id": "inbounds.assign",
+      "method": "POST",
+      "path": "/api/v1/actions/inbounds.assign",
+      "permissions": [
+        "nodes.write"
+      ],
+      "previewable": false,
+      "result": "Updated inbound.",
+      "safe": false,
+      "title": "Assign inbound"
+    },
+    {
+      "audit_read": false,
+      "category": "inbounds",
+      "confirm": {
+        "body": "Assigned nodes remove the inbound at their next sync.",
+        "confirm_label": "Delete",
+        "danger": "danger",
+        "title": "Delete this inbound?"
+      },
+      "danger": "danger",
+      "description": "Remove an inbound and its credentials from every assigned node.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Inbound ID",
+          "max": null,
+          "min": null,
+          "name": "inbound_id",
+          "placeholder": null,
+          "required": true,
+          "type": "string"
+        }
+      ],
+      "id": "inbounds.delete",
+      "method": "POST",
+      "path": "/api/v1/actions/inbounds.delete",
+      "permissions": [
+        "nodes.write"
+      ],
+      "previewable": false,
+      "result": "JSON object",
+      "safe": false,
+      "title": "Delete inbound"
+    },
+    {
+      "audit_read": true,
+      "category": "inbounds",
+      "confirm": null,
+      "danger": "normal",
+      "description": "Read one inbound with its settings, assigned nodes, and credentials.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Inbound ID",
+          "max": null,
+          "min": null,
+          "name": "inbound_id",
+          "placeholder": null,
+          "required": true,
+          "type": "string"
+        }
+      ],
+      "id": "inbounds.get",
+      "method": "POST",
+      "path": "/api/v1/actions/inbounds.get",
+      "permissions": [
+        "nodes.write"
+      ],
+      "previewable": false,
+      "result": "Inbound definition, assigned nodes, and user credentials.",
+      "safe": true,
+      "title": "Inbound details"
+    },
+    {
+      "audit_read": false,
+      "category": "inbounds",
+      "confirm": {
+        "body": "The full inbound definition, node assignments, and user credentials are replaced.",
+        "confirm_label": "Import",
+        "danger": "warning",
+        "title": "Import this inbound?"
+      },
+      "danger": "warning",
+      "description": "Create or fully replace a protocol inbound and its user credentials.",
+      "fields": [
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "Existing inbound to replace; omit to create a new one.",
+          "label": "Inbound ID",
+          "max": null,
+          "min": null,
+          "name": "inbound_id",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Name",
+          "max": null,
+          "min": null,
+          "name": "name",
+          "placeholder": null,
+          "required": true,
+          "type": "string"
+        },
+        {
+          "advanced": false,
+          "choices": [
+            {
+              "label": "WireGuard",
+              "value": "wireguard"
+            },
+            {
+              "label": "AmneziaWG",
+              "value": "amneziawg"
+            },
+            {
+              "label": "OpenVPN",
+              "value": "openvpn"
+            },
+            {
+              "label": "L2TP",
+              "value": "l2tp"
+            },
+            {
+              "label": "L2TP/IPsec (Apple)",
+              "value": "l2tp-ipsec"
+            },
+            {
+              "label": "IKEv2",
+              "value": "ikev2"
+            },
+            {
+              "label": "Shadowsocks",
+              "value": "shadowsocks"
+            },
+            {
+              "label": "Hysteria 2",
+              "value": "hysteria2"
+            },
+            {
+              "label": "SOCKS5 proxy",
+              "value": "socks"
+            },
+            {
+              "label": "HTTP proxy",
+              "value": "http"
+            },
+            {
+              "label": "Mixed SOCKS5/HTTP",
+              "value": "mixed"
+            }
+          ],
+          "default": "wireguard",
+          "description": "",
+          "label": "Protocol",
+          "max": null,
+          "min": null,
+          "name": "protocol",
+          "placeholder": null,
+          "required": false,
+          "type": "select"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Settings (JSON)",
+          "max": null,
+          "min": null,
+          "name": "settings",
+          "placeholder": null,
+          "required": true,
+          "type": "json"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "JSON array of node ULIDs.",
+          "label": "Nodes (JSON)",
+          "max": null,
+          "min": null,
+          "name": "node_ids",
+          "placeholder": null,
+          "required": true,
+          "type": "json"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "JSON array of {subscription_id, credentials, enabled}.",
+          "label": "Users (JSON)",
+          "max": null,
+          "min": null,
+          "name": "users",
+          "placeholder": null,
+          "required": true,
+          "type": "json"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": true,
+          "description": "",
+          "label": "Enabled",
+          "max": null,
+          "min": null,
+          "name": "enabled",
+          "placeholder": null,
+          "required": false,
+          "type": "boolean"
+        }
+      ],
+      "id": "inbounds.import",
+      "method": "POST",
+      "path": "/api/v1/actions/inbounds.import",
+      "permissions": [
+        "nodes.write"
+      ],
+      "previewable": false,
+      "result": "JSON object",
+      "safe": false,
+      "title": "Import inbound"
+    },
+    {
+      "audit_read": true,
+      "category": "inbounds",
+      "confirm": null,
+      "danger": "normal",
+      "description": "List panel-owned data-plane inbounds and their node/user counts.",
+      "fields": [],
+      "id": "inbounds.list",
+      "method": "POST",
+      "path": "/api/v1/actions/inbounds.list",
+      "permissions": [
+        "nodes.read"
+      ],
+      "previewable": false,
+      "result": "Inbound summaries.",
+      "safe": true,
+      "title": "List inbounds"
+    },
+    {
+      "audit_read": false,
+      "category": "inbounds",
+      "confirm": null,
+      "danger": "normal",
+      "description": "Turn an inbound on or off on all assigned nodes.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Inbound ID",
+          "max": null,
+          "min": null,
+          "name": "inbound_id",
+          "placeholder": null,
+          "required": true,
+          "type": "string"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Enabled",
+          "max": null,
+          "min": null,
+          "name": "enabled",
+          "placeholder": null,
+          "required": true,
+          "type": "boolean"
+        }
+      ],
+      "id": "inbounds.set_enabled",
+      "method": "POST",
+      "path": "/api/v1/actions/inbounds.set_enabled",
+      "permissions": [
+        "nodes.write"
+      ],
+      "previewable": false,
+      "result": "Updated inbound.",
+      "safe": false,
+      "title": "Enable or disable inbound"
+    },
+    {
+      "audit_read": true,
+      "category": "logs",
+      "confirm": null,
+      "danger": "normal",
+      "description": "Read a job, its payload/result, and its structured log.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Job ID",
+          "max": null,
+          "min": 1,
+          "name": "job_id",
+          "placeholder": null,
+          "required": true,
+          "type": "integer"
+        }
+      ],
+      "id": "jobs.get",
+      "method": "POST",
+      "path": "/api/v1/actions/jobs.get",
+      "permissions": [
+        "system.read"
+      ],
+      "previewable": false,
+      "result": "Job detail and ordered log entries.",
+      "safe": true,
+      "title": "Get job"
+    },
+    {
+      "audit_read": false,
+      "category": "logs",
+      "confirm": null,
+      "danger": "normal",
+      "description": "List queued, applied, and failed fleet jobs.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [
+            {
+              "label": "All",
+              "value": "all"
+            },
+            {
+              "label": "Pending",
+              "value": "pending"
+            },
+            {
+              "label": "Applied",
+              "value": "applied"
+            },
+            {
+              "label": "Failed",
+              "value": "failed"
+            }
+          ],
+          "default": "all",
+          "description": "",
+          "label": "Status",
+          "max": null,
+          "min": null,
+          "name": "status",
+          "placeholder": null,
+          "required": false,
+          "type": "select"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": 50,
+          "description": "",
+          "label": "Limit",
+          "max": 200,
+          "min": 1,
+          "name": "limit",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Cursor",
+          "max": null,
+          "min": null,
+          "name": "cursor",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        }
+      ],
+      "id": "jobs.list",
+      "method": "POST",
+      "path": "/api/v1/actions/jobs.list",
+      "permissions": [
+        "system.read"
+      ],
+      "previewable": false,
+      "result": "Jobs with status counts and a next cursor.",
+      "safe": true,
+      "title": "List jobs"
+    },
+    {
+      "audit_read": false,
+      "category": "logs",
+      "confirm": null,
+      "danger": "normal",
+      "description": "Reset a finished job to pending and run it again.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Job ID",
+          "max": null,
+          "min": 1,
+          "name": "job_id",
+          "placeholder": null,
+          "required": true,
+          "type": "integer"
+        }
+      ],
+      "id": "jobs.replay",
+      "method": "POST",
+      "path": "/api/v1/actions/jobs.replay",
+      "permissions": [
+        "system.write"
+      ],
+      "previewable": true,
+      "result": "The replayed job.",
+      "safe": false,
+      "title": "Replay job"
+    },
+    {
+      "audit_read": true,
+      "category": "logs",
+      "confirm": null,
+      "danger": "normal",
+      "description": "Read archived journal entries older than the hot retention window.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Source",
+          "max": null,
+          "min": null,
+          "name": "source",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Level",
+          "max": null,
+          "min": null,
+          "name": "level",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Search",
+          "max": null,
+          "min": null,
+          "name": "query",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Actor",
+          "max": null,
+          "min": null,
+          "name": "actor",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        },
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Sources (comma-separated)",
+          "max": null,
+          "min": null,
+          "name": "sources",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        },
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Levels (comma-separated)",
+          "max": null,
+          "min": null,
+          "name": "levels",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        },
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Exact source ID",
+          "max": null,
+          "min": null,
+          "name": "source_id",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        },
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Actor IP",
+          "max": null,
+          "min": null,
+          "name": "actor_ip",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        },
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Context contains (JSON)",
+          "max": null,
+          "min": null,
+          "name": "context",
+          "placeholder": null,
+          "required": false,
+          "type": "json"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": false,
+          "description": "",
+          "label": "Full-text search",
+          "max": null,
+          "min": null,
+          "name": "full_text",
+          "placeholder": null,
+          "required": false,
+          "type": "boolean"
+        },
+        {
+          "advanced": false,
+          "choices": [
+            {
+              "label": "Newest first",
+              "value": "desc"
+            },
+            {
+              "label": "Oldest first",
+              "value": "asc"
+            }
+          ],
+          "default": "desc",
+          "description": "",
+          "label": "Sort",
+          "max": null,
+          "min": null,
+          "name": "sort",
+          "placeholder": null,
+          "required": false,
+          "type": "select"
+        },
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Request ID",
+          "max": null,
+          "min": null,
+          "name": "request_id",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        },
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Since (Unix seconds)",
+          "max": null,
+          "min": null,
+          "name": "since",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Until (Unix seconds)",
+          "max": null,
+          "min": null,
+          "name": "until",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": 100,
+          "description": "",
+          "label": "Limit",
+          "max": 500,
+          "min": 1,
+          "name": "limit",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Cursor",
+          "max": null,
+          "min": null,
+          "name": "cursor",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        }
+      ],
+      "id": "journal.archive",
+      "method": "POST",
+      "path": "/api/v1/actions/journal.archive",
+      "permissions": [
+        "audit.read"
+      ],
+      "previewable": false,
+      "result": "Archived entries, archive counts, and a next cursor.",
+      "safe": true,
+      "title": "Browse archive"
+    },
+    {
+      "audit_read": false,
+      "category": "logs",
+      "confirm": null,
+      "danger": "normal",
+      "description": "Sign the current journal chain head for external anchoring.",
+      "fields": [],
+      "id": "journal.checkpoint",
+      "method": "POST",
+      "path": "/api/v1/actions/journal.checkpoint",
+      "permissions": [
+        "system.write"
+      ],
+      "previewable": false,
+      "result": "A signed journal checkpoint.",
+      "safe": false,
+      "title": "Create checkpoint"
+    },
+    {
+      "audit_read": true,
+      "category": "logs",
+      "confirm": null,
+      "danger": "normal",
+      "description": "List signed journal checkpoints.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": 50,
+          "description": "",
+          "label": "Limit",
+          "max": 500,
+          "min": 1,
+          "name": "limit",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        }
+      ],
+      "id": "journal.checkpoints",
+      "method": "POST",
+      "path": "/api/v1/actions/journal.checkpoints",
+      "permissions": [
+        "audit.read"
+      ],
+      "previewable": false,
+      "result": "Recent signed checkpoints.",
+      "safe": true,
+      "title": "List checkpoints"
+    },
+    {
+      "audit_read": true,
+      "category": "logs",
+      "confirm": null,
+      "danger": "normal",
+      "description": "Export filtered journal entries as JSON Lines or CSV.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [
+            {
+              "label": "JSON Lines",
+              "value": "jsonl"
+            },
+            {
+              "label": "CSV",
+              "value": "csv"
+            }
+          ],
+          "default": "jsonl",
+          "description": "",
+          "label": "Format",
+          "max": null,
+          "min": null,
+          "name": "format",
+          "placeholder": null,
+          "required": false,
+          "type": "select"
+        },
+        {
+          "advanced": false,
+          "choices": [
+            {
+              "label": "Hot",
+              "value": "hot"
+            },
+            {
+              "label": "Archive",
+              "value": "archive"
+            },
+            {
+              "label": "All",
+              "value": "all"
+            }
+          ],
+          "default": "hot",
+          "description": "",
+          "label": "Scope",
+          "max": null,
+          "min": null,
+          "name": "scope",
+          "placeholder": null,
+          "required": false,
+          "type": "select"
+        },
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Selected entry IDs",
+          "max": null,
+          "min": null,
+          "name": "ids",
+          "placeholder": null,
+          "required": false,
+          "type": "json"
+        },
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Source",
+          "max": null,
+          "min": null,
+          "name": "source",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        },
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Level",
+          "max": null,
+          "min": null,
+          "name": "level",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        },
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Search",
+          "max": null,
+          "min": null,
+          "name": "query",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        },
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Actor",
+          "max": null,
+          "min": null,
+          "name": "actor",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        },
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Sources (comma-separated)",
+          "max": null,
+          "min": null,
+          "name": "sources",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        },
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Levels (comma-separated)",
+          "max": null,
+          "min": null,
+          "name": "levels",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        },
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Exact source ID",
+          "max": null,
+          "min": null,
+          "name": "source_id",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        },
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Actor IP",
+          "max": null,
+          "min": null,
+          "name": "actor_ip",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        },
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Context contains (JSON)",
+          "max": null,
+          "min": null,
+          "name": "context",
+          "placeholder": null,
+          "required": false,
+          "type": "json"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": false,
+          "description": "",
+          "label": "Full-text search",
+          "max": null,
+          "min": null,
+          "name": "full_text",
+          "placeholder": null,
+          "required": false,
+          "type": "boolean"
+        },
+        {
+          "advanced": false,
+          "choices": [
+            {
+              "label": "Newest first",
+              "value": "desc"
+            },
+            {
+              "label": "Oldest first",
+              "value": "asc"
+            }
+          ],
+          "default": "desc",
+          "description": "",
+          "label": "Sort",
+          "max": null,
+          "min": null,
+          "name": "sort",
+          "placeholder": null,
+          "required": false,
+          "type": "select"
+        },
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Request ID",
+          "max": null,
+          "min": null,
+          "name": "request_id",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        },
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Since (Unix seconds)",
+          "max": null,
+          "min": null,
+          "name": "since",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Until (Unix seconds)",
+          "max": null,
+          "min": null,
+          "name": "until",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": 1000,
+          "description": "",
+          "label": "Limit",
+          "max": 10000,
+          "min": 1,
+          "name": "limit",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        }
+      ],
+      "id": "journal.export",
+      "method": "POST",
+      "path": "/api/v1/actions/journal.export",
+      "permissions": [
+        "audit.read"
+      ],
+      "previewable": false,
+      "result": "A downloadable journal export.",
+      "safe": true,
+      "title": "Export journal"
+    },
+    {
+      "audit_read": false,
+      "category": "logs",
+      "confirm": null,
+      "danger": "normal",
+      "description": "Read one journal entry by id, including archived entries.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Entry ID",
+          "max": null,
+          "min": 1,
+          "name": "id",
+          "placeholder": null,
+          "required": true,
+          "type": "integer"
+        }
+      ],
+      "id": "journal.get",
+      "method": "POST",
+      "path": "/api/v1/actions/journal.get",
+      "permissions": [
+        "audit.read"
+      ],
+      "previewable": false,
+      "result": "A journal entry.",
+      "safe": true,
+      "title": "Get journal entry"
+    },
+    {
+      "audit_read": false,
+      "category": "logs",
+      "confirm": null,
+      "danger": "normal",
+      "description": "Read the unified action, job, schedule, backup, and system journal.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [
+            {
+              "label": "All",
+              "value": "all"
+            },
+            {
+              "label": "Jobs",
+              "value": "job"
+            },
+            {
+              "label": "Actions",
+              "value": "action"
+            },
+            {
+              "label": "Schedules",
+              "value": "schedule"
+            },
+            {
+              "label": "Backups",
+              "value": "backup"
+            },
+            {
+              "label": "System",
+              "value": "system"
+            },
+            {
+              "label": "Security",
+              "value": "security"
+            },
+            {
+              "label": "Nodes",
+              "value": "node"
+            },
+            {
+              "label": "Alerts",
+              "value": "alert"
+            }
+          ],
+          "default": "all",
+          "description": "",
+          "label": "Source",
+          "max": null,
+          "min": null,
+          "name": "source",
+          "placeholder": null,
+          "required": false,
+          "type": "select"
+        },
+        {
+          "advanced": false,
+          "choices": [
+            {
+              "label": "All",
+              "value": "all"
+            },
+            {
+              "label": "Trace",
+              "value": "trace"
+            },
+            {
+              "label": "Debug",
+              "value": "debug"
+            },
+            {
+              "label": "Info",
+              "value": "info"
+            },
+            {
+              "label": "Warn",
+              "value": "warn"
+            },
+            {
+              "label": "Error",
+              "value": "error"
+            }
+          ],
+          "default": "all",
+          "description": "",
+          "label": "Level",
+          "max": null,
+          "min": null,
+          "name": "level",
+          "placeholder": null,
+          "required": false,
+          "type": "select"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "Match the message or structured context.",
+          "label": "Search",
+          "max": null,
+          "min": null,
+          "name": "query",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Actor",
+          "max": null,
+          "min": null,
+          "name": "actor",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        },
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Sources (comma-separated)",
+          "max": null,
+          "min": null,
+          "name": "sources",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        },
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Levels (comma-separated)",
+          "max": null,
+          "min": null,
+          "name": "levels",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        },
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Exact source ID",
+          "max": null,
+          "min": null,
+          "name": "source_id",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        },
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Actor IP",
+          "max": null,
+          "min": null,
+          "name": "actor_ip",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        },
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Context contains (JSON)",
+          "max": null,
+          "min": null,
+          "name": "context",
+          "placeholder": null,
+          "required": false,
+          "type": "json"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": false,
+          "description": "",
+          "label": "Full-text search",
+          "max": null,
+          "min": null,
+          "name": "full_text",
+          "placeholder": null,
+          "required": false,
+          "type": "boolean"
+        },
+        {
+          "advanced": false,
+          "choices": [
+            {
+              "label": "Newest first",
+              "value": "desc"
+            },
+            {
+              "label": "Oldest first",
+              "value": "asc"
+            }
+          ],
+          "default": "desc",
+          "description": "",
+          "label": "Sort",
+          "max": null,
+          "min": null,
+          "name": "sort",
+          "placeholder": null,
+          "required": false,
+          "type": "select"
+        },
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Request ID",
+          "max": null,
+          "min": null,
+          "name": "request_id",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        },
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Since (Unix seconds)",
+          "max": null,
+          "min": null,
+          "name": "since",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Until (Unix seconds)",
+          "max": null,
+          "min": null,
+          "name": "until",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": 100,
+          "description": "",
+          "label": "Limit",
+          "max": 500,
+          "min": 1,
+          "name": "limit",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Cursor",
+          "max": null,
+          "min": null,
+          "name": "cursor",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        }
+      ],
+      "id": "journal.list",
+      "method": "POST",
+      "path": "/api/v1/actions/journal.list",
+      "permissions": [
+        "audit.read"
+      ],
+      "previewable": false,
+      "result": "Newest-first journal entries with source/error counts and a next cursor.",
+      "safe": true,
+      "title": "List journal"
+    },
+    {
+      "audit_read": false,
+      "category": "logs",
+      "confirm": {
+        "body": "Rows older than the retention window are copied to the archive and removed from the hot table.",
+        "confirm_label": "Prune journal",
+        "danger": "warning",
+        "title": "Prune the journal?"
+      },
+      "danger": "warning",
+      "description": "Archive and delete journal entries older than the retention window.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": 30,
+          "description": "",
+          "label": "Retention (days)",
+          "max": 3650,
+          "min": 1,
+          "name": "retention_days",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": 0,
+          "description": "",
+          "label": "Maximum hot rows",
+          "max": 100000000,
+          "min": 0,
+          "name": "max_rows",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        }
+      ],
+      "id": "journal.prune",
+      "method": "POST",
+      "path": "/api/v1/actions/journal.prune",
+      "permissions": [
+        "system.write"
+      ],
+      "previewable": false,
+      "result": "JSON object",
+      "safe": false,
+      "title": "Prune journal"
+    },
+    {
+      "audit_read": true,
+      "category": "logs",
+      "confirm": null,
+      "danger": "normal",
+      "description": "Recompute the tamper-evident hash chain and report the first broken entry.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": false,
+          "description": "",
+          "label": "Include archive",
+          "max": null,
+          "min": null,
+          "name": "include_archive",
+          "placeholder": null,
+          "required": false,
+          "type": "boolean"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": 1000,
+          "description": "",
+          "label": "Batch size",
+          "max": 10000,
+          "min": 1,
+          "name": "limit",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Cursor",
+          "max": null,
+          "min": null,
+          "name": "cursor",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "After hash",
+          "max": null,
+          "min": null,
+          "name": "after_hash",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        }
+      ],
+      "id": "journal.verify",
+      "method": "POST",
+      "path": "/api/v1/actions/journal.verify",
+      "permissions": [
+        "audit.read"
+      ],
+      "previewable": false,
+      "result": "Chain length, validity, and first broken entry id.",
+      "safe": true,
+      "title": "Verify journal chain"
+    },
+    {
+      "audit_read": false,
+      "category": "nodes",
+      "confirm": {
+        "body": "Readiness flips to 503, nodes reconnect to the replacement, and the data plane stays up.",
+        "confirm_label": "Drain",
+        "danger": "danger",
+        "title": "Drain this master?"
+      },
+      "danger": "danger",
+      "description": "Send Drain to connected nodes and wait for the process to exit.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": 30,
+          "description": "",
+          "label": "Deadline (seconds)",
+          "max": 3600,
+          "min": 1,
+          "name": "deadline_seconds",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [
+            {
+              "label": "Upgrade",
+              "value": "upgrade"
+            },
+            {
+              "label": "Shutdown",
+              "value": "shutdown"
+            },
+            {
+              "label": "Maintenance",
+              "value": "maintenance"
+            }
+          ],
+          "default": "upgrade",
+          "description": "",
+          "label": "Reason",
+          "max": null,
+          "min": null,
+          "name": "reason",
+          "placeholder": null,
+          "required": false,
+          "type": "select"
+        }
+      ],
+      "id": "nodes.drain",
+      "method": "POST",
+      "path": "/api/v1/actions/nodes.drain",
+      "permissions": [
+        "nodes.write",
+        "system.write"
+      ],
+      "previewable": false,
+      "result": "JSON object",
+      "safe": false,
+      "title": "Drain this master"
+    },
+    {
+      "audit_read": false,
+      "category": "nodes",
+      "confirm": {
+        "body": "This writes a private key and token bundle on the panel. Copy it to the node and keep it private.",
+        "confirm_label": "Issue",
+        "danger": "warning",
+        "title": "Issue a node certificate?"
+      },
+      "danger": "warning",
+      "description": "Issue a node certificate from the panel CA and write a one-time enrollment bundle.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Name",
+          "max": null,
+          "min": null,
+          "name": "name",
+          "placeholder": null,
+          "required": true,
+          "type": "string"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "Optional advertised address used in client links.",
+          "label": "Public address",
+          "max": null,
+          "min": null,
+          "name": "address",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "Optional JSON array of extra certificate SANs.",
+          "label": "Extra DNS names (JSON)",
+          "max": null,
+          "min": null,
+          "name": "dns_names",
+          "placeholder": null,
+          "required": false,
+          "type": "json"
+        }
+      ],
+      "id": "nodes.enroll",
+      "method": "POST",
+      "path": "/api/v1/actions/nodes.enroll",
+      "permissions": [
+        "nodes.write"
+      ],
+      "previewable": false,
+      "result": "JSON object",
+      "safe": false,
+      "title": "Enroll node"
+    },
+    {
+      "audit_read": true,
+      "category": "nodes",
+      "confirm": null,
+      "danger": "normal",
+      "description": "List registered nodes and their revocation state.",
+      "fields": [],
+      "id": "nodes.list",
+      "method": "POST",
+      "path": "/api/v1/actions/nodes.list",
+      "permissions": [
+        "nodes.read"
+      ],
+      "previewable": false,
+      "result": "JSON object",
+      "safe": true,
+      "title": "List nodes"
+    },
+    {
+      "audit_read": false,
+      "category": "nodes",
+      "confirm": {
+        "body": "This replaces the node's token and certificate fingerprint and clears revocation.",
+        "confirm_label": "Provision",
+        "danger": "warning",
+        "title": "Provision or rotate this node?"
+      },
+      "danger": "warning",
+      "description": "Bind a node id to a certificate fingerprint and token.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "Machine-appointed 26-character node ULID.",
+          "label": "Node ID",
+          "max": null,
+          "min": null,
+          "name": "node_id",
+          "placeholder": null,
+          "required": true,
+          "type": "string"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Node token",
+          "max": null,
+          "min": null,
+          "name": "token",
+          "placeholder": null,
+          "required": true,
+          "type": "secret"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "64 hexadecimal characters; the client certificate DER digest.",
+          "label": "Certificate SHA-256 (hex)",
+          "max": null,
+          "min": null,
+          "name": "cert_fingerprint",
+          "placeholder": null,
+          "required": true,
+          "type": "string"
+        }
+      ],
+      "id": "nodes.provision",
+      "method": "POST",
+      "path": "/api/v1/actions/nodes.provision",
+      "permissions": [
+        "nodes.write"
+      ],
+      "previewable": true,
+      "result": "JSON object",
+      "safe": false,
+      "title": "Provision node"
+    },
+    {
+      "audit_read": false,
+      "category": "nodes",
+      "confirm": {
+        "body": "A revoked node cannot establish a control session.",
+        "confirm_label": "Revoke",
+        "danger": "danger",
+        "title": "Change node revocation?"
+      },
+      "danger": "danger",
+      "description": "Reject a node at its next Hello.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "Machine-appointed 26-character node ULID.",
+          "label": "Node ID",
+          "max": null,
+          "min": null,
+          "name": "node_id",
+          "placeholder": null,
+          "required": true,
+          "type": "string"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": true,
+          "description": "",
+          "label": "Revoked",
+          "max": null,
+          "min": null,
+          "name": "revoked",
+          "placeholder": null,
+          "required": false,
+          "type": "boolean"
+        }
+      ],
+      "id": "nodes.revoke",
+      "method": "POST",
+      "path": "/api/v1/actions/nodes.revoke",
+      "permissions": [
+        "nodes.write"
+      ],
+      "previewable": true,
+      "result": "JSON object",
+      "safe": false,
+      "title": "Revoke node"
+    },
+    {
+      "audit_read": false,
+      "category": "nodes",
+      "confirm": null,
+      "danger": "normal",
+      "description": "Set the public host clients dial for configs generated from this node.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Node ID",
+          "max": null,
+          "min": null,
+          "name": "node_id",
+          "placeholder": null,
+          "required": true,
+          "type": "string"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "Hostname or IP; empty clears it.",
+          "label": "Address",
+          "max": null,
+          "min": null,
+          "name": "address",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        }
+      ],
+      "id": "nodes.set_address",
+      "method": "POST",
+      "path": "/api/v1/actions/nodes.set_address",
+      "permissions": [
+        "nodes.write"
+      ],
+      "previewable": false,
+      "result": "Updated node.",
+      "safe": false,
+      "title": "Set node address"
+    },
+    {
+      "audit_read": false,
+      "category": "nodes",
+      "confirm": null,
+      "danger": "normal",
+      "description": "Set the country/city label shown for this node's exit profiles.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Node ID",
+          "max": null,
+          "min": null,
+          "name": "node_id",
+          "placeholder": null,
+          "required": true,
+          "type": "string"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "For example `Finland · Helsinki`; empty clears it.",
+          "label": "Display name",
+          "max": null,
+          "min": null,
+          "name": "display_name",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "ISO 3166-1 alpha-2, for example `FI`.",
+          "label": "Country code",
+          "max": null,
+          "min": null,
+          "name": "country",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "For example `Finland`.",
+          "label": "Country name",
+          "max": null,
+          "min": null,
+          "name": "country_name",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        }
+      ],
+      "id": "nodes.set_location",
+      "method": "POST",
+      "path": "/api/v1/actions/nodes.set_location",
+      "permissions": [
+        "nodes.write"
+      ],
+      "previewable": false,
+      "result": "Updated node.",
+      "safe": false,
+      "title": "Set node location"
+    },
+    {
+      "audit_read": false,
+      "category": "nodes",
+      "confirm": null,
+      "danger": "normal",
+      "description": "Queue a full assignment/snapshot replay for one node.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "Machine-appointed 26-character node ULID.",
+          "label": "Node ID",
+          "max": null,
+          "min": null,
+          "name": "node_id",
+          "placeholder": null,
+          "required": true,
+          "type": "string"
+        }
+      ],
+      "id": "nodes.sync",
+      "method": "POST",
+      "path": "/api/v1/actions/nodes.sync",
+      "permissions": [
+        "nodes.write"
+      ],
+      "previewable": true,
+      "result": "Queued node sync job.",
+      "safe": false,
+      "title": "Sync node"
+    },
+    {
+      "audit_read": false,
+      "category": "overview",
+      "confirm": null,
+      "danger": "normal",
+      "description": "Acknowledge one notification for the current user.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Notification ID",
+          "max": null,
+          "min": 1,
+          "name": "notification_id",
+          "placeholder": null,
+          "required": true,
+          "type": "integer"
+        }
+      ],
+      "id": "notifications.ack",
+      "method": "POST",
+      "path": "/api/v1/actions/notifications.ack",
+      "permissions": [],
+      "previewable": false,
+      "result": "The acknowledged notification id.",
+      "safe": true,
+      "title": "Acknowledge notification"
+    },
+    {
+      "audit_read": false,
+      "category": "overview",
+      "confirm": null,
+      "danger": "normal",
+      "description": "Add an outbound webhook for panel-admin or subscription-user notifications.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [
+            {
+              "label": "Panel admins",
+              "value": "panel"
+            },
+            {
+              "label": "Subscription users",
+              "value": "subscription"
+            },
+            {
+              "label": "All",
+              "value": "all"
+            }
+          ],
+          "default": "all",
+          "description": "",
+          "label": "Scope",
+          "max": null,
+          "min": null,
+          "name": "scope",
+          "placeholder": null,
+          "required": false,
+          "type": "select"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Kind",
+          "max": null,
+          "min": null,
+          "name": "kind",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "URL",
+          "max": null,
+          "min": null,
+          "name": "url",
+          "placeholder": null,
+          "required": true,
+          "type": "string"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Signing secret",
+          "max": null,
+          "min": null,
+          "name": "secret",
+          "placeholder": null,
+          "required": false,
+          "type": "secret"
+        }
+      ],
+      "id": "notifications.hook.create",
+      "method": "POST",
+      "path": "/api/v1/actions/notifications.hook.create",
+      "permissions": [
+        "system.write"
+      ],
+      "previewable": false,
+      "result": "The created notification hook.",
+      "safe": false,
+      "title": "Create notification hook"
+    },
+    {
+      "audit_read": false,
+      "category": "overview",
+      "confirm": null,
+      "danger": "normal",
+      "description": "Remove an outbound notification webhook.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Hook ID",
+          "max": null,
+          "min": 1,
+          "name": "hook_id",
+          "placeholder": null,
+          "required": true,
+          "type": "integer"
+        }
+      ],
+      "id": "notifications.hook.delete",
+      "method": "POST",
+      "path": "/api/v1/actions/notifications.hook.delete",
+      "permissions": [
+        "system.write"
+      ],
+      "previewable": false,
+      "result": "The deleted notification hook id.",
+      "safe": false,
+      "title": "Delete notification hook"
+    },
+    {
+      "audit_read": false,
+      "category": "overview",
+      "confirm": null,
+      "danger": "normal",
+      "description": "List configured outbound notification webhooks.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": 100,
+          "description": "",
+          "label": "Limit",
+          "max": 500,
+          "min": 1,
+          "name": "limit",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        }
+      ],
+      "id": "notifications.hooks",
+      "method": "POST",
+      "path": "/api/v1/actions/notifications.hooks",
+      "permissions": [
+        "audit.read"
+      ],
+      "previewable": false,
+      "result": "Configured notification hooks.",
+      "safe": true,
+      "title": "List notification hooks"
+    },
+    {
+      "audit_read": false,
+      "category": "overview",
+      "confirm": null,
+      "danger": "normal",
+      "description": "Read panel-admin and subscription-user notifications.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [
+            {
+              "label": "All",
+              "value": "all"
+            },
+            {
+              "label": "Panel admins",
+              "value": "panel"
+            },
+            {
+              "label": "Subscription users",
+              "value": "subscription"
+            }
+          ],
+          "default": "all",
+          "description": "",
+          "label": "Scope",
+          "max": null,
+          "min": null,
+          "name": "scope",
+          "placeholder": null,
+          "required": false,
+          "type": "select"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Kind",
+          "max": null,
+          "min": null,
+          "name": "kind",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        },
+        {
+          "advanced": false,
+          "choices": [
+            {
+              "label": "Info",
+              "value": "info"
+            },
+            {
+              "label": "Warn",
+              "value": "warn"
+            },
+            {
+              "label": "Error",
+              "value": "error"
+            }
+          ],
+          "default": null,
+          "description": "",
+          "label": "Severity",
+          "max": null,
+          "min": null,
+          "name": "severity",
+          "placeholder": null,
+          "required": false,
+          "type": "select"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": false,
+          "description": "",
+          "label": "Unread only",
+          "max": null,
+          "min": null,
+          "name": "unread",
+          "placeholder": null,
+          "required": false,
+          "type": "boolean"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": 100,
+          "description": "",
+          "label": "Limit",
+          "max": 200,
+          "min": 1,
+          "name": "limit",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "Opaque page cursor from a previous response.",
+          "label": "Cursor",
+          "max": null,
+          "min": null,
+          "name": "cursor",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        }
+      ],
+      "id": "notifications.list",
+      "method": "POST",
+      "path": "/api/v1/actions/notifications.list",
+      "permissions": [],
+      "previewable": false,
+      "result": "Notifications, an unread count, and a next cursor.",
+      "safe": true,
+      "title": "List notifications"
+    },
+    {
+      "audit_read": false,
+      "category": "overview",
+      "confirm": null,
+      "danger": "normal",
+      "description": "Mark one notification as read for the current user.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Notification ID",
+          "max": null,
+          "min": 1,
+          "name": "notification_id",
+          "placeholder": null,
+          "required": true,
+          "type": "integer"
+        }
+      ],
+      "id": "notifications.read",
+      "method": "POST",
+      "path": "/api/v1/actions/notifications.read",
+      "permissions": [],
+      "previewable": false,
+      "result": "The read notification id.",
+      "safe": true,
+      "title": "Mark notification read"
+    },
+    {
+      "audit_read": false,
+      "category": "overview",
+      "confirm": null,
+      "danger": "normal",
+      "description": "Mark every panel-admin notification as read.",
+      "fields": [],
+      "id": "notifications.read_all",
+      "method": "POST",
+      "path": "/api/v1/actions/notifications.read_all",
+      "permissions": [],
+      "previewable": false,
+      "result": "The number of notifications marked read.",
+      "safe": true,
+      "title": "Mark all read"
+    },
+    {
+      "audit_read": false,
+      "category": "overview",
+      "confirm": null,
+      "danger": "normal",
+      "description": "Create a notification for all panel admins or one subscription user.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [
+            {
+              "label": "Panel admins",
+              "value": "panel"
+            },
+            {
+              "label": "Subscription user",
+              "value": "subscription"
+            }
+          ],
+          "default": "panel",
+          "description": "",
+          "label": "Scope",
+          "max": null,
+          "min": null,
+          "name": "scope",
+          "placeholder": null,
+          "required": false,
+          "type": "select"
+        },
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "User ID",
+          "max": null,
+          "min": null,
+          "name": "subscription_id",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": "custom",
+          "description": "",
+          "label": "Kind",
+          "max": null,
+          "min": null,
+          "name": "kind",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        },
+        {
+          "advanced": false,
+          "choices": [
+            {
+              "label": "Info",
+              "value": "info"
+            },
+            {
+              "label": "Warn",
+              "value": "warn"
+            },
+            {
+              "label": "Error",
+              "value": "error"
+            }
+          ],
+          "default": "info",
+          "description": "",
+          "label": "Severity",
+          "max": null,
+          "min": null,
+          "name": "severity",
+          "placeholder": null,
+          "required": false,
+          "type": "select"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Title",
+          "max": null,
+          "min": null,
+          "name": "title",
+          "placeholder": null,
+          "required": true,
+          "type": "string"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Body",
+          "max": null,
+          "min": null,
+          "name": "body",
+          "placeholder": null,
+          "required": false,
+          "type": "text"
+        },
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Context (JSON)",
+          "max": null,
+          "min": null,
+          "name": "context",
+          "placeholder": null,
+          "required": false,
+          "type": "json"
+        }
+      ],
+      "id": "notifications.send",
+      "method": "POST",
+      "path": "/api/v1/actions/notifications.send",
+      "permissions": [
+        "system.write"
+      ],
+      "previewable": false,
+      "result": "The created notification.",
+      "safe": false,
+      "title": "Send notification"
+    },
+    {
+      "audit_read": false,
+      "category": "outbounds",
+      "confirm": null,
+      "danger": "normal",
+      "description": "Replace the nodes that receive an outbound.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Outbound ID",
+          "max": null,
+          "min": null,
+          "name": "outbound_id",
+          "placeholder": null,
+          "required": true,
+          "type": "string"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "JSON array of node ULIDs.",
+          "label": "Nodes (JSON)",
+          "max": null,
+          "min": null,
+          "name": "node_ids",
+          "placeholder": null,
+          "required": true,
+          "type": "json"
+        }
+      ],
+      "id": "outbounds.assign",
+      "method": "POST",
+      "path": "/api/v1/actions/outbounds.assign",
+      "permissions": [
+        "nodes.write"
+      ],
+      "previewable": false,
+      "result": "Updated outbound.",
+      "safe": false,
+      "title": "Assign outbound"
+    },
+    {
+      "audit_read": false,
+      "category": "outbounds",
+      "confirm": {
+        "body": "Routes that use this outbound are removed. Assigned nodes sync immediately.",
+        "confirm_label": "Delete",
+        "danger": "danger",
+        "title": "Delete this outbound?"
+      },
+      "danger": "danger",
+      "description": "Remove an outbound and clear subscription routes that use it.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Outbound ID",
+          "max": null,
+          "min": null,
+          "name": "outbound_id",
+          "placeholder": null,
+          "required": true,
+          "type": "string"
+        }
+      ],
+      "id": "outbounds.delete",
+      "method": "POST",
+      "path": "/api/v1/actions/outbounds.delete",
+      "permissions": [
+        "nodes.write"
+      ],
+      "previewable": false,
+      "result": "JSON object",
+      "safe": false,
+      "title": "Delete outbound"
+    },
+    {
+      "audit_read": true,
+      "category": "outbounds",
+      "confirm": null,
+      "danger": "normal",
+      "description": "Read one outbound with its settings and assigned nodes.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Outbound ID",
+          "max": null,
+          "min": null,
+          "name": "outbound_id",
+          "placeholder": null,
+          "required": true,
+          "type": "string"
+        }
+      ],
+      "id": "outbounds.get",
+      "method": "POST",
+      "path": "/api/v1/actions/outbounds.get",
+      "permissions": [
+        "nodes.write"
+      ],
+      "previewable": false,
+      "result": "Outbound definition and assigned nodes.",
+      "safe": true,
+      "title": "Outbound details"
+    },
+    {
+      "audit_read": false,
+      "category": "outbounds",
+      "confirm": {
+        "body": "The full outbound definition and node assignments are replaced.",
+        "confirm_label": "Import",
+        "danger": "warning",
+        "title": "Import this outbound?"
+      },
+      "danger": "warning",
+      "description": "Create or fully replace an egress target and assign it to nodes.",
+      "fields": [
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "Existing outbound to replace; omit to create a new one.",
+          "label": "Outbound ID",
+          "max": null,
+          "min": null,
+          "name": "outbound_id",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Name",
+          "max": null,
+          "min": null,
+          "name": "name",
+          "placeholder": null,
+          "required": true,
+          "type": "string"
+        },
+        {
+          "advanced": false,
+          "choices": [
+            {
+              "label": "Direct",
+              "value": "direct"
+            },
+            {
+              "label": "WireGuard",
+              "value": "wireguard"
+            },
+            {
+              "label": "AmneziaWG",
+              "value": "amneziawg"
+            },
+            {
+              "label": "OpenVPN",
+              "value": "openvpn"
+            },
+            {
+              "label": "L2TP",
+              "value": "l2tp"
+            }
+          ],
+          "default": "direct",
+          "description": "",
+          "label": "Protocol",
+          "max": null,
+          "min": null,
+          "name": "protocol",
+          "placeholder": null,
+          "required": false,
+          "type": "select"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Settings (JSON)",
+          "max": null,
+          "min": null,
+          "name": "settings",
+          "placeholder": null,
+          "required": true,
+          "type": "json"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "JSON array of node ULIDs.",
+          "label": "Nodes (JSON)",
+          "max": null,
+          "min": null,
+          "name": "node_ids",
+          "placeholder": null,
+          "required": true,
+          "type": "json"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": true,
+          "description": "",
+          "label": "Enabled",
+          "max": null,
+          "min": null,
+          "name": "enabled",
+          "placeholder": null,
+          "required": false,
+          "type": "boolean"
+        }
+      ],
+      "id": "outbounds.import",
+      "method": "POST",
+      "path": "/api/v1/actions/outbounds.import",
+      "permissions": [
+        "nodes.write"
+      ],
+      "previewable": false,
+      "result": "JSON object",
+      "safe": false,
+      "title": "Import outbound"
+    },
+    {
+      "audit_read": true,
+      "category": "outbounds",
+      "confirm": null,
+      "danger": "normal",
+      "description": "List panel-owned egress targets and their node assignments.",
+      "fields": [],
+      "id": "outbounds.list",
+      "method": "POST",
+      "path": "/api/v1/actions/outbounds.list",
+      "permissions": [
+        "nodes.read"
+      ],
+      "previewable": false,
+      "result": "Outbound summaries.",
+      "safe": true,
+      "title": "List outbounds"
+    },
+    {
+      "audit_read": false,
+      "category": "outbounds",
+      "confirm": null,
+      "danger": "normal",
+      "description": "Turn an egress target on or off on all assigned nodes.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Outbound ID",
+          "max": null,
+          "min": null,
+          "name": "outbound_id",
+          "placeholder": null,
+          "required": true,
+          "type": "string"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Enabled",
+          "max": null,
+          "min": null,
+          "name": "enabled",
+          "placeholder": null,
+          "required": true,
+          "type": "boolean"
+        }
+      ],
+      "id": "outbounds.set_enabled",
+      "method": "POST",
+      "path": "/api/v1/actions/outbounds.set_enabled",
+      "permissions": [
+        "nodes.write"
+      ],
+      "previewable": false,
+      "result": "Updated outbound.",
+      "safe": false,
+      "title": "Enable or disable outbound"
+    },
+    {
+      "audit_read": false,
+      "category": "panel",
+      "confirm": {
+        "body": "The admin receives only the selected permission scopes.",
+        "confirm_label": "Create admin",
+        "danger": "warning",
+        "title": "Create this panel admin?"
+      },
+      "danger": "warning",
+      "description": "Create a scoped admin account that can sign in with a password.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Username",
+          "max": null,
+          "min": null,
+          "name": "username",
+          "placeholder": null,
+          "required": true,
+          "type": "string"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Password",
+          "max": null,
+          "min": null,
+          "name": "password",
+          "placeholder": null,
+          "required": true,
+          "type": "secret"
+        },
+        {
+          "advanced": false,
+          "choices": [
+            {
+              "label": "Users — Read users and packages",
+              "value": "subscriptions.read"
+            },
+            {
+              "label": "Users — Manage users and packages",
+              "value": "subscriptions.write"
+            },
+            {
+              "label": "Users — Redeem vouchers",
+              "value": "vouchers.write"
+            },
+            {
+              "label": "Infrastructure — Read infrastructure",
+              "value": "nodes.read"
+            },
+            {
+              "label": "Infrastructure — Manage infrastructure",
+              "value": "nodes.write"
+            },
+            {
+              "label": "System — Read system",
+              "value": "system.read"
+            },
+            {
+              "label": "System — Manage system",
+              "value": "system.write"
+            },
+            {
+              "label": "System — Run backups",
+              "value": "backups.write"
+            },
+            {
+              "label": "Audit — Read audit data",
+              "value": "audit.read"
+            },
+            {
+              "label": "Account — Manage own credentials",
+              "value": "auth.write"
+            },
+            {
+              "label": "Panel — Read panel admins",
+              "value": "panel.admins.read"
+            },
+            {
+              "label": "Panel — Manage panel admins",
+              "value": "panel.admins.write"
+            },
+            {
+              "label": "Subscriptions — Read subscription page",
+              "value": "subscriptions.templates.read"
+            },
+            {
+              "label": "Subscriptions — Manage subscription page",
+              "value": "subscriptions.templates.write"
+            }
+          ],
+          "default": null,
+          "description": "Select the exact panel actions this admin may use.",
+          "label": "Permission scopes",
+          "max": null,
+          "min": null,
+          "name": "permissions",
+          "placeholder": null,
+          "required": true,
+          "type": "multi_select"
+        }
+      ],
+      "id": "panel.admins.create",
+      "method": "POST",
+      "path": "/api/v1/actions/panel.admins.create",
+      "permissions": [
+        "panel.admins.read",
+        "panel.admins.write"
+      ],
+      "previewable": false,
+      "result": "The new panel admin and its scopes.",
+      "safe": false,
+      "title": "Create panel admin"
+    },
+    {
+      "audit_read": false,
+      "category": "panel",
+      "confirm": {
+        "body": "The admin and all of its API tokens are removed. This cannot be undone.",
+        "confirm_label": "Delete admin",
+        "danger": "danger",
+        "title": "Delete this panel admin?"
+      },
+      "danger": "danger",
+      "description": "Delete a scoped admin account and all of its tokens. The owner is protected.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Admin ID",
+          "max": null,
+          "min": 1,
+          "name": "admin_id",
+          "placeholder": null,
+          "required": true,
+          "type": "integer"
+        }
+      ],
+      "id": "panel.admins.delete",
+      "method": "POST",
+      "path": "/api/v1/actions/panel.admins.delete",
+      "permissions": [
+        "panel.admins.read",
+        "panel.admins.write"
+      ],
+      "previewable": false,
+      "result": "Admin deleted.",
+      "safe": false,
+      "title": "Delete panel admin"
+    },
+    {
+      "audit_read": true,
+      "category": "panel",
+      "confirm": null,
+      "danger": "normal",
+      "description": "List panel admin accounts and their exact permission scopes.",
+      "fields": [],
+      "id": "panel.admins.list",
+      "method": "POST",
+      "path": "/api/v1/actions/panel.admins.list",
+      "permissions": [
+        "panel.admins.read"
+      ],
+      "previewable": false,
+      "result": "Panel admins.",
+      "safe": true,
+      "title": "List panel admins"
+    },
+    {
+      "audit_read": false,
+      "category": "panel",
+      "confirm": {
+        "body": "All API tokens and login sessions for the admin are revoked immediately.",
+        "confirm_label": "Reset password",
+        "danger": "warning",
+        "title": "Reset this password?"
+      },
+      "danger": "warning",
+      "description": "Set a new password for a scoped admin and revoke every existing token for it.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Admin ID",
+          "max": null,
+          "min": 1,
+          "name": "admin_id",
+          "placeholder": null,
+          "required": true,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "New password",
+          "max": null,
+          "min": null,
+          "name": "new_password",
+          "placeholder": null,
+          "required": true,
+          "type": "secret"
+        }
+      ],
+      "id": "panel.admins.password.reset",
+      "method": "POST",
+      "path": "/api/v1/actions/panel.admins.password.reset",
+      "permissions": [
+        "panel.admins.read",
+        "panel.admins.write"
+      ],
+      "previewable": false,
+      "result": "Password reset and tokens revoked.",
+      "safe": false,
+      "title": "Reset panel admin password"
+    },
+    {
+      "audit_read": false,
+      "category": "panel",
+      "confirm": null,
+      "danger": "warning",
+      "description": "Replace an admin's permission scopes or disable the account. The owner is protected.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Admin ID",
+          "max": null,
+          "min": 1,
+          "name": "admin_id",
+          "placeholder": null,
+          "required": true,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [
+            {
+              "label": "Users — Read users and packages",
+              "value": "subscriptions.read"
+            },
+            {
+              "label": "Users — Manage users and packages",
+              "value": "subscriptions.write"
+            },
+            {
+              "label": "Users — Redeem vouchers",
+              "value": "vouchers.write"
+            },
+            {
+              "label": "Infrastructure — Read infrastructure",
+              "value": "nodes.read"
+            },
+            {
+              "label": "Infrastructure — Manage infrastructure",
+              "value": "nodes.write"
+            },
+            {
+              "label": "System — Read system",
+              "value": "system.read"
+            },
+            {
+              "label": "System — Manage system",
+              "value": "system.write"
+            },
+            {
+              "label": "System — Run backups",
+              "value": "backups.write"
+            },
+            {
+              "label": "Audit — Read audit data",
+              "value": "audit.read"
+            },
+            {
+              "label": "Account — Manage own credentials",
+              "value": "auth.write"
+            },
+            {
+              "label": "Panel — Read panel admins",
+              "value": "panel.admins.read"
+            },
+            {
+              "label": "Panel — Manage panel admins",
+              "value": "panel.admins.write"
+            },
+            {
+              "label": "Subscriptions — Read subscription page",
+              "value": "subscriptions.templates.read"
+            },
+            {
+              "label": "Subscriptions — Manage subscription page",
+              "value": "subscriptions.templates.write"
+            }
+          ],
+          "default": null,
+          "description": "Select the exact panel actions this admin may use.",
+          "label": "Permission scopes",
+          "max": null,
+          "min": null,
+          "name": "permissions",
+          "placeholder": null,
+          "required": false,
+          "type": "multi_select"
+        },
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Disabled",
+          "max": null,
+          "min": null,
+          "name": "disabled",
+          "placeholder": null,
+          "required": false,
+          "type": "boolean"
+        }
+      ],
+      "id": "panel.admins.update",
+      "method": "POST",
+      "path": "/api/v1/actions/panel.admins.update",
+      "permissions": [
+        "panel.admins.read",
+        "panel.admins.write"
+      ],
+      "previewable": false,
+      "result": "The updated panel admin.",
+      "safe": false,
+      "title": "Update panel admin"
+    },
+    {
+      "audit_read": true,
+      "category": "panel",
+      "confirm": null,
+      "danger": "normal",
+      "description": "List API tokens for one panel admin, without the raw bearer values.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Admin ID",
+          "max": null,
+          "min": 1,
+          "name": "admin_id",
+          "placeholder": null,
+          "required": true,
+          "type": "integer"
+        }
+      ],
+      "id": "panel.tokens.list",
+      "method": "POST",
+      "path": "/api/v1/actions/panel.tokens.list",
+      "permissions": [
+        "panel.admins.read"
+      ],
+      "previewable": false,
+      "result": "Token metadata.",
+      "safe": true,
+      "title": "List panel tokens"
+    },
+    {
+      "audit_read": false,
+      "category": "panel",
+      "confirm": {
+        "body": "Every selected bearer token stops authenticating immediately.",
+        "confirm_label": "Revoke tokens",
+        "danger": "warning",
+        "title": "Revoke these tokens?"
+      },
+      "danger": "warning",
+      "description": "Revoke selected API tokens belonging to one panel admin.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Admin ID",
+          "max": null,
+          "min": 1,
+          "name": "admin_id",
+          "placeholder": null,
+          "required": true,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "JSON array of API token ids.",
+          "label": "Token IDs (JSON)",
+          "max": null,
+          "min": null,
+          "name": "token_ids",
+          "placeholder": null,
+          "required": true,
+          "type": "json"
+        }
+      ],
+      "id": "panel.tokens.revoke",
+      "method": "POST",
+      "path": "/api/v1/actions/panel.tokens.revoke",
+      "permissions": [
+        "panel.admins.read",
+        "panel.admins.write"
+      ],
+      "previewable": false,
+      "result": "Number of revoked tokens.",
+      "safe": false,
+      "title": "Revoke panel tokens"
+    },
+    {
+      "audit_read": false,
+      "category": "routing",
+      "confirm": null,
+      "danger": "normal",
+      "description": "Assignment topology with live user and node counters.",
+      "fields": [],
+      "id": "routing.graph",
+      "method": "POST",
+      "path": "/api/v1/actions/routing.graph",
+      "permissions": [
+        "system.read"
+      ],
+      "previewable": false,
+      "result": "Graph nodes, edges, and summary counters.",
+      "safe": true,
+      "title": "Routing graph"
+    },
+    {
+      "audit_read": false,
+      "category": "overview",
+      "confirm": null,
+      "danger": "normal",
+      "description": "Master lifecycle, database reachability, and ledger size.",
+      "fields": [],
+      "id": "server.status",
+      "method": "POST",
+      "path": "/api/v1/actions/server.status",
+      "permissions": [
+        "system.read"
+      ],
+      "previewable": false,
+      "result": "Lifecycle, readiness, user/node counts, version.",
+      "safe": true,
+      "title": "Server status"
+    },
+    {
+      "audit_read": false,
+      "category": "subscription",
+      "confirm": null,
+      "danger": "warning",
+      "description": "Remove one user's template and settings overrides.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "User ID",
+          "max": null,
+          "min": 1,
+          "name": "user_id",
+          "placeholder": null,
+          "required": true,
+          "type": "integer"
+        }
+      ],
+      "id": "subscription.overrides.delete",
+      "method": "POST",
+      "path": "/api/v1/actions/subscription.overrides.delete",
+      "permissions": [
+        "subscriptions.templates.read",
+        "subscriptions.templates.write"
+      ],
+      "previewable": false,
+      "result": "Override removed.",
+      "safe": false,
+      "title": "Remove subscription override"
+    },
+    {
+      "audit_read": false,
+      "category": "subscription",
+      "confirm": null,
+      "danger": "normal",
+      "description": "Read one user's override and the effective template and settings.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "User ID",
+          "max": null,
+          "min": 1,
+          "name": "user_id",
+          "placeholder": null,
+          "required": true,
+          "type": "integer"
+        }
+      ],
+      "id": "subscription.overrides.get",
+      "method": "POST",
+      "path": "/api/v1/actions/subscription.overrides.get",
+      "permissions": [
+        "subscriptions.templates.read"
+      ],
+      "previewable": false,
+      "result": "The user's override and effective page.",
+      "safe": true,
+      "title": "Read subscription override"
+    },
+    {
+      "audit_read": false,
+      "category": "subscription",
+      "confirm": null,
+      "danger": "warning",
+      "description": "Override the template or settings for one user. Empty template id clears the template override.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "User ID",
+          "max": null,
+          "min": 1,
+          "name": "user_id",
+          "placeholder": null,
+          "required": true,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "Leave empty to inherit the default template.",
+          "label": "Template ID",
+          "max": null,
+          "min": null,
+          "name": "template_id",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Settings override (JSON)",
+          "max": null,
+          "min": null,
+          "name": "settings",
+          "placeholder": null,
+          "required": false,
+          "type": "json"
+        }
+      ],
+      "id": "subscription.overrides.update",
+      "method": "POST",
+      "path": "/api/v1/actions/subscription.overrides.update",
+      "permissions": [
+        "subscriptions.templates.read",
+        "subscriptions.templates.write"
+      ],
+      "previewable": false,
+      "result": "The user's updated override.",
+      "safe": false,
+      "title": "Update subscription override"
+    },
+    {
+      "audit_read": false,
+      "category": "subscription",
+      "confirm": null,
+      "danger": "normal",
+      "description": "Read the default template, page settings, and all custom templates.",
+      "fields": [],
+      "id": "subscription.settings.get",
+      "method": "POST",
+      "path": "/api/v1/actions/subscription.settings.get",
+      "permissions": [
+        "subscriptions.templates.read"
+      ],
+      "previewable": false,
+      "result": "Subscription page defaults and templates.",
+      "safe": true,
+      "title": "Read subscription page settings"
+    },
+    {
+      "audit_read": false,
+      "category": "subscription",
+      "confirm": null,
+      "danger": "warning",
+      "description": "Set the admin-wide default template and JSON settings. An empty template id restores the built-in page.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "Leave empty to use the built-in page.",
+          "label": "Default template ID",
+          "max": null,
+          "min": null,
+          "name": "default_template_id",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "Arbitrary object passed to templates as `settings`.",
+          "label": "Page settings (JSON)",
+          "max": null,
+          "min": null,
+          "name": "settings",
+          "placeholder": null,
+          "required": false,
+          "type": "json"
+        }
+      ],
+      "id": "subscription.settings.update",
+      "method": "POST",
+      "path": "/api/v1/actions/subscription.settings.update",
+      "permissions": [
+        "subscriptions.templates.read",
+        "subscriptions.templates.write"
+      ],
+      "previewable": false,
+      "result": "Updated subscription page defaults.",
+      "safe": false,
+      "title": "Update subscription page settings"
+    },
+    {
+      "audit_read": false,
+      "category": "subscription",
+      "confirm": null,
+      "danger": "warning",
+      "description": "Create an HTML/Jinja template for the public subscription page.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Name",
+          "max": null,
+          "min": null,
+          "name": "name",
+          "placeholder": null,
+          "required": true,
+          "type": "string"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Description",
+          "max": null,
+          "min": null,
+          "name": "description",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Template content",
+          "max": null,
+          "min": null,
+          "name": "content",
+          "placeholder": null,
+          "required": true,
+          "type": "text"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": true,
+          "description": "",
+          "label": "Enabled",
+          "max": null,
+          "min": null,
+          "name": "enabled",
+          "placeholder": null,
+          "required": false,
+          "type": "boolean"
+        }
+      ],
+      "id": "subscription.templates.create",
+      "method": "POST",
+      "path": "/api/v1/actions/subscription.templates.create",
+      "permissions": [
+        "subscriptions.templates.read",
+        "subscriptions.templates.write"
+      ],
+      "previewable": false,
+      "result": "The created subscription template.",
+      "safe": false,
+      "title": "Create subscription template"
+    },
+    {
+      "audit_read": false,
+      "category": "subscription",
+      "confirm": {
+        "body": "Users assigned to it fall back to the default page or the built-in page.",
+        "confirm_label": "Delete template",
+        "danger": "danger",
+        "title": "Delete this template?"
+      },
+      "danger": "danger",
+      "description": "Delete a template. The default and per-user assignments fall back automatically.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Template ID",
+          "max": null,
+          "min": null,
+          "name": "template_id",
+          "placeholder": null,
+          "required": true,
+          "type": "string"
+        }
+      ],
+      "id": "subscription.templates.delete",
+      "method": "POST",
+      "path": "/api/v1/actions/subscription.templates.delete",
+      "permissions": [
+        "subscriptions.templates.read",
+        "subscriptions.templates.write"
+      ],
+      "previewable": false,
+      "result": "Template deleted.",
+      "safe": false,
+      "title": "Delete subscription template"
+    },
+    {
+      "audit_read": false,
+      "category": "subscription",
+      "confirm": null,
+      "danger": "normal",
+      "description": "Render a saved or unsaved template with sample subscription data.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Template ID",
+          "max": null,
+          "min": null,
+          "name": "template_id",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Template content",
+          "max": null,
+          "min": null,
+          "name": "content",
+          "placeholder": null,
+          "required": false,
+          "type": "text"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Preview settings (JSON)",
+          "max": null,
+          "min": null,
+          "name": "settings",
+          "placeholder": null,
+          "required": false,
+          "type": "json"
+        }
+      ],
+      "id": "subscription.templates.preview",
+      "method": "POST",
+      "path": "/api/v1/actions/subscription.templates.preview",
+      "permissions": [
+        "subscriptions.templates.read"
+      ],
+      "previewable": false,
+      "result": "Rendered HTML.",
+      "safe": true,
+      "title": "Preview subscription template"
+    },
+    {
+      "audit_read": false,
+      "category": "subscription",
+      "confirm": null,
+      "danger": "warning",
+      "description": "Change a template's name, description, content, or enabled state.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Template ID",
+          "max": null,
+          "min": null,
+          "name": "template_id",
+          "placeholder": null,
+          "required": true,
+          "type": "string"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Name",
+          "max": null,
+          "min": null,
+          "name": "name",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Description",
+          "max": null,
+          "min": null,
+          "name": "description",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Template content",
+          "max": null,
+          "min": null,
+          "name": "content",
+          "placeholder": null,
+          "required": false,
+          "type": "text"
+        },
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Enabled",
+          "max": null,
+          "min": null,
+          "name": "enabled",
+          "placeholder": null,
+          "required": false,
+          "type": "boolean"
+        }
+      ],
+      "id": "subscription.templates.update",
+      "method": "POST",
+      "path": "/api/v1/actions/subscription.templates.update",
+      "permissions": [
+        "subscriptions.templates.read",
+        "subscriptions.templates.write"
+      ],
+      "previewable": false,
+      "result": "The updated subscription template.",
+      "safe": false,
+      "title": "Update subscription template"
+    },
+    {
+      "audit_read": true,
+      "category": "subscriptions",
+      "confirm": null,
+      "danger": "normal",
+      "description": "Read a user's fwmark, packages, quotas, allowed inbounds/outbounds, and routes.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "User ID",
+          "max": null,
+          "min": 0,
+          "name": "subscription_id",
+          "placeholder": null,
+          "required": true,
+          "type": "integer"
+        }
+      ],
+      "id": "subscriptions.access",
+      "method": "POST",
+      "path": "/api/v1/actions/subscriptions.access",
+      "permissions": [
+        "subscriptions.read"
+      ],
+      "previewable": false,
+      "result": "Packages, quotas, and route plan.",
+      "safe": true,
+      "title": "User access and route"
+    },
+    {
+      "audit_read": false,
+      "category": "subscriptions",
+      "confirm": null,
+      "danger": "normal",
+      "description": "Activate an all-day or windowed prepaid quota under a package.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "User ID",
+          "max": null,
+          "min": 0,
+          "name": "subscription_id",
+          "placeholder": null,
+          "required": true,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "Package that owns this quota. Omit for an account-level top-up.",
+          "label": "Package ID (optional)",
+          "max": null,
+          "min": null,
+          "name": "package_id",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Quota (GiB)",
+          "max": 4294967295,
+          "min": 1,
+          "name": "gb",
+          "placeholder": null,
+          "required": true,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": 720,
+          "description": "",
+          "label": "Validity (hours)",
+          "max": 8760,
+          "min": 1,
+          "name": "duration_h",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": 10,
+          "description": "",
+          "label": "Priority (0 highest)",
+          "max": 255,
+          "min": 0,
+          "name": "priority",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": 0,
+          "description": "",
+          "label": "Device limit (0 unlimited)",
+          "max": 255,
+          "min": 0,
+          "name": "device_limit",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": false,
+          "description": "",
+          "label": "User may burn",
+          "max": null,
+          "min": null,
+          "name": "burnable",
+          "placeholder": null,
+          "required": false,
+          "type": "boolean"
+        },
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "Optional: {\"tz_offset_15m\":14,\"days\":127,\"start_slot\":8,\"end_slot\":28}. Omit for an all-day package.",
+          "label": "Daily window (JSON)",
+          "max": null,
+          "min": null,
+          "name": "schedule",
+          "placeholder": null,
+          "required": false,
+          "type": "json"
+        }
+      ],
+      "id": "subscriptions.activate_quota",
+      "method": "POST",
+      "path": "/api/v1/actions/subscriptions.activate_quota",
+      "permissions": [
+        "subscriptions.write"
+      ],
+      "previewable": true,
+      "result": "JSON object",
+      "safe": false,
+      "title": "Add quota"
+    },
+    {
+      "audit_read": false,
+      "category": "subscriptions",
+      "confirm": null,
+      "danger": "normal",
+      "description": "Activate a per-GiB pass that drains the shared user balance.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "User ID",
+          "max": null,
+          "min": 0,
+          "name": "subscription_id",
+          "placeholder": null,
+          "required": true,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Rate (centi/GiB)",
+          "max": 4294967295,
+          "min": 1,
+          "name": "centi_per_gb",
+          "placeholder": null,
+          "required": true,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": 720,
+          "description": "",
+          "label": "Validity (hours)",
+          "max": 8760,
+          "min": 1,
+          "name": "duration_h",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": 10,
+          "description": "",
+          "label": "Priority (0 highest)",
+          "max": 255,
+          "min": 0,
+          "name": "priority",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": 0,
+          "description": "",
+          "label": "Device limit (0 unlimited)",
+          "max": 255,
+          "min": 0,
+          "name": "device_limit",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": false,
+          "description": "",
+          "label": "User may burn",
+          "max": null,
+          "min": null,
+          "name": "burnable",
+          "placeholder": null,
+          "required": false,
+          "type": "boolean"
+        },
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "Optional: {\"tz_offset_15m\":14,\"days\":127,\"start_slot\":8,\"end_slot\":28}. Omit for an all-day package.",
+          "label": "Daily window (JSON)",
+          "max": null,
+          "min": null,
+          "name": "schedule",
+          "placeholder": null,
+          "required": false,
+          "type": "json"
+        }
+      ],
+      "id": "subscriptions.activate_roaming",
+      "method": "POST",
+      "path": "/api/v1/actions/subscriptions.activate_roaming",
+      "permissions": [
+        "subscriptions.write"
+      ],
+      "previewable": true,
+      "result": "JSON object",
+      "safe": false,
+      "title": "Activate roaming pass"
+    },
+    {
+      "audit_read": false,
+      "category": "subscriptions",
+      "confirm": {
+        "body": "The package gets its own quota and public subscription URL.",
+        "confirm_label": "Add",
+        "danger": "warning",
+        "title": "Add this package?"
+      },
+      "danger": "normal",
+      "description": "Issue a user template to this user with its own quota and subscription URL.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "User ID",
+          "max": null,
+          "min": 0,
+          "name": "subscription_id",
+          "placeholder": null,
+          "required": true,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "User template to issue to this package.",
+          "label": "Template ID",
+          "max": null,
+          "min": null,
+          "name": "template_id",
+          "placeholder": null,
+          "required": true,
+          "type": "string"
+        }
+      ],
+      "id": "subscriptions.add_package",
+      "method": "POST",
+      "path": "/api/v1/actions/subscriptions.add_package",
+      "permissions": [
+        "subscriptions.write"
+      ],
+      "previewable": false,
+      "result": "Package and its subscription URL.",
+      "safe": false,
+      "title": "Add package"
+    },
+    {
+      "audit_read": false,
+      "category": "subscriptions",
+      "confirm": null,
+      "danger": "normal",
+      "description": "Assign a user to a node for metering.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "Machine-appointed 26-character node ULID.",
+          "label": "Node ID",
+          "max": null,
+          "min": null,
+          "name": "node_id",
+          "placeholder": null,
+          "required": true,
+          "type": "string"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "User ID",
+          "max": null,
+          "min": 0,
+          "name": "subscription_id",
+          "placeholder": null,
+          "required": true,
+          "type": "integer"
+        }
+      ],
+      "id": "subscriptions.assign",
+      "method": "POST",
+      "path": "/api/v1/actions/subscriptions.assign",
+      "permissions": [
+        "subscriptions.write"
+      ],
+      "previewable": true,
+      "result": "JSON object",
+      "safe": false,
+      "title": "Assign to node"
+    },
+    {
+      "audit_read": false,
+      "category": "subscriptions",
+      "confirm": {
+        "body": "This adds a new quota to every selected user.",
+        "confirm_label": "Confirm",
+        "danger": "warning",
+        "title": "Add a quota to the selected users?"
+      },
+      "danger": "warning",
+      "description": "Add the same quota to every selected user.",
+      "fields": [
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "JSON array of user ids (1–1000).",
+          "label": "Users",
+          "max": null,
+          "min": null,
+          "name": "subscriptions",
+          "placeholder": null,
+          "required": true,
+          "type": "json"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Quota (GiB)",
+          "max": 4294967295,
+          "min": 1,
+          "name": "gb",
+          "placeholder": null,
+          "required": true,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": 720,
+          "description": "",
+          "label": "Validity (hours)",
+          "max": 8760,
+          "min": 1,
+          "name": "duration_h",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": 10,
+          "description": "",
+          "label": "Priority (0 highest)",
+          "max": 255,
+          "min": 0,
+          "name": "priority",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": 0,
+          "description": "",
+          "label": "Device limit (0 unlimited)",
+          "max": 255,
+          "min": 0,
+          "name": "device_limit",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": false,
+          "description": "",
+          "label": "User may burn",
+          "max": null,
+          "min": null,
+          "name": "burnable",
+          "placeholder": null,
+          "required": false,
+          "type": "boolean"
+        },
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "Optional: {\"tz_offset_15m\":14,\"days\":127,\"start_slot\":8,\"end_slot\":28}. Omit for an all-day package.",
+          "label": "Daily window (JSON)",
+          "max": null,
+          "min": null,
+          "name": "schedule",
+          "placeholder": null,
+          "required": false,
+          "type": "json"
+        }
+      ],
+      "id": "subscriptions.batch_activate_quota",
+      "method": "POST",
+      "path": "/api/v1/actions/subscriptions.batch_activate_quota",
+      "permissions": [
+        "subscriptions.write"
+      ],
+      "previewable": false,
+      "result": "JSON object",
+      "safe": false,
+      "title": "Add quota to selected"
+    },
+    {
+      "audit_read": false,
+      "category": "subscriptions",
+      "confirm": {
+        "body": "This adds a new balance-funded quota to every selected user.",
+        "confirm_label": "Confirm",
+        "danger": "warning",
+        "title": "Activate a roaming pass on the selected users?"
+      },
+      "danger": "warning",
+      "description": "Add the same roaming quota to every selected user.",
+      "fields": [
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "JSON array of user ids (1–1000).",
+          "label": "Users",
+          "max": null,
+          "min": null,
+          "name": "subscriptions",
+          "placeholder": null,
+          "required": true,
+          "type": "json"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Rate (centi/GiB)",
+          "max": 4294967295,
+          "min": 1,
+          "name": "centi_per_gb",
+          "placeholder": null,
+          "required": true,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": 720,
+          "description": "",
+          "label": "Validity (hours)",
+          "max": 8760,
+          "min": 1,
+          "name": "duration_h",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": 10,
+          "description": "",
+          "label": "Priority (0 highest)",
+          "max": 255,
+          "min": 0,
+          "name": "priority",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": 0,
+          "description": "",
+          "label": "Device limit (0 unlimited)",
+          "max": 255,
+          "min": 0,
+          "name": "device_limit",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": false,
+          "description": "",
+          "label": "User may burn",
+          "max": null,
+          "min": null,
+          "name": "burnable",
+          "placeholder": null,
+          "required": false,
+          "type": "boolean"
+        },
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "Optional: {\"tz_offset_15m\":14,\"days\":127,\"start_slot\":8,\"end_slot\":28}. Omit for an all-day package.",
+          "label": "Daily window (JSON)",
+          "max": null,
+          "min": null,
+          "name": "schedule",
+          "placeholder": null,
+          "required": false,
+          "type": "json"
+        }
+      ],
+      "id": "subscriptions.batch_activate_roaming",
+      "method": "POST",
+      "path": "/api/v1/actions/subscriptions.batch_activate_roaming",
+      "permissions": [
+        "subscriptions.write"
+      ],
+      "previewable": false,
+      "result": "JSON object",
+      "safe": false,
+      "title": "Activate roaming pass on selected"
+    },
+    {
+      "audit_read": false,
+      "category": "subscriptions",
+      "confirm": {
+        "body": "All selected users are assigned to the chosen node.",
+        "confirm_label": "Confirm",
+        "danger": "warning",
+        "title": "Assign the selected users?"
+      },
+      "danger": "warning",
+      "description": "Assign every selected user to one node.",
+      "fields": [
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "JSON array of user ids (1–1000).",
+          "label": "Users",
+          "max": null,
+          "min": null,
+          "name": "subscriptions",
+          "placeholder": null,
+          "required": true,
+          "type": "json"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "Machine-appointed 26-character node ULID.",
+          "label": "Node ID",
+          "max": null,
+          "min": null,
+          "name": "node_id",
+          "placeholder": null,
+          "required": true,
+          "type": "string"
+        }
+      ],
+      "id": "subscriptions.batch_assign",
+      "method": "POST",
+      "path": "/api/v1/actions/subscriptions.batch_assign",
+      "permissions": [
+        "subscriptions.write"
+      ],
+      "previewable": false,
+      "result": "JSON object",
+      "safe": false,
+      "title": "Assign selected to node"
+    },
+    {
+      "audit_read": false,
+      "category": "subscriptions",
+      "confirm": {
+        "body": "Every selected balance changes immediately and atomically.",
+        "confirm_label": "Credit all",
+        "danger": "warning",
+        "title": "Credit the selected users?"
+      },
+      "danger": "warning",
+      "description": "Add centi-units to every selected user in one transaction.",
+      "fields": [
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "JSON array of user ids (1–1000).",
+          "label": "Users",
+          "max": null,
+          "min": null,
+          "name": "subscriptions",
+          "placeholder": null,
+          "required": true,
+          "type": "json"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Amount (centi)",
+          "max": null,
+          "min": 1,
+          "name": "centi",
+          "placeholder": null,
+          "required": true,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Note",
+          "max": null,
+          "min": null,
+          "name": "note",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        }
+      ],
+      "id": "subscriptions.batch_credit",
+      "method": "POST",
+      "path": "/api/v1/actions/subscriptions.batch_credit",
+      "permissions": [
+        "subscriptions.write"
+      ],
+      "previewable": false,
+      "result": "JSON object",
+      "safe": false,
+      "title": "Credit selected users"
+    },
+    {
+      "audit_read": false,
+      "category": "subscriptions",
+      "confirm": {
+        "body": "The whole batch is rejected if any balance would go below zero.",
+        "confirm_label": "Debit all",
+        "danger": "warning",
+        "title": "Debit the selected users?"
+      },
+      "danger": "warning",
+      "description": "Remove centi-units from every selected user in one transaction.",
+      "fields": [
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "JSON array of user ids (1–1000).",
+          "label": "Users",
+          "max": null,
+          "min": null,
+          "name": "subscriptions",
+          "placeholder": null,
+          "required": true,
+          "type": "json"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Amount (centi)",
+          "max": null,
+          "min": 1,
+          "name": "centi",
+          "placeholder": null,
+          "required": true,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Note",
+          "max": null,
+          "min": null,
+          "name": "note",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        }
+      ],
+      "id": "subscriptions.batch_debit",
+      "method": "POST",
+      "path": "/api/v1/actions/subscriptions.batch_debit",
+      "permissions": [
+        "subscriptions.write"
+      ],
+      "previewable": false,
+      "result": "JSON object",
+      "safe": false,
+      "title": "Debit selected users"
+    },
+    {
+      "audit_read": false,
+      "category": "subscriptions",
+      "confirm": {
+        "body": "Quota eligibility is re-evaluated for every selected user.",
+        "confirm_label": "Confirm",
+        "danger": "warning",
+        "title": "Set the device count on the selected users?"
+      },
+      "danger": "warning",
+      "description": "Set the same active device count on every selected user.",
+      "fields": [
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "JSON array of user ids (1–1000).",
+          "label": "Users",
+          "max": null,
+          "min": null,
+          "name": "subscriptions",
+          "placeholder": null,
+          "required": true,
+          "type": "json"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Active devices",
+          "max": 4294967295,
+          "min": 0,
+          "name": "devices",
+          "placeholder": null,
+          "required": true,
+          "type": "integer"
+        }
+      ],
+      "id": "subscriptions.batch_set_devices",
+      "method": "POST",
+      "path": "/api/v1/actions/subscriptions.batch_set_devices",
+      "permissions": [
+        "subscriptions.write"
+      ],
+      "previewable": false,
+      "result": "JSON object",
+      "safe": false,
+      "title": "Set devices on selected"
+    },
+    {
+      "audit_read": false,
+      "category": "subscriptions",
+      "confirm": {
+        "body": "All selected users are removed from the chosen node.",
+        "confirm_label": "Confirm",
+        "danger": "warning",
+        "title": "Unassign the selected users?"
+      },
+      "danger": "warning",
+      "description": "Remove every selected user from one node.",
+      "fields": [
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "JSON array of user ids (1–1000).",
+          "label": "Users",
+          "max": null,
+          "min": null,
+          "name": "subscriptions",
+          "placeholder": null,
+          "required": true,
+          "type": "json"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "Machine-appointed 26-character node ULID.",
+          "label": "Node ID",
+          "max": null,
+          "min": null,
+          "name": "node_id",
+          "placeholder": null,
+          "required": true,
+          "type": "string"
+        }
+      ],
+      "id": "subscriptions.batch_unassign",
+      "method": "POST",
+      "path": "/api/v1/actions/subscriptions.batch_unassign",
+      "permissions": [
+        "subscriptions.write"
+      ],
+      "previewable": false,
+      "result": "JSON object",
+      "safe": false,
+      "title": "Unassign selected from node"
+    },
+    {
+      "audit_read": false,
+      "category": "subscriptions",
+      "confirm": {
+        "body": "Remaining quota/budget is forfeited immediately.",
+        "confirm_label": "Burn",
+        "danger": "danger",
+        "title": "Burn this quota?"
+      },
+      "danger": "danger",
+      "description": "Forfeit a quota's remaining bytes or budget.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "User ID",
+          "max": null,
+          "min": 0,
+          "name": "subscription_id",
+          "placeholder": null,
+          "required": true,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Quota ID",
+          "max": null,
+          "min": 0,
+          "name": "quota_id",
+          "placeholder": null,
+          "required": true,
+          "type": "integer"
+        }
+      ],
+      "id": "subscriptions.burn_quota",
+      "method": "POST",
+      "path": "/api/v1/actions/subscriptions.burn_quota",
+      "permissions": [
+        "subscriptions.write"
+      ],
+      "previewable": true,
+      "result": "JSON object",
+      "safe": false,
+      "title": "Burn quota"
+    },
+    {
+      "audit_read": true,
+      "category": "subscriptions",
+      "confirm": null,
+      "danger": "normal",
+      "description": "List the channel subscriptions that share a public user URL.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "User ID",
+          "max": null,
+          "min": 0,
+          "name": "subscription_id",
+          "placeholder": null,
+          "required": true,
+          "type": "integer"
+        }
+      ],
+      "id": "subscriptions.channels",
+      "method": "POST",
+      "path": "/api/v1/actions/subscriptions.channels",
+      "permissions": [
+        "subscriptions.read"
+      ],
+      "previewable": false,
+      "result": "Channels for this user.",
+      "safe": true,
+      "title": "List user channels"
+    },
+    {
+      "audit_read": false,
+      "category": "subscriptions",
+      "confirm": null,
+      "danger": "normal",
+      "description": "Remove a route override so the subscription-wide default applies.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "User ID",
+          "max": null,
+          "min": 0,
+          "name": "subscription_id",
+          "placeholder": null,
+          "required": true,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "Omit to clear the subscription-wide default route.",
+          "label": "Inbound ID",
+          "max": null,
+          "min": null,
+          "name": "inbound_id",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        }
+      ],
+      "id": "subscriptions.clear_route",
+      "method": "POST",
+      "path": "/api/v1/actions/subscriptions.clear_route",
+      "permissions": [
+        "subscriptions.write"
+      ],
+      "previewable": false,
+      "result": "Updated route plan.",
+      "safe": false,
+      "title": "Clear user route"
+    },
+    {
+      "audit_read": false,
+      "category": "subscriptions",
+      "confirm": null,
+      "danger": "normal",
+      "description": "Create a user with optional name, balance, and starter package.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "Optional display name.",
+          "label": "Name",
+          "max": null,
+          "min": null,
+          "name": "name",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "Optional user template to issue as a package. The template defines access and default quota terms.",
+          "label": "User template",
+          "max": null,
+          "min": null,
+          "name": "template_id",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": 0,
+          "description": "Enter centi units: 100 centi = 1.00 credit.",
+          "label": "Starting balance",
+          "max": null,
+          "min": 0,
+          "name": "balance_centi",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "Optional starter quota. Leave empty for no quota.",
+          "label": "Starter data (GiB)",
+          "max": null,
+          "min": 0,
+          "name": "gb",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": 720,
+          "description": "",
+          "label": "Starter validity (hours)",
+          "max": 8760,
+          "min": 1,
+          "name": "duration_h",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": 0,
+          "description": "",
+          "label": "Starter device limit (0 unlimited)",
+          "max": 255,
+          "min": 0,
+          "name": "device_limit",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": false,
+          "description": "",
+          "label": "Starter quota may be burned",
+          "max": null,
+          "min": null,
+          "name": "burnable",
+          "placeholder": null,
+          "required": false,
+          "type": "boolean"
+        }
+      ],
+      "id": "subscriptions.create",
+      "method": "POST",
+      "path": "/api/v1/actions/subscriptions.create",
+      "permissions": [
+        "subscriptions.write"
+      ],
+      "previewable": false,
+      "result": "The created user id, balance, and optional package.",
+      "safe": false,
+      "title": "Create user"
+    },
+    {
+      "audit_read": false,
+      "category": "subscriptions",
+      "confirm": null,
+      "danger": "normal",
+      "description": "Create a user with no packages and zero balance.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "User ID",
+          "max": null,
+          "min": 0,
+          "name": "subscription_id",
+          "placeholder": null,
+          "required": true,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "Omit to create a new user; set to add a channel under an existing user.",
+          "label": "Parent user ID",
+          "max": null,
+          "min": null,
+          "name": "user_id",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "Optional channel display name.",
+          "label": "Name",
+          "max": null,
+          "min": null,
+          "name": "name",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        }
+      ],
+      "id": "subscriptions.create_empty",
+      "method": "POST",
+      "path": "/api/v1/actions/subscriptions.create_empty",
+      "permissions": [
+        "subscriptions.write"
+      ],
+      "previewable": false,
+      "result": "The created user id.",
+      "safe": false,
+      "title": "Create empty user"
+    },
+    {
+      "audit_read": false,
+      "category": "subscriptions",
+      "confirm": null,
+      "danger": "warning",
+      "description": "Add centi-units to the user balance.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "User ID",
+          "max": null,
+          "min": 0,
+          "name": "subscription_id",
+          "placeholder": null,
+          "required": true,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Amount (centi)",
+          "max": null,
+          "min": 1,
+          "name": "centi",
+          "placeholder": null,
+          "required": true,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Note",
+          "max": null,
+          "min": null,
+          "name": "note",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        }
+      ],
+      "id": "subscriptions.credit",
+      "method": "POST",
+      "path": "/api/v1/actions/subscriptions.credit",
+      "permissions": [
+        "subscriptions.write"
+      ],
+      "previewable": true,
+      "result": "JSON object",
+      "safe": false,
+      "title": "Credit balance"
+    },
+    {
+      "audit_read": false,
+      "category": "subscriptions",
+      "confirm": null,
+      "danger": "warning",
+      "description": "Remove centi-units from the user balance.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "User ID",
+          "max": null,
+          "min": 0,
+          "name": "subscription_id",
+          "placeholder": null,
+          "required": true,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Amount (centi)",
+          "max": null,
+          "min": 1,
+          "name": "centi",
+          "placeholder": null,
+          "required": true,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Note",
+          "max": null,
+          "min": null,
+          "name": "note",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        }
+      ],
+      "id": "subscriptions.debit",
+      "method": "POST",
+      "path": "/api/v1/actions/subscriptions.debit",
+      "permissions": [
+        "subscriptions.write"
+      ],
+      "previewable": true,
+      "result": "JSON object",
+      "safe": false,
+      "title": "Debit balance"
+    },
+    {
+      "audit_read": true,
+      "category": "subscriptions",
+      "confirm": null,
+      "danger": "normal",
+      "description": "Return the exact persisted billing snapshot and a summary.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "User ID",
+          "max": null,
+          "min": 0,
+          "name": "subscription_id",
+          "placeholder": null,
+          "required": true,
+          "type": "integer"
+        }
+      ],
+      "id": "subscriptions.get",
+      "method": "POST",
+      "path": "/api/v1/actions/subscriptions.get",
+      "permissions": [
+        "subscriptions.read"
+      ],
+      "previewable": false,
+      "result": "JSON object",
+      "safe": true,
+      "title": "Inspect user"
+    },
+    {
+      "audit_read": false,
+      "category": "subscriptions",
+      "confirm": null,
+      "danger": "normal",
+      "description": "Return a compact list of users, ordered by id.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "Match user ids.",
+          "label": "Search",
+          "max": null,
+          "min": null,
+          "name": "query",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": 50,
+          "description": "",
+          "label": "Limit",
+          "max": 1000,
+          "min": 1,
+          "name": "limit",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "Opaque page cursor from a previous response.",
+          "label": "Cursor",
+          "max": null,
+          "min": null,
+          "name": "cursor",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        }
+      ],
+      "id": "subscriptions.list",
+      "method": "POST",
+      "path": "/api/v1/actions/subscriptions.list",
+      "permissions": [
+        "subscriptions.read"
+      ],
+      "previewable": false,
+      "result": "JSON object",
+      "safe": true,
+      "title": "List users"
+    },
+    {
+      "audit_read": false,
+      "category": "subscriptions",
+      "confirm": {
+        "body": "The package's access is removed and its subscription URL stops working.",
+        "confirm_label": "Revoke",
+        "danger": "danger",
+        "title": "Revoke this package?"
+      },
+      "danger": "danger",
+      "description": "Revoke one package and invalidate its subscription URL.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Package ID",
+          "max": null,
+          "min": null,
+          "name": "package_id",
+          "placeholder": null,
+          "required": true,
+          "type": "string"
+        }
+      ],
+      "id": "subscriptions.revoke_package",
+      "method": "POST",
+      "path": "/api/v1/actions/subscriptions.revoke_package",
+      "permissions": [
+        "subscriptions.write"
+      ],
+      "previewable": false,
+      "result": "JSON object",
+      "safe": false,
+      "title": "Revoke package"
+    },
+    {
+      "audit_read": false,
+      "category": "subscriptions",
+      "confirm": {
+        "body": "The old URL stops working immediately. Clients must import the new URL.",
+        "confirm_label": "Rotate",
+        "danger": "warning",
+        "title": "Rotate this package URL?"
+      },
+      "danger": "normal",
+      "description": "Generate a new bearer token for one package's public subscription URL.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Package ID",
+          "max": null,
+          "min": null,
+          "name": "package_id",
+          "placeholder": null,
+          "required": true,
+          "type": "string"
+        }
+      ],
+      "id": "subscriptions.rotate_package_token",
+      "method": "POST",
+      "path": "/api/v1/actions/subscriptions.rotate_package_token",
+      "permissions": [
+        "subscriptions.write"
+      ],
+      "previewable": false,
+      "result": "Package and its new subscription URL.",
+      "safe": false,
+      "title": "Rotate package URL"
+    },
+    {
+      "audit_read": false,
+      "category": "subscriptions",
+      "confirm": null,
+      "danger": "normal",
+      "description": "Replace explicit inbound and outbound access for this user.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "User ID",
+          "max": null,
+          "min": 0,
+          "name": "subscription_id",
+          "placeholder": null,
+          "required": true,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "JSON array of inbound IDs.",
+          "label": "Inbounds (JSON)",
+          "max": null,
+          "min": null,
+          "name": "inbound_ids",
+          "placeholder": null,
+          "required": true,
+          "type": "json"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "JSON array of outbound IDs.",
+          "label": "Outbounds (JSON)",
+          "max": null,
+          "min": null,
+          "name": "outbound_ids",
+          "placeholder": null,
+          "required": true,
+          "type": "json"
+        }
+      ],
+      "id": "subscriptions.set_access",
+      "method": "POST",
+      "path": "/api/v1/actions/subscriptions.set_access",
+      "permissions": [
+        "subscriptions.write"
+      ],
+      "previewable": false,
+      "result": "Updated access and quotas.",
+      "safe": false,
+      "title": "Set direct access"
+    },
+    {
+      "audit_read": false,
+      "category": "subscriptions",
+      "confirm": null,
+      "danger": "normal",
+      "description": "Queue the authoritative node set for a user. The fleet applies it as a job.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "User ID",
+          "max": null,
+          "min": 0,
+          "name": "subscription_id",
+          "placeholder": null,
+          "required": true,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "JSON array of node ULIDs. An empty array removes all assignments.",
+          "label": "Node IDs",
+          "max": null,
+          "min": null,
+          "name": "node_ids",
+          "placeholder": null,
+          "required": true,
+          "type": "json"
+        }
+      ],
+      "id": "subscriptions.set_assignments",
+      "method": "POST",
+      "path": "/api/v1/actions/subscriptions.set_assignments",
+      "permissions": [
+        "subscriptions.write"
+      ],
+      "previewable": true,
+      "result": "Queued job id, target nodes, and pending status.",
+      "safe": false,
+      "title": "Set node assignments"
+    },
+    {
+      "audit_read": false,
+      "category": "subscriptions",
+      "confirm": null,
+      "danger": "normal",
+      "description": "Update the concurrent device count used by package limits.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "User ID",
+          "max": null,
+          "min": 0,
+          "name": "subscription_id",
+          "placeholder": null,
+          "required": true,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Active devices",
+          "max": 4294967295,
+          "min": 0,
+          "name": "devices",
+          "placeholder": null,
+          "required": true,
+          "type": "integer"
+        }
+      ],
+      "id": "subscriptions.set_devices",
+      "method": "POST",
+      "path": "/api/v1/actions/subscriptions.set_devices",
+      "permissions": [
+        "subscriptions.write"
+      ],
+      "previewable": true,
+      "result": "JSON object",
+      "safe": false,
+      "title": "Set active devices"
+    },
+    {
+      "audit_read": false,
+      "category": "subscriptions",
+      "confirm": null,
+      "danger": "normal",
+      "description": "Select the outbound for this user, optionally for one inbound.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "User ID",
+          "max": null,
+          "min": 0,
+          "name": "subscription_id",
+          "placeholder": null,
+          "required": true,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Outbound ID",
+          "max": null,
+          "min": null,
+          "name": "outbound_id",
+          "placeholder": null,
+          "required": true,
+          "type": "string"
+        },
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "Omit for the subscription-wide default route.",
+          "label": "Inbound ID",
+          "max": null,
+          "min": null,
+          "name": "inbound_id",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        }
+      ],
+      "id": "subscriptions.set_route",
+      "method": "POST",
+      "path": "/api/v1/actions/subscriptions.set_route",
+      "permissions": [
+        "subscriptions.write"
+      ],
+      "previewable": false,
+      "result": "Updated route plan.",
+      "safe": false,
+      "title": "Set user route"
+    },
+    {
+      "audit_read": false,
+      "category": "subscriptions",
+      "confirm": null,
+      "danger": "normal",
+      "description": "Move this channel subscription under a public user.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "User ID",
+          "max": null,
+          "min": 0,
+          "name": "subscription_id",
+          "placeholder": null,
+          "required": true,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "User ID",
+          "max": null,
+          "min": null,
+          "name": "user_id",
+          "placeholder": null,
+          "required": true,
+          "type": "integer"
+        }
+      ],
+      "id": "subscriptions.set_user",
+      "method": "POST",
+      "path": "/api/v1/actions/subscriptions.set_user",
+      "permissions": [
+        "subscriptions.write"
+      ],
+      "previewable": false,
+      "result": "Updated user.",
+      "safe": false,
+      "title": "Set public user"
+    },
+    {
+      "audit_read": false,
+      "category": "subscriptions",
+      "confirm": null,
+      "danger": "warning",
+      "description": "Remove a user assignment from a node.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "Machine-appointed 26-character node ULID.",
+          "label": "Node ID",
+          "max": null,
+          "min": null,
+          "name": "node_id",
+          "placeholder": null,
+          "required": true,
+          "type": "string"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "User ID",
+          "max": null,
+          "min": 0,
+          "name": "subscription_id",
+          "placeholder": null,
+          "required": true,
+          "type": "integer"
+        }
+      ],
+      "id": "subscriptions.unassign",
+      "method": "POST",
+      "path": "/api/v1/actions/subscriptions.unassign",
+      "permissions": [
+        "subscriptions.write"
+      ],
+      "previewable": true,
+      "result": "JSON object",
+      "safe": false,
+      "title": "Unassign from node"
+    },
+    {
+      "audit_read": false,
+      "category": "subscriptions",
+      "confirm": null,
+      "danger": "warning",
+      "description": "Void an activated quota as operator compensation. The burnable flag is ignored.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "User ID",
+          "max": null,
+          "min": 0,
+          "name": "subscription_id",
+          "placeholder": null,
+          "required": true,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Quota ID",
+          "max": null,
+          "min": 0,
+          "name": "quota_id",
+          "placeholder": null,
+          "required": true,
+          "type": "integer"
+        }
+      ],
+      "id": "subscriptions.void_quota",
+      "method": "POST",
+      "path": "/api/v1/actions/subscriptions.void_quota",
+      "permissions": [
+        "subscriptions.write"
+      ],
+      "previewable": true,
+      "result": "JSON object",
+      "safe": false,
+      "title": "Void quota"
+    },
+    {
+      "audit_read": false,
+      "category": "logs",
+      "confirm": {
+        "body": "pg_dump writes a custom-format dump to the configured backup directory.",
+        "confirm_label": "Run backup",
+        "danger": "warning",
+        "title": "Run a database backup?"
+      },
+      "danger": "warning",
+      "description": "Run pg_dump and record the backup in the journal.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "Optional label included in the journal entry.",
+          "label": "Label",
+          "max": null,
+          "min": null,
+          "name": "label",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        }
+      ],
+      "id": "system.backup",
+      "method": "POST",
+      "path": "/api/v1/actions/system.backup",
+      "permissions": [
+        "backups.write"
+      ],
+      "previewable": false,
+      "result": "JSON object",
+      "safe": false,
+      "title": "Back up database"
+    },
+    {
+      "audit_read": false,
+      "category": "user_templates",
+      "confirm": {
+        "body": "New packages will no longer be issued from this template.",
+        "confirm_label": "Delete",
+        "danger": "danger",
+        "title": "Delete this user template?"
+      },
+      "danger": "danger",
+      "description": "Remove a user template. Issued packages keep their materialized access.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Template ID",
+          "max": null,
+          "min": null,
+          "name": "template_id",
+          "placeholder": null,
+          "required": true,
+          "type": "string"
+        }
+      ],
+      "id": "user_templates.delete",
+      "method": "POST",
+      "path": "/api/v1/actions/user_templates.delete",
+      "permissions": [
+        "subscriptions.write"
+      ],
+      "previewable": false,
+      "result": "JSON object",
+      "safe": false,
+      "title": "Delete user template"
+    },
+    {
+      "audit_read": true,
+      "category": "user_templates",
+      "confirm": null,
+      "danger": "normal",
+      "description": "Read one user template with its allowed inbounds and outbounds.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Template ID",
+          "max": null,
+          "min": null,
+          "name": "template_id",
+          "placeholder": null,
+          "required": true,
+          "type": "string"
+        }
+      ],
+      "id": "user_templates.get",
+      "method": "POST",
+      "path": "/api/v1/actions/user_templates.get",
+      "permissions": [
+        "subscriptions.read"
+      ],
+      "previewable": false,
+      "result": "User template definition and access sets.",
+      "safe": true,
+      "title": "User template details"
+    },
+    {
+      "audit_read": false,
+      "category": "user_templates",
+      "confirm": {
+        "body": "The template name, description, and access bundles are replaced.",
+        "confirm_label": "Import",
+        "danger": "warning",
+        "title": "Import this user template?"
+      },
+      "danger": "warning",
+      "description": "Create or fully replace a user template and its access bundles.",
+      "fields": [
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Template ID",
+          "max": null,
+          "min": null,
+          "name": "template_id",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Name",
+          "max": null,
+          "min": null,
+          "name": "name",
+          "placeholder": null,
+          "required": true,
+          "type": "string"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Description",
+          "max": null,
+          "min": null,
+          "name": "description",
+          "placeholder": null,
+          "required": false,
+          "type": "text"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": 0,
+          "description": "Data allowance in GiB; 0 means access-only.",
+          "label": "Quota (GiB)",
+          "max": null,
+          "min": null,
+          "name": "quota_gb",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": 0,
+          "description": "Default validity in hours; 0 means no default.",
+          "label": "Validity (hours)",
+          "max": null,
+          "min": null,
+          "name": "duration_h",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": 0,
+          "description": "Concurrent devices; 0 means unlimited.",
+          "label": "Device limit",
+          "max": null,
+          "min": null,
+          "name": "device_limit",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": false,
+          "description": "Allow the holder to burn the allowance early.",
+          "label": "Burnable",
+          "max": null,
+          "min": null,
+          "name": "burnable",
+          "placeholder": null,
+          "required": false,
+          "type": "boolean"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "JSON array of inbound IDs.",
+          "label": "Inbounds (JSON)",
+          "max": null,
+          "min": null,
+          "name": "inbound_ids",
+          "placeholder": null,
+          "required": true,
+          "type": "json"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "JSON array of outbound IDs.",
+          "label": "Outbounds (JSON)",
+          "max": null,
+          "min": null,
+          "name": "outbound_ids",
+          "placeholder": null,
+          "required": true,
+          "type": "json"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": true,
+          "description": "",
+          "label": "Enabled",
+          "max": null,
+          "min": null,
+          "name": "enabled",
+          "placeholder": null,
+          "required": false,
+          "type": "boolean"
+        }
+      ],
+      "id": "user_templates.import",
+      "method": "POST",
+      "path": "/api/v1/actions/user_templates.import",
+      "permissions": [
+        "subscriptions.write"
+      ],
+      "previewable": false,
+      "result": "JSON object",
+      "safe": false,
+      "title": "Import user template"
+    },
+    {
+      "audit_read": true,
+      "category": "user_templates",
+      "confirm": null,
+      "danger": "normal",
+      "description": "List reusable templates of inbounds and outbounds.",
+      "fields": [],
+      "id": "user_templates.list",
+      "method": "POST",
+      "path": "/api/v1/actions/user_templates.list",
+      "permissions": [
+        "subscriptions.read"
+      ],
+      "previewable": false,
+      "result": "User template summaries.",
+      "safe": true,
+      "title": "List user templates"
+    },
+    {
+      "audit_read": false,
+      "category": "user_templates",
+      "confirm": null,
+      "danger": "normal",
+      "description": "Replace the inbounds and outbounds allowed by a user template.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Template ID",
+          "max": null,
+          "min": null,
+          "name": "template_id",
+          "placeholder": null,
+          "required": true,
+          "type": "string"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "JSON array of inbound IDs.",
+          "label": "Inbounds (JSON)",
+          "max": null,
+          "min": null,
+          "name": "inbound_ids",
+          "placeholder": null,
+          "required": true,
+          "type": "json"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "JSON array of outbound IDs.",
+          "label": "Outbounds (JSON)",
+          "max": null,
+          "min": null,
+          "name": "outbound_ids",
+          "placeholder": null,
+          "required": true,
+          "type": "json"
+        }
+      ],
+      "id": "user_templates.set_access",
+      "method": "POST",
+      "path": "/api/v1/actions/user_templates.set_access",
+      "permissions": [
+        "subscriptions.write"
+      ],
+      "previewable": false,
+      "result": "Updated user template.",
+      "safe": false,
+      "title": "Set user template access"
+    },
+    {
+      "audit_read": false,
+      "category": "vouchers",
+      "confirm": {
+        "body": "A voucher can only be redeemed once. The resulting package is activated immediately.",
+        "confirm_label": "Redeem",
+        "danger": "warning",
+        "title": "Redeem this voucher?"
+      },
+      "danger": "warning",
+      "description": "Redeem a muv token, bootstrapping an account or topping up an existing one.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Voucher token",
+          "max": null,
+          "min": null,
+          "name": "token",
+          "placeholder": null,
+          "required": true,
+          "type": "secret"
+        },
+        {
+          "advanced": false,
+          "choices": [
+            {
+              "label": "Bootstrap new account",
+              "value": "bootstrap"
+            },
+            {
+              "label": "Top up existing account",
+              "value": "topup"
+            }
+          ],
+          "default": "bootstrap",
+          "description": "",
+          "label": "Target",
+          "max": null,
+          "min": null,
+          "name": "target",
+          "placeholder": null,
+          "required": false,
+          "type": "select"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "User ID (top-up only)",
+          "max": null,
+          "min": 0,
+          "name": "subscription_id",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        }
+      ],
+      "id": "vouchers.redeem",
+      "method": "POST",
+      "path": "/api/v1/actions/vouchers.redeem",
+      "permissions": [
+        "vouchers.write"
+      ],
+      "previewable": false,
+      "result": "JSON object",
+      "safe": false,
+      "title": "Redeem voucher"
+    }
+  ],
+  "endpoints": [
+    {
+      "auth": "public",
+      "description": "Machine-readable documentation and action catalog.",
+      "method": "GET",
+      "path": "/api/v1/docs"
+    },
+    {
+      "auth": "ticket",
+      "description": "Subscribe to the realtime event stream over WebSocket.",
+      "method": "GET",
+      "path": "/api/v1/events"
+    },
+    {
+      "auth": "bearer",
+      "description": "Poll server-sent events with a ticket.",
+      "method": "GET",
+      "path": "/api/v1/events/poll"
+    },
+    {
+      "auth": "bearer",
+      "description": "Read live node and usage metrics.",
+      "method": "GET",
+      "path": "/api/v1/live/metrics"
+    },
+    {
+      "auth": "ticket",
+      "description": "Stream live node and usage metrics over WebSocket.",
+      "method": "GET",
+      "path": "/api/v1/live/metrics/ws"
+    },
+    {
+      "auth": "bearer",
+      "description": "Read the permission-filtered navigation and action manifest.",
+      "method": "GET",
+      "path": "/api/v1/manifest"
+    },
+    {
+      "auth": "bearer",
+      "description": "Read the current principal, role, and permissions.",
+      "method": "GET",
+      "path": "/api/v1/me"
+    },
+    {
+      "auth": "public",
+      "description": "Whether the panel still needs its first owner.",
+      "method": "GET",
+      "path": "/api/v1/setup"
+    },
+    {
+      "auth": "public",
+      "description": "Human-readable documentation and action catalog.",
+      "method": "GET",
+      "path": "/docs"
+    },
+    {
+      "auth": "public",
+      "description": "Process liveness probe.",
+      "method": "GET",
+      "path": "/healthz"
+    },
+    {
+      "auth": "public",
+      "description": "Prometheus metrics for the panel process.",
+      "method": "GET",
+      "path": "/metrics"
+    },
+    {
+      "auth": "public",
+      "description": "Readiness probe for the database and control server.",
+      "method": "GET",
+      "path": "/readyz"
+    },
+    {
+      "auth": "public token",
+      "description": "Public subscription payload and client links.",
+      "method": "GET",
+      "path": "/sub/{{package_id}}/{{token}}"
+    },
+    {
+      "auth": "bearer",
+      "description": "Execute one management action.",
+      "method": "POST",
+      "path": "/api/v1/actions/{id}"
+    },
+    {
+      "auth": "bearer",
+      "description": "Preview a previewable action without mutating state.",
+      "method": "POST",
+      "path": "/api/v1/actions/{id}/preview"
+    },
+    {
+      "auth": "public",
+      "description": "Exchange a username and password for a bearer token.",
+      "method": "POST",
+      "path": "/api/v1/auth/login"
+    },
+    {
+      "auth": "bearer",
+      "description": "Issue a short-lived realtime event ticket.",
+      "method": "POST",
+      "path": "/api/v1/events/ticket"
+    }
+  ],
+  "scopes": [
+    {
+      "description": "Read the journal, archives, checkpoints, alerts, and notification history.",
+      "group": "Audit",
+      "id": "audit.read",
+      "label": "Read audit data"
+    },
+    {
+      "description": "Create and revoke the signed-in account's API tokens and manage MFA.",
+      "group": "Account",
+      "id": "auth.write",
+      "label": "Manage own credentials"
+    },
+    {
+      "description": "Run database backups without granting other system mutations.",
+      "group": "System",
+      "id": "backups.write",
+      "label": "Run backups"
+    },
+    {
+      "description": "Read nodes, inbounds, outbounds, assignments, and routing topology.",
+      "group": "Infrastructure",
+      "id": "nodes.read",
+      "label": "Read infrastructure"
+    },
+    {
+      "description": "Manage nodes, inbounds, outbounds, assignments, and routing.",
+      "group": "Infrastructure",
+      "id": "nodes.write",
+      "label": "Manage infrastructure"
+    },
+    {
+      "description": "Read panel admin accounts and their API-token metadata.",
+      "group": "Panel",
+      "id": "panel.admins.read",
+      "label": "Read panel admins"
+    },
+    {
+      "description": "Create, scope, disable, reset, and delete panel admin accounts and their tokens.",
+      "group": "Panel",
+      "id": "panel.admins.write",
+      "label": "Manage panel admins"
+    },
+    {
+      "description": "Read users, packages, quotas, assignments, and subscription access.",
+      "group": "Users",
+      "id": "subscriptions.read",
+      "label": "Read users and packages"
+    },
+    {
+      "description": "Read subscription page templates, settings, and per-user overrides.",
+      "group": "Subscriptions",
+      "id": "subscriptions.templates.read",
+      "label": "Read subscription page"
+    },
+    {
+      "description": "Manage page templates, admin-wide defaults, and per-user overrides.",
+      "group": "Subscriptions",
+      "id": "subscriptions.templates.write",
+      "label": "Manage subscription page"
+    },
+    {
+      "description": "Create users, change balances and quotas, issue packages, and edit user templates.",
+      "group": "Users",
+      "id": "subscriptions.write",
+      "label": "Manage users and packages"
+    },
+    {
+      "description": "Read server status and routing graph data.",
+      "group": "System",
+      "id": "system.read",
+      "label": "Read system"
+    },
+    {
+      "description": "Journal checkpoints and pruning, notification hooks and delivery, alerts, and node drain.",
+      "group": "System",
+      "id": "system.write",
+      "label": "Manage system"
+    },
+    {
+      "description": "Redeem voucher tokens and credit or bootstrap subscriptions.",
+      "group": "Users",
+      "id": "vouchers.write",
+      "label": "Redeem vouchers"
+    }
+  ],
+  "version": 1
+}

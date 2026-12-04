@@ -478,6 +478,7 @@ pub fn render_json() -> Value {
     json!({
         "version": 1,
         "title": "sheed panel management API",
+        "contract_hash": crate::api_contract::hash(),
         "generated_at": std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|duration| duration.as_secs())

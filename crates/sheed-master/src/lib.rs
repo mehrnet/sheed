@@ -14,6 +14,7 @@
 pub mod actions;
 pub mod alerts;
 pub mod api;
+pub mod api_contract;
 pub mod backup;
 pub mod checkpoints;
 pub mod docs;

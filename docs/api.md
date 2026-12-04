@@ -1,5 +1,13 @@
 # Action-manifest API, CLI, and web shell
 
+<!-- api-contract: 790ffa28fc98653c9a13ac01bd2102cc3bcbfbe4463fccbb7899749a2dd4abd0 -->
+
+The hash above pins this document to the content-addressed contract in
+[`api-contract.json`](api-contract.json). The contract covers actions, fields,
+permission scopes, and documented endpoints. When it changes, review this
+document and refresh both the snapshot and pin with
+`UPDATE_API_CONTRACT=1 cargo test -p sheed-master --test api_contract`.
+
 Status: **implemented** in `crates/sheed-api`, `crates/sheed-master::api`,
 `crates/sheed-master::actions`, and `crates/sheed-cli`.
 
