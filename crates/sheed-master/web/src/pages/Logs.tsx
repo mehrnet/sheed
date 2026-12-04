@@ -1,6 +1,7 @@
 import { createEffect, createSignal, For, on, onMount, Show } from "solid-js";
 import { errorMessage, runAction } from "../api";
 import type { JournalCounts, JournalEntry, Manifest } from "../types";
+import { ExtraActions } from "../components/ExtraActions";
 import { Icon } from "../components/Icon";
 import { LogModal } from "../components/LogModal";
 import { ErrorPanel, Loading } from "../components/ui";
@@ -474,6 +475,19 @@ export function Logs(props: { manifest: Manifest; refresh: number; active: boole
         <button class="secondary compact" onClick={() => void exportJournal()}>
           <Icon name="download" size={15} /> {t("logs.export")}
         </button>
+        <ExtraActions
+          manifest={props.manifest}
+          ids={[
+            "alerts.list",
+            "alerts.ack",
+            "jobs.list",
+            "journal.checkpoint",
+            "journal.checkpoints",
+            "journal.prune",
+            "system.backup",
+          ]}
+          onExecuted={() => void load()}
+        />
         <button
           class="icon-button"
           onClick={() => void load()}

@@ -116,8 +116,12 @@ cargo clippy --workspace --all-targets -- -D warnings
 CI additionally runs the privileged kernel-routing harness, verifies the
 committed web bundle matches the source, and runs focused regression tests for
 OpenVPN/AmneziaWG profile downloads, default routes, CCD generation, and
-routing isolation. `scripts/ci-local.sh` mirrors these checks locally, and
-optional pre-push hooks can be installed with `scripts/install-hooks.sh`.
+routing isolation. `crates/sheed-master/tests/ui_parity.rs` enforces the
+API/UI contract: every action has a UI route or menu entry, every UI action
+exists in the manifest, modal field kinds and static payload fields match the
+API, and every UI path is documented. `scripts/ci-local.sh` mirrors these
+checks locally, and optional pre-push hooks can be installed with
+`scripts/install-hooks.sh`.
 
 Operational hardening, deployment, backup/restore, alerts, staging smoke tests,
 and recovery checks are documented in [`docs/hardening.md`](docs/hardening.md).

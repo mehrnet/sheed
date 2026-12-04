@@ -61,6 +61,18 @@ const ENDPOINTS: &[(&str, &str, &str, &str)] = &[
         "Preview a previewable action without mutating state.",
     ),
     (
+        "POST",
+        "/api/v1/events/ticket",
+        "bearer",
+        "Issue a short-lived realtime event ticket.",
+    ),
+    (
+        "GET",
+        "/api/v1/events",
+        "ticket",
+        "Subscribe to the realtime event stream over WebSocket.",
+    ),
+    (
         "GET",
         "/api/v1/events/poll",
         "bearer",
@@ -71,6 +83,31 @@ const ENDPOINTS: &[(&str, &str, &str, &str)] = &[
         "/api/v1/live/metrics",
         "bearer",
         "Read live node and usage metrics.",
+    ),
+    (
+        "GET",
+        "/api/v1/live/metrics/ws",
+        "ticket",
+        "Stream live node and usage metrics over WebSocket.",
+    ),
+    ("GET", "/healthz", "public", "Process liveness probe."),
+    (
+        "GET",
+        "/readyz",
+        "public",
+        "Readiness probe for the database and control server.",
+    ),
+    (
+        "GET",
+        "/metrics",
+        "public",
+        "Prometheus metrics for the panel process.",
+    ),
+    (
+        "GET",
+        "/docs",
+        "public",
+        "Human-readable documentation and action catalog.",
     ),
     (
         "GET",
@@ -85,6 +122,11 @@ const ENDPOINTS: &[(&str, &str, &str, &str)] = &[
         "Public subscription payload and client links.",
     ),
 ];
+
+pub fn documented_endpoints() -> &'static [(&'static str, &'static str, &'static str, &'static str)]
+{
+    ENDPOINTS
+}
 
 pub fn render_html() -> String {
     let mut out = String::with_capacity(96 * 1024);

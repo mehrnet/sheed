@@ -79,6 +79,18 @@ export function SubscriptionModal(props: {
   const channelId = () => selectedChannel();
 
   const action = (id: string) => props.manifest.actions.find((candidate) => candidate.id === id);
+  const advancedActions = () =>
+    [
+      "subscriptions.activate_roaming",
+      "subscriptions.assign",
+      "subscriptions.unassign",
+      "subscriptions.set_user",
+      "subscriptions.rotate_package_token",
+      "subscriptions.set_access",
+    ].flatMap((id) => {
+      const candidate = action(id);
+      return candidate ? [candidate] : [];
+    });
   const snapshot = () => data()?.snapshot;
   const assigned = () => data()?.assignments ?? [];
   const activeQuotaId = () => data()?.summary.active_quota_id ?? null;
@@ -348,6 +360,18 @@ export function SubscriptionModal(props: {
             <p>{t("subscription.snapshotSubtitle")}</p>
           </div>
           <div class="modal-bar-actions">
+            <Show when={advancedActions().length > 0}>
+              <Menu title={t("common.moreActions")}>
+                <For each={advancedActions()}>
+                  {(item) => (
+                    <button class="menu-item" onClick={() => openAction(item)}>
+                      <Icon name={actionIcon(item.id)} size={15} />
+                      {tOr(`actions.${item.id}.title`, item.title)}
+                    </button>
+                  )}
+                </For>
+              </Menu>
+            </Show>
             <button
               class="icon-button"
               onClick={() => void load(false)}

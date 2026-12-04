@@ -1,13 +1,15 @@
 import { createEffect, createSignal, Show } from "solid-js";
 import { errorMessage, runAction } from "../api";
+import type { Manifest } from "../types";
 import { navigate } from "../router";
 import type { ServerStatus } from "../types";
+import { ExtraActions } from "../components/ExtraActions";
 import { Icon } from "../components/Icon";
 import { PageHeader } from "../components/PageHeader";
 import { ErrorPanel, Loading } from "../components/ui";
 import { dateTime, elapsed, num, t, tOr } from "../i18n";
 
-export function Overview(props: { refresh: number }) {
+export function Overview(props: { refresh: number; manifest: Manifest }) {
   const [data, setData] = createSignal<ServerStatus | null>(null);
   const [error, setError] = createSignal<string | null>(null);
   const [loading, setLoading] = createSignal(true);
@@ -32,7 +34,13 @@ export function Overview(props: { refresh: number }) {
 
   return (
     <div class="stack">
-      <PageHeader title={t("overview.title")} />
+      <PageHeader title={t("overview.title")}>
+        <ExtraActions
+          manifest={props.manifest}
+          ids={["notifications.send"]}
+          onExecuted={() => void load()}
+        />
+      </PageHeader>
 
       <Show when={error()}>
         <ErrorPanel message={error()!} retry={() => void load()} />
