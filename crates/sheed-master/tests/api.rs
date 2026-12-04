@@ -5174,6 +5174,7 @@ async fn panel_admin_management_actions_and_public_docs(pool: sqlx::PgPool) {
     assert!(scope_ids.contains(&"backups.write"));
     assert!(scope_ids.contains(&"panel.admins.write"));
     assert_eq!(docs["account_model"]["panel_accounts"][1], "admin");
+    assert_eq!(docs["contract_hash"], sheed_master::api_contract::hash());
     for action in docs["actions"].as_array().unwrap() {
         for permission in action["permissions"].as_array().unwrap() {
             let permission = permission.as_str().unwrap();

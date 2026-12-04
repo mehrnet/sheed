@@ -119,9 +119,14 @@ OpenVPN/AmneziaWG profile downloads, default routes, CCD generation, and
 routing isolation. `crates/sheed-master/tests/ui_parity.rs` enforces the
 API/UI contract: every action has a UI route or menu entry, every UI action
 exists in the manifest, modal field kinds and static payload fields match the
-API, and every UI path is documented. `scripts/ci-local.sh` mirrors these
-checks locally, and optional pre-push hooks can be installed with
-`scripts/install-hooks.sh`.
+API, and every UI path is documented. `docs/api-contract.json` is the
+content-addressed API surface snapshot; `docs/api.md` carries its hash.
+`crates/sheed-master/tests/api_contract.rs` also compares the router's actual
+routes against the documented endpoint catalog. When the contract changes,
+review the docs and run
+`UPDATE_API_CONTRACT=1 cargo test -p sheed-master --test api_contract`.
+`scripts/ci-local.sh` mirrors these checks locally, and optional pre-push hooks
+can be installed with `scripts/install-hooks.sh`.
 
 Operational hardening, deployment, backup/restore, alerts, staging smoke tests,
 and recovery checks are documented in [`docs/hardening.md`](docs/hardening.md).
