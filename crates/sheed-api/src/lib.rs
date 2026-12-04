@@ -27,13 +27,25 @@ pub struct Principal {
     pub username: String,
     pub role: String,
     pub permissions: Vec<String>,
+    #[serde(default)]
+    pub own_permissions: Vec<String>,
 }
 
 impl Principal {
-    pub fn can(&self, permission: &str) -> bool {
+    pub fn can_all(&self, permission: &str) -> bool {
         self.permissions
             .iter()
             .any(|candidate| candidate == "*" || candidate == permission)
+    }
+
+    pub fn can_own(&self, permission: &str) -> bool {
+        self.own_permissions
+            .iter()
+            .any(|candidate| candidate == permission)
+    }
+
+    pub fn can(&self, permission: &str) -> bool {
+        self.can_all(permission) || self.can_own(permission)
     }
 
     pub fn is_owner(&self) -> bool {
@@ -500,12 +512,14 @@ mod tests {
             username: "root".into(),
             role: "owner".into(),
             permissions: vec!["*".into()],
+            own_permissions: Vec::new(),
         };
         let admin = Principal {
             user_id: 2,
             username: "ops".into(),
             role: "admin".into(),
             permissions: vec!["subscriptions.read".into()],
+            own_permissions: Vec::new(),
         };
         let action = action();
         assert!(action.can(&owner));

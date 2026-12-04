@@ -258,7 +258,10 @@ pub struct PanelPrincipal {
     pub user_id: u64,
     pub username: String,
     pub role: String,
+    /// All-data permission scopes.
     pub permissions: Vec<String>,
+    /// Own-data permission scopes.
+    pub own_permissions: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -269,6 +272,7 @@ pub struct ApiKeySummary {
     pub description: String,
     /// `None` inherits the owning admin's current permissions.
     pub permissions: Option<Vec<String>>,
+    pub own_permissions: Vec<String>,
     pub created_at: u64,
     pub updated_at: u64,
     pub last_used_at: Option<u64>,
@@ -837,6 +841,7 @@ impl PgStore {
             username.to_owned(),
             "owner",
             vec!["*".to_owned()],
+            Vec::new(),
         ))
     }
 
@@ -847,7 +852,7 @@ impl PgStore {
         password: &str,
     ) -> Result<Option<PanelPrincipal>, StoreError> {
         let row = sqlx::query(
-            "SELECT id, password_hash, role, disabled, permissions
+            "SELECT id, password_hash, role, disabled, permissions, own_permissions
              FROM panel_users WHERE username = $1",
         )
         .bind(username)
@@ -869,11 +874,15 @@ impl PgStore {
         let permissions: serde_json::Value = row.try_get("permissions")?;
         let permissions: Vec<String> = serde_json::from_value(permissions)
             .map_err(|_| StoreError::Corrupt("panel permissions are not a string array"))?;
+        let own_permissions: serde_json::Value = row.try_get("own_permissions")?;
+        let own_permissions: Vec<String> = serde_json::from_value(own_permissions)
+            .map_err(|_| StoreError::Corrupt("panel own permissions are not a string array"))?;
         Ok(Some(principal(
             u64_from_i64(id)?,
             username.to_owned(),
             &role,
             permissions,
+            own_permissions,
         )))
     }
 
@@ -2584,6 +2593,19 @@ impl PgStore {
         after: Option<u64>,
         limit: usize,
     ) -> Result<SubscriptionPage, StoreError> {
+        self.list_subscriptions_page_scoped(query, after, limit, None)
+            .await
+    }
+
+    /// Search and keyset-paginate subscriptions, optionally restricted to one
+    /// managing admin.
+    pub async fn list_subscriptions_page_scoped(
+        &self,
+        query: Option<&str>,
+        after: Option<u64>,
+        limit: usize,
+        managed_by: Option<u64>,
+    ) -> Result<SubscriptionPage, StoreError> {
         let limit = limit.clamp(1, 1000) as i64;
         let pattern = query
             .filter(|value| !value.is_empty())
@@ -2599,12 +2621,14 @@ impl PgStore {
              FROM subscriptions
              WHERE ($1::text IS NULL OR id::text ILIKE $1 ESCAPE '\\' OR name ILIKE $1 ESCAPE '\\')
                AND ($2::bigint IS NULL OR id > $2)
+               AND ($4::bigint IS NULL OR managed_by = $4)
              ORDER BY id
              LIMIT $3",
         )
         .bind(pattern.as_deref())
         .bind(after.map(id_i64).transpose()?)
         .bind(limit + 1)
+        .bind(managed_by.map(id_i64).transpose()?)
         .fetch_all(&self.pool)
         .await?;
 
@@ -2646,9 +2670,11 @@ impl PgStore {
         };
         let total: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM subscriptions
-             WHERE ($1::text IS NULL OR id::text ILIKE $1 ESCAPE '\\' OR name ILIKE $1 ESCAPE '\\')",
+             WHERE ($1::text IS NULL OR id::text ILIKE $1 ESCAPE '\\' OR name ILIKE $1 ESCAPE '\\')
+               AND ($2::bigint IS NULL OR managed_by = $2)",
         )
         .bind(pattern.as_deref())
+        .bind(managed_by.map(id_i64).transpose()?)
         .fetch_one(&self.pool)
         .await?;
         Ok(SubscriptionPage {
@@ -2733,6 +2759,45 @@ impl PgStore {
         .await
         .map_err(map_conflict("subscription already exists"))?;
         Ok(())
+    }
+
+    /// Managing panel admin for a subscription. `None` means the subscription
+    /// does not exist; `Some(None)` means it is unowned.
+    pub async fn subscription_manager(&self, id: u64) -> Result<Option<Option<u64>>, StoreError> {
+        let row = sqlx::query("SELECT managed_by FROM subscriptions WHERE id = $1")
+            .bind(id_i64(id)?)
+            .fetch_optional(&self.pool)
+            .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let manager: Option<i64> = row.try_get("managed_by")?;
+        Ok(Some(manager.map(u64_from_i64).transpose()?))
+    }
+
+    pub async fn set_subscription_manager(
+        &self,
+        id: u64,
+        manager_id: u64,
+    ) -> Result<bool, StoreError> {
+        let result = sqlx::query("UPDATE subscriptions SET managed_by = $2 WHERE id = $1")
+            .bind(id_i64(id)?)
+            .bind(id_i64(manager_id)?)
+            .execute(&self.pool)
+            .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    pub async fn package_subscription_id(
+        &self,
+        package_id: &str,
+    ) -> Result<Option<u64>, StoreError> {
+        let id: Option<i64> =
+            sqlx::query_scalar("SELECT subscription_id FROM packages WHERE package_id = $1")
+                .bind(package_id)
+                .fetch_optional(&self.pool)
+                .await?;
+        id.map(u64_from_i64).transpose()
     }
 
     /// The public user that owns a channel subscription.
@@ -6242,12 +6307,14 @@ fn principal(
     username: String,
     role: &str,
     permissions: Vec<String>,
+    own_permissions: Vec<String>,
 ) -> PanelPrincipal {
     PanelPrincipal {
         user_id,
         username,
         role: role.to_owned(),
         permissions,
+        own_permissions,
     }
 }
 

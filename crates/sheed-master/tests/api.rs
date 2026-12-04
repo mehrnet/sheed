@@ -1154,6 +1154,100 @@ async fn change_password_requires_the_current_password(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn own_subscription_scope_filters_users(pool: sqlx::PgPool) {
+    let app = router(state(pool.clone()));
+    let owner_token = seed_owner(&pool).await;
+    let store = PgStore::from_pool(pool.clone());
+
+    let (status, admin) = action(
+        &app,
+        &owner_token,
+        "panel.admins.create",
+        json!({
+            "username": "own-scope",
+            "password": "own-scope-password",
+            "permissions": [],
+            "own_permissions": ["subscriptions.read", "subscriptions.write"]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{admin}");
+    let admin_id = admin["admin"]["admin_id"].as_u64().unwrap();
+    assert_eq!(
+        admin["admin"]["own_permissions"],
+        json!(["subscriptions.read", "subscriptions.write"])
+    );
+    let admin_token = store
+        .create_api_key(
+            admin_id,
+            "own-scope-client",
+            "",
+            None,
+            None,
+            1_800_000_000,
+            None,
+        )
+        .await
+        .unwrap()
+        .0;
+    // The call above uses the old argument order intentionally caught by
+    // the compiler if it changes again.
+
+    let (status, _) = action(
+        &app,
+        &owner_token,
+        "subscriptions.create_empty",
+        json!({ "subscription_id": 1, "name": "owner-user" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, created) = action(
+        &app,
+        &admin_token,
+        "subscriptions.create_empty",
+        json!({ "subscription_id": 2, "name": "admin-user" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    assert_eq!(created["created"], true);
+
+    let (status, listed) = action(&app, &admin_token, "subscriptions.list", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    let users = listed["subscriptions"].as_array().unwrap();
+    assert_eq!(users.len(), 1, "{listed}");
+    assert_eq!(users[0]["subscription_id"], 2);
+
+    let (status, denied) = action(
+        &app,
+        &admin_token,
+        "subscriptions.get",
+        json!({ "subscription_id": 1 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{denied}");
+    let (status, denied) = action(
+        &app,
+        &admin_token,
+        "subscriptions.credit",
+        json!({ "subscription_id": 1, "centi": 100 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{denied}");
+    let (status, credit) = action(
+        &app,
+        &admin_token,
+        "subscriptions.credit",
+        json!({ "subscription_id": 2, "centi": 100 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{credit}");
+
+    let (status, owner_list) = action(&app, &owner_token, "subscriptions.list", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{owner_list}");
+    assert_eq!(owner_list["subscriptions"].as_array().unwrap().len(), 2);
+}
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
 async fn api_keys_lifecycle_and_scope_limits(pool: sqlx::PgPool) {
     let app = router(state(pool.clone()));
     let owner_token = seed_owner(&pool).await;
@@ -1306,7 +1400,15 @@ async fn api_keys_lifecycle_and_scope_limits(pool: sqlx::PgPool) {
 
     // A scoped admin cannot manage the owner's keys.
     let admin_token = store
-        .create_api_key(admin_id, "admin-session", "", None, 1_800_000_000, None)
+        .create_api_key(
+            admin_id,
+            "admin-session",
+            "",
+            None,
+            None,
+            1_800_000_000,
+            None,
+        )
         .await
         .unwrap()
         .0;
@@ -5375,7 +5477,7 @@ async fn panel_admin_management_actions_and_public_docs(pool: sqlx::PgPool) {
     );
 
     let admin_token = PgStore::from_pool(pool.clone())
-        .create_api_key(admin_id, "ops-api", "", None, 1_800_000_000, None)
+        .create_api_key(admin_id, "ops-api", "", None, None, 1_800_000_000, None)
         .await
         .unwrap()
         .0;
@@ -5444,7 +5546,15 @@ async fn scoped_panel_admins_cannot_escalate_permissions(pool: sqlx::PgPool) {
     assert_eq!(status, StatusCode::OK, "{manager}");
     let manager_id = manager["admin"]["admin_id"].as_u64().unwrap();
     let manager_token = PgStore::from_pool(pool.clone())
-        .create_api_key(manager_id, "scoped-api", "", None, 1_800_000_000, None)
+        .create_api_key(
+            manager_id,
+            "scoped-api",
+            "",
+            None,
+            None,
+            1_800_000_000,
+            None,
+        )
         .await
         .unwrap()
         .0;

@@ -471,6 +471,7 @@ fn every_api_action_is_reachable_from_the_ui() {
         username: "root".into(),
         role: "owner".into(),
         permissions: vec!["*".into()],
+        own_permissions: Vec::new(),
     };
     let manifest = actions::manifest(&owner, 0);
     let navigation = manifest

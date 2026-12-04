@@ -7,10 +7,24 @@ use super::{ActionError, ApiState, get_str, get_u64, store_error};
 use sheed_store::PanelAdminSummary;
 
 fn permission_field(name: &str, required: bool) -> Field {
-    let mut field = Field::new(name, "Permission scopes", FieldKind::MultiSelect)
+    let mut field = Field::new(name, "All-data scopes", FieldKind::MultiSelect)
         .description("Select the exact panel actions this admin may use.");
     field.required = required;
     field.choices = crate::actions::permission_scopes()
+        .into_iter()
+        .map(|scope| Choice {
+            value: scope.id.to_owned(),
+            label: format!("{} — {}", scope.group, scope.label),
+        })
+        .collect();
+    field
+}
+
+fn own_permission_field(required: bool) -> Field {
+    let mut field = Field::new("own_permissions", "Own-data scopes", FieldKind::MultiSelect)
+        .description("Scopes limited to subscription users this admin owns.");
+    field.required = required;
+    field.choices = crate::actions::ownable_permission_scopes()
         .into_iter()
         .map(|scope| Choice {
             value: scope.id.to_owned(),
@@ -43,6 +57,7 @@ pub(super) fn specs() -> Vec<ActionSpec> {
                 Field::new("username", "Username", FieldKind::String).required(),
                 Field::new("password", "Password", FieldKind::Secret).required(),
                 permission_field("permissions", true),
+                own_permission_field(false),
             ],
         )
         .danger(DangerLevel::Warning)
@@ -65,6 +80,7 @@ pub(super) fn specs() -> Vec<ActionSpec> {
                     .required()
                     .min(1),
                 permission_field("permissions", false),
+                own_permission_field(false),
                 Field::new("disabled", "Disabled", FieldKind::Boolean).advanced(),
             ],
         )
@@ -124,6 +140,7 @@ fn admin_json(admin: &PanelAdminSummary) -> Value {
         "role": admin.role,
         "disabled": admin.disabled,
         "permissions": admin.permissions,
+        "own_permissions": admin.own_permissions,
         "created_at": admin.created_at,
         "password_changed_at": admin.password_changed_at,
         "mfa_enabled": admin.mfa_enabled,
@@ -177,14 +194,52 @@ fn parse_permissions(
     Ok(Some(permissions))
 }
 
+fn parse_own_permissions(input: &Map<String, Value>) -> Result<Option<Vec<String>>, ActionError> {
+    let Some(value) = input.get("own_permissions") else {
+        return Ok(None);
+    };
+    let array = value
+        .as_array()
+        .ok_or_else(|| ActionError::bad_request("`own_permissions` must be an array"))?;
+    let mut permissions = Vec::with_capacity(array.len());
+    for item in array {
+        let permission = item
+            .as_str()
+            .ok_or_else(|| ActionError::bad_request("own permission scopes must be strings"))?;
+        if !crate::actions::known_ownable_permission_scope(permission) {
+            return Err(ActionError::bad_request(format!(
+                "`{permission}` cannot be granted as an own-data scope"
+            )));
+        }
+        if !permissions.contains(&permission.to_owned()) {
+            permissions.push(permission.to_owned());
+        }
+    }
+    Ok(Some(permissions))
+}
+
 fn ensure_grantable(principal: &Principal, permissions: &[String]) -> Result<(), ActionError> {
+    if principal.is_owner() {
+        return Ok(());
+    }
+    for permission in permissions {
+        if !principal.can_all(permission) {
+            return Err(ActionError::bad_request(format!(
+                "you cannot grant all-data permission scope `{permission}` that you do not hold"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn ensure_grantable_own(principal: &Principal, permissions: &[String]) -> Result<(), ActionError> {
     if principal.is_owner() {
         return Ok(());
     }
     for permission in permissions {
         if !principal.can(permission) {
             return Err(ActionError::bad_request(format!(
-                "you cannot grant permission scope `{permission}` that you do not hold"
+                "you cannot grant own-data permission scope `{permission}` that you do not hold"
             )));
         }
     }
@@ -252,10 +307,12 @@ pub(super) async fn create_admin(
         ));
     }
     let permissions = parse_permissions(input, true)?.unwrap_or_default();
+    let own_permissions = parse_own_permissions(input)?.unwrap_or_default();
     ensure_grantable(principal, &permissions)?;
+    ensure_grantable_own(principal, &own_permissions)?;
     let admin = state
         .store
-        .create_panel_admin(username, password, &permissions, now)
+        .create_panel_admin(username, password, &permissions, &own_permissions, now)
         .await
         .map_err(panel_error)?;
     Ok(json!({ "admin": admin_json(&admin) }))
@@ -269,18 +326,27 @@ pub(super) async fn update_admin(
     let admin_id = get_u64(input, "admin_id")?;
     target_admin(state, principal, admin_id).await?;
     let permissions = parse_permissions(input, false)?;
+    let own_permissions = parse_own_permissions(input)?;
     let disabled = input.get("disabled").and_then(Value::as_bool);
-    if permissions.is_none() && disabled.is_none() {
+    if permissions.is_none() && own_permissions.is_none() && disabled.is_none() {
         return Err(ActionError::bad_request(
-            "provide `permissions` or `disabled` to update",
+            "provide `permissions`, `own_permissions`, or `disabled` to update",
         ));
     }
     if let Some(permissions) = &permissions {
         ensure_grantable(principal, permissions)?;
     }
+    if let Some(own_permissions) = &own_permissions {
+        ensure_grantable_own(principal, own_permissions)?;
+    }
     let admin = state
         .store
-        .update_panel_admin(admin_id, permissions.as_deref(), disabled)
+        .update_panel_admin(
+            admin_id,
+            permissions.as_deref(),
+            own_permissions.as_deref(),
+            disabled,
+        )
         .await
         .map_err(panel_error)?
         .ok_or_else(|| ActionError::not_found("panel admin not found or protected"))?;

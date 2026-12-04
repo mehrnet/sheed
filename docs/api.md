@@ -1,6 +1,6 @@
 # Action-manifest API, CLI, and web shell
 
-<!-- api-contract: 0c90eb515b1a3394a681d86b0b793514a98350525681e2df2952e29d8613d9e1 -->
+<!-- api-contract: 10434f1bbf591c2125b4670e93eb61cae22afd7c2d7898512987ff5e82f8c4a5 -->
 
 The hash above pins this document to the content-addressed contract in
 [`api-contract.json`](api-contract.json). The contract covers actions, fields,
@@ -317,12 +317,12 @@ Infrastructure identifiers (`node_id`) are machine-appointed ULIDs: 26-character
 | `account.settings.get` | — | — | Signed-in account password-change time and MFA state. Safe. |
 | `account.password.change` | — | `current_password`, `new_password` | Changes the signed-in account password. |
 | `api_keys.list` | `api_keys.read` | optional `admin_id`, optional `include_revoked` | Lists key metadata for yourself or, as the owner, another admin. Safe. |
-| `api_keys.create` | `api_keys.create` | optional `admin_id`, `name`, optional `description`, `expires_in_days` (default 90, 0 = never), `inherit_permissions`, optional `permissions` | Creates a key. Custom scopes cannot exceed the owning admin's permissions. Raw key shown once. |
-| `api_keys.update` | `api_keys.update` | `key_id`, optional `name`, `description`, `expires_in_days`, `permissions_mode` (`keep`/`inherit`/`custom`), optional `permissions`, optional `revoked` | Renames, re-scopes, expires, revokes, or restores a key. |
+| `api_keys.create` | `api_keys.create` | optional `admin_id`, `name`, optional `description`, `expires_in_days` (default 90, 0 = never), `inherit_permissions`, optional `permissions` and `own_permissions` | Creates a key. Custom scopes cannot exceed the owning admin's permissions. Raw key shown once. |
+| `api_keys.update` | `api_keys.update` | `key_id`, optional `name`, `description`, `expires_in_days`, `permissions_mode` (`keep`/`inherit`/`custom`), optional `permissions`/`own_permissions`, optional `revoked` | Renames, re-scopes, expires, revokes, or restores a key. |
 | `api_keys.delete` | `api_keys.delete` | `key_id` | Permanently deletes a key. |
 | `panel.admins.list` | `panel.admins.read` | — | List panel admins and their exact scopes. Safe. |
-| `panel.admins.create` | `panel.admins.read`, `panel.admins.write` | `username`, `password`, `permissions` (JSON array of scopes) | Creates a scoped admin. The grantor can only assign scopes it holds. |
-| `panel.admins.update` | `panel.admins.read`, `panel.admins.write` | `admin_id`, optional `permissions` (JSON array), optional `disabled` | Replaces scopes or disables an admin. The owner and more-privileged admins are protected. |
+| `panel.admins.create` | `panel.admins.read`, `panel.admins.write` | `username`, `password`, `permissions` (JSON array of all-data scopes), optional `own_permissions` (JSON array of own-data subscription scopes) | Creates a scoped admin. The grantor can only assign scopes it holds. |
+| `panel.admins.update` | `panel.admins.read`, `panel.admins.write` | `admin_id`, optional `permissions`, optional `own_permissions`, optional `disabled` | Replaces scopes or disables an admin. The owner and more-privileged admins are protected. |
 | `panel.admins.password.reset` | `panel.admins.read`, `panel.admins.write` | `admin_id`, `new_password` | Resets an admin password and revokes every key and session for the account. |
 | `panel.admins.delete` | `panel.admins.read`, `panel.admins.write` | `admin_id` | Deletes an admin account and its keys. The owner is protected. |
 | `subscription.settings.get` | `subscriptions.templates.read` | — | Default template, page settings, and all templates. Safe. |
@@ -562,6 +562,14 @@ in to the panel.
 An action is visible and executable only when the principal holds **all** of its
 listed permissions. The manifest filters actions and empty navigation groups.
 
+Subscription scopes can be granted as **all-data** or **own-data**. An admin
+with `subscriptions.read` in `own_permissions` sees only subscription users
+whose `managed_by` is that admin; `subscriptions.write` in `own_permissions`
+applies the same restriction to mutations. All-data grants are stored in
+`permissions` and take precedence. Existing subscriptions are owned by the
+owner; new subscriptions are assigned to the creating admin. Only subscription
+scopes are ownable in this phase.
+
 The owner has `*`, is unique, and cannot be disabled, deleted, or password-reset
 through panel actions. An admin holding both `panel.admins.read` and
 `panel.admins.write` can create and manage other admins, but only while granting
@@ -634,9 +642,9 @@ and `api_keys.delete`. Admins can manage their own keys; only the owner can
 target another admin.
 
 A key either inherits the owning admin's current permissions or stores a custom
-scope set. Custom scopes are validated against the owning admin at create/update
-time, and authentication intersects stored key scopes with the admin's current
-permissions. Reducing an admin's permissions therefore immediately reduces every
+scope set. Custom all-data and own-data scopes are validated against the owning
+admin at create/update time, and authentication intersects stored key scopes
+with the admin's current permissions and ranges. Reducing an admin's permissions therefore immediately reduces every
 key that admin owns, including inherited keys. The raw key is returned once and
 only its SHA-256 hash is stored.
 

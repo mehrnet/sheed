@@ -1173,6 +1173,7 @@ fn to_principal(principal: PanelPrincipal) -> Principal {
         username: principal.username,
         role: principal.role,
         permissions: principal.permissions,
+        own_permissions: principal.own_permissions,
     }
 }
 

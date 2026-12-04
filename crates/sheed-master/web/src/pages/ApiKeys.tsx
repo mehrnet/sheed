@@ -100,6 +100,7 @@ export function ApiKeys(props: { manifest: Manifest; refresh: number }) {
       description: key.description,
       permissions_mode: key.permissions === null ? "keep" : "custom",
       permissions: key.permissions ?? [],
+      own_permissions: key.own_permissions,
       revoked: key.revoked,
     });
   }
@@ -111,6 +112,7 @@ export function ApiKeys(props: { manifest: Manifest; refresh: number }) {
       description: key.description,
       permissions_mode: "keep",
       permissions: key.permissions ?? [],
+      own_permissions: key.own_permissions,
       revoked: !key.revoked,
     });
   }
@@ -231,7 +233,17 @@ export function ApiKeys(props: { manifest: Manifest; refresh: number }) {
                             fallback={<span>{t("apiKeys.inherit")}</span>}
                           >
                             {(scopes) => (
-                              <span class="mono small">{scopes().join(" · ")}</span>
+                              <>
+                                <span class="mono small">
+                                  {scopes().join(" · ") || "—"}
+                                </span>
+                                <Show when={key.own_permissions.length > 0}>
+                                  <div class="muted small">
+                                    {t("apiKeys.ownScopes")}:{" "}
+                                    {key.own_permissions.join(" · ")}
+                                  </div>
+                                </Show>
+                              </>
                             )}
                           </Show>
                         </td>

@@ -10,8 +10,8 @@ impl PgStore {
         include_revoked: bool,
     ) -> Result<Vec<ApiKeySummary>, StoreError> {
         let rows = sqlx::query(
-            "SELECT id, user_id, name, description, permissions, created_at, updated_at,
-                    last_used_at, expires_at, revoked
+            "SELECT id, user_id, name, description, permissions, own_permissions,
+                    created_at, updated_at, last_used_at, expires_at, revoked
              FROM api_tokens
              WHERE user_id = $1 AND kind = 'api' AND ($2 OR revoked = FALSE)
              ORDER BY revoked, created_at DESC, id DESC",
@@ -25,8 +25,8 @@ impl PgStore {
 
     pub async fn api_key(&self, key_id: u64) -> Result<Option<ApiKeySummary>, StoreError> {
         let row = sqlx::query(
-            "SELECT id, user_id, name, description, permissions, created_at, updated_at,
-                    last_used_at, expires_at, revoked
+            "SELECT id, user_id, name, description, permissions, own_permissions,
+                    created_at, updated_at, last_used_at, expires_at, revoked
              FROM api_tokens WHERE id = $1 AND kind = 'api'",
         )
         .bind(id_i64(key_id)?)
@@ -44,6 +44,7 @@ impl PgStore {
         name: &str,
         description: &str,
         permissions: Option<&[String]>,
+        own_permissions: Option<&[String]>,
         now: u64,
         expires_at: Option<u64>,
     ) -> Result<(String, ApiKeySummary), StoreError> {
@@ -56,6 +57,7 @@ impl PgStore {
                 expires_at,
                 "api",
                 permissions,
+                own_permissions.unwrap_or(&[]),
             )
             .await?;
         let key = self
@@ -76,7 +78,16 @@ impl PgStore {
     ) -> Result<String, StoreError> {
         let expires_at = unix_now().saturating_add(30 * 24 * 3600);
         let (token, _) = self
-            .insert_token(user_id, name, "", now, Some(expires_at), "session", None)
+            .insert_token(
+                user_id,
+                name,
+                "",
+                now,
+                Some(expires_at),
+                "session",
+                None,
+                &[],
+            )
             .await?;
         Ok(token)
     }
@@ -91,6 +102,7 @@ impl PgStore {
         expires_at: Option<u64>,
         kind: &str,
         permissions: Option<&[String]>,
+        own_permissions: &[String],
     ) -> Result<(String, i64), StoreError> {
         use rand::RngCore;
         let mut bytes = [0u8; 32];
@@ -101,11 +113,13 @@ impl PgStore {
             .map(serde_json::to_value)
             .transpose()
             .map_err(|_| StoreError::Corrupt("API-key permissions are not JSON"))?;
+        let own_permissions = serde_json::to_value(own_permissions)
+            .map_err(|_| StoreError::Corrupt("API-key own permissions are not JSON"))?;
         let id: i64 = sqlx::query_scalar(
             "INSERT INTO api_tokens
-                 (user_id, token_hash, name, description, kind, permissions, created_at,
-                  updated_at, expires_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $7, $8)
+                 (user_id, token_hash, name, description, kind, permissions, own_permissions,
+                  created_at, updated_at, expires_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9)
              RETURNING id",
         )
         .bind(id_i64(user_id)?)
@@ -114,6 +128,7 @@ impl PgStore {
         .bind(description)
         .bind(kind)
         .bind(permissions)
+        .bind(own_permissions)
         .bind(now_i64(now)?)
         .bind(expires_at.map(now_i64).transpose()?)
         .fetch_one(&self.pool)
@@ -130,6 +145,7 @@ impl PgStore {
         name: Option<&str>,
         description: Option<&str>,
         permissions: Option<Option<&[String]>>,
+        own_permissions: Option<Option<&[String]>>,
         expires_at: Option<Option<u64>>,
         revoked: Option<bool>,
         now: u64,
@@ -145,6 +161,17 @@ impl PgStore {
                 ),
             ),
         };
+        let (set_own_permissions, own_permissions) = match own_permissions {
+            None => (false, None),
+            Some(None) => (true, None),
+            Some(Some(scopes)) => (
+                true,
+                Some(
+                    serde_json::to_value(scopes)
+                        .map_err(|_| StoreError::Corrupt("API-key own permissions are not JSON"))?,
+                ),
+            ),
+        };
         let (set_expiry, expires_at) = match expires_at {
             None => (false, None),
             Some(value) => (true, value.map(now_i64).transpose()?),
@@ -154,18 +181,21 @@ impl PgStore {
              SET name = COALESCE($2, name),
                  description = COALESCE($3, description),
                  permissions = CASE WHEN $4 THEN $5 ELSE permissions END,
-                 expires_at = CASE WHEN $6 THEN $7 ELSE expires_at END,
-                 revoked = COALESCE($8, revoked),
-                 updated_at = $9
+                 own_permissions = CASE WHEN $6 THEN $7 ELSE own_permissions END,
+                 expires_at = CASE WHEN $8 THEN $9 ELSE expires_at END,
+                 revoked = COALESCE($10, revoked),
+                 updated_at = $11
              WHERE id = $1 AND kind = 'api'
-             RETURNING id, user_id, name, description, permissions, created_at, updated_at,
-                       last_used_at, expires_at, revoked",
+             RETURNING id, user_id, name, description, permissions, own_permissions,
+                       created_at, updated_at, last_used_at, expires_at, revoked",
         )
         .bind(id_i64(key_id)?)
         .bind(name)
         .bind(description)
         .bind(set_permissions)
         .bind(permissions)
+        .bind(set_own_permissions)
+        .bind(own_permissions)
         .bind(set_expiry)
         .bind(expires_at)
         .bind(revoked)
@@ -190,7 +220,9 @@ impl PgStore {
         let hash = sha256(token.as_bytes());
         let row = sqlx::query(
             "SELECT u.id, u.username, u.role, u.permissions AS admin_permissions,
-                    t.kind, t.permissions AS key_permissions
+                    u.own_permissions AS admin_own_permissions,
+                    t.kind, t.permissions AS key_permissions,
+                    t.own_permissions AS key_own_permissions
              FROM api_tokens t
              JOIN panel_users u ON u.id = t.user_id
              WHERE t.token_hash = $1 AND t.revoked = FALSE AND u.disabled = FALSE
@@ -209,22 +241,52 @@ impl PgStore {
         let admin_permissions: serde_json::Value = row.try_get("admin_permissions")?;
         let admin_permissions: Vec<String> = serde_json::from_value(admin_permissions)
             .map_err(|_| StoreError::Corrupt("panel permissions are not a string array"))?;
+        let admin_own_permissions: serde_json::Value = row.try_get("admin_own_permissions")?;
+        let admin_own_permissions: Vec<String> = serde_json::from_value(admin_own_permissions)
+            .map_err(|_| StoreError::Corrupt("panel own permissions are not a string array"))?;
         let kind: String = row.try_get("kind")?;
         let key_permissions: Option<serde_json::Value> = row.try_get("key_permissions")?;
         let key_permissions = key_permissions
             .map(serde_json::from_value::<Vec<String>>)
             .transpose()
             .map_err(|_| StoreError::Corrupt("API-key permissions are not a string array"))?;
-        let permissions = match (kind.as_str(), key_permissions) {
-            ("session", _) | (_, None) => admin_permissions,
-            (_, Some(scopes)) => scopes
-                .into_iter()
-                .filter(|scope| {
+        let key_own_permissions: serde_json::Value = row.try_get("key_own_permissions")?;
+        let key_own_permissions: Vec<String> = serde_json::from_value(key_own_permissions)
+            .map_err(|_| StoreError::Corrupt("API-key own permissions are not a string array"))?;
+        let (permissions, own_permissions) = match (kind.as_str(), key_permissions) {
+            ("session", _) | (_, None) => (admin_permissions, admin_own_permissions),
+            (_, Some(scopes)) => {
+                let mut permissions = Vec::new();
+                let mut own_permissions = Vec::new();
+                let admin_allows_all = |scope: &String| {
                     admin_permissions
                         .iter()
                         .any(|permission| permission == "*" || permission == scope)
-                })
-                .collect(),
+                };
+                let admin_allows_own = |scope: &String| {
+                    admin_own_permissions
+                        .iter()
+                        .any(|permission| permission == scope)
+                };
+                for scope in scopes {
+                    if admin_allows_all(&scope) {
+                        permissions.push(scope);
+                    } else if admin_allows_own(&scope) {
+                        own_permissions.push(scope);
+                    }
+                }
+                for scope in key_own_permissions {
+                    if permissions.contains(&scope) {
+                        continue;
+                    }
+                    if (admin_allows_all(&scope) || admin_allows_own(&scope))
+                        && !own_permissions.contains(&scope)
+                    {
+                        own_permissions.push(scope);
+                    }
+                }
+                (permissions, own_permissions)
+            }
         };
         let user_id = u64_from_i64(id)?;
         sqlx::query("UPDATE api_tokens SET last_used_at = $2 WHERE token_hash = $1")
@@ -232,7 +294,13 @@ impl PgStore {
             .bind(now_i64(unix_now())?)
             .execute(&self.pool)
             .await?;
-        Ok(Some(principal(user_id, username, &role, permissions)))
+        Ok(Some(principal(
+            user_id,
+            username,
+            &role,
+            permissions,
+            own_permissions,
+        )))
     }
 
     pub async fn revoke_api_token(&self, token: &str) -> Result<bool, StoreError> {
@@ -253,6 +321,9 @@ fn api_key_from_row(row: &PgRow) -> Result<ApiKeySummary, StoreError> {
         .map(serde_json::from_value::<Vec<String>>)
         .transpose()
         .map_err(|_| StoreError::Corrupt("API-key permissions are not a string array"))?;
+    let own_permissions: serde_json::Value = row.try_get("own_permissions")?;
+    let own_permissions: Vec<String> = serde_json::from_value(own_permissions)
+        .map_err(|_| StoreError::Corrupt("API-key own permissions are not a string array"))?;
     let created_at: i64 = row.try_get("created_at")?;
     let updated_at: i64 = row.try_get("updated_at")?;
     let last_used_at: Option<i64> = row.try_get("last_used_at")?;
@@ -263,6 +334,7 @@ fn api_key_from_row(row: &PgRow) -> Result<ApiKeySummary, StoreError> {
         name: row.try_get("name")?,
         description: row.try_get("description")?,
         permissions,
+        own_permissions,
         created_at: u64_from_i64(created_at)?,
         updated_at: u64_from_i64(updated_at)?,
         last_used_at: last_used_at.map(u64_from_i64).transpose()?,
