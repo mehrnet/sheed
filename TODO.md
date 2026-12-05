@@ -244,3 +244,66 @@ Phases:
 5. ~~Shadowsocks group processes on top of the same table (its stats are done).~~
 6. ~~WireGuard/OpenVPN core-side byte metrics (`wg show dump`, OpenVPN status
    file).~~ Per-subscription billing still uses kernel marks.
+
+---
+
+# Control-plane durability and subscription replicas
+
+Principles:
+
+- The panel is the authority; nodes own the live data plane.
+- A panel restart must pause reconciliation, not traffic.
+- Node diagnostics and metrics are a bounded, durable ingest stream, never an
+  unbounded write storm into the journal.
+- Large fan-in must use explicit credits/acks, not “send everything and hope.”
+- Replica nodes serve a projection of subscription presentation data, never a
+  copy of the billing ledger.
+
+## Phase 1 — durable node ingest
+
+- [x] Capability-gated ingest protocol (`IngestReady`, `NodeIngest`, `NodeLogAck`)
+  that remains compatible with old panel/new node and new panel/old node.
+- [x] Node segmented log spool with persisted sequence/boot id, bounded disk,
+  in-memory fallback, and ack-before-truncate.
+- [x] One-batch in-flight window and retry after reconnect/backpressure.
+- [x] Panel `node_ingest` staging table; ack only after a durable insert.
+- [x] Background ingest processor with bounded batches and per-tick limits.
+- [ ] Move `MetricsBatch` into the same durable queue (logs are first).
+- [ ] Flood test: many nodes × queued logs, panel restart mid-stream, no loss
+  after ack and no unbounded memory/CPU.
+
+## Phase 2 — offline node correctness
+
+- [ ] Persist `SoftSnapshot`/throttle state per subscription and rehydrate
+  `NodeSession` on node restart while the panel is offline.
+- [ ] Record minute metrics while unregistered, not only after `Welcome`.
+- [ ] Advance last-good state/config only after a fully successful apply.
+- [ ] Lease/expiry/schedule projection for time-based quota enforcement.
+- [ ] Chaos test: panel down, active sessions, node restart, panel returns.
+
+## Phase 3 — atomic snapshots and backups
+
+- [ ] Panel backup: temp dump, fsync, atomic rename, SHA-256 manifest, success
+  journal only after durability.
+- [ ] Node `snapshot` command: config, certs (opt-in encrypted), desired state,
+  rendered configs, metrics DB, replica DB, ingest index.
+- [ ] Retention by count/size and restore drills for both binaries.
+- [ ] Atomic log segment checksums and acked-sequence watermark.
+
+## Phase 4 — subscription replicas
+
+- [ ] Optional node role `[subscription_replica]`.
+- [ ] Compact replica view: package id/token hash, names, display metadata,
+  page settings; no ledger or usage buckets.
+- [ ] SQLite replica store keyed by package id/token hash, memory O(batch).
+- [ ] Chunked, resumable, zstd-compressed snapshot sync + versioned deltas.
+- [ ] Optional tiny HTTP listener for `/sub/{package}/{token}` only.
+- [ ] Sync lease/version floor so stale replicas stop serving revoked URLs.
+- [ ] Replica sync/backpressure tests with hundreds of thousands of packages.
+
+## Immediate next slices
+
+1. Phase 1 ingest protocol + node spool + panel queue.
+2. Phase 2 offline node state/metrics/last-good fixes.
+3. Phase 3 snapshot/backup manifests.
+4. Phase 4 replica role and sync.

@@ -14,6 +14,7 @@ pub mod hysteria2_stats;
 pub mod init;
 pub mod kernel;
 pub mod l2tp_cli;
+mod log_spool;
 pub mod meter;
 pub mod metrics;
 pub mod openvpn_management;

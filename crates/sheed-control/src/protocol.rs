@@ -34,6 +34,12 @@ pub const MAX_LOG_ENTRIES_PER_MESSAGE: usize = 64;
 /// Hard upper bound on one node log message.
 pub const MAX_LOG_MESSAGE_BYTES: usize = 1024;
 
+/// Software-version marker used to negotiate the acknowledged log-ingest path.
+pub const LOG_INGEST_FEATURE: &str = "+ingest1";
+
+/// Hard upper bound on reconnect/backpressure delay requested by the panel.
+pub const MAX_INGEST_RETRY_MS: u32 = 3_600_000;
+
 /// Hard upper bound on inbounds in one desired-state message.
 pub const MAX_INBOUNDS_PER_SET: usize = 128;
 
@@ -116,6 +122,15 @@ pub enum Message {
     ///
     /// Appended at the end so existing variant indices remain stable.
     NodeState(Box<NodeStateReport>),
+    /// The panel supports acknowledged node-log ingestion for this session.
+    ///
+    /// Sent only to nodes that advertise [`LOG_INGEST_FEATURE`] in their
+    /// `software_version`; older nodes never receive this message.
+    IngestReady,
+    /// A sequenced, acknowledged log batch. Appended for compatibility.
+    NodeIngest(NodeIngestBatch),
+    /// Panel acknowledgement of a [`NodeIngestBatch`].
+    NodeLogAck(NodeLogAck),
 }
 
 /// Desired data-plane state for one node. `settings` and `credentials` are
@@ -339,6 +354,30 @@ pub struct NodeLogEntry {
     pub context: Option<String>,
 }
 
+/// Sequenced node diagnostics that require a durable panel acknowledgement.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeIngestBatch {
+    pub node_id: NodeId,
+    /// Durable spool identity, not a process boot identity. Reused across
+    /// process restarts so unacknowledged sequences keep their identity.
+    pub boot_id: String,
+    pub first_seq: u64,
+    pub last_seq: u64,
+    pub entries: Vec<NodeLogEntry>,
+}
+
+/// Acknowledgement of node diagnostics through `through_seq`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeLogAck {
+    pub node_id: NodeId,
+    pub boot_id: String,
+    pub through_seq: u64,
+    /// False means the panel is applying backpressure; keep the batch spooled
+    /// and retry after `retry_after_ms`.
+    pub accepted: bool,
+    pub retry_after_ms: u32,
+}
+
 /// First message on every connection.
 ///
 /// `auth_token` is a per-node bearer secret. It is transported inside TLS and
@@ -515,6 +554,35 @@ impl Message {
             }
             Message::NodeLog(batch) if batch.entries.len() > MAX_LOG_ENTRIES_PER_MESSAGE => {
                 Err(ProtocolError::InvalidMessage("too many node log entries"))
+            }
+            Message::NodeIngest(batch)
+                if batch.entries.is_empty()
+                    || batch.entries.len() > MAX_LOG_ENTRIES_PER_MESSAGE
+                    || batch.boot_id.is_empty()
+                    || batch.boot_id.len() > MAX_STRING_BYTES
+                    || batch.last_seq < batch.first_seq
+                    || batch.last_seq.saturating_sub(batch.first_seq) + 1
+                        != batch.entries.len() as u64 =>
+            {
+                Err(ProtocolError::InvalidMessage("invalid node ingest batch"))
+            }
+            Message::NodeIngest(batch)
+                if batch.entries.iter().any(|entry| {
+                    entry.level.len() > MAX_STRING_BYTES
+                        || entry.message.len() > MAX_LOG_MESSAGE_BYTES
+                        || entry
+                            .context
+                            .as_ref()
+                            .is_some_and(|context| context.len() > MAX_LOG_MESSAGE_BYTES)
+                }) =>
+            {
+                Err(ProtocolError::InvalidMessage("node ingest entry too long"))
+            }
+            Message::NodeLogAck(ack)
+                if ack.boot_id.len() > MAX_STRING_BYTES
+                    || ack.retry_after_ms > MAX_INGEST_RETRY_MS =>
+            {
+                Err(ProtocolError::InvalidMessage("invalid node log ack"))
             }
             Message::Assign(assign)
                 if assign

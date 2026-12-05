@@ -67,6 +67,7 @@ where
 {
     let (mut reader, mut writer) = tokio::io::split(stream);
     let max_frame_bytes = session.max_frame_bytes();
+    logs.begin_session();
 
     write_message(&mut writer, &session.hello(), max_frame_bytes).await?;
 
@@ -97,6 +98,12 @@ where
             tokio::select! {
                 incoming = incoming_rx.recv() => match incoming {
                     Some(Ok(message)) => {
+                        if let Message::NodeLogAck(ack) = &message
+                            && ack.node_id == session.node_id()
+                        {
+                            logs.log_ack(ack);
+                            continue;
+                        }
                         if let Some(entry) = control_log_entry(&message) {
                             logs.record(entry);
                         }
@@ -112,7 +119,13 @@ where
                                 for message in out {
                                     write_message(&mut writer, &message, max_frame_bytes).await?;
                                 }
-                                flush_logs(&mut writer, logs, max_frame_bytes).await?;
+                                flush_logs(
+                                    &mut writer,
+                                    logs,
+                                    max_frame_bytes,
+                                    session.ingest_ready(),
+                                )
+                                .await?;
                                 return Err(NodeError::Drain(drain));
                             }
                             Err(error) => return Err(error),
@@ -129,7 +142,7 @@ where
                     }
                 }
             }
-            flush_logs(&mut writer, logs, max_frame_bytes).await?;
+            flush_logs(&mut writer, logs, max_frame_bytes, session.ingest_ready()).await?;
         }
     }
     .await;
@@ -181,11 +194,18 @@ async fn flush_logs<W, L>(
     writer: &mut W,
     logs: &mut L,
     max_frame_bytes: usize,
+    acknowledged: bool,
 ) -> Result<(), NodeError>
 where
     W: AsyncWrite + Unpin,
     L: LogSink,
 {
+    if acknowledged {
+        if let Some(batch) = logs.next_ingest_batch(MAX_LOG_ENTRIES_PER_MESSAGE) {
+            write_message(writer, &Message::NodeIngest(batch), max_frame_bytes).await?;
+        }
+        return Ok(());
+    }
     let entries = logs.drain();
     for chunk in entries.chunks(MAX_LOG_ENTRIES_PER_MESSAGE) {
         let message = Message::NodeLog(NodeLogBatch {
@@ -281,8 +301,11 @@ mod tests {
 
     use super::*;
     use crate::frame::read_message;
-    use crate::node::{Meter, NodeConfig, ThrottleSink};
-    use crate::protocol::{Assign, Heartbeat, Message, PROTOCOL_VERSION, Snapshot, Welcome};
+    use crate::node::{LogSink, Meter, NodeConfig, ThrottleSink};
+    use crate::protocol::{
+        Assign, Heartbeat, Message, NodeIngestBatch, NodeLogAck, NodeLogEntry, PROTOCOL_VERSION,
+        Snapshot, Welcome,
+    };
 
     #[derive(Clone)]
     struct AtomicMeter(Arc<AtomicU64>);
@@ -445,6 +468,150 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(50)).await;
         node_task.abort();
         drop(master_side);
+    }
+
+    #[derive(Clone, Default)]
+    struct TestLogState {
+        entry: Option<NodeLogEntry>,
+        in_flight: bool,
+        acked: u64,
+    }
+
+    #[derive(Clone)]
+    struct TestLogSink(Arc<Mutex<TestLogState>>);
+
+    impl LogSink for TestLogSink {
+        fn drain(&mut self) -> Vec<NodeLogEntry> {
+            Vec::new()
+        }
+
+        fn begin_session(&mut self) {
+            self.0.lock().unwrap().in_flight = false;
+        }
+
+        fn next_ingest_batch(&mut self, _max_entries: usize) -> Option<NodeIngestBatch> {
+            let mut state = self.0.lock().unwrap();
+            if state.in_flight {
+                return None;
+            }
+            let entry = state.entry.take()?;
+            state.in_flight = true;
+            Some(NodeIngestBatch {
+                node_id: sheed_id::Id::from(1u128),
+                boot_id: "spool-test".into(),
+                first_seq: 1,
+                last_seq: 1,
+                entries: vec![entry],
+            })
+        }
+
+        fn log_ack(&mut self, ack: &NodeLogAck) {
+            let mut state = self.0.lock().unwrap();
+            if ack.accepted {
+                state.acked = ack.through_seq;
+                state.in_flight = false;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn acknowledged_ingest_is_sent_after_capability_and_advanced_by_ack() {
+        let (node_side, mut master_side) = tokio::io::duplex(64 * 1024);
+        let meter = AtomicMeter(Arc::new(AtomicU64::new(0)));
+        let sink = RecordingSink(Arc::new(Mutex::new((0, false))));
+        let logs = TestLogSink(Arc::new(Mutex::new(TestLogState {
+            entry: Some(NodeLogEntry {
+                level: "info".into(),
+                message: "queued".into(),
+                context: None,
+            }),
+            ..TestLogState::default()
+        })));
+        let log_state = logs.0.clone();
+        let session = NodeSession::new(config(), 7).unwrap();
+
+        let node_meter = meter.clone();
+        let node_sink = sink.clone();
+        let node_task = tokio::spawn(async move {
+            let mut session = session;
+            let mut meter = node_meter;
+            let mut sink = node_sink;
+            let mut logs = logs;
+            run_node_connection_with_logs(node_side, &mut session, &mut meter, &mut sink, &mut logs)
+                .await
+        });
+
+        let hello = timeout(
+            Duration::from_secs(2),
+            read_message(&mut master_side, 1 << 20),
+        )
+        .await
+        .expect("hello timed out")
+        .unwrap()
+        .unwrap();
+        assert!(matches!(hello, Message::Hello(_)));
+        write_message(&mut master_side, &Message::IngestReady, 1 << 20)
+            .await
+            .unwrap();
+        write_message(
+            &mut master_side,
+            &Message::Welcome(Welcome {
+                protocol_version: PROTOCOL_VERSION,
+                node_id: sheed_id::Id::from(1u128),
+                epoch: 7,
+                master_time: 1_800_000_000,
+                report_interval_ms: 100,
+                heartbeat_interval_ms: 1_000,
+            }),
+            1 << 20,
+        )
+        .await
+        .unwrap();
+
+        let batch = timeout(Duration::from_secs(2), async {
+            loop {
+                match read_message(&mut master_side, 1 << 20)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                {
+                    Message::NodeIngest(batch) => return batch,
+                    Message::Heartbeat(_) | Message::NodeState(_) | Message::Snapshot(_) => {
+                        continue;
+                    }
+                    other => panic!("unexpected message: {other:?}"),
+                }
+            }
+        })
+        .await
+        .expect("node ingest timed out");
+        assert_eq!(batch.first_seq, 1);
+        assert_eq!(batch.entries[0].message, "queued");
+
+        write_message(
+            &mut master_side,
+            &Message::NodeLogAck(NodeLogAck {
+                node_id: batch.node_id,
+                boot_id: batch.boot_id,
+                through_seq: batch.last_seq,
+                accepted: true,
+                retry_after_ms: 0,
+            }),
+            1 << 20,
+        )
+        .await
+        .unwrap();
+        timeout(Duration::from_secs(2), async {
+            loop {
+                if log_state.lock().unwrap().acked == 1 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("ack was not delivered");
+        node_task.abort();
     }
 
     #[test]

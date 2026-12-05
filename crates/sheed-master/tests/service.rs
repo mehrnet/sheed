@@ -5,9 +5,10 @@ use std::time::Duration;
 use muv::MasterKey;
 use sheed_billing::{Amount, GB, Quota, Schedule};
 use sheed_control::{
-    Assign, ConnectionId, ErrorCode, Heartbeat, Hello, MasterConfig, Message, MetricRollup,
-    MetricsAck, MetricsBatch, NodeCapabilities, NodeHealth, NodeId, NodeMetrics, NodeStateReport,
-    PROTOCOL_VERSION, Report, ReportEntry, RouteMetrics, Snapshot,
+    Assign, ConnectionId, ErrorCode, Heartbeat, Hello, LOG_INGEST_FEATURE, MasterConfig, Message,
+    MetricRollup, MetricsAck, MetricsBatch, NodeCapabilities, NodeHealth, NodeId, NodeIngestBatch,
+    NodeLogEntry, NodeMetrics, NodeStateReport, PROTOCOL_VERSION, Report, ReportEntry,
+    RouteMetrics, Snapshot,
 };
 use sheed_master::{MasterService, PeerIdentity, ServiceEvent};
 use sheed_store::{
@@ -1487,5 +1488,71 @@ async fn exhausting_one_package_leaves_other_subscriptions_routed(pool: sqlx::Pg
             .unwrap()
             .blackhole,
         "an unrelated subscription must stay routed"
+    );
+}
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn node_ingest_is_acknowledged_after_durable_queue(pool: sqlx::PgPool) {
+    let mut service = make_service(pool.clone(), key());
+    let conn = service.connect();
+    let out = service
+        .handle(
+            conn,
+            Message::Hello(Hello {
+                protocol_version: PROTOCOL_VERSION,
+                node_id: node_a(),
+                epoch: EPOCH_A,
+                software_version: format!("test{LOG_INGEST_FEATURE}"),
+                auth_token: "test-token".into(),
+            }),
+            T0,
+        )
+        .await
+        .unwrap();
+    assert!(
+        out.iter()
+            .any(|(_, message)| matches!(message, Message::IngestReady))
+    );
+
+    let out = service
+        .handle(
+            conn,
+            Message::NodeIngest(NodeIngestBatch {
+                node_id: node_a(),
+                boot_id: "spool-1".into(),
+                first_seq: 1,
+                last_seq: 1,
+                entries: vec![NodeLogEntry {
+                    level: "info".into(),
+                    message: "durable node diagnostic".into(),
+                    context: None,
+                }],
+            }),
+            T0 + 1,
+        )
+        .await
+        .unwrap();
+    let ack = out
+        .iter()
+        .find_map(|(_, message)| match message {
+            Message::NodeLogAck(ack) => Some(ack),
+            _ => None,
+        })
+        .expect("node ingest ack");
+    assert!(ack.accepted);
+    assert_eq!(ack.through_seq, 1);
+    assert_eq!(service.store().node_ingest_backlog().await.unwrap(), 1);
+
+    service.tick(T0 + 2).await.unwrap();
+    assert_eq!(service.store().node_ingest_backlog().await.unwrap(), 0);
+    let (entries, _) = service
+        .store()
+        .list_journal(Some("node"), None, None, None, None, None, None, 10, None)
+        .await
+        .unwrap();
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry.message == "durable node diagnostic")
     );
 }

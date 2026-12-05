@@ -44,15 +44,16 @@ use muv::MasterKey;
 use sheed_billing::{BillingError, Quota, Subscription};
 use sheed_control::{
     Assign, ConnectionId, ErrorCode, ErrorMessage, HeartbeatAck, Hello, InboundSpec, InboundUser,
-    ListenerGroup, MAX_METRICS_BATCH, MAX_REPORTS_PER_MESSAGE, MAX_STRING_BYTES, MasterConfig,
-    Message, MetricsAck, MetricsBatch, NodeId, NodeMetrics, NodePolicy, NodeStateReport,
-    OutboundSpec, PROTOCOL_VERSION, PolicyRoute, Report, Resync, SessionEpoch, Snapshot,
-    SubscriptionId, Unassign, UnassignReason, Welcome,
+    LOG_INGEST_FEATURE, ListenerGroup, MAX_METRICS_BATCH, MAX_REPORTS_PER_MESSAGE,
+    MAX_STRING_BYTES, MasterConfig, Message, MetricsAck, MetricsBatch, NodeId, NodeIngestBatch,
+    NodeLogAck, NodeMetrics, NodePolicy, NodeStateReport, OutboundSpec, PROTOCOL_VERSION,
+    PolicyRoute, Report, Resync, SessionEpoch, Snapshot, SubscriptionId, Unassign, UnassignReason,
+    Welcome,
 };
 use sheed_store::{
     ASSIGNMENTS_CHANNEL, JournalAppend, ListenerGroupInput, MetricRollupRow, NODE_SYNC_CHANNEL,
-    PersistedSubscription, PgStore, RedeemResult, RedeemTarget, ReportApply, ReportUpdate,
-    RequestContext, SUBSCRIPTION_CHANNEL, StoreError,
+    NodeIngestInput, PersistedSubscription, PgStore, RedeemResult, RedeemTarget, ReportApply,
+    ReportUpdate, RequestContext, SUBSCRIPTION_CHANNEL, StoreError, node_ingest_max_rows,
 };
 
 const TICK_BATCH: usize = 1024;
@@ -253,6 +254,7 @@ impl MasterService {
             Message::Report(report) => self.on_report(connection_id, report, now).await,
             Message::Heartbeat(heartbeat) => self.on_heartbeat(connection_id, heartbeat, now).await,
             Message::NodeLog(batch) => self.on_node_log(connection_id, batch, now).await,
+            Message::NodeIngest(batch) => self.on_node_ingest(connection_id, batch, now).await,
             Message::NodeMetrics(metrics) => {
                 self.on_node_metrics(connection_id, *metrics, now)?;
                 Ok(Vec::new())
@@ -366,6 +368,9 @@ impl MasterService {
     /// this safe with another master process.
     pub async fn tick(&mut self, now: u64) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
         let now = self.clamp_now(now);
+        if let Err(error) = self.store.process_node_ingest(16, now).await {
+            eprintln!("processing node ingest queue: {error}");
+        }
         let changed = self.store.tick_due(now, TICK_BATCH).await?;
         let mut out = Vec::new();
         for item in changed {
@@ -675,6 +680,11 @@ impl MasterService {
         )
         .await;
 
+        if hello.software_version.contains(LOG_INGEST_FEATURE) {
+            // Send capability before Welcome so the node switches to the
+            // acknowledged path before its first log flush.
+            out.push((connection_id, Message::IngestReady));
+        }
         out.push((
             connection_id,
             Message::Welcome(Welcome {
@@ -826,22 +836,79 @@ impl MasterService {
                 protocol_error(ErrorCode::NotRegistered, "send Hello first"),
             )]);
         };
-        for entry in batch.entries {
-            let level = match entry.level.as_str() {
-                "debug" | "warn" | "error" => entry.level,
-                _ => "info".to_owned(),
-            };
-            let context = entry.context.map(|raw| {
-                serde_json::from_str::<serde_json::Value>(&raw)
-                    .unwrap_or(serde_json::Value::String(raw))
-            });
-            let mut journal = JournalAppend::new("node", &level, entry.message, now);
-            journal.source_id = Some(session.node_id.to_string());
-            journal.context = context;
-            journal.status = Some("info".into());
-            let _ = self.store.append_journal(journal).await;
-        }
+        let entries = node_log_journal_entries(session.node_id, &batch.entries, now);
+        let payload = serde_json::to_vec(&entries)
+            .map_err(|_| ServiceError::Corrupt("encoding node log batch"))?;
+        let input = NodeIngestInput {
+            node_id: session.node_id.to_string(),
+            boot_id: String::new(),
+            first_seq: 0,
+            last_seq: 0,
+            kind: "log".to_owned(),
+            payload,
+            records: batch.entries.len(),
+            received_at: now,
+        };
+        let _ = self
+            .store
+            .enqueue_node_ingest(input, node_ingest_max_rows())
+            .await;
         Ok(Vec::new())
+    }
+
+    async fn on_node_ingest(
+        &mut self,
+        connection_id: ConnectionId,
+        batch: NodeIngestBatch,
+        now: u64,
+    ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
+        let Some(session) = self.sessions.get(&connection_id).cloned() else {
+            return Ok(vec![(
+                connection_id,
+                protocol_error(ErrorCode::NotRegistered, "send Hello first"),
+            )]);
+        };
+        if session.node_id != batch.node_id {
+            return Ok(vec![(
+                connection_id,
+                protocol_error(ErrorCode::Unauthorized, "node id does not match session"),
+            )]);
+        }
+        let entries = node_log_journal_entries(session.node_id, &batch.entries, now);
+        let payload = serde_json::to_vec(&entries)
+            .map_err(|_| ServiceError::Corrupt("encoding node ingest batch"))?;
+        let input = NodeIngestInput {
+            node_id: session.node_id.to_string(),
+            boot_id: batch.boot_id.clone(),
+            first_seq: batch.first_seq,
+            last_seq: batch.last_seq,
+            kind: "log".to_owned(),
+            payload,
+            records: batch.entries.len(),
+            received_at: now,
+        };
+        let ack = match self
+            .store
+            .enqueue_node_ingest(input, node_ingest_max_rows())
+            .await
+        {
+            Ok(_) => NodeLogAck {
+                node_id: session.node_id,
+                boot_id: batch.boot_id,
+                through_seq: batch.last_seq,
+                accepted: true,
+                retry_after_ms: 0,
+            },
+            Err(StoreError::Backpressure(_)) => NodeLogAck {
+                node_id: session.node_id,
+                boot_id: batch.boot_id,
+                through_seq: batch.first_seq.saturating_sub(1),
+                accepted: false,
+                retry_after_ms: 1_000,
+            },
+            Err(error) => return Err(error.into()),
+        };
+        Ok(vec![(connection_id, Message::NodeLogAck(ack))])
     }
 
     async fn on_heartbeat(
@@ -1555,6 +1622,31 @@ fn protocol_error(code: ErrorCode, detail: impl Into<String>) -> Message {
     })
 }
 
+fn node_log_journal_entries(
+    node_id: NodeId,
+    entries: &[sheed_control::NodeLogEntry],
+    now: u64,
+) -> Vec<JournalAppend> {
+    entries
+        .iter()
+        .map(|entry| {
+            let level = match entry.level.as_str() {
+                "debug" | "warn" | "error" => entry.level.clone(),
+                _ => "info".to_owned(),
+            };
+            let context = entry.context.as_ref().map(|raw| {
+                serde_json::from_str::<serde_json::Value>(raw)
+                    .unwrap_or_else(|_| serde_json::Value::String(raw.clone()))
+            });
+            let mut journal = JournalAppend::new("node", level, entry.message.clone(), now);
+            journal.source_id = Some(node_id.to_string());
+            journal.context = context;
+            journal.status = Some("info".into());
+            journal
+        })
+        .collect()
+}
+
 fn message_kind(message: &Message) -> &'static str {
     match message {
         Message::Hello(_) => "Hello",
@@ -1576,5 +1668,8 @@ fn message_kind(message: &Message) -> &'static str {
         Message::MetricsBatch(_) => "MetricsBatch",
         Message::MetricsAck(_) => "MetricsAck",
         Message::NodeState(_) => "NodeState",
+        Message::IngestReady => "IngestReady",
+        Message::NodeIngest(_) => "NodeIngest",
+        Message::NodeLogAck(_) => "NodeLogAck",
     }
 }

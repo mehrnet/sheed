@@ -12,8 +12,8 @@ fn nid(n: u128) -> sheed_id::Id {
 use sheed_billing::{Amount, BillingError, GB, Quota, Subscription};
 use sheed_store::{
     InboundInput, InboundUserInput, JournalAppend, ListenerGroupInput, MetricRollupRow,
-    NODE_SYNC_CHANNEL, NotificationCursor, NotificationFilter, NotificationInput, OutboundInput,
-    PgStore, RedeemOutcome, RedeemTarget, ReportApply, ReportUpdate, RequestContext,
+    NODE_SYNC_CHANNEL, NodeIngestInput, NotificationCursor, NotificationFilter, NotificationInput,
+    OutboundInput, PgStore, RedeemOutcome, RedeemTarget, ReportApply, ReportUpdate, RequestContext,
     SUBSCRIPTION_CHANNEL, StoreError, UserTemplateInput, with_request_context,
 };
 
@@ -2235,4 +2235,93 @@ async fn first_listener_group_keeps_the_inbound_port(pool: sqlx::PgPool) {
         .unwrap();
     assert_eq!(second_group.port, 1024);
     assert_ne!(second_group.address, "10.8.0.0/24");
+}
+
+#[sqlx::test]
+async fn node_ingest_queue_deduplicates_backpressures_and_drains(pool: sqlx::PgPool) {
+    let store = PgStore::from_pool(pool);
+    let payload = serde_json::to_vec(&vec![JournalAppend::new(
+        "node",
+        "info",
+        "queued diagnostic",
+        NOW,
+    )])
+    .unwrap();
+    let input = NodeIngestInput {
+        node_id: "node-1".into(),
+        boot_id: "spool-1".into(),
+        first_seq: 1,
+        last_seq: 1,
+        kind: "log".into(),
+        payload,
+        records: 1,
+        received_at: NOW,
+    };
+    assert!(store.enqueue_node_ingest(input.clone(), 10).await.unwrap());
+    assert!(!store.enqueue_node_ingest(input.clone(), 10).await.unwrap());
+    assert_eq!(store.node_ingest_backlog().await.unwrap(), 1);
+
+    let error = store
+        .enqueue_node_ingest(
+            NodeIngestInput {
+                first_seq: 2,
+                last_seq: 2,
+                ..input.clone()
+            },
+            1,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(error, StoreError::Backpressure(_)));
+
+    assert_eq!(store.process_node_ingest(10, NOW + 1).await.unwrap(), 1);
+    assert_eq!(store.node_ingest_backlog().await.unwrap(), 0);
+    assert_eq!(store.process_node_ingest(10, NOW + 2).await.unwrap(), 0);
+    let (entries, _) = store
+        .list_journal(Some("node"), None, None, None, None, None, None, 10, None)
+        .await
+        .unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].message, "queued diagnostic");
+}
+
+#[sqlx::test]
+async fn node_ingest_queue_applies_bounded_backpressure(pool: sqlx::PgPool) {
+    let store = PgStore::from_pool(pool);
+    let payload = serde_json::to_vec(&vec![JournalAppend::new(
+        "node",
+        "info",
+        "flood diagnostic",
+        NOW,
+    )])
+    .unwrap();
+    for seq in 1..=5 {
+        let input = NodeIngestInput {
+            node_id: "node-flood".into(),
+            boot_id: "spool-flood".into(),
+            first_seq: seq,
+            last_seq: seq,
+            kind: "log".into(),
+            payload: payload.clone(),
+            records: 1,
+            received_at: NOW,
+        };
+        assert!(store.enqueue_node_ingest(input, 5).await.unwrap());
+    }
+    let refused = NodeIngestInput {
+        node_id: "node-flood".into(),
+        boot_id: "spool-flood".into(),
+        first_seq: 6,
+        last_seq: 6,
+        kind: "log".into(),
+        payload: payload.clone(),
+        records: 1,
+        received_at: NOW,
+    };
+    assert!(matches!(
+        store.enqueue_node_ingest(refused.clone(), 5).await,
+        Err(StoreError::Backpressure(_))
+    ));
+    assert_eq!(store.process_node_ingest(1, NOW + 1).await.unwrap(), 1);
+    assert!(store.enqueue_node_ingest(refused, 5).await.unwrap());
 }
