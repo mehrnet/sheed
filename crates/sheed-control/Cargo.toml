@@ -9,6 +9,7 @@ rust-version.workspace = true
 [dependencies]
 sheed-id = { path = "../sheed-id" }
 sheed-billing = { path = "../sheed-billing" }
+sheed-replica = { path = "../sheed-replica" }
 postcard = { workspace = true }
 serde = { workspace = true }
 serde_json = "1"

@@ -1,0 +1,15 @@
+[package]
+name = "sheed-replica"
+version = "0.1.0"
+description = "Compact subscription-page projection and replica sync codec for sheed"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+postcard = { workspace = true }
+serde = { workspace = true }
+sha2 = "0.10"
+hex = "0.4"
+thiserror = { workspace = true }
+zstd = "0.13"

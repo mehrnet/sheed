@@ -114,7 +114,7 @@ pub fn create(instance: &NodeInstance, options: &SnapshotOptions) -> Result<Snap
     let result = (|| -> Result<(SnapshotManifest, PathBuf, String)> {
         copy_config(instance, &stage, options)?;
         copy_state(instance, &stage, options)?;
-        copy_metrics(instance, &stage)?;
+        copy_databases(instance, &stage)?;
         let spool = spool_index(instance, &stage)?;
         if options.include_certs {
             copy_encrypted_tree(
@@ -354,6 +354,9 @@ fn copy_sensitive_state(
         if name == "metrics.db"
             || name == "metrics.db-wal"
             || name == "metrics.db-shm"
+            || name == "replica.db"
+            || name == "replica.db-wal"
+            || name == "replica.db-shm"
             || name == "sheed-node.pid"
             || name.starts_with('.')
             || name.contains(".tmp.")
@@ -381,15 +384,21 @@ fn copy_sensitive_state(
     Ok(())
 }
 
-fn copy_metrics(instance: &NodeInstance, stage: &Path) -> Result<()> {
-    let source = instance.metrics_path();
+fn copy_databases(instance: &NodeInstance, stage: &Path) -> Result<()> {
+    vacuum_into(&instance.metrics_path(), &stage.join("state/metrics.db"))?;
+    vacuum_into(&instance.replica_db_path(), &stage.join("state/replica.db"))?;
+    Ok(())
+}
+
+fn vacuum_into(source: &Path, destination: &Path) -> Result<()> {
     if !source.exists() {
         return Ok(());
     }
-    let destination = stage.join("state/metrics.db");
-    fs::create_dir_all(destination.parent().unwrap_or(stage))?;
+    if let Some(parent) = destination.parent() {
+        fs::create_dir_all(parent)?;
+    }
     let connection =
-        Connection::open(&source).with_context(|| format!("opening {}", source.display()))?;
+        Connection::open(source).with_context(|| format!("opening {}", source.display()))?;
     connection.busy_timeout(std::time::Duration::from_secs(5))?;
     let destination_string = destination.to_string_lossy().into_owned();
     connection

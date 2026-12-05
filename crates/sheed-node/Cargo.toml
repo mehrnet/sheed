@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = "1"
+postcard = { workspace = true }
 base64 = "0.22"
 hex = "0.4"
 httparse = "1"
@@ -25,11 +26,13 @@ socket2 = "0.6"
 rusqlite = { version = "0.41", features = ["bundled"] }
 sheed-id = { path = "../sheed-id" }
 sheed-control = { path = "../sheed-control" }
+sheed-replica = { path = "../sheed-replica" }
 sheed-transport = { path = "../sheed-transport" }
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "time", "fs"] }
 tokio-tungstenite = "0.29"
 futures-util = "0.3"
 toml = "0.8"
+minijinja = { version = "2", features = ["json"] }
 
 [dev-dependencies]
 proptest = "1"

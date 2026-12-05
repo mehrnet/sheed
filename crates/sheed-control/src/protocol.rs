@@ -137,6 +137,20 @@ pub enum Message {
     /// Local expiry for a subscription snapshot. Sent only to nodes that
     /// advertise [`LEASE_FEATURE`].
     Lease(Lease),
+    /// The panel supports subscription-page replicas for this session.
+    ReplicaReady,
+    /// A replica asks for the projection after `have_generation`.
+    ReplicaHello(sheed_replica::ReplicaHello),
+    /// Metadata for a following full snapshot stream.
+    ReplicaManifest(sheed_replica::ReplicaManifest),
+    /// One chunk of the compressed snapshot stream.
+    ReplicaChunk(sheed_replica::ReplicaChunk),
+    /// Replica acknowledgement of the next expected offset.
+    ReplicaAck(sheed_replica::ReplicaAck),
+    /// Incremental projection changes.
+    ReplicaDelta(Box<sheed_replica::ReplicaDelta>),
+    /// Replica lease and version floor.
+    ReplicaLease(sheed_replica::ReplicaLease),
 }
 
 /// Desired data-plane state for one node. `settings` and `credentials` are

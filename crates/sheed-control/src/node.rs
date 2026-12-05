@@ -18,6 +18,9 @@ use crate::protocol::{
 use crate::session_state::{
     NodeSessionState, PersistedLease, PersistedSubscription, SESSION_STATE_VERSION,
 };
+use sheed_replica::{
+    ReplicaAck, ReplicaChunk, ReplicaDelta, ReplicaHello, ReplicaLease, ReplicaManifest,
+};
 
 pub const MIN_REPORT_INTERVAL_MS: u32 = 100;
 pub const MAX_REPORT_INTERVAL_MS: u32 = 300_000;
@@ -28,6 +31,9 @@ pub const MAX_HEARTBEAT_INTERVAL_MS: u32 = 300_000;
 pub const DEFAULT_REPORT_INTERVAL_MS: u32 = 10_000;
 pub const DEFAULT_HEARTBEAT_INTERVAL_MS: u32 = 30_000;
 pub const DEFAULT_TICK_INTERVAL_MS: u32 = 500;
+/// How often a replica asks the panel for projection changes.
+pub const REPLICA_SYNC_INTERVAL_MS: u64 = 15_000;
+pub const REPLICA_STALL_TIMEOUT_MS: u64 = 30_000;
 
 /// Handler for the node's cumulative kernel meter.
 pub trait Meter {
@@ -76,6 +82,35 @@ pub trait ThrottleSink {
 
     /// The master persisted every sample through this minute.
     fn metrics_uploaded(&mut self, _through_minute: u64) {}
+
+    /// Whether this node has an enabled subscription-page replica store.
+    fn replica_enabled(&self) -> bool {
+        false
+    }
+
+    fn replica_generation(&self) -> u64 {
+        0
+    }
+
+    /// Begin receiving a compressed snapshot stream.
+    fn replica_begin(&mut self, _manifest: &ReplicaManifest) -> bool {
+        false
+    }
+
+    /// Append one snapshot chunk. Returns true when the stream is complete and
+    /// applied.
+    fn replica_chunk(&mut self, _chunk: &ReplicaChunk) -> bool {
+        false
+    }
+
+    fn replica_delta(&mut self, _delta: &ReplicaDelta) {}
+
+    fn replica_lease(&mut self, _lease: &ReplicaLease) {}
+
+    /// A partially received snapshot that can continue after reconnect.
+    fn replica_resume(&self) -> Option<(u64, u64)> {
+        None
+    }
 }
 
 #[derive(Debug, Default)]
@@ -246,6 +281,12 @@ pub struct NodeSession {
     next_metrics_upload_ms: u64,
     metrics_seq: u64,
     ingest_ready: bool,
+    replica_ready: bool,
+    replica_next_request_ms: u64,
+    replica_receiving: bool,
+    replica_expected_bytes: u64,
+    replica_received_bytes: u64,
+    replica_last_chunk_ms: u64,
 }
 
 impl NodeSession {
@@ -272,6 +313,12 @@ impl NodeSession {
             next_metrics_upload_ms: 0,
             metrics_seq: 0,
             ingest_ready: false,
+            replica_ready: false,
+            replica_next_request_ms: 0,
+            replica_receiving: false,
+            replica_expected_bytes: 0,
+            replica_received_bytes: 0,
+            replica_last_chunk_ms: 0,
         })
     }
 
@@ -286,6 +333,8 @@ impl NodeSession {
         self.registered = false;
         self.sync_pending = false;
         self.ingest_ready = false;
+        self.replica_ready = false;
+        self.replica_receiving = false;
         for runtime in self.subscriptions.values_mut() {
             runtime.estimate.begin_session();
         }
@@ -486,6 +535,45 @@ impl NodeSession {
                 self.on_lease(lease, now_ms, sink)?;
                 Ok(Vec::new())
             }
+            Message::ReplicaReady => {
+                self.replica_ready = true;
+                self.replica_next_request_ms = now_ms;
+                Ok(Vec::new())
+            }
+            Message::ReplicaManifest(manifest) => {
+                self.replica_receiving = true;
+                self.replica_expected_bytes = manifest.total_bytes;
+                self.replica_received_bytes = manifest.resume_offset;
+                self.replica_last_chunk_ms = now_ms;
+                sink.replica_begin(&manifest);
+                Ok(Vec::new())
+            }
+            Message::ReplicaChunk(chunk) => {
+                let next_offset = chunk.offset.saturating_add(chunk.data.len() as u64);
+                self.replica_received_bytes = next_offset;
+                self.replica_last_chunk_ms = now_ms;
+                if next_offset >= self.replica_expected_bytes {
+                    self.replica_receiving = false;
+                    self.replica_next_request_ms = now_ms.saturating_add(REPLICA_SYNC_INTERVAL_MS);
+                }
+                sink.replica_chunk(&chunk);
+                Ok(vec![Message::ReplicaAck(ReplicaAck {
+                    generation: chunk.generation,
+                    next_offset,
+                })])
+            }
+            Message::ReplicaDelta(delta) => {
+                sink.replica_delta(&delta);
+                self.replica_receiving = false;
+                self.replica_next_request_ms = now_ms.saturating_add(REPLICA_SYNC_INTERVAL_MS);
+                Ok(Vec::new())
+            }
+            Message::ReplicaLease(lease) => {
+                sink.replica_lease(&lease);
+                self.replica_receiving = false;
+                self.replica_next_request_ms = now_ms.saturating_add(REPLICA_SYNC_INTERVAL_MS);
+                Ok(Vec::new())
+            }
             Message::Assign(assign) => {
                 self.on_assign(assign, meter, sink);
                 Ok(Vec::new())
@@ -624,6 +712,16 @@ impl NodeSession {
             out.push(Message::MetricsBatch(Box::new(batch)));
             self.next_metrics_upload_ms =
                 now_ms.saturating_add(u64::from(METRICS_UPLOAD_INTERVAL_MS));
+        }
+
+        if self.replica_ready && sink.replica_enabled() && now_ms >= self.replica_next_request_ms {
+            let (resume_generation, resume_offset) = sink.replica_resume().unwrap_or((0, 0));
+            out.push(Message::ReplicaHello(ReplicaHello {
+                have_generation: sink.replica_generation(),
+                resume_generation,
+                resume_offset,
+            }));
+            self.replica_next_request_ms = now_ms.saturating_add(REPLICA_SYNC_INTERVAL_MS);
         }
 
         if now_ms >= self.next_heartbeat_ms {
@@ -1009,6 +1107,13 @@ fn kind(message: &Message) -> &'static str {
         Message::NodeIngest(_) => "NodeIngest",
         Message::NodeLogAck(_) => "NodeLogAck",
         Message::Lease(_) => "Lease",
+        Message::ReplicaReady => "ReplicaReady",
+        Message::ReplicaHello(_) => "ReplicaHello",
+        Message::ReplicaManifest(_) => "ReplicaManifest",
+        Message::ReplicaChunk(_) => "ReplicaChunk",
+        Message::ReplicaAck(_) => "ReplicaAck",
+        Message::ReplicaDelta(_) => "ReplicaDelta",
+        Message::ReplicaLease(_) => "ReplicaLease",
     }
 }
 
@@ -1104,6 +1209,12 @@ mod tests_support {
         pub(super) batch: Option<MetricsBatch>,
         pub(super) uploaded: Option<u64>,
         pub(super) metric_samples: u64,
+        pub(super) replica_enabled: bool,
+        pub(super) replica_generation: u64,
+        pub(super) replica_manifest: Option<ReplicaManifest>,
+        pub(super) replica_chunks: usize,
+        pub(super) replica_delta_generation: Option<u64>,
+        pub(super) replica_lease_generation: Option<u64>,
     }
 
     impl ThrottleSink for FakeSink {
@@ -1142,6 +1253,32 @@ mod tests_support {
 
         fn metrics_uploaded(&mut self, through_minute: u64) {
             self.uploaded = Some(through_minute);
+        }
+
+        fn replica_enabled(&self) -> bool {
+            self.replica_enabled
+        }
+
+        fn replica_generation(&self) -> u64 {
+            self.replica_generation
+        }
+
+        fn replica_begin(&mut self, manifest: &ReplicaManifest) -> bool {
+            self.replica_manifest = Some(manifest.clone());
+            true
+        }
+
+        fn replica_chunk(&mut self, _chunk: &ReplicaChunk) -> bool {
+            self.replica_chunks += 1;
+            false
+        }
+
+        fn replica_delta(&mut self, delta: &ReplicaDelta) {
+            self.replica_delta_generation = Some(delta.generation);
+        }
+
+        fn replica_lease(&mut self, lease: &ReplicaLease) {
+            self.replica_lease_generation = Some(lease.generation);
         }
     }
 
@@ -2023,5 +2160,102 @@ mod request_trace_tests {
             session.restore_state(state),
             Err(NodeError::NodeId { .. })
         ));
+    }
+
+    #[test]
+    fn replica_ready_drives_hello_chunk_acks_and_leases() {
+        let mut session = test_session();
+        let mut meter = FakeMeter::default();
+        let mut sink = FakeSink {
+            replica_enabled: true,
+            replica_generation: 7,
+            ..FakeSink::default()
+        };
+        register(&mut session, &mut meter, &mut sink);
+        session
+            .on_message(Message::ReplicaReady, 1_000, &mut meter, &mut sink)
+            .unwrap();
+        let out = session.on_tick(1_000, &mut meter, &mut sink);
+        assert!(out.iter().any(|message| matches!(
+            message,
+            Message::ReplicaHello(hello) if hello.have_generation == 7
+        )));
+        let out = session.on_tick(2_000, &mut meter, &mut sink);
+        assert!(
+            !out.iter()
+                .any(|message| matches!(message, Message::ReplicaHello(_)))
+        );
+
+        session
+            .on_message(
+                Message::ReplicaManifest(ReplicaManifest {
+                    generation: 8,
+                    total_bytes: 3,
+                    sha256: "abc".into(),
+                    lease_until: 100,
+                    upstream_url: "https://panel.example".into(),
+                    min_generation: 8,
+                    resume_offset: 0,
+                }),
+                3_000,
+                &mut meter,
+                &mut sink,
+            )
+            .unwrap();
+        assert_eq!(
+            sink.replica_manifest.as_ref().map(|m| m.generation),
+            Some(8)
+        );
+        let out = session
+            .on_message(
+                Message::ReplicaChunk(ReplicaChunk {
+                    generation: 8,
+                    offset: 0,
+                    data: b"abc".to_vec(),
+                }),
+                3_000,
+                &mut meter,
+                &mut sink,
+            )
+            .unwrap();
+        assert!(matches!(
+            out.as_slice(),
+            [Message::ReplicaAck(ack)] if ack.next_offset == 3
+        ));
+        assert_eq!(sink.replica_chunks, 1);
+
+        session
+            .on_message(
+                Message::ReplicaDelta(Box::new(sheed_replica::ReplicaDelta {
+                    from_generation: 7,
+                    generation: 8,
+                    templates: vec![],
+                    pages: vec![],
+                    packages: vec![],
+                    deletes: vec![],
+                    lease_until: 100,
+                    upstream_url: "https://panel.example".into(),
+                    min_generation: 8,
+                })),
+                4_000,
+                &mut meter,
+                &mut sink,
+            )
+            .unwrap();
+        assert_eq!(sink.replica_delta_generation, Some(8));
+        session
+            .on_message(
+                Message::ReplicaLease(ReplicaLease {
+                    generation: 8,
+                    lease_until: 100,
+                    upstream_url: "https://panel.example".into(),
+                    min_generation: 8,
+                }),
+                4_000,
+                &mut meter,
+                &mut sink,
+            )
+            .unwrap();
+        assert_eq!(sink.replica_lease_generation, Some(8));
     }
 }

@@ -23,6 +23,7 @@ pub struct Config {
     pub panel: PanelSection,
     pub paths: PathsSection,
     pub data_plane: DataPlaneSection,
+    pub subscription_replica: ReplicaSection,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -74,6 +75,24 @@ impl Default for PanelSection {
             key: "certs/node.key".to_owned(),
             listen: String::new(),
             reverse_token: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ReplicaSection {
+    /// Serve the compact subscription-page projection from this node.
+    pub enabled: bool,
+    /// HTTP listen address. Keep loopback unless a TLS proxy fronts it.
+    pub listen: String,
+}
+
+impl Default for ReplicaSection {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            listen: "127.0.0.1:8088".to_owned(),
         }
     }
 }
@@ -452,6 +471,10 @@ impl NodeInstance {
 
     pub fn session_state_path(&self) -> PathBuf {
         self.state_dir().join("session-state.json")
+    }
+
+    pub fn replica_db_path(&self) -> PathBuf {
+        self.state_dir().join("replica.db")
     }
 
     /// SHA-256 fingerprint of the node's client certificate, if present.

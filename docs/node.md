@@ -82,6 +82,14 @@ logs = "logs"
 secrets = "secrets"
 certs = "certs"
 
+[subscription_replica]
+# Optional read-only subscription-page replica. The node receives a compact
+# projection of package display metadata, page settings, and templates; it
+# never receives the panel ledger, usage buckets, or raw package tokens.
+enabled = false
+# Plain HTTP. Put a TLS proxy in front when exposing it beyond loopback.
+listen = "127.0.0.1:8088"
+
 [data_plane]
 # none      = control-only node
 # wireguard = render WireGuard inbounds from the panel's inbound set

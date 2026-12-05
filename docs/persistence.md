@@ -385,6 +385,28 @@ generations make stale journal records harmless after a compaction. Enablement
 and lease changes append immediately, usage-only updates are coalesced, and the
 journal compacts by size or record count.
 
+## Subscription replicas
+
+An optional node role (`[subscription_replica] enabled = true`) serves the
+public subscription page from a compact projection. The panel exports package
+display metadata keyed by SHA-256 of the public token, user page settings, and
+templates. It never exports the ledger, usage buckets, credentials, or raw
+tokens.
+
+The control connection negotiates `+replica1`. A node asks for its current
+generation; the panel answers with either a bounded `ReplicaDelta` or a zstd
+stream of length-prefixed postcard records sent in 256 KiB chunks. The node
+writes chunks to a temp file, verifies the manifest SHA-256, and applies the
+stream through SQLite one record at a time. A reconnect can resume an
+incomplete stream from its byte offset. Deltas are driven by a revision table
+whose triggers ignore usage-only subscription updates.
+
+Each replica carries a short lease and a minimum generation. A node stops
+serving when the lease expires or its local generation falls behind the floor,
+so a revoked package cannot be served indefinitely by a stale or partitioned
+replica. The listener serves only `/sub/{package}/{token}` and `/healthz`;
+requests for profile files redirect to the panel public URL.
+
 Assignment and sync jobs write `control_requests` rows in the same transaction
 as the assignment change. Direct assignment actions do the same through the
 store request context. Billing mutations run inside the same scoped context;
