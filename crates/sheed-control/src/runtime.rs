@@ -335,7 +335,7 @@ where
         session.begin_session(epoch, unix_time_ms());
         state.save(&session.export_state(unix_time_ms()));
 
-        match connect().await {
+        match connect_with_ticks(&mut connect, session, meter, sink, state).await {
             Ok(stream) => {
                 match run_node_connection_with_state(stream, session, meter, sink, logs, state)
                     .await
@@ -362,6 +362,42 @@ where
             Err(_) => {
                 sleep_with_ticks(backoff_ms, session, meter, sink, state).await;
                 backoff_ms = (backoff_ms * 2).min(30_000);
+            }
+        }
+    }
+}
+
+/// Wait for a connection without stopping local tick processing.
+///
+/// DNS, TCP, and TLS handshakes can hang behind a proxy. The node must keep
+/// sampling usage, recording minute metrics, and enforcing offline leases
+/// during that wait.
+async fn connect_with_ticks<C, F, S, M, T, P>(
+    connect: &mut C,
+    session: &mut NodeSession,
+    meter: &mut M,
+    sink: &mut T,
+    state: &mut P,
+) -> Result<S, NodeError>
+where
+    C: FnMut() -> F,
+    F: Future<Output = Result<S, NodeError>>,
+    M: Meter,
+    T: ThrottleSink,
+    P: SessionStateSink,
+{
+    let attempt = connect();
+    tokio::pin!(attempt);
+    let step = Duration::from_millis(u64::from(session.tick_interval_ms()).max(50));
+    let mut ticker = tokio::time::interval(step);
+    ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            result = &mut attempt => return result,
+            _ = ticker.tick() => {
+                let now = unix_time_ms();
+                let _ = session.on_tick(now, meter, sink);
+                state.save(&session.export_state(now));
             }
         }
     }
@@ -780,6 +816,40 @@ mod tests {
         assert!(
             state.0.load(Ordering::Relaxed) >= 1,
             "session state must be persisted during backoff"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_hanging_connect_does_not_stop_offline_ticks() {
+        let mut session = NodeSession::new(config(), 7).unwrap();
+        let mut meter = AtomicMeter(Arc::new(AtomicU64::new(0)));
+        let sink = CountingSink::default();
+        let state = CountingState::default();
+        let mut logs = NoopLogSink;
+        let mut sink = sink.clone();
+        let mut state = state.clone();
+        let result = timeout(
+            Duration::from_millis(120),
+            run_node_forever_with_state(
+                || async {
+                    std::future::pending::<Result<tokio::io::DuplexStream, NodeError>>().await
+                },
+                &mut session,
+                &mut meter,
+                &mut sink,
+                &mut logs,
+                &mut state,
+            ),
+        )
+        .await;
+        assert!(result.is_err(), "the connector never completes");
+        assert!(
+            sink.0.load(Ordering::Relaxed) >= 1,
+            "metrics must be sampled while a connect attempt hangs"
+        );
+        assert!(
+            state.0.load(Ordering::Relaxed) >= 1,
+            "session state must be persisted while a connect attempt hangs"
         );
     }
 }
