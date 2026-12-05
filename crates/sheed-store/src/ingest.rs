@@ -1,6 +1,32 @@
 //! Durable staging for node diagnostics.
 
+use std::collections::BTreeSet;
+
+use serde::{Deserialize, Serialize};
+
 use super::*;
+
+#[derive(Debug, Clone, Default)]
+pub struct NodeIngestProcessed {
+    pub batches: usize,
+    pub metrics_nodes: BTreeSet<sheed_id::Id>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct IngestMetricsBatch {
+    node_id: sheed_id::Id,
+    boot_id: String,
+    samples: Vec<IngestMetric>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct IngestMetric {
+    minute: u64,
+    scope: String,
+    key: String,
+    metric: String,
+    value: u64,
+}
 
 /// Maximum pending queue rows before the panel asks nodes to slow down.
 pub fn node_ingest_max_rows() -> i64 {
@@ -73,7 +99,7 @@ impl PgStore {
         &self,
         max_batches: i64,
         now: u64,
-    ) -> Result<usize, StoreError> {
+    ) -> Result<NodeIngestProcessed, StoreError> {
         let max_batches = max_batches.clamp(1, 256);
         let mut tx = self.pool.begin().await?;
         let rows = sqlx::query(
@@ -89,39 +115,74 @@ impl PgStore {
         .await?;
         if rows.is_empty() {
             tx.commit().await?;
-            return Ok(0);
+            return Ok(NodeIngestProcessed::default());
         }
 
         let mut ids = Vec::with_capacity(rows.len());
         let mut entries = Vec::new();
+        let mut metrics = Vec::new();
+        let mut metrics_nodes = BTreeSet::new();
         for row in &rows {
             ids.push(row.try_get::<i64, _>("id")?);
             let kind: String = row.try_get("kind")?;
             let payload: Vec<u8> = row.try_get("payload")?;
-            if kind != "log" {
-                let mut entry =
-                    JournalAppend::new("node", "warn", "Unsupported node ingest payload", now);
-                entry.status = Some("error".into());
-                entry.context = Some(serde_json::json!({ "kind": kind }));
-                entries.push(entry);
-                continue;
-            }
-            match serde_json::from_slice::<Vec<JournalAppend>>(&payload) {
-                Ok(mut batch) => entries.append(&mut batch),
-                Err(error) => {
+            match kind.as_str() {
+                "log" => match serde_json::from_slice::<Vec<JournalAppend>>(&payload) {
+                    Ok(mut batch) => entries.append(&mut batch),
+                    Err(error) => {
+                        let mut entry =
+                            JournalAppend::new("node", "error", "Invalid node ingest payload", now);
+                        entry.status = Some("error".into());
+                        entry.error_code = Some("ingest_decode".into());
+                        entry.context = Some(serde_json::json!({
+                            "error": error.to_string(),
+                            "bytes": payload.len(),
+                        }));
+                        entries.push(entry);
+                    }
+                },
+                "metrics" => match serde_json::from_slice::<IngestMetricsBatch>(&payload) {
+                    Ok(batch) => {
+                        metrics_nodes.insert(batch.node_id);
+                        metrics.extend(batch.samples.into_iter().map(|sample| MetricRollupRow {
+                            node_id: batch.node_id,
+                            boot_id: batch.boot_id.clone(),
+                            minute: sample.minute,
+                            scope: sample.scope,
+                            key: sample.key,
+                            metric: sample.metric,
+                            value: sample.value,
+                        }));
+                    }
+                    Err(error) => {
+                        let mut entry = JournalAppend::new(
+                            "node",
+                            "error",
+                            "Invalid node metrics payload",
+                            now,
+                        );
+                        entry.status = Some("error".into());
+                        entry.error_code = Some("ingest_metrics_decode".into());
+                        entry.context = Some(serde_json::json!({
+                            "error": error.to_string(),
+                            "bytes": payload.len(),
+                        }));
+                        entries.push(entry);
+                    }
+                },
+                _ => {
                     let mut entry =
-                        JournalAppend::new("node", "error", "Invalid node ingest payload", now);
+                        JournalAppend::new("node", "warn", "Unsupported node ingest payload", now);
                     entry.status = Some("error".into());
-                    entry.error_code = Some("ingest_decode".into());
-                    entry.context = Some(serde_json::json!({
-                        "error": error.to_string(),
-                        "bytes": payload.len(),
-                    }));
+                    entry.context = Some(serde_json::json!({ "kind": kind }));
                     entries.push(entry);
                 }
             }
         }
 
+        if !metrics.is_empty() {
+            crate::metrics::insert_node_metrics_tx(&mut tx, &metrics, now).await?;
+        }
         crate::journal::insert_batch(&mut tx, &entries).await?;
         sqlx::query(
             "UPDATE node_ingest SET processed_at = $2
@@ -132,6 +193,9 @@ impl PgStore {
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
-        Ok(rows.len())
+        Ok(NodeIngestProcessed {
+            batches: rows.len(),
+            metrics_nodes,
+        })
     }
 }

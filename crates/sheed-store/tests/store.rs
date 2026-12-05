@@ -2274,9 +2274,23 @@ async fn node_ingest_queue_deduplicates_backpressures_and_drains(pool: sqlx::PgP
         .unwrap_err();
     assert!(matches!(error, StoreError::Backpressure(_)));
 
-    assert_eq!(store.process_node_ingest(10, NOW + 1).await.unwrap(), 1);
+    assert_eq!(
+        store
+            .process_node_ingest(10, NOW + 1)
+            .await
+            .unwrap()
+            .batches,
+        1
+    );
     assert_eq!(store.node_ingest_backlog().await.unwrap(), 0);
-    assert_eq!(store.process_node_ingest(10, NOW + 2).await.unwrap(), 0);
+    assert_eq!(
+        store
+            .process_node_ingest(10, NOW + 2)
+            .await
+            .unwrap()
+            .batches,
+        0
+    );
     let (entries, _) = store
         .list_journal(Some("node"), None, None, None, None, None, None, 10, None)
         .await
@@ -2322,6 +2336,82 @@ async fn node_ingest_queue_applies_bounded_backpressure(pool: sqlx::PgPool) {
         store.enqueue_node_ingest(refused.clone(), 5).await,
         Err(StoreError::Backpressure(_))
     ));
-    assert_eq!(store.process_node_ingest(1, NOW + 1).await.unwrap(), 1);
+    assert_eq!(
+        store.process_node_ingest(1, NOW + 1).await.unwrap().batches,
+        1
+    );
     assert!(store.enqueue_node_ingest(refused, 5).await.unwrap());
+}
+
+#[sqlx::test]
+async fn metrics_ingest_is_staged_then_applied(pool: sqlx::PgPool) {
+    let store = PgStore::from_pool(pool);
+    let payload = serde_json::to_vec(&json!({
+        "node_id": nid(7).to_string(),
+        "boot_id": "metrics-boot",
+        "samples": [
+            {"minute": 100, "scope": "route", "key": "1", "metric": "rx_bytes", "value": 10},
+            {"minute": 100, "scope": "route", "key": "1", "metric": "tx_bytes", "value": 20}
+        ]
+    }))
+    .unwrap();
+    let input = NodeIngestInput {
+        node_id: nid(7).to_string(),
+        boot_id: String::new(),
+        first_seq: 0,
+        last_seq: 0,
+        kind: "metrics".into(),
+        payload,
+        records: 2,
+        received_at: NOW,
+    };
+    assert!(store.enqueue_node_ingest(input, 10).await.unwrap());
+    assert_eq!(store.node_ingest_backlog().await.unwrap(), 1);
+    let processed = store.process_node_ingest(10, NOW + 1).await.unwrap();
+    assert_eq!(processed.batches, 1);
+    assert!(processed.metrics_nodes.contains(&nid(7)));
+    assert_eq!(store.node_ingest_backlog().await.unwrap(), 0);
+    let count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM node_metrics_1m WHERE node_id = $1 AND boot_id = 'metrics-boot'",
+    )
+    .bind(nid(7).to_string())
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(count, 2);
+}
+
+#[sqlx::test]
+async fn ingest_flood_drains_in_bounded_batches(pool: sqlx::PgPool) {
+    let store = PgStore::from_pool(pool);
+    let payload = serde_json::to_vec(&vec![JournalAppend::new(
+        "node",
+        "info",
+        "flood entry",
+        NOW,
+    )])
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO node_ingest
+             (node_id, boot_id, first_seq, last_seq, kind, payload, records, received_at)
+         SELECT 'node-' || (g % 100), 'flood-' || g, g, g, 'log', $1, 1, $2
+         FROM generate_series(1, 10000) AS g",
+    )
+    .bind(&payload)
+    .bind(NOW as i64)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(store.node_ingest_backlog().await.unwrap(), 10_000);
+
+    let mut processed = 0usize;
+    for _ in 0..2000 {
+        let result = store.process_node_ingest(16, NOW + 1).await.unwrap();
+        if result.batches == 0 {
+            break;
+        }
+        processed += result.batches;
+    }
+    assert_eq!(processed, 10_000);
+    assert_eq!(store.node_ingest_backlog().await.unwrap(), 0);
 }

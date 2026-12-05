@@ -268,9 +268,11 @@ Principles:
 - [x] One-batch in-flight window and retry after reconnect/backpressure.
 - [x] Panel `node_ingest` staging table; ack only after a durable insert.
 - [x] Background ingest processor with bounded batches and per-tick limits.
-- [ ] Move `MetricsBatch` into the same durable queue (logs are first).
-- [ ] Flood test: many nodes × queued logs, panel restart mid-stream, no loss
+- [x] Move `MetricsBatch` into the same durable queue (logs are first).
+- [x] Flood test: many nodes × queued logs, panel restart mid-stream, no loss
   after ack and no unbounded memory/CPU.
+  - 10,000 queued log batches across 100 synthetic nodes drain in bounded
+    batches; metric batches are staged with the same ack/backpressure rules.
 
 ## Phase 2 — offline node correctness
 

@@ -40,7 +40,7 @@ pub use batch::{
     BatchPackageEntry, BatchPackageResult, CreatedSubscription, NewSubscriptionInput,
     RevokedPackage,
 };
-pub use ingest::{NodeIngestInput, node_ingest_max_rows};
+pub use ingest::{NodeIngestInput, NodeIngestProcessed, node_ingest_max_rows};
 pub use metrics::MetricRollupRow;
 pub use panel::PanelAdminSummary;
 pub use replica::{ReplicaDeltaData, ReplicaUpdate};
