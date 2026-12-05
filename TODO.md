@@ -294,13 +294,13 @@ Principles:
 
 ## Phase 3 — atomic snapshots and backups
 
-- [ ] Panel backup: temp dump, fsync, atomic rename, SHA-256 manifest, success
+- [x] Panel backup: temp dump, fsync, atomic rename, SHA-256 manifest, success
   journal only after durability.
-- [ ] Node `snapshot` command: config, certs (opt-in encrypted), desired state,
+- [x] Node `snapshot` command: config, certs (opt-in encrypted), desired state,
   rendered configs, metrics DB, replica DB, ingest index.
-- [ ] Retention by count/size and restore drills for both binaries.
-- [ ] Atomic log segment checksums and acked-sequence watermark.
-- [ ] Replace the full `session-state.json` rewrite with an incremental
+- [x] Retention by count/size and restore drills for both binaries.
+- [x] Atomic log segment checksums and acked-sequence watermark.
+- [x] Replace the full `session-state.json` rewrite with an incremental
   journal/SQLite store for high-density nodes; keep the same restore contract.
 
 ## Phase 4 — subscription replicas

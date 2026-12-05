@@ -319,13 +319,17 @@ async fn run() -> Result<()> {
             .await?;
             let value = json!({
                 "path": report.path.display().to_string(),
+                "manifest_path": report.manifest_path.display().to_string(),
                 "size_bytes": report.size_bytes,
+                "sha256": report.sha256,
                 "label": report.label,
             });
             if json {
                 println!("{}", serde_json::to_string_pretty(&value)?);
             } else {
                 println!("backup: {}", report.path.display());
+                println!("manifest: {}", report.manifest_path.display());
+                println!("sha256: {}", report.sha256);
                 println!("size:   {} bytes", report.size_bytes);
             }
         }

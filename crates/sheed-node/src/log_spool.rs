@@ -51,6 +51,7 @@ struct Segment {
 
 struct ActiveSegment {
     start_seq: u64,
+    path: PathBuf,
     file: File,
     bytes: u64,
 }
@@ -78,6 +79,16 @@ struct SpoolMeta {
     boot_id: String,
     next_seq: u64,
     acked_seq: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct SegmentChecksum {
+    version: u32,
+    file: String,
+    bytes: u64,
+    sha256: String,
+    first_seq: u64,
+    last_seq: u64,
 }
 
 impl LogSpool {
@@ -188,14 +199,23 @@ impl SpoolInner {
                     continue;
                 };
                 let mut last_seq = start_seq.saturating_sub(1);
-                let mut bytes = 0u64;
                 if let Ok(file) = File::open(&path) {
                     for line in BufReader::new(file).lines().map_while(Result::ok) {
-                        bytes = bytes.saturating_add(line.len() as u64 + 1);
                         if let Ok(record) = serde_json::from_str::<StoredRecord>(&line) {
                             last_seq = last_seq.max(record.seq);
                             self.next_seq = self.next_seq.max(record.seq.saturating_add(1));
                         }
+                    }
+                }
+                match verify_segment(&path, start_seq, last_seq) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        eprintln!("skipping log segment {}: checksum mismatch", path.display());
+                        continue;
+                    }
+                    Err(error) => {
+                        eprintln!("skipping log segment {}: {error:#}", path.display());
+                        continue;
                     }
                 }
                 segments.push(Segment {
@@ -368,6 +388,13 @@ impl SpoolInner {
     fn rotate_active(&mut self) {
         if let Some(active) = self.active.take() {
             let _ = active.file.sync_data();
+            let last_seq = self
+                .segments
+                .iter()
+                .find(|segment| segment.start_seq == active.start_seq)
+                .map(|segment| segment.last_seq)
+                .unwrap_or_else(|| active.start_seq.saturating_sub(1));
+            let _ = write_checksum(&active.path, active.start_seq, last_seq, active.bytes);
         }
         let start_seq = self.next_seq;
         let path = self.root.join(format!("{start_seq:020}.jsonl"));
@@ -377,10 +404,11 @@ impl SpoolInner {
         self.segments.push(Segment {
             start_seq,
             last_seq: start_seq.saturating_sub(1),
-            path,
+            path: path.clone(),
         });
         self.active = Some(ActiveSegment {
             start_seq,
+            path,
             file,
             bytes: 0,
         });
@@ -398,6 +426,7 @@ impl SpoolInner {
                     self.active = None;
                 }
                 let _ = fs::remove_file(&segment.path);
+                let _ = fs::remove_file(checksum_path(&segment.path));
                 false
             } else {
                 true
@@ -424,9 +453,25 @@ impl SpoolInner {
             return;
         };
         let path = self.root.join("meta.json");
-        let tmp = self.root.join("meta.json.tmp");
-        if fs::write(&tmp, bytes).is_ok() {
-            let _ = fs::rename(&tmp, path);
+        let tmp = self
+            .root
+            .join(format!("meta.json.tmp.{}", std::process::id()));
+        let result = (|| -> std::io::Result<()> {
+            let mut file = OpenOptions::new()
+                .create(true)
+                .truncate(true)
+                .write(true)
+                .open(&tmp)?;
+            file.write_all(&bytes)?;
+            file.sync_all()?;
+            fs::rename(&tmp, &path)?;
+            if let Some(parent) = path.parent() {
+                let _ = File::open(parent).and_then(|dir| dir.sync_all());
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(&tmp);
         }
     }
 
@@ -468,6 +513,83 @@ impl SpoolInner {
         let _ = fs::rename(&self.local_log, suffixed(&self.local_log, ".1"));
         self.local_log_bytes = 0;
     }
+}
+
+fn checksum_path(path: &Path) -> PathBuf {
+    suffixed(path, ".sha256.json")
+}
+
+/// Verify a completed segment, or write its checksum when upgrading an older
+/// spool that predates checksums. Returns `false` for a detected mismatch.
+fn verify_segment(path: &Path, first_seq: u64, last_seq: u64) -> Result<bool, anyhow::Error> {
+    let bytes = fs::metadata(path)?.len();
+    let checksum_path = checksum_path(path);
+    if checksum_path.exists() {
+        let checksum: SegmentChecksum = serde_json::from_slice(&fs::read(&checksum_path)?)?;
+        let digest = sha256_file(path)?;
+        return Ok(checksum.version == 1
+            && checksum.bytes == bytes
+            && checksum.first_seq == first_seq
+            && checksum.last_seq == last_seq
+            && checksum.sha256 == digest);
+    }
+    write_checksum(path, first_seq, last_seq, bytes)?;
+    Ok(true)
+}
+
+fn write_checksum(path: &Path, first_seq: u64, last_seq: u64, bytes: u64) -> std::io::Result<()> {
+    let file = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let checksum = SegmentChecksum {
+        version: 1,
+        file,
+        bytes,
+        sha256: sha256_file_fs(path)?,
+        first_seq,
+        last_seq,
+    };
+    let bytes = serde_json::to_vec_pretty(&checksum)?;
+    let target = checksum_path(path);
+    let tmp = suffixed(&target, &format!(".tmp.{}", std::process::id()));
+    let result = (|| -> std::io::Result<()> {
+        let mut output = OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .open(&tmp)?;
+        output.write_all(&bytes)?;
+        output.sync_all()?;
+        fs::rename(&tmp, &target)?;
+        if let Some(parent) = target.parent() {
+            let _ = File::open(parent).and_then(|dir| dir.sync_all());
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
+fn sha256_file_fs(path: &Path) -> std::io::Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut file = File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = std::io::Read::read(&mut file, &mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(hex::encode(hasher.finalize()))
+}
+
+fn sha256_file(path: &Path) -> Result<String, anyhow::Error> {
+    Ok(sha256_file_fs(path)?)
 }
 
 fn env_bytes(name: &str, default: u64) -> u64 {
@@ -569,6 +691,56 @@ mod tests {
         spool.record(entry("two"));
         assert_eq!(spool.drain().len(), 2);
         assert!(spool.drain().is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rotated_segments_get_checksums_and_acked_watermark() {
+        let (mut spool, root) = temp_spool();
+        spool.record(entry("one"));
+        {
+            let mut inner = spool.inner.lock().unwrap();
+            inner.rotate_active();
+        }
+        let segment = root.join("spool/00000000000000000001.jsonl");
+        assert!(segment.exists());
+        let checksum = checksum_path(&segment);
+        assert!(checksum.exists());
+        let value: serde_json::Value =
+            serde_json::from_slice(&fs::read(&checksum).unwrap()).unwrap();
+        assert_eq!(value["version"].as_u64(), Some(1));
+        assert_eq!(value["sha256"].as_str().unwrap().len(), 64);
+
+        spool.record(entry("two"));
+        let batch = spool.next_ingest_batch(8).unwrap();
+        spool.log_ack(&NodeLogAck {
+            node_id: batch.node_id,
+            boot_id: batch.boot_id.clone(),
+            through_seq: batch.first_seq,
+            accepted: true,
+            retry_after_ms: 0,
+        });
+        let meta: serde_json::Value =
+            serde_json::from_slice(&fs::read(root.join("spool/meta.json")).unwrap()).unwrap();
+        assert_eq!(meta["acked_seq"].as_u64(), Some(batch.first_seq));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn corrupt_segments_are_skipped_on_load() {
+        let (mut spool, root) = temp_spool();
+        spool.record(entry("one"));
+        {
+            let mut inner = spool.inner.lock().unwrap();
+            inner.rotate_active();
+        }
+        let segment = root.join("spool/00000000000000000001.jsonl");
+        fs::write(&segment, b"{not-json}\n").unwrap();
+        let checksum = checksum_path(&segment);
+        assert!(checksum.exists());
+        let mut restarted =
+            LogSpool::new(root.join("node.jsonl"), spool.inner.lock().unwrap().node_id);
+        assert!(restarted.next_ingest_batch(8).is_none());
         std::fs::remove_dir_all(root).unwrap();
     }
 }

@@ -24,6 +24,7 @@ pub mod runtime;
 pub mod session_store;
 pub mod shadowsocks_stats;
 pub mod shaper;
+pub mod snapshot;
 pub mod state;
 pub mod strongswan;
 pub mod wireguard_apply;
