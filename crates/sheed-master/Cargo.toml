@@ -11,6 +11,7 @@ muv = { path = "../muv" }
 sheed-id = { path = "../sheed-id" }
 sheed-billing = { path = "../sheed-billing" }
 sheed-control = { path = "../sheed-control" }
+sheed-replica = { path = "../sheed-replica" }
 sheed-api = { path = "../sheed-api" }
 sheed-store = { path = "../sheed-store" }
 sheed-transport = { path = "../sheed-transport" }

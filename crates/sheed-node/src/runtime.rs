@@ -36,6 +36,7 @@ use crate::config::{DataPlaneKind, NodeInstance, control_address};
 use crate::executor::NodeExecutor;
 use crate::log_spool::LogSpool;
 use crate::meter::{CompositeMeter, KernelMeter};
+use crate::replica::ReplicaHandle;
 use crate::session_store::SessionStore;
 use crate::state::{NodeStateTracker, detect};
 
@@ -69,6 +70,11 @@ pub async fn run(instance: NodeInstance) -> Result<()> {
         sheed_control::LOG_INGEST_FEATURE,
         sheed_control::LEASE_FEATURE
     );
+    if instance.config.subscription_replica.enabled {
+        config
+            .software_version
+            .push_str(sheed_replica::REPLICA_FEATURE);
+    }
     let mut session = NodeSession::new(config, 0)?;
 
     let log_path = instance.root.join("logs").join("node.jsonl");
@@ -78,6 +84,14 @@ pub async fn run(instance: NodeInstance) -> Result<()> {
     }
     let mut logs = LogSpool::new(log_path, node_id);
     let mut session_store = SessionStore::open(instance.session_state_path());
+    let replica = if instance.config.subscription_replica.enabled {
+        Some(ReplicaHandle::open(
+            &instance.replica_db_path(),
+            instance.state_dir(),
+        )?)
+    } else {
+        None
+    };
     let executor = NodeExecutor::new(&instance, node_id)?;
     // Usage comes from the same nftables counters that drive live metrics.
     let kernel = executor
@@ -126,7 +140,20 @@ pub async fn run(instance: NodeInstance) -> Result<()> {
         );
     }
     let state = NodeStateTracker::new(node_id, detect(&instance));
-    let mut sink = LoggingSink::new(logs.clone(), executor, state);
+    let mut sink = LoggingSink::new(logs.clone(), executor, state, replica.clone());
+    if let Some(replica) = replica.clone() {
+        let listen = instance.config.subscription_replica.listen.clone();
+        logs.log(
+            "info",
+            format!("subscription replica listener on {listen}"),
+            json!({ "listen": listen }),
+        );
+        tokio::spawn(async move {
+            if let Err(error) = crate::replica::serve(replica, listen).await {
+                eprintln!("replica listener stopped: {error:#}");
+            }
+        });
+    }
     if let Some(saved) = session_store.loaded().cloned() {
         match session.restore_state(saved) {
             Ok(()) => {
@@ -524,15 +551,22 @@ struct LoggingSink {
     logs: LogSpool,
     executor: Option<NodeExecutor>,
     state: NodeStateTracker,
+    replica: Option<ReplicaHandle>,
 }
 
 impl LoggingSink {
-    fn new(logs: LogSpool, executor: Option<NodeExecutor>, state: NodeStateTracker) -> Self {
+    fn new(
+        logs: LogSpool,
+        executor: Option<NodeExecutor>,
+        state: NodeStateTracker,
+        replica: Option<ReplicaHandle>,
+    ) -> Self {
         Self {
             last: BTreeMap::new(),
             logs,
             executor,
             state,
+            replica,
         }
     }
 }
@@ -669,6 +703,68 @@ impl ThrottleSink for LoggingSink {
 
     fn metrics(&mut self, now_ms: u64) -> Option<NodeMetrics> {
         self.executor.as_mut()?.metrics(now_ms)
+    }
+
+    fn replica_enabled(&self) -> bool {
+        self.replica.is_some()
+    }
+
+    fn replica_generation(&self) -> u64 {
+        self.replica
+            .as_ref()
+            .map(ReplicaHandle::generation)
+            .unwrap_or(0)
+    }
+
+    fn replica_begin(&mut self, manifest: &sheed_replica::ReplicaManifest) -> bool {
+        self.replica
+            .as_ref()
+            .is_some_and(|replica| replica.begin(manifest))
+    }
+
+    fn replica_chunk(&mut self, chunk: &sheed_replica::ReplicaChunk) -> bool {
+        let Some(replica) = &self.replica else {
+            return false;
+        };
+        let complete = replica.chunk(chunk);
+        if complete {
+            self.logs.log(
+                "info",
+                "replica snapshot applied",
+                json!({
+                    "generation": chunk.generation,
+                    "bytes": chunk.offset + chunk.data.len() as u64,
+                }),
+            );
+        }
+        complete
+    }
+
+    fn replica_delta(&mut self, delta: &sheed_replica::ReplicaDelta) {
+        if let Some(replica) = &self.replica {
+            let applied = replica.delta(delta);
+            self.logs.log(
+                if applied { "info" } else { "warn" },
+                "replica delta received",
+                json!({
+                    "generation": delta.generation,
+                    "packages": delta.packages.len(),
+                    "pages": delta.pages.len(),
+                    "deletes": delta.deletes.len(),
+                    "applied": applied,
+                }),
+            );
+        }
+    }
+
+    fn replica_lease(&mut self, lease: &sheed_replica::ReplicaLease) {
+        if let Some(replica) = &self.replica {
+            let _ = replica.lease(lease);
+        }
+    }
+
+    fn replica_resume(&self) -> Option<(u64, u64)> {
+        self.replica.as_ref().and_then(ReplicaHandle::resume)
     }
 }
 

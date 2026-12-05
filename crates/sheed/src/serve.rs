@@ -63,6 +63,7 @@ pub async fn serve(instance: Instance, options: ServeOptions) -> Result<()> {
 
     let mut master_config = MasterConfig {
         require_node_auth: config.control.require_node_auth,
+        public_url: instance.api_url(),
         ..MasterConfig::default()
     };
     if tls_paths.is_none() && master_config.require_node_auth {

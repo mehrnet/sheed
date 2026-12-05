@@ -305,14 +305,18 @@ Principles:
 
 ## Phase 4 — subscription replicas
 
-- [ ] Optional node role `[subscription_replica]`.
-- [ ] Compact replica view: package id/token hash, names, display metadata,
+- [x] Optional node role `[subscription_replica]`.
+- [x] Compact replica view: package id/token hash, names, display metadata,
   page settings; no ledger or usage buckets.
-- [ ] SQLite replica store keyed by package id/token hash, memory O(batch).
-- [ ] Chunked, resumable, zstd-compressed snapshot sync + versioned deltas.
-- [ ] Optional tiny HTTP listener for `/sub/{package}/{token}` only.
-- [ ] Sync lease/version floor so stale replicas stop serving revoked URLs.
-- [ ] Replica sync/backpressure tests with hundreds of thousands of packages.
+- [x] SQLite replica store keyed by package id/token hash, memory O(record).
+- [x] Chunked, resumable, zstd-compressed snapshot sync + versioned deltas.
+- [x] Optional tiny HTTP listener for `/sub/{package}/{token}` only.
+- [x] Sync lease/version floor so stale replicas stop serving revoked URLs.
+- [x] Replica sync/backpressure tests with hundreds of thousands of packages.
+- [x] Snapshot/restore includes a consistent replica SQLite database.
+- [x] Test-server drill: 34 packages / 27 pages synced; page served at the
+  replica; profile requests redirected; add/revoke deltas applied; offline
+  lease returned 503 after expiry and serving resumed on panel return.
 
 ## Immediate next slices
 

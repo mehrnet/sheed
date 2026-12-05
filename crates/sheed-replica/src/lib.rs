@@ -1,0 +1,280 @@
+//! Compact subscription-page projection and snapshot codec for replica nodes.
+//!
+//! A replica never receives the panel ledger. It receives user page settings,
+//! templates, and package display metadata keyed by a hash of the public token.
+
+use std::io::{Read, Write};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+pub const REPLICA_FEATURE: &str = "+replica1";
+pub const REPLICA_PROTOCOL_VERSION: u32 = 1;
+pub const MAX_CHUNK_BYTES: usize = 256 * 1024;
+pub const MAX_DELTA_PACKAGES: usize = 512;
+pub const MAX_DELTA_PAGES: usize = 256;
+pub const MAX_DELTA_TEMPLATES: usize = 64;
+pub const MAX_RECORD_BYTES: usize = 2 * 1024 * 1024;
+pub const SNAPSHOT_MAGIC: &[u8; 5] = b"SHRP1";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplicaTemplate {
+    pub template_id: String,
+    pub name: String,
+    pub content: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplicaPage {
+    pub user_id: u64,
+    /// Resolved template for this user, if any.
+    pub template_id: Option<String>,
+    /// Pre-serialized JSON settings object.
+    pub settings: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplicaPackage {
+    pub package_id: String,
+    /// SHA-256 of the public token. The token itself never leaves the panel.
+    pub token_hash: String,
+    pub subscription_id: u64,
+    pub user_id: u64,
+    pub subscription_name: Option<String>,
+    pub name: String,
+    pub description: String,
+    pub quota_gb: u64,
+    pub duration_h: u16,
+    pub device_limit: u8,
+    pub burnable: bool,
+    pub created_at: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplicaProjection {
+    pub generation: u64,
+    pub templates: Vec<ReplicaTemplate>,
+    pub pages: Vec<ReplicaPage>,
+    pub packages: Vec<ReplicaPackage>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplicaManifest {
+    pub generation: u64,
+    pub total_bytes: u64,
+    pub sha256: String,
+    pub lease_until: u64,
+    pub upstream_url: String,
+    pub min_generation: u64,
+    /// Byte offset where this stream starts when resuming a partial snapshot.
+    pub resume_offset: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplicaChunk {
+    pub generation: u64,
+    pub offset: u64,
+    pub data: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplicaAck {
+    pub generation: u64,
+    pub next_offset: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplicaHello {
+    pub have_generation: u64,
+    /// Generation and byte offset of an incomplete snapshot, if any.
+    pub resume_generation: u64,
+    pub resume_offset: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplicaDelta {
+    pub from_generation: u64,
+    pub generation: u64,
+    pub templates: Vec<ReplicaTemplate>,
+    pub pages: Vec<ReplicaPage>,
+    pub packages: Vec<ReplicaPackage>,
+    /// Package ids whose token is no longer served.
+    pub deletes: Vec<String>,
+    pub lease_until: u64,
+    pub upstream_url: String,
+    pub min_generation: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplicaLease {
+    pub generation: u64,
+    pub lease_until: u64,
+    pub upstream_url: String,
+    pub min_generation: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SnapshotRecord {
+    Template(ReplicaTemplate),
+    Page(ReplicaPage),
+    Package(ReplicaPackage),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ReplicaError {
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("codec error: {0}")]
+    Codec(#[from] postcard::Error),
+    #[error("invalid snapshot: {0}")]
+    Invalid(&'static str),
+    #[error("snapshot record is too large")]
+    RecordTooLarge,
+    #[error("replica apply error: {0}")]
+    Apply(String),
+}
+
+pub fn token_hash(token: &str) -> String {
+    hex::encode(Sha256::digest(token.as_bytes()))
+}
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
+}
+
+/// Encode a projection as a zstd-compressed stream of bounded records.
+pub fn encode_snapshot(projection: &ReplicaProjection) -> Result<Vec<u8>, ReplicaError> {
+    let mut output = Vec::new();
+    {
+        let mut encoder = zstd::Encoder::new(&mut output, 3)?;
+        encoder.write_all(SNAPSHOT_MAGIC)?;
+        for template in &projection.templates {
+            write_record(&mut encoder, &SnapshotRecord::Template(template.clone()))?;
+        }
+        for page in &projection.pages {
+            write_record(&mut encoder, &SnapshotRecord::Page(page.clone()))?;
+        }
+        for package in &projection.packages {
+            write_record(&mut encoder, &SnapshotRecord::Package(package.clone()))?;
+        }
+        encoder.finish()?;
+    }
+    Ok(output)
+}
+
+/// Decode one record at a time so replica apply memory stays O(record).
+pub fn decode_snapshot<R: Read>(
+    reader: R,
+    mut apply: impl FnMut(SnapshotRecord) -> Result<(), ReplicaError>,
+) -> Result<(), ReplicaError> {
+    let mut decoder = zstd::Decoder::new(reader)?;
+    let mut magic = [0u8; 5];
+    decoder.read_exact(&mut magic)?;
+    if &magic != SNAPSHOT_MAGIC {
+        return Err(ReplicaError::Invalid("bad snapshot magic"));
+    }
+    while let Some(length) = read_length(&mut decoder)? {
+        if length > MAX_RECORD_BYTES {
+            return Err(ReplicaError::RecordTooLarge);
+        }
+        let mut bytes = vec![0u8; length];
+        decoder.read_exact(&mut bytes)?;
+        let record: SnapshotRecord = postcard::from_bytes(&bytes)?;
+        apply(record)?;
+    }
+    Ok(())
+}
+
+fn write_record<W: Write>(writer: &mut W, record: &SnapshotRecord) -> Result<(), ReplicaError> {
+    let bytes = postcard::to_stdvec(record)?;
+    if bytes.len() > MAX_RECORD_BYTES {
+        return Err(ReplicaError::RecordTooLarge);
+    }
+    writer.write_all(&(bytes.len() as u32).to_le_bytes())?;
+    writer.write_all(&bytes)?;
+    Ok(())
+}
+
+fn read_length<R: Read>(reader: &mut R) -> Result<Option<usize>, ReplicaError> {
+    let mut first = [0u8; 1];
+    match reader.read(&mut first) {
+        Ok(0) => return Ok(None),
+        Ok(1) => {}
+        Ok(_) => unreachable!(),
+        Err(error) => return Err(error.into()),
+    }
+    let mut rest = [0u8; 3];
+    reader.read_exact(&mut rest)?;
+    let length = u32::from_le_bytes([first[0], rest[0], rest[1], rest[2]]) as usize;
+    Ok(Some(length))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn snapshot_roundtrips_record_by_record() {
+        let projection = ReplicaProjection {
+            generation: 9,
+            templates: vec![ReplicaTemplate {
+                template_id: "t1".into(),
+                name: "Default".into(),
+                content: "<p>{{ name }}</p>".into(),
+                enabled: true,
+            }],
+            pages: vec![ReplicaPage {
+                user_id: 1,
+                template_id: Some("t1".into()),
+                settings: r#"{"title":"Replica"}"#.into(),
+            }],
+            packages: vec![ReplicaPackage {
+                package_id: "p1".into(),
+                token_hash: token_hash("secret"),
+                subscription_id: 1,
+                user_id: 1,
+                subscription_name: Some("main".into()),
+                name: "Package".into(),
+                description: "Desc".into(),
+                quota_gb: 10,
+                duration_h: 720,
+                device_limit: 2,
+                burnable: true,
+                created_at: 3,
+            }],
+        };
+        let bytes = encode_snapshot(&projection).unwrap();
+        let mut records = Vec::new();
+        decode_snapshot(bytes.as_slice(), |record| {
+            records.push(record);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(records.len(), 3);
+        assert_eq!(
+            records[0],
+            SnapshotRecord::Template(projection.templates[0].clone())
+        );
+        assert_eq!(
+            records[1],
+            SnapshotRecord::Page(projection.pages[0].clone())
+        );
+        assert_eq!(
+            records[2],
+            SnapshotRecord::Package(projection.packages[0].clone())
+        );
+    }
+
+    #[test]
+    fn token_hashes_are_stable_and_opaque() {
+        assert_eq!(token_hash("abc"), token_hash("abc"));
+        assert_ne!(token_hash("abc"), token_hash("abd"));
+        assert_eq!(token_hash("abc").len(), 64);
+    }
+
+    #[test]
+    fn rejects_bad_magic() {
+        let bytes = zstd::encode_all(b"XXXXX".as_slice(), 1).unwrap();
+        assert!(decode_snapshot(bytes.as_slice(), |_| Ok(())).is_err());
+    }
+}

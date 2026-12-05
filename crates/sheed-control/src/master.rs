@@ -33,6 +33,8 @@ pub struct MasterConfig {
     /// Reject `Hello` unless the TLS peer certificate and per-node token
     /// match the Postgres node record. Tests may disable this explicitly.
     pub require_node_auth: bool,
+    /// Public panel URL replicated nodes use for config links.
+    pub public_url: String,
 }
 
 impl Default for MasterConfig {
@@ -43,6 +45,7 @@ impl Default for MasterConfig {
             heartbeat_interval_ms: DEFAULT_HEARTBEAT_INTERVAL_MS,
             max_subscriptions_per_node: 100_000,
             require_node_auth: true,
+            public_url: String::new(),
         }
     }
 }
@@ -977,6 +980,13 @@ fn kind(message: &Message) -> &'static str {
         Message::NodeIngest(_) => "NodeIngest",
         Message::NodeLogAck(_) => "NodeLogAck",
         Message::Lease(_) => "Lease",
+        Message::ReplicaReady => "ReplicaReady",
+        Message::ReplicaHello(_) => "ReplicaHello",
+        Message::ReplicaManifest(_) => "ReplicaManifest",
+        Message::ReplicaChunk(_) => "ReplicaChunk",
+        Message::ReplicaAck(_) => "ReplicaAck",
+        Message::ReplicaDelta(_) => "ReplicaDelta",
+        Message::ReplicaLease(_) => "ReplicaLease",
     }
 }
 

@@ -37,6 +37,7 @@ pub mod telemetry;
 pub mod totp;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 pub use live::{LiveMetrics, LiveNode, LivePoint, LiveSnapshot};
 
@@ -50,13 +51,16 @@ use sheed_control::{
     PROTOCOL_VERSION, PolicyRoute, Report, Resync, SessionEpoch, Snapshot, SubscriptionId,
     Unassign, UnassignReason, Welcome,
 };
+use sheed_replica::REPLICA_FEATURE;
 use sheed_store::{
     ASSIGNMENTS_CHANNEL, JournalAppend, ListenerGroupInput, MetricRollupRow, NODE_SYNC_CHANNEL,
-    NodeIngestInput, PersistedSubscription, PgStore, RedeemResult, RedeemTarget, ReportApply,
-    ReportUpdate, RequestContext, SUBSCRIPTION_CHANNEL, StoreError, node_ingest_max_rows,
+    NodeIngestInput, PersistedSubscription, PgStore, RedeemResult, RedeemTarget, ReplicaUpdate,
+    ReportApply, ReportUpdate, RequestContext, SUBSCRIPTION_CHANNEL, StoreError,
+    node_ingest_max_rows,
 };
 
 const TICK_BATCH: usize = 1024;
+const REPLICA_LEASE_SECS: u64 = 45;
 
 #[derive(Debug, Clone)]
 struct Session {
@@ -64,6 +68,18 @@ struct Session {
     epoch: SessionEpoch,
     assignments: BTreeSet<SubscriptionId>,
     lease_ready: bool,
+    replica_ready: bool,
+    replica_generation: u64,
+    replica_stream: Option<ReplicaStream>,
+}
+
+#[derive(Debug, Clone)]
+struct ReplicaStream {
+    generation: u64,
+    payload: Arc<Vec<u8>>,
+    upstream_url: String,
+    lease_until: u64,
+    next_offset: usize,
 }
 
 /// Asynchronous change notification delivered by the Postgres listener.
@@ -256,6 +272,8 @@ impl MasterService {
             Message::Heartbeat(heartbeat) => self.on_heartbeat(connection_id, heartbeat, now).await,
             Message::NodeLog(batch) => self.on_node_log(connection_id, batch, now).await,
             Message::NodeIngest(batch) => self.on_node_ingest(connection_id, batch, now).await,
+            Message::ReplicaHello(hello) => self.on_replica_hello(connection_id, hello, now).await,
+            Message::ReplicaAck(ack) => self.on_replica_ack(connection_id, ack, now),
             Message::NodeMetrics(metrics) => {
                 self.on_node_metrics(connection_id, *metrics, now)?;
                 Ok(Vec::new())
@@ -657,6 +675,9 @@ impl MasterService {
                 epoch: hello.epoch,
                 assignments: assignments.clone(),
                 lease_ready: hello.software_version.contains(LEASE_FEATURE),
+                replica_ready: hello.software_version.contains(REPLICA_FEATURE),
+                replica_generation: 0,
+                replica_stream: None,
             },
         );
         self.node_connections.insert(hello.node_id, connection_id);
@@ -686,6 +707,9 @@ impl MasterService {
             // Send capability before Welcome so the node switches to the
             // acknowledged path before its first log flush.
             out.push((connection_id, Message::IngestReady));
+        }
+        if hello.software_version.contains(REPLICA_FEATURE) {
+            out.push((connection_id, Message::ReplicaReady));
         }
         out.push((
             connection_id,
@@ -730,6 +754,206 @@ impl MasterService {
             self.policy_message(hello.node_id, hello.epoch).await?,
         ));
         Ok(out)
+    }
+
+    async fn on_replica_hello(
+        &mut self,
+        connection_id: ConnectionId,
+        hello: sheed_replica::ReplicaHello,
+        now: u64,
+    ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
+        let Some(session) = self.sessions.get(&connection_id) else {
+            return Ok(vec![(
+                connection_id,
+                protocol_error(ErrorCode::NotRegistered, "send Hello first"),
+            )]);
+        };
+        if !session.replica_ready {
+            return Ok(vec![(
+                connection_id,
+                protocol_error(ErrorCode::UnexpectedMessage, "replica role not negotiated"),
+            )]);
+        }
+        let generation = self.store.replica_generation().await?;
+        if hello.resume_generation == generation && hello.resume_offset > 0 {
+            let projection = self.store.replica_projection().await?;
+            if projection.generation == generation {
+                return self
+                    .start_replica_snapshot_with(
+                        connection_id,
+                        projection,
+                        now,
+                        hello.resume_offset,
+                    )
+                    .await;
+            }
+        }
+        if hello.have_generation == 0 || hello.have_generation > generation {
+            return self.start_replica_snapshot(connection_id, now).await;
+        }
+        let update = self.store.replica_update(hello.have_generation).await?;
+        let lease_until = now.saturating_add(REPLICA_LEASE_SECS);
+        let upstream_url = self.config.public_url.clone();
+        match update {
+            ReplicaUpdate::Unchanged { generation } => {
+                if let Some(session) = self.sessions.get_mut(&connection_id) {
+                    session.replica_generation = generation;
+                }
+                Ok(vec![(
+                    connection_id,
+                    Message::ReplicaLease(sheed_replica::ReplicaLease {
+                        generation,
+                        lease_until,
+                        upstream_url,
+                        min_generation: generation,
+                    }),
+                )])
+            }
+            ReplicaUpdate::Snapshot(projection) => {
+                self.start_replica_snapshot_with(connection_id, projection, now, 0)
+                    .await
+            }
+            ReplicaUpdate::Delta(delta) => {
+                if let Some(session) = self.sessions.get_mut(&connection_id) {
+                    session.replica_generation = delta.generation;
+                }
+                Ok(vec![(
+                    connection_id,
+                    Message::ReplicaDelta(Box::new(sheed_replica::ReplicaDelta {
+                        from_generation: delta.from_generation,
+                        generation: delta.generation,
+                        templates: Vec::new(),
+                        pages: delta.pages,
+                        packages: delta.packages,
+                        deletes: delta.deletes,
+                        lease_until,
+                        upstream_url,
+                        min_generation: delta.generation,
+                    })),
+                )])
+            }
+        }
+    }
+
+    async fn start_replica_snapshot(
+        &mut self,
+        connection_id: ConnectionId,
+        now: u64,
+    ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
+        let projection = self.store.replica_projection().await?;
+        self.start_replica_snapshot_with(connection_id, projection, now, 0)
+            .await
+    }
+
+    async fn start_replica_snapshot_with(
+        &mut self,
+        connection_id: ConnectionId,
+        projection: sheed_replica::ReplicaProjection,
+        now: u64,
+        resume_offset: u64,
+    ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
+        let generation = projection.generation;
+        let payload = sheed_replica::encode_snapshot(&projection)
+            .map_err(|_| ServiceError::Corrupt("encoding replica snapshot"))?;
+        let sha256 = sheed_replica::sha256_hex(&payload);
+        let resume_offset = if resume_offset as usize <= payload.len() {
+            resume_offset
+        } else {
+            0
+        };
+        let lease_until = now.saturating_add(REPLICA_LEASE_SECS);
+        let upstream_url = self.config.public_url.clone();
+        let Some(session) = self.sessions.get_mut(&connection_id) else {
+            return Ok(Vec::new());
+        };
+        session.replica_stream = Some(ReplicaStream {
+            generation,
+            payload: Arc::new(payload),
+            upstream_url: upstream_url.clone(),
+            lease_until,
+            next_offset: resume_offset as usize,
+        });
+        let Some(stream) = session.replica_stream.as_ref() else {
+            return Ok(Vec::new());
+        };
+        let manifest = sheed_replica::ReplicaManifest {
+            generation,
+            total_bytes: stream.payload.len() as u64,
+            sha256,
+            lease_until,
+            upstream_url,
+            min_generation: generation,
+            resume_offset,
+        };
+        let mut out = vec![(connection_id, Message::ReplicaManifest(manifest))];
+        out.extend(self.replica_next_chunk(connection_id));
+        Ok(out)
+    }
+
+    fn on_replica_ack(
+        &mut self,
+        connection_id: ConnectionId,
+        ack: sheed_replica::ReplicaAck,
+        now: u64,
+    ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
+        let Some(session) = self.sessions.get_mut(&connection_id) else {
+            return Ok(vec![(
+                connection_id,
+                protocol_error(ErrorCode::NotRegistered, "send Hello first"),
+            )]);
+        };
+        let Some(stream) = &session.replica_stream else {
+            return Ok(Vec::new());
+        };
+        if ack.generation != stream.generation || ack.next_offset != stream.next_offset as u64 {
+            return Ok(vec![(
+                connection_id,
+                protocol_error(
+                    ErrorCode::InvalidMessage,
+                    "replica chunk acknowledgement mismatch",
+                ),
+            )]);
+        }
+        if ack.next_offset as usize >= stream.payload.len() {
+            let generation = stream.generation;
+            let upstream_url = stream.upstream_url.clone();
+            let lease_until = stream
+                .lease_until
+                .max(now.saturating_add(REPLICA_LEASE_SECS));
+            session.replica_generation = generation;
+            session.replica_stream = None;
+            return Ok(vec![(
+                connection_id,
+                Message::ReplicaLease(sheed_replica::ReplicaLease {
+                    generation,
+                    lease_until,
+                    upstream_url,
+                    min_generation: generation,
+                }),
+            )]);
+        }
+        Ok(self.replica_next_chunk(connection_id))
+    }
+
+    fn replica_next_chunk(&mut self, connection_id: ConnectionId) -> Vec<(ConnectionId, Message)> {
+        let Some(session) = self.sessions.get_mut(&connection_id) else {
+            return Vec::new();
+        };
+        let Some(stream) = &mut session.replica_stream else {
+            return Vec::new();
+        };
+        if stream.next_offset >= stream.payload.len() {
+            return Vec::new();
+        }
+        let end = (stream.next_offset + sheed_replica::MAX_CHUNK_BYTES).min(stream.payload.len());
+        let data = stream.payload[stream.next_offset..end].to_vec();
+        let chunk = sheed_replica::ReplicaChunk {
+            generation: stream.generation,
+            offset: stream.next_offset as u64,
+            data,
+        };
+        stream.next_offset = end;
+        vec![(connection_id, Message::ReplicaChunk(chunk))]
     }
 
     async fn on_report(
@@ -1749,5 +1973,12 @@ fn message_kind(message: &Message) -> &'static str {
         Message::NodeIngest(_) => "NodeIngest",
         Message::NodeLogAck(_) => "NodeLogAck",
         Message::Lease(_) => "Lease",
+        Message::ReplicaReady => "ReplicaReady",
+        Message::ReplicaHello(_) => "ReplicaHello",
+        Message::ReplicaManifest(_) => "ReplicaManifest",
+        Message::ReplicaChunk(_) => "ReplicaChunk",
+        Message::ReplicaAck(_) => "ReplicaAck",
+        Message::ReplicaDelta(_) => "ReplicaDelta",
+        Message::ReplicaLease(_) => "ReplicaLease",
     }
 }

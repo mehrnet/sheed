@@ -1673,3 +1673,223 @@ async fn lease_tracks_the_active_schedule_window(pool: sqlx::PgPool) {
     assert_eq!(lease.subscription_id, SUB);
     assert_eq!(lease.active_until, close);
 }
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn replica_projection_syncs_snapshot_and_deltas(pool: sqlx::PgPool) {
+    let mut config = config();
+    config.public_url = "https://panel.example".into();
+    let mut service = MasterService::with_store(PgStore::from_pool(pool.clone()), key(), config);
+    service
+        .store()
+        .upsert_node(node_a(), "token-a", [5u8; 32], T0)
+        .await
+        .unwrap();
+    service.insert_empty_subscription(SUB, T0).await.unwrap();
+    sqlx::query(
+        "INSERT INTO subscription_templates
+            (template_id, name, description, content, enabled, created_at, updated_at)
+         VALUES ('t1', 'Default', '', '<h1>{{ name }}</h1>', TRUE, 1, 1)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO subscription_user_pages (user_id, template_id, settings, updated_at)
+         VALUES ($1, 't1', '{\"title\":\"Replica\"}'::jsonb, 1)",
+    )
+    .bind(SUB as i64)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO packages
+            (package_id, subscription_id, template_id, token, created_at, revoked,
+             name, description, quota_gb, duration_h, device_limit, burnable)
+         VALUES ('p1', $1, 't1', 'token-secret', 1, FALSE,
+                 'Package', 'Desc', 10, 720, 2, TRUE)",
+    )
+    .bind(SUB as i64)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let conn = service.connect();
+    let out = service
+        .handle(
+            conn,
+            Message::Hello(Hello {
+                protocol_version: PROTOCOL_VERSION,
+                node_id: node_a(),
+                epoch: EPOCH_A,
+                software_version: "test+replica1".into(),
+                auth_token: "test-token".into(),
+            }),
+            T0,
+        )
+        .await
+        .unwrap();
+    assert!(
+        out.iter()
+            .any(|(_, message)| matches!(message, Message::ReplicaReady))
+    );
+
+    let out = service
+        .handle(
+            conn,
+            Message::ReplicaHello(sheed_replica::ReplicaHello {
+                have_generation: 0,
+                resume_generation: 0,
+                resume_offset: 0,
+            }),
+            T0 + 1,
+        )
+        .await
+        .unwrap();
+    let manifest = out
+        .iter()
+        .find_map(|(_, message)| match message {
+            Message::ReplicaManifest(manifest) => Some(manifest.clone()),
+            _ => None,
+        })
+        .expect("replica manifest");
+    let mut payload = Vec::new();
+    for (_, message) in &out {
+        if let Message::ReplicaChunk(chunk) = message {
+            payload.extend_from_slice(&chunk.data);
+        }
+    }
+    while (payload.len() as u64) < manifest.total_bytes {
+        let out = service
+            .handle(
+                conn,
+                Message::ReplicaAck(sheed_replica::ReplicaAck {
+                    generation: manifest.generation,
+                    next_offset: payload.len() as u64,
+                }),
+                T0 + 2,
+            )
+            .await
+            .unwrap();
+        let mut progressed = false;
+        for (_, message) in &out {
+            if let Message::ReplicaChunk(chunk) = message {
+                payload.extend_from_slice(&chunk.data);
+                progressed = true;
+            }
+        }
+        assert!(progressed, "replica sync stalled");
+    }
+    let out = service
+        .handle(
+            conn,
+            Message::ReplicaAck(sheed_replica::ReplicaAck {
+                generation: manifest.generation,
+                next_offset: payload.len() as u64,
+            }),
+            T0 + 3,
+        )
+        .await
+        .unwrap();
+    let lease = out
+        .iter()
+        .find_map(|(_, message)| match message {
+            Message::ReplicaLease(lease) => Some(lease.clone()),
+            _ => None,
+        })
+        .expect("replica lease");
+    assert_eq!(lease.upstream_url, "https://panel.example");
+    assert_eq!(lease.min_generation, manifest.generation);
+
+    let mut packages = Vec::new();
+    let mut pages = Vec::new();
+    sheed_replica::decode_snapshot(payload.as_slice(), |record| {
+        match record {
+            sheed_replica::SnapshotRecord::Package(package) => packages.push(package),
+            sheed_replica::SnapshotRecord::Page(page) => pages.push(page),
+            sheed_replica::SnapshotRecord::Template(_) => {}
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(packages.len(), 1);
+    assert_eq!(packages[0].package_id, "p1");
+    assert_eq!(
+        packages[0].token_hash,
+        sheed_replica::token_hash("token-secret")
+    );
+    assert_eq!(pages.len(), 1);
+    assert!(pages[0].settings.contains("Replica"));
+
+    sqlx::query("UPDATE packages SET name = 'Renamed' WHERE package_id = 'p1'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let changes: Vec<(String, String)> = sqlx::query_as(
+        "SELECT kind, key FROM replica_changes WHERE revision > $1 ORDER BY revision",
+    )
+    .bind(manifest.generation as i64)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert!(
+        !changes.is_empty(),
+        "replica changes after rename: {changes:?}"
+    );
+    let direct_update = service
+        .store()
+        .replica_update(manifest.generation)
+        .await
+        .unwrap();
+    match &direct_update {
+        sheed_store::ReplicaUpdate::Delta(delta) => {
+            assert_eq!(delta.packages.len(), 1, "direct delta: {changes:?}");
+        }
+        other => panic!("expected delta, got {other:?}"),
+    }
+    let out = service
+        .handle(
+            conn,
+            Message::ReplicaHello(sheed_replica::ReplicaHello {
+                have_generation: manifest.generation,
+                resume_generation: 0,
+                resume_offset: 0,
+            }),
+            T0 + 4,
+        )
+        .await
+        .unwrap();
+    let delta = out
+        .iter()
+        .find_map(|(_, message)| match message {
+            Message::ReplicaDelta(delta) => Some(delta.clone()),
+            _ => None,
+        })
+        .expect("replica delta");
+    assert_eq!(delta.packages.len(), 1);
+    assert_eq!(delta.packages[0].name, "Renamed");
+
+    sqlx::query("UPDATE packages SET revoked = TRUE WHERE package_id = 'p1'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let out = service
+        .handle(
+            conn,
+            Message::ReplicaHello(sheed_replica::ReplicaHello {
+                have_generation: delta.generation,
+                resume_generation: 0,
+                resume_offset: 0,
+            }),
+            T0 + 5,
+        )
+        .await
+        .unwrap();
+    let delta = out
+        .iter()
+        .find_map(|(_, message)| match message {
+            Message::ReplicaDelta(delta) => Some(delta.clone()),
+            _ => None,
+        })
+        .expect("replica revoke delta");
+    assert_eq!(delta.deletes, vec!["p1".to_owned()]);
+}
