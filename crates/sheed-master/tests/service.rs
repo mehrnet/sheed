@@ -5,10 +5,10 @@ use std::time::Duration;
 use muv::MasterKey;
 use sheed_billing::{Amount, GB, Quota, Schedule};
 use sheed_control::{
-    Assign, ConnectionId, ErrorCode, Heartbeat, Hello, LOG_INGEST_FEATURE, MasterConfig, Message,
-    MetricRollup, MetricsAck, MetricsBatch, NodeCapabilities, NodeHealth, NodeId, NodeIngestBatch,
-    NodeLogEntry, NodeMetrics, NodeStateReport, PROTOCOL_VERSION, Report, ReportEntry,
-    RouteMetrics, Snapshot,
+    Assign, ConnectionId, ErrorCode, Heartbeat, Hello, LEASE_FEATURE, LOG_INGEST_FEATURE,
+    MasterConfig, Message, MetricRollup, MetricsAck, MetricsBatch, NodeCapabilities, NodeHealth,
+    NodeId, NodeIngestBatch, NodeLogEntry, NodeMetrics, NodeStateReport, PROTOCOL_VERSION, Report,
+    ReportEntry, RouteMetrics, Snapshot,
 };
 use sheed_master::{MasterService, PeerIdentity, ServiceEvent};
 use sheed_store::{
@@ -1554,5 +1554,68 @@ async fn node_ingest_is_acknowledged_after_durable_queue(pool: sqlx::PgPool) {
         entries
             .iter()
             .any(|entry| entry.message == "durable node diagnostic")
+    );
+}
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn leases_are_sent_only_to_negotiated_nodes(pool: sqlx::PgPool) {
+    let mut service = make_service(pool.clone(), key());
+    service
+        .store()
+        .upsert_node(node_a(), "token-a", [5u8; 32], T0)
+        .await
+        .unwrap();
+    service
+        .store()
+        .upsert_node(node_b(), "token-b", [6u8; 32], T0)
+        .await
+        .unwrap();
+    bootstrap(&mut service, quota(1, 24, 0)).await;
+    service.assign(node_b(), SUB, T0).await.unwrap();
+
+    let capable = service.connect();
+    let out = service
+        .handle(
+            capable,
+            Message::Hello(Hello {
+                protocol_version: PROTOCOL_VERSION,
+                node_id: node_a(),
+                epoch: EPOCH_A,
+                software_version: format!("test{LEASE_FEATURE}"),
+                auth_token: "test-token".into(),
+            }),
+            T0,
+        )
+        .await
+        .unwrap();
+    let lease = out
+        .iter()
+        .find_map(|(connection, message)| match message {
+            Message::Lease(lease) if *connection == capable => Some(lease.clone()),
+            _ => None,
+        })
+        .expect("lease for a capable node");
+    assert_eq!(lease.node_id, node_a());
+    assert_eq!(lease.subscription_id, SUB);
+    assert_eq!(lease.active_until, T0 + 24 * 3600);
+
+    let legacy = service.connect();
+    let out = service
+        .handle(
+            legacy,
+            Message::Hello(Hello {
+                protocol_version: PROTOCOL_VERSION,
+                node_id: node_b(),
+                epoch: EPOCH_B,
+                software_version: "test".into(),
+                auth_token: "test-token".into(),
+            }),
+            T0 + 1,
+        )
+        .await
+        .unwrap();
+    assert!(
+        out.iter()
+            .all(|(_, message)| !matches!(message, Message::Lease(_)))
     );
 }

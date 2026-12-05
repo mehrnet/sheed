@@ -58,6 +58,10 @@ pub struct NodeEstimate {
     next_report_seq: u64,
     /// Reports sent to the master but not yet acknowledged by a snapshot.
     in_flight: VecDeque<NodeReport>,
+    /// Bytes that were in flight before a restart. They are subtracted until
+    /// the next authoritative snapshot arrives, but never reported again: the
+    /// master may already have charged them.
+    reserved_bytes: u64,
 }
 
 impl NodeEstimate {
@@ -67,6 +71,23 @@ impl NodeEstimate {
             snapshot,
             unreported_bytes: 0,
             in_flight: VecDeque::new(),
+            reserved_bytes: 0,
+        }
+    }
+
+    /// Rebuild an estimate from a persisted node snapshot.
+    ///
+    /// `reserved_bytes` are reports that were in flight when the node
+    /// restarted. They stay reserved locally until the master's next snapshot
+    /// proves what it has already charged, so a restart cannot overestimate the
+    /// remaining balance.
+    pub fn restore(snapshot: SoftSnapshot, unreported_bytes: u64, reserved_bytes: u64) -> Self {
+        Self {
+            next_report_seq: snapshot.acked_report_seq.saturating_add(1),
+            snapshot,
+            unreported_bytes,
+            in_flight: VecDeque::new(),
+            reserved_bytes,
         }
     }
 
@@ -83,9 +104,14 @@ impl NodeEstimate {
         {
             return false;
         }
+        // Any non-stale snapshot is authoritative for bytes that were in
+        // flight across a restart. Clear the reservation even when the
+        // version/ack is unchanged, because this is a fresh session.
+        let cleared_reservation = self.reserved_bytes > 0;
+        self.reserved_bytes = 0;
         let same_version = snapshot.version == self.snapshot.version;
         if same_version && snapshot.acked_report_seq == self.snapshot.acked_report_seq {
-            return false;
+            return cleared_reservation;
         }
         if same_version {
             // Keep the existing remaining bytes: at an equal version they are
@@ -171,7 +197,8 @@ impl NodeEstimate {
         let pending = self
             .in_flight
             .iter()
-            .fold(self.unreported_bytes, |acc, r| acc.saturating_add(r.bytes));
+            .fold(self.unreported_bytes, |acc, r| acc.saturating_add(r.bytes))
+            .saturating_add(self.reserved_bytes);
         self.snapshot.remaining_bytes.saturating_sub(pending)
     }
 
@@ -201,6 +228,12 @@ impl NodeEstimate {
 
     pub fn in_flight_len(&self) -> usize {
         self.in_flight.len()
+    }
+
+    /// Bytes reserved from a previous process that have not yet been resolved
+    /// by an authoritative snapshot.
+    pub fn reserved_bytes(&self) -> u64 {
+        self.reserved_bytes
     }
 }
 
@@ -458,6 +491,23 @@ mod tests {
         // The next report starts at the expected sequence.
         n.record_usage(10);
         assert_eq!(n.take_report().seq, 1);
+    }
+
+    #[test]
+    fn restored_in_flight_bytes_are_reserved_until_a_snapshot() {
+        let mut n = NodeEstimate::restore(snapshot(1_000, 7, 3), 100, 200);
+        assert_eq!(n.estimated_remaining(), 700);
+        assert_eq!(n.reserved_bytes(), 200);
+        n.begin_session();
+        assert_eq!(n.take_report().seq, 1);
+        assert_eq!(n.estimated_remaining(), 700);
+        // A fresh authoritative snapshot clears the restart reservation. The
+        // report taken above is still in flight, so it remains subtracted.
+        assert!(n.observe(snapshot(1_000, 7, 0)));
+        assert_eq!(n.reserved_bytes(), 0);
+        assert_eq!(n.estimated_remaining(), 900);
+        assert!(n.observe(snapshot(700, 8, 1)));
+        assert_eq!(n.estimated_remaining(), 700);
     }
 
     #[test]

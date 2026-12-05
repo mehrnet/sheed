@@ -976,6 +976,7 @@ fn kind(message: &Message) -> &'static str {
         Message::IngestReady => "IngestReady",
         Message::NodeIngest(_) => "NodeIngest",
         Message::NodeLogAck(_) => "NodeLogAck",
+        Message::Lease(_) => "Lease",
     }
 }
 

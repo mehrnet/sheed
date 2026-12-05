@@ -44,11 +44,11 @@ use muv::MasterKey;
 use sheed_billing::{BillingError, Quota, Subscription};
 use sheed_control::{
     Assign, ConnectionId, ErrorCode, ErrorMessage, HeartbeatAck, Hello, InboundSpec, InboundUser,
-    LOG_INGEST_FEATURE, ListenerGroup, MAX_METRICS_BATCH, MAX_REPORTS_PER_MESSAGE,
-    MAX_STRING_BYTES, MasterConfig, Message, MetricsAck, MetricsBatch, NodeId, NodeIngestBatch,
-    NodeLogAck, NodeMetrics, NodePolicy, NodeStateReport, OutboundSpec, PROTOCOL_VERSION,
-    PolicyRoute, Report, Resync, SessionEpoch, Snapshot, SubscriptionId, Unassign, UnassignReason,
-    Welcome,
+    LEASE_FEATURE, LOG_INGEST_FEATURE, Lease, ListenerGroup, MAX_METRICS_BATCH,
+    MAX_REPORTS_PER_MESSAGE, MAX_STRING_BYTES, MasterConfig, Message, MetricsAck, MetricsBatch,
+    NodeId, NodeIngestBatch, NodeLogAck, NodeMetrics, NodePolicy, NodeStateReport, OutboundSpec,
+    PROTOCOL_VERSION, PolicyRoute, Report, Resync, SessionEpoch, Snapshot, SubscriptionId,
+    Unassign, UnassignReason, Welcome,
 };
 use sheed_store::{
     ASSIGNMENTS_CHANNEL, JournalAppend, ListenerGroupInput, MetricRollupRow, NODE_SYNC_CHANNEL,
@@ -63,6 +63,7 @@ struct Session {
     node_id: NodeId,
     epoch: SessionEpoch,
     assignments: BTreeSet<SubscriptionId>,
+    lease_ready: bool,
 }
 
 /// Asynchronous change notification delivered by the Postgres listener.
@@ -655,6 +656,7 @@ impl MasterService {
                 node_id: hello.node_id,
                 epoch: hello.epoch,
                 assignments: assignments.clone(),
+                lease_ready: hello.software_version.contains(LEASE_FEATURE),
             },
         );
         self.node_connections.insert(hello.node_id, connection_id);
@@ -711,6 +713,16 @@ impl MasterService {
                 connection_id,
                 Message::Snapshot(self.snapshot_for(&item, connection_id, None)),
             ));
+            if self
+                .sessions
+                .get(&connection_id)
+                .is_some_and(|session| session.lease_ready)
+            {
+                out.push((
+                    connection_id,
+                    Message::Lease(self.lease_for(&item, connection_id)),
+                ));
+            }
         }
         out.push((connection_id, Message::AssignmentsComplete));
         out.push((
@@ -1043,6 +1055,16 @@ impl MasterService {
                     connection_id,
                     Message::Snapshot(self.snapshot_for(item, connection_id, request_id)),
                 ));
+                if self
+                    .sessions
+                    .get(&connection_id)
+                    .is_some_and(|session| session.lease_ready)
+                {
+                    out.push((
+                        connection_id,
+                        Message::Lease(self.lease_for(item, connection_id)),
+                    ));
+                }
                 let epoch = self
                     .sessions
                     .get(&connection_id)
@@ -1081,6 +1103,41 @@ impl MasterService {
                 .unwrap_or(0),
             enabled,
             request_id: request_id.map(str::to_owned),
+        }
+    }
+
+    fn lease_for(&self, item: &PersistedSubscription, connection_id: ConnectionId) -> Lease {
+        let session = self
+            .sessions
+            .get(&connection_id)
+            .expect("lease for a registered session");
+        let now = self.last_now;
+        let active_until = match item.subscription.active() {
+            Some(active) => {
+                let mut until = u64::MAX;
+                if !active.queued() {
+                    if active.expires_at() <= now {
+                        until = now;
+                    } else {
+                        until = until.min(active.expires_at());
+                    }
+                }
+                if let Some(schedule) = active.terms().schedule {
+                    if !schedule.is_open(now) {
+                        until = now;
+                    } else if let Some(next) = schedule.next_transition(now) {
+                        until = until.min(next);
+                    }
+                }
+                until
+            }
+            None => 0,
+        };
+        Lease {
+            node_id: session.node_id,
+            subscription_id: item.id,
+            version: u64::try_from(item.control_version).unwrap_or(0),
+            active_until,
         }
     }
 
@@ -1413,6 +1470,16 @@ impl MasterService {
                         request_id.as_deref(),
                     )),
                 ));
+                if self
+                    .sessions
+                    .get(&connection_id)
+                    .is_some_and(|session| session.lease_ready)
+                {
+                    out.push((
+                        connection_id,
+                        Message::Lease(self.lease_for(&item, connection_id)),
+                    ));
+                }
             }
         }
         for subscription_id in removed {
@@ -1512,6 +1579,16 @@ impl MasterService {
                 connection_id,
                 Message::Snapshot(self.snapshot_for(&item, connection_id, request_id.as_deref())),
             ));
+            if self
+                .sessions
+                .get(&connection_id)
+                .is_some_and(|session| session.lease_ready)
+            {
+                out.push((
+                    connection_id,
+                    Message::Lease(self.lease_for(&item, connection_id)),
+                ));
+            }
         }
         for subscription_id in session.assignments.difference(&latest).copied() {
             self.acks.remove(&(connection_id, subscription_id));
@@ -1671,5 +1748,6 @@ fn message_kind(message: &Message) -> &'static str {
         Message::IngestReady => "IngestReady",
         Message::NodeIngest(_) => "NodeIngest",
         Message::NodeLogAck(_) => "NodeLogAck",
+        Message::Lease(_) => "Lease",
     }
 }

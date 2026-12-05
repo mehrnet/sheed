@@ -329,6 +329,28 @@ a bounded rate. If the queue is full the ack is negative and the node retries
 after the requested delay. Old nodes keep using the legacy unacknowledged
 `NodeLog` path, which is also staged before processing.
 
+## Node offline state
+
+The node persists its bounded soft-accounting view to
+`state/session-state.json` with an atomic rename. It contains, per
+subscription, the last panel snapshot, locally unreported bytes, a reservation
+for reports that may already be in the panel ledger, the last cumulative meter
+reading, the enable flag, and the last offline lease.
+
+Nodes advertise `+lease1`. A capable panel follows every `Snapshot` with a
+`Lease` carrying the next local expiry (`active_until`, Unix seconds) from the
+active quota's validity window and schedule. The node enforces that instant
+even with no panel traffic; a lease is never extended locally. Old panels do
+not send leases, and old nodes ignore them, so both mixed-version directions
+keep working.
+
+On startup the node restores the file, reapplies the persisted throttle and
+lease to the data plane, and keeps sampling usage and minute metrics during
+reconnect backoff. A fresh panel snapshot is authoritative: it clears the
+restart reservation and re-arms a new lease. `desired-state.json` advances only
+after every selected data-plane protocol and outbound applied successfully, so
+a failed render can never become restart state.
+
 Assignment and sync jobs write `control_requests` rows in the same transaction
 as the assignment change. Direct assignment actions do the same through the
 store request context. Billing mutations run inside the same scoped context;

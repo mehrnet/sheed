@@ -274,12 +274,16 @@ Principles:
 
 ## Phase 2 — offline node correctness
 
-- [ ] Persist `SoftSnapshot`/throttle state per subscription and rehydrate
+- [x] Persist `SoftSnapshot`/throttle state per subscription and rehydrate
   `NodeSession` on node restart while the panel is offline.
-- [ ] Record minute metrics while unregistered, not only after `Welcome`.
-- [ ] Advance last-good state/config only after a fully successful apply.
-- [ ] Lease/expiry/schedule projection for time-based quota enforcement.
-- [ ] Chaos test: panel down, active sessions, node restart, panel returns.
+  - Atomic `state/session-state.json`, including unreported bytes and a
+    restart reservation for reports that may already be in the ledger.
+- [x] Record minute metrics while unregistered and during reconnect backoff.
+- [x] Advance last-good state/config only after a fully successful apply.
+- [x] Capability-gated `+lease1` lease/expiry/schedule projection for offline
+  quota enforcement without breaking old panels or old nodes.
+- [ ] Chaos test on the test server: panel down, active sessions, node restart,
+  panel returns (unit coverage exists; server drill pending).
 
 ## Phase 3 — atomic snapshots and backups
 
@@ -289,6 +293,8 @@ Principles:
   rendered configs, metrics DB, replica DB, ingest index.
 - [ ] Retention by count/size and restore drills for both binaries.
 - [ ] Atomic log segment checksums and acked-sequence watermark.
+- [ ] Replace the full `session-state.json` rewrite with an incremental
+  journal/SQLite store for high-density nodes; keep the same restore contract.
 
 ## Phase 4 — subscription replicas
 

@@ -10,10 +10,13 @@ use std::collections::BTreeMap;
 use sheed_billing::{NodeEstimate, SoftSnapshot, ThrottlePolicy};
 
 use crate::protocol::{
-    Assign, Drain, ErrorCode, ErrorMessage, Heartbeat, HeartbeatAck, Hello, InboundSet,
+    Assign, Drain, ErrorCode, ErrorMessage, Heartbeat, HeartbeatAck, Hello, InboundSet, Lease,
     MAX_FRAME_BYTES, MAX_STRING_BYTES, Message, NodeId, NodeIngestBatch, NodeLogAck, NodeLogEntry,
     NodePolicy, PROTOCOL_VERSION, Report, ReportEntry, Resync, SessionEpoch, Snapshot,
     SubscriptionId, Unassign, Welcome,
+};
+use crate::session_state::{
+    NodeSessionState, PersistedLease, PersistedSubscription, SESSION_STATE_VERSION,
 };
 
 pub const MIN_REPORT_INTERVAL_MS: u32 = 100;
@@ -114,6 +117,19 @@ pub trait LogSink {
     fn log_ack(&mut self, _ack: &NodeLogAck) {}
 }
 
+/// Local persistence for [`NodeSessionState`]. The node runtime writes an
+/// atomic snapshot; tests and billing-only users can use the `()` no-op.
+pub trait SessionStateSink {
+    fn save(&mut self, state: &NodeSessionState);
+    fn save_now(&mut self, state: &NodeSessionState) {
+        self.save(state);
+    }
+}
+
+impl SessionStateSink for () {
+    fn save(&mut self, _state: &NodeSessionState) {}
+}
+
 #[derive(Debug, Default)]
 pub struct NoopLogSink;
 
@@ -204,6 +220,9 @@ struct SubscriptionRuntime {
     confirmed: bool,
     /// Request id from the most recent Assign or Snapshot for this subscription.
     request_id: Option<String>,
+    /// Local expiry from the panel. `None` means the panel did not negotiate
+    /// offline lease enforcement, so snapshot state is authoritative.
+    lease: Option<PersistedLease>,
 }
 
 /// One node's control session and local soft-accounting state.
@@ -352,6 +371,91 @@ impl NodeSession {
         self.subscriptions.get(&subscription_id).map(|r| r.enabled)
     }
 
+    /// Export the bounded local accounting state for an atomic restart.
+    pub fn export_state(&self, saved_at: u64) -> NodeSessionState {
+        NodeSessionState {
+            version: SESSION_STATE_VERSION,
+            node_id: self.config.node_id,
+            saved_at,
+            subscriptions: self
+                .subscriptions
+                .iter()
+                .map(|(subscription_id, runtime)| PersistedSubscription {
+                    subscription_id: *subscription_id,
+                    remaining_bytes: runtime.estimate.snapshot().remaining_bytes,
+                    snapshot_version: runtime.estimate.snapshot_version(),
+                    acked_report_seq: runtime.estimate.snapshot().acked_report_seq,
+                    unreported_bytes: runtime.estimate.unreported_bytes(),
+                    reserved_bytes: runtime
+                        .estimate
+                        .in_flight_bytes()
+                        .saturating_add(runtime.estimate.reserved_bytes()),
+                    enabled: runtime.enabled,
+                    request_id: runtime.request_id.clone(),
+                    last_sample: runtime.last_sample,
+                    lease: runtime.lease.clone(),
+                })
+                .collect(),
+        }
+    }
+
+    /// Restore per-subscription quota/throttle state before the first connect.
+    ///
+    /// The panel's assignment replay confirms each restored subscription.
+    /// Anything the panel no longer assigns is removed at the barrier.
+    pub fn restore_state(&mut self, state: NodeSessionState) -> Result<(), NodeError> {
+        if state.version != SESSION_STATE_VERSION {
+            return Err(NodeError::InvalidState("unsupported session state version"));
+        }
+        if state.node_id != self.config.node_id {
+            return Err(NodeError::NodeId {
+                expected: self.config.node_id,
+                got: state.node_id,
+            });
+        }
+        self.subscriptions.clear();
+        for persisted in state.subscriptions {
+            if self.subscriptions.contains_key(&persisted.subscription_id) {
+                return Err(NodeError::InvalidState("duplicate subscription in state"));
+            }
+            self.subscriptions.insert(
+                persisted.subscription_id,
+                SubscriptionRuntime {
+                    estimate: NodeEstimate::restore(
+                        SoftSnapshot {
+                            remaining_bytes: persisted.remaining_bytes,
+                            version: persisted.snapshot_version,
+                            acked_report_seq: persisted.acked_report_seq,
+                        },
+                        persisted.unreported_bytes,
+                        persisted.reserved_bytes,
+                    ),
+                    last_sample: persisted.last_sample,
+                    enabled: persisted.enabled,
+                    applied_rate_bps: 0,
+                    applied_enabled: false,
+                    confirmed: false,
+                    request_id: persisted.request_id,
+                    lease: persisted.lease,
+                },
+            );
+        }
+        Ok(())
+    }
+
+    /// Reapply restored assignments and the last local throttle/lease state.
+    ///
+    /// This runs before the first control connection, so the node enforces the
+    /// previous snapshot even while the panel is unreachable.
+    pub fn reapply_restored<S: ThrottleSink>(&mut self, sink: &mut S, now_ms: u64) {
+        let now_secs = now_ms / 1000;
+        let policy = &self.config.throttle_policy;
+        for (subscription_id, runtime) in self.subscriptions.iter_mut() {
+            sink.assigned(*subscription_id);
+            apply_subscription_throttle(*subscription_id, runtime, policy, sink, now_secs);
+        }
+    }
+
     /// Handle one decoded master message. Returns messages to send back.
     pub fn on_message<M: Meter, S: ThrottleSink>(
         &mut self,
@@ -378,6 +482,10 @@ impl NodeSession {
                 }
                 Ok(Vec::new())
             }
+            Message::Lease(lease) => {
+                self.on_lease(lease, now_ms, sink)?;
+                Ok(Vec::new())
+            }
             Message::Assign(assign) => {
                 self.on_assign(assign, meter, sink);
                 Ok(Vec::new())
@@ -391,10 +499,10 @@ impl NodeSession {
                 Ok(Vec::new())
             }
             Message::Snapshot(snapshot) => {
-                self.on_snapshot(snapshot, sink)?;
+                self.on_snapshot(snapshot, now_ms, sink)?;
                 Ok(Vec::new())
             }
-            Message::Resync(resync) => self.on_resync(resync, sink),
+            Message::Resync(resync) => self.on_resync(resync, now_ms, sink),
             Message::MetricsAck(ack) => {
                 if ack.node_id == self.config.node_id {
                     sink.metrics_uploaded(ack.through_minute);
@@ -429,34 +537,35 @@ impl NodeSession {
 
     /// Sample meters, update estimates, apply throttles, and emit reports and
     /// heartbeats that are due. Sampling continues while unregistered so usage
-    /// during a disconnect is not lost.
+    /// and minute metrics during a disconnect are not lost.
     pub fn on_tick<M: Meter, S: ThrottleSink>(
         &mut self,
         now_ms: u64,
         meter: &mut M,
         sink: &mut S,
     ) -> Vec<Message> {
+        let now_secs = now_ms / 1000;
         let policy = &self.config.throttle_policy;
         for (subscription_id, runtime) in self.subscriptions.iter_mut() {
             let sample = meter.sample(*subscription_id);
             let delta = sample.saturating_sub(runtime.last_sample);
             runtime.last_sample = sample;
-            if delta == 0 {
-                continue;
+            if delta > 0 {
+                runtime.estimate.record_usage(delta);
             }
-            runtime.estimate.record_usage(delta);
-            let rate = if runtime.enabled {
-                policy.rate_for(runtime.estimate.estimated_remaining())
-            } else {
-                0
-            };
-            let enabled = runtime.enabled && rate > 0;
-            if rate != runtime.applied_rate_bps || enabled != runtime.applied_enabled {
-                sink.apply(*subscription_id, rate, enabled);
-                runtime.applied_rate_bps = rate;
-                runtime.applied_enabled = enabled;
-            }
+            apply_subscription_throttle(*subscription_id, runtime, policy, sink, now_secs);
         }
+
+        // Metrics are recorded even during handshake/backoff. The local
+        // rollup store is the durable buffer; the message can only be sent
+        // once the session is registered.
+        let sampled_metrics = if now_ms >= self.next_metrics_ms {
+            let metrics = sink.metrics(now_ms);
+            self.next_metrics_ms = now_ms.saturating_add(1_000);
+            metrics
+        } else {
+            None
+        };
 
         if !self.registered {
             return Vec::new();
@@ -490,16 +599,13 @@ impl NodeSession {
             self.next_report_ms = now_ms.saturating_add(u64::from(self.report_interval_ms));
         }
 
-        if now_ms >= self.next_metrics_ms
-            && let Some(mut metrics) = sink.metrics(now_ms)
-        {
+        if let Some(mut metrics) = sampled_metrics {
             self.metrics_seq = self.metrics_seq.wrapping_add(1);
             metrics.node_id = self.config.node_id;
             metrics.epoch = self.epoch;
             metrics.seq = self.metrics_seq;
             metrics.sampled_at = now_ms / 1000;
             out.push(Message::NodeMetrics(Box::new(metrics)));
-            self.next_metrics_ms = now_ms.saturating_add(1_000);
         }
 
         if now_ms >= self.next_state_ms
@@ -543,24 +649,15 @@ impl NodeSession {
         sink: &mut S,
     ) -> Vec<Message> {
         let policy = &self.config.throttle_policy;
+        let now_secs = now_ms / 1000;
         for (subscription_id, runtime) in self.subscriptions.iter_mut() {
             let sample = meter.sample(*subscription_id);
             let delta = sample.saturating_sub(runtime.last_sample);
             runtime.last_sample = sample;
             if delta > 0 {
                 runtime.estimate.record_usage(delta);
-                let rate = if runtime.enabled {
-                    policy.rate_for(runtime.estimate.estimated_remaining())
-                } else {
-                    0
-                };
-                let enabled = runtime.enabled && rate > 0;
-                if rate != runtime.applied_rate_bps || enabled != runtime.applied_enabled {
-                    sink.apply(*subscription_id, rate, enabled);
-                    runtime.applied_rate_bps = rate;
-                    runtime.applied_enabled = enabled;
-                }
             }
+            apply_subscription_throttle(*subscription_id, runtime, policy, sink, now_secs);
         }
         if !self.registered {
             return Vec::new();
@@ -661,6 +758,7 @@ impl NodeSession {
                 applied_enabled: false,
                 confirmed: true,
                 request_id: assign.request_id,
+                lease: None,
             },
         );
         sink.apply(assign.subscription_id, 0, false);
@@ -698,6 +796,7 @@ impl NodeSession {
     fn on_snapshot<S: ThrottleSink>(
         &mut self,
         snapshot: Snapshot,
+        now_ms: u64,
         sink: &mut S,
     ) -> Result<(), NodeError> {
         if snapshot.epoch != self.epoch {
@@ -721,25 +820,62 @@ impl NodeSession {
         }
         runtime.enabled = snapshot.enabled;
         runtime.request_id = snapshot.request_id;
-        let rate = if runtime.enabled {
-            self.config
-                .throttle_policy
-                .rate_for(runtime.estimate.estimated_remaining())
-        } else {
-            0
-        };
-        let enabled = runtime.enabled && rate > 0;
-        if rate != runtime.applied_rate_bps || enabled != runtime.applied_enabled {
-            sink.apply(snapshot.subscription_id, rate, enabled);
-            runtime.applied_rate_bps = rate;
-            runtime.applied_enabled = enabled;
+        // A snapshot is the base state. A lease that follows it re-arms the
+        // local expiry; if the panel is too old to send leases, the snapshot
+        // remains authoritative on its own.
+        runtime.lease = None;
+        apply_subscription_throttle(
+            snapshot.subscription_id,
+            runtime,
+            &self.config.throttle_policy,
+            sink,
+            now_ms / 1000,
+        );
+        Ok(())
+    }
+
+    fn on_lease<S: ThrottleSink>(
+        &mut self,
+        lease: Lease,
+        now_ms: u64,
+        sink: &mut S,
+    ) -> Result<(), NodeError> {
+        if lease.node_id != self.config.node_id {
+            return Err(NodeError::NodeId {
+                expected: self.config.node_id,
+                got: lease.node_id,
+            });
         }
+        let Some(runtime) = self.subscriptions.get_mut(&lease.subscription_id) else {
+            return Ok(());
+        };
+        if lease.version < runtime.estimate.snapshot_version()
+            || runtime.lease.as_ref().is_some_and(|current| {
+                lease.version < current.version
+                    || (lease.version == current.version
+                        && lease.active_until < current.active_until)
+            })
+        {
+            return Ok(());
+        }
+        runtime.lease = Some(PersistedLease {
+            version: lease.version,
+            active_until: lease.active_until,
+        });
+        apply_subscription_throttle(
+            lease.subscription_id,
+            runtime,
+            &self.config.throttle_policy,
+            sink,
+            now_ms / 1000,
+        );
         Ok(())
     }
 
     fn on_resync<S: ThrottleSink>(
         &mut self,
         resync: Resync,
+        now_ms: u64,
         sink: &mut S,
     ) -> Result<Vec<Message>, NodeError> {
         if resync.epoch != self.epoch {
@@ -752,19 +888,13 @@ impl NodeSession {
             return Ok(Vec::new());
         };
         let pending = runtime.estimate.resync(resync.acked_report_seq);
-        let rate = if runtime.enabled {
-            self.config
-                .throttle_policy
-                .rate_for(runtime.estimate.estimated_remaining())
-        } else {
-            0
-        };
-        let enabled = runtime.enabled && rate > 0;
-        if rate != runtime.applied_rate_bps || enabled != runtime.applied_enabled {
-            sink.apply(resync.subscription_id, rate, enabled);
-            runtime.applied_rate_bps = rate;
-            runtime.applied_enabled = enabled;
-        }
+        apply_subscription_throttle(
+            resync.subscription_id,
+            runtime,
+            &self.config.throttle_policy,
+            sink,
+            now_ms / 1000,
+        );
         if pending.is_empty() {
             return Ok(Vec::new());
         }
@@ -830,6 +960,30 @@ impl NodeSession {
     }
 }
 
+fn apply_subscription_throttle<S: ThrottleSink>(
+    subscription_id: SubscriptionId,
+    runtime: &mut SubscriptionRuntime,
+    policy: &ThrottlePolicy,
+    sink: &mut S,
+    now_secs: u64,
+) {
+    let lease_open = runtime
+        .lease
+        .as_ref()
+        .is_none_or(|lease| lease.active_until == u64::MAX || now_secs < lease.active_until);
+    let rate = if runtime.enabled && lease_open {
+        policy.rate_for(runtime.estimate.estimated_remaining())
+    } else {
+        0
+    };
+    let enabled = rate > 0;
+    if rate != runtime.applied_rate_bps || enabled != runtime.applied_enabled {
+        sink.apply(subscription_id, rate, enabled);
+        runtime.applied_rate_bps = rate;
+        runtime.applied_enabled = enabled;
+    }
+}
+
 fn kind(message: &Message) -> &'static str {
     match message {
         Message::Hello(_) => "Hello",
@@ -854,6 +1008,7 @@ fn kind(message: &Message) -> &'static str {
         Message::IngestReady => "IngestReady",
         Message::NodeIngest(_) => "NodeIngest",
         Message::NodeLogAck(_) => "NodeLogAck",
+        Message::Lease(_) => "Lease",
     }
 }
 
@@ -895,6 +1050,8 @@ pub enum NodeError {
     Drain(Drain),
     #[error("transport error: {0}")]
     Transport(String),
+    #[error("invalid persisted session state: {0}")]
+    InvalidState(&'static str),
 }
 
 impl NodeError {
@@ -946,6 +1103,7 @@ mod tests_support {
         pub(super) state: Option<crate::protocol::NodeStateReport>,
         pub(super) batch: Option<MetricsBatch>,
         pub(super) uploaded: Option<u64>,
+        pub(super) metric_samples: u64,
     }
 
     impl ThrottleSink for FakeSink {
@@ -970,6 +1128,7 @@ mod tests_support {
         }
 
         fn metrics(&mut self, _now_ms: u64) -> Option<NodeMetrics> {
+            self.metric_samples = self.metric_samples.saturating_add(1);
             self.metrics.clone()
         }
 
@@ -1743,5 +1902,125 @@ mod request_trace_tests {
             )
             .unwrap();
         assert_eq!(session.request_id_for(SUB), Some("req-snapshot"));
+    }
+
+    #[test]
+    fn metrics_are_sampled_while_unregistered() {
+        let mut session = test_session();
+        let mut meter = FakeMeter::default();
+        let mut sink = FakeSink::default();
+        session.on_tick(1_000, &mut meter, &mut sink);
+        assert_eq!(sink.metric_samples, 1);
+        session.on_tick(1_500, &mut meter, &mut sink);
+        assert_eq!(sink.metric_samples, 1);
+        session.on_tick(2_000, &mut meter, &mut sink);
+        assert_eq!(sink.metric_samples, 2);
+    }
+
+    #[test]
+    fn lease_closes_and_reopens_a_subscription_locally() {
+        let mut session = test_session();
+        let mut meter = FakeMeter::default();
+        let mut sink = FakeSink::default();
+        register(&mut session, &mut meter, &mut sink);
+        assert_eq!(sink.applied.get(&SUB), Some(&(1000, true)));
+
+        session
+            .on_message(
+                Message::Lease(Lease {
+                    node_id: sheed_id::Id::from(1u128),
+                    subscription_id: SUB,
+                    version: 1,
+                    active_until: 10,
+                }),
+                1_000,
+                &mut meter,
+                &mut sink,
+            )
+            .unwrap();
+        session.on_tick(9_999, &mut meter, &mut sink);
+        assert_eq!(sink.applied.get(&SUB), Some(&(1000, true)));
+
+        // The panel is gone and the lease expires even with zero new bytes.
+        session.on_tick(10_000, &mut meter, &mut sink);
+        assert_eq!(sink.applied.get(&SUB), Some(&(0, false)));
+
+        // A stale lease must not reopen it.
+        session
+            .on_message(
+                Message::Lease(Lease {
+                    node_id: sheed_id::Id::from(1u128),
+                    subscription_id: SUB,
+                    version: 0,
+                    active_until: u64::MAX,
+                }),
+                10_000,
+                &mut meter,
+                &mut sink,
+            )
+            .unwrap();
+        assert_eq!(sink.applied.get(&SUB), Some(&(0, false)));
+
+        // A fresh snapshot is authoritative and clears the old lease.
+        session
+            .on_message(
+                snapshot(SUB, EPOCH, 2, 1000, 0, true),
+                10_000,
+                &mut meter,
+                &mut sink,
+            )
+            .unwrap();
+        assert_eq!(sink.applied.get(&SUB), Some(&(1000, true)));
+    }
+
+    #[test]
+    fn exported_state_restores_quota_and_throttle_while_offline() {
+        let mut session = test_session();
+        let mut meter = FakeMeter::default();
+        let mut sink = FakeSink::default();
+        register(&mut session, &mut meter, &mut sink);
+        session
+            .on_message(
+                Message::Lease(Lease {
+                    node_id: sheed_id::Id::from(1u128),
+                    subscription_id: SUB,
+                    version: 1,
+                    active_until: 100,
+                }),
+                1_000,
+                &mut meter,
+                &mut sink,
+            )
+            .unwrap();
+        meter.add(SUB, 300);
+        session.on_tick(1_000, &mut meter, &mut sink);
+
+        let state = session.export_state(1_000);
+        let mut restored = test_session();
+        restored.restore_state(state).unwrap();
+        let mut restored_sink = FakeSink::default();
+        restored.reapply_restored(&mut restored_sink, 50_000);
+        assert_eq!(restored.assignment_count(), 1);
+        assert_eq!(restored.estimated_remaining(SUB), Some(700));
+        assert_eq!(restored_sink.applied.get(&SUB), Some(&(1000, true)));
+        assert!(restored_sink.assigned.contains(&SUB));
+
+        // The persisted lease still closes the subscription locally.
+        restored.on_tick(100_000, &mut meter, &mut restored_sink);
+        assert_eq!(restored_sink.applied.get(&SUB), Some(&(0, false)));
+    }
+
+    #[test]
+    fn restoring_another_nodes_state_is_rejected() {
+        let mut session = test_session();
+        let mut meter = FakeMeter::default();
+        let mut sink = FakeSink::default();
+        register(&mut session, &mut meter, &mut sink);
+        let mut state = session.export_state(1_000);
+        state.node_id = sheed_id::Id::from(9u128);
+        assert!(matches!(
+            session.restore_state(state),
+            Err(NodeError::NodeId { .. })
+        ));
     }
 }
