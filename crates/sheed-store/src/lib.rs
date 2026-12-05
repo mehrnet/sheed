@@ -27,6 +27,8 @@ use sqlx::postgres::{PgListener, PgPool, PgPoolOptions, PgRow, Postgres};
 use sqlx::{Row, Transaction};
 
 mod batch;
+mod ingest;
+mod journal;
 mod metrics;
 mod overage;
 mod panel;
@@ -37,6 +39,7 @@ pub use batch::{
     BatchPackageEntry, BatchPackageResult, CreatedSubscription, NewSubscriptionInput,
     RevokedPackage,
 };
+pub use ingest::{NodeIngestInput, node_ingest_max_rows};
 pub use metrics::MetricRollupRow;
 pub use panel::PanelAdminSummary;
 pub use subscription_pages::{
@@ -97,6 +100,8 @@ pub enum StoreError {
     Auth(String),
     #[error("conflict: {0}")]
     Conflict(&'static str),
+    #[error("backpressure: {0}")]
+    Backpressure(String),
     #[error("invalid machine id: {0}")]
     InvalidId(String),
     #[error("subscription {0} does not exist")]
@@ -159,7 +164,7 @@ pub struct JournalEntry {
 
 /// A journal row to append. All attribution fields are optional so callers can
 /// provide as much context as they have.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct JournalAppend {
     pub source: String,
     pub source_id: Option<String>,
@@ -3486,9 +3491,23 @@ impl PgStore {
 
     pub async fn append_journal(&self, entry: JournalAppend) -> Result<JournalEntry, StoreError> {
         let mut tx = self.pool.begin().await?;
-        let entry = insert_journal_entry(&mut tx, &entry).await?;
+        let entry = journal::insert_entry(&mut tx, &entry).await?;
         tx.commit().await?;
         Ok(entry)
+    }
+
+    /// Append a batch under one journal-chain lock and one transaction.
+    pub async fn append_journal_batch(
+        &self,
+        entries: &[JournalAppend],
+    ) -> Result<usize, StoreError> {
+        if entries.is_empty() {
+            return Ok(0);
+        }
+        let mut tx = self.pool.begin().await?;
+        journal::insert_batch(&mut tx, entries).await?;
+        tx.commit().await?;
+        Ok(entries.len())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -5975,7 +5994,7 @@ async fn insert_job_log(
     entry.user_agent = attribution.user_agent.clone();
     entry.client_type = attribution.client_type.clone();
     entry.client_version = attribution.client_version.clone();
-    insert_journal_entry(tx, &entry).await?;
+    journal::insert_entry(tx, &entry).await?;
     Ok(())
 }
 
@@ -6040,62 +6059,6 @@ fn journal_hash(prev: Option<&str>, entry: &JournalAppend, version: i32) -> Stri
     let mut hasher = Sha256::new();
     hasher.update(payload.to_string().as_bytes());
     hex::encode(hasher.finalize())
-}
-
-async fn insert_journal_entry(
-    tx: &mut Transaction<'_, Postgres>,
-    entry: &JournalAppend,
-) -> Result<JournalEntry, StoreError> {
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('sheed_journal_chain')::bigint)")
-        .execute(&mut **tx)
-        .await?;
-    let prev: Option<String> = sqlx::query_scalar(
-        "SELECT entry_hash FROM journal WHERE entry_hash IS NOT NULL ORDER BY id DESC LIMIT 1",
-    )
-    .fetch_optional(&mut **tx)
-    .await?
-    .flatten();
-    let entry_hash = journal_hash(prev.as_deref(), entry, 2);
-    let row = sqlx::query(
-        "INSERT INTO journal (
-             source, source_id, level, message, context, actor, request_id,
-             actor_ip, user_agent, auth_method, client_type, client_version,
-             status, duration_ms, error_code, prev_hash, entry_hash,
-             hash_version, created_at
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
-         RETURNING id, source, source_id, level, message, context, actor,
-                   request_id, actor_ip, user_agent, auth_method, client_type,
-                   client_version, status, duration_ms, error_code, prev_hash,
-                   entry_hash, hash_version, created_at",
-    )
-    .bind(&entry.source)
-    .bind(&entry.source_id)
-    .bind(&entry.level)
-    .bind(&entry.message)
-    .bind(&entry.context)
-    .bind(&entry.actor)
-    .bind(&entry.request_id)
-    .bind(&entry.actor_ip)
-    .bind(&entry.user_agent)
-    .bind(&entry.auth_method)
-    .bind(&entry.client_type)
-    .bind(&entry.client_version)
-    .bind(&entry.status)
-    .bind(
-        entry
-            .duration_ms
-            .map(i64::try_from)
-            .transpose()
-            .map_err(|_| StoreError::Corrupt("duration overflow"))?,
-    )
-    .bind(&entry.error_code)
-    .bind(&prev)
-    .bind(&entry_hash)
-    .bind(2i32)
-    .bind(now_i64(entry.created_at)?)
-    .fetch_one(&mut **tx)
-    .await?;
-    decode_journal_entry(&row)
 }
 
 async fn finish_job_failed(

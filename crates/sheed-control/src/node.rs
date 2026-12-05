@@ -11,8 +11,9 @@ use sheed_billing::{NodeEstimate, SoftSnapshot, ThrottlePolicy};
 
 use crate::protocol::{
     Assign, Drain, ErrorCode, ErrorMessage, Heartbeat, HeartbeatAck, Hello, InboundSet,
-    MAX_FRAME_BYTES, MAX_STRING_BYTES, Message, NodeId, NodeLogEntry, NodePolicy, PROTOCOL_VERSION,
-    Report, ReportEntry, Resync, SessionEpoch, Snapshot, SubscriptionId, Unassign, Welcome,
+    MAX_FRAME_BYTES, MAX_STRING_BYTES, Message, NodeId, NodeIngestBatch, NodeLogAck, NodeLogEntry,
+    NodePolicy, PROTOCOL_VERSION, Report, ReportEntry, Resync, SessionEpoch, Snapshot,
+    SubscriptionId, Unassign, Welcome,
 };
 
 pub const MIN_REPORT_INTERVAL_MS: u32 = 100;
@@ -92,11 +93,25 @@ impl ThrottleSink for NoopSink {
 
 /// Source of structured node diagnostics to forward to the master.
 pub trait LogSink {
-    /// Drain buffered entries. The runtime sends them as one `NodeLog` message.
-    fn drain(&mut self) -> Vec<NodeLogEntry>;
+    /// Drain buffered entries for the legacy, unacknowledged `NodeLog` path.
+    fn drain(&mut self) -> Vec<NodeLogEntry> {
+        Vec::new()
+    }
+
+    /// Reset any in-flight batch before a new control session.
+    fn begin_session(&mut self) {}
 
     /// Record one entry. The default implementation drops it.
     fn record(&mut self, _entry: NodeLogEntry) {}
+
+    /// Return one sequenced batch when the panel supports acknowledged ingest.
+    /// At most one batch should be in flight at a time.
+    fn next_ingest_batch(&mut self, _max_entries: usize) -> Option<NodeIngestBatch> {
+        None
+    }
+
+    /// Apply a panel acknowledgement/backpressure signal.
+    fn log_ack(&mut self, _ack: &NodeLogAck) {}
 }
 
 #[derive(Debug, Default)]
@@ -211,6 +226,7 @@ pub struct NodeSession {
     next_state_ms: u64,
     next_metrics_upload_ms: u64,
     metrics_seq: u64,
+    ingest_ready: bool,
 }
 
 impl NodeSession {
@@ -236,6 +252,7 @@ impl NodeSession {
             next_state_ms: 0,
             next_metrics_upload_ms: 0,
             metrics_seq: 0,
+            ingest_ready: false,
         })
     }
 
@@ -249,6 +266,7 @@ impl NodeSession {
         self.epoch = epoch;
         self.registered = false;
         self.sync_pending = false;
+        self.ingest_ready = false;
         for runtime in self.subscriptions.values_mut() {
             runtime.estimate.begin_session();
         }
@@ -276,6 +294,10 @@ impl NodeSession {
 
     pub fn epoch(&self) -> SessionEpoch {
         self.epoch
+    }
+
+    pub fn ingest_ready(&self) -> bool {
+        self.ingest_ready
     }
 
     pub fn registered(&self) -> bool {
@@ -341,6 +363,19 @@ impl NodeSession {
         match message {
             Message::Welcome(welcome) => {
                 self.on_welcome(welcome, now_ms)?;
+                Ok(Vec::new())
+            }
+            Message::IngestReady => {
+                self.ingest_ready = true;
+                Ok(Vec::new())
+            }
+            Message::NodeLogAck(ack) => {
+                if ack.node_id != self.config.node_id {
+                    return Err(NodeError::NodeId {
+                        expected: self.config.node_id,
+                        got: ack.node_id,
+                    });
+                }
                 Ok(Vec::new())
             }
             Message::Assign(assign) => {
@@ -816,6 +851,9 @@ fn kind(message: &Message) -> &'static str {
         Message::MetricsBatch(_) => "MetricsBatch",
         Message::MetricsAck(_) => "MetricsAck",
         Message::NodeState(_) => "NodeState",
+        Message::IngestReady => "IngestReady",
+        Message::NodeIngest(_) => "NodeIngest",
+        Message::NodeLogAck(_) => "NodeLogAck",
     }
 }
 

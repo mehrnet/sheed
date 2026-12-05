@@ -1,0 +1,137 @@
+//! Durable staging for node diagnostics.
+
+use super::*;
+
+/// Maximum pending queue rows before the panel asks nodes to slow down.
+pub fn node_ingest_max_rows() -> i64 {
+    std::env::var("SHEED_NODE_INGEST_MAX_ROWS")
+        .ok()
+        .and_then(|value| value.parse::<i64>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(50_000)
+}
+
+#[derive(Debug, Clone)]
+pub struct NodeIngestInput {
+    pub node_id: String,
+    pub boot_id: String,
+    pub first_seq: u64,
+    pub last_seq: u64,
+    pub kind: String,
+    pub payload: Vec<u8>,
+    pub records: usize,
+    pub received_at: u64,
+}
+
+impl PgStore {
+    /// Persist one ingest batch. Returns whether it was newly inserted; a retry
+    /// for the same `(node_id, boot_id, first_seq)` is acknowledged without a
+    /// duplicate row.
+    pub async fn enqueue_node_ingest(
+        &self,
+        input: NodeIngestInput,
+        max_rows: i64,
+    ) -> Result<bool, StoreError> {
+        let pending: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM node_ingest WHERE processed_at IS NULL")
+                .fetch_one(&self.pool)
+                .await?;
+        if pending >= max_rows {
+            return Err(StoreError::Backpressure("node ingest queue is full".into()));
+        }
+        let result = sqlx::query(
+            "INSERT INTO node_ingest
+                (node_id, boot_id, first_seq, last_seq, kind, payload, records, received_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+             ON CONFLICT (node_id, boot_id, first_seq) WHERE boot_id <> '' DO NOTHING",
+        )
+        .bind(&input.node_id)
+        .bind(&input.boot_id)
+        .bind(id_i64(input.first_seq)?)
+        .bind(id_i64(input.last_seq)?)
+        .bind(&input.kind)
+        .bind(&input.payload)
+        .bind(i64::try_from(input.records).unwrap_or(i64::MAX))
+        .bind(now_i64(input.received_at)?)
+        .execute(&self.pool)
+        .await
+        .map_err(map_conflict("node ingest batch already exists"))?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    pub async fn node_ingest_backlog(&self) -> Result<i64, StoreError> {
+        Ok(
+            sqlx::query_scalar("SELECT count(*) FROM node_ingest WHERE processed_at IS NULL")
+                .fetch_one(&self.pool)
+                .await?,
+        )
+    }
+
+    /// Drain a bounded number of queued batches into the journal. Runs under
+    /// `FOR UPDATE SKIP LOCKED` so multiple processors can overlap.
+    pub async fn process_node_ingest(
+        &self,
+        max_batches: i64,
+        now: u64,
+    ) -> Result<usize, StoreError> {
+        let max_batches = max_batches.clamp(1, 256);
+        let mut tx = self.pool.begin().await?;
+        let rows = sqlx::query(
+            "SELECT id, kind, payload, records
+             FROM node_ingest
+             WHERE processed_at IS NULL
+             ORDER BY id
+             LIMIT $1
+             FOR UPDATE SKIP LOCKED",
+        )
+        .bind(max_batches)
+        .fetch_all(&mut *tx)
+        .await?;
+        if rows.is_empty() {
+            tx.commit().await?;
+            return Ok(0);
+        }
+
+        let mut ids = Vec::with_capacity(rows.len());
+        let mut entries = Vec::new();
+        for row in &rows {
+            ids.push(row.try_get::<i64, _>("id")?);
+            let kind: String = row.try_get("kind")?;
+            let payload: Vec<u8> = row.try_get("payload")?;
+            if kind != "log" {
+                let mut entry =
+                    JournalAppend::new("node", "warn", "Unsupported node ingest payload", now);
+                entry.status = Some("error".into());
+                entry.context = Some(serde_json::json!({ "kind": kind }));
+                entries.push(entry);
+                continue;
+            }
+            match serde_json::from_slice::<Vec<JournalAppend>>(&payload) {
+                Ok(mut batch) => entries.append(&mut batch),
+                Err(error) => {
+                    let mut entry =
+                        JournalAppend::new("node", "error", "Invalid node ingest payload", now);
+                    entry.status = Some("error".into());
+                    entry.error_code = Some("ingest_decode".into());
+                    entry.context = Some(serde_json::json!({
+                        "error": error.to_string(),
+                        "bytes": payload.len(),
+                    }));
+                    entries.push(entry);
+                }
+            }
+        }
+
+        crate::journal::insert_batch(&mut tx, &entries).await?;
+        sqlx::query(
+            "UPDATE node_ingest SET processed_at = $2
+             WHERE id = ANY($1)",
+        )
+        .bind(&ids)
+        .bind(now_i64(now)?)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(rows.len())
+    }
+}

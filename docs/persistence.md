@@ -317,9 +317,17 @@ completed`/`Action failed`, and previews write `Action previewed`; secret
 fields and token-shaped result keys are redacted. Job rows carry the requester
 as `actor` and the originating `request_id`. The control ticker writes
 `source = 'schedule'` rows for due subscription events; `system.backup` writes
-`source = 'backup'`; node diagnostics arrive as `NodeLog` frames and are written
-with `source = 'node'`; security/auth events use `source = 'security'`; and the
+`source = 'backup'`; node diagnostics are staged first and later written with
+`source = 'node'`; security/auth events use `source = 'security'`; and the
 alert evaluator uses `source = 'alert'`.
+
+Nodes advertise `+ingest1` in their software version. New panels answer with
+`IngestReady`; the node then sends sequenced `NodeIngest` batches from its
+segmented spool. The panel commits a batch to `node_ingest` before returning
+`NodeLogAck`, and a background processor drains that queue into the journal at
+a bounded rate. If the queue is full the ack is negative and the node retries
+after the requested delay. Old nodes keep using the legacy unacknowledged
+`NodeLog` path, which is also staged before processing.
 
 Assignment and sync jobs write `control_requests` rows in the same transaction
 as the assignment change. Direct assignment actions do the same through the

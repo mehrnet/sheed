@@ -9,9 +9,8 @@ use std::pin::Pin;
 use std::task::Poll;
 
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use tokio::io::ReadBuf;
 use tokio::sync::mpsc;
 
@@ -20,9 +19,8 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::json;
 use sheed_control::node::NodeToken;
 use sheed_control::{
-    InboundSet, LogSink, Meter, NodeConfig, NodeError, NodeLogEntry, NodeMetrics, NodePolicy,
-    NodeSession, ThrottleSink, run_node_connection_with_logs, run_node_forever_with_logs,
-    unix_time_ms,
+    InboundSet, Meter, NodeConfig, NodeError, NodeMetrics, NodePolicy, NodeSession, ThrottleSink,
+    run_node_connection_with_logs, run_node_forever_with_logs, unix_time_ms,
 };
 use sheed_transport::{TlsAcceptor, client_config, connect_tls, server_config_no_client};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -35,6 +33,7 @@ use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, 
 
 use crate::config::{DataPlaneKind, NodeInstance, control_address};
 use crate::executor::NodeExecutor;
+use crate::log_spool::LogSpool;
 use crate::meter::{CompositeMeter, KernelMeter};
 use crate::state::{NodeStateTracker, detect};
 
@@ -62,7 +61,11 @@ pub async fn run(instance: NodeInstance) -> Result<()> {
     config.auth_token = NodeToken::new(token);
     config.report_interval_ms = node.report_interval_ms;
     config.heartbeat_interval_ms = node.heartbeat_interval_ms;
-    config.software_version = format!("sheed-node/{}", env!("CARGO_PKG_VERSION"));
+    config.software_version = format!(
+        "sheed-node/{}{}",
+        env!("CARGO_PKG_VERSION"),
+        sheed_control::LOG_INGEST_FEATURE
+    );
     let mut session = NodeSession::new(config, 0)?;
 
     let log_path = instance.root.join("logs").join("node.jsonl");
@@ -70,7 +73,7 @@ pub async fn run(instance: NodeInstance) -> Result<()> {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("creating {}", parent.display()))?;
     }
-    let mut logs = LogBuffer::new(log_path);
+    let mut logs = LogSpool::new(log_path, node_id);
     let executor = NodeExecutor::new(&instance, node_id)?;
     // Usage comes from the same nftables counters that drive live metrics.
     let kernel = executor
@@ -184,7 +187,7 @@ async fn run_reverse_listener<M: Meter + Send + 'static>(
     session: &mut NodeSession,
     meter: &mut M,
     sink: &mut LoggingSink,
-    logs: &mut LogBuffer,
+    logs: &mut LogSpool,
 ) -> Result<()> {
     let cert = read(&instance.cert_path(), "node certificate")?;
     let key = read(&instance.key_path(), "node private key")?;
@@ -471,164 +474,15 @@ where
     }
 }
 
-#[derive(Clone)]
-struct LogBuffer {
-    inner: Arc<Mutex<LogBufferInner>>,
-}
-
-struct LogBufferInner {
-    log_path: PathBuf,
-    pending_path: PathBuf,
-    entries: Vec<NodeLogEntry>,
-    log_bytes: u64,
-    pending_bytes: u64,
-    max_log_bytes: u64,
-    max_pending_bytes: u64,
-    warned_full: bool,
-}
-
-impl LogBuffer {
-    fn new(path: PathBuf) -> Self {
-        let pending_path = path.with_file_name("node-pending.jsonl");
-        let log_bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-        let pending_bytes = std::fs::metadata(&pending_path)
-            .map(|m| m.len())
-            .unwrap_or(0);
-        let max_log_bytes = env_bytes("SHEED_NODE_LOG_MAX_BYTES", 10 * 1024 * 1024);
-        let max_pending_bytes = env_bytes("SHEED_NODE_LOG_PENDING_MAX_BYTES", 50 * 1024 * 1024);
-        Self {
-            inner: Arc::new(Mutex::new(LogBufferInner {
-                log_path: path,
-                pending_path,
-                entries: Vec::new(),
-                log_bytes,
-                pending_bytes,
-                max_log_bytes,
-                max_pending_bytes,
-                warned_full: false,
-            })),
-        }
-    }
-
-    fn log(&mut self, level: &str, message: impl Into<String>, context: serde_json::Value) {
-        self.record(NodeLogEntry {
-            level: level.to_owned(),
-            message: message.into(),
-            context: Some(context.to_string()),
-        });
-    }
-}
-
-impl LogSink for LogBuffer {
-    fn drain(&mut self) -> Vec<NodeLogEntry> {
-        let mut inner = self.inner.lock().expect("node log buffer poisoned");
-        let mut entries = std::mem::take(&mut inner.entries);
-        if let Ok(file) = std::fs::File::open(&inner.pending_path) {
-            for line in BufReader::new(file).lines().map_while(Result::ok) {
-                if let Ok(entry) = serde_json::from_str::<NodeLogEntry>(&line) {
-                    entries.push(entry);
-                }
-            }
-        }
-        let _ = std::fs::File::create(&inner.pending_path);
-        inner.pending_bytes = 0;
-        inner.warned_full = false;
-        entries
-    }
-
-    fn record(&mut self, entry: NodeLogEntry) {
-        let context = entry
-            .context
-            .as_ref()
-            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok());
-        let record = json!({
-            "at": unix_time_ms(),
-            "level": &entry.level,
-            "message": &entry.message,
-            "context": context,
-        });
-        let mut inner = self.inner.lock().expect("node log buffer poisoned");
-        let line = format!("{record}\n");
-        if inner.log_bytes + line.len() as u64 > inner.max_log_bytes {
-            rotate_log(&inner.log_path);
-            inner.log_bytes = 0;
-        }
-        if let Ok(mut file) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&inner.log_path)
-            && file.write_all(line.as_bytes()).is_ok()
-        {
-            inner.log_bytes += line.len() as u64;
-        }
-
-        let pending_line = serde_json::to_string(&entry)
-            .map(|line| format!("{line}\n"))
-            .ok();
-        let stored = pending_line.as_ref().is_some_and(|line| {
-            if inner.pending_bytes + line.len() as u64 > inner.max_pending_bytes {
-                if !inner.warned_full {
-                    eprintln!("node log pending queue is full; dropping oldest entries");
-                    inner.warned_full = true;
-                }
-                return false;
-            }
-            match std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&inner.pending_path)
-            {
-                Ok(mut file) => {
-                    if file.write_all(line.as_bytes()).is_ok() {
-                        inner.pending_bytes += line.len() as u64;
-                        true
-                    } else {
-                        false
-                    }
-                }
-                Err(_) => false,
-            }
-        });
-        if !stored {
-            inner.entries.push(entry);
-            if inner.entries.len() > 128 {
-                inner.entries.remove(0);
-            }
-        }
-    }
-}
-
-fn env_bytes(name: &str, default: u64) -> u64 {
-    std::env::var(name)
-        .ok()
-        .and_then(|value| value.parse::<u64>().ok())
-        .filter(|value| *value > 0)
-        .unwrap_or(default)
-}
-
-fn rotate_log(path: &std::path::Path) {
-    let base = path.to_path_buf();
-    let _ = std::fs::remove_file(suffixed(&base, ".3"));
-    let _ = std::fs::rename(suffixed(&base, ".2"), suffixed(&base, ".3"));
-    let _ = std::fs::rename(suffixed(&base, ".1"), suffixed(&base, ".2"));
-    let _ = std::fs::rename(&base, suffixed(&base, ".1"));
-}
-
-fn suffixed(path: &std::path::Path, suffix: &str) -> PathBuf {
-    let mut value = path.as_os_str().to_os_string();
-    value.push(suffix);
-    PathBuf::from(value)
-}
-
 struct LoggingSink {
     last: BTreeMap<u64, (u64, bool)>,
-    logs: LogBuffer,
+    logs: LogSpool,
     executor: Option<NodeExecutor>,
     state: NodeStateTracker,
 }
 
 impl LoggingSink {
-    fn new(logs: LogBuffer, executor: Option<NodeExecutor>, state: NodeStateTracker) -> Self {
+    fn new(logs: LogSpool, executor: Option<NodeExecutor>, state: NodeStateTracker) -> Self {
         Self {
             last: BTreeMap::new(),
             logs,
