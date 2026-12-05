@@ -320,9 +320,15 @@ Principles:
   replica; profile requests redirected; add/revoke deltas applied; offline
   lease returned 503 after expiry and serving resumed on panel return.
 
+## Production rollout
+
+- [x] Deploy the Phase 2-4 panel/node to production with a pre-deploy backup.
+- [x] Verify panel readiness, node policy, migration 45, session state, durable
+  log/metric ingest, and a post-deploy backup manifest on
+  `85.117.240.217`.
+
 ## Immediate next slices
 
-1. Phase 1 ingest protocol + node spool + panel queue.
-2. Phase 2 offline node state/metrics/last-good fixes.
-3. Phase 3 snapshot/backup manifests.
-4. Phase 4 replica role and sync.
+1. Migrate the existing ~14k users once a source DB dump or API is available.
+2. Run the larger 100-node × 10k-log synthetic flood outside CI.
+3. Optionally enable the subscription replica role on production edge nodes.
