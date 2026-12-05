@@ -13,7 +13,9 @@ use tokio::sync::mpsc;
 use tokio::time::MissedTickBehavior;
 
 use crate::frame::{read_message, write_message};
-use crate::node::{LogSink, Meter, NodeError, NodeSession, NoopLogSink, ThrottleSink};
+use crate::node::{
+    LogSink, Meter, NodeError, NodeSession, NoopLogSink, SessionStateSink, ThrottleSink,
+};
 use crate::protocol::{
     MAX_LOG_ENTRIES_PER_MESSAGE, Message, NodeLogBatch, NodeLogEntry, ProtocolError,
 };
@@ -65,6 +67,27 @@ where
     T: ThrottleSink + Send + 'static,
     L: LogSink + Send + 'static,
 {
+    let mut state = ();
+    run_node_connection_with_state(stream, session, meter, sink, logs, &mut state).await
+}
+
+/// Run one node control connection, forwarding diagnostics and persisting the
+/// local quota/lease view after every state change.
+pub async fn run_node_connection_with_state<S, M, T, L, P>(
+    stream: S,
+    session: &mut NodeSession,
+    meter: &mut M,
+    sink: &mut T,
+    logs: &mut L,
+    state: &mut P,
+) -> Result<(), NodeError>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    M: Meter + Send + 'static,
+    T: ThrottleSink + Send + 'static,
+    L: LogSink + Send + 'static,
+    P: SessionStateSink,
+{
     let (mut reader, mut writer) = tokio::io::split(stream);
     let max_frame_bytes = session.max_frame_bytes();
     logs.begin_session();
@@ -110,15 +133,26 @@ where
                         let now_ms = unix_time_ms();
                         match session.on_message(message, now_ms, meter, sink) {
                             Ok(out) => {
+                                // Persist report sequences/in-flight bytes before
+                                // they can reach the panel, so a crash cannot make
+                                // the node charge the same bytes twice.
+                                if out.iter().any(|message| matches!(message, Message::Report(_))) {
+                                    state.save_now(&session.export_state(now_ms));
+                                }
                                 for message in out {
                                     write_message(&mut writer, &message, max_frame_bytes).await?;
                                 }
+                                state.save(&session.export_state(now_ms));
                             }
                             Err(NodeError::Drain(drain)) => {
                                 let out = session.flush_report(now_ms, meter, sink);
+                                if out.iter().any(|message| matches!(message, Message::Report(_))) {
+                                    state.save_now(&session.export_state(now_ms));
+                                }
                                 for message in out {
                                     write_message(&mut writer, &message, max_frame_bytes).await?;
                                 }
+                                state.save(&session.export_state(now_ms));
                                 flush_logs(
                                     &mut writer,
                                     logs,
@@ -128,7 +162,10 @@ where
                                 .await?;
                                 return Err(NodeError::Drain(drain));
                             }
-                            Err(error) => return Err(error),
+                            Err(error) => {
+                                state.save(&session.export_state(now_ms));
+                                return Err(error);
+                            }
                         }
                     }
                     Some(Err(error)) => return Err(NodeError::Protocol(error)),
@@ -137,9 +174,13 @@ where
                 _ = ticker.tick() => {
                     let now_ms = unix_time_ms();
                     let out = session.on_tick(now_ms, meter, sink);
+                    if out.iter().any(|message| matches!(message, Message::Report(_))) {
+                        state.save_now(&session.export_state(now_ms));
+                    }
                     for message in out {
                         write_message(&mut writer, &message, max_frame_bytes).await?;
                     }
+                    state.save(&session.export_state(now_ms));
                 }
             }
             flush_logs(&mut writer, logs, max_frame_bytes, session.ingest_ready()).await?;
@@ -179,6 +220,15 @@ fn control_log_entry(message: &Message) -> Option<NodeLogEntry> {
                 "version": snapshot.version,
                 "remaining_bytes": snapshot.remaining_bytes,
                 "enabled": snapshot.enabled,
+            }),
+        ),
+        Message::Lease(lease) => (
+            "debug",
+            "offline lease received",
+            serde_json::json!({
+                "subscription_id": lease.subscription_id,
+                "version": lease.version,
+                "active_until": lease.active_until,
             }),
         ),
         _ => return None,
@@ -242,7 +292,7 @@ where
 
 /// Reconnect supervisor that also forwards structured node diagnostics.
 pub async fn run_node_forever_with_logs<C, F, S, M, T, L>(
-    mut connect: C,
+    connect: C,
     session: &mut NodeSession,
     meter: &mut M,
     sink: &mut T,
@@ -256,17 +306,43 @@ where
     T: ThrottleSink + Send + 'static,
     L: LogSink + Send + 'static,
 {
+    let mut state = ();
+    run_node_forever_with_state(connect, session, meter, sink, logs, &mut state).await
+}
+
+/// Reconnect supervisor that keeps sampling locally and persists the session
+/// while the panel is unreachable.
+pub async fn run_node_forever_with_state<C, F, S, M, T, L, P>(
+    mut connect: C,
+    session: &mut NodeSession,
+    meter: &mut M,
+    sink: &mut T,
+    logs: &mut L,
+    state: &mut P,
+) -> Result<(), NodeError>
+where
+    C: FnMut() -> F,
+    F: Future<Output = Result<S, NodeError>>,
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    M: Meter + Send + 'static,
+    T: ThrottleSink + Send + 'static,
+    L: LogSink + Send + 'static,
+    P: SessionStateSink,
+{
     let mut backoff_ms = 1_000u64;
     loop {
         let epoch = session.epoch().wrapping_add(1);
         session.begin_session(epoch, unix_time_ms());
+        state.save(&session.export_state(unix_time_ms()));
 
         match connect().await {
             Ok(stream) => {
-                match run_node_connection_with_logs(stream, session, meter, sink, logs).await {
+                match run_node_connection_with_state(stream, session, meter, sink, logs, state)
+                    .await
+                {
                     Ok(()) | Err(NodeError::Remote(_)) => {
                         backoff_ms = 1_000;
-                        tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                        sleep_with_ticks(backoff_ms, session, meter, sink, state).await;
                     }
                     Err(NodeError::Drain(drain)) => {
                         let jitter_ms = if drain.jitter_ms == 0 {
@@ -275,19 +351,46 @@ where
                             unix_time_ms() % u64::from(drain.jitter_ms)
                         };
                         backoff_ms = 1_000;
-                        tokio::time::sleep(Duration::from_millis(jitter_ms)).await;
+                        sleep_with_ticks(jitter_ms, session, meter, sink, state).await;
                     }
                     Err(_) => {
-                        tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                        sleep_with_ticks(backoff_ms, session, meter, sink, state).await;
                         backoff_ms = (backoff_ms * 2).min(30_000);
                     }
                 }
             }
             Err(_) => {
-                tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                sleep_with_ticks(backoff_ms, session, meter, sink, state).await;
                 backoff_ms = (backoff_ms * 2).min(30_000);
             }
         }
+    }
+}
+
+/// Sleep in tick-sized slices so quota estimates, throttles, and durable
+/// minute metrics keep advancing while disconnected.
+async fn sleep_with_ticks<M, T, P>(
+    duration_ms: u64,
+    session: &mut NodeSession,
+    meter: &mut M,
+    sink: &mut T,
+    state: &mut P,
+) where
+    M: Meter,
+    T: ThrottleSink,
+    P: SessionStateSink,
+{
+    let deadline = unix_time_ms().saturating_add(duration_ms);
+    let step = u64::from(session.tick_interval_ms()).max(50);
+    loop {
+        let now = unix_time_ms();
+        if now >= deadline {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis((deadline - now).min(step))).await;
+        let now = unix_time_ms();
+        let _ = session.on_tick(now, meter, sink);
+        state.save(&session.export_state(now));
     }
 }
 
@@ -306,6 +409,7 @@ mod tests {
         Assign, Heartbeat, Message, NodeIngestBatch, NodeLogAck, NodeLogEntry, PROTOCOL_VERSION,
         Snapshot, Welcome,
     };
+    use crate::session_state::NodeSessionState;
 
     #[derive(Clone)]
     struct AtomicMeter(Arc<AtomicU64>);
@@ -322,6 +426,27 @@ mod tests {
     impl ThrottleSink for RecordingSink {
         fn apply(&mut self, _subscription_id: u64, rate_bps: u64, enabled: bool) {
             *self.0.lock().unwrap() = (rate_bps, enabled);
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct CountingSink(Arc<AtomicU64>);
+
+    impl ThrottleSink for CountingSink {
+        fn apply(&mut self, _subscription_id: u64, _rate_bps: u64, _enabled: bool) {}
+
+        fn metrics(&mut self, _now_ms: u64) -> Option<crate::protocol::NodeMetrics> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            None
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct CountingState(Arc<AtomicU64>);
+
+    impl SessionStateSink for CountingState {
+        fn save(&mut self, _state: &NodeSessionState) {
+            self.0.fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -620,5 +745,41 @@ mod tests {
         let now = unix_time_ms();
         assert!(now > 1_577_836_800_000);
         assert!(now < 4_102_444_800_000);
+    }
+
+    #[tokio::test]
+    async fn reconnect_backoff_samples_metrics_and_saves_state() {
+        let mut session = NodeSession::new(config(), 7).unwrap();
+        let mut meter = AtomicMeter(Arc::new(AtomicU64::new(0)));
+        let sink = CountingSink::default();
+        let state = CountingState::default();
+        let mut logs = NoopLogSink;
+        let mut sink = sink.clone();
+        let mut state = state.clone();
+        let result = timeout(
+            Duration::from_millis(120),
+            run_node_forever_with_state(
+                || async {
+                    Err::<tokio::io::DuplexStream, NodeError>(NodeError::Transport(
+                        "offline".into(),
+                    ))
+                },
+                &mut session,
+                &mut meter,
+                &mut sink,
+                &mut logs,
+                &mut state,
+            ),
+        )
+        .await;
+        assert!(result.is_err(), "the connector never succeeds");
+        assert!(
+            sink.0.load(Ordering::Relaxed) >= 1,
+            "metrics must be sampled during reconnect backoff"
+        );
+        assert!(
+            state.0.load(Ordering::Relaxed) >= 1,
+            "session state must be persisted during backoff"
+        );
     }
 }

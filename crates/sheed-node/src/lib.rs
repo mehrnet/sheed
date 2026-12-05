@@ -21,6 +21,7 @@ pub mod openvpn_management;
 pub mod process;
 pub mod proxy;
 pub mod runtime;
+pub mod session_store;
 pub mod shadowsocks_stats;
 pub mod shaper;
 pub mod state;

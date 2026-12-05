@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::io::ReadBuf;
 use tokio::sync::mpsc;
+use tokio::time::MissedTickBehavior;
 
 use anyhow::{Context, Result};
 use futures_util::{SinkExt, StreamExt};
@@ -20,7 +21,7 @@ use serde_json::json;
 use sheed_control::node::NodeToken;
 use sheed_control::{
     InboundSet, Meter, NodeConfig, NodeError, NodeMetrics, NodePolicy, NodeSession, ThrottleSink,
-    run_node_connection_with_logs, run_node_forever_with_logs, unix_time_ms,
+    run_node_connection_with_state, run_node_forever_with_state, unix_time_ms,
 };
 use sheed_transport::{TlsAcceptor, client_config, connect_tls, server_config_no_client};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -35,6 +36,7 @@ use crate::config::{DataPlaneKind, NodeInstance, control_address};
 use crate::executor::NodeExecutor;
 use crate::log_spool::LogSpool;
 use crate::meter::{CompositeMeter, KernelMeter};
+use crate::session_store::SessionStore;
 use crate::state::{NodeStateTracker, detect};
 
 pub async fn run(instance: NodeInstance) -> Result<()> {
@@ -62,9 +64,10 @@ pub async fn run(instance: NodeInstance) -> Result<()> {
     config.report_interval_ms = node.report_interval_ms;
     config.heartbeat_interval_ms = node.heartbeat_interval_ms;
     config.software_version = format!(
-        "sheed-node/{}{}",
+        "sheed-node/{}{}{}",
         env!("CARGO_PKG_VERSION"),
-        sheed_control::LOG_INGEST_FEATURE
+        sheed_control::LOG_INGEST_FEATURE,
+        sheed_control::LEASE_FEATURE
     );
     let mut session = NodeSession::new(config, 0)?;
 
@@ -74,6 +77,7 @@ pub async fn run(instance: NodeInstance) -> Result<()> {
             .with_context(|| format!("creating {}", parent.display()))?;
     }
     let mut logs = LogSpool::new(log_path, node_id);
+    let mut session_store = SessionStore::open(instance.session_state_path());
     let executor = NodeExecutor::new(&instance, node_id)?;
     // Usage comes from the same nftables counters that drive live metrics.
     let kernel = executor
@@ -123,6 +127,26 @@ pub async fn run(instance: NodeInstance) -> Result<()> {
     }
     let state = NodeStateTracker::new(node_id, detect(&instance));
     let mut sink = LoggingSink::new(logs.clone(), executor, state);
+    if let Some(saved) = session_store.loaded().cloned() {
+        match session.restore_state(saved) {
+            Ok(()) => {
+                session.reapply_restored(&mut sink, unix_time_ms());
+                logs.log(
+                    "info",
+                    format!(
+                        "restored {} offline subscription state(s)",
+                        session.assignment_count()
+                    ),
+                    json!({ "assignments": session.assignment_count() }),
+                );
+            }
+            Err(error) => logs.log(
+                "warn",
+                format!("ignoring persisted session state: {error}"),
+                json!({ "node_id": node_id.to_string() }),
+            ),
+        }
+    }
     logs.log(
         "info",
         format!("node runtime starting for {}", node.name),
@@ -143,15 +167,18 @@ pub async fn run(instance: NodeInstance) -> Result<()> {
             ),
             json!({ "node_id": node_id.to_string(), "listen": instance.config.panel.listen }),
         );
-        return run_reverse_listener(
+        let result = run_reverse_listener(
             instance,
             node_id,
             &mut session,
             &mut meter,
             &mut sink,
             &mut logs,
+            &mut session_store,
         )
         .await;
+        session_store.save_now(&session.export_state(unix_time_ms()));
+        return result;
     }
 
     eprintln!(
@@ -169,16 +196,23 @@ pub async fn run(instance: NodeInstance) -> Result<()> {
         }
     };
 
-    tokio::select! {
-        result = run_node_forever_with_logs(connect, &mut session, &mut meter, &mut sink, &mut logs) => {
-            result.context("node control loop")?;
-        }
+    let result = tokio::select! {
+        result = run_node_forever_with_state(
+            connect,
+            &mut session,
+            &mut meter,
+            &mut sink,
+            &mut logs,
+            &mut session_store,
+        ) => result.context("node control loop"),
         _ = shutdown_signal() => {
             logs.log("info", "node runtime shutting down", json!({}));
             eprintln!("sheed-node shutting down");
+            Ok(())
         }
-    }
-    Ok(())
+    };
+    session_store.save_now(&session.export_state(unix_time_ms()));
+    result
 }
 
 async fn run_reverse_listener<M: Meter + Send + 'static>(
@@ -188,6 +222,7 @@ async fn run_reverse_listener<M: Meter + Send + 'static>(
     meter: &mut M,
     sink: &mut LoggingSink,
     logs: &mut LogSpool,
+    session_store: &mut SessionStore,
 ) -> Result<()> {
     let cert = read(&instance.cert_path(), "node certificate")?;
     let key = read(&instance.key_path(), "node private key")?;
@@ -203,6 +238,9 @@ async fn run_reverse_listener<M: Meter + Send + 'static>(
     let handshake_limit = Arc::new(tokio::sync::Semaphore::new(16));
     let mut shutdown = std::pin::pin!(shutdown_signal());
     let mut pending: Option<(std::net::SocketAddr, ChannelStream)> = None;
+    let tick_interval = Duration::from_millis(u64::from(session.tick_interval_ms()));
+    let mut ticker = tokio::time::interval(tick_interval);
+    ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
 
     loop {
         // Wait for a session that finished its handshake, accepting and
@@ -232,6 +270,11 @@ async fn run_reverse_listener<M: Meter + Send + 'static>(
                     Some(value) => pending = Some(value),
                     None => break,
                 },
+                _ = ticker.tick() => {
+                    let now = unix_time_ms();
+                    let _ = session.on_tick(now, meter, sink);
+                    session_store.save(&session.export_state(now));
+                }
                 _ = &mut shutdown => break,
             }
         }
@@ -248,7 +291,8 @@ async fn run_reverse_listener<M: Meter + Send + 'static>(
         session.begin_session(epoch, unix_time_ms());
         let mut replaced = None;
         let result = {
-            let running = run_node_connection_with_logs(stream, session, meter, sink, logs);
+            let running =
+                run_node_connection_with_state(stream, session, meter, sink, logs, session_store);
             tokio::pin!(running);
             tokio::select! {
                 result = &mut running => result,
@@ -277,6 +321,7 @@ async fn run_reverse_listener<M: Meter + Send + 'static>(
                 json!({ "node_id": node_id.to_string() }),
             );
         }
+        session_store.save(&session.export_state(unix_time_ms()));
         pending = replaced;
     }
     Ok(())

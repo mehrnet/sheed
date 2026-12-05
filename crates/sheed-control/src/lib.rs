@@ -9,21 +9,22 @@ pub mod master;
 pub mod node;
 pub mod protocol;
 pub mod runtime;
+pub mod session_state;
 pub mod ws;
 
 pub use frame::{read_frame, read_message, write_frame, write_message};
 pub use master::{MasterConfig, MasterError, MasterHub, Registry, ReportOutcome};
 pub use node::{
     LogSink, Meter, NodeConfig, NodeError, NodeSession, NoopLogSink, NoopMeter, NoopSink,
-    ThrottleSink,
+    SessionStateSink, ThrottleSink,
 };
 pub use protocol::{
     Assign, ConnectionId, CoreCapability, CoreMetrics, Drain, DrainReason, ErrorCode, ErrorMessage,
-    Heartbeat, HeartbeatAck, Hello, InboundSet, InboundSpec, InboundUser, LOG_INGEST_FEATURE,
-    ListenerGroup, MAX_CORE_CAPABILITIES, MAX_FRAME_BYTES, MAX_INBOUND_CREDENTIALS_BYTES,
-    MAX_INBOUND_SETTINGS_BYTES, MAX_INBOUNDS_PER_SET, MAX_INGEST_RETRY_MS,
-    MAX_LOG_ENTRIES_PER_MESSAGE, MAX_LOG_MESSAGE_BYTES, MAX_METRICS_BATCH, MAX_NODE_FEATURES,
-    MAX_OUTBOUND_SETTINGS_BYTES, MAX_OUTBOUNDS_PER_SET, MAX_REPORTS_PER_MESSAGE,
+    Heartbeat, HeartbeatAck, Hello, InboundSet, InboundSpec, InboundUser, LEASE_FEATURE,
+    LOG_INGEST_FEATURE, Lease, ListenerGroup, MAX_CORE_CAPABILITIES, MAX_FRAME_BYTES,
+    MAX_INBOUND_CREDENTIALS_BYTES, MAX_INBOUND_SETTINGS_BYTES, MAX_INBOUNDS_PER_SET,
+    MAX_INGEST_RETRY_MS, MAX_LOG_ENTRIES_PER_MESSAGE, MAX_LOG_MESSAGE_BYTES, MAX_METRICS_BATCH,
+    MAX_NODE_FEATURES, MAX_OUTBOUND_SETTINGS_BYTES, MAX_OUTBOUNDS_PER_SET, MAX_REPORTS_PER_MESSAGE,
     MAX_ROUTES_PER_SET, MAX_STRING_BYTES, MAX_USERS_PER_INBOUND, Message, MetricRollup, MetricsAck,
     MetricsBatch, NodeCapabilities, NodeHealth, NodeId, NodeIngestBatch, NodeLogAck, NodeLogBatch,
     NodeLogEntry, NodeMetrics, NodePolicy, NodeStateReport, OutboundSpec, PROTOCOL_VERSION,
@@ -31,7 +32,10 @@ pub use protocol::{
     Unassign, UnassignReason, Welcome, policy_checksum,
 };
 pub use runtime::{
-    run_node_connection, run_node_connection_with_logs, run_node_forever,
-    run_node_forever_with_logs, unix_time_ms,
+    run_node_connection, run_node_connection_with_logs, run_node_connection_with_state,
+    run_node_forever, run_node_forever_with_logs, run_node_forever_with_state, unix_time_ms,
+};
+pub use session_state::{
+    NodeSessionState, PersistedLease, PersistedSubscription, SESSION_STATE_VERSION,
 };
 pub use ws::{WsTransport, ws_transport};

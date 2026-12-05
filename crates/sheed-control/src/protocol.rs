@@ -37,6 +37,9 @@ pub const MAX_LOG_MESSAGE_BYTES: usize = 1024;
 /// Software-version marker used to negotiate the acknowledged log-ingest path.
 pub const LOG_INGEST_FEATURE: &str = "+ingest1";
 
+/// Software-version marker used to negotiate offline lease enforcement.
+pub const LEASE_FEATURE: &str = "+lease1";
+
 /// Hard upper bound on reconnect/backpressure delay requested by the panel.
 pub const MAX_INGEST_RETRY_MS: u32 = 3_600_000;
 
@@ -131,6 +134,9 @@ pub enum Message {
     NodeIngest(NodeIngestBatch),
     /// Panel acknowledgement of a [`NodeIngestBatch`].
     NodeLogAck(NodeLogAck),
+    /// Local expiry for a subscription snapshot. Sent only to nodes that
+    /// advertise [`LEASE_FEATURE`].
+    Lease(Lease),
 }
 
 /// Desired data-plane state for one node. `settings` and `credentials` are
@@ -364,6 +370,20 @@ pub struct NodeIngestBatch {
     pub first_seq: u64,
     pub last_seq: u64,
     pub entries: Vec<NodeLogEntry>,
+}
+
+/// How long a node may keep a subscription enabled without a new panel
+/// snapshot. `active_until == u64::MAX` means no local expiry is known, and
+/// `active_until == 0` means block immediately.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Lease {
+    pub node_id: NodeId,
+    pub subscription_id: SubscriptionId,
+    /// Matches [`Snapshot::version`]. Older leases are ignored.
+    pub version: u64,
+    /// Unix seconds at which the node must block until a fresh snapshot/lease
+    /// arrives. `u64::MAX` means the panel knows of no local expiry.
+    pub active_until: u64,
 }
 
 /// Acknowledgement of node diagnostics through `through_seq`.
@@ -853,6 +873,12 @@ mod tests {
         for message in [
             hello(),
             snapshot(),
+            Message::Lease(Lease {
+                node_id: sheed_id::Id::from(7u128),
+                subscription_id: 42,
+                version: 3,
+                active_until: 1_800_003_600,
+            }),
             Message::Welcome(Welcome {
                 protocol_version: PROTOCOL_VERSION,
                 node_id: sheed_id::Id::from(7u128),
