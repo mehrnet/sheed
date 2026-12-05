@@ -282,8 +282,15 @@ Principles:
 - [x] Advance last-good state/config only after a fully successful apply.
 - [x] Capability-gated `+lease1` lease/expiry/schedule projection for offline
   quota enforcement without breaking old panels or old nodes.
-- [ ] Chaos test on the test server: panel down, active sessions, node restart,
-  panel returns (unit coverage exists; server drill pending).
+- [x] Chaos test on the test server: panel down, active sessions, node restart,
+  panel returns.
+  - Panel down for 75 s: minute metrics kept accumulating; 30 persisted
+    subscriptions kept their leases.
+  - Node restart with the panel down: last-good data plane plus 30 offline
+    subscription states restored and re-applied.
+  - A near-future lease blocked locally at expiry with the panel still down,
+    then a fresh snapshot/lease re-enabled the subscription on panel return.
+  - A proxy holding a TCP connect open no longer stops offline ticks.
 
 ## Phase 3 — atomic snapshots and backups
 

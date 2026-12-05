@@ -1619,3 +1619,57 @@ async fn leases_are_sent_only_to_negotiated_nodes(pool: sqlx::PgPool) {
             .all(|(_, message)| !matches!(message, Message::Lease(_)))
     );
 }
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn lease_tracks_the_active_schedule_window(pool: sqlx::PgPool) {
+    let mut service = make_service(pool.clone(), key());
+    service
+        .store()
+        .upsert_node(node_a(), "token-a", [5u8; 32], T0)
+        .await
+        .unwrap();
+    let package = nightly(10, 720);
+    let schedule = package.schedule.unwrap();
+    bootstrap(&mut service, package).await;
+
+    let mut open = T0;
+    while !schedule.is_open(open) {
+        open += 900;
+    }
+    service.tick(open).await.unwrap();
+    let item = service
+        .store()
+        .load_subscription(SUB)
+        .await
+        .unwrap()
+        .expect("subscription");
+    let active = item.subscription.active().expect("active quota");
+    let close = schedule.next_transition(open).expect("window closes again");
+    assert_eq!(active.terms().schedule, Some(schedule));
+    assert!(active.expires_at() > close);
+
+    let conn = service.connect();
+    let out = service
+        .handle(
+            conn,
+            Message::Hello(Hello {
+                protocol_version: PROTOCOL_VERSION,
+                node_id: node_a(),
+                epoch: EPOCH_A,
+                software_version: format!("test{LEASE_FEATURE}"),
+                auth_token: "test-token".into(),
+            }),
+            open,
+        )
+        .await
+        .unwrap();
+    let lease = out
+        .iter()
+        .find_map(|(_, message)| match message {
+            Message::Lease(lease) => Some(lease.clone()),
+            _ => None,
+        })
+        .expect("lease");
+    assert_eq!(lease.subscription_id, SUB);
+    assert_eq!(lease.active_until, close);
+}
