@@ -19,11 +19,12 @@ RESTORE_DB="sheed_restore_target_$SUFFIX"
 SOURCE_URL="$SERVER_URL/$SOURCE_DB"
 RESTORE_URL="$SERVER_URL/$RESTORE_DB"
 DUMP="$(mktemp "${TMPDIR:-/tmp}/sheed-restore-XXXXXX.dump")"
+RESTORE_SQL="$(mktemp "${TMPDIR:-/tmp}/sheed-restore-XXXXXX.sql")"
 
 cleanup() {
   dropdb --if-exists --maintenance-db="$MAINTENANCE_URL" "$SOURCE_DB" >/dev/null 2>&1 || true
   dropdb --if-exists --maintenance-db="$MAINTENANCE_URL" "$RESTORE_DB" >/dev/null 2>&1 || true
-  rm -f "$DUMP"
+  rm -f "$DUMP" "$RESTORE_SQL"
 }
 trap cleanup EXIT
 
@@ -53,7 +54,13 @@ pg_restore --list "$DUMP" >/dev/null
 
 createdb --maintenance-db="$MAINTENANCE_URL" "$RESTORE_DB"
 echo "restore drill: restoring into $RESTORE_DB"
-pg_restore --no-owner --no-privileges -d "$RESTORE_URL" "$DUMP"
+# CI may install a newer client than the postgres:16 service. Newer pg_dump
+# emits settings such as `transaction_timeout` that older servers reject, so
+# apply the custom dump through pg_restore's SQL output and drop only those
+# client-version preamble lines.
+pg_restore --no-owner --no-privileges --file="$RESTORE_SQL" "$DUMP"
+grep -v -e '^SET transaction_timeout' -e '^\\restrict' -e '^\\unrestrict' "$RESTORE_SQL" \
+  | psql -q -v ON_ERROR_STOP=1 -d "$RESTORE_URL" >/dev/null
 DATABASE_URL="$RESTORE_URL" "$ROOT/scripts/check-db-invariants.sh"
 
 RESTORE_COUNTS="$(psql "$RESTORE_URL" -Atqc "SELECT (SELECT count(*) FROM panel_users) || ':' || (SELECT count(*) FROM subscriptions)")"
