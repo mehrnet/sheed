@@ -456,6 +456,14 @@ function summarize(actionId: string, body: Record<string, unknown>, result: unkn
       return t("result.batchApplied", { count: String(data.applied ?? "") });
     case "subscriptions.batch_unassign":
       return t("result.batchApplied", { count: String(data.removed ?? "") });
+    case "subscriptions.batch_create":
+      return t("result.batchCreated", { count: String(data.created ?? "") });
+    case "subscriptions.batch_delete":
+      return t("result.batchDeleted", { count: String(data.deleted ?? "") });
+    case "subscriptions.batch_add_package":
+      return t("result.batchApplied", { count: String(data.applied ?? "") });
+    case "subscriptions.batch_revoke_package":
+      return t("result.batchApplied", { count: String(data.revoked ?? "") });
     case "nodes.provision":
       return t("result.nodeProvisioned", { node: shortId(data.node_id ?? body.node_id) });
     case "nodes.enroll":

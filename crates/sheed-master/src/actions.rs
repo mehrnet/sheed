@@ -21,6 +21,7 @@ use crate::api::{ApiState, redacted_value};
 
 mod account;
 mod api_keys;
+mod batch;
 mod mfa;
 mod overage;
 mod panel;
@@ -1895,6 +1896,7 @@ pub fn specs() -> Vec<ActionSpec> {
     specs.extend(subscriptions_specs_1());
     specs.extend(subscriptions_specs_2());
     specs.extend(subscriptions_specs_3());
+    specs.extend(batch::specs());
     specs.extend(vouchers_specs());
     specs.extend(nodes_specs());
     specs.extend(outbounds_specs());
@@ -2107,6 +2109,10 @@ pub async fn execute(
         "subscriptions.batch_set_devices" => batch_set_devices(state, input, now).await,
         "subscriptions.batch_assign" => batch_assign(state, input).await,
         "subscriptions.batch_unassign" => batch_unassign(state, input).await,
+        "subscriptions.batch_create" => batch::create(state, principal, input, now).await,
+        "subscriptions.batch_delete" => batch::delete(state, input, now).await,
+        "subscriptions.batch_add_package" => batch::add_package(state, input, now).await,
+        "subscriptions.batch_revoke_package" => batch::revoke_package(state, input, now).await,
         "subscriptions.burn_quota" => burn_quota(state, input, now).await,
         "subscriptions.void_quota" => void_quota(state, input, now).await,
         "subscriptions.set_devices" => set_devices(state, input, now).await,
@@ -6801,6 +6807,7 @@ pub(crate) fn store_error(error: StoreError) -> ActionError {
         StoreError::UnknownSubscription(id) => {
             ActionError::not_found(format!("user {id} does not exist"))
         }
+        StoreError::Conflict(message) => ActionError::conflict(message),
         StoreError::Billing(error) => billing_action_error(error),
         other => {
             eprintln!("sheed-api store error: {other}");

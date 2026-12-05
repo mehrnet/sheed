@@ -173,3 +173,111 @@ test("custom subscription template renders and runs sandboxed scripts", async ({
   await expect(page.locator("#sub")).toContainText(`template-e2e-${suffix}`);
   await expect(page.locator("body")).toHaveAttribute("data-e2e", "ran");
 });
+
+test("batch create, package, revoke, and delete from the users table", async ({
+  page,
+  request,
+}) => {
+  const suffix = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  const nodeId = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+  await action(request, ownerToken, "nodes.provision", {
+    node_id: nodeId,
+    token: "batch-node-secret",
+    cert_fingerprint: "11".repeat(32),
+  });
+  const outbound = await action(request, ownerToken, "outbounds.import", {
+    name: `batch-direct-${suffix}`,
+    protocol: "direct",
+    settings: { display_name: "Germany", country: "DE", country_name: "Germany" },
+    node_ids: [nodeId],
+    enabled: true,
+  });
+  const inbound = await action(request, ownerToken, "inbounds.import", {
+    name: `batch-ss-${suffix}`,
+    protocol: "shadowsocks",
+    settings: {
+      method: "2022-blake3-aes-128-gcm",
+      port: 8388,
+      listen: "0.0.0.0",
+      mtu: 1400,
+    },
+    node_ids: [nodeId],
+    users: [],
+    enabled: true,
+  });
+  const template = await action(request, ownerToken, "user_templates.import", {
+    name: `batch-template-${suffix}`,
+    description: "e2e batch",
+    quota_gb: 10,
+    duration_h: 24,
+    device_limit: 2,
+    burnable: false,
+    inbound_ids: [inbound.inbound_id],
+    outbound_ids: [outbound.outbound_id],
+    enabled: true,
+  });
+
+  await loginUi(page, "root", ownerPassword);
+  await page.goto("/users");
+  const firstName = `batch-a-${suffix}`;
+  const secondName = `batch-b-${suffix}`;
+
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("button", { name: "Batch create" }).click();
+  const actionModal = page.locator(".action-modal");
+  await actionModal.getByLabel("Users (JSON)").fill(
+    JSON.stringify([{ name: firstName }, { name: secondName, balance_centi: 50 }]),
+  );
+  await actionModal.getByRole("button", { name: "Create users" }).click();
+  await page.locator(".confirm-modal").getByRole("button", { name: "Create users" }).click();
+  await expect(page.locator(".action-result")).toBeVisible();
+  await page.locator(".action-modal").getByRole("button", { name: "Close" }).last().click();
+  await expect(page.getByText(firstName).first()).toBeVisible();
+  await expect(page.getByText(secondName).first()).toBeVisible();
+
+  const selectImported = async () => {
+    await page.locator("tr", { hasText: firstName }).getByLabel("Select user").check();
+    await page.locator("tr", { hasText: secondName }).getByLabel("Select user").check();
+  };
+  await selectImported();
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("button", { name: "Add package" }).click();
+  await page.locator(".action-modal").getByLabel("User template").selectOption(template.template_id);
+  await page.locator(".action-modal").getByRole("button", { name: "Add package" }).click();
+  await page.locator(".confirm-modal").getByRole("button", { name: "Add package" }).click();
+  await expect(page.locator(".action-result")).toBeVisible();
+  await page.locator(".action-modal").getByRole("button", { name: "Close" }).last().click();
+
+  let listed = await action(request, ownerToken, "subscriptions.list", {});
+  let imported = listed.subscriptions.filter(
+    (item: any) => item.name === firstName || item.name === secondName,
+  );
+  expect(imported.map((item: any) => item.packages)).toEqual([1, 1]);
+
+  await selectImported();
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("button", { name: "Revoke package" }).click();
+  await page.locator(".action-modal").getByLabel("User template").selectOption(template.template_id);
+  await page.locator(".action-modal").getByRole("button", { name: "Revoke package" }).click();
+  await page.locator(".confirm-modal").getByRole("button", { name: "Revoke package" }).click();
+  await expect(page.locator(".action-result")).toBeVisible();
+  await page.locator(".action-modal").getByRole("button", { name: "Close" }).last().click();
+
+  listed = await action(request, ownerToken, "subscriptions.list", {});
+  imported = listed.subscriptions.filter(
+    (item: any) => item.name === firstName || item.name === secondName,
+  );
+  expect(imported.map((item: any) => item.packages)).toEqual([0, 0]);
+
+  await selectImported();
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("button", { name: "Delete users" }).click();
+  await page.locator(".action-modal").getByRole("button", { name: "Delete users" }).click();
+  await page.locator(".confirm-modal").getByRole("button", { name: "Delete users" }).click();
+  await expect(page.locator(".action-result")).toBeVisible();
+  await page.locator(".action-modal").getByRole("button", { name: "Close" }).last().click();
+  await expect(page.getByText(firstName)).toHaveCount(0);
+  await expect(page.getByText(secondName)).toHaveCount(0);
+
+  await expectNoSeriousAccessibilityViolations(page);
+});
