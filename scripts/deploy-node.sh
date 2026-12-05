@@ -12,6 +12,7 @@
 #   --config /srv/sheed/node       remote node directory
 #   --unit sheed-node              systemd unit
 #   --wait 60                      seconds to wait for a healthy start
+#   --path-prefix DIR              prepend DIR to PATH for preflight/status
 #
 # Panel verification (optional):
 #   SHEED_PANEL_URL=https://panel.example \
@@ -29,6 +30,7 @@ CONFIG="/srv/sheed/node"
 UNIT="sheed-node"
 WAIT_SECONDS=60
 REMOTE_BIN="/usr/local/bin/sheed-node"
+PATH_PREFIX=""
 
 usage() {
   sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
@@ -65,7 +67,7 @@ scp -q "$BINARY" "$HOST:$REMOTE_STAGE"
 trap 'ssh -o BatchMode=yes "$HOST" "rm -f \"$REMOTE_STAGE\"" >/dev/null 2>&1 || true' EXIT
 
 echo "==> preflight against $CONFIG (no service changes)"
-ssh -o BatchMode=yes "$HOST" "bash -s -- '$CONFIG' '$REMOTE_STAGE' '$UNIT' '$REMOTE_BIN' '$STAMP' '$WAIT_SECONDS'" <<'REMOTE'
+ssh -o BatchMode=yes "$HOST" "bash -s -- '$CONFIG' '$REMOTE_STAGE' '$UNIT' '$REMOTE_BIN' '$STAMP' '$WAIT_SECONDS' '$PATH_PREFIX'" <<'REMOTE'
 set -euo pipefail
 CONFIG=$1
 STAGE=$2
@@ -73,6 +75,10 @@ UNIT=$3
 REMOTE_BIN=$4
 STAMP=$5
 WAIT_SECONDS=$6
+PATH_PREFIX=$7
+if [ -n "$PATH_PREFIX" ]; then
+  export PATH="$PATH_PREFIX:$PATH"
+fi
 CONFIG_FILE="$CONFIG/sheed-node.toml"
 PREV_BIN="$REMOTE_BIN.prev-$STAMP"
 PREV_CONFIG="$CONFIG_FILE.prev-$STAMP"
