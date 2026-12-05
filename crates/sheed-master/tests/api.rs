@@ -1201,6 +1201,17 @@ async fn own_subscription_scope_filters_users(pool: sqlx::PgPool) {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
+    // Rows created outside an authenticated panel path are unowned. They stay
+    // owner-only: own-scoped admins neither list nor fetch them.
+    store
+        .insert_subscription_named(
+            &sheed_billing::Subscription::new(3),
+            Some("unowned-user"),
+            1,
+            1_800_000_000,
+        )
+        .await
+        .unwrap();
     let (status, created) = action(
         &app,
         &admin_token,
@@ -1216,6 +1227,23 @@ async fn own_subscription_scope_filters_users(pool: sqlx::PgPool) {
     let users = listed["subscriptions"].as_array().unwrap();
     assert_eq!(users.len(), 1, "{listed}");
     assert_eq!(users[0]["subscription_id"], 2);
+
+    let (status, denied) = action(
+        &app,
+        &admin_token,
+        "subscriptions.get",
+        json!({ "subscription_id": 3 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{denied}");
+    let (status, owner_unowned) = action(
+        &app,
+        &owner_token,
+        "subscriptions.get",
+        json!({ "subscription_id": 3 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{owner_unowned}");
 
     let (status, denied) = action(
         &app,
@@ -1244,7 +1272,7 @@ async fn own_subscription_scope_filters_users(pool: sqlx::PgPool) {
 
     let (status, owner_list) = action(&app, &owner_token, "subscriptions.list", json!({})).await;
     assert_eq!(status, StatusCode::OK, "{owner_list}");
-    assert_eq!(owner_list["subscriptions"].as_array().unwrap().len(), 2);
+    assert_eq!(owner_list["subscriptions"].as_array().unwrap().len(), 3);
 }
 
 #[sqlx::test(migrations = "../sheed-store/migrations")]

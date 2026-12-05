@@ -35,10 +35,18 @@ echo "==> format"
 cargo fmt --all --check
 
 echo "==> clippy"
-cargo clippy --workspace --all-targets -- -D warnings -D clippy::too_many_lines
+cargo clippy --locked --workspace --all-targets -- -D warnings -D clippy::too_many_lines
 
 echo "==> tests"
-cargo test --workspace --all-targets
+cargo test --locked --workspace --all-targets
+
+echo "==> migration immutability"
+scripts/check-migration-immutability.sh
+
+echo "==> migration upgrade and restore drill"
+scripts/test-migration-upgrade.sh --base-version 38
+scripts/test-migration-upgrade.sh --base-version 42
+scripts/test-db-restore.sh
 
 echo "==> code health"
 scripts/check-code-health.sh

@@ -6,8 +6,8 @@
   "files": {
     "crates/sheed-master/src/actions.rs": 6927,
     "crates/sheed-master/src/api.rs": 2832,
-    "crates/sheed-master/tests/api.rs": 5642,
+    "crates/sheed-master/tests/api.rs": 5670,
     "crates/sheed-node/src/data_plane.rs": 7354,
-    "crates/sheed-store/src/lib.rs": 6402
+    "crates/sheed-store/src/lib.rs": 6418
   }
 }

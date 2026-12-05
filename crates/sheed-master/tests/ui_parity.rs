@@ -617,3 +617,96 @@ fn ui_paths_are_documented_api_endpoints() {
         "UI calls paths that are missing from /api/v1/docs: {missing:?}"
     );
 }
+
+fn translation_keys(source: &str, locale: &str) -> BTreeSet<String> {
+    let marker = format!("const {locale}: Record<string, string> = {{");
+    let start = source
+        .find(&marker)
+        .unwrap_or_else(|| panic!("missing {locale} translation map"));
+    let end = source[start..]
+        .find("\n};")
+        .map(|offset| start + offset)
+        .expect("unterminated translation map");
+    let block = &source[start..end];
+    let mut keys = BTreeSet::new();
+    let mut chars = block.char_indices();
+    while let Some((_, ch)) = chars.next() {
+        if ch != '"' {
+            continue;
+        }
+        let mut key = String::new();
+        let mut escaped = false;
+        for (_, next) in chars.by_ref() {
+            if escaped {
+                key.push(next);
+                escaped = false;
+            } else if next == '\\' {
+                escaped = true;
+            } else if next == '"' {
+                break;
+            } else {
+                key.push(next);
+            }
+        }
+        let rest = &block[chars
+            .clone()
+            .next()
+            .map(|(index, _)| index)
+            .unwrap_or(block.len())..];
+        let rest = rest.trim_start();
+        if rest.starts_with(':') && !keys.insert(key.clone()) {
+            panic!("duplicate translation key `{key}` in {locale}");
+        }
+    }
+    keys
+}
+
+#[test]
+fn every_used_translation_key_exists_in_both_locales() {
+    let i18n = source_named("i18n.ts");
+    let english = translation_keys(&i18n, "en");
+    let persian = translation_keys(&i18n, "fa");
+    let missing_persian = english.difference(&persian).cloned().collect::<Vec<_>>();
+    assert!(
+        missing_persian.is_empty(),
+        "English translation keys missing from Persian: {missing_persian:?}"
+    );
+
+    let mut used = BTreeSet::new();
+    for (path, source) in sources() {
+        if matches!(
+            path.file_name().and_then(|value| value.to_str()),
+            Some("i18n.ts" | "public-i18n.ts")
+        ) {
+            continue;
+        }
+        for marker in ["t(\"", "tOr(\""] {
+            let mut offset = 0;
+            while let Some(relative) = source[offset..].find(marker) {
+                let marker_start = offset + relative;
+                let previous = source[..marker_start].chars().next_back();
+                if previous.is_some_and(|ch| ch.is_alphanumeric() || ch == '_') {
+                    offset = marker_start + marker.len();
+                    continue;
+                }
+                let start = marker_start + marker.len();
+                let Some(end) = source[start..].find('"') else {
+                    break;
+                };
+                used.insert(source[start..start + end].to_owned());
+                offset = start + end + 1;
+            }
+        }
+    }
+
+    let missing_english = used.difference(&english).cloned().collect::<Vec<_>>();
+    let missing_persian = used.difference(&persian).cloned().collect::<Vec<_>>();
+    assert!(
+        missing_english.is_empty(),
+        "translation keys used by the UI but missing from English: {missing_english:?}"
+    );
+    assert!(
+        missing_persian.is_empty(),
+        "translation keys used by the UI but missing from Persian: {missing_persian:?}"
+    );
+}

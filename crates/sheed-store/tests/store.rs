@@ -154,6 +154,39 @@ async fn bootstrap_then_top_up(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test]
+async fn bootstrap_records_the_redeeming_admin_as_manager(pool: sqlx::PgPool) {
+    let store = PgStore::from_pool(pool);
+    let key = key();
+    let owner = store
+        .create_owner("root", "correct horse battery staple", NOW)
+        .await
+        .unwrap();
+    let admin = store
+        .create_panel_admin("voucher-admin", "voucher-password", &[], &[], NOW)
+        .await
+        .unwrap();
+    let voucher = token(&key, NOW, 0, 1, &quota(10, 720, 0), 24);
+    let result = store
+        .redeem(
+            &key,
+            &voucher,
+            RedeemTarget::BootstrapFor(admin.admin_id),
+            NOW,
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.outcome, RedeemOutcome::Bootstrapped);
+    assert_eq!(
+        store
+            .subscription_manager(result.subscription_id)
+            .await
+            .unwrap(),
+        Some(Some(admin.admin_id))
+    );
+    assert_ne!(admin.admin_id, owner.user_id);
+}
+
+#[sqlx::test]
 async fn replay_is_idempotent_and_bound_to_one_account(pool: sqlx::PgPool) {
     let store = PgStore::from_pool(pool);
     let key = key();

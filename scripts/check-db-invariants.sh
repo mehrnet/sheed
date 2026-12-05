@@ -25,6 +25,12 @@ check() {
   fi
 }
 
+check "panel accounts with invalid roles" \
+  "SELECT count(*) FROM panel_users WHERE role NOT IN ('owner', 'admin')"
+
+check "subscriptions with a missing managing admin" \
+  "SELECT count(*) FROM subscriptions s LEFT JOIN panel_users u ON u.id = s.managed_by WHERE s.managed_by IS NOT NULL AND u.id IS NULL"
+
 check "duplicate route fwmarks" \
   "SELECT count(*) FROM (SELECT fwmark FROM subscription_routes GROUP BY fwmark HAVING count(*) > 1) AS duplicates"
 
