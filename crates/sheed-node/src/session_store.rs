@@ -158,9 +158,14 @@ impl SessionStore {
             serde_json::to_writer(&mut buffer, change)?;
             buffer.push(b'\n');
         }
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
+        let mut options = OpenOptions::new();
+        options.create(true).append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options
             .open(&self.journal_path)
             .with_context(|| format!("opening {}", self.journal_path.display()))?;
         file.write_all(&buffer)
@@ -361,6 +366,18 @@ mod tests {
         store.last_write = Instant::now() - Duration::from_secs(10);
         store.save(&usage);
         assert!(journal_path(&path).exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(journal_path(&path))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o600
+            );
+        }
 
         let loaded = SessionStore::open(path.clone());
         assert_eq!(loaded.loaded().unwrap().subscriptions[0].last_sample, 50);
