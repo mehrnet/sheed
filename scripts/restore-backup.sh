@@ -47,6 +47,24 @@ if [ "${BACKUP%.gpg}" != "$BACKUP" ]; then
   gpg --batch --yes --output "$DECRYPTED" --decrypt "$BACKUP"
   BACKUP="$DECRYPTED"
 fi
+MANIFEST="${BACKUP}.manifest.json"
+if [ -f "$MANIFEST" ]; then
+  command -v sha256sum >/dev/null 2>&1 || {
+    echo "sha256sum is required to verify $MANIFEST" >&2
+    exit 2
+  }
+  EXPECTED="$(sed -n 's/.*"sha256"[[:space:]]*:[[:space:]]*"\([0-9a-f]*\)".*/\1/p' "$MANIFEST" | head -n1)"
+  if [ -z "$EXPECTED" ]; then
+    echo "backup manifest has no sha256: $MANIFEST" >&2
+    exit 2
+  fi
+  ACTUAL="$(sha256sum "$BACKUP" | awk '{print $1}')"
+  if [ "$EXPECTED" != "$ACTUAL" ]; then
+    echo "backup checksum mismatch: expected $EXPECTED got $ACTUAL" >&2
+    exit 2
+  fi
+  echo "==> manifest checksum verified"
+fi
 if [ "$CONFIRM" -ne 1 ]; then
   echo "refusing to restore without --yes; this will drop existing objects in the target database" >&2
   exit 2

@@ -351,6 +351,40 @@ restart reservation and re-arms a new lease. `desired-state.json` advances only
 after every selected data-plane protocol and outbound applied successfully, so
 a failed render can never become restart state.
 
+## Backups and snapshots
+
+Panel backups are written under a hidden temporary name, fsynced, verified with
+`pg_restore --list`, optionally GPG-encrypted, and only then renamed into place.
+A JSON manifest next to the dump records its SHA-256, size, timestamp, and
+label. The `Backup completed` journal row is written after the dump and
+manifest are durable. Retention supports age, count, and total bytes through
+`SHEED_BACKUP_RETENTION_DAYS`, `SHEED_BACKUP_RETENTION_COUNT`, and
+`SHEED_BACKUP_MAX_BYTES`; `scripts/restore-backup.sh` verifies the manifest
+before restoring.
+
+Nodes expose `sheed-node snapshot create|verify|restore`. A snapshot directory
+is staged, fsynced, and renamed atomically. `manifest.json` hashes every file
+and records the log-spool index, including per-segment checksums and the acked
+sequence watermark. The default snapshot contains only non-secret metadata: a redacted config,
+desired/session state, executor status, the metrics database, and the spool
+index. Rendered endpoint configs (WireGuard/OpenVPN/L2TP/Shadowsocks/Hysteria),
+certificates, the node token, and the full config are omitted because they
+contain credentials or private keys. `--include-certs`/`--include-secrets`
+include them and require `--encrypt --passphrase-file`; each sensitive file is
+GPG-symmetric encrypted, including rendered configs under `state/`. `snapshot restore` verifies
+all hashes first and refuses a non-empty target without `--force`.
+
+Log spool segments get a `*.sha256.json` sidecar when they rotate. A segment
+whose sidecar does not match is skipped at load rather than replayed. The spool
+`meta.json` watermark is written with fsync plus atomic rename, so an
+acknowledged sequence survives a crash before the segment is reclaimed.
+
+Session state is compacted to `session-state.json` and then updated through a
+bounded `session-state.journal`. Only changed subscriptions are appended;
+generations make stale journal records harmless after a compaction. Enablement
+and lease changes append immediately, usage-only updates are coalesced, and the
+journal compacts by size or record count.
+
 Assignment and sync jobs write `control_requests` rows in the same transaction
 as the assignment change. Direct assignment actions do the same through the
 store request context. Billing mutations run inside the same scoped context;

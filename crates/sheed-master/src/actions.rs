@@ -4015,7 +4015,9 @@ async fn backup_database(
         .map_err(|error| ActionError::internal(format!("backup failed: {error:#}")))?;
     Ok(json!({
         "path": report.path.display().to_string(),
+        "manifest_path": report.manifest_path.display().to_string(),
         "size_bytes": report.size_bytes,
+        "sha256": report.sha256,
         "label": report.label,
     }))
 }

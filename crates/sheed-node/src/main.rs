@@ -10,11 +10,12 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 use serde_json::json;
 
-use sheed_node::config::NodeInstance;
+use sheed_node::config::{self, NodeInstance};
 use sheed_node::data_plane::read_last_good;
 use sheed_node::executor::read_status;
 use sheed_node::init::{self, InitOptions};
 use sheed_node::runtime;
+use sheed_node::snapshot::{self, SnapshotOptions};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -96,6 +97,58 @@ enum Command {
 
     /// Run the node control loop in the foreground.
     Run,
+
+    /// Create, verify, or restore a local node snapshot.
+    Snapshot {
+        #[command(subcommand)]
+        action: SnapshotCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum SnapshotCommand {
+    /// Write an atomic snapshot of local node state.
+    Create {
+        /// Snapshot root (default: <node>/snapshots or $SHEED_NODE_SNAPSHOT_DIR).
+        #[arg(long, value_name = "DIR")]
+        output: Option<PathBuf>,
+        #[arg(long)]
+        label: Option<String>,
+        /// Include certificates, encrypted with --passphrase-file.
+        #[arg(long)]
+        include_certs: bool,
+        /// Include the node token and full config, encrypted.
+        #[arg(long)]
+        include_secrets: bool,
+        /// Encrypt sensitive files with GPG symmetric encryption.
+        #[arg(long)]
+        encrypt: bool,
+        /// File containing the GPG passphrase.
+        #[arg(long, value_name = "FILE")]
+        passphrase_file: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Verify every file in a snapshot against its manifest.
+    Verify {
+        #[arg(value_name = "DIR")]
+        snapshot: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Restore a snapshot into a node directory.
+    Restore {
+        #[arg(value_name = "DIR")]
+        snapshot: PathBuf,
+        #[arg(long, value_name = "DIR")]
+        into: PathBuf,
+        #[arg(long, value_name = "FILE")]
+        passphrase_file: Option<PathBuf>,
+        #[arg(long)]
+        force: bool,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[tokio::main]
@@ -241,6 +294,95 @@ async fn run() -> Result<()> {
             let instance = instance.require_config()?;
             runtime::run(instance).await?;
         }
+        Command::Snapshot { action } => match action {
+            SnapshotCommand::Create {
+                output,
+                label,
+                include_certs,
+                include_secrets,
+                encrypt,
+                passphrase_file,
+                json,
+            } => {
+                let instance = instance.require_config()?;
+                let report = snapshot::create(
+                    &instance,
+                    &SnapshotOptions {
+                        output: output
+                            .map(|path| config::resolve(&instance.root, &path.to_string_lossy())),
+                        label,
+                        include_certs,
+                        include_secrets,
+                        encrypt,
+                        passphrase_file: passphrase_file
+                            .map(|path| config::resolve(&instance.root, &path.to_string_lossy())),
+                    },
+                )?;
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&json!({
+                            "path": report.path.display().to_string(),
+                            "manifest_path": report.manifest_path.display().to_string(),
+                            "manifest_sha256": report.manifest_sha256,
+                            "files": report.files,
+                            "size_bytes": report.size_bytes,
+                        }))?
+                    );
+                } else {
+                    println!("snapshot: {}", report.path.display());
+                    println!("manifest: {}", report.manifest_path.display());
+                    println!("sha256:   {}", report.manifest_sha256);
+                    println!("files:    {}", report.files);
+                    println!("size:     {} bytes", report.size_bytes);
+                }
+            }
+            SnapshotCommand::Verify { snapshot, json } => {
+                let manifest = snapshot::verify(&snapshot)?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&manifest)?);
+                } else {
+                    println!(
+                        "snapshot ok: {} files, node {}, created {}",
+                        manifest.files.len(),
+                        manifest.node_id,
+                        manifest.created_at
+                    );
+                }
+            }
+            SnapshotCommand::Restore {
+                snapshot,
+                into,
+                passphrase_file,
+                force,
+                json,
+            } => {
+                let instance = instance.require_config()?;
+                let into = config::resolve(&instance.root, &into.to_string_lossy());
+                let report = snapshot::restore(
+                    &snapshot,
+                    &into,
+                    passphrase_file
+                        .map(|path| config::resolve(&instance.root, &path.to_string_lossy()))
+                        .as_deref(),
+                    force,
+                )?;
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&json!({
+                            "path": report.path.display().to_string(),
+                            "files": report.files,
+                            "decrypted": report.decrypted,
+                        }))?
+                    );
+                } else {
+                    println!("restored: {}", report.path.display());
+                    println!("files:    {}", report.files);
+                    println!("decrypted: {}", report.decrypted);
+                }
+            }
+        },
     }
     Ok(())
 }

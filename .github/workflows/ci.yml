@@ -49,6 +49,10 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets -- -D warnings -D clippy::too_many_lines
       - name: Test
         run: cargo test --locked --workspace --all-targets
+      - name: Node snapshot drill
+        run: |
+          cargo build --locked -p sheed-node
+          scripts/test-node-snapshot.sh target/debug/sheed-node
       - name: Regression coverage
         run: |
           cargo test -p sheed-node --lib amneziawg_peer_removal_uses_awg
