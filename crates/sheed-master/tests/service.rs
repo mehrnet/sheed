@@ -489,6 +489,7 @@ async fn metrics_batches_are_acknowledged_and_deduplicated(pool: sqlx::PgPool) {
     );
 
     service.handle(conn, batch, T0 + 2).await.unwrap();
+    service.tick(T0 + 3).await.unwrap();
     let count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM node_metrics_1m WHERE node_id = $1 AND boot_id = 'boot-1'",
     )

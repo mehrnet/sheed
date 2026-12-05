@@ -53,10 +53,9 @@ use sheed_control::{
 };
 use sheed_replica::REPLICA_FEATURE;
 use sheed_store::{
-    ASSIGNMENTS_CHANNEL, JournalAppend, ListenerGroupInput, MetricRollupRow, NODE_SYNC_CHANNEL,
-    NodeIngestInput, PersistedSubscription, PgStore, RedeemResult, RedeemTarget, ReplicaUpdate,
-    ReportApply, ReportUpdate, RequestContext, SUBSCRIPTION_CHANNEL, StoreError,
-    node_ingest_max_rows,
+    ASSIGNMENTS_CHANNEL, JournalAppend, ListenerGroupInput, NODE_SYNC_CHANNEL, NodeIngestInput,
+    PersistedSubscription, PgStore, RedeemResult, RedeemTarget, ReplicaUpdate, ReportApply,
+    ReportUpdate, RequestContext, SUBSCRIPTION_CHANNEL, StoreError, node_ingest_max_rows,
 };
 
 const TICK_BATCH: usize = 1024;
@@ -145,6 +144,7 @@ pub struct MasterService {
     peers: BTreeMap<ConnectionId, PeerIdentity>,
     node_metrics: BTreeMap<NodeId, NodeMetrics>,
     node_state: BTreeMap<NodeId, NodeStateReport>,
+    metrics_dirty_nodes: BTreeSet<NodeId>,
     live: LiveMetrics,
     next_connection_id: ConnectionId,
     last_now: u64,
@@ -174,6 +174,7 @@ impl MasterService {
             peers: BTreeMap::new(),
             node_metrics: BTreeMap::new(),
             node_state: BTreeMap::new(),
+            metrics_dirty_nodes: BTreeSet::new(),
             live: LiveMetrics::new(),
             next_connection_id: 1,
             last_now: 0,
@@ -338,40 +339,75 @@ impl MasterService {
         } else {
             max_minute
         };
-        let rows = batch
-            .samples
-            .iter()
-            .map(|sample| MetricRollupRow {
-                node_id: batch.node_id,
-                boot_id: batch.boot_id.clone(),
-                minute: sample.minute,
-                scope: sample.scope.clone(),
-                key: sample.key.clone(),
-                metric: sample.metric.clone(),
-                value: sample.value,
-            })
-            .collect::<Vec<_>>();
-        self.store.insert_node_metrics(&rows, now).await?;
-        let mut out = vec![(
-            connection_id,
-            Message::MetricsAck(MetricsAck {
-                node_id: batch.node_id,
-                through_minute,
-            }),
-        )];
-        // Rollups are the usage source for package quotas, so re-plan after
-        // storing them. Only push when the resulting policy changed, otherwise
-        // the node would re-apply the same policy every upload.
-        if let Some(epoch) = self
-            .sessions
-            .get(&connection_id)
-            .map(|session| session.epoch)
+        let payload = serde_json::to_vec(&batch)
+            .map_err(|_| ServiceError::Corrupt("encoding metrics batch"))?;
+        let input = NodeIngestInput {
+            node_id: batch.node_id.to_string(),
+            // An empty boot id disables sequence dedup; metric rolls are
+            // idempotently upserted and only acked after the durable insert.
+            boot_id: String::new(),
+            first_seq: 0,
+            last_seq: 0,
+            kind: "metrics".to_owned(),
+            payload,
+            records: batch.samples.len(),
+            received_at: now,
+        };
+        match self
+            .store
+            .enqueue_node_ingest(input, node_ingest_max_rows())
+            .await
         {
+            Ok(_) => Ok(vec![(
+                connection_id,
+                Message::MetricsAck(MetricsAck {
+                    node_id: batch.node_id,
+                    through_minute,
+                }),
+            )]),
+            Err(StoreError::Backpressure(_)) => Ok(Vec::new()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Advance due subscriptions. `FOR UPDATE SKIP LOCKED` in the store makes
+    /// this safe with another master process.
+    pub async fn tick(&mut self, now: u64) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
+        let now = self.clamp_now(now);
+        let processed = match self.store.process_node_ingest(16, now).await {
+            Ok(processed) => processed,
+            Err(error) => {
+                eprintln!("processing node ingest queue: {error}");
+                Default::default()
+            }
+        };
+        let mut out = Vec::new();
+        self.metrics_dirty_nodes.extend(processed.metrics_nodes);
+        let dirty = std::mem::take(&mut self.metrics_dirty_nodes);
+        for node_id in dirty {
+            let Some(connection_id) = self.node_connections.get(&node_id).copied() else {
+                continue;
+            };
+            let Some(epoch) = self
+                .sessions
+                .get(&connection_id)
+                .map(|session| session.epoch)
+            else {
+                continue;
+            };
             let previous = self
                 .live
-                .expected_policy(batch.node_id)
+                .expected_policy(node_id)
                 .map(|(_, checksum)| checksum);
-            let policy = self.policy_message(batch.node_id, epoch).await?;
+            let policy = match self.policy_message(node_id, epoch).await {
+                Ok(policy) => policy,
+                Err(error) => {
+                    // Keep the node dirty so the next tick retries the re-plan.
+                    self.metrics_dirty_nodes.insert(node_id);
+                    eprintln!("re-planning node {node_id} after metrics: {error}");
+                    continue;
+                }
+            };
             let checksum = match &policy {
                 Message::Policy(policy) => sheed_control::policy_checksum(policy),
                 _ => 0,
@@ -380,18 +416,7 @@ impl MasterService {
                 out.push((connection_id, policy));
             }
         }
-        Ok(out)
-    }
-
-    /// Advance due subscriptions. `FOR UPDATE SKIP LOCKED` in the store makes
-    /// this safe with another master process.
-    pub async fn tick(&mut self, now: u64) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
-        let now = self.clamp_now(now);
-        if let Err(error) = self.store.process_node_ingest(16, now).await {
-            eprintln!("processing node ingest queue: {error}");
-        }
         let changed = self.store.tick_due(now, TICK_BATCH).await?;
-        let mut out = Vec::new();
         for item in changed {
             let mut entry =
                 JournalAppend::new("schedule", "info", "Subscription event applied", now);

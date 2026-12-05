@@ -30,25 +30,7 @@ impl PgStore {
             return Ok(());
         }
         let mut tx = self.pool().begin().await?;
-        for row in rows {
-            sqlx::query(
-                "INSERT INTO node_metrics_1m
-                     (node_id, boot_id, minute, scope, key, metric, value, received_at)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-                 ON CONFLICT (node_id, boot_id, minute, scope, key, metric)
-                 DO UPDATE SET value = excluded.value, received_at = excluded.received_at",
-            )
-            .bind(row.node_id.to_string())
-            .bind(&row.boot_id)
-            .bind(i64::try_from(row.minute).unwrap_or(i64::MAX))
-            .bind(&row.scope)
-            .bind(&row.key)
-            .bind(&row.metric)
-            .bind(i64::try_from(row.value).unwrap_or(i64::MAX))
-            .bind(i64::try_from(now).unwrap_or(i64::MAX))
-            .execute(&mut *tx)
-            .await?;
-        }
+        insert_node_metrics_tx(&mut tx, rows, now).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -141,4 +123,31 @@ impl PgStore {
         tx.commit().await?;
         Ok(deleted)
     }
+}
+
+pub(crate) async fn insert_node_metrics_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    rows: &[MetricRollupRow],
+    now: u64,
+) -> Result<(), StoreError> {
+    for row in rows {
+        sqlx::query(
+            "INSERT INTO node_metrics_1m
+                 (node_id, boot_id, minute, scope, key, metric, value, received_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+             ON CONFLICT (node_id, boot_id, minute, scope, key, metric)
+             DO UPDATE SET value = excluded.value, received_at = excluded.received_at",
+        )
+        .bind(row.node_id.to_string())
+        .bind(&row.boot_id)
+        .bind(i64::try_from(row.minute).unwrap_or(i64::MAX))
+        .bind(&row.scope)
+        .bind(&row.key)
+        .bind(&row.metric)
+        .bind(i64::try_from(row.value).unwrap_or(i64::MAX))
+        .bind(i64::try_from(now).unwrap_or(i64::MAX))
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(())
 }
