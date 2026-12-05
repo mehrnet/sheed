@@ -393,14 +393,6 @@
             {
               "label": "Users — Manage users and packages",
               "value": "subscriptions.write"
-            },
-            {
-              "label": "Subscriptions — Read subscription page",
-              "value": "subscriptions.templates.read"
-            },
-            {
-              "label": "Subscriptions — Manage subscription page",
-              "value": "subscriptions.templates.write"
             }
           ],
           "default": null,
@@ -688,14 +680,6 @@
             {
               "label": "Users — Manage users and packages",
               "value": "subscriptions.write"
-            },
-            {
-              "label": "Subscriptions — Read subscription page",
-              "value": "subscriptions.templates.read"
-            },
-            {
-              "label": "Subscriptions — Manage subscription page",
-              "value": "subscriptions.templates.write"
             }
           ],
           "default": null,
@@ -3547,14 +3531,6 @@
             {
               "label": "Users — Manage users and packages",
               "value": "subscriptions.write"
-            },
-            {
-              "label": "Subscriptions — Read subscription page",
-              "value": "subscriptions.templates.read"
-            },
-            {
-              "label": "Subscriptions — Manage subscription page",
-              "value": "subscriptions.templates.write"
             }
           ],
           "default": null,
@@ -3803,14 +3779,6 @@
             {
               "label": "Users — Manage users and packages",
               "value": "subscriptions.write"
-            },
-            {
-              "label": "Subscriptions — Read subscription page",
-              "value": "subscriptions.templates.read"
-            },
-            {
-              "label": "Subscriptions — Manage subscription page",
-              "value": "subscriptions.templates.write"
             }
           ],
           "default": null,

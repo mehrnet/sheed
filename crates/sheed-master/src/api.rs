@@ -37,7 +37,10 @@ use crate::ratelimit::LoginLimiter;
 use crate::server::{LifecycleState, ServerHandle};
 use crate::{MasterKey, ServerError};
 
+mod audit;
 mod login;
+
+use audit::{journal_action, journal_authorization_change, journal_denied, journal_security};
 
 const INDEX_HTML: &str = include_str!("../web/dist/index.html");
 const CUSTOM_PAGE_CSP: &str = "sandbox allow-scripts allow-forms allow-popups allow-modals; \
@@ -607,7 +610,7 @@ async fn run_action(
             "unknown action `{action_id}`"
         )));
     };
-    if !spec.can(&principal) {
+    if !crate::policy::can(&spec, &principal) {
         journal_security(
             &state,
             Some(&principal.username),
@@ -728,7 +731,7 @@ async fn run_action(
         actions::execute(
             &state,
             &principal,
-            &action_id,
+            &spec,
             &normalized,
             meta.request_id(),
             now,
@@ -788,19 +791,15 @@ async fn run_action(
                     true,
                 )
                 .await;
-                if action_id == "api_keys.create" {
-                    journal_security(
-                        &state,
-                        Some(&principal.username),
-                        "API key created",
-                        "success",
-                        None,
-                        Some("bearer"),
-                        &meta,
-                        json!({ "name": value.get("key").and_then(|key| key.get("name")) }),
-                    )
-                    .await;
-                }
+                journal_authorization_change(
+                    &state,
+                    &principal,
+                    &meta,
+                    &action_id,
+                    &normalized,
+                    &value,
+                )
+                .await;
                 state.events.publish("action", Some(&action_id));
             }
             if let Some(key) = idempotency_key.as_deref() {
@@ -839,6 +838,9 @@ async fn run_action(
                 code = %error.code,
                 "action failed"
             );
+            if error.denied {
+                journal_denied(&state, &principal, &meta, &action_id, &error).await;
+            }
             if spec.safe && spec.audit_read {
                 journal_action(
                     &state,
@@ -938,6 +940,12 @@ async fn preview_action(
     let normalized = spec
         .validate_input(&input)
         .map_err(ApiFailure::bad_request)?;
+    if let Err(error) = crate::policy::authorize(&state, &principal, &spec, &normalized).await {
+        if error.denied {
+            journal_denied(&state, &principal, &meta, &action_id, &error).await;
+        }
+        return Err(ApiFailure::from(error));
+    }
     let started = Instant::now();
     Metrics::inc(&state.metrics.previews);
     let context = sheed_store::RequestContext {
@@ -973,80 +981,6 @@ async fn preview_action(
     )
     .await;
     Ok(Json(value))
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn journal_action(
-    state: &ApiState,
-    principal: &Principal,
-    meta: &RequestMeta,
-    action_id: &str,
-    level: &str,
-    message: &str,
-    status: Option<&str>,
-    error_code: Option<&str>,
-    duration_ms: Option<u64>,
-    context: Value,
-    publish: bool,
-) {
-    let mut entry = JournalAppend::new("action", level, message, now_secs());
-    entry.source_id = Some(action_id.to_owned());
-    entry.context = Some(context);
-    entry.actor = Some(principal.username.clone());
-    entry.request_id = meta.request_id().map(str::to_owned);
-    entry.actor_ip = meta.actor_ip.clone();
-    entry.user_agent = meta.user_agent.clone();
-    entry.auth_method = Some("bearer".into());
-    entry.client_type = Some(meta.client_type.clone());
-    entry.client_version = meta.client_version.clone();
-    entry.status = status.map(str::to_owned);
-    entry.duration_ms = duration_ms;
-    entry.error_code = error_code.map(str::to_owned);
-    let _ = state.store.append_journal(entry).await;
-    Metrics::inc(&state.metrics.journal_events);
-    // Read audits must not wake realtime clients: a page that refreshes on
-    // events would otherwise audit its own read and loop forever.
-    if publish {
-        state.events.publish("journal", Some(action_id));
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn journal_security(
-    state: &ApiState,
-    actor: Option<&str>,
-    message: &str,
-    status: &str,
-    error_code: Option<&str>,
-    auth_method: Option<&str>,
-    meta: &RequestMeta,
-    context: Value,
-) {
-    let level = if status == "success" { "info" } else { "warn" };
-    let mut entry = JournalAppend::new("security", level, message, now_secs());
-    entry.actor = actor.map(str::to_owned);
-    entry.request_id = meta.request_id().map(str::to_owned);
-    entry.actor_ip = meta.actor_ip.clone();
-    entry.user_agent = meta.user_agent.clone();
-    entry.auth_method = auth_method.map(str::to_owned);
-    entry.client_type = Some(meta.client_type.clone());
-    entry.client_version = meta.client_version.clone();
-    entry.status = Some(status.to_owned());
-    entry.error_code = error_code.map(str::to_owned);
-    let mut context = context;
-    if let Value::Object(ref mut map) = context {
-        map.insert("method".into(), Value::String(meta.method.clone()));
-        map.insert("path".into(), Value::String(meta.path.clone()));
-    } else {
-        context = json!({
-            "method": meta.method,
-            "path": meta.path,
-            "detail": context,
-        });
-    }
-    entry.context = Some(context);
-    let _ = state.store.append_journal(entry).await;
-    state.events.publish("journal", None);
 }
 
 fn elapsed_ms(started: Instant) -> u64 {

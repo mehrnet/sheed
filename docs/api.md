@@ -1,6 +1,6 @@
 # Action-manifest API, CLI, and web shell
 
-<!-- api-contract: 10434f1bbf591c2125b4670e93eb61cae22afd7c2d7898512987ff5e82f8c4a5 -->
+<!-- api-contract: c4bb6f791961fe799024900fdc6c7047c27e303be5152f9f39875f4b1798cf5f -->
 
 The hash above pins this document to the content-addressed contract in
 [`api-contract.json`](api-contract.json). The contract covers actions, fields,
@@ -567,8 +567,19 @@ with `subscriptions.read` in `own_permissions` sees only subscription users
 whose `managed_by` is that admin; `subscriptions.write` in `own_permissions`
 applies the same restriction to mutations. All-data grants are stored in
 `permissions` and take precedence. Existing subscriptions are owned by the
-owner; new subscriptions are assigned to the creating admin. Only subscription
-scopes are ownable in this phase.
+owner; subscriptions created through `subscriptions.create`,
+`subscriptions.create_empty`, or a voucher bootstrap are assigned to the
+creating or redeeming admin. A subscription with no manager is owner-only:
+own-scoped admins cannot list, fetch, or mutate it. Only
+`subscriptions.read` and `subscriptions.write` are ownable in this phase;
+subscription page templates and admin-wide settings remain all-data.
+
+The capability check and the data-range check live in one policy module. Every
+subscription action declares the target fields the policy knows
+(`subscription_id`, `subscriptions`, `package_id`, or `user_id`), and the
+authorization contract test fails when a new subscription action appears without
+one. Authorization denials and changes to panel-admin scopes or API-key scopes
+are journaled as explicit security events.
 
 The owner has `*`, is unique, and cannot be disabled, deleted, or password-reset
 through panel actions. An admin holding both `panel.admins.read` and
@@ -576,6 +587,13 @@ through panel actions. An admin holding both `panel.admins.read` and
 scopes it already holds and only for accounts whose scopes are a subset of its
 own. This prevents privilege escalation. Admins are created and updated with
 `panel.admins.create` and `panel.admins.update`; there is no role selector.
+
+The two arrays are a transitional encoding of structured `{scope, range}`
+grants. The durable model is one grant list per principal so all-data, own-data,
+and future `group:<id>` ranges compose without "all wins if present in both
+lists" ambiguity. That representation will land with user groups; until then,
+all action authorization reads go through the policy module so the migration
+does not need to touch individual handlers.
 
 ### 5.1 Subscription page templates
 

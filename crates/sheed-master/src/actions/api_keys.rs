@@ -260,9 +260,12 @@ fn validate_scopes(
         return Ok(());
     }
     for scope in scopes {
+        // A key may request all-data scope that its owning admin only holds as
+        // own-data: authentication narrows the key back to the admin's range.
         if !admin
             .permissions
             .iter()
+            .chain(admin.own_permissions.iter())
             .any(|permission| permission == "*" || permission == scope)
         {
             return Err(ActionError::bad_request(format!(

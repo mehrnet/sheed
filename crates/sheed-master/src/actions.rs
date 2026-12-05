@@ -31,55 +31,60 @@ pub struct ActionError {
     pub status: u16,
     pub code: &'static str,
     pub message: String,
+    /// True when a capability or data-range policy check rejected the caller.
+    /// The HTTP layer journals these as explicit authorization denials without
+    /// treating ordinary missing rows as security events.
+    pub denied: bool,
 }
 
 impl ActionError {
-    pub fn bad_request(message: impl Into<String>) -> Self {
+    fn new(status: u16, code: &'static str, message: impl Into<String>) -> Self {
         Self {
-            status: 400,
-            code: "bad_request",
+            status,
+            code,
             message: message.into(),
+            denied: false,
         }
     }
 
+    pub fn bad_request(message: impl Into<String>) -> Self {
+        Self::new(400, "bad_request", message)
+    }
+
     pub fn not_found(message: impl Into<String>) -> Self {
+        Self::new(404, "not_found", message)
+    }
+
+    /// Hidden not-found used by authorization checks so callers cannot probe
+    /// whether a foreign row exists.
+    pub fn denied_not_found(message: impl Into<String>) -> Self {
         Self {
-            status: 404,
-            code: "not_found",
-            message: message.into(),
+            denied: true,
+            ..Self::new(404, "not_found", message)
         }
     }
 
     pub fn forbidden(message: impl Into<String>) -> Self {
+        Self::new(403, "forbidden", message)
+    }
+
+    pub fn denied_forbidden(message: impl Into<String>) -> Self {
         Self {
-            status: 403,
-            code: "forbidden",
-            message: message.into(),
+            denied: true,
+            ..Self::new(403, "forbidden", message)
         }
     }
 
     pub fn conflict(message: impl Into<String>) -> Self {
-        Self {
-            status: 409,
-            code: "conflict",
-            message: message.into(),
-        }
+        Self::new(409, "conflict", message)
     }
 
     pub fn unavailable(message: impl Into<String>) -> Self {
-        Self {
-            status: 503,
-            code: "unavailable",
-            message: message.into(),
-        }
+        Self::new(503, "unavailable", message)
     }
 
     pub fn internal(message: impl Into<String>) -> Self {
-        Self {
-            status: 500,
-            code: "internal",
-            message: message.into(),
-        }
+        Self::new(500, "internal", message)
     }
 }
 
@@ -1867,9 +1872,12 @@ pub fn known_permission_scope(id: &str) -> bool {
 /// Scopes that can be granted with own-data semantics. These currently cover
 /// subscription users and their packages/quotas.
 pub fn ownable_permission_scopes() -> Vec<PermissionScope> {
+    // Page templates and admin-wide settings are shared state, so they stay
+    // all-data even though their IDs share the `subscriptions.` prefix.
+    const OWNABLE: &[&str] = &["subscriptions.read", "subscriptions.write"];
     permission_scopes()
         .into_iter()
-        .filter(|scope| scope.id.starts_with("subscriptions."))
+        .filter(|scope| OWNABLE.contains(&scope.id))
         .collect()
 }
 
@@ -2039,94 +2047,16 @@ pub fn manifest(principal: &Principal, now: u64) -> Manifest {
     }
 }
 
-/// Enforce own-vs-all subscription ranges for actions that target existing
-/// subscription users. All-data scopes bypass the per-row check.
-async fn ensure_subscription_data_scope(
-    state: &ApiState,
-    principal: &Principal,
-    action_id: &str,
-    input: &Map<String, Value>,
-) -> Result<(), ActionError> {
-    if !action_id.starts_with("subscriptions.") {
-        return Ok(());
-    }
-    let scope = match action_id {
-        "subscriptions.list"
-        | "subscriptions.get"
-        | "subscriptions.channels"
-        | "subscriptions.access" => "subscriptions.read",
-        _ => "subscriptions.write",
-    };
-    if principal.can_all(scope) {
-        return Ok(());
-    }
-    if !principal.can_own(scope) {
-        return Ok(());
-    }
-    if matches!(action_id, "subscriptions.list" | "subscriptions.create") {
-        return Ok(());
-    }
-    let mut targets = Vec::new();
-    if action_id != "subscriptions.create_empty"
-        && let Some(id) = input.get("subscription_id").and_then(Value::as_u64)
-    {
-        targets.push(id);
-    }
-    if let Some(values) = input.get("subscriptions").and_then(Value::as_array) {
-        for value in values {
-            let id = value
-                .as_u64()
-                .ok_or_else(|| ActionError::bad_request("subscription ids must be integers"))?;
-            targets.push(id);
-        }
-    }
-    if let Some(package_id) = input.get("package_id").and_then(Value::as_str) {
-        if let Some(id) = state
-            .store
-            .package_subscription_id(package_id)
-            .await
-            .map_err(store_error)?
-        {
-            targets.push(id);
-        } else {
-            return Err(ActionError::not_found("package not found"));
-        }
-    }
-    if action_id == "subscriptions.set_user"
-        && let Some(id) = input.get("user_id").and_then(Value::as_u64)
-    {
-        targets.push(id);
-    }
-    if action_id == "subscriptions.create_empty"
-        && let Some(id) = input.get("user_id").and_then(Value::as_u64)
-    {
-        targets.push(id);
-    }
-    targets.sort_unstable();
-    targets.dedup();
-    for id in targets {
-        let manager = state
-            .store
-            .subscription_manager(id)
-            .await
-            .map_err(store_error)?
-            .ok_or_else(|| ActionError::not_found(format!("user {id} does not exist")))?;
-        if manager != Some(principal.user_id) {
-            return Err(ActionError::not_found(format!("user {id} does not exist")));
-        }
-    }
-    Ok(())
-}
-
 pub async fn execute(
     state: &ApiState,
     principal: &Principal,
-    action_id: &str,
+    spec: &ActionSpec,
     input: &Map<String, Value>,
     request_id: Option<&str>,
     now: u64,
 ) -> Result<Value, ActionError> {
-    ensure_subscription_data_scope(state, principal, action_id, input).await?;
+    let action_id = spec.id.as_str();
+    crate::policy::authorize(state, principal, spec, input).await?;
     match action_id {
         "server.status" => server_status(state, now).await,
         "jobs.list" => list_jobs(state, input).await,
@@ -2189,7 +2119,7 @@ pub async fn execute(
         "subscriptions.set_assignments" => {
             set_assignments(state, principal, input, request_id, now).await
         }
-        "vouchers.redeem" => redeem(state, input, now).await,
+        "vouchers.redeem" => redeem(state, principal, input, now).await,
         "nodes.list" => list_nodes(state).await,
         "nodes.provision" => provision_node(state, input, now).await,
         "nodes.enroll" => enroll_node(state, input, now).await,
@@ -4884,6 +4814,7 @@ fn get_node_ids(input: &Map<String, Value>) -> Result<Vec<sheed_id::Id>, ActionE
 
 async fn redeem(
     state: &ApiState,
+    principal: &Principal,
     input: &Map<String, Value>,
     now: u64,
 ) -> Result<Value, ActionError> {
@@ -4891,7 +4822,7 @@ async fn redeem(
     let target_name = get_str(input, "target")?;
     let target =
         match target_name {
-            "bootstrap" => RedeemTarget::Bootstrap,
+            "bootstrap" => RedeemTarget::BootstrapFor(principal.user_id),
             "topup" => RedeemTarget::TopUp(get_u64(input, "subscription_id").map_err(|_| {
                 ActionError::bad_request("subscription_id is required for a top-up")
             })?),
@@ -6865,7 +6796,7 @@ fn get_u64(input: &Map<String, Value>, name: &str) -> Result<u64, ActionError> {
     Ok(value)
 }
 
-fn store_error(error: StoreError) -> ActionError {
+pub(crate) fn store_error(error: StoreError) -> ActionError {
     match error {
         StoreError::UnknownSubscription(id) => {
             ActionError::not_found(format!("user {id} does not exist"))

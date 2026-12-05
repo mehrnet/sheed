@@ -1,0 +1,175 @@
+import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+import AxeBuilder from "@axe-core/playwright";
+
+const baseURL = process.env.SHEED_E2E_URL ?? "http://127.0.0.1:55430";
+const ownerToken = process.env.SHEED_E2E_TOKEN ?? "";
+const ownerPassword = process.env.SHEED_E2E_PASSWORD ?? "";
+
+async function action(
+  request: APIRequestContext,
+  token: string,
+  id: string,
+  input: Record<string, unknown>,
+): Promise<Record<string, any>> {
+  const response = await request.post(`${baseURL}/api/v1/actions/${id}`, {
+    headers: { Authorization: `Bearer ${token}` },
+    data: input,
+  });
+  if (!response.ok()) {
+    throw new Error(`${id}: ${response.status()} ${await response.text()}`);
+  }
+  return response.json();
+}
+
+async function login(request: APIRequestContext, username: string, password: string) {
+  const response = await request.post(`${baseURL}/api/v1/auth/login`, {
+    data: { username, password },
+  });
+  if (!response.ok()) {
+    throw new Error(`login: ${response.status()} ${await response.text()}`);
+  }
+  return response.json() as Promise<{ token: string }>;
+}
+
+async function loginUi(page: Page, username: string, password: string) {
+  await page.goto("/");
+  await page.getByLabel("Username").fill(username);
+  await page.getByLabel("Password").fill(password);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page.getByRole("heading", { name: "Overview" })).toBeVisible();
+}
+
+async function expectNoSeriousAccessibilityViolations(page: Page) {
+  const results = await new AxeBuilder({ page }).analyze();
+  const violations = results.violations.filter(
+    (violation) => violation.impact === "serious" || violation.impact === "critical",
+  );
+  expect(violations, JSON.stringify(violations, null, 2)).toEqual([]);
+}
+
+test("owner login is accessible", async ({ page }) => {
+  await loginUi(page, "root", ownerPassword);
+  await expectNoSeriousAccessibilityViolations(page);
+});
+
+test("scoped admin sees only owned users", async ({ page, request }) => {
+  const suffix = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  const username = `e2e-admin-${suffix}`;
+  const password = `e2e-admin-pass-${suffix}`;
+  const admin = await action(request, ownerToken, "panel.admins.create", {
+    username,
+    password,
+    permissions: [],
+    own_permissions: ["subscriptions.read", "subscriptions.write"],
+  });
+  const adminId = admin.admin.admin_id as number;
+  const adminToken = (await login(request, username, password)).token;
+
+  const ownerSubscription = 910_000 + Math.floor(Math.random() * 10_000);
+  const adminSubscription = ownerSubscription + 1;
+  await action(request, ownerToken, "subscriptions.create_empty", {
+    subscription_id: ownerSubscription,
+    name: `owner-e2e-${suffix}`,
+  });
+  await action(request, adminToken, "subscriptions.create_empty", {
+    subscription_id: adminSubscription,
+    name: `admin-e2e-${suffix}`,
+  });
+
+  const listed = await action(request, adminToken, "subscriptions.list", {});
+  expect(listed.subscriptions.map((item: any) => item.subscription_id)).toEqual([
+    adminSubscription,
+  ]);
+  const foreign = await request.post(
+    `${baseURL}/api/v1/actions/subscriptions.get`,
+    {
+      headers: { Authorization: `Bearer ${adminToken}` },
+      data: { subscription_id: ownerSubscription },
+    },
+  );
+  expect(foreign.status()).toBe(404);
+
+  await loginUi(page, username, password);
+  await page.goto("/users");
+  await expect(page.getByText(`admin-e2e-${suffix}`).first()).toBeVisible();
+  await expect(page.getByText(`owner-e2e-${suffix}`)).toHaveCount(0);
+  await expectNoSeriousAccessibilityViolations(page);
+
+  await action(request, ownerToken, "panel.admins.delete", { admin_id: adminId });
+});
+
+test("API key create, revoke, restore, and delete", async ({ page }) => {
+  const suffix = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  await loginUi(page, "root", ownerPassword);
+  await page.goto("/api_keys");
+  await expect(page.getByRole("heading", { name: "API keys" })).toBeVisible();
+
+  await page.getByRole("button", { name: "Create key" }).click();
+  const actionModal = page.locator(".action-modal");
+  await actionModal.getByLabel("Name").fill(`e2e-key-${suffix}`);
+  await actionModal.getByRole("button", { name: "Create key" }).click();
+  await page.locator(".confirm-modal").getByRole("button", { name: "Create key" }).click();
+  const token = page.locator(".token-value");
+  await expect(token).toBeVisible();
+  expect((await token.textContent())?.length ?? 0).toBeGreaterThan(32);
+  await page.locator(".action-modal").getByRole("button", { name: "Close" }).last().click();
+
+  const row = page.getByRole("row", { name: new RegExp(`e2e-key-${suffix}`) });
+  await expect(row).toBeVisible();
+  await row.getByRole("button", { name: "Revoke" }).click();
+  await page.locator(".action-modal").getByRole("button", { name: "Update API key" }).click();
+  await expect(row).toHaveCount(0);
+  await page.locator(".action-modal").getByRole("button", { name: "Close" }).last().click();
+
+  await page.getByLabel("Include revoked").check();
+  const revokedRow = page.getByRole("row", { name: new RegExp(`e2e-key-${suffix}`) });
+  await expect(revokedRow).toBeVisible();
+  await revokedRow.getByRole("button", { name: "Remove" }).click();
+  await page.locator(".action-modal").getByRole("button", { name: "Delete key" }).click();
+  await page.locator(".confirm-modal").getByRole("button", { name: "Delete key" }).click();
+  await expect(revokedRow).toHaveCount(0);
+
+  await expectNoSeriousAccessibilityViolations(page);
+});
+
+test("custom subscription template renders and runs sandboxed scripts", async ({
+  page,
+  request,
+}) => {
+  const suffix = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  const subscriptionId = 920_000 + Math.floor(Math.random() * 10_000);
+  await action(request, ownerToken, "subscriptions.create_empty", {
+    subscription_id: subscriptionId,
+    name: `template-e2e-${suffix}`,
+  });
+  const userTemplate = await action(request, ownerToken, "user_templates.import", {
+    name: `template-${suffix}`,
+    description: "e2e",
+    quota_gb: 1,
+    duration_h: 24,
+    device_limit: 1,
+    burnable: false,
+    inbound_ids: [],
+    outbound_ids: [],
+    enabled: true,
+  });
+  const grant = await action(request, ownerToken, "subscriptions.add_package", {
+    subscription_id: subscriptionId,
+    template_id: userTemplate.template_id,
+  });
+  const pageTemplate = await action(request, ownerToken, "subscription.templates.create", {
+    name: `e2e-template-${suffix}`,
+    content:
+      '<h1>{{ settings.title }}</h1><p id="sub">{{ name }}</p><script>document.body.dataset.e2e="ran"</script>',
+  });
+  await action(request, ownerToken, "subscription.settings.update", {
+    default_template_id: pageTemplate.template.template_id,
+    settings: { title: "E2E Template" },
+  });
+
+  const subscriptionUrl = new URL(grant.subscription_url, baseURL);
+  await page.goto(`${subscriptionUrl.pathname}${subscriptionUrl.search}`);
+  await expect(page.getByRole("heading", { name: "E2E Template" })).toBeVisible();
+  await expect(page.locator("#sub")).toContainText(`template-e2e-${suffix}`);
+  await expect(page.locator("body")).toHaveAttribute("data-e2e", "ran");
+});

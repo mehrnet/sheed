@@ -234,7 +234,12 @@ pub enum ReportApply {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RedeemTarget {
+    /// Bootstrap a subscription with no managing panel admin. Unowned rows are
+    /// visible only to all-data subscription scopes.
     Bootstrap,
+    /// Bootstrap a subscription and record the panel admin that redeemed it as
+    /// the managing admin.
+    BootstrapFor(u64),
     TopUp(u64),
 }
 
@@ -5452,12 +5457,16 @@ impl PgStore {
 
         verified.verify_time(now)?;
 
-        let (subscription_id, bootstrap) = match target {
-            RedeemTarget::Bootstrap => {
+        let (subscription_id, bootstrap, managed_by) = match target {
+            RedeemTarget::Bootstrap | RedeemTarget::BootstrapFor(_) => {
                 let id: i64 = sqlx::query_scalar("SELECT nextval('subscription_id_seq')")
                     .fetch_one(&mut *tx)
                     .await?;
-                (u64_from_i64(id)?, true)
+                let managed_by = match target {
+                    RedeemTarget::BootstrapFor(manager) => Some(manager),
+                    _ => None,
+                };
+                (u64_from_i64(id)?, true, managed_by)
             }
             RedeemTarget::TopUp(id) => {
                 let row = sqlx::query("SELECT id FROM subscriptions WHERE id = $1 FOR UPDATE")
@@ -5467,7 +5476,7 @@ impl PgStore {
                 if row.is_none() {
                     return Err(StoreError::NoSuchAccount(id));
                 }
-                (id, false)
+                (id, false, None)
             }
         };
 
@@ -5513,6 +5522,13 @@ impl PgStore {
             control_version,
         };
         upsert_subscription(&mut tx, &item, now_i, true).await?;
+        if let Some(manager) = managed_by {
+            sqlx::query("UPDATE subscriptions SET managed_by = $2 WHERE id = $1")
+                .bind(id_i64(subscription_id)?)
+                .bind(id_i64(manager)?)
+                .execute(&mut *tx)
+                .await?;
+        }
         tx.commit().await?;
 
         Ok(RedeemResult {
@@ -5551,7 +5567,7 @@ async fn finish_existing(
     verified: &sheed_billing::VerifiedVoucher,
 ) -> Result<RedeemResult, StoreError> {
     let target_id = match target {
-        RedeemTarget::Bootstrap => existing.subscription_id,
+        RedeemTarget::Bootstrap | RedeemTarget::BootstrapFor(_) => existing.subscription_id,
         RedeemTarget::TopUp(id) => id,
     };
     if existing.token != verified.token {

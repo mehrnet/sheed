@@ -22,4 +22,5 @@ thiserror = { workspace = true }
 tokio = { workspace = true }
 
 [dev-dependencies]
+proptest = "1"
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }

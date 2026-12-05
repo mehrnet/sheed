@@ -25,6 +25,7 @@ pub mod metrics;
 pub mod notifications;
 pub mod openvpn;
 pub mod otlp;
+pub mod policy;
 pub mod provision;
 pub mod ratelimit;
 pub mod rollups;

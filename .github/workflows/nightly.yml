@@ -1,0 +1,107 @@
+name: nightly
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+  DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
+
+jobs:
+  coverage:
+    name: coverage report
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Install coverage tooling
+        run: cargo install cargo-llvm-cov --locked
+      - name: Collect coverage
+        run: |
+          cargo llvm-cov --locked --workspace --all-targets \
+            --lcov --output-path lcov.info
+      - name: Upload coverage report
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: lcov
+          path: lcov.info
+
+  mutation:
+    name: mutation testing (auth/store)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Install mutation tooling
+        run: cargo install cargo-mutants --locked
+      - name: Mutate permission composition
+        run: |
+          cargo mutants -p sheed-store \
+            --cargo-arg=--locked \
+            --cargo-test-arg=--lib \
+            --file crates/sheed-store/src/tokens.rs \
+            --timeout 120
+      - name: Mutate central authorization policy
+        if: always()
+        run: |
+          cargo mutants -p sheed-master \
+            --cargo-arg=--locked \
+            --cargo-test-arg=--test \
+            --cargo-test-arg=authorization_contract \
+            --cargo-test-arg=--test \
+            --cargo-test-arg=authorization_audit \
+            --file crates/sheed-master/src/policy.rs \
+            --timeout 120
+      - name: Upload mutation outcomes
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: mutants
+          path: mutants.out
+          if-no-files-found: ignore

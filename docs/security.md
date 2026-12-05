@@ -262,11 +262,17 @@ The HTTP panel uses a separate credential system from node mTLS:
   first. Rendered custom pages are sandboxed with an opaque origin so template
   scripts cannot read panel storage or call authenticated panel APIs.
 * **Subscription data has an ownership range.** `subscriptions.managed_by`
-  records the admin that created the user; all-data subscription scopes see
-  every user, while own-data scopes see and mutate only that admin's users.
-  `own_permissions` is stored separately from `permissions`, and every
-  subscription action re-checks ownership server-side. Existing users are
-  backfilled to the owner.
+  records the admin that created or redeemed the user; all-data subscription
+  scopes see every user, while own-data scopes see and mutate only that admin's
+  users. `own_permissions` is stored separately from `permissions`, and every
+  subscription action passes through one policy module that extracts the target
+  and re-checks ownership server-side. Existing users are backfilled to the
+  owner. A row with no manager stays owner-only rather than being implicitly
+  visible to every admin.
+* **Authorization changes are journaled.** Panel-admin scope/disable/delete
+  changes, API-key creation/update/revocation/deletion, denied capabilities, and
+  failed ownership checks produce explicit `security` journal entries with the
+  acting admin and the new scopes or target action.
 * **API keys are admin-owned credentials.** Key management is gated by
   separate `api_keys.read`, `api_keys.create`, `api_keys.update`, and
   `api_keys.delete` scopes. Admins manage their own keys; only the owner can
