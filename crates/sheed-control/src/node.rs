@@ -2005,7 +2005,8 @@ mod request_trace_tests {
         assert_eq!(restored_sink.applied.get(&SUB), Some(&(1000, true)));
         assert!(restored_sink.assigned.contains(&SUB));
 
-        // The persisted lease still closes the subscription locally.
+        // The runtime starts a fresh control session before ticking.
+        restored.begin_session(EPOCH + 1, 50_000);
         restored.on_tick(100_000, &mut meter, &mut restored_sink);
         assert_eq!(restored_sink.applied.get(&SUB), Some(&(0, false)));
     }
