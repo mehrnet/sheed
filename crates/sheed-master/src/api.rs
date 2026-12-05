@@ -1013,6 +1013,7 @@ pub(crate) fn redacted_value(value: &Value) -> Value {
                 .map(|(key, value)| {
                     let lower = key.to_ascii_lowercase();
                     let secret = lower.contains("token")
+                        || lower.contains("subscription_url")
                         || lower.contains("secret")
                         || lower.contains("password")
                         || lower.contains("credentials")
@@ -2751,6 +2752,7 @@ mod tests {
                 "credentials": { "public_key": "peer", "preshared_key": "psk" }
             }],
             "token_hint": "keep-out",
+            "subscription_url": "http://panel/sub/package/token",
         });
         let redacted = redacted_value(&value);
         assert_eq!(redacted["name"], "wg-main");
@@ -2761,5 +2763,6 @@ mod tests {
         assert_eq!(redacted["settings"]["interface"]["address"], "10.66.0.1/24");
         assert_eq!(redacted["users"][0]["credentials"], "[redacted]");
         assert_eq!(redacted["token_hint"], "[redacted]");
+        assert_eq!(redacted["subscription_url"], "[redacted]");
     }
 }

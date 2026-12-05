@@ -25,6 +25,9 @@ const BATCH_BUTTONS: Array<{ id: string; icon: string; label: string }> = [
   { id: "subscriptions.batch_set_devices", icon: "devices", label: "bulk.devices" },
   { id: "subscriptions.batch_assign", icon: "link", label: "bulk.assign" },
   { id: "subscriptions.batch_unassign", icon: "unlink", label: "bulk.unassign" },
+  { id: "subscriptions.batch_add_package", icon: "package-plus", label: "bulk.addPackage" },
+  { id: "subscriptions.batch_revoke_package", icon: "x", label: "bulk.revokePackage" },
+  { id: "subscriptions.batch_delete", icon: "trash", label: "bulk.delete" },
 ];
 
 export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
@@ -59,6 +62,8 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
     props.manifest.actions.find((action) => action.id === "subscriptions.create_empty");
   const createAction = () =>
     props.manifest.actions.find((action) => action.id === "subscriptions.create");
+  const batchCreateAction = () =>
+    props.manifest.actions.find((action) => action.id === "subscriptions.batch_create");
   const batchActions = () =>
     BATCH_BUTTONS.flatMap((button) => {
       const action = props.manifest.actions.find((candidate) => candidate.id === button.id);
@@ -316,8 +321,65 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
     setSelected(next);
   }
 
+  function templateChoices(templates: UserTemplateSummary[]) {
+    return templates
+      .filter((template) => template.enabled)
+      .sort(
+        (left, right) =>
+          left.name.localeCompare(right.name) ||
+          left.quota_gb - right.quota_gb ||
+          left.duration_h - right.duration_h,
+      )
+      .map((template) => {
+        const quota =
+          template.quota_gb > 0 ? `${template.quota_gb} GiB` : "Access only";
+        const duration =
+          template.duration_h > 0
+            ? `${Math.round(template.duration_h / 24)}d`
+            : "no expiry";
+        return {
+          value: template.template_id,
+          label: `${template.name} · ${quota} · ${duration}`,
+        };
+      });
+  }
+
   function openBatch(action: ActionSpec) {
+    if (
+      action.id === "subscriptions.batch_add_package" ||
+      action.id === "subscriptions.batch_revoke_package"
+    ) {
+      void openBatchWithTemplate(action);
+      return;
+    }
     openAction(action, { subscriptions: [...selected()] });
+  }
+
+  async function openBatchWithTemplate(action: ActionSpec) {
+    try {
+      const response = await runAction<{ templates: UserTemplateSummary[] }>(
+        "user_templates.list",
+        {},
+      );
+      const choices = templateChoices(response.templates);
+      if (choices.length === 0) {
+        setError(t("bulk.noTemplates"));
+        return;
+      }
+      const fields: Field[] = action.fields.map((field) =>
+        field.name === "template_id"
+          ? {
+              ...field,
+              type: "select",
+              choices,
+              default: choices[0]?.value ?? "",
+            }
+          : field,
+      );
+      openAction({ ...action, fields }, { subscriptions: [...selected()] });
+    } catch (cause) {
+      setError(errorMessage(cause));
+    }
   }
 
   async function openCreate() {
@@ -328,28 +390,7 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
         "user_templates.list",
         {},
       );
-      const choices = response.templates
-        .filter((template) => template.enabled)
-        .sort(
-          (left, right) =>
-            left.name.localeCompare(right.name) ||
-            left.quota_gb - right.quota_gb ||
-            left.duration_h - right.duration_h,
-        )
-        .map((template) => {
-          const quota =
-            template.quota_gb > 0
-              ? `${template.quota_gb} GiB`
-              : "Access only";
-          const duration =
-            template.duration_h > 0
-              ? `${Math.round(template.duration_h / 24)}d`
-              : "no expiry";
-          return {
-            value: template.template_id,
-            label: `${template.name} · ${quota} · ${duration}`,
-          };
-        });
+      const choices = templateChoices(response.templates);
       const fields: Field[] = action.fields
         .filter((field) =>
           ["name", "template_id", "balance_centi"].includes(field.name),
@@ -411,6 +452,14 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
           <button class="menu-item" onClick={toggleAll}>
             <Icon name="check" size={15} /> {t("common.selectAllPage")}
           </button>
+          <Show when={batchCreateAction()}>
+            {(action) => (
+              <button class="menu-item" onClick={() => openAction(action())}>
+                <Icon name="groups" size={15} />
+                {t("bulk.create")}
+              </button>
+            )}
+          </Show>
           <Show when={createEmptyAction()}>
             {(action) => (
               <button class="menu-item" onClick={() => openAction(action())}>
@@ -605,7 +654,10 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
             onClose={() => setSelectedAction(null)}
             onExecuted={() => {
               setSelected(new Set<number>());
-              if (action().id === "subscriptions.create") {
+              if (
+                action().id === "subscriptions.create" ||
+                action().id === "subscriptions.batch_create"
+              ) {
                 setStack([]);
                 setQuery("");
                 void load(null, { reset: true });

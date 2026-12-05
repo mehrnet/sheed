@@ -61,7 +61,11 @@ fn every_action_has_capability_or_self_service_exception() {
 
 #[test]
 fn subscription_actions_have_known_authorization_targets() {
-    const NO_TARGET_REQUIRED: &[&str] = &["subscriptions.list", "subscriptions.create"];
+    const NO_TARGET_REQUIRED: &[&str] = &[
+        "subscriptions.list",
+        "subscriptions.create",
+        "subscriptions.batch_create",
+    ];
 
     for spec in actions::specs() {
         let targets = policy::target_field_names(&spec.id);

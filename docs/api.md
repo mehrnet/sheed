@@ -1,6 +1,6 @@
 # Action-manifest API, CLI, and web shell
 
-<!-- api-contract: c4bb6f791961fe799024900fdc6c7047c27e303be5152f9f39875f4b1798cf5f -->
+<!-- api-contract: bcd8cb995898f9e890f0a8e6b3ad2d6b54e319710c46595bc8ad0ea91f978436 -->
 
 The hash above pins this document to the content-addressed contract in
 [`api-contract.json`](api-contract.json). The contract covers actions, fields,
@@ -281,6 +281,10 @@ Infrastructure identifiers (`node_id`) are machine-appointed ULIDs: 26-character
 | `subscriptions.batch_activate_quota` / `batch_activate_roaming` | `subscriptions.write` | `subscriptions`, quota fields | Adds the same quota to every selected subscription atomically. |
 | `subscriptions.batch_set_devices` | `subscriptions.write` | `subscriptions`, `devices` | Applies one device count to every selection. |
 | `subscriptions.batch_assign` / `batch_unassign` | `subscriptions.write` | `subscriptions`, `node_id` (ULID) | Assigns or removes the whole selection from one node. |
+| `subscriptions.batch_create` | `subscriptions.write` | `users` (JSON array, 1–1000 objects) | Creates users atomically. Each object accepts `name` and `balance_centi`; the caller becomes `managed_by`. |
+| `subscriptions.batch_delete` | `subscriptions.write` | `subscriptions` (JSON array, 1–1000 ids) | Danger; deletes users and cascades packages, assignments, credentials, routes, notifications, and page overrides in one transaction. |
+| `subscriptions.batch_add_package` | `subscriptions.write` | `subscriptions`, `template_id` | Issues the same template to every selected user atomically, including quota, package access, routes, and generated credentials. |
+| `subscriptions.batch_revoke_package` | `subscriptions.write` | `subscriptions`, `template_id` | Revokes the package issued from that template for every selected user atomically and removes unused credentials. |
 | `subscriptions.access` | `subscriptions.read` | `subscription_id` | Stable fwmark, packages, quotas, explicit access, and route plan. Safe. |
 | `subscriptions.add_package` | `subscriptions.write` | `subscription_id`, `template_id` | Issues a user template as a package: copies inbounds/outbounds, mints an initial quota when the template has a data allowance, provisions missing credentials, and returns a package URL. |
 | `subscriptions.rotate_package_token` | `subscriptions.write` | `package_id` | Rotates the package bearer token and returns the new public URL. The old URL is invalid immediately. |
@@ -529,6 +533,34 @@ same key returns the cached result. Reusing a key for a different action returns
 `409`. Keys are pruned with the journal retention window.
 
 ---
+
+### 4.8 Bulk migration and deletion
+
+The batch actions accept **1–1000 ids or users per request** and run in one
+Postgres transaction. A failure in any row rolls back the whole batch. For a
+14k-user migration, chunk the work into 1000-user requests and use the
+`Idempotency-Key` header so a retry after a network failure returns the original
+result instead of creating duplicates.
+
+Typical migration flow:
+
+1. `subscriptions.batch_create` with a `users` array of `{name, balance_centi}`.
+2. `subscriptions.batch_add_package` per template, with the returned ids.
+3. `subscriptions.batch_revoke_package` or `subscriptions.batch_delete` for
+   cleanup.
+
+The repository includes a CSV importer that performs the chunking and
+idempotency-key handling:
+
+```bash
+SHEED_API_URL=http://127.0.0.1:54999 \
+SHEED_TOKEN_FILE=/srv/sheed/panel/secrets/api.token \
+scripts/import-sheed-users.py users.csv --template-id <template-id>
+```
+
+CSV columns are `name` (required), `balance_centi` (optional), and
+`template_id` (optional per-row override). Use `--dry-run` to validate the file
+without writing.
 
 ## 5. Owner and admin permission scopes
 
@@ -862,6 +894,8 @@ library for embedding the same API and control actor.
 - `crates/sheed-api`: manifest validation, defaults, permissions.
 - `crates/sheed-store/tests/store.rs`: owner setup, login, token auth/revocation,
   node and subscription summaries, subscription search/cursor pagination.
+- `crates/sheed-master/tests/batch.rs`: atomic batch create, package,
+  revoke, delete, own-scope enforcement, and rollback behavior.
 - `crates/sheed-master/tests/api.rs`: CLI-seeded owner, manifest filtering,
   action execution, preview dry-runs, journal filters, routing topology,
   bearer auth, empty/invalid bodies, missing resources, subscription

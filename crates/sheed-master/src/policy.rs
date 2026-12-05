@@ -39,7 +39,7 @@ fn target_fields(action_id: &str) -> &'static [TargetField] {
     match action_id {
         // The list handler filters rows by manager, and create assigns the
         // creating principal as manager before returning.
-        "subscriptions.list" | "subscriptions.create" => &[],
+        "subscriptions.list" | "subscriptions.create" | "subscriptions.batch_create" => &[],
         // `subscription_id` is the id being created; only the optional parent
         // user is an existing row that must be owned.
         "subscriptions.create_empty" => &[TargetField::UserId],

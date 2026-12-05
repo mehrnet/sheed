@@ -4888,6 +4888,56 @@
       "audit_read": false,
       "category": "subscriptions",
       "confirm": {
+        "body": "Every selected user receives the template's access and quota in one transaction.",
+        "confirm_label": "Add package",
+        "danger": "warning",
+        "title": "Add this package to the selected users?"
+      },
+      "danger": "warning",
+      "description": "Issue the same user template to selected users atomically, including quota, package access, routes, and generated credentials.",
+      "fields": [
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "JSON array of user ids (1–1000).",
+          "label": "Users",
+          "max": null,
+          "min": null,
+          "name": "subscriptions",
+          "placeholder": null,
+          "required": true,
+          "type": "json"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "Template issued to every selected user.",
+          "label": "User template",
+          "max": null,
+          "min": null,
+          "name": "template_id",
+          "placeholder": null,
+          "required": true,
+          "type": "string"
+        }
+      ],
+      "id": "subscriptions.batch_add_package",
+      "method": "POST",
+      "path": "/api/v1/actions/subscriptions.batch_add_package",
+      "permissions": [
+        "subscriptions.write"
+      ],
+      "previewable": false,
+      "result": "Issued packages and subscription URLs.",
+      "safe": false,
+      "title": "Batch add package"
+    },
+    {
+      "audit_read": false,
+      "category": "subscriptions",
+      "confirm": {
         "body": "All selected users are assigned to the chosen node.",
         "confirm_label": "Confirm",
         "danger": "warning",
@@ -4933,6 +4983,43 @@
       "result": "JSON object",
       "safe": false,
       "title": "Assign selected to node"
+    },
+    {
+      "audit_read": false,
+      "category": "subscriptions",
+      "confirm": {
+        "body": "Every user is inserted in one transaction. If any item is invalid, nothing is created.",
+        "confirm_label": "Create users",
+        "danger": "warning",
+        "title": "Create these users?"
+      },
+      "danger": "warning",
+      "description": "Create up to 1000 users atomically from a JSON array. Each item accepts `name` and `balance_centi`.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "JSON array, for example [{\"name\":\"alice\",\"balance_centi\":0},{\"name\":\"bob\"}]. Maximum 1000 users per request.",
+          "label": "Users (JSON)",
+          "max": null,
+          "min": null,
+          "name": "users",
+          "placeholder": null,
+          "required": true,
+          "type": "json"
+        }
+      ],
+      "id": "subscriptions.batch_create",
+      "method": "POST",
+      "path": "/api/v1/actions/subscriptions.batch_create",
+      "permissions": [
+        "subscriptions.write"
+      ],
+      "previewable": false,
+      "result": "Created user ids and names.",
+      "safe": false,
+      "title": "Batch create users"
     },
     {
       "audit_read": false,
@@ -5059,6 +5146,93 @@
       "result": "JSON object",
       "safe": false,
       "title": "Debit selected users"
+    },
+    {
+      "audit_read": false,
+      "category": "subscriptions",
+      "confirm": {
+        "body": "Packages, assignments, inbound credentials, routes, and page overrides are removed permanently. This cannot be undone.",
+        "confirm_label": "Delete users",
+        "danger": "danger",
+        "title": "Delete these users?"
+      },
+      "danger": "danger",
+      "description": "Permanently delete selected users and every package, assignment, credential, route, notification, and page override that depends on them.",
+      "fields": [
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "JSON array of user ids (1–1000).",
+          "label": "Users",
+          "max": null,
+          "min": null,
+          "name": "subscriptions",
+          "placeholder": null,
+          "required": true,
+          "type": "json"
+        }
+      ],
+      "id": "subscriptions.batch_delete",
+      "method": "POST",
+      "path": "/api/v1/actions/subscriptions.batch_delete",
+      "permissions": [
+        "subscriptions.write"
+      ],
+      "previewable": false,
+      "result": "Deleted user ids.",
+      "safe": false,
+      "title": "Batch delete users"
+    },
+    {
+      "audit_read": false,
+      "category": "subscriptions",
+      "confirm": {
+        "body": "Matching packages are revoked and credentials no other package needs are removed.",
+        "confirm_label": "Revoke package",
+        "danger": "warning",
+        "title": "Revoke this package from the selected users?"
+      },
+      "danger": "warning",
+      "description": "Revoke the package issued from one user template for selected users atomically and remove credentials no other package needs.",
+      "fields": [
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "JSON array of user ids (1–1000).",
+          "label": "Users",
+          "max": null,
+          "min": null,
+          "name": "subscriptions",
+          "placeholder": null,
+          "required": true,
+          "type": "json"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "Package issued from this template is revoked on every selected user.",
+          "label": "User template",
+          "max": null,
+          "min": null,
+          "name": "template_id",
+          "placeholder": null,
+          "required": true,
+          "type": "string"
+        }
+      ],
+      "id": "subscriptions.batch_revoke_package",
+      "method": "POST",
+      "path": "/api/v1/actions/subscriptions.batch_revoke_package",
+      "permissions": [
+        "subscriptions.write"
+      ],
+      "previewable": false,
+      "result": "Revoked packages.",
+      "safe": false,
+      "title": "Batch revoke package"
     },
     {
       "audit_read": false,

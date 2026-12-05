@@ -26,12 +26,17 @@ use sheed_id::Id;
 use sqlx::postgres::{PgListener, PgPool, PgPoolOptions, PgRow, Postgres};
 use sqlx::{Row, Transaction};
 
+mod batch;
 mod metrics;
 mod overage;
 mod panel;
 mod subscription_pages;
 mod tokens;
 mod totp;
+pub use batch::{
+    BatchPackageEntry, BatchPackageResult, CreatedSubscription, NewSubscriptionInput,
+    RevokedPackage,
+};
 pub use metrics::MetricRollupRow;
 pub use panel::PanelAdminSummary;
 pub use subscription_pages::{
@@ -1083,24 +1088,10 @@ impl PgStore {
         &self,
         subscription_id: u64,
     ) -> Result<Option<String>, StoreError> {
-        let credentials: Option<serde_json::Value> = sqlx::query_scalar(
-            "SELECT iu.credentials
-             FROM inbound_users iu
-             JOIN inbounds i ON i.id = iu.inbound_id
-             WHERE iu.subscription_id = $1
-               AND i.protocol = 'wireguard'
-               AND iu.credentials ? 'private_key'
-             LIMIT 1",
-        )
-        .bind(id_i64(subscription_id)?)
-        .fetch_optional(&self.pool)
-        .await?;
-        Ok(credentials.and_then(|credentials| {
-            credentials
-                .get("private_key")
-                .and_then(|value| value.as_str())
-                .map(str::to_owned)
-        }))
+        Ok(self
+            .subscription_wireguard_privates(&[subscription_id])
+            .await?
+            .remove(&subscription_id))
     }
 
     /// Add a user to an inbound if it is not already present.
