@@ -84,7 +84,8 @@ impl Default for PanelSection {
 pub struct ReplicaSection {
     /// Serve the compact subscription-page projection from this node.
     pub enabled: bool,
-    /// HTTP listen address. Keep loopback unless a TLS proxy fronts it.
+    /// HTTP listen address. Keep loopback unless a TLS proxy fronts it. Do not
+    /// reuse a port owned by an inbound (for example the Shadowsocks WS port).
     pub listen: String,
 }
 
@@ -92,7 +93,7 @@ impl Default for ReplicaSection {
     fn default() -> Self {
         Self {
             enabled: false,
-            listen: "127.0.0.1:8088".to_owned(),
+            listen: "127.0.0.1:8090".to_owned(),
         }
     }
 }
