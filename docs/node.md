@@ -88,7 +88,8 @@ certs = "certs"
 # never receives the panel ledger, usage buckets, or raw package tokens.
 enabled = false
 # Plain HTTP. Put a TLS proxy in front when exposing it beyond loopback.
-listen = "127.0.0.1:8088"
+# Do not reuse a port owned by an inbound (for example the Shadowsocks WS port).
+listen = "127.0.0.1:8090"
 
 [data_plane]
 # none      = control-only node
