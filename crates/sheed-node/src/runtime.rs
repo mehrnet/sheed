@@ -38,7 +38,36 @@ use crate::log_spool::LogSpool;
 use crate::meter::{CompositeMeter, KernelMeter};
 use crate::replica::ReplicaHandle;
 use crate::session_store::SessionStore;
+use crate::shadowsocks_stats::SharedUsage;
 use crate::state::{NodeStateTracker, detect};
+
+/// Select the executor-owned usage maps that feed the billing meter.
+///
+/// WireGuard and OpenVPN share one listener per egress group, so their kernel
+/// marks are group-level and cannot attribute bytes to a subscription. Their
+/// usage comes from peer dumps and status files instead. Native proxy usage is
+/// likewise per-session. AmneziaWG keeps per-subscription kernel marks and must
+/// not be added here or it would be billed twice.
+fn executor_usage(
+    kinds: &[DataPlaneKind],
+    tunnel: Option<SharedUsage>,
+    proxy: Option<SharedUsage>,
+) -> Vec<SharedUsage> {
+    let mut usage = Vec::new();
+    if kinds
+        .iter()
+        .any(|kind| matches!(kind, DataPlaneKind::Wireguard | DataPlaneKind::Openvpn))
+        && let Some(tunnel) = tunnel
+    {
+        usage.push(tunnel);
+    }
+    if kinds.contains(&DataPlaneKind::Proxy)
+        && let Some(proxy) = proxy
+    {
+        usage.push(proxy);
+    }
+    usage
+}
 
 pub async fn run(instance: NodeInstance) -> Result<()> {
     let node = instance.config.node.clone();
@@ -116,23 +145,11 @@ pub async fn run(instance: NodeInstance) -> Result<()> {
         tokio::spawn(crate::hysteria2_stats::run(instance.clone(), usage.clone()));
         extra_usage.push(usage);
     }
-    // WireGuard and OpenVPN share one listener per egress group, so their
-    // kernel marks are group-level rather than per-user. Per-subscription
-    // billing comes from peer dumps and OpenVPN status files instead.
-    if instance.config.data_plane.apply
-        && kinds
-            .iter()
-            .any(|kind| matches!(kind, DataPlaneKind::Wireguard | DataPlaneKind::Openvpn))
-        && let Some(usage) = executor.as_ref().and_then(NodeExecutor::tunnel_usage)
-    {
-        extra_usage.push(usage);
-    }
-    if instance.config.data_plane.apply
-        && kinds.contains(&DataPlaneKind::Proxy)
-        && let Some(usage) = executor.as_ref().and_then(NodeExecutor::proxy_usage)
-    {
-        extra_usage.push(usage);
-    }
+    extra_usage.extend(executor_usage(
+        &kinds,
+        executor.as_ref().and_then(NodeExecutor::tunnel_usage),
+        executor.as_ref().and_then(NodeExecutor::proxy_usage),
+    ));
     let mut meter = CompositeMeter::new(kernel, extra_usage);
     if let Some(executor) = &executor
         && let Some(state) = executor.last_good()
@@ -850,5 +867,42 @@ async fn shutdown_signal() {
     #[cfg(not(unix))]
     {
         let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+#[cfg(test)]
+mod usage_tests {
+    use super::*;
+
+    #[test]
+    fn wireguard_and_openvpn_bill_tunnel_usage() {
+        for kind in [DataPlaneKind::Wireguard, DataPlaneKind::Openvpn] {
+            let usage = crate::shadowsocks_stats::shared_usage();
+            let selected = executor_usage(&[kind], Some(usage.clone()), None);
+            assert_eq!(selected.len(), 1);
+            usage.lock().unwrap().insert(7, 123);
+            let mut meter = CompositeMeter::new(KernelMeter::disabled(), selected);
+            assert_eq!(meter.sample(7), 123);
+        }
+    }
+
+    #[test]
+    fn amneziawg_does_not_double_count_tunnel_usage() {
+        let usage = crate::shadowsocks_stats::shared_usage();
+        assert!(executor_usage(&[DataPlaneKind::Amneziawg], Some(usage), None).is_empty());
+    }
+
+    #[test]
+    fn proxy_usage_is_selected_only_for_proxy() {
+        let usage = crate::shadowsocks_stats::shared_usage();
+        assert!(executor_usage(&[DataPlaneKind::Proxy], None, Some(usage)).len() == 1);
+        assert!(
+            executor_usage(
+                &[DataPlaneKind::Shadowsocks],
+                None,
+                Some(crate::shadowsocks_stats::shared_usage())
+            )
+            .is_empty()
+        );
     }
 }
