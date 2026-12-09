@@ -240,7 +240,7 @@ async fn run_actor(
                     let now = unix_time_secs();
                     match service.handle(connection_id, message, now).await {
                         Ok(output) => {
-                            route(&mut outbound, output);
+                            route(&mut outbound, output).await;
                             let _ = reply.send(Ok(()));
                         }
                         Err(error) => {
@@ -313,7 +313,7 @@ async fn run_actor(
                 Some(event) => {
                     let now = unix_time_secs();
                     match service.handle_event(event, now).await {
-                        Ok(output) => route(&mut outbound, output),
+                        Ok(output) => route(&mut outbound, output).await,
                         Err(error) => {
                             let _ = state.send(LifecycleState::Failed);
                             journal_actor_failure(&service, &error.to_string()).await;
@@ -332,7 +332,7 @@ async fn run_actor(
             _ = ticker.tick() => {
                 let now = unix_time_secs();
                 match service.tick(now).await {
-                    Ok(output) => route(&mut outbound, output),
+                    Ok(output) => route(&mut outbound, output).await,
                     Err(error) => {
                         let _ = state.send(LifecycleState::Failed);
                         journal_actor_failure(&service, &error.to_string()).await;
@@ -370,15 +370,18 @@ async fn journal_actor_failure(service: &MasterService, detail: &str) {
     let _ = service.store().append_journal(entry).await;
 }
 
-fn route(
+async fn route(
     outbound: &mut BTreeMap<ConnectionId, mpsc::Sender<Message>>,
     messages: Vec<(ConnectionId, Message)>,
 ) {
     for (connection_id, message) in messages {
-        let send = outbound
-            .get(&connection_id)
-            .map(|sender| sender.try_send(message));
-        if matches!(send, None | Some(Err(_))) {
+        let Some(sender) = outbound.get(&connection_id) else {
+            continue;
+        };
+        // A full assignment replay can be thousands of messages. Wait for
+        // capacity instead of dropping the connection; the per-connection
+        // writer drains this queue concurrently.
+        if sender.send(message).await.is_err() {
             outbound.remove(&connection_id);
         }
     }
@@ -675,4 +678,27 @@ fn unix_time_secs() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn route_backpressures_instead_of_dropping_a_full_connection() {
+        let (sender, mut receiver) = mpsc::channel(1);
+        let mut outbound = BTreeMap::from([(7, sender)]);
+        let messages = vec![
+            (7, Message::AssignmentsComplete),
+            (7, Message::AssignmentsComplete),
+        ];
+        let routing = tokio::spawn(async move {
+            route(&mut outbound, messages).await;
+        });
+        for _ in 0..2 {
+            assert!(receiver.recv().await.is_some());
+        }
+        routing.await.unwrap();
+        assert!(receiver.recv().await.is_none());
+    }
 }
