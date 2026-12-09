@@ -2917,6 +2917,7 @@ async fn list_subscriptions(
             "packages": item.packages,
             "quotas": item.quotas,
             "last_event_at": item.last_event_at,
+            "last_usage_at": item.last_usage_at,
         })).collect::<Vec<_>>(),
         "next_cursor": page.next_cursor.map(|cursor| cursor.to_string()),
         "total": page.total,
