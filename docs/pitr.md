@@ -10,8 +10,8 @@ deletes and corruption between dumps.
 - PostgreSQL uses `archive_timeout = 1h`, so an idle server still closes a WAL
   segment hourly. This keeps local archive growth near 384 MB/day instead of
   23 GB/day at a one-minute timeout.
-- `sheed-prune-wal.timer` deletes archived segments older than 21 days. Keep the
-  WAL window longer than the oldest base backup.
+- `sheed-prune-wal.timer` runs hourly and deletes archived segments older than
+  21 days. Keep the WAL window longer than the oldest base backup.
 - For high-write or small disks, set `SHEED_WAL_MAX_BYTES` and
   `SHEED_MIN_FREE_BYTES`. The timer then deletes the oldest segments until both
   limits are met, keeping at least `SHEED_WAL_KEEP_SEGMENTS` (default 2). A size

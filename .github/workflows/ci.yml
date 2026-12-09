@@ -99,6 +99,8 @@ jobs:
         run: scripts/test-migration-upgrade.sh --base-version 42
       - name: Backup and restore drill
         run: scripts/test-db-restore.sh
+      - name: WAL prune guard
+        run: scripts/test-prune-wal.sh
 
   migration-policy:
     name: migration immutability
