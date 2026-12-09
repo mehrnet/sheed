@@ -626,6 +626,18 @@ impl ThrottleSink for LoggingSink {
         }
     }
 
+    fn assignments_begin(&mut self) {
+        if let Some(executor) = &mut self.executor {
+            executor.assignments_begin();
+        }
+    }
+
+    fn assignments_end(&mut self) {
+        if let Some(executor) = &mut self.executor {
+            executor.assignments_end();
+        }
+    }
+
     fn policy(&mut self, policy: &NodePolicy) {
         self.logs.log(
             "info",

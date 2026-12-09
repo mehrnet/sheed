@@ -142,7 +142,9 @@ where
                                 for message in out {
                                     write_message(&mut writer, &message, max_frame_bytes).await?;
                                 }
-                                state.save(&session.export_state(now_ms));
+                                if !session.is_syncing() {
+                                    state.save(&session.export_state(now_ms));
+                                }
                             }
                             Err(NodeError::Drain(drain)) => {
                                 let out = session.flush_report(now_ms, meter, sink);
@@ -180,7 +182,9 @@ where
                     for message in out {
                         write_message(&mut writer, &message, max_frame_bytes).await?;
                     }
-                    state.save(&session.export_state(now_ms));
+                    if !session.is_syncing() {
+                        state.save(&session.export_state(now_ms));
+                    }
                 }
             }
             flush_logs(&mut writer, logs, max_frame_bytes, session.ingest_ready()).await?;
@@ -188,6 +192,12 @@ where
     }
     .await;
 
+    // A connection can end mid-replay. Flush any batched data-plane writes
+    // and persist the subscriptions confirmed so far.
+    sink.assignments_end();
+    if !session.is_syncing() {
+        state.save_now(&session.export_state(unix_time_ms()));
+    }
     reader_task.abort();
     result
 }

@@ -57,6 +57,13 @@ pub trait ThrottleSink {
     /// final zero-rate [`Self::apply`], so projections can remove it last.
     fn unassigned(&mut self, _subscription_id: SubscriptionId) {}
 
+    /// The master is about to replay the authoritative assignment set. Sinks
+    /// may defer expensive data-plane writes until [`Self::assignments_end`].
+    fn assignments_begin(&mut self) {}
+
+    /// The replay finished or the connection ended. Flush anything deferred.
+    fn assignments_end(&mut self) {}
+
     /// Replace the node's desired data-plane inbounds. The default ignores
     /// data-plane state, which keeps billing-only sinks compatible.
     fn inbounds(&mut self, _set: &InboundSet) {}
@@ -515,7 +522,11 @@ impl NodeSession {
     ) -> Result<Vec<Message>, NodeError> {
         match message {
             Message::Welcome(welcome) => {
+                let was_syncing = self.sync_pending;
                 self.on_welcome(welcome, now_ms)?;
+                if !was_syncing && self.sync_pending {
+                    sink.assignments_begin();
+                }
                 Ok(Vec::new())
             }
             Message::IngestReady => {
@@ -822,6 +833,11 @@ impl NodeSession {
         Ok(())
     }
 
+    /// Whether the master is still replaying the authoritative assignment set.
+    pub fn is_syncing(&self) -> bool {
+        self.sync_pending
+    }
+
     /// Request id attached to the latest Assign/Snapshot for a subscription.
     pub fn request_id_for(&self, subscription_id: SubscriptionId) -> Option<&str> {
         self.subscriptions
@@ -878,6 +894,7 @@ impl NodeSession {
             sink.apply(subscription_id, 0, false);
             sink.unassigned(subscription_id);
         }
+        sink.assignments_end();
     }
 
     fn on_unassign<S: ThrottleSink>(&mut self, unassign: Unassign, sink: &mut S) {
@@ -1215,6 +1232,8 @@ mod tests_support {
         pub(super) replica_chunks: usize,
         pub(super) replica_delta_generation: Option<u64>,
         pub(super) replica_lease_generation: Option<u64>,
+        pub(super) batches_begun: u32,
+        pub(super) batches_ended: u32,
     }
 
     impl ThrottleSink for FakeSink {
@@ -1228,6 +1247,14 @@ mod tests_support {
 
         fn unassigned(&mut self, subscription_id: SubscriptionId) {
             self.unassigned.insert(subscription_id);
+        }
+
+        fn assignments_begin(&mut self) {
+            self.batches_begun = self.batches_begun.saturating_add(1);
+        }
+
+        fn assignments_end(&mut self) {
+            self.batches_ended = self.batches_ended.saturating_add(1);
         }
 
         fn inbounds(&mut self, set: &InboundSet) {
@@ -1379,6 +1406,29 @@ mod tests {
         assert_eq!(session.rate_bps(SUB), Some(1000));
         assert_eq!(sink.applied.get(&SUB), Some(&(1000, true)));
         assert!(sink.assigned.contains(&SUB));
+    }
+
+    #[test]
+    fn assignment_replay_batches_sink_writes() {
+        let mut session = test_session();
+        let mut meter = FakeMeter::default();
+        let mut sink = FakeSink::default();
+        assert!(!session.is_syncing());
+        session
+            .on_message(welcome(EPOCH), 0, &mut meter, &mut sink)
+            .unwrap();
+        assert!(session.is_syncing());
+        assert_eq!(sink.batches_begun, 1);
+        assert_eq!(sink.batches_ended, 0);
+        session
+            .on_message(Message::AssignmentsComplete, 1_000, &mut meter, &mut sink)
+            .unwrap();
+        assert!(!session.is_syncing());
+        assert_eq!(sink.batches_ended, 1);
+        session
+            .on_message(Message::AssignmentsComplete, 2_000, &mut meter, &mut sink)
+            .unwrap();
+        assert_eq!(sink.batches_ended, 1);
     }
 
     #[test]
