@@ -222,7 +222,8 @@ Goal: one shared listener per protocol per egress group, with per-user quotas.
   share one egress group.
 - **WireGuard / OpenVPN**: keep one listener per inbound and map every user in
   the group to the group's mark/table. Per-user bytes come from `wg show dump`
-  and the OpenVPN status file, not nftables marks.
+  and the OpenVPN status file, not nftables marks. The node seeds each counter
+  baseline on first observation so a restart does not re-bill prior traffic.
 - **Shadowsocks / Hysteria 2**: the server's egress is process-global, so run
   one listener per `(inbound, outbound)` group. Ports come from a panel-owned
   `inbound_listener_groups` table; WireGuard/OpenVPN subnets are allocated per
@@ -238,12 +239,12 @@ Phases:
 1. Group model: migration, store allocation, `NodePolicy.groups`, master
    expansion of default/per-inbound routes into `(inbound, outbound)` groups.
 2. ~~WireGuard group listeners + group-aware links.~~
-3. ~~OpenVPN group listeners + group-aware profiles.~~ Kernel marks still cover
-   per-user quotas.
+3. ~~OpenVPN group listeners + group-aware profiles.~~
 4. ~~Hysteria 2 group listeners + traffic-stats API + links.~~
 5. ~~Shadowsocks group processes on top of the same table (its stats are done).~~
 6. ~~WireGuard/OpenVPN core-side byte metrics (`wg show dump`, OpenVPN status
-   file).~~ Per-subscription billing still uses kernel marks.
+   file), including status version 1 and version 2/3 parsers, wired into the
+   billing meter.
 
 ---
 
