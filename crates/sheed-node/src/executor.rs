@@ -93,6 +93,7 @@ pub struct NodeExecutor {
     retry_at: u64,
     last_apply_ms: u32,
     last_blackholed: u32,
+    bulk_assignments: bool,
 }
 
 /// How long a removed tunnel source address stays pigeonholed to the disabled
@@ -147,6 +148,7 @@ impl NodeExecutor {
             retry_at: 0,
             last_apply_ms: 0,
             last_blackholed: 0,
+            bulk_assignments: false,
         }))
     }
 
@@ -535,9 +537,33 @@ impl ThrottleSink for NodeExecutor {
         if self.shaper.is_some() {
             self.shape_rates
                 .insert(subscription_id, if enabled { rate_bps } else { 0 });
-            if let Err(error) = self.refresh_shaping() {
+            if !self.bulk_assignments
+                && let Err(error) = self.refresh_shaping()
+            {
                 eprintln!("applying traffic shaping: {error:#}");
             }
+        }
+    }
+
+    fn assignments_begin(&mut self) {
+        self.bulk_assignments = true;
+        if let Some(projection) = &mut self.projection {
+            projection.begin_assignments();
+        }
+    }
+
+    fn assignments_end(&mut self) {
+        if !self.bulk_assignments {
+            return;
+        }
+        self.bulk_assignments = false;
+        if let Some(projection) = &mut self.projection {
+            projection.end_assignments();
+        }
+        if self.shaper.is_some()
+            && let Err(error) = self.refresh_shaping()
+        {
+            eprintln!("applying traffic shaping: {error:#}");
         }
     }
 
@@ -553,6 +579,7 @@ impl ThrottleSink for NodeExecutor {
         }
         if self.shaper.is_some()
             && self.shape_rates.remove(&subscription_id).is_some()
+            && !self.bulk_assignments
             && let Err(error) = self.refresh_shaping()
         {
             eprintln!("applying traffic shaping: {error:#}");

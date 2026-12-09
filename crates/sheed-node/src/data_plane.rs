@@ -311,6 +311,8 @@ pub struct Projection {
     tunnel_totals: BTreeMap<u64, u64>,
     wireguard_last: BTreeMap<u64, u64>,
     openvpn_last: BTreeMap<u64, u64>,
+    deferred_writes: bool,
+    dirty: bool,
     core_logs: BTreeMap<DataPlaneKind, Vec<LogTail>>,
     outbounds: Vec<sheed_control::OutboundSpec>,
     outbound_dir: PathBuf,
@@ -715,6 +717,8 @@ impl Projection {
             tunnel_totals: BTreeMap::new(),
             wireguard_last: BTreeMap::new(),
             openvpn_last: BTreeMap::new(),
+            deferred_writes: false,
+            dirty: false,
             core_logs,
             outbounds: Vec::new(),
             outbound_dir: workdir.join("state/outbounds"),
@@ -1160,6 +1164,33 @@ impl Projection {
 
     fn write(&mut self) -> Result<()> {
         self.write_checked(false)
+    }
+
+    /// Defer data-plane writes while the master replays the assignment set.
+    /// Each assignment would otherwise re-render and re-apply every core.
+    pub(crate) fn begin_assignments(&mut self) {
+        self.deferred_writes = true;
+        self.dirty = false;
+    }
+
+    pub(crate) fn end_assignments(&mut self) {
+        self.deferred_writes = false;
+        if !self.dirty {
+            return;
+        }
+        self.dirty = false;
+        if let Err(error) = self.write() {
+            eprintln!("writing batched data-plane assignments: {error:#}");
+        }
+    }
+
+    fn write_deferred(&mut self) -> Result<()> {
+        if self.deferred_writes {
+            self.dirty = true;
+            Ok(())
+        } else {
+            self.write()
+        }
     }
 
     /// Apply all selected data-plane protocols and, optionally, outbounds.
@@ -3533,7 +3564,7 @@ impl ThrottleSink for Projection {
         if !next.enabled {
             self.blocked.insert(subscription_id);
         }
-        if let Err(error) = self.write() {
+        if let Err(error) = self.write_deferred() {
             eprintln!(
                 "writing data-plane projection for subscription {subscription_id}: {error:#}"
             );
@@ -3551,7 +3582,7 @@ impl ThrottleSink for Projection {
                 enabled: false,
             },
         );
-        if let Err(error) = self.write() {
+        if let Err(error) = self.write_deferred() {
             eprintln!(
                 "writing data-plane assignment for subscription {subscription_id}: {error:#}"
             );
@@ -3562,7 +3593,7 @@ impl ThrottleSink for Projection {
         if self.assignments.remove(&subscription_id).is_none() {
             return;
         }
-        if let Err(error) = self.write() {
+        if let Err(error) = self.write_deferred() {
             eprintln!(
                 "writing data-plane unassignment for subscription {subscription_id}: {error:#}"
             );
@@ -4623,6 +4654,10 @@ fn strongswan_threads(inbound: &InboundSpec) -> u16 {
 #[cfg(test)]
 #[path = "data_plane_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "data_plane_tests_batching.rs"]
+mod tests_batching;
 
 #[cfg(test)]
 mod tunnel_usage_tests {

@@ -480,7 +480,7 @@ fn amneziawg_inbound_writes_awg_parameters() {
     assert!(config.contains("PublicKey = awg-peer"));
 }
 
-fn openvpn_projection(dir: &Path, node_id: sheed_id::Id) -> Projection {
+pub(super) fn openvpn_projection(dir: &Path, node_id: sheed_id::Id) -> Projection {
     Projection::with_paths(
         node_id,
         vec![DataPlaneKind::Openvpn],
