@@ -113,6 +113,18 @@ impl WireGuardTools {
             Self::AmneziaWg => "awg",
         }
     }
+
+    /// Replace the running interface from a stripped config.
+    ///
+    /// `syncconf` preserves interface settings and replaces peers. AmneziaWG's
+    /// bundled `awg syncconf` currently segfaults, so use `setconf`, which
+    /// applies the complete generated config instead.
+    fn sync_command(self) -> &'static str {
+        match self {
+            Self::WireGuard => "syncconf",
+            Self::AmneziaWg => "setconf",
+        }
+    }
 }
 
 pub struct WireGuardApplier {
@@ -362,10 +374,11 @@ impl WireGuardApplier {
             }
             let temp = temp_path(config_path);
             write_private(&temp, &strip.stdout)?;
+            let subcommand = self.tools.sync_command();
             let sync = self.runner.run(&CommandSpec::new(
                 self.tools.ctl(),
                 [
-                    "syncconf",
+                    subcommand,
                     self.interface.as_str(),
                     path_arg(&temp).as_str(),
                 ],
@@ -373,7 +386,11 @@ impl WireGuardApplier {
             let _ = fs::remove_file(&temp);
             let sync = sync?;
             if !sync.success {
-                bail!("wg syncconf failed: {}", sync.detail());
+                bail!(
+                    "{} {subcommand} failed: {}",
+                    self.tools.ctl(),
+                    sync.detail()
+                );
             }
             self.apply_mtu(config_path)?;
             Ok(ApplyOutcome::Synced)
@@ -683,6 +700,28 @@ peer2\t(none)\t5.6.7.8:51820\t10.66.0.3/32\t0\t300\t400\toff\n";
         let calls = calls.lock().unwrap();
         assert_eq!(calls[1].program, "awg-quick");
         assert_eq!(calls[1].args[0], "up");
+    }
+
+    #[test]
+    fn amneziawg_existing_interface_uses_setconf() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("awg0.conf");
+        fs::write(&config, OLD_CONFIG).unwrap();
+        let (runner, calls) =
+            FakeRunner::with(vec![ok(b""), ok(b"[Peer]\nPublicKey = x\n"), ok(b"")]);
+        let mut applier = WireGuardApplier::with_runner_and_tools(
+            &config,
+            WireGuardTools::AmneziaWg,
+            Box::new(runner),
+        )
+        .unwrap();
+        assert_eq!(applier.apply(&config).unwrap(), ApplyOutcome::Synced);
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls[1].program, "awg-quick");
+        assert_eq!(calls[1].args[0], "strip");
+        assert_eq!(calls[2].program, "awg");
+        assert_eq!(calls[2].args[0], "setconf");
+        assert_eq!(calls[2].args[1], "awg0");
     }
 
     #[test]
