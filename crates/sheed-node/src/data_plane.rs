@@ -3179,21 +3179,46 @@ fn add_openvpn_usage(path: &Path, users: &BTreeMap<String, u64>, raw: &mut BTree
         return;
     };
     for line in text.lines() {
-        if !line.starts_with("CLIENT_LIST,") {
-            continue;
-        }
-        let fields: Vec<&str> = line.split(',').collect();
-        if fields.len() < 6 {
-            continue;
-        }
-        let Some(subscription_id) = users.get(fields[1].trim()) else {
+        let Some((username, rx, tx)) = openvpn_client_usage(line) else {
             continue;
         };
-        let rx = fields[4].trim().parse::<u64>().unwrap_or(0);
-        let tx = fields[5].trim().parse::<u64>().unwrap_or(0);
+        let Some(subscription_id) = users.get(username) else {
+            continue;
+        };
         let entry = raw.entry(*subscription_id).or_insert(0);
         *entry = entry.saturating_add(rx.saturating_add(tx));
     }
+}
+
+/// Parse one client row from an OpenVPN status file.
+///
+/// OpenVPN writes status version 1 by default (`Common Name,Real Address,...`)
+/// and version 2/3 when `status-version` is set (`CLIENT_LIST,...`). Accept
+/// both so billing does not depend on which format the running server uses.
+fn openvpn_client_usage(line: &str) -> Option<(&str, u64, u64)> {
+    if let Some(rest) = line.strip_prefix("CLIENT_LIST,") {
+        // CLIENT_LIST,Common Name,Real Address,Virtual Address,
+        // Virtual IPv6 Address,Bytes Received,Bytes Sent,...
+        let fields: Vec<&str> = rest.split(',').collect();
+        if fields.len() < 6 {
+            return None;
+        }
+        let rx = fields[4].trim().parse::<u64>().ok()?;
+        let tx = fields[5].trim().parse::<u64>().ok()?;
+        return Some((fields[0].trim(), rx, tx));
+    }
+    // Version 1: Common Name,Real Address,Bytes Received,Bytes Sent,...
+    let fields: Vec<&str> = line.split(',').collect();
+    if fields.len() < 5 {
+        return None;
+    }
+    let username = fields[0].trim();
+    if username.is_empty() || username.eq_ignore_ascii_case("Common Name") {
+        return None;
+    }
+    let rx = fields[2].trim().parse::<u64>().ok()?;
+    let tx = fields[3].trim().parse::<u64>().ok()?;
+    Some((username, rx, tx))
 }
 
 fn add_openvpn_status(path: &Path, total: &mut (u64, u64)) {
@@ -3201,15 +3226,9 @@ fn add_openvpn_status(path: &Path, total: &mut (u64, u64)) {
         return;
     };
     for line in text.lines() {
-        if !line.starts_with("CLIENT_LIST,") {
+        let Some((_, received, sent)) = openvpn_client_usage(line) else {
             continue;
-        }
-        let fields: Vec<&str> = line.split(',').collect();
-        if fields.len() < 6 {
-            continue;
-        }
-        let received = fields[4].trim().parse::<u64>().unwrap_or(0);
-        let sent = fields[5].trim().parse::<u64>().unwrap_or(0);
+        };
         total.0 = total.0.saturating_add(received);
         total.1 = total.1.saturating_add(sent);
     }
