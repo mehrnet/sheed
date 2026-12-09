@@ -240,8 +240,11 @@ async fn run_actor(
                     let now = unix_time_secs();
                     match service.handle(connection_id, message, now).await {
                         Ok(output) => {
-                            route(&mut outbound, output).await;
+                            // Reply before routing. The connection loop must
+                            // resume so it can drain this connection's outbound
+                            // queue while `route` waits for capacity.
                             let _ = reply.send(Ok(()));
+                            route(&mut outbound, output).await;
                         }
                         Err(error) => {
                             let message = error.to_string();
