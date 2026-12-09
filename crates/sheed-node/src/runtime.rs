@@ -116,6 +116,17 @@ pub async fn run(instance: NodeInstance) -> Result<()> {
         tokio::spawn(crate::hysteria2_stats::run(instance.clone(), usage.clone()));
         extra_usage.push(usage);
     }
+    // WireGuard and OpenVPN share one listener per egress group, so their
+    // kernel marks are group-level rather than per-user. Per-subscription
+    // billing comes from peer dumps and OpenVPN status files instead.
+    if instance.config.data_plane.apply
+        && kinds
+            .iter()
+            .any(|kind| matches!(kind, DataPlaneKind::Wireguard | DataPlaneKind::Openvpn))
+        && let Some(usage) = executor.as_ref().and_then(NodeExecutor::tunnel_usage)
+    {
+        extra_usage.push(usage);
+    }
     if instance.config.data_plane.apply
         && kinds.contains(&DataPlaneKind::Proxy)
         && let Some(usage) = executor.as_ref().and_then(NodeExecutor::proxy_usage)
