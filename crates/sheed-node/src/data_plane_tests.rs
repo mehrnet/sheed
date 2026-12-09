@@ -2280,37 +2280,45 @@ fn failing_amneziawg_refresh_does_not_block_openvpn() {
 }
 
 #[test]
-fn openvpn_status_bytes_sum_clients() {
-    let dir = tempdir().unwrap();
-    let path = dir.path().join("openvpn.status.log");
-    fs::write(
-        &path,
-        "TITLE,OpenVPN\n\
-CLIENT_LIST,alice,1.2.3.4:1,10.8.0.2,100,200,now,123\n\
-CLIENT_LIST,bob,5.6.7.8:1,10.8.0.3,300,400,now,124\n",
-    )
-    .unwrap();
-    let mut total = (0u64, 0u64);
-    add_openvpn_status(&path, &mut total);
-    assert_eq!(total, (400, 600));
+fn openvpn_status_bytes_sum_v1_and_v2_clients() {
+    let v1 = "OpenVPN CLIENT LIST\n\
+Common Name,Real Address,Bytes Received,Bytes Sent,Connected Since\n\
+alice,1.2.3.4:1,100,200,2026-12-09 06:58:33\n\
+bob,5.6.7.8:1,300,400,2026-12-09 06:58:34\n\
+10.8.0.2,alice,1.2.3.4:1,2026-12-09 06:58:42\n";
+    let v2 = "TITLE,OpenVPN\n\
+CLIENT_LIST,alice,1.2.3.4:1,10.8.0.2,,100,200,now,1,UNDEF,0,0\n\
+CLIENT_LIST,bob,5.6.7.8:1,10.8.0.3,,300,400,now,2,UNDEF,0,0\n";
+    for (name, body) in [("v1", v1), ("v2", v2)] {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("openvpn.status.log");
+        fs::write(&path, body).unwrap();
+        let mut total = (0u64, 0u64);
+        add_openvpn_status(&path, &mut total);
+        assert_eq!(total, (400, 600), "{name}");
+    }
 }
 
 #[test]
-fn openvpn_usage_maps_usernames_to_subscriptions() {
-    let dir = tempdir().unwrap();
-    let path = dir.path().join("openvpn.status.log");
-    fs::write(
-        &path,
-        "TITLE,OpenVPN\n\
-CLIENT_LIST,alice,1.2.3.4:1,10.8.0.2,100,200,now,1\n\
-CLIENT_LIST,bob,5.6.7.8:1,10.8.0.3,300,400,now,2\n",
-    )
-    .unwrap();
-    let users = BTreeMap::from([("alice".to_string(), 1), ("bob".to_string(), 2)]);
-    let mut raw = BTreeMap::new();
-    add_openvpn_usage(&path, &users, &mut raw);
-    assert_eq!(raw[&1], 300);
-    assert_eq!(raw[&2], 700);
+fn openvpn_usage_maps_v1_and_v2_usernames_to_subscriptions() {
+    let v1 = "OpenVPN CLIENT LIST\n\
+Common Name,Real Address,Bytes Received,Bytes Sent,Connected Since\n\
+alice,1.2.3.4:1,100,200,2026-12-09 06:58:33\n\
+bob,5.6.7.8:1,300,400,2026-12-09 06:58:34\n\
+END\n";
+    let v2 = "TITLE,OpenVPN\n\
+CLIENT_LIST,alice,1.2.3.4:1,10.8.0.2,,100,200,now,1,UNDEF,0,0\n\
+CLIENT_LIST,bob,5.6.7.8:1,10.8.0.3,,300,400,now,2,UNDEF,0,0\n";
+    for (name, body) in [("v1", v1), ("v2", v2)] {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("openvpn.status.log");
+        fs::write(&path, body).unwrap();
+        let users = BTreeMap::from([("alice".to_string(), 1), ("bob".to_string(), 2)]);
+        let mut raw = BTreeMap::new();
+        add_openvpn_usage(&path, &users, &mut raw);
+        assert_eq!(raw[&1], 300, "{name}");
+        assert_eq!(raw[&2], 700, "{name}");
+    }
 }
 
 #[test]
