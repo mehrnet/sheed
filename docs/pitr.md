@@ -12,6 +12,11 @@ deletes and corruption between dumps.
   23 GB/day at a one-minute timeout.
 - `sheed-prune-wal.timer` deletes archived segments older than 21 days. Keep the
   WAL window longer than the oldest base backup.
+- For high-write or small disks, set `SHEED_WAL_MAX_BYTES` and
+  `SHEED_MIN_FREE_BYTES`. The timer then deletes the oldest segments until both
+  limits are met, keeping at least `SHEED_WAL_KEEP_SEGMENTS` (default 2). A size
+  cap can make PITR from older base backups impossible, so make it large enough
+  for the base-backup retention you actually need.
 - `sheed-pg-basebackup.timer` runs Sunday at 02:30 UTC and keeps two base
   backups.
 - The panel writes transactionally consistent logical dumps through
