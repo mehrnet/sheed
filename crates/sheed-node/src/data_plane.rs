@@ -309,7 +309,8 @@ pub struct Projection {
     proxy_usage: crate::shadowsocks_stats::SharedUsage,
     tunnel_usage: Arc<Mutex<BTreeMap<u64, u64>>>,
     tunnel_totals: BTreeMap<u64, u64>,
-    tunnel_last: BTreeMap<u64, u64>,
+    wireguard_last: BTreeMap<u64, u64>,
+    openvpn_last: BTreeMap<u64, u64>,
     core_logs: BTreeMap<DataPlaneKind, Vec<LogTail>>,
     outbounds: Vec<sheed_control::OutboundSpec>,
     outbound_dir: PathBuf,
@@ -712,7 +713,8 @@ impl Projection {
             proxy_usage: crate::shadowsocks_stats::shared_usage(),
             tunnel_usage: Arc::new(Mutex::new(BTreeMap::new())),
             tunnel_totals: BTreeMap::new(),
-            tunnel_last: BTreeMap::new(),
+            wireguard_last: BTreeMap::new(),
+            openvpn_last: BTreeMap::new(),
             core_logs,
             outbounds: Vec::new(),
             outbound_dir: workdir.join("state/outbounds"),
@@ -926,33 +928,48 @@ impl Projection {
             }
         }
 
-        let mut raw: BTreeMap<u64, u64> = BTreeMap::new();
+        let mut wireguard_raw: BTreeMap<u64, u64> = BTreeMap::new();
         if !wg_keys.is_empty() {
             if let Some(applier) = &mut self.applier {
-                add_wireguard_usage(applier, &wg_keys, &mut raw);
+                add_wireguard_usage(applier, &wg_keys, &mut wireguard_raw);
             }
             for group in self.wireguard_groups.values_mut() {
                 if let Some(applier) = &mut group.applier {
-                    add_wireguard_usage(applier, &wg_keys, &mut raw);
+                    add_wireguard_usage(applier, &wg_keys, &mut wireguard_raw);
                 }
             }
         }
+        let mut openvpn_raw: BTreeMap<u64, u64> = BTreeMap::new();
         if !ovpn_users.is_empty() {
             add_openvpn_usage(
                 &self.openvpn_config_path.with_extension("status.log"),
                 &ovpn_users,
-                &mut raw,
+                &mut openvpn_raw,
             );
             for group in self.openvpn_groups.values() {
                 add_openvpn_usage(
                     &group.config_path.with_extension("status.log"),
                     &ovpn_users,
-                    &mut raw,
+                    &mut openvpn_raw,
                 );
             }
         }
 
-        accumulate_tunnel_usage(&mut self.tunnel_totals, &mut self.tunnel_last, raw);
+        // WireGuard peer counters survive a node restart, so the first
+        // observation seeds their baseline. OpenVPN counters restart with the
+        // supervised process, so their first observation is real usage.
+        accumulate_tunnel_usage(
+            &mut self.tunnel_totals,
+            &mut self.wireguard_last,
+            wireguard_raw,
+            true,
+        );
+        accumulate_tunnel_usage(
+            &mut self.tunnel_totals,
+            &mut self.openvpn_last,
+            openvpn_raw,
+            false,
+        );
         if let Ok(mut shared) = self.tunnel_usage.lock() {
             *shared = self.tunnel_totals.clone();
         }
@@ -3174,10 +3191,16 @@ fn accumulate_tunnel_usage(
     totals: &mut BTreeMap<u64, u64>,
     last: &mut BTreeMap<u64, u64>,
     raw: BTreeMap<u64, u64>,
+    seed_first: bool,
 ) {
     for (subscription_id, current) in raw {
         let Some(previous) = last.get(&subscription_id).copied() else {
             last.insert(subscription_id, current);
+            if seed_first {
+                continue;
+            }
+            let entry = totals.entry(subscription_id).or_insert(0);
+            *entry = entry.saturating_add(current);
             continue;
         };
         let delta = if current >= previous {
@@ -4609,7 +4632,7 @@ mod tunnel_usage_tests {
     #[test]
     fn first_observation_only_seeds_the_baseline() {
         let (mut totals, mut last) = (BTreeMap::new(), BTreeMap::new());
-        accumulate_tunnel_usage(&mut totals, &mut last, BTreeMap::from([(1, 500)]));
+        accumulate_tunnel_usage(&mut totals, &mut last, BTreeMap::from([(1, 500)]), true);
         assert!(totals.is_empty());
         assert_eq!(last[&1], 500);
     }
@@ -4617,16 +4640,25 @@ mod tunnel_usage_tests {
     #[test]
     fn later_observations_add_only_the_delta() {
         let (mut totals, mut last) = (BTreeMap::new(), BTreeMap::new());
-        accumulate_tunnel_usage(&mut totals, &mut last, BTreeMap::from([(1, 500)]));
-        accumulate_tunnel_usage(&mut totals, &mut last, BTreeMap::from([(1, 900)]));
+        accumulate_tunnel_usage(&mut totals, &mut last, BTreeMap::from([(1, 500)]), true);
+        accumulate_tunnel_usage(&mut totals, &mut last, BTreeMap::from([(1, 900)]), true);
         assert_eq!(totals[&1], 400);
     }
 
     #[test]
     fn counter_resets_are_treated_as_new_usage() {
         let (mut totals, mut last) = (BTreeMap::new(), BTreeMap::new());
-        accumulate_tunnel_usage(&mut totals, &mut last, BTreeMap::from([(1, 500)]));
-        accumulate_tunnel_usage(&mut totals, &mut last, BTreeMap::from([(1, 100)]));
+        accumulate_tunnel_usage(&mut totals, &mut last, BTreeMap::from([(1, 500)]), true);
+        accumulate_tunnel_usage(&mut totals, &mut last, BTreeMap::from([(1, 100)]), true);
         assert_eq!(totals[&1], 100);
+    }
+
+    #[test]
+    fn unseeded_first_observation_counts_from_zero() {
+        let (mut totals, mut last) = (BTreeMap::new(), BTreeMap::new());
+        accumulate_tunnel_usage(&mut totals, &mut last, BTreeMap::from([(1, 500)]), false);
+        assert_eq!(totals[&1], 500);
+        accumulate_tunnel_usage(&mut totals, &mut last, BTreeMap::from([(1, 900)]), false);
+        assert_eq!(totals[&1], 900);
     }
 }
