@@ -952,17 +952,7 @@ impl Projection {
             }
         }
 
-        for (subscription_id, current) in raw {
-            let last = self.tunnel_last.get(&subscription_id).copied().unwrap_or(0);
-            let delta = if current >= last {
-                current - last
-            } else {
-                current
-            };
-            let entry = self.tunnel_totals.entry(subscription_id).or_insert(0);
-            *entry = entry.saturating_add(delta);
-            self.tunnel_last.insert(subscription_id, current);
-        }
+        accumulate_tunnel_usage(&mut self.tunnel_totals, &mut self.tunnel_last, raw);
         if let Ok(mut shared) = self.tunnel_usage.lock() {
             *shared = self.tunnel_totals.clone();
         }
@@ -3174,6 +3164,35 @@ fn add_wireguard_usage(
     }
 }
 
+/// Fold core-side counters into monotonic per-subscription totals.
+///
+/// The first observation for a subscription only records the baseline. Both
+/// OpenVPN status and WireGuard peer counters are cumulative and can survive a
+/// node restart, so billing the first value would charge usage that was
+/// already reported before the restart.
+fn accumulate_tunnel_usage(
+    totals: &mut BTreeMap<u64, u64>,
+    last: &mut BTreeMap<u64, u64>,
+    raw: BTreeMap<u64, u64>,
+) {
+    for (subscription_id, current) in raw {
+        let Some(previous) = last.get(&subscription_id).copied() else {
+            last.insert(subscription_id, current);
+            continue;
+        };
+        let delta = if current >= previous {
+            current - previous
+        } else {
+            // A counter reset means the tunnel process restarted; the new
+            // value is usage from zero.
+            current
+        };
+        let entry = totals.entry(subscription_id).or_insert(0);
+        *entry = entry.saturating_add(delta);
+        last.insert(subscription_id, current);
+    }
+}
+
 fn add_openvpn_usage(path: &Path, users: &BTreeMap<String, u64>, raw: &mut BTreeMap<u64, u64>) {
     let Ok(text) = fs::read_to_string(path) else {
         return;
@@ -4581,3 +4600,33 @@ fn strongswan_threads(inbound: &InboundSpec) -> u16 {
 #[cfg(test)]
 #[path = "data_plane_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod tunnel_usage_tests {
+    use super::accumulate_tunnel_usage;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn first_observation_only_seeds_the_baseline() {
+        let (mut totals, mut last) = (BTreeMap::new(), BTreeMap::new());
+        accumulate_tunnel_usage(&mut totals, &mut last, BTreeMap::from([(1, 500)]));
+        assert!(totals.is_empty());
+        assert_eq!(last[&1], 500);
+    }
+
+    #[test]
+    fn later_observations_add_only_the_delta() {
+        let (mut totals, mut last) = (BTreeMap::new(), BTreeMap::new());
+        accumulate_tunnel_usage(&mut totals, &mut last, BTreeMap::from([(1, 500)]));
+        accumulate_tunnel_usage(&mut totals, &mut last, BTreeMap::from([(1, 900)]));
+        assert_eq!(totals[&1], 400);
+    }
+
+    #[test]
+    fn counter_resets_are_treated_as_new_usage() {
+        let (mut totals, mut last) = (BTreeMap::new(), BTreeMap::new());
+        accumulate_tunnel_usage(&mut totals, &mut last, BTreeMap::from([(1, 500)]));
+        accumulate_tunnel_usage(&mut totals, &mut last, BTreeMap::from([(1, 100)]));
+        assert_eq!(totals[&1], 100);
+    }
+}
