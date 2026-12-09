@@ -430,6 +430,7 @@ const en: Record<string, string> = {
   "subscriptions.colPackages": "Packages",
   "subscriptions.colQuotas": "Quotas",
   "subscriptions.colLastEvent": "Last event",
+  "subscriptions.colLastUsage": "Last usage",
 
   "subscription.back": "Users",
   "flow.empty": "No steps to display.",
@@ -1405,6 +1406,7 @@ const fa: Record<string, string> = {
   "subscriptions.colPackages": "بسته‌ها",
   "subscriptions.colQuotas": "سهمیه‌ها",
   "subscriptions.colLastEvent": "آخرین رویداد",
+  "subscriptions.colLastUsage": "آخرین استفاده",
 
   "subscription.back": "کاربران",
   "flow.empty": "مرحله‌ای برای نمایش وجود ندارد.",
