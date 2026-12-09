@@ -9,24 +9,49 @@ const RETENTION_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
 pub fn spawn(store: PgStore) {
     tokio::spawn(async move {
-        let mut last_minute = 0u64;
+        let mut last_5m = 0u64;
+        let mut last_1h = 0u64;
         let mut last_retention = 0u64;
         loop {
             let now = now_secs();
             let current_minute = now / 60;
-            let from_minute = if last_minute == 0 {
-                current_minute.saturating_sub(60 * 24)
+            // On startup, resume from the latest persisted bucket. Replaying
+            // the full 24-hour window made every panel restart spend seconds
+            // (or minutes at scale) re-downsampling already rolled-up data.
+            let window_start = current_minute.saturating_sub(60 * 24);
+            let from_5m = if last_5m == 0 {
+                store
+                    .latest_node_metrics_5m_bucket()
+                    .await
+                    .ok()
+                    .flatten()
+                    .unwrap_or(window_start)
+                    .max(window_start)
             } else {
-                last_minute
+                last_5m
             };
-            if from_minute < current_minute {
+            let from_1h = if last_1h == 0 {
+                store
+                    .latest_node_metrics_1h_bucket()
+                    .await
+                    .ok()
+                    .flatten()
+                    .unwrap_or(window_start)
+                    .max(window_start)
+            } else {
+                last_1h
+            };
+            if from_5m < current_minute {
                 let _ = store
-                    .rollup_node_metrics_5m(from_minute, current_minute, now)
+                    .rollup_node_metrics_5m(from_5m, current_minute, now)
                     .await;
+                last_5m = current_minute;
+            }
+            if from_1h < current_minute {
                 let _ = store
-                    .rollup_node_metrics_1h(from_minute, current_minute, now)
+                    .rollup_node_metrics_1h(from_1h, current_minute, now)
                     .await;
-                last_minute = current_minute;
+                last_1h = current_minute;
             }
             if now.saturating_sub(last_retention) >= RETENTION_INTERVAL.as_secs() {
                 last_retention = now;

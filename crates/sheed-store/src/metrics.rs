@@ -96,6 +96,23 @@ impl PgStore {
         Ok(result.rows_affected())
     }
 
+    /// Latest persisted 5-minute bucket, used to resume downsampling after a
+    /// panel restart instead of replaying the whole catch-up window.
+    pub async fn latest_node_metrics_5m_bucket(&self) -> Result<Option<u64>, StoreError> {
+        let value: Option<i64> = sqlx::query_scalar("SELECT MAX(bucket) FROM node_metrics_5m")
+            .fetch_one(self.pool())
+            .await?;
+        value.map(crate::u64_from_i64).transpose()
+    }
+
+    /// Latest persisted 1-hour bucket.
+    pub async fn latest_node_metrics_1h_bucket(&self) -> Result<Option<u64>, StoreError> {
+        let value: Option<i64> = sqlx::query_scalar("SELECT MAX(bucket) FROM node_metrics_1h")
+            .fetch_one(self.pool())
+            .await?;
+        value.map(crate::u64_from_i64).transpose()
+    }
+
     /// Delete rollups older than the given minute boundaries.
     pub async fn prune_node_metrics(
         &self,

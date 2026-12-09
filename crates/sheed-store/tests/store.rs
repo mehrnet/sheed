@@ -1894,6 +1894,14 @@ async fn node_metrics_are_deduplicated_and_rolled_up(pool: sqlx::PgPool) {
             .await
             .unwrap();
     assert_eq!(hourly, 30);
+    assert_eq!(
+        store.latest_node_metrics_5m_bucket().await.unwrap(),
+        Some(100)
+    );
+    assert_eq!(
+        store.latest_node_metrics_1h_bucket().await.unwrap(),
+        Some(60)
+    );
 }
 
 #[sqlx::test]
