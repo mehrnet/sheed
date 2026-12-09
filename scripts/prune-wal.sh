@@ -31,7 +31,10 @@ free_bytes() {
   df -B1 --output=avail "$ARCHIVE" 2>/dev/null | tail -1 | tr -d ' '
 }
 oldest_segment() {
-  find "$ARCHIVE" -maxdepth 1 -type f -name '000000*' -printf '%T@ %p\n' 2>/dev/null     | sort -n | head -1 | cut -d' ' -f2-
+  # Use sed, not `head`, so `sort` is not killed by SIGPIPE under `pipefail`
+  # (which would abort this script mid-prune).
+  find "$ARCHIVE" -maxdepth 1 -type f -name '000000*' -printf '%T@ %p\n' 2>/dev/null \
+    | sort -n | sed -n '1s/^[^ ]* //p'
 }
 
 deleted="$(find "$ARCHIVE" -maxdepth 1 -type f -name '000000*' -mtime +"$DAYS" -print -delete | wc -l)"

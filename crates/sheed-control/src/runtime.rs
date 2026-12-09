@@ -320,6 +320,14 @@ where
     run_node_forever_with_state(connect, session, meter, sink, logs, &mut state).await
 }
 
+fn record_connection_error<L: LogSink>(logs: &mut L, message: &str, error: &NodeError) {
+    logs.record(NodeLogEntry {
+        level: "warn".into(),
+        message: format!("{message}: {error:#}"),
+        context: Some(serde_json::json!({ "error": format!("{error:#}") }).to_string()),
+    });
+}
+
 /// Reconnect supervisor that keeps sampling locally and persists the session
 /// while the panel is unreachable.
 pub async fn run_node_forever_with_state<C, F, S, M, T, L, P>(
@@ -363,13 +371,15 @@ where
                         backoff_ms = 1_000;
                         sleep_with_ticks(jitter_ms, session, meter, sink, state).await;
                     }
-                    Err(_) => {
+                    Err(error) => {
+                        record_connection_error(logs, "node control connection ended", &error);
                         sleep_with_ticks(backoff_ms, session, meter, sink, state).await;
                         backoff_ms = (backoff_ms * 2).min(30_000);
                     }
                 }
             }
-            Err(_) => {
+            Err(error) => {
+                record_connection_error(logs, "node control connection failed", &error);
                 sleep_with_ticks(backoff_ms, session, meter, sink, state).await;
                 backoff_ms = (backoff_ms * 2).min(30_000);
             }
@@ -484,6 +494,15 @@ mod tests {
         fn metrics(&mut self, _now_ms: u64) -> Option<crate::protocol::NodeMetrics> {
             self.0.fetch_add(1, Ordering::Relaxed);
             None
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct RecordingLogSink(Arc<Mutex<Vec<NodeLogEntry>>>);
+
+    impl LogSink for RecordingLogSink {
+        fn record(&mut self, entry: NodeLogEntry) {
+            self.0.lock().unwrap().push(entry);
         }
     }
 
@@ -799,9 +818,10 @@ mod tests {
         let mut meter = AtomicMeter(Arc::new(AtomicU64::new(0)));
         let sink = CountingSink::default();
         let state = CountingState::default();
-        let mut logs = NoopLogSink;
+        let logs = RecordingLogSink::default();
         let mut sink = sink.clone();
         let mut state = state.clone();
+        let mut logs = logs.clone();
         let result = timeout(
             Duration::from_millis(120),
             run_node_forever_with_state(
@@ -826,6 +846,14 @@ mod tests {
         assert!(
             state.0.load(Ordering::Relaxed) >= 1,
             "session state must be persisted during backoff"
+        );
+        assert!(
+            logs.0
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|entry| entry.level == "warn" && entry.message.contains("connection failed")),
+            "a failed control connection must be logged"
         );
     }
 

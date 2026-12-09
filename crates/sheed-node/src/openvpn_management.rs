@@ -87,6 +87,12 @@ fn kill_once(host: &str, port: u16, username: &str) -> Result<()> {
     }
     let text = String::from_utf8_lossy(&response);
     if text.contains("ERROR") {
+        // The user may have disconnected between the policy update and this
+        // command. `common name ... not found` means there is nothing to kill,
+        // so treat it as success instead of logging/retrying.
+        if text.to_ascii_lowercase().contains("not found") {
+            return Ok(());
+        }
         bail!("OpenVPN management rejected kill {username}: {text}");
     }
     Ok(())
@@ -105,6 +111,29 @@ mod tests {
         assert_eq!(parse_address("[::1]:7505").unwrap(), ("::1", 7505));
         assert!(parse_address("127.0.0.1").is_err());
         assert!(parse_address(":7505").is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_missing_client_is_already_gone() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            stream
+                .write_all(b">INFO:OpenVPN Management Interface\r\n")
+                .await
+                .unwrap();
+            let mut request = vec![0u8; 256];
+            let _ = stream.read(&mut request).await.unwrap();
+            stream
+                .write_all(b"ERROR: common name 'alice' not found\r\n")
+                .await
+                .unwrap();
+        });
+        kill_once("127.0.0.1", port, "alice").unwrap();
+        server.await.unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
