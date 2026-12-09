@@ -515,6 +515,7 @@ pub struct SubscriptionSummary {
     pub packages: usize,
     pub quotas: usize,
     pub last_event_at: u64,
+    pub last_usage_at: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -2614,7 +2615,7 @@ impl PgStore {
             .filter(|value| !value.is_empty())
             .map(|value| format!("%{}%", escape_like(value)));
         let rows = sqlx::query(
-            "SELECT id, user_id, name, control_version, state, next_event_at,
+            "SELECT id, user_id, name, control_version, state, next_event_at, last_usage_at,
                     (SELECT COUNT(*) FROM packages p
                      WHERE p.subscription_id = subscriptions.id
                        AND p.revoked = FALSE) AS package_count,
@@ -2659,6 +2660,10 @@ impl PgStore {
                         .unwrap_or(usize::MAX),
                     quotas: item.subscription.quotas().len(),
                     last_event_at: item.subscription.last_event_at(),
+                    last_usage_at: row
+                        .try_get::<Option<i64>, _>("last_usage_at")?
+                        .map(u64_from_i64)
+                        .transpose()?,
                 })
             })
             .collect::<Result<Vec<_>, StoreError>>()?;
@@ -2872,9 +2877,20 @@ impl PgStore {
                 packages: usize::try_from(self.count_packages(id).await?).unwrap_or(usize::MAX),
                 quotas: item.subscription.quotas().len(),
                 last_event_at: item.subscription.last_event_at(),
+                last_usage_at: self.subscription_last_usage(id).await?,
             });
         }
         Ok(summaries)
+    }
+
+    pub async fn subscription_last_usage(&self, id: u64) -> Result<Option<u64>, StoreError> {
+        let value: Option<i64> =
+            sqlx::query_scalar("SELECT last_usage_at FROM subscriptions WHERE id = $1")
+                .bind(id_i64(id)?)
+                .fetch_optional(&self.pool)
+                .await?
+                .flatten();
+        value.map(u64_from_i64).transpose()
     }
 
     /// Move a subscription under a public user.
@@ -5374,6 +5390,17 @@ impl PgStore {
             item.control_version = item.control_version.saturating_add(1);
             item.next_event_at = next_event_at(&item.subscription)?;
             upsert_subscription(&mut tx, item, now_i64(effective)?, true).await?;
+            if update.bytes > 0 {
+                sqlx::query(
+                    "UPDATE subscriptions
+                     SET last_usage_at = GREATEST(COALESCE(last_usage_at, 0), $2)
+                     WHERE id = $1",
+                )
+                .bind(id_i64(update.subscription_id)?)
+                .bind(now_i64(effective)?)
+                .execute(&mut *tx)
+                .await?;
+            }
             results.push(ReportApply::Applied(AppliedReport {
                 subscription_id: update.subscription_id,
                 subscription: item.subscription.clone(),

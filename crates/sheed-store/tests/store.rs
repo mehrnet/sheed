@@ -357,6 +357,34 @@ async fn apply_reports_conserves_and_overdraws_exactly(pool: sqlx::PgPool) {
 
     let loaded = store.load_subscription(1).await.unwrap().unwrap();
     assert_eq!(loaded.subscription.estimated_remaining_bytes(), 0);
+    assert_eq!(
+        store.subscription_last_usage(1).await.unwrap(),
+        Some(NOW + 3)
+    );
+
+    // A zero-byte report must not refresh last usage.
+    store
+        .apply_reports(
+            &[ReportUpdate {
+                subscription_id: 1,
+                bytes: 0,
+            }],
+            NOW + 4,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        store.subscription_last_usage(1).await.unwrap(),
+        Some(NOW + 3)
+    );
+    let summary = store
+        .list_subscriptions(10)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|item| item.id == 1)
+        .unwrap();
+    assert_eq!(summary.last_usage_at, Some(NOW + 3));
 }
 
 #[sqlx::test]

@@ -555,6 +555,7 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
                   <th class="numeric">{t("subscriptions.colPackages")}</th>
                   <th class="numeric">{t("subscriptions.colQuotas")}</th>
                   <th>{t("subscriptions.colLastEvent")}</th>
+                  <th>{t("subscriptions.colLastUsage")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -619,6 +620,9 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
                         <td class="numeric" data-label={t("subscriptions.colPackages")}>{num(item.packages)}</td>
                         <td class="numeric" data-label={t("subscriptions.colQuotas")}>{num(item.quotas)}</td>
                         <td data-label={t("subscriptions.colLastEvent")}>{relative(item.last_event_at)}</td>
+                        <td data-label={t("subscriptions.colLastUsage")}>
+                          {item.last_usage_at ? relative(item.last_usage_at) : "—"}
+                        </td>
                       </tr>
                     )}
                   </For>

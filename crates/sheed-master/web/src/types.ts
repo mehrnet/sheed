@@ -246,6 +246,7 @@ export interface SubscriptionSummary {
   packages: number;
   quotas: number;
   last_event_at: number;
+  last_usage_at: number | null;
 }
 
 export interface SubscriptionPackageRef {
