@@ -64,6 +64,92 @@ pub fn merge_settings(base: &Value, override_value: &Value) -> Value {
     }
 }
 
+/// Canonical output format name used by user-agent rules and `?format=`.
+pub fn canonical_format(value: &str) -> String {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "v2ray" | "v2ray-links" | "v2ray_links" | "subscription" | "base64" => "base64".into(),
+        "page" => "html".into(),
+        other => other.into(),
+    }
+}
+
+fn allowed_format(value: &str) -> bool {
+    matches!(
+        canonical_format(value).as_str(),
+        "base64" | "links" | "v2rayng" | "json" | "html" | "wireguard" | "openvpn" | "link"
+    )
+}
+
+/// Resolve the first matching user-agent rule from subscription page settings.
+///
+/// Rules are evaluated in order. Matching is case-insensitive substring match;
+/// `*` matches every request, including clients that send no User-Agent.
+pub fn user_agent_format(settings: &Value, user_agent: Option<&str>) -> Option<String> {
+    let rules = settings.get("user_agent_rules")?.as_array()?;
+    let agent = user_agent.unwrap_or("").to_ascii_lowercase();
+    for rule in rules {
+        let Some(rule) = rule.as_object() else {
+            continue;
+        };
+        if rule.get("enabled").and_then(Value::as_bool) == Some(false) {
+            continue;
+        }
+        let Some(pattern) = rule.get("match").and_then(Value::as_str) else {
+            continue;
+        };
+        let pattern = pattern.trim().to_ascii_lowercase();
+        let matched = pattern == "*" || (!agent.is_empty() && agent.contains(&pattern));
+        if !matched {
+            continue;
+        }
+        let Some(format) = rule.get("format").and_then(Value::as_str) else {
+            continue;
+        };
+        let format = canonical_format(format);
+        if allowed_format(&format) {
+            return Some(format);
+        }
+    }
+    None
+}
+
+/// Validate the optional `user_agent_rules` setting.
+pub fn validate_settings(settings: &Value) -> Result<(), String> {
+    let Some(rules) = settings.get("user_agent_rules") else {
+        return Ok(());
+    };
+    let rules = rules
+        .as_array()
+        .ok_or_else(|| "`user_agent_rules` must be an array".to_owned())?;
+    for (index, rule) in rules.iter().enumerate() {
+        let rule = rule
+            .as_object()
+            .ok_or_else(|| format!("user_agent_rules[{index}] must be an object"))?;
+        let pattern = rule
+            .get("match")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| format!("user_agent_rules[{index}].match is required"))?;
+        if pattern.chars().count() > 256 {
+            return Err(format!("user_agent_rules[{index}].match is too long"));
+        }
+        let format = rule
+            .get("format")
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("user_agent_rules[{index}].format is required"))?;
+        if !allowed_format(format) {
+            return Err(format!(
+                "user_agent_rules[{index}].format must be base64, links, v2rayng, json, html, wireguard, openvpn, or link"
+            ));
+        }
+        if rule.get("enabled").is_some_and(|value| !value.is_boolean()) {
+            return Err(format!("user_agent_rules[{index}].enabled must be boolean"));
+        }
+    }
+    Ok(())
+}
+
 fn environment() -> Environment<'static> {
     let mut environment = Environment::new();
     environment.set_auto_escape_callback(|name| {
@@ -208,5 +294,45 @@ mod tests {
     #[test]
     fn rejects_invalid_templates() {
         assert!(validate_template("{% if %}").is_err());
+    }
+
+    #[test]
+    fn user_agent_rules_pick_the_first_match() {
+        let settings = json!({
+            "user_agent_rules": [
+                {"match": "v2rayng", "format": "base64"},
+                {"match": "hiddify", "format": "v2ray-links"},
+                {"match": "*", "format": "html"}
+            ]
+        });
+        assert_eq!(
+            user_agent_format(&settings, Some("v2rayNG/1.10.12")).as_deref(),
+            Some("base64")
+        );
+        assert_eq!(
+            user_agent_format(&settings, Some("Hiddify/2.0")).as_deref(),
+            Some("base64")
+        );
+        assert_eq!(
+            user_agent_format(&settings, Some("Mozilla/5.0")).as_deref(),
+            Some("html")
+        );
+        assert_eq!(user_agent_format(&settings, None).as_deref(), Some("html"));
+    }
+
+    #[test]
+    fn user_agent_rules_ignore_malformed_entries() {
+        let settings = json!({
+            "user_agent_rules": [
+                {"match": "", "format": "base64"},
+                {"match": "clash", "format": "unknown"},
+                {"match": "sing-box", "format": "base64"}
+            ]
+        });
+        assert_eq!(
+            user_agent_format(&settings, Some("sing-box/1.12")).as_deref(),
+            Some("base64")
+        );
+        assert!(validate_settings(&settings).is_err());
     }
 }

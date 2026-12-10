@@ -282,6 +282,9 @@ pub(super) async fn settings_update(
     {
         require_template(state, template_id).await?;
     }
+    if let Some(settings) = &settings {
+        subscription_page::validate_settings(settings).map_err(ActionError::bad_request)?;
+    }
     let updated = state
         .store
         .update_subscription_page_settings(default_template_id.as_deref(), settings.as_ref(), now)
@@ -418,6 +421,9 @@ pub(super) async fn update_override(
         && !template_id.is_empty()
     {
         require_template(state, template_id).await?;
+    }
+    if let Some(settings) = &settings {
+        subscription_page::validate_settings(settings).map_err(ActionError::bad_request)?;
     }
     let page = state
         .store

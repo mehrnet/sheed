@@ -3998,7 +3998,7 @@ async fn subscription_url_serves_a_page_and_json(pool: sqlx::PgPool) {
             "protocol": "wireguard",
             "settings": {
                 "interface": {
-                    "private_key": "server-private",
+                    "private_key": "c3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3M=",
                     "address": "10.66.0.1/24",
                     "listen_port": 51820
                 }
@@ -4008,6 +4008,7 @@ async fn subscription_url_serves_a_page_and_json(pool: sqlx::PgPool) {
                 "subscription_id": 1,
                 "credentials": {
                     "public_key": "client-public",
+                    "private_key": "Y2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2M=",
                     "allowed_ips": "10.66.0.2/32"
                 },
                 "enabled": true
@@ -4208,6 +4209,7 @@ async fn subscription_url_serves_a_page_and_json(pool: sqlx::PgPool) {
     assert!(response.headers().get(header::CONTENT_ENCODING).is_none());
 
     let response = app
+        .clone()
         .oneshot(
             request("GET", &base)
                 .header("accept", "text/html")
@@ -4227,6 +4229,77 @@ async fn subscription_url_serves_a_page_and_json(pool: sqlx::PgPool) {
     let html = body_text(response).await;
     assert!(html.contains("<div id=\"root\">"), "{html}");
     assert!(html.contains("/app.js"), "{html}");
+
+    // User-agent rules choose the format only when ?format is absent.
+    let (status, _) = action(
+        &app,
+        &token,
+        "subscription.settings.update",
+        json!({
+            "settings": {
+                "user_agent_rules": [
+                    { "match": "v2rayNG", "format": "base64" },
+                    { "match": "Mozilla", "format": "html" }
+                ]
+            }
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let response = app
+        .clone()
+        .oneshot(
+            request("GET", &base)
+                .header(header::USER_AGENT, "v2rayNG/1.10.12")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok()),
+        Some("text/plain; charset=utf-8")
+    );
+    let links = body_text(response).await;
+    assert!(!links.starts_with("<html"), "{links}");
+    assert!(!links.starts_with('{'), "{links}");
+
+    let response = app
+        .clone()
+        .oneshot(
+            request("GET", &format!("{base}?format=json"))
+                .header(header::USER_AGENT, "v2rayNG/1.10.12")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let value: serde_json::Value = serde_json::from_str(&body_text(response).await).unwrap();
+    assert_eq!(value["subscription_id"], 1);
+
+    let response = app
+        .oneshot(
+            request("GET", &base)
+                .header(header::USER_AGENT, "Mozilla/5.0")
+                .header("accept", "text/html")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok()),
+        Some("text/html; charset=utf-8")
+    );
 }
 
 #[sqlx::test(migrations = "../sheed-store/migrations")]

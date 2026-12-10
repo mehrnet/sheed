@@ -1533,6 +1533,22 @@ async fn subscription_package(
         .await
         .map_err(|error| ApiFailure::internal(format!("reading user: {error}")))?
         .unwrap_or(package.subscription_id);
+    let resolved = crate::subscription_page::resolve(&state.store, user_id)
+        .await
+        .map_err(|error| ApiFailure::internal(format!("reading subscription page: {error}")))?;
+    let user_agent = headers
+        .get(header::USER_AGENT)
+        .and_then(|value| value.to_str().ok());
+    let mut effective_format = query
+        .format
+        .as_deref()
+        .map(crate::subscription_page::canonical_format);
+    if effective_format.is_none() {
+        effective_format =
+            crate::subscription_page::user_agent_format(&resolved.settings, user_agent);
+    }
+    let force_html = effective_format.as_deref() == Some("html");
+    let force_json = effective_format.as_deref() == Some("json");
     let mut channel_ids = state
         .store
         .subscription_ids_for_user(user_id)
@@ -1622,7 +1638,7 @@ async fn subscription_package(
         }
         None => crate::subscription_files::restrict_access(&current_access, &package),
     };
-    match query.format.as_deref() {
+    match effective_format.as_deref() {
         Some("wireguard") => {
             let config = wireguard_config(
                 &state,
@@ -1897,9 +1913,6 @@ async fn subscription_package(
             now,
         ));
     }
-    let resolved = crate::subscription_page::resolve(&state.store, user_id)
-        .await
-        .map_err(|error| ApiFailure::internal(format!("reading subscription page: {error}")))?;
     let page_template = resolved.template.as_ref().map(|template| {
         serde_json::json!({
             "id": template.template_id,
@@ -1916,7 +1929,10 @@ async fn subscription_package(
         "page_template": page_template,
         "packages": packages,
     });
-    if query.format.is_none() && wants_html(&headers) {
+    if force_json || (effective_format.is_none() && !wants_html(&headers)) {
+        return Ok(Json(view).into_response());
+    }
+    if force_html || (effective_format.is_none() && wants_html(&headers)) {
         if let Some(template) = resolved.template {
             match crate::subscription_page::render_template(&template.content, &view) {
                 Ok(html) => {

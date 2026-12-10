@@ -17,6 +17,12 @@ interface TemplateRecord {
   updated_at: number;
 }
 
+interface UserAgentRule {
+  match: string;
+  format: string;
+  enabled: boolean;
+}
+
 interface SettingsData {
   default_template_id: string | null;
   settings: Record<string, unknown>;
@@ -56,6 +62,28 @@ function parseObject(text: string): Record<string, unknown> {
   return parsed as Record<string, unknown>;
 }
 
+function parseRules(settings: Record<string, unknown>): UserAgentRule[] {
+  const value = settings.user_agent_rules;
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((rule): rule is Record<string, unknown> => !!rule && typeof rule === "object" && !Array.isArray(rule))
+    .map((rule) => ({
+      match: typeof rule.match === "string" ? rule.match : "",
+      format: typeof rule.format === "string" ? rule.format : "base64",
+      enabled: rule.enabled !== false,
+    }));
+}
+
+function normalizeRules(rules: UserAgentRule[]): Record<string, unknown>[] {
+  return rules
+    .map((rule) => ({
+      match: rule.match.trim(),
+      format: rule.format,
+      enabled: rule.enabled,
+    }))
+    .filter((rule) => rule.match.length > 0);
+}
+
 export function SubscriptionSettings(props: { manifest: Manifest; refresh: number }) {
   const [data, setData] = createSignal<SettingsData | null>(null);
   const [loading, setLoading] = createSignal(true);
@@ -64,6 +92,8 @@ export function SubscriptionSettings(props: { manifest: Manifest; refresh: numbe
   const [defaultTemplate, setDefaultTemplate] = createSignal("");
   const [settingsText, setSettingsText] = createSignal("{}");
   const [settingsError, setSettingsError] = createSignal<string | null>(null);
+  const [rules, setRules] = createSignal<UserAgentRule[]>([]);
+  const [rulesDirty, setRulesDirty] = createSignal(false);
 
   const [editorOpen, setEditorOpen] = createSignal(false);
   const [editingId, setEditingId] = createSignal<string | null>(null);
@@ -96,6 +126,8 @@ export function SubscriptionSettings(props: { manifest: Manifest; refresh: numbe
       if (resetEditors) {
         setDefaultTemplate(response.default_template_id ?? "");
         setSettingsText(jsonText(response.settings));
+        setRules(parseRules(response.settings));
+        setRulesDirty(false);
         setSettingsError(null);
       }
     } catch (cause) {
@@ -116,6 +148,23 @@ export function SubscriptionSettings(props: { manifest: Manifest; refresh: numbe
     ),
   );
 
+  function addRule() {
+    setRules((current) => [...current, { match: "", format: "base64", enabled: true }]);
+    setRulesDirty(true);
+  }
+
+  function updateRule(index: number, patch: Partial<UserAgentRule>) {
+    setRules((current) =>
+      current.map((rule, position) => (position === index ? { ...rule, ...patch } : rule)),
+    );
+    setRulesDirty(true);
+  }
+
+  function removeRule(index: number) {
+    setRules((current) => current.filter((_, position) => position !== index));
+    setRulesDirty(true);
+  }
+
   async function saveSettings() {
     setSettingsError(null);
     let settings: Record<string, unknown>;
@@ -124,6 +173,14 @@ export function SubscriptionSettings(props: { manifest: Manifest; refresh: numbe
     } catch (cause) {
       setSettingsError(errorMessage(cause));
       return;
+    }
+    if (rulesDirty()) {
+      const normalized = normalizeRules(rules());
+      if (normalized.length > 0) {
+        settings.user_agent_rules = normalized;
+      } else {
+        delete settings.user_agent_rules;
+      }
     }
     setSaving(true);
     try {
@@ -398,6 +455,81 @@ export function SubscriptionSettings(props: { manifest: Manifest; refresh: numbe
                     <button class="primary" disabled={saving()} onClick={() => void saveSettings()}>
                       <Icon name="check" size={16} /> {t("subscriptionPage.saveSettings")}
                     </button>
+                  </div>
+                </Show>
+              </section>
+
+              <section class="card form-card">
+                <div class="card-head">
+                  <div>
+                    <h2>{t("subscriptionPage.rulesTitle")}</h2>
+                    <p class="muted small">{t("subscriptionPage.rulesHint")}</p>
+                  </div>
+                  <Show when={canWrite()}>
+                    <button class="secondary" onClick={addRule}>
+                      <Icon name="plus" size={16} /> {t("subscriptionPage.addRule")}
+                    </button>
+                  </Show>
+                </div>
+                <Show
+                  when={rules().length > 0}
+                  fallback={<p class="muted small">{t("subscriptionPage.emptyRules")}</p>}
+                >
+                  <div class="table-scroll">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>{t("subscriptionPage.ruleMatch")}</th>
+                          <th>{t("subscriptionPage.ruleFormat")}</th>
+                          <th />
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <For each={rules()}>
+                          {(rule, index) => (
+                            <tr>
+                              <td>
+                                <input
+                                  value={rule.match}
+                                  disabled={!canWrite()}
+                                  placeholder="v2rayNG"
+                                  onInput={(event) =>
+                                    updateRule(index(), { match: event.currentTarget.value })
+                                  }
+                                />
+                              </td>
+                              <td>
+                                <select
+                                  value={rule.format}
+                                  disabled={!canWrite()}
+                                  onChange={(event) =>
+                                    updateRule(index(), { format: event.currentTarget.value })
+                                  }
+                                >
+                                  <option value="base64">{t("subscriptionPage.formatBase64")}</option>
+                                  <option value="v2rayng">{t("subscriptionPage.formatV2rayng")}</option>
+                                  <option value="links">{t("subscriptionPage.formatLinks")}</option>
+                                  <option value="json">{t("subscriptionPage.formatJson")}</option>
+                                  <option value="html">{t("subscriptionPage.formatHtml")}</option>
+                                  <option value="wireguard">{t("subscriptionPage.formatWireguard")}</option>
+                                  <option value="openvpn">{t("subscriptionPage.formatOpenvpn")}</option>
+                                </select>
+                              </td>
+                              <td>
+                                <button
+                                  class="danger"
+                                  disabled={!canWrite()}
+                                  title={t("subscriptionPage.removeRule")}
+                                  onClick={() => removeRule(index())}
+                                >
+                                  <Icon name="trash" size={16} />
+                                </button>
+                              </td>
+                            </tr>
+                          )}
+                        </For>
+                      </tbody>
+                    </table>
                   </div>
                 </Show>
               </section>
