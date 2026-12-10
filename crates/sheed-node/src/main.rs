@@ -496,6 +496,9 @@ fn print_config(instance: &NodeInstance, json: bool) -> Result<()> {
                         instance.hysteria2_config_path().display()
                     )
                 }
+                sheed_node::config::DataPlaneKind::Trojan => {
+                    println!("trojan config: {}", instance.trojan_config_path().display())
+                }
                 sheed_node::config::DataPlaneKind::Proxy => {
                     println!("proxy:       built-in SOCKS5/HTTP/mixed listeners")
                 }

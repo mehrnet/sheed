@@ -465,6 +465,59 @@ fn proxy_link(
     Some(link)
 }
 
+/// Build a `trojan://` link for one subscription on a CDN/WebSocket inbound.
+///
+/// The origin uses Trojan-Go's plaintext WebSocket transport; the client dials
+/// the CDN host on `ws.client_port` with TLS and the configured WS path.
+pub fn trojan_link_with_group(
+    inbound: &InboundRecord,
+    subscription_id: u64,
+    _host: &str,
+    remark: &str,
+    _group: Option<GroupEndpoint<'_>>,
+) -> Option<String> {
+    if inbound.protocol != "trojan" || !inbound.enabled {
+        return None;
+    }
+    let ws = sheed_control::ws_transport(&inbound.settings)?;
+    ws.validate().ok()?;
+    let user = inbound
+        .users
+        .iter()
+        .find(|user| user.subscription_id == subscription_id && user.enabled)?;
+    let password = user
+        .credentials
+        .get("password")?
+        .as_str()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())?;
+    let host = ws.link_host();
+    if host.is_empty() {
+        return None;
+    }
+    let mut params = vec![
+        "type=ws".to_owned(),
+        format!("security={}", if ws.tls { "tls" } else { "none" }),
+        format!("host={}", percent_encode(ws.host.trim())),
+        format!("path={}", percent_encode(ws.path.trim())),
+    ];
+    if ws.tls {
+        params.push(format!("sni={}", percent_encode(ws.host.trim())));
+    }
+    let mut link = format!(
+        "trojan://{}@{}:{}?{}",
+        percent_encode(password),
+        format_host(host),
+        ws.client_port,
+        params.join("&")
+    );
+    if !remark.trim().is_empty() {
+        link.push('#');
+        link.push_str(&percent_encode(remark.trim()));
+    }
+    Some(link)
+}
+
 /// Build a `hysteria2://` link for one subscription on one inbound.
 pub fn hysteria2_link(
     inbound: &InboundRecord,
@@ -1146,5 +1199,46 @@ mod tests {
             String::from_utf8(decoded).unwrap(),
             "wireguard://a\nwireguard://b"
         );
+    }
+
+    #[test]
+    fn trojan_websocket_link_uses_the_cdn_host_and_path() {
+        let record = InboundRecord {
+            id: "trojan-ws".into(),
+            name: "Trojan WS".into(),
+            protocol: "trojan".into(),
+            settings: json!({
+                "port": 8443,
+                "transport": "websocket",
+                "ws": {
+                    "host": "trojan.example.test",
+                    "path": "/cdn/trojan",
+                    "client_host": "edge.example.test",
+                    "client_port": 443,
+                    "tls": true
+                }
+            }),
+            enabled: true,
+            generation: 1,
+            nodes: vec!["node-1".into()],
+            users: vec![InboundUserRecord {
+                subscription_id: 7,
+                credentials: json!({"username": "t7", "password": "p@ss word"}),
+                enabled: true,
+            }],
+            created_at: 0,
+            updated_at: 0,
+        };
+        let link =
+            trojan_link_with_group(&record, 7, "origin.example.test", "Trojan", None).unwrap();
+        assert!(
+            link.starts_with("trojan://p%40ss%20word@edge.example.test:443?"),
+            "{link}"
+        );
+        assert!(link.contains("type=ws"), "{link}");
+        assert!(link.contains("security=tls"), "{link}");
+        assert!(link.contains("host=trojan.example.test"), "{link}");
+        assert!(link.contains("path=%2Fcdn%2Ftrojan"), "{link}");
+        assert!(link.ends_with("#Trojan"), "{link}");
     }
 }

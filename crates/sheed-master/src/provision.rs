@@ -29,6 +29,7 @@ pub fn generate(
         "wireguard" | "amneziawg" => wireguard(settings, used, existing_private),
         "shadowsocks" => shadowsocks(settings, used),
         "hysteria2" | "socks" | "http" | "mixed" => hysteria2(used),
+        "trojan" => trojan(used),
         _ => None,
     }
 }
@@ -76,6 +77,32 @@ fn hysteria2(used: &[Value]) -> Option<Value> {
         return None;
     }
     let mut password = [0u8; 16];
+    OsRng.fill_bytes(&mut password);
+    Some(json!({
+        "username": username,
+        "password": BASE64.encode(password),
+    }))
+}
+
+fn trojan(used: &[Value]) -> Option<Value> {
+    let taken: BTreeSet<&str> = used
+        .iter()
+        .filter_map(|credentials| credentials.get("username")?.as_str())
+        .collect();
+    let mut username = String::new();
+    for _ in 0..8 {
+        let mut bytes = [0u8; 8];
+        OsRng.fill_bytes(&mut bytes);
+        let candidate = format!("t{}", hex::encode(bytes));
+        if !taken.contains(candidate.as_str()) {
+            username = candidate;
+            break;
+        }
+    }
+    if username.is_empty() {
+        return None;
+    }
+    let mut password = [0u8; 32];
     OsRng.fill_bytes(&mut password);
     Some(json!({
         "username": username,
@@ -285,5 +312,15 @@ mod tests {
         let credentials = generate("hysteria2", &json!({}), &[], None).unwrap();
         assert!(credentials["username"].as_str().unwrap().starts_with('h'));
         assert!(!credentials["password"].as_str().unwrap().is_empty());
+    }
+
+    #[test]
+    fn trojan_generates_a_unique_password_credential() {
+        let used = vec![json!({"username": "t-fixed"})];
+        let credentials = generate("trojan", &json!({}), &used, None).unwrap();
+        assert!(credentials["username"].as_str().unwrap().starts_with('t'));
+        assert_eq!(credentials["password"].as_str().unwrap().len(), 44);
+        let second = generate("trojan", &json!({}), &used, None).unwrap();
+        assert_ne!(credentials["password"], second["password"]);
     }
 }

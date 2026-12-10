@@ -7,6 +7,7 @@
 //! supported protocol to a node.
 
 mod shadowsocks_ws;
+mod trojan;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -216,6 +217,7 @@ struct ProjectionPaths {
     shadowsocks_config: PathBuf,
     shadowsocks_users: PathBuf,
     hysteria2_config: PathBuf,
+    trojan_config: PathBuf,
     workdir: PathBuf,
 }
 
@@ -240,6 +242,10 @@ struct CoreCommands {
     hysteria2_args: Vec<String>,
     hysteria2_stats: String,
     hysteria2_stats_secret: String,
+    trojan_binary: String,
+    trojan_args: Vec<String>,
+    trojan_api: String,
+    trojan_api_token: String,
 }
 
 /// Builds and persists the node's desired data-plane state.
@@ -270,6 +276,12 @@ pub struct Projection {
     hysteria2_args: Vec<String>,
     hysteria2_auth: crate::hysteria2_auth::Hysteria2Auth,
     hysteria2_auth_server: Option<crate::hysteria2_auth::Hysteria2AuthServer>,
+    trojan_config_path: PathBuf,
+    trojan_binary: String,
+    trojan_args: Vec<String>,
+    trojan_api: String,
+    trojan_api_token: String,
+    trojan_groups: BTreeMap<String, trojan::TrojanGroup>,
     routes: Vec<PolicyRoute>,
     assignments: BTreeMap<u64, Assignment>,
     blocked: BTreeSet<u64>,
@@ -421,6 +433,7 @@ impl Projection {
                 shadowsocks_config: instance.shadowsocks_config_path(),
                 shadowsocks_users: instance.shadowsocks_users_path(),
                 hysteria2_config: instance.hysteria2_config_path(),
+                trojan_config: instance.trojan_config_path(),
                 workdir: instance.root.clone(),
             },
             CoreCommands {
@@ -444,6 +457,10 @@ impl Projection {
                 hysteria2_args: instance.config.data_plane.hysteria2_args.clone(),
                 hysteria2_stats: instance.config.data_plane.hysteria2_stats.clone(),
                 hysteria2_stats_secret: instance.config.data_plane.hysteria2_stats_secret.clone(),
+                trojan_binary: instance.config.data_plane.trojan_binary.clone(),
+                trojan_args: instance.config.data_plane.trojan_args.clone(),
+                trojan_api: instance.config.data_plane.trojan_api.clone(),
+                trojan_api_token: instance.config.data_plane.trojan_api_token.clone(),
             },
             instance.config.data_plane.apply,
         )
@@ -482,6 +499,7 @@ impl Projection {
             shadowsocks_config: shadowsocks_config_path,
             shadowsocks_users: shadowsocks_users_path,
             hysteria2_config: hysteria2_config_path,
+            trojan_config: trojan_config_path,
             workdir,
         } = paths;
         let CoreCommands {
@@ -505,6 +523,10 @@ impl Projection {
             hysteria2_args,
             hysteria2_stats,
             hysteria2_stats_secret,
+            trojan_binary,
+            trojan_args,
+            trojan_api,
+            trojan_api_token,
         } = commands;
         let last_good = match read_last_good(&desired_state_path) {
             Ok(Some(state)) if state.node_id == node_id.to_string() => Some(state),
@@ -641,6 +663,7 @@ impl Projection {
                     DataPlaneKind::Wireguard
                     | DataPlaneKind::Amneziawg
                     | DataPlaneKind::Hysteria2
+                    | DataPlaneKind::Trojan
                     | DataPlaneKind::Proxy
                     | DataPlaneKind::None => Vec::new(),
                 };
@@ -711,6 +734,12 @@ impl Projection {
             shadowsocks_groups: BTreeMap::new(),
             shadowsocks_ws_groups: BTreeMap::new(),
             hysteria2_groups: BTreeMap::new(),
+            trojan_config_path,
+            trojan_binary,
+            trojan_args,
+            trojan_api,
+            trojan_api_token,
+            trojan_groups: BTreeMap::new(),
             proxy_groups: BTreeMap::new(),
             proxy_usage: crate::shadowsocks_stats::shared_usage(),
             tunnel_usage: Arc::new(Mutex::new(BTreeMap::new())),
@@ -1057,6 +1086,15 @@ impl Projection {
                     });
                     (running, self.configured_users(&["hysteria2"]))
                 }
+                DataPlaneKind::Trojan => {
+                    let running = self.trojan_groups.values_mut().any(|group| {
+                        group
+                            .process
+                            .as_mut()
+                            .is_some_and(ProcessSupervisor::is_running)
+                    });
+                    (running, self.configured_users(&["trojan"]))
+                }
                 DataPlaneKind::Proxy => (
                     !self.proxy_groups.is_empty(),
                     self.configured_users(&["socks", "http", "mixed"]),
@@ -1256,6 +1294,7 @@ impl Projection {
                     shadowsocks_ws::refresh(self)
                 }
                 DataPlaneKind::Hysteria2 => self.refresh_hysteria2(),
+                DataPlaneKind::Trojan => trojan::refresh(self),
                 DataPlaneKind::Proxy => self.refresh_proxy(),
             };
             if let Err(error) = result {

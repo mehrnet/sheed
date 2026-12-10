@@ -26,6 +26,7 @@ mod mfa;
 mod overage;
 mod panel;
 mod subscription_pages;
+mod trojan;
 
 #[derive(Debug, Clone)]
 pub struct ActionError {
@@ -1660,6 +1661,7 @@ fn inbounds_specs() -> Vec<ActionSpec> {
                         ("ikev2", "IKEv2"),
                         ("shadowsocks", "Shadowsocks"),
                         ("hysteria2", "Hysteria 2"),
+                        ("trojan", "Trojan / WebSocket"),
                         ("socks", "SOCKS5 proxy"),
                         ("http", "HTTP proxy"),
                         ("mixed", "Mixed SOCKS5/HTTP"),
@@ -5743,12 +5745,13 @@ fn validate_inbound(
         "openvpn" => validate_openvpn(settings, users),
         "shadowsocks" => validate_shadowsocks(settings, users),
         "hysteria2" => validate_hysteria2(settings, users),
+        "trojan" => trojan::validate_trojan(settings, users),
         "socks" | "http" | "mixed" => validate_proxy(settings, users),
         "l2tp" => validate_l2tp(settings, users),
         "l2tp-ipsec" => validate_l2tp_ipsec(settings, users),
         "ikev2" => validate_ikev2(settings, users),
         _ => Err(ActionError::bad_request(
-            "`protocol` must be wireguard, amneziawg, shadowsocks, hysteria2, socks, http, mixed, openvpn, l2tp, l2tp-ipsec, or ikev2",
+            "`protocol` must be wireguard, amneziawg, shadowsocks, hysteria2, trojan, socks, http, mixed, openvpn, l2tp, l2tp-ipsec, or ikev2",
         )),
     }
 }

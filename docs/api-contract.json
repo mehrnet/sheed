@@ -905,6 +905,10 @@
               "value": "hysteria2"
             },
             {
+              "label": "Trojan / WebSocket",
+              "value": "trojan"
+            },
+            {
               "label": "SOCKS5 proxy",
               "value": "socks"
             },
