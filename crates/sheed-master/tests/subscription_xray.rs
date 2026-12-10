@@ -1,0 +1,301 @@
+//! Xray JSON subscription output tests.
+
+mod common;
+
+use common::*;
+
+use axum::body::Body;
+use axum::http::StatusCode;
+use serde_json::{Value, json};
+use sheed_master::api::router;
+use tower::ServiceExt;
+
+const NODE_ID: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+
+async fn body_text(response: axum::response::Response) -> String {
+    use http_body_util::BodyExt;
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+#[sqlx::test(migrations = "../sheed-store/migrations")]
+async fn xray_subscriptions_include_custom_configs_and_defaults(pool: sqlx::PgPool) {
+    let app = router(state(pool.clone()));
+    let token = seed_owner(&pool).await;
+
+    let (status, _) = action(
+        &app,
+        &token,
+        "subscriptions.create_empty",
+        json!({ "subscription_id": 1 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, _) = action(
+        &app,
+        &token,
+        "nodes.provision",
+        json!({
+            "node_id": NODE_ID,
+            "token": "node-secret",
+            "cert_fingerprint": "44".repeat(32)
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = action(
+        &app,
+        &token,
+        "nodes.set_address",
+        json!({ "node_id": NODE_ID, "address": "vpn.test" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, inbound) = action(
+        &app,
+        &token,
+        "inbounds.import",
+        json!({
+            "name": "SS custom",
+            "protocol": "shadowsocks",
+            "settings": {
+                "method": "2022-blake3-aes-256-gcm",
+                "port": 8088,
+                "server_psk": "c3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3M=",
+                "transport": "websocket",
+                "ws": {
+                    "host": "test.m2x.ir",
+                    "path": "/api/v1/stream",
+                    "client_host": "91.107.162.214",
+                    "client_port": 443,
+                    "tls": true
+                },
+                "subscription_xray_template": {
+                    "xray_template": "custom-ss",
+                    "note": "{{remark}}",
+                    "inbounds": [{
+                        "tag": "socks",
+                        "listen": "127.0.0.1",
+                        "port": 10808,
+                        "protocol": "socks",
+                        "settings": { "auth": "noauth", "udp": true }
+                    }],
+                    "outbounds": [
+                        { "tag": "proxy" },
+                        { "tag": "direct", "protocol": "freedom" }
+                    ]
+                }
+            },
+            "node_ids": [NODE_ID],
+            "users": [{
+                "subscription_id": 1,
+                "credentials": {
+                    "username": "ss-user",
+                    "u_psk": "Y2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2M="
+                },
+                "enabled": true
+            }],
+            "enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{inbound}");
+    let ss_inbound_id = inbound["inbound_id"].as_str().unwrap().to_owned();
+
+    let (status, inbound) = action(
+        &app,
+        &token,
+        "inbounds.import",
+        json!({
+            "name": "Trojan default",
+            "protocol": "trojan",
+            "settings": {
+                "port": 28443,
+                "transport": "websocket",
+                "ws": {
+                    "host": "t-test.m2x.ir",
+                    "path": "/api/v1/trojan",
+                    "client_port": 443,
+                    "tls": true
+                }
+            },
+            "node_ids": [NODE_ID],
+            "users": [{
+                "subscription_id": 1,
+                "credentials": {
+                    "username": "trojan-user",
+                    "password": "trojan-password"
+                },
+                "enabled": true
+            }],
+            "enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{inbound}");
+    let trojan_inbound_id = inbound["inbound_id"].as_str().unwrap().to_owned();
+
+    let (status, outbound) = action(
+        &app,
+        &token,
+        "outbounds.import",
+        json!({
+            "name": "lab-direct",
+            "protocol": "direct",
+            "settings": {
+                "display_name": "Germany · Frankfurt",
+                "country": "DE",
+                "country_name": "Germany"
+            },
+            "node_ids": [NODE_ID],
+            "enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{outbound}");
+    let outbound_id = outbound["outbound_id"].as_str().unwrap().to_owned();
+
+    let (status, package) = action(
+        &app,
+        &token,
+        "user_templates.import",
+        json!({
+            "name": "Xray package",
+            "description": "Xray output",
+            "quota_gb": 10,
+            "duration_h": 720,
+            "device_limit": 3,
+            "burnable": true,
+            "inbound_ids": [ss_inbound_id.clone(), trojan_inbound_id.clone()],
+            "outbound_ids": [outbound_id.clone()],
+            "enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{package}");
+    let package_id = package["template_id"].as_str().unwrap().to_owned();
+
+    let (status, granted) = action(
+        &app,
+        &token,
+        "subscriptions.add_package",
+        json!({ "subscription_id": 1, "template_id": package_id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{granted}");
+    let (status, _) = action(
+        &app,
+        &token,
+        "subscriptions.set_route",
+        json!({ "subscription_id": 1, "outbound_id": outbound_id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let url = granted["subscription_url"].as_str().unwrap();
+    let path = url
+        .splitn(4, '/')
+        .nth(3)
+        .unwrap_or_default()
+        .trim_start_matches('/');
+    let base = format!("/{path}");
+
+    let response = app
+        .clone()
+        .oneshot(
+            request("GET", &format!("{base}?format=xray"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let configs: Value = serde_json::from_str(&body_text(response).await).unwrap();
+    let configs = configs.as_array().expect("xray returns an array");
+    assert_eq!(configs.len(), 2, "{configs:?}");
+
+    let custom = configs
+        .iter()
+        .find(|config| config["remarks"] == "SS custom")
+        .expect("custom Shadowsocks config");
+    assert_eq!(custom["xray_template"], "custom-ss");
+    assert_eq!(custom["note"], "SS custom");
+    assert_eq!(custom["outbounds"][0]["protocol"], "shadowsocks");
+    assert_eq!(
+        custom["outbounds"][0]["settings"]["servers"][0]["address"],
+        "91.107.162.214"
+    );
+    assert_eq!(
+        custom["outbounds"][0]["settings"]["servers"][0]["port"],
+        443
+    );
+    assert_eq!(
+        custom["outbounds"][0]["settings"]["servers"][0]["password"],
+        "c3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3M=:Y2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2M="
+    );
+    assert_eq!(custom["outbounds"][1]["tag"], "direct");
+
+    let generated = configs
+        .iter()
+        .find(|config| config["remarks"] == "Trojan default")
+        .expect("generated Trojan config");
+    assert_eq!(generated["outbounds"][0]["protocol"], "trojan");
+    assert_eq!(
+        generated["outbounds"][0]["settings"]["servers"][0]["password"],
+        "trojan-password"
+    );
+    assert!(
+        generated["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|outbound| outbound["tag"] == "direct")
+    );
+
+    let response = app
+        .clone()
+        .oneshot(
+            request(
+                "GET",
+                &format!("{base}?format=xray&inbound={ss_inbound_id}&node={NODE_ID}"),
+            )
+            .body(Body::empty())
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let filtered: Value = serde_json::from_str(&body_text(response).await).unwrap();
+    let filtered = filtered.as_array().unwrap();
+    assert_eq!(filtered.len(), 1, "{filtered:?}");
+    assert_eq!(filtered[0]["remarks"], "SS custom");
+
+    // The format is valid in user-agent rules as well.
+    let (status, _) = action(
+        &app,
+        &token,
+        "subscription.settings.update",
+        json!({
+            "settings": {
+                "user_agent_rules": [
+                    { "match": "Happ", "format": "xray" }
+                ]
+            }
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let response = app
+        .oneshot(
+            request("GET", &base)
+                .header("user-agent", "Happ/1.0")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let ua_configs: Value = serde_json::from_str(&body_text(response).await).unwrap();
+    assert_eq!(ua_configs.as_array().unwrap().len(), 2);
+}

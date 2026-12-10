@@ -76,7 +76,15 @@ pub fn canonical_format(value: &str) -> String {
 fn allowed_format(value: &str) -> bool {
     matches!(
         canonical_format(value).as_str(),
-        "base64" | "links" | "v2rayng" | "json" | "html" | "wireguard" | "openvpn" | "link"
+        "base64"
+            | "links"
+            | "v2rayng"
+            | "xray"
+            | "json"
+            | "html"
+            | "wireguard"
+            | "openvpn"
+            | "link"
     )
 }
 
@@ -140,7 +148,7 @@ pub fn validate_settings(settings: &Value) -> Result<(), String> {
             .ok_or_else(|| format!("user_agent_rules[{index}].format is required"))?;
         if !allowed_format(format) {
             return Err(format!(
-                "user_agent_rules[{index}].format must be base64, links, v2rayng, json, html, wireguard, openvpn, or link"
+                "user_agent_rules[{index}].format must be base64, links, v2rayng, xray, json, html, wireguard, openvpn, or link"
             ));
         }
         if rule.get("enabled").is_some_and(|value| !value.is_boolean()) {
