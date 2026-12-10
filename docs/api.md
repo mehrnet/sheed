@@ -978,6 +978,28 @@ WebSocket transport is TCP-only, and sends everything else through the proxy. `?
 for newer clients; `?format=v2rayng` is the compatibility form for v2rayNG
 2.3.15.
 
+`?format=xray` returns an array of complete Xray JSON configs, one per package
+inbound and public node. It generates standard Xray outbounds for Shadowsocks,
+Trojan WebSocket, SOCKS5, and HTTP inbounds; other protocols can supply their
+own config. This is the format for clients that import full Xray profiles, such
+as Happ, Streisand, and Ktor.
+
+An inbound can replace its generated config with a full template in
+`settings.subscription_xray_template` (a JSON object or JSON-encoded string).
+Templates support `{{address}}`, `{{port}}`, `{{remark}}`, `{{protocol}}`,
+`{{inbound_id}}`, `{{node_id}}`, `{{node_name}}`, `{{subscription_id}}`, the
+WebSocket keys `{{host}}`, `{{path}}`, `{{sni}}`, `{{client_port}}`, and
+`{{tls}}`, plus every user credential key such as `{{username}}`,
+`{{password}}`, and `{{u_psk}}`. An exact placeholder keeps the value's JSON
+type; embedded placeholders use its text form.
+
+The generated proxy outbound is inserted into the template by default. Use a
+`{ "tag": "proxy" }` object in `outbounds` as the insertion point; if no proxy
+tag exists it is prepended. Set
+`settings.subscription_xray_inject_outbound` to `false` when the template
+already contains its complete outbound. The response is `404` when no package
+inbound has a public node and either a generated outbound or a template.
+
 The client private key is the URL userinfo and `publickey` is derived from the
 inbound's server private key. The name combines the inbound name with the node
 display name. Nodes without an advertised address are skipped, and the endpoint

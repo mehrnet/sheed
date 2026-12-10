@@ -1804,6 +1804,22 @@ async fn subscription_package(
             .await?;
             return Ok(([(header::CACHE_CONTROL, "no-store")], Json(config)).into_response());
         }
+        Some("xray") => {
+            let configs = crate::xray::subscription_xray_configs(
+                &state,
+                &selected_access,
+                query.inbound.as_deref(),
+                query.node.as_deref(),
+            )
+            .await
+            .map_err(ApiFailure::internal)?;
+            if configs.is_empty() {
+                return Err(ApiFailure::not_found(
+                    "this package has no Xray-compatible inbound",
+                ));
+            }
+            return Ok(([(header::CACHE_CONTROL, "no-store")], Json(configs)).into_response());
+        }
         Some("custom-outbound") => {
             let outbound = subscription_custom_outbound(
                 &state,
@@ -2509,7 +2525,7 @@ async fn subscription_custom_outbound(
 }
 
 /// Effective outbound for a subscription on one inbound.
-fn route_outbound<'a>(
+pub(crate) fn route_outbound<'a>(
     access: &'a sheed_store::SubscriptionAccess,
     inbound_id: &str,
 ) -> Option<&'a str> {

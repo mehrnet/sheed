@@ -35,6 +35,7 @@ mod subscription_files;
 pub mod subscription_page;
 pub mod telemetry;
 pub mod totp;
+pub mod xray;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;

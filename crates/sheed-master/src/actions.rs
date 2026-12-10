@@ -5753,7 +5753,8 @@ fn validate_inbound(
         _ => Err(ActionError::bad_request(
             "`protocol` must be wireguard, amneziawg, shadowsocks, hysteria2, trojan, socks, http, mixed, openvpn, l2tp, l2tp-ipsec, or ikev2",
         )),
-    }
+    }?;
+    crate::xray::validate_settings(settings).map_err(ActionError::bad_request)
 }
 
 fn validate_wireguard(settings: &Value, users: &[InboundUserInput]) -> Result<(), ActionError> {

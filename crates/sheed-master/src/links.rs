@@ -239,20 +239,14 @@ pub fn shadowsocks_v2rayng_outbound(
     }))
 }
 
-/// Wrap a Shadowsocks WS outbound in a minimal full Xray config.
+/// Wrap an Xray proxy outbound in the shared subscription config template.
 ///
-/// v2rayNG releases before custom-outbound import support accept this via the
-/// long-standing custom-config importer. The client adds its own TUN inbound.
-pub fn shadowsocks_v2rayng_config(
-    inbound: &InboundRecord,
-    subscription_id: u64,
-    remark: &str,
-) -> Option<Value> {
-    let mut outbound = shadowsocks_v2rayng_outbound(inbound, subscription_id, remark)?;
-    // Routing rules reference this tag; keep the human-readable remark at the
-    // config level instead.
-    outbound["tag"] = serde_json::json!("proxy");
-    Some(serde_json::json!({
+/// Both the v2rayNG compatibility format and the generic `xray` format use the
+/// same loopback inbounds, DNS settings, and routing rules. Callers keep their
+/// protocol-specific outbound builder and only need to put its proxy outbound
+/// in `tag: "proxy"` for the routing rules to select it.
+pub fn xray_config_with_outbound(remark: &str, outbound: Value) -> Value {
+    serde_json::json!({
         "remarks": remark.trim(),
         "log": { "loglevel": "warning" },
         "inbounds": [
@@ -345,7 +339,23 @@ pub fn shadowsocks_v2rayng_config(
                 }
             ]
         }
-    }))
+    })
+}
+
+/// Wrap a Shadowsocks WS outbound in a minimal full Xray config.
+///
+/// v2rayNG releases before custom-outbound import support accept this via the
+/// long-standing custom-config importer. The client adds its own TUN inbound.
+pub fn shadowsocks_v2rayng_config(
+    inbound: &InboundRecord,
+    subscription_id: u64,
+    remark: &str,
+) -> Option<Value> {
+    let mut outbound = shadowsocks_v2rayng_outbound(inbound, subscription_id, remark)?;
+    // Routing rules reference this tag; keep the human-readable remark at the
+    // config level instead.
+    outbound["tag"] = serde_json::json!("proxy");
+    Some(xray_config_with_outbound(remark, outbound))
 }
 
 /// SHA-256 of the server certificate's DER, lower-case hex without separators.
