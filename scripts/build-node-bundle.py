@@ -24,6 +24,7 @@ import tarfile
 import tempfile
 import urllib.parse
 import urllib.request
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -306,6 +307,39 @@ def core_dir_files(core: dict, core_dir: Path, bin_dir: Path) -> dict:
     }
 
 
+def github_zip(core_name: str, core: dict, arch: str, cache: Path, bin_dir: Path) -> dict:
+    tag = core["tag"]
+    asset = core["assets"][arch]
+    base = (
+        f"https://github.com/{core['repo']}/releases/download/"
+        f"{urllib.parse.quote(tag, safe='')}"
+    )
+    cache_dir = cache / core["repo"].replace("/", "_") / tag
+    archive = download(f"{base}/{asset}", cache_dir / asset)
+    expected = core.get("sha256_by_arch", {}).get(arch)
+    if expected:
+        actual = sha256(archive)
+        if actual != expected.lower():
+            fail(f"checksum mismatch for {asset}: {actual} != {expected}")
+    extract_dir = cache_dir / f"extract-{arch}"
+    shutil.rmtree(extract_dir, ignore_errors=True)
+    extract_dir.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(archive) as zf:
+        zf.extractall(extract_dir)
+    binary = extract_dir / Path(core["binary"]).name
+    if not binary.exists():
+        fail(f"zip {asset} does not contain {core['binary']}")
+    install_as = core.get("install_as", binary.name)
+    copy_executable(binary, bin_dir / install_as)
+    return {
+        "kind": "github-zip",
+        "version": core.get("version", tag),
+        "tag": tag,
+        "asset": asset,
+        "sha256": expected,
+        "binaries": [install_as],
+    }
+
 def build_git_make(core_name: str, core: dict, arch: str, cache: Path, bin_dir: Path) -> dict:
     repo_dir = clone(core["repo"], core["ref"], cache / "src" / core_name)
     apply_patches(repo_dir, core.get("patches", []))
@@ -535,6 +569,9 @@ def main() -> None:
     core_manifest: dict[str, dict] = {}
     for name in selected:
         core = cores[name]
+        if arch not in core.get("architectures", [arch]):
+            log(f"skipping core {name} for {arch}")
+            continue
         if core.get("status") != "ready":
             message = core.get("note", "core is not ready")
             if args.allow_pending:
@@ -550,6 +587,8 @@ def main() -> None:
             info = github_release(name, core, arch, args.cache, bin_dir)
         elif core["kind"] == "github-binary":
             info = github_binary(name, core, arch, args.cache, bin_dir)
+        elif core["kind"] == "github-zip":
+            info = github_zip(name, core, arch, args.cache, bin_dir)
         elif core["kind"] == "alpine-script":
             info = build_alpine_script(name, core, arch, args.cache, bin_dir)
         elif core["kind"] == "git-make":

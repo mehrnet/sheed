@@ -23,6 +23,7 @@ certs = "certs"
 # none = control-only, wireguard = WireGuard, amneziawg = AmneziaWG,
 # shadowsocks = shadowsocks-go shared-port Shadowsocks 2022,
 # hysteria2 = Hysteria 2 multi-user server,
+# trojan = Trojan-Go WebSocket/CDN server (pinned community fork),
 # openvpn = OpenVPN, l2tp = accel-ppp L2TP/L2TP-IPsec, ikev2 = strongSwan.
 # The portable bundle ships every core binary;
 # this value selects the local data-plane executor.
@@ -60,7 +61,12 @@ hysteria2_stats = "127.0.0.1:9999"
 hysteria2_stats_secret = ""
 hysteria2_binary = "hysteria"
 hysteria2_args = ["server", "-c"]
-# WireGuard: wg-quick/wg. OpenVPN/L2TP/Shadowsocks/Hysteria 2: supervised processes.
+trojan_config = "state/trojan.json"
+trojan_api = "127.0.0.1:11000"
+trojan_api_token = ""
+trojan_binary = "@PREFIX@/bin/trojan-go-fork"
+trojan_args = ["-config"]
+# WireGuard: wg-quick/wg. OpenVPN/L2TP/Shadowsocks/Hysteria 2/Trojan: supervised processes.
 # Requires CAP_NET_ADMIN.
 apply = false
 # Install fwmark rules, outbound tables, blackhole routes, and nftables maps.

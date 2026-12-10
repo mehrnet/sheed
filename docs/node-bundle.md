@@ -17,6 +17,7 @@ connects to its panel; that is the only network dependency.
 | `wireguard-tools` | upstream source, Alpine/musl static build | ready |
 | `shadowsocks-go` | pinned upstream release, checksum verified | ready |
 | `hysteria2` | pinned upstream binary, hashes.txt verified | ready |
+| `trojan-go-fork` | pinned community fork V2026.12.06, SHA-256 pinned | ready (amd64; arm64 needs a source build) |
 | `iproute2` | Alpine static build, `ip` | ready |
 | `nftables` | Alpine static build, `nft` | ready |
 | `conntrack-tools` | Alpine static build, `conntrack` | ready |

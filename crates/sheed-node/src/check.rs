@@ -196,6 +196,14 @@ fn check_data_plane(instance: &NodeInstance, report: &mut CheckReport) -> Result
                     "hysteria2_stats",
                 );
             }
+            DataPlaneKind::Trojan => {
+                check_tool(report, &instance.config.data_plane.trojan_binary, true);
+                check_management_address(
+                    report,
+                    &instance.config.data_plane.trojan_api,
+                    "trojan_api",
+                );
+            }
             DataPlaneKind::Proxy => {}
             DataPlaneKind::None => {}
         }

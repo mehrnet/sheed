@@ -1080,7 +1080,7 @@ fn group_marked_route(policy: &NodePolicy, route: &sheed_control::PolicyRoute) -
     };
     if !matches!(
         inbound.protocol.as_str(),
-        "wireguard" | "openvpn" | "shadowsocks" | "hysteria2"
+        "wireguard" | "openvpn" | "shadowsocks" | "hysteria2" | "trojan"
     ) {
         return false;
     }

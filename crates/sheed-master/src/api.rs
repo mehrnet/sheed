@@ -1208,7 +1208,7 @@ fn build_profiles(
         let format = match protocol {
             "openvpn" => "openvpn",
             "wireguard" | "amneziawg" => "wireguard",
-            "shadowsocks" | "hysteria2" | "socks" | "http" | "mixed" => "link",
+            "shadowsocks" | "hysteria2" | "trojan" | "socks" | "http" | "mixed" => "link",
             _ => continue,
         };
         let route = routes
@@ -2351,6 +2351,15 @@ async fn subscription_links(
                 links.push(link);
             }
             if let Some(link) = crate::links::hysteria2_link_with_group(
+                inbound,
+                access.subscription_id,
+                &address,
+                &remark,
+                endpoint,
+            ) {
+                links.push(link);
+            }
+            if let Some(link) = crate::links::trojan_link_with_group(
                 inbound,
                 access.subscription_id,
                 &address,

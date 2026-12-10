@@ -77,6 +77,7 @@ fn core_binary(kind: DataPlaneKind, instance: &NodeInstance) -> &str {
         DataPlaneKind::Ikev2 => &data_plane.strongswan_binary,
         DataPlaneKind::Shadowsocks => &data_plane.shadowsocks_binary,
         DataPlaneKind::Hysteria2 => &data_plane.hysteria2_binary,
+        DataPlaneKind::Trojan => &data_plane.trojan_binary,
         DataPlaneKind::Proxy => "sheed-node",
     }
 }

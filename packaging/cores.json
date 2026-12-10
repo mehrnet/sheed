@@ -167,6 +167,25 @@
       },
       "install_as": "v2ray-plugin",
       "note": "SIP003 WebSocket transport plugin. It forwards TCP streams to the existing shadowsocks-go listener; no proxy core."
+    },
+    "trojan-go-fork": {
+      "kind": "github-zip",
+      "status": "ready",
+      "repo": "Potterli20/trojan-go-fork",
+      "tag": "V2026.12.06",
+      "version": "2026.12.06",
+      "architectures": [
+        "amd64"
+      ],
+      "assets": {
+        "amd64": "trojan-go-fork-linux-amd64-v2.zip"
+      },
+      "sha256_by_arch": {
+        "amd64": "dd7b6e729fe86f741038d34230ee55bafdf4411b280822ed59779067b35c0174"
+      },
+      "binary": "trojan-go-fork",
+      "install_as": "trojan-go-fork",
+      "note": "GPL-3.0. Pinned community fork V2026.12.06 (da93ab9). The upstream release has no linux-arm64 asset; arm64 bundles need a source build."
     }
   }
 }

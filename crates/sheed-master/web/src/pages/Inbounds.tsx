@@ -150,6 +150,12 @@ export function Inbounds(props: { manifest: Manifest; refresh: number }) {
           </button>
           <button
             class="menu-item"
+            onClick={() => createFromPreset(trojanPreset())}
+          >
+            <Icon name="globe" size={15} /> {t("inbounds.presetTrojan")}
+          </button>
+          <button
+            class="menu-item"
             onClick={() => createFromPreset(socksPreset())}
           >
             <Icon name="link" size={15} /> {t("inbounds.presetSocks")}
@@ -354,6 +360,29 @@ function hysteria2Preset(): Record<string, unknown> {
       cert_pem: "",
       key_pem: "",
       sni: "",
+    },
+    node_ids: [],
+    users: [],
+    enabled: true,
+  };
+}
+
+function trojanPreset(): Record<string, unknown> {
+  return {
+    name: "trojan-ws",
+    protocol: "trojan",
+    settings: {
+      port: 8443,
+      transport: "websocket",
+      ws: {
+        host: "",
+        path: "/trojan",
+        client_host: "",
+        client_port: 443,
+        tls: true,
+        listen: "0.0.0.0",
+      },
+      fallback: { host: "127.0.0.1", port: 80 },
     },
     node_ids: [],
     users: [],

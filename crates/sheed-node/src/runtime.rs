@@ -145,6 +145,11 @@ pub async fn run(instance: NodeInstance) -> Result<()> {
         tokio::spawn(crate::hysteria2_stats::run(instance.clone(), usage.clone()));
         extra_usage.push(usage);
     }
+    if instance.config.data_plane.apply && kinds.contains(&DataPlaneKind::Trojan) {
+        let usage = crate::shadowsocks_stats::shared_usage();
+        tokio::spawn(crate::trojan_stats::run(instance.clone(), usage.clone()));
+        extra_usage.push(usage);
+    }
     extra_usage.extend(executor_usage(
         &kinds,
         executor.as_ref().and_then(NodeExecutor::tunnel_usage),

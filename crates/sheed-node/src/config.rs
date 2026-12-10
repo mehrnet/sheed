@@ -132,6 +132,7 @@ pub enum DataPlaneKind {
     Ikev2,
     Shadowsocks,
     Hysteria2,
+    Trojan,
     Proxy,
 }
 
@@ -146,6 +147,7 @@ impl DataPlaneKind {
             Self::Ikev2 => "ikev2",
             Self::Shadowsocks => "shadowsocks",
             Self::Hysteria2 => "hysteria2",
+            Self::Trojan => "trojan",
             Self::Proxy => "proxy",
         }
     }
@@ -245,6 +247,16 @@ pub struct DataPlaneSection {
     pub hysteria2_binary: String,
     /// Arguments before the generated config path.
     pub hysteria2_args: Vec<String>,
+    /// Generated Trojan-Go config path (one file per egress group).
+    pub trojan_config: String,
+    /// Local Trojan-Go API base address.
+    pub trojan_api: String,
+    /// Optional shared token for the Trojan-Go API.
+    pub trojan_api_token: String,
+    /// Trojan-Go binary used when `apply = true`.
+    pub trojan_binary: String,
+    /// Arguments before the generated config path.
+    pub trojan_args: Vec<String>,
     /// Apply the projected WireGuard config with `wg-quick`/`wg`. Disabled by
     /// default so an unprivileged node stays control-only. Other cores are
     /// rendered for their supervisors.
@@ -296,6 +308,11 @@ impl Default for DataPlaneSection {
             hysteria2_stats_secret: String::new(),
             hysteria2_binary: "hysteria".to_owned(),
             hysteria2_args: vec!["server".to_owned(), "-c".to_owned()],
+            trojan_config: "state/trojan.json".to_owned(),
+            trojan_api: "127.0.0.1:11000".to_owned(),
+            trojan_api_token: String::new(),
+            trojan_binary: "trojan-go-fork".to_owned(),
+            trojan_args: vec!["-config".to_owned()],
             apply: false,
             kernel_routing: false,
         }
@@ -460,6 +477,10 @@ impl NodeInstance {
 
     pub fn hysteria2_config_path(&self) -> PathBuf {
         self.path(&self.config.data_plane.hysteria2_config)
+    }
+
+    pub fn trojan_config_path(&self) -> PathBuf {
+        self.path(&self.config.data_plane.trojan_config)
     }
 
     pub fn executor_status_path(&self) -> PathBuf {
