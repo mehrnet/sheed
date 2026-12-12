@@ -80,6 +80,7 @@ fn allowed_format(value: &str) -> bool {
             | "links"
             | "v2rayng"
             | "xray"
+            | "bundle"
             | "json"
             | "html"
             | "wireguard"
@@ -148,7 +149,7 @@ pub fn validate_settings(settings: &Value) -> Result<(), String> {
             .ok_or_else(|| format!("user_agent_rules[{index}].format is required"))?;
         if !allowed_format(format) {
             return Err(format!(
-                "user_agent_rules[{index}].format must be base64, links, v2rayng, xray, json, html, wireguard, openvpn, or link"
+                "user_agent_rules[{index}].format must be base64, links, v2rayng, xray, bundle, json, html, wireguard, openvpn, or link"
             ));
         }
         if rule.get("enabled").is_some_and(|value| !value.is_boolean()) {

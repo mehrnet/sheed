@@ -105,13 +105,14 @@ pub async fn subscription_xray_configs(
                 .listener_groups_for_node(node.id)
                 .await
                 .map_err(|error| format!("reading listener groups: {error}"))?;
-            let route = crate::api::route_outbound(access, &inbound.id);
-            let group_port = groups
-                .iter()
-                .find(|group| {
-                    group.inbound_id == inbound.id && Some(group.outbound_id.as_str()) == route
-                })
-                .map(|group| group.port);
+            let route = crate::subscription_links::route_outbound(access, &inbound.id);
+            let group = groups.iter().find(|group| {
+                group.inbound_id == inbound.id && Some(group.outbound_id.as_str()) == route
+            });
+            let group_port = group.map(|group| group.port);
+            let group_address = group.and_then(|group| {
+                (!group.address.trim().is_empty()).then_some(group.address.as_str())
+            });
             let ws = sheed_control::ws_transport(&inbound.settings);
             let address = ws
                 .as_ref()
@@ -133,7 +134,8 @@ pub async fn subscription_xray_configs(
             if address.trim().is_empty() || !(1..=u64::from(u16::MAX)).contains(&port) {
                 continue;
             }
-            let generated = outbound_for(inbound, user, &address, port);
+            let client_address = tunnel_client_address(inbound, user, group_address);
+            let generated = outbound_for(inbound, user, &address, port, client_address.as_deref());
             let variables = template_variables(
                 inbound,
                 user,
@@ -142,6 +144,7 @@ pub async fn subscription_xray_configs(
                 &address,
                 port,
                 &remark,
+                client_address.as_deref(),
             );
             let config = inbound
                 .settings
@@ -289,6 +292,7 @@ fn template_variables(
     address: &str,
     port: u64,
     remark: &str,
+    client_address: Option<&str>,
 ) -> BTreeMap<String, Value> {
     let mut variables = BTreeMap::new();
     if let Some(credentials) = user.credentials.as_object() {
@@ -331,6 +335,12 @@ fn template_variables(
     variables.insert("address".to_owned(), Value::String(address.to_owned()));
     variables.insert("port".to_owned(), json!(port));
     variables.insert("remark".to_owned(), Value::String(remark.to_owned()));
+    if let Some(client_address) = client_address {
+        variables.insert(
+            "client_address".to_owned(),
+            Value::String(client_address.to_owned()),
+        );
+    }
     variables
 }
 
@@ -339,13 +349,91 @@ fn outbound_for(
     user: &InboundUserRecord,
     address: &str,
     port: u64,
+    client_address: Option<&str>,
 ) -> Option<Value> {
     match inbound.protocol.as_str() {
         "shadowsocks" => shadowsocks_outbound(inbound, user, address, port),
         "trojan" => trojan_outbound(inbound, user, address, port),
         "socks" | "http" => proxy_outbound(inbound, user, address, port),
+        "wireguard" => wireguard_outbound(inbound, user, address, port, client_address),
         _ => None,
     }
+}
+
+fn tunnel_client_address(
+    inbound: &InboundRecord,
+    user: &InboundUserRecord,
+    group_address: Option<&str>,
+) -> Option<String> {
+    if !matches!(inbound.protocol.as_str(), "wireguard" | "amneziawg") {
+        return None;
+    }
+    let interface_address = inbound
+        .settings
+        .get("interface")?
+        .get("address")?
+        .as_str()?;
+    let stored_address = user.credentials.get("allowed_ips")?.as_str()?;
+    Some(match group_address {
+        Some(group_address) => {
+            crate::links::remap_allowed_ips(stored_address, interface_address, group_address)
+        }
+        None => stored_address.to_owned(),
+    })
+}
+
+fn wireguard_outbound(
+    inbound: &InboundRecord,
+    user: &InboundUserRecord,
+    address: &str,
+    port: u64,
+    client_address: Option<&str>,
+) -> Option<Value> {
+    if inbound.protocol != "wireguard" {
+        return None;
+    }
+    let interface = inbound.settings.get("interface")?;
+    let server_public =
+        crate::provision::wireguard_public_key(interface.get("private_key")?.as_str()?)?;
+    let client_private = user.credentials.get("private_key")?.as_str()?;
+    let client_address = client_address?;
+    let mtu = interface
+        .get("mtu")
+        .and_then(Value::as_u64)
+        .filter(|mtu| *mtu > 0)
+        .unwrap_or(1280);
+    let mut peer = json!({
+        "publicKey": server_public,
+        "endpoint": format!("{address}:{port}"),
+        "allowedIPs": ["0.0.0.0/0", "::/0"]
+    });
+    if let Some(preshared_key) = user
+        .credentials
+        .get("preshared_key")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+    {
+        peer["preSharedKey"] = json!(preshared_key);
+    }
+    if let Some(keepalive) = user
+        .credentials
+        .get("persistent_keepalive")
+        .and_then(Value::as_u64)
+        .filter(|value| *value > 0)
+    {
+        peer["keepAlive"] = json!(keepalive);
+    }
+    Some(json!({
+        "tag": "proxy",
+        "protocol": "wireguard",
+        "settings": {
+            "secretKey": client_private,
+            "address": [client_address],
+            "peers": [peer],
+            "mtu": mtu,
+            "domainStrategy": "ForceIP"
+        }
+    }))
 }
 
 fn shadowsocks_outbound(

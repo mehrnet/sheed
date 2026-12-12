@@ -962,6 +962,22 @@ ss://…@test.m2x.ir:443?plugin=v2ray-plugin%3Btls%3Bhost%3Dtest.m2x.ir%3Bpath%3
 Hysteria 2 inbounds produce `hysteria2://<user>:<password>@<host>:<port>/?...#<name>`
 with `sni`, `insecure`, and salamander `obfs` parameters from the settings.
 
+AmneziaWG inbounds produce an `awg://` link using the same fields as
+`wireguard://`, plus the lower-case obfuscation parameters that Hiddify reads:
+
+```text
+awg://<client-private-key>@<host>:<port>?publickey=<server-public-key>&address=<client-address>&mtu=<mtu>[&presharedkey=…][&keepalive=…]&jc=…&jmin=…&jmax=…&s1=…&s2=…&h1=…&h2=…&h3=…&h4=…#<name>
+```
+
+OpenVPN inbounds produce an `ovpn://` link containing the complete generated
+profile in base64. The profile keeps its inline CA, client certificate, key,
+and `tls-crypt` blocks, and `auth-user-pass` modes add `user` and `pass` query
+parameters:
+
+```text
+ovpn://<base64-of-complete-.ovpn>[?user=…&pass=…][#<name>]
+```
+
 `?format=v2rayng` returns a full Xray custom config JSON for v2rayNG releases
 that cannot preserve a SIP003 plugin query in an `ss://` link. It uses
 `protocol: shadowsocks`, the SS2022 `identity-key:user-key` password, explicit
@@ -980,9 +996,26 @@ for newer clients; `?format=v2rayng` is the compatibility form for v2rayNG
 
 `?format=xray` returns an array of complete Xray JSON configs, one per package
 inbound and public node. It generates standard Xray outbounds for Shadowsocks,
-Trojan WebSocket, SOCKS5, and HTTP inbounds; other protocols can supply their
-own config. This is the format for clients that import full Xray profiles, such
-as Happ, Streisand, and Ktor.
+Trojan WebSocket, WireGuard, SOCKS5, and HTTP inbounds; other protocols can
+supply their own config. WireGuard peers use the client key, server public key,
+preshared key, keepalive, MTU, and shared-port client address from the package.
+This is the format for clients that import full Xray profiles, such as Happ,
+Streisand, and Ktor.
+
+`?format=bundle` is the gated mixed format for clients that understand both
+Xray profiles and non-Xray links:
+
+```json
+{
+  "xray": [ ...complete Xray configs... ],
+  "links": [ "awg://...", "ovpn://..." ]
+}
+```
+
+The `links` array only contains protocols Xray cannot express. Normal
+WireGuard is already in the `xray` array, and Shadowsocks/Trojan links are
+available through `base64` or `links`. Use a user-agent rule to return
+`bundle` only to compatible clients.
 
 An inbound can replace its generated config with a full template in
 `settings.subscription_xray_template` (a JSON object or JSON-encoded string).
