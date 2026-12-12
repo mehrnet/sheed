@@ -33,6 +33,7 @@ mod metrics;
 mod overage;
 mod panel;
 mod replica;
+mod subscription_devices;
 mod subscription_pages;
 mod tokens;
 mod totp;
@@ -44,6 +45,7 @@ pub use ingest::{NodeIngestInput, NodeIngestProcessed, node_ingest_max_rows};
 pub use metrics::MetricRollupRow;
 pub use panel::PanelAdminSummary;
 pub use replica::{ReplicaDeltaData, ReplicaUpdate};
+pub use subscription_devices::{SubscriptionDeviceInput, SubscriptionDeviceRecord};
 pub use subscription_pages::{
     SubscriptionPageSettings, SubscriptionTemplateRecord, SubscriptionUserPage,
 };

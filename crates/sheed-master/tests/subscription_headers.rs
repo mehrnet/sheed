@@ -17,6 +17,12 @@ const NODE_ID: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
 const SERVER_KEY: &str = "c3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3M=";
 const CLIENT_KEY: &str = "Y2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2M=";
 
+async fn body_text(response: axum::response::Response) -> String {
+    use http_body_util::BodyExt;
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
 fn header_value<'a>(response: &'a axum::response::Response, name: &str) -> Option<&'a str> {
     response
         .headers()
@@ -159,7 +165,11 @@ async fn subscription_headers_are_configurable(pool: sqlx::PgPool) {
                     "profile_title": "Sheed Test",
                     "profile_web_page_url": "https://panel.example",
                     "support_url": "https://t.me/sheed",
-                    "profile_update_interval": 12
+                    "profile_update_interval": 12,
+                    "announce": "Maintenance tonight",
+                    "announce_url": "https://t.me/sheed_news",
+                    "reset_day": 15,
+                    "inject_body_comments": true
                 }
             }
         }),
@@ -185,6 +195,7 @@ async fn subscription_headers_are_configurable(pool: sqlx::PgPool) {
     assert!(userinfo.contains("download=0"), "{userinfo}");
     assert!(userinfo.contains("total=10737418240"), "{userinfo}");
     assert!(userinfo.contains("expire="), "{userinfo}");
+    assert!(userinfo.contains("reset_day=15"), "{userinfo}");
     assert_eq!(header_value(&response, "profile-title"), Some("Sheed Test"));
     assert_eq!(
         header_value(&response, "profile-web-page-url"),
@@ -197,6 +208,30 @@ async fn subscription_headers_are_configurable(pool: sqlx::PgPool) {
     assert_eq!(
         header_value(&response, "profile-update-interval"),
         Some("12")
+    );
+    assert_eq!(
+        header_value(&response, "announce"),
+        Some("Maintenance tonight")
+    );
+    assert_eq!(
+        header_value(&response, "announce-url"),
+        Some("https://t.me/sheed_news")
+    );
+
+    let body = body_text(response).await;
+    let body = String::from_utf8(BASE64.decode(body.trim()).unwrap()).unwrap();
+    assert!(
+        body.lines()
+            .next()
+            .unwrap()
+            .starts_with("#subscription-userinfo: "),
+        "{body}"
+    );
+    assert!(body.contains("#profile-title: Sheed Test"), "{body}");
+    assert!(body.contains("#announce: Maintenance tonight"), "{body}");
+    assert!(
+        body.contains("#announce-url: https://t.me/sheed_news"),
+        "{body}"
     );
 
     let (status, _) = action(

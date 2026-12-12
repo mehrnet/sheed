@@ -44,6 +44,17 @@ interface PackageGroup {
   packages: PackageSummary[];
 }
 
+interface SubscriptionDevice {
+  subscription_id: number;
+  hwid: string;
+  device_os: string;
+  ver_os: string;
+  device_model: string;
+  user_agent: string;
+  first_seen_at: number;
+  last_seen_at: number;
+}
+
 export function SubscriptionModal(props: {
   id: number;
   refresh: number;
@@ -65,6 +76,7 @@ export function SubscriptionModal(props: {
   const [catalogInbounds, setCatalogInbounds] = createSignal<InboundSummary[]>([]);
   const [catalogOutbounds, setCatalogOutbounds] = createSignal<OutboundSummary[]>([]);
   const [packages, setPackages] = createSignal<PackageSummary[]>([]);
+  const [devices, setDevices] = createSignal<SubscriptionDevice[]>([]);
   const [catalog, setCatalog] = createSignal<UserTemplateSummary[]>([]);
   const [accessError, setAccessError] = createSignal<string | null>(null);
   const [selectedAction, setSelectedAction] = createSignal<ActionSpec | null>(null);
@@ -156,19 +168,23 @@ export function SubscriptionModal(props: {
   async function loadAccess() {
     setAccessError(null);
     try {
-      const [access, templates, inbounds, outbounds] = await Promise.all([
+      const [access, templates, inbounds, outbounds, deviceList] = await Promise.all([
         runAction<SubscriptionAccess>("subscriptions.access", {
           subscription_id: channelId(),
         }),
         runAction<{ templates: UserTemplateSummary[] }>("user_templates.list", {}),
         runAction<{ inbounds: InboundSummary[] }>("inbounds.list", {}),
         runAction<{ outbounds: OutboundSummary[] }>("outbounds.list", {}),
+        runAction<{ devices: SubscriptionDevice[] }>("subscriptions.devices", {
+          subscription_id: channelId(),
+        }),
       ]);
       setAccess(access);
       setPackages(access.packages);
       setCatalog(templates.templates);
       setCatalogInbounds(inbounds.inbounds);
       setCatalogOutbounds(outbounds.outbounds);
+      setDevices(deviceList.devices);
     } catch (cause) {
       setAccessError(errorMessage(cause));
     }
@@ -194,6 +210,7 @@ export function SubscriptionModal(props: {
     setSelectedChannel(id);
     setData(null);
     setPackages([]);
+    setDevices([]);
     void load(true);
     void loadAccess();
   }
@@ -642,6 +659,55 @@ export function SubscriptionModal(props: {
                         </label>
                       )}
                     </For>
+                  </div>
+                </Show>
+              </section>
+
+              <section class="packages-section">
+                <div class="packages-head">
+                  <div>
+                    <h3>{t("subscription.devices")}</h3>
+                    <p class="muted">
+                      {num(devices().length)} {t("subscription.devicesSeen")}
+                    </p>
+                  </div>
+                </div>
+                <Show
+                  when={devices().length > 0}
+                  fallback={<p class="muted">{t("subscription.noDevices")}</p>}
+                >
+                  <div class="table-scroll">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>{t("subscription.device")}</th>
+                          <th>{t("subscription.deviceHwid")}</th>
+                          <th>{t("subscription.deviceUserAgent")}</th>
+                          <th>{t("subscription.deviceLastSeen")}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <For each={devices()}>
+                          {(device) => (
+                            <tr>
+                              <td>
+                                <strong>
+                                  {device.device_model ||
+                                    device.device_os ||
+                                    t("subscription.unknownDevice")}
+                                </strong>
+                                <span class="muted small">
+                                  {[device.device_os, device.ver_os].filter(Boolean).join(" ")}
+                                </span>
+                              </td>
+                              <td class="mono small">{device.hwid}</td>
+                              <td class="muted small">{device.user_agent || "—"}</td>
+                              <td class="small">{dateTime(device.last_seen_at)}</td>
+                            </tr>
+                          )}
+                        </For>
+                      </tbody>
+                    </table>
                   </div>
                 </Show>
               </section>

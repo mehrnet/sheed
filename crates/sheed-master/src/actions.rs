@@ -1103,6 +1103,17 @@ fn subscriptions_specs_3() -> Vec<ActionSpec> {
         .audit_read()
         .result("Packages, quotas, and route plan."),
         ActionSpec::new(
+            "subscriptions.devices",
+            "Subscription devices",
+            "List devices observed from subscription requests, newest first.",
+            "subscriptions",
+            vec!["subscriptions.read".into()],
+            vec![sub_id()],
+        )
+        .safe()
+        .audit_read()
+        .result("Observed devices and last-seen times."),
+        ActionSpec::new(
             "subscriptions.set_user",
             "Set public user",
             "Move this channel subscription under a public user.",
@@ -2089,6 +2100,7 @@ pub async fn execute(
         "subscriptions.get" => get_subscription(state, input).await,
         "subscriptions.channels" => list_channels(state, input).await,
         "subscriptions.access" => get_subscription_access(state, input).await,
+        "subscriptions.devices" => list_subscription_devices(state, input).await,
         "subscriptions.set_access" => set_subscription_access(state, input, now).await,
         "subscriptions.set_route" => set_subscription_route(state, input, now).await,
         "subscriptions.clear_route" => clear_subscription_route(state, input, now).await,
@@ -5084,6 +5096,32 @@ async fn get_subscription_access(
         .await
         .map_err(store_error)?;
     Ok(subscription_access_json(state, access))
+}
+
+async fn list_subscription_devices(
+    state: &ApiState,
+    input: &Map<String, Value>,
+) -> Result<Value, ActionError> {
+    let id = get_u64(input, "subscription_id")?;
+    ensure_subscription(state, id).await?;
+    let devices = state
+        .store
+        .list_subscription_devices(id)
+        .await
+        .map_err(store_error)?;
+    Ok(json!({
+        "subscription_id": id,
+        "devices": devices.iter().map(|device| json!({
+            "subscription_id": device.subscription_id,
+            "hwid": device.hwid,
+            "device_os": device.device_os,
+            "ver_os": device.ver_os,
+            "device_model": device.device_model,
+            "user_agent": device.user_agent,
+            "first_seen_at": device.first_seen_at,
+            "last_seen_at": device.last_seen_at,
+        })).collect::<Vec<_>>(),
+    }))
 }
 
 /// Rotate the public bearer token for one package.

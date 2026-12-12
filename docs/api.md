@@ -1,6 +1,6 @@
 # Action-manifest API, CLI, and web shell
 
-<!-- api-contract: 5bbea3a8664a3b707515705b206db8d4fc5091fccc5afa951a8bee905bf460cc -->
+<!-- api-contract: f7684e8b94931bcbb42a246c15b99867c6456d345a491115f51fe39ed75ace02 -->
 
 The hash above pins this document to the content-addressed contract in
 [`api-contract.json`](api-contract.json). The contract covers actions, fields,
@@ -286,6 +286,7 @@ Infrastructure identifiers (`node_id`) are machine-appointed ULIDs: 26-character
 | `subscriptions.batch_add_package` | `subscriptions.write` | `subscriptions`, `template_id` | Issues the same template to every selected user atomically, including quota, package access, routes, and generated credentials. |
 | `subscriptions.batch_revoke_package` | `subscriptions.write` | `subscriptions`, `template_id` | Revokes the package issued from that template for every selected user atomically and removes unused credentials. |
 | `subscriptions.access` | `subscriptions.read` | `subscription_id` | Stable fwmark, packages, quotas, explicit access, and route plan. Safe. |
+| `subscriptions.devices` | `subscriptions.read` | `subscription_id` | Devices observed from subscription requests, newest first. Safe. |
 | `subscriptions.add_package` | `subscriptions.write` | `subscription_id`, `template_id` | Issues a user template as a package: copies inbounds/outbounds, mints an initial quota when the template has a data allowance, provisions missing credentials, and returns a package URL. |
 | `subscriptions.rotate_package_token` | `subscriptions.write` | `package_id` | Rotates the package bearer token and returns the new public URL. The old URL is invalid immediately. |
 | `subscriptions.revoke_package` | `subscriptions.write` | `package_id` | Revokes one package, removes its access and now-unused credentials, and invalidates its URL. Danger. |
@@ -1023,25 +1024,46 @@ Admins can enable and customize common client metadata headers through
   "profile_title": "My VPN",
   "profile_web_page_url": "https://panel.example",
   "support_url": "https://t.me/support",
-  "profile_update_interval": 12
+  "profile_update_interval": 12,
+  "announce": "Maintenance tonight",
+  "announce_url": "https://t.me/support",
+  "reset_day": 15,
+  "inject_body_comments": true
 }
 ```
 
 The response then includes:
 
 * `Subscription-Userinfo` — `upload=0; download=<used>; total=<total>; expire=<unix>`,
-  aggregated across the subscription's non-burned quotas.
+  aggregated across the subscription's non-burned quotas. `total=0` means
+  unlimited and `expire=0` means no expiry. A configured `reset_day` appends
+  `; reset_day=<1-31>` as client metadata; quota reset scheduling itself is
+  still controlled by the billing layer.
 * `Profile-Title` — sent as-is when ASCII; non-ASCII values become
   `base64:<utf-8-base64>` as expected by Hiddify and similar clients.
 * `Profile-Web-Page-Url` and `Support-Url` — must start with `http://` or
   `https://`.
 * `Profile-Update-Interval` — hours, 1–168.
+* `announce` and `announce-url` — announcement metadata. Announcements with
+  non-ASCII characters or newlines are sent as `base64:<utf-8-base64>`.
 
 Empty values disable the corresponding header. The headers are attached to
 client config responses (`base64`, `xray`, `hybrid`, WireGuard, OpenVPN, and
 link/profile outputs), not to the HTML page or `?format=json` descriptor.
 The same keys can be set in a per-user override; the effective settings are
 merged before rendering.
+
+When `inject_body_comments` is enabled, the same enabled values are prepended
+to the `base64` link body as `#subscription-userinfo:`, `#profile-title:`,
+`#profile-web-page-url:`, `#support-url:`, `#profile-update-interval:`,
+`#announce:`, and `#announce-url:` lines before encoding.
+
+Client telemetry headers (`User-Agent`, `x-hwid`, `x-device-os`, `x-ver-os`,
+and `x-device-model`) are recorded per subscription when `x-hwid` is present.
+The last-seen time is refreshed on every request. `subscriptions.devices`
+lists the observed devices. Set `settings.enforce_device_limit` to `true` to
+reject a new `x-hwid` when the package `device_limit` is already reached;
+devices not seen for 30 days do not count toward the limit.
 
 An inbound can replace its generated config with a full template in
 `settings.subscription_xray_template` (a JSON object or JSON-encoded string).
