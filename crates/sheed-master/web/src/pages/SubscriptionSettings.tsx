@@ -67,11 +67,18 @@ function parseRules(settings: Record<string, unknown>): UserAgentRule[] {
   if (!Array.isArray(value)) return [];
   return value
     .filter((rule): rule is Record<string, unknown> => !!rule && typeof rule === "object" && !Array.isArray(rule))
-    .map((rule) => ({
-      match: typeof rule.match === "string" ? rule.match : "",
-      format: typeof rule.format === "string" ? rule.format : "base64",
-      enabled: rule.enabled !== false,
-    }));
+    .map((rule) => {
+      let format = typeof rule.format === "string" ? rule.format : "base64";
+      // Older rules used the legacy names; show the format that replaced them.
+      if (format === "links") format = "base64";
+      if (format === "bundle") format = "hybrid";
+      if (format === "v2rayng") format = "xray";
+      return {
+        match: typeof rule.match === "string" ? rule.match : "",
+        format,
+        enabled: rule.enabled !== false,
+      };
+    });
 }
 
 function normalizeRules(rules: UserAgentRule[]): Record<string, unknown>[] {
@@ -507,10 +514,8 @@ export function SubscriptionSettings(props: { manifest: Manifest; refresh: numbe
                                   }
                                 >
                                   <option value="base64">{t("subscriptionPage.formatBase64")}</option>
-                                  <option value="v2rayng">{t("subscriptionPage.formatV2rayng")}</option>
                                   <option value="xray">{t("subscriptionPage.formatXray")}</option>
-                                  <option value="bundle">{t("subscriptionPage.formatBundle")}</option>
-                                  <option value="links">{t("subscriptionPage.formatLinks")}</option>
+                                  <option value="hybrid">{t("subscriptionPage.formatHybrid")}</option>
                                   <option value="json">{t("subscriptionPage.formatJson")}</option>
                                   <option value="html">{t("subscriptionPage.formatHtml")}</option>
                                   <option value="wireguard">{t("subscriptionPage.formatWireguard")}</option>

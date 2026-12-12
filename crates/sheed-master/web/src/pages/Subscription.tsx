@@ -567,12 +567,12 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
 
   async function openV2rayNg(row: ConfigRow) {
     const url = new URL(row.option.url, window.location.origin);
-    url.searchParams.set("format", "v2rayng");
+    url.searchParams.set("format", "xray");
     setViewer({
       kind: "v2rayng",
       label: `${row.base}${row.index > 1 ? superscript(row.index) : ""} · v2rayNG`,
       url: url.toString(),
-      filename: `${slug(row.packageName)}-${slug(row.base)}-${row.index}-v2rayng.json`,
+      filename: `${slug(row.packageName)}-${slug(row.base)}-${row.index}-xray.json`,
     });
     setConfig(null);
     setConfigError(null);
@@ -785,7 +785,7 @@ export function SubscriptionPage(props: { packageId: string; token: string }) {
                           >
                             <Icon name="eye" size={15} /> {pt("details")}
                           </button>
-                          <a class="sub-action" href={`${pkg.subscription_url}?format=links`}>
+                          <a class="sub-action" href={`${pkg.subscription_url}?format=base64`}>
                             <Icon name="link" size={15} /> {pt("v2rayLinks")}
                           </a>
                         </div>

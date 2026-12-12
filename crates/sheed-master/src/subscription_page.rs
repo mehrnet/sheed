@@ -67,8 +67,12 @@ pub fn merge_settings(base: &Value, override_value: &Value) -> Value {
 /// Canonical output format name used by user-agent rules and `?format=`.
 pub fn canonical_format(value: &str) -> String {
     match value.trim().to_ascii_lowercase().as_str() {
-        "v2ray" | "v2ray-links" | "v2ray_links" | "subscription" | "base64" => "base64".into(),
+        "v2ray" | "v2ray-links" | "v2ray_links" | "subscription" | "base64" | "links" => {
+            "base64".into()
+        }
         "page" => "html".into(),
+        "bundle" => "hybrid".into(),
+        "v2rayng" => "xray".into(),
         other => other.into(),
     }
 }
@@ -76,16 +80,7 @@ pub fn canonical_format(value: &str) -> String {
 fn allowed_format(value: &str) -> bool {
     matches!(
         canonical_format(value).as_str(),
-        "base64"
-            | "links"
-            | "v2rayng"
-            | "xray"
-            | "bundle"
-            | "json"
-            | "html"
-            | "wireguard"
-            | "openvpn"
-            | "link"
+        "base64" | "xray" | "hybrid" | "json" | "html" | "wireguard" | "openvpn" | "link"
     )
 }
 
@@ -149,7 +144,7 @@ pub fn validate_settings(settings: &Value) -> Result<(), String> {
             .ok_or_else(|| format!("user_agent_rules[{index}].format is required"))?;
         if !allowed_format(format) {
             return Err(format!(
-                "user_agent_rules[{index}].format must be base64, links, v2rayng, xray, bundle, json, html, wireguard, openvpn, or link"
+                "user_agent_rules[{index}].format must be base64, xray, hybrid, json, html, wireguard, openvpn, or link"
             ));
         }
         if rule.get("enabled").is_some_and(|value| !value.is_boolean()) {
@@ -327,6 +322,31 @@ mod tests {
             Some("html")
         );
         assert_eq!(user_agent_format(&settings, None).as_deref(), Some("html"));
+    }
+
+    #[test]
+    fn legacy_format_names_map_to_the_supported_set() {
+        assert_eq!(canonical_format("links"), "base64");
+        assert_eq!(canonical_format("bundle"), "hybrid");
+        assert!(
+            validate_settings(&json!({
+                "user_agent_rules": [{ "match": "x", "format": "hybrid" }]
+            }))
+            .is_ok()
+        );
+        assert!(
+            validate_settings(&json!({
+                "user_agent_rules": [{ "match": "x", "format": "bundle" }]
+            }))
+            .is_ok()
+        );
+        assert_eq!(canonical_format("v2rayng"), "xray");
+        assert!(
+            validate_settings(&json!({
+                "user_agent_rules": [{ "match": "x", "format": "v2rayng" }]
+            }))
+            .is_ok()
+        );
     }
 
     #[test]

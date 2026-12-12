@@ -1,7 +1,7 @@
 //! Generic Xray JSON subscription output.
 //!
-//! Unlike the `v2rayng` compatibility format, this builder emits one complete
-//! Xray config per package inbound/node and returns them as a JSON array. Any
+//! This builder emits one complete Xray config per package inbound/node and
+//! returns them as a JSON array. Any
 //! inbound can replace the generated default with a full config template in
 //! `settings.subscription_xray_template`. Templates may use `{{key}}`
 //! placeholders for the node address, port, remark, protocol, and user

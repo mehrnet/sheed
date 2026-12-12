@@ -707,7 +707,7 @@ export function SubscriptionModal(props: {
                       </button>
                       <button
                         class="icon-button"
-                        onClick={() => void copyText(`${subscriptionUrl()}?format=links`)}
+                        onClick={() => void copyText(`${subscriptionUrl()}?format=base64`)}
                         title={t("subscription.copyLinks")}
                         aria-label={t("subscription.copyLinks")}
                       >

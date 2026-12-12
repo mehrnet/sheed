@@ -46,7 +46,7 @@ const en: Record<string, string> = {
   "urlSubtitle": "Scan this with your client, or copy the link.",
   "shareSubtitle": "Scan this with the app, or copy the URL.",
   "v2rayngSubtitle":
-    "v2rayNG cannot import v2ray-plugin from an ss:// link. Import this JSON as a custom outbound.",
+    "v2rayNG cannot import v2ray-plugin from an ss:// link. Import this Xray JSON config instead.",
   "qrUrlFallback":
     "This profile is too large for a practical QR code, so the QR contains the download URL.",
   "detailsSubtitle": "Every quota under this package.",
@@ -172,7 +172,7 @@ const fa: Record<string, string> = {
   "urlSubtitle": "این را با کلاینت خود اسکن کنید یا پیوند را کپی کنید.",
   "shareSubtitle": "این را با برنامه اسکن کنید یا نشانی را کپی کنید.",
   "v2rayngSubtitle":
-    "v2rayNG نمی‌تواند v2ray-plugin را از پیوند ss:// وارد کند. این JSON را به‌عنوان خروجی سفارشی وارد کنید.",
+    "v2rayNG نمی‌تواند v2ray-plugin را از پیوند ss:// وارد کند. این پیکربندی JSON Xray را وارد کنید.",
   "qrUrlFallback":
     "این پروفایل برای کد QR عملی بزرگ‌تر از حد است؛ بنابراین کد QR نشانی دانلود را در خود دارد.",
   "detailsSubtitle": "همه سهمیه‌های این بسته.",

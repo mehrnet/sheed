@@ -2,6 +2,9 @@
 
 mod common;
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
+
 use common::*;
 
 use axum::body::Body;
@@ -270,6 +273,29 @@ async fn xray_subscriptions_include_custom_configs_and_defaults(pool: sqlx::PgPo
     let filtered = filtered.as_array().unwrap();
     assert_eq!(filtered.len(), 1, "{filtered:?}");
     assert_eq!(filtered[0]["remarks"], "SS custom");
+
+    // The legacy links name is an alias for the complete base64 link list,
+    // even when the package contains WebSocket inbounds.
+    let response = app
+        .clone()
+        .oneshot(
+            request("GET", &format!("{base}?format=links"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let payload = body_text(response).await;
+    let links = String::from_utf8(BASE64.decode(payload.trim()).unwrap()).unwrap();
+    assert!(
+        links.lines().any(|link| link.starts_with("ss://")),
+        "{links}"
+    );
+    assert!(
+        links.lines().any(|link| link.starts_with("trojan://")),
+        "{links}"
+    );
 
     // The format is valid in user-agent rules as well.
     let (status, _) = action(
