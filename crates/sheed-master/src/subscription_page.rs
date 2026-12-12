@@ -119,6 +119,7 @@ pub fn user_agent_format(settings: &Value, user_agent: Option<&str>) -> Option<S
 
 /// Validate the optional `user_agent_rules` setting.
 pub fn validate_settings(settings: &Value) -> Result<(), String> {
+    crate::subscription_headers::validate_settings(settings)?;
     let Some(rules) = settings.get("user_agent_rules") else {
         return Ok(());
     };

@@ -1012,6 +1012,37 @@ WireGuard is already in the `xray` array, and Shadowsocks/Trojan links are
 available through `base64`. Use a user-agent rule to return `hybrid` only to
 compatible clients. The legacy `?format=bundle` alias maps to `hybrid`.
 
+### Subscription metadata headers
+
+Admins can enable and customize common client metadata headers through
+`settings.response_headers`:
+
+```json
+{
+  "subscription_userinfo": true,
+  "profile_title": "My VPN",
+  "profile_web_page_url": "https://panel.example",
+  "support_url": "https://t.me/support",
+  "profile_update_interval": 12
+}
+```
+
+The response then includes:
+
+* `Subscription-Userinfo` — `upload=0; download=<used>; total=<total>; expire=<unix>`,
+  aggregated across the subscription's non-burned quotas.
+* `Profile-Title` — sent as-is when ASCII; non-ASCII values become
+  `base64:<utf-8-base64>` as expected by Hiddify and similar clients.
+* `Profile-Web-Page-Url` and `Support-Url` — must start with `http://` or
+  `https://`.
+* `Profile-Update-Interval` — hours, 1–168.
+
+Empty values disable the corresponding header. The headers are attached to
+client config responses (`base64`, `xray`, `hybrid`, WireGuard, OpenVPN, and
+link/profile outputs), not to the HTML page or `?format=json` descriptor.
+The same keys can be set in a per-user override; the effective settings are
+merged before rendering.
+
 An inbound can replace its generated config with a full template in
 `settings.subscription_xray_template` (a JSON object or JSON-encoded string).
 Templates support `{{address}}`, `{{port}}`, `{{remark}}`, `{{protocol}}`,

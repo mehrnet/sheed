@@ -23,6 +23,14 @@ interface UserAgentRule {
   enabled: boolean;
 }
 
+interface HeaderSettings {
+  subscriptionUserinfo: boolean;
+  profileTitle: string;
+  profileWebPageUrl: string;
+  supportUrl: string;
+  profileUpdateInterval: string;
+}
+
 interface SettingsData {
   default_template_id: string | null;
   settings: Record<string, unknown>;
@@ -91,6 +99,40 @@ function normalizeRules(rules: UserAgentRule[]): Record<string, unknown>[] {
     .filter((rule) => rule.match.length > 0);
 }
 
+function parseHeaders(settings: Record<string, unknown>): HeaderSettings {
+  const raw = settings.response_headers;
+  const value =
+    raw && typeof raw === "object" && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : {};
+  const interval = value.profile_update_interval;
+  return {
+    subscriptionUserinfo: value.subscription_userinfo === true,
+    profileTitle: typeof value.profile_title === "string" ? value.profile_title : "",
+    profileWebPageUrl:
+      typeof value.profile_web_page_url === "string" ? value.profile_web_page_url : "",
+    supportUrl: typeof value.support_url === "string" ? value.support_url : "",
+    profileUpdateInterval:
+      typeof interval === "number" && Number.isFinite(interval) ? String(interval) : "",
+  };
+}
+
+function normalizeHeaders(headers: HeaderSettings): Record<string, unknown> | null {
+  const value: Record<string, unknown> = {};
+  if (headers.subscriptionUserinfo) value.subscription_userinfo = true;
+  const title = headers.profileTitle.trim();
+  if (title) value.profile_title = title;
+  const webPage = headers.profileWebPageUrl.trim();
+  if (webPage) value.profile_web_page_url = webPage;
+  const support = headers.supportUrl.trim();
+  if (support) value.support_url = support;
+  const interval = Number(headers.profileUpdateInterval);
+  if (headers.profileUpdateInterval.trim() && Number.isInteger(interval) && interval > 0) {
+    value.profile_update_interval = interval;
+  }
+  return Object.keys(value).length > 0 ? value : null;
+}
+
 export function SubscriptionSettings(props: { manifest: Manifest; refresh: number }) {
   const [data, setData] = createSignal<SettingsData | null>(null);
   const [loading, setLoading] = createSignal(true);
@@ -101,6 +143,14 @@ export function SubscriptionSettings(props: { manifest: Manifest; refresh: numbe
   const [settingsError, setSettingsError] = createSignal<string | null>(null);
   const [rules, setRules] = createSignal<UserAgentRule[]>([]);
   const [rulesDirty, setRulesDirty] = createSignal(false);
+  const [headers, setHeaders] = createSignal<HeaderSettings>({
+    subscriptionUserinfo: false,
+    profileTitle: "",
+    profileWebPageUrl: "",
+    supportUrl: "",
+    profileUpdateInterval: "",
+  });
+  const [headersDirty, setHeadersDirty] = createSignal(false);
 
   const [editorOpen, setEditorOpen] = createSignal(false);
   const [editingId, setEditingId] = createSignal<string | null>(null);
@@ -135,6 +185,8 @@ export function SubscriptionSettings(props: { manifest: Manifest; refresh: numbe
         setSettingsText(jsonText(response.settings));
         setRules(parseRules(response.settings));
         setRulesDirty(false);
+        setHeaders(parseHeaders(response.settings));
+        setHeadersDirty(false);
         setSettingsError(null);
       }
     } catch (cause) {
@@ -172,6 +224,11 @@ export function SubscriptionSettings(props: { manifest: Manifest; refresh: numbe
     setRulesDirty(true);
   }
 
+  function updateHeaders(patch: Partial<HeaderSettings>) {
+    setHeaders((current) => ({ ...current, ...patch }));
+    setHeadersDirty(true);
+  }
+
   async function saveSettings() {
     setSettingsError(null);
     let settings: Record<string, unknown>;
@@ -180,6 +237,14 @@ export function SubscriptionSettings(props: { manifest: Manifest; refresh: numbe
     } catch (cause) {
       setSettingsError(errorMessage(cause));
       return;
+    }
+    if (headersDirty()) {
+      const normalized = normalizeHeaders(headers());
+      if (normalized) {
+        settings.response_headers = normalized;
+      } else {
+        delete settings.response_headers;
+      }
     }
     if (rulesDirty()) {
       const normalized = normalizeRules(rules());
@@ -456,6 +521,81 @@ export function SubscriptionSettings(props: { manifest: Manifest; refresh: numbe
                 <Show when={settingsError()}>
                   <p class="inline-error">{settingsError()}</p>
                 </Show>
+                <Show when={canWrite()}>
+                  <div class="form-actions">
+                    <span />
+                    <button class="primary" disabled={saving()} onClick={() => void saveSettings()}>
+                      <Icon name="check" size={16} /> {t("subscriptionPage.saveSettings")}
+                    </button>
+                  </div>
+                </Show>
+              </section>
+
+              <section class="card form-card">
+                <div class="card-head">
+                  <div>
+                    <h2>{t("subscriptionPage.headersTitle")}</h2>
+                    <p class="muted small">{t("subscriptionPage.headersHint")}</p>
+                  </div>
+                </div>
+                <div class="form-grid">
+                  <label class="checkbox-row">
+                    <input
+                      type="checkbox"
+                      checked={headers().subscriptionUserinfo}
+                      disabled={!canWrite()}
+                      onChange={(event) =>
+                        updateHeaders({ subscriptionUserinfo: event.currentTarget.checked })
+                      }
+                    />
+                    <span>{t("subscriptionPage.headerUserinfo")}</span>
+                  </label>
+                  <label class="field">
+                    <span>{t("subscriptionPage.headerProfileTitle")}</span>
+                    <input
+                      value={headers().profileTitle}
+                      disabled={!canWrite()}
+                      placeholder="My VPN"
+                      onInput={(event) => updateHeaders({ profileTitle: event.currentTarget.value })}
+                    />
+                  </label>
+                  <label class="field">
+                    <span>{t("subscriptionPage.headerWebPage")}</span>
+                    <input
+                      type="url"
+                      value={headers().profileWebPageUrl}
+                      disabled={!canWrite()}
+                      placeholder="https://panel.example"
+                      onInput={(event) =>
+                        updateHeaders({ profileWebPageUrl: event.currentTarget.value })
+                      }
+                    />
+                  </label>
+                  <label class="field">
+                    <span>{t("subscriptionPage.headerSupport")}</span>
+                    <input
+                      type="url"
+                      value={headers().supportUrl}
+                      disabled={!canWrite()}
+                      placeholder="https://t.me/support"
+                      onInput={(event) => updateHeaders({ supportUrl: event.currentTarget.value })}
+                    />
+                  </label>
+                  <label class="field">
+                    <span>{t("subscriptionPage.headerUpdateInterval")}</span>
+                    <input
+                      type="number"
+                      min="1"
+                      max="168"
+                      value={headers().profileUpdateInterval}
+                      disabled={!canWrite()}
+                      placeholder="12"
+                      onInput={(event) =>
+                        updateHeaders({ profileUpdateInterval: event.currentTarget.value })
+                      }
+                    />
+                  </label>
+                </div>
                 <Show when={canWrite()}>
                   <div class="form-actions">
                     <span />

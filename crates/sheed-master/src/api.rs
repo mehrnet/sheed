@@ -1672,6 +1672,17 @@ async fn subscription_package(
             "base64".to_owned()
         });
     }
+    let subscription_headers = match effective_format.as_deref() {
+        None | Some("json" | "html") => Vec::new(),
+        _ => crate::subscription_headers::response_headers(
+            &state,
+            package.subscription_id,
+            &resolved.settings,
+            now_secs(),
+        )
+        .await
+        .map_err(ApiFailure::internal)?,
+    };
     match effective_format.as_deref() {
         Some("wireguard") => {
             let config = wireguard_config(
@@ -1691,20 +1702,23 @@ async fn subscription_package(
                 &nodes,
                 "conf",
             );
-            return Ok((
-                [
-                    (
-                        header::CONTENT_TYPE,
-                        "application/x-wireguard-profile".to_owned(),
-                    ),
-                    (
-                        header::CONTENT_DISPOSITION,
-                        format!("attachment; filename=\"{filename}\""),
-                    ),
-                ],
-                config,
-            )
-                .into_response());
+            return Ok(apply_subscription_headers(
+                (
+                    [
+                        (
+                            header::CONTENT_TYPE,
+                            "application/x-wireguard-profile".to_owned(),
+                        ),
+                        (
+                            header::CONTENT_DISPOSITION,
+                            format!("attachment; filename=\"{filename}\""),
+                        ),
+                    ],
+                    config,
+                )
+                    .into_response(),
+                &subscription_headers,
+            ));
         }
         Some("link") => {
             let links = subscription_links(
@@ -1722,14 +1736,17 @@ async fn subscription_package(
             let Some(link) = link else {
                 return Err(ApiFailure::not_found("no share link for this inbound"));
             };
-            return Ok((
-                [
-                    (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
-                    (header::CACHE_CONTROL, "no-store"),
-                ],
-                link,
-            )
-                .into_response());
+            return Ok(apply_subscription_headers(
+                (
+                    [
+                        (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+                        (header::CACHE_CONTROL, "no-store"),
+                    ],
+                    link,
+                )
+                    .into_response(),
+                &subscription_headers,
+            ));
         }
         Some("base64") => {
             let links = subscription_links(
@@ -1744,14 +1761,17 @@ async fn subscription_package(
                     "this package has no shareable inbound",
                 ));
             }
-            return Ok((
-                [
-                    (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
-                    (header::CACHE_CONTROL, "no-store"),
-                ],
-                crate::links::encode_subscription(&links),
-            )
-                .into_response());
+            return Ok(apply_subscription_headers(
+                (
+                    [
+                        (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+                        (header::CACHE_CONTROL, "no-store"),
+                    ],
+                    crate::links::encode_subscription(&links),
+                )
+                    .into_response(),
+                &subscription_headers,
+            ));
         }
         Some("openvpn") => {
             let profile = openvpn_profile(
@@ -1771,20 +1791,23 @@ async fn subscription_package(
                 &nodes,
                 "ovpn",
             );
-            return Ok((
-                [
-                    (
-                        header::CONTENT_TYPE,
-                        "application/x-openvpn-profile".to_owned(),
-                    ),
-                    (
-                        header::CONTENT_DISPOSITION,
-                        format!("attachment; filename=\"{filename}\""),
-                    ),
-                ],
-                profile,
-            )
-                .into_response());
+            return Ok(apply_subscription_headers(
+                (
+                    [
+                        (
+                            header::CONTENT_TYPE,
+                            "application/x-openvpn-profile".to_owned(),
+                        ),
+                        (
+                            header::CONTENT_DISPOSITION,
+                            format!("attachment; filename=\"{filename}\""),
+                        ),
+                    ],
+                    profile,
+                )
+                    .into_response(),
+                &subscription_headers,
+            ));
         }
         Some("xray") => {
             let configs = crate::xray::subscription_xray_configs(
@@ -1800,7 +1823,10 @@ async fn subscription_package(
                     "this package has no Xray-compatible inbound",
                 ));
             }
-            return Ok(([(header::CACHE_CONTROL, "no-store")], Json(configs)).into_response());
+            return Ok(apply_subscription_headers(
+                ([(header::CACHE_CONTROL, "no-store")], Json(configs)).into_response(),
+                &subscription_headers,
+            ));
         }
         Some("hybrid") => {
             let configs = crate::xray::subscription_xray_configs(
@@ -1826,14 +1852,17 @@ async fn subscription_package(
                     "this package has no Xray, AmneziaWG, or OpenVPN config",
                 ));
             }
-            return Ok((
-                [(header::CACHE_CONTROL, "no-store")],
-                Json(serde_json::json!({
-                    "xray": configs,
-                    "links": links,
-                })),
-            )
-                .into_response());
+            return Ok(apply_subscription_headers(
+                (
+                    [(header::CACHE_CONTROL, "no-store")],
+                    Json(serde_json::json!({
+                        "xray": configs,
+                        "links": links,
+                    })),
+                )
+                    .into_response(),
+                &subscription_headers,
+            ));
         }
         Some("custom-outbound") => {
             let outbound = subscription_custom_outbound(
@@ -1843,22 +1872,31 @@ async fn subscription_package(
                 query.node.as_deref(),
             )
             .await?;
-            return Ok(([(header::CACHE_CONTROL, "no-store")], Json(outbound)).into_response());
+            return Ok(apply_subscription_headers(
+                ([(header::CACHE_CONTROL, "no-store")], Json(outbound)).into_response(),
+                &subscription_headers,
+            ));
         }
         Some("auto") => {
             if let Ok(config) = wireguard_config(&state, &selected_access, None, None).await {
-                return Ok((
-                    [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
-                    config,
-                )
-                    .into_response());
+                return Ok(apply_subscription_headers(
+                    (
+                        [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+                        config,
+                    )
+                        .into_response(),
+                    &subscription_headers,
+                ));
             }
             if let Ok(profile) = openvpn_profile(&state, &selected_access, None, None).await {
-                return Ok((
-                    [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
-                    profile,
-                )
-                    .into_response());
+                return Ok(apply_subscription_headers(
+                    (
+                        [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+                        profile,
+                    )
+                        .into_response(),
+                    &subscription_headers,
+                ));
             }
             return Err(ApiFailure::not_found(
                 "this package has no renderable inbound",
@@ -1996,6 +2034,16 @@ async fn subscription_package(
             .into_response());
     }
     Ok(Json(view).into_response())
+}
+
+fn apply_subscription_headers(
+    mut response: Response,
+    headers: &[(HeaderName, HeaderValue)],
+) -> Response {
+    for (name, value) in headers {
+        response.headers_mut().insert(name.clone(), value.clone());
+    }
+    response
 }
 
 fn wants_html(headers: &HeaderMap) -> bool {
