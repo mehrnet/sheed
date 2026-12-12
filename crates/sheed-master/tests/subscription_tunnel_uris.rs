@@ -24,7 +24,7 @@ async fn body_text(response: axum::response::Response) -> String {
 }
 
 #[sqlx::test(migrations = "../sheed-store/migrations")]
-async fn tunnel_uris_are_served_in_links_xray_and_bundle(pool: sqlx::PgPool) {
+async fn tunnel_uris_are_served_in_base64_xray_and_hybrid(pool: sqlx::PgPool) {
     let app = router(state(pool.clone()));
     let token = seed_owner(&pool).await;
 
@@ -290,28 +290,28 @@ async fn tunnel_uris_are_served_in_links_xray_and_bundle(pool: sqlx::PgPool) {
     let response = app
         .clone()
         .oneshot(
-            request("GET", &format!("{base}?format=bundle"))
+            request("GET", &format!("{base}?format=hybrid"))
                 .body(Body::empty())
                 .unwrap(),
         )
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    let bundle: Value = serde_json::from_str(&body_text(response).await).unwrap();
-    assert_eq!(bundle["xray"].as_array().unwrap().len(), 1);
-    let bundle_links = bundle["links"].as_array().unwrap();
+    let hybrid: Value = serde_json::from_str(&body_text(response).await).unwrap();
+    assert_eq!(hybrid["xray"].as_array().unwrap().len(), 1);
+    let hybrid_links = hybrid["links"].as_array().unwrap();
     assert!(
-        bundle_links
+        hybrid_links
             .iter()
             .any(|link| link.as_str().unwrap().starts_with("awg://"))
     );
     assert!(
-        bundle_links
+        hybrid_links
             .iter()
             .any(|link| link.as_str().unwrap().starts_with("ovpn://"))
     );
     assert!(
-        !bundle_links
+        !hybrid_links
             .iter()
             .any(|link| link.as_str().unwrap().starts_with("wireguard://"))
     );
@@ -323,7 +323,7 @@ async fn tunnel_uris_are_served_in_links_xray_and_bundle(pool: sqlx::PgPool) {
         json!({
             "settings": {
                 "user_agent_rules": [
-                    { "match": "BundleClient", "format": "bundle" }
+                    { "match": "HybridClient", "format": "hybrid" }
                 ]
             }
         }),
@@ -333,7 +333,7 @@ async fn tunnel_uris_are_served_in_links_xray_and_bundle(pool: sqlx::PgPool) {
     let response = app
         .oneshot(
             request("GET", &base)
-                .header("user-agent", "BundleClient/1.0")
+                .header("user-agent", "HybridClient/1.0")
                 .body(Body::empty())
                 .unwrap(),
         )

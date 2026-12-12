@@ -2942,7 +2942,7 @@ async fn granting_a_package_provisions_inbound_credentials(pool: sqlx::PgPool) {
 
     // The v2ray-style link list carries a wireguard:// link for the same grant.
     let links_path = format!(
-        "/{}?format=links",
+        "/{}?format=base64",
         url.splitn(4, '/')
             .nth(3)
             .unwrap_or_default()
@@ -3134,7 +3134,7 @@ async fn shadowsocks_inbounds_are_validated_and_serve_links(pool: sqlx::PgPool) 
 
     let url = granted["subscription_url"].as_str().unwrap();
     let links_path = format!(
-        "/{}?format=links",
+        "/{}?format=base64",
         url.splitn(4, '/')
             .nth(3)
             .unwrap_or_default()
@@ -3307,7 +3307,7 @@ async fn hysteria2_inbounds_are_validated_and_serve_links(pool: sqlx::PgPool) {
 
     let url = granted["subscription_url"].as_str().unwrap();
     let links_path = format!(
-        "/{}?format=links",
+        "/{}?format=base64",
         url.splitn(4, '/')
             .nth(3)
             .unwrap_or_default()

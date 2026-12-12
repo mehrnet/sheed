@@ -936,11 +936,10 @@ returns a WireGuard profile instead:
 * `404` when the package has no provisioned WireGuard/AmneziaWG inbound or no
   serving node has an address.
 
-`?format=links` returns a v2ray-style subscription: the base64 of one share link
-per package inbound and public node, separated by newlines. If the package has a
-Shadowsocks WebSocket inbound, `?format=links` instead returns an Xray custom
-config JSON suitable for v2rayNG. `?format=base64` always returns the base64
-link list. WireGuard inbounds produce:
+`?format=base64` returns a v2ray-style subscription: the base64 of one share
+link per package inbound and public node, separated by newlines. It is the
+complete all-URI format and includes every link type below. The legacy
+`?format=links` alias maps to `base64`. WireGuard inbounds produce:
 
 ```text
 wireguard://<client-private-key>@<host>:<port>?publickey=<server-public-key>&address=<client-address>&mtu=<mtu>[&presharedkey=…][&keepalive=…]#<name>
@@ -978,21 +977,10 @@ parameters:
 ovpn://<base64-of-complete-.ovpn>[?user=…&pass=…][#<name>]
 ```
 
-`?format=v2rayng` returns a full Xray custom config JSON for v2rayNG releases
-that cannot preserve a SIP003 plugin query in an `ss://` link. It uses
-`protocol: shadowsocks`, the SS2022 `identity-key:user-key` password, explicit
-`mux: {enabled: false}`, and `streamSettings` with `network: ws`,
-`security: tls`, the configured path, and the CDN hostname. When
-`ws.client_host` is set, the outbound dials that address while TLS SNI and the
-WebSocket Host remain `ws.host`.
-
-The generated config contains loopback SOCKS/HTTP inbounds because v2rayNG's
-custom-config/HEV path does not inject one. It contains no DNS module, stats,
-or policy block; the client supplies its own TUN. It
-routes private destinations direct, blocks UDP/443 (QUIC) because the
-WebSocket transport is TCP-only, and sends everything else through the proxy. `?format=custom-outbound` returns just the outbound object
-for newer clients; `?format=v2rayng` is the compatibility form for v2rayNG
-2.3.15.
+The legacy `?format=v2rayng` alias maps to `xray`. The legacy
+`?format=custom-outbound` endpoint remains accepted for older URLs, but it is
+no longer part of the supported format set. Use `xray` for Xray JSON and
+`base64` for share links.
 
 `?format=xray` returns an array of complete Xray JSON configs, one per package
 inbound and public node. It generates standard Xray outbounds for Shadowsocks,
@@ -1002,7 +990,7 @@ preshared key, keepalive, MTU, and shared-port client address from the package.
 This is the format for clients that import full Xray profiles, such as Happ,
 Streisand, and Ktor.
 
-`?format=bundle` is the gated mixed format for clients that understand both
+`?format=hybrid` is the gated mixed format for clients that understand both
 Xray profiles and non-Xray links:
 
 ```json
@@ -1014,8 +1002,8 @@ Xray profiles and non-Xray links:
 
 The `links` array only contains protocols Xray cannot express. Normal
 WireGuard is already in the `xray` array, and Shadowsocks/Trojan links are
-available through `base64` or `links`. Use a user-agent rule to return
-`bundle` only to compatible clients.
+available through `base64`. Use a user-agent rule to return `hybrid` only to
+compatible clients. The legacy `?format=bundle` alias maps to `hybrid`.
 
 An inbound can replace its generated config with a full template in
 `settings.subscription_xray_template` (a JSON object or JSON-encoded string).
