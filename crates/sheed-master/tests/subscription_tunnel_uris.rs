@@ -287,6 +287,8 @@ async fn tunnel_uris_are_served_in_base64_xray_and_hybrid(pool: sqlx::PgPool) {
     );
     assert_eq!(outbound["settings"]["peers"][0]["keepAlive"], 25);
 
+    // No selected inbound needs an Xray-only config, so hybrid falls back to
+    // the complete base64 link list.
     let response = app
         .clone()
         .oneshot(
@@ -297,24 +299,11 @@ async fn tunnel_uris_are_served_in_base64_xray_and_hybrid(pool: sqlx::PgPool) {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    let hybrid: Value = serde_json::from_str(&body_text(response).await).unwrap();
-    assert_eq!(hybrid["xray"].as_array().unwrap().len(), 1);
-    let hybrid_links = hybrid["links"].as_array().unwrap();
-    assert!(
-        hybrid_links
-            .iter()
-            .any(|link| link.as_str().unwrap().starts_with("awg://"))
-    );
-    assert!(
-        hybrid_links
-            .iter()
-            .any(|link| link.as_str().unwrap().starts_with("ovpn://"))
-    );
-    assert!(
-        !hybrid_links
-            .iter()
-            .any(|link| link.as_str().unwrap().starts_with("wireguard://"))
-    );
+    let hybrid_payload = body_text(response).await;
+    let hybrid_links = String::from_utf8(BASE64.decode(hybrid_payload.trim()).unwrap()).unwrap();
+    assert!(hybrid_links.contains("wireguard://"), "{hybrid_links}");
+    assert!(hybrid_links.contains("awg://"), "{hybrid_links}");
+    assert!(hybrid_links.contains("ovpn://"), "{hybrid_links}");
 
     let (status, _) = action(
         &app,
@@ -323,7 +312,7 @@ async fn tunnel_uris_are_served_in_base64_xray_and_hybrid(pool: sqlx::PgPool) {
         json!({
             "settings": {
                 "user_agent_rules": [
-                    { "match": "HybridClient", "format": "hybrid" }
+                    { "match": "Bamdad", "format": "hybrid" }
                 ]
             }
         }),
@@ -333,14 +322,16 @@ async fn tunnel_uris_are_served_in_base64_xray_and_hybrid(pool: sqlx::PgPool) {
     let response = app
         .oneshot(
             request("GET", &base)
-                .header("user-agent", "HybridClient/1.0")
+                .header("user-agent", "Bamdad/1.9.3 (Android)")
                 .body(Body::empty())
                 .unwrap(),
         )
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    let value: Value = serde_json::from_str(&body_text(response).await).unwrap();
-    assert_eq!(value["xray"].as_array().unwrap().len(), 1);
-    assert_eq!(value["links"].as_array().unwrap().len(), 2);
+    let value = body_text(response).await;
+    let value = String::from_utf8(BASE64.decode(value.trim()).unwrap()).unwrap();
+    assert!(value.contains("wireguard://"), "{value}");
+    assert!(value.contains("awg://"), "{value}");
+    assert!(value.contains("ovpn://"), "{value}");
 }

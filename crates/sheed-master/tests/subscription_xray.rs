@@ -297,6 +297,22 @@ async fn xray_subscriptions_include_custom_configs_and_defaults(pool: sqlx::PgPo
         "{links}"
     );
 
+    // This package has an SS WebSocket inbound, so hybrid keeps the Xray
+    // configs together with any AWG/OpenVPN links.
+    let response = app
+        .clone()
+        .oneshot(
+            request("GET", &format!("{base}?format=hybrid"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let hybrid: Value = serde_json::from_str(&body_text(response).await).unwrap();
+    assert_eq!(hybrid["xray"].as_array().unwrap().len(), 2);
+    assert!(hybrid["links"].as_array().unwrap().is_empty());
+
     // The format is valid in user-agent rules as well.
     let (status, _) = action(
         &app,
@@ -305,6 +321,7 @@ async fn xray_subscriptions_include_custom_configs_and_defaults(pool: sqlx::PgPo
         json!({
             "settings": {
                 "user_agent_rules": [
+                    { "match": "Bamdad", "format": "hybrid" },
                     { "match": "Happ", "format": "xray" }
                 ]
             }
@@ -313,6 +330,7 @@ async fn xray_subscriptions_include_custom_configs_and_defaults(pool: sqlx::PgPo
     .await;
     assert_eq!(status, StatusCode::OK);
     let response = app
+        .clone()
         .oneshot(
             request("GET", &base)
                 .header("user-agent", "Happ/1.0")
@@ -324,4 +342,18 @@ async fn xray_subscriptions_include_custom_configs_and_defaults(pool: sqlx::PgPo
     assert_eq!(response.status(), StatusCode::OK);
     let ua_configs: Value = serde_json::from_str(&body_text(response).await).unwrap();
     assert_eq!(ua_configs.as_array().unwrap().len(), 2);
+
+    let response = app
+        .oneshot(
+            request("GET", &base)
+                .header("user-agent", "Bamdad/1.9.3 (Windows)")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let ua_bundle: Value = serde_json::from_str(&body_text(response).await).unwrap();
+    assert_eq!(ua_bundle["xray"].as_array().unwrap().len(), 2);
+    assert!(ua_bundle["links"].as_array().unwrap().is_empty());
 }
