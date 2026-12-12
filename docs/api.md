@@ -990,8 +990,12 @@ preshared key, keepalive, MTU, and shared-port client address from the package.
 This is the format for clients that import full Xray profiles, such as Happ,
 Streisand, and Ktor.
 
-`?format=hybrid` is the gated mixed format for clients that understand both
-Xray profiles and non-Xray links:
+`?format=hybrid` is the adaptive mixed format for clients that understand both
+Xray profiles and non-Xray links. It returns the hybrid JSON only when at least
+one selected inbound needs an Xray-only config: a Shadowsocks WebSocket inbound
+or an inbound with `subscription_xray_template`. If every selected inbound has a
+complete share link, `hybrid` returns `base64` instead, so clients such as
+Bamdad get the smaller all-URI response unless Xray JSON is actually required.
 
 ```json
 {

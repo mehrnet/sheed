@@ -1639,6 +1639,21 @@ async fn subscription_package(
         }
         None => crate::subscription_files::restrict_access(&current_access, &package),
     };
+    // Hybrid is a smart format: when every selected inbound has a complete
+    // share link, there is nothing Xray-specific to carry and base64 is the
+    // better response for every client.
+    if effective_format.as_deref() == Some("hybrid")
+        && !crate::xray::xray_required(
+            &state,
+            &selected_access,
+            query.inbound.as_deref(),
+            query.node.as_deref(),
+        )
+        .await
+        .map_err(ApiFailure::internal)?
+    {
+        effective_format = Some("base64".to_owned());
+    }
     match effective_format.as_deref() {
         Some("wireguard") => {
             let config = wireguard_config(

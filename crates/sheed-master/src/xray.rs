@@ -48,6 +48,65 @@ pub fn validate_settings(settings: &Value) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether this package needs an Xray config instead of a pure link list.
+///
+/// A Shadowsocks WebSocket inbound cannot be imported from its `ss://` plugin
+/// URI by several clients, and an inbound with a custom template has no
+/// equivalent share link. Other protocols, including WireGuard, AmneziaWG, and
+/// OpenVPN, are fully represented by `base64`.
+pub async fn xray_required(
+    state: &ApiState,
+    access: &SubscriptionAccess,
+    inbound_filter: Option<&str>,
+    node_filter: Option<&str>,
+) -> Result<bool, String> {
+    let inbounds = state
+        .store
+        .list_inbounds()
+        .await
+        .map_err(|error| format!("reading inbounds: {error}"))?;
+    let nodes = state
+        .store
+        .list_nodes()
+        .await
+        .map_err(|error| format!("reading nodes: {error}"))?;
+    for inbound in inbounds
+        .iter()
+        .filter(|inbound| inbound.enabled && access.inbound_ids.contains(&inbound.id))
+    {
+        if inbound_filter.is_some_and(|filter| filter != inbound.id.as_str()) {
+            continue;
+        }
+        let custom = inbound.settings.get(TEMPLATE_KEY).is_some();
+        let shadowsocks_ws = inbound.protocol == "shadowsocks"
+            && sheed_control::ws_transport(&inbound.settings).is_some();
+        if !custom && !shadowsocks_ws {
+            continue;
+        }
+        let has_user = inbound
+            .users
+            .iter()
+            .any(|user| user.subscription_id == access.subscription_id && user.enabled);
+        if !has_user {
+            continue;
+        }
+        let has_node = inbound.nodes.iter().any(|node_id| {
+            node_filter.is_none_or(|filter| filter == node_id)
+                && nodes.iter().any(|node| {
+                    node.id.to_string() == *node_id
+                        && node
+                            .address
+                            .as_deref()
+                            .is_some_and(|address| !address.trim().is_empty())
+                })
+        });
+        if has_node {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Build one Xray config for every enabled package inbound/node that has a
 /// public address, a matching user, and either a custom template or a
 /// protocol the default builder understands.
