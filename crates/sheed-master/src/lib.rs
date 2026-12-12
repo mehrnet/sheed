@@ -32,6 +32,7 @@ pub mod rollups;
 pub mod server;
 pub mod sinks;
 mod subscription_files;
+mod subscription_links;
 pub mod subscription_page;
 pub mod telemetry;
 pub mod totp;

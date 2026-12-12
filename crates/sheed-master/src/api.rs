@@ -9,6 +9,7 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::subscription_links::{openvpn_profile, route_outbound, subscription_links};
 use axum::{
     Extension, Json, Router,
     body::Bytes,
@@ -1820,6 +1821,39 @@ async fn subscription_package(
             }
             return Ok(([(header::CACHE_CONTROL, "no-store")], Json(configs)).into_response());
         }
+        Some("bundle") => {
+            let configs = crate::xray::subscription_xray_configs(
+                &state,
+                &selected_access,
+                query.inbound.as_deref(),
+                query.node.as_deref(),
+            )
+            .await
+            .map_err(ApiFailure::internal)?;
+            let links = subscription_links(
+                &state,
+                &selected_access,
+                query.inbound.as_deref(),
+                query.node.as_deref(),
+            )
+            .await?
+            .into_iter()
+            .filter(|link| link.starts_with("awg://") || link.starts_with("ovpn://"))
+            .collect::<Vec<_>>();
+            if configs.is_empty() && links.is_empty() {
+                return Err(ApiFailure::not_found(
+                    "this package has no Xray, AmneziaWG, or OpenVPN config",
+                ));
+            }
+            return Ok((
+                [(header::CACHE_CONTROL, "no-store")],
+                Json(serde_json::json!({
+                    "xray": configs,
+                    "links": links,
+                })),
+            )
+                .into_response());
+        }
         Some("custom-outbound") => {
             let outbound = subscription_custom_outbound(
                 &state,
@@ -1994,175 +2028,6 @@ fn wants_html(headers: &HeaderMap) -> bool {
         })
 }
 
-/// Render an OpenVPN client profile with the panel CA and the client
-/// certificate embedded.
-async fn openvpn_profile(
-    state: &ApiState,
-    access: &sheed_store::SubscriptionAccess,
-    inbound_filter: Option<&str>,
-    node_filter: Option<&str>,
-) -> Result<String, ApiFailure> {
-    let inbounds = state
-        .store
-        .list_inbounds()
-        .await
-        .map_err(|error| ApiFailure::internal(format!("reading inbounds: {error}")))?;
-    let nodes = state
-        .store
-        .list_nodes()
-        .await
-        .map_err(|error| ApiFailure::internal(format!("reading nodes: {error}")))?;
-    for inbound in inbounds.iter().filter(|inbound| {
-        inbound.protocol == "openvpn" && inbound.enabled && access.inbound_ids.contains(&inbound.id)
-    }) {
-        if inbound_filter.is_some_and(|filter| filter != inbound.id.as_str()) {
-            continue;
-        }
-        let settings = &inbound.settings;
-        let Some(port) = settings.get("port").and_then(Value::as_u64) else {
-            continue;
-        };
-        let Some(ca_pem) = settings
-            .get("ca_pem")
-            .and_then(Value::as_str)
-            .filter(|value| !value.trim().is_empty())
-        else {
-            continue;
-        };
-        let tls_crypt = settings
-            .get("tls_crypt_key")
-            .and_then(Value::as_str)
-            .filter(|value| !value.trim().is_empty());
-        let mode = crate::openvpn::AuthMode::from_settings(settings);
-        let (username, password, cert, key) = if mode == crate::openvpn::AuthMode::None {
-            (None, None, None, None)
-        } else {
-            let Some(user) = inbound
-                .users
-                .iter()
-                .find(|user| user.subscription_id == access.subscription_id && user.enabled)
-            else {
-                continue;
-            };
-            let username = user.credentials.get("username").and_then(Value::as_str);
-            let password = if mode.needs_user_pass() {
-                user.credentials.get("password").and_then(Value::as_str)
-            } else {
-                None
-            };
-            let cert = user
-                .credentials
-                .get("client_cert_pem")
-                .and_then(Value::as_str);
-            let key = user
-                .credentials
-                .get("client_key_pem")
-                .and_then(Value::as_str);
-            if mode.needs_user_pass() && (username.is_none() || password.is_none()) {
-                continue;
-            }
-            if mode.needs_client_cert() && (cert.is_none() || key.is_none()) {
-                continue;
-            }
-            (username, password, cert, key)
-        };
-        let Some((node_id, address)) = inbound.nodes.iter().find_map(|node_id| {
-            if node_filter.is_some_and(|filter| filter != node_id.as_str()) {
-                return None;
-            }
-            nodes
-                .iter()
-                .find(|node| node.id.to_string() == *node_id)
-                .and_then(|node| {
-                    node.address
-                        .clone()
-                        .filter(|address| !address.trim().is_empty())
-                        .map(|address| (node.id, address))
-                })
-        }) else {
-            continue;
-        };
-        let outbound = route_outbound(access, &inbound.id);
-        let groups = state
-            .store
-            .listener_groups_for_node(node_id)
-            .await
-            .map_err(|error| ApiFailure::internal(format!("reading listener groups: {error}")))?;
-        let port = groups
-            .iter()
-            .find(|group| {
-                group.inbound_id == inbound.id && Some(group.outbound_id.as_str()) == outbound
-            })
-            .map(|group| u64::from(group.port))
-            .unwrap_or(port);
-        let proto = settings
-            .get("proto")
-            .and_then(Value::as_str)
-            .unwrap_or("udp");
-        // The client does not need to match the server's device name, and
-        // `tun` is the portable choice across desktop and mobile clients.
-        let dev = settings
-            .get("client_dev")
-            .and_then(Value::as_str)
-            .unwrap_or("tun");
-        let mut profile = String::new();
-        profile.push_str(&format!("# sheed package {}\n", access.subscription_id));
-        if let Some(username) = username {
-            profile.push_str(&format!("# username: {username}\n"));
-        }
-        if let Some(password) = password {
-            profile.push_str(&format!("# password: {password}\n"));
-        }
-        profile.push_str("client\n");
-        profile.push_str(&format!("dev {dev}\n"));
-        profile.push_str(&format!("proto {proto}\n"));
-        profile.push_str(&format!("remote {address} {port}\n"));
-        profile.push_str("resolv-retry infinite\n");
-        profile.push_str("nobind\n");
-        profile.push_str("persist-key\n");
-        profile.push_str("persist-tun\n");
-        if proto.eq_ignore_ascii_case("udp") {
-            profile.push_str("explicit-exit-notify\n");
-        }
-        profile.push_str("remote-cert-tls server\n");
-        profile.push_str(&format!(
-            "verify-x509-name \"{}\" name\n",
-            inbound.name.replace('"', "")
-        ));
-        // Match the server so negotiation cannot fall back to a different
-        // cipher or digest.
-        if let Some(cipher) = settings.get("cipher").and_then(Value::as_str) {
-            profile.push_str(&format!("data-ciphers {cipher}\n"));
-        }
-        if let Some(auth) = settings.get("auth").and_then(Value::as_str) {
-            profile.push_str(&format!("auth {auth}\n"));
-        }
-        if mode.needs_user_pass() {
-            profile.push_str("auth-user-pass\n");
-        }
-        if cert.is_none() || key.is_none() {
-            // OpenVPN Connect otherwise asks for a client certificate even
-            // when the server is configured with `verify-client-cert none`.
-            profile.push_str("setenv CLIENT_CERT 0\n");
-        }
-        profile.push_str(&format!("<ca>\n{}\n</ca>\n", ca_pem.trim()));
-        if let (Some(cert), Some(key)) = (cert, key) {
-            profile.push_str(&format!("<cert>\n{}\n</cert>\n", cert.trim()));
-            profile.push_str(&format!("<key>\n{}\n</key>\n", key.trim()));
-        }
-        if let Some(tls_crypt) = tls_crypt {
-            profile.push_str(&format!(
-                "<tls-crypt>\n{}\n</tls-crypt>\n",
-                tls_crypt.trim()
-            ));
-        }
-        return Ok(profile);
-    }
-    Err(ApiFailure::not_found(
-        "this package has no provisioned OpenVPN inbound",
-    ))
-}
-
 /// Render one WireGuard/AmneziaWG profile for a package, inbound, and node.
 ///
 /// Each public node gets its own config: WireGuard identifies peers by public
@@ -2301,128 +2166,6 @@ async fn wireguard_config(
     ))
 }
 
-/// Collect share links for every package inbound on every public node.
-///
-/// Only protocols with a share-link generator contribute. A node without an
-/// advertised address is private (control/testing only) and is skipped.
-async fn subscription_links(
-    state: &ApiState,
-    access: &sheed_store::SubscriptionAccess,
-    inbound_filter: Option<&str>,
-    node_filter: Option<&str>,
-) -> Result<Vec<String>, ApiFailure> {
-    let inbounds = state
-        .store
-        .list_inbounds()
-        .await
-        .map_err(|error| ApiFailure::internal(format!("reading inbounds: {error}")))?;
-    let nodes = state
-        .store
-        .list_nodes()
-        .await
-        .map_err(|error| ApiFailure::internal(format!("reading nodes: {error}")))?;
-    let mut links = Vec::new();
-    for inbound in inbounds
-        .iter()
-        .filter(|inbound| inbound.enabled && access.inbound_ids.contains(&inbound.id))
-    {
-        if inbound_filter.is_some_and(|filter| filter != inbound.id.as_str()) {
-            continue;
-        }
-        for node_id in &inbound.nodes {
-            if node_filter.is_some_and(|filter| filter != node_id.as_str()) {
-                continue;
-            }
-            let Some(node) = nodes.iter().find(|node| node.id.to_string() == *node_id) else {
-                continue;
-            };
-            let Some(address) = node
-                .address
-                .clone()
-                .filter(|address| !address.trim().is_empty())
-            else {
-                continue;
-            };
-            let remark = match node.display_name.as_deref().map(str::trim) {
-                Some(name) if !name.is_empty() => format!("{} · {name}", inbound.name),
-                _ => inbound.name.clone(),
-            };
-            let outbound = route_outbound(access, &inbound.id);
-            let groups = state
-                .store
-                .listener_groups_for_node(node.id)
-                .await
-                .map_err(|error| {
-                    ApiFailure::internal(format!("reading listener groups: {error}"))
-                })?;
-            let endpoint = groups
-                .iter()
-                .find(|group| {
-                    group.inbound_id == inbound.id && Some(group.outbound_id.as_str()) == outbound
-                })
-                .map(|group| crate::links::GroupEndpoint {
-                    port: group.port,
-                    address: (!group.address.trim().is_empty()).then_some(group.address.as_str()),
-                });
-            if let Some(link) = crate::links::wireguard_link_with_group(
-                inbound,
-                access.subscription_id,
-                &address,
-                &remark,
-                endpoint,
-            ) {
-                links.push(link);
-            }
-            if let Some(link) = crate::links::shadowsocks_link_with_group(
-                inbound,
-                access.subscription_id,
-                &address,
-                &remark,
-                endpoint,
-            ) {
-                links.push(link);
-            }
-            if let Some(link) = crate::links::hysteria2_link_with_group(
-                inbound,
-                access.subscription_id,
-                &address,
-                &remark,
-                endpoint,
-            ) {
-                links.push(link);
-            }
-            if let Some(link) = crate::links::trojan_link_with_group(
-                inbound,
-                access.subscription_id,
-                &address,
-                &remark,
-                endpoint,
-            ) {
-                links.push(link);
-            }
-            if let Some(link) = crate::links::socks_link_with_group(
-                inbound,
-                access.subscription_id,
-                &address,
-                &remark,
-                endpoint,
-            ) {
-                links.push(link);
-            }
-            if let Some(link) = crate::links::http_link_with_group(
-                inbound,
-                access.subscription_id,
-                &address,
-                &remark,
-                endpoint,
-            ) {
-                links.push(link);
-            }
-        }
-    }
-    Ok(links)
-}
-
 /// Render one or more full Xray custom configs for v2rayNG's custom-config
 /// importer (supported by releases before custom-outbound import existed).
 async fn subscription_v2rayng_configs(
@@ -2522,24 +2265,6 @@ async fn subscription_custom_outbound(
     Err(ApiFailure::not_found(
         "this package has no v2rayNG-compatible Shadowsocks WebSocket inbound",
     ))
-}
-
-/// Effective outbound for a subscription on one inbound.
-pub(crate) fn route_outbound<'a>(
-    access: &'a sheed_store::SubscriptionAccess,
-    inbound_id: &str,
-) -> Option<&'a str> {
-    access
-        .routes
-        .iter()
-        .find(|route| route.inbound_id.as_deref() == Some(inbound_id))
-        .or_else(|| {
-            access
-                .routes
-                .iter()
-                .find(|route| route.inbound_id.is_none())
-        })
-        .map(|route| route.outbound_id.as_str())
 }
 
 /// Constant-time comparison for the subscription token.
@@ -2737,11 +2462,11 @@ impl ApiFailure {
         Self::new(StatusCode::TOO_MANY_REQUESTS, "rate_limited", message)
     }
 
-    fn not_found(message: impl Into<String>) -> Self {
+    pub(crate) fn not_found(message: impl Into<String>) -> Self {
         Self::new(StatusCode::NOT_FOUND, "not_found", message)
     }
 
-    fn internal(message: impl Into<String>) -> Self {
+    pub(crate) fn internal(message: impl Into<String>) -> Self {
         Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", message)
     }
 }

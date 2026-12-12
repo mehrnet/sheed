@@ -7,6 +7,10 @@
 //! ```text
 //! wireguard://<client-private-key>@<host>:<port>?publickey=<server-public-key>&address=<client-address>&mtu=<mtu>#<name>
 //! ```
+//!
+//! AmneziaWG uses the same shape with the `awg://` scheme and lower-case
+//! obfuscation parameters (`jc`, `jmin`, `jmax`, `s1`, `s2`, `h1`-`h4`).
+//! OpenVPN uses `ovpn://` with the complete profile in base64.
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -26,11 +30,12 @@ pub struct GroupEndpoint<'a> {
     pub address: Option<&'a str>,
 }
 
-/// Build a `wireguard://` share link for one subscription on one inbound.
+/// Build a `wireguard://` or `awg://` share link for one subscription.
 ///
 /// `host` is the advertised node address and `remark` labels the link in the
-/// client. Returns `None` when the inbound is not WireGuard, is disabled, has
-/// no public address, or lacks the settings/credentials a client needs.
+/// client. Returns `None` when the inbound is not WireGuard/AmneziaWG, is
+/// disabled, has no public address, or lacks the settings/credentials a client
+/// needs.
 pub fn wireguard_link(
     inbound: &InboundRecord,
     subscription_id: u64,
@@ -48,7 +53,7 @@ pub fn wireguard_link_with_group(
     remark: &str,
     group: Option<GroupEndpoint<'_>>,
 ) -> Option<String> {
-    if inbound.protocol != "wireguard" || !inbound.enabled {
+    if !matches!(inbound.protocol.as_str(), "wireguard" | "amneziawg") || !inbound.enabled {
         return None;
     }
     let host = host.trim();
@@ -85,8 +90,13 @@ pub fn wireguard_link_with_group(
         .filter(|mtu| *mtu > 0)
         .unwrap_or(DEFAULT_MTU);
 
+    let scheme = if inbound.protocol == "amneziawg" {
+        "awg"
+    } else {
+        "wireguard"
+    };
     let mut link = format!(
-        "wireguard://{}@{}:{}",
+        "{scheme}://{}@{}:{}",
         percent_encode(client_private),
         format_host(host),
         port
@@ -110,11 +120,52 @@ pub fn wireguard_link_with_group(
     {
         link.push_str(&format!("&keepalive={keepalive}"));
     }
+    if inbound.protocol == "amneziawg" {
+        // Hiddify's awg:// parser reads the same lowercase keys as .conf.
+        for key in ["jc", "jmin", "jmax", "s1", "s2", "h1", "h2", "h3", "h4"] {
+            if let Some(value) = interface.get(key).and_then(uri_value) {
+                link.push('&');
+                link.push_str(key);
+                link.push('=');
+                link.push_str(&percent_encode(&value));
+            }
+        }
+    }
     if !remark.trim().is_empty() {
         link.push('#');
         link.push_str(&percent_encode(remark.trim()));
     }
     Some(link)
+}
+
+/// Build an `ovpn://` link carrying the complete OpenVPN profile in base64.
+///
+/// Hiddify and similar clients read `ovpn://<base64-profile>?user=…&pass=…#Name`.
+/// The profile itself must contain inline certificates and keys, which the
+/// panel's OpenVPN profile builder already does.
+pub fn openvpn_uri(
+    profile: &str,
+    remark: &str,
+    username: Option<&str>,
+    password: Option<&str>,
+) -> String {
+    let mut link = format!("ovpn://{}", BASE64.encode(profile.trim()));
+    let mut params = Vec::new();
+    if let Some(username) = username.map(str::trim).filter(|value| !value.is_empty()) {
+        params.push(format!("user={}", percent_encode(username)));
+    }
+    if let Some(password) = password.filter(|value| !value.is_empty()) {
+        params.push(format!("pass={}", percent_encode(password)));
+    }
+    if !params.is_empty() {
+        link.push('?');
+        link.push_str(&params.join("&"));
+    }
+    if !remark.trim().is_empty() {
+        link.push('#');
+        link.push_str(&percent_encode(remark.trim()));
+    }
+    link
 }
 
 /// Build a SIP002 `ss://` link for one subscription on one Shadowsocks inbound.
@@ -678,6 +729,17 @@ fn format_host(host: &str) -> String {
     }
 }
 
+fn uri_value(value: &Value) -> Option<String> {
+    match value {
+        Value::Number(number) => Some(number.to_string()),
+        Value::String(text) => {
+            let text = text.trim();
+            (!text.is_empty()).then(|| text.to_owned())
+        }
+        _ => None,
+    }
+}
+
 /// Percent-encode everything outside the RFC 3986 unreserved set.
 fn percent_encode(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
@@ -783,9 +845,43 @@ mod tests {
     }
 
     #[test]
-    fn wireguard_link_ignores_other_protocols() {
-        assert!(wireguard_link(&inbound("amneziawg"), 7, "host", "x").is_none());
+    fn amneziawg_link_carries_hiddify_parameters() {
+        let mut record = inbound("amneziawg");
+        record.settings["interface"]["jc"] = json!(4);
+        record.settings["interface"]["jmin"] = json!(40);
+        record.settings["interface"]["jmax"] = json!(70);
+        record.settings["interface"]["s1"] = json!(15);
+        record.settings["interface"]["s2"] = json!(20);
+        record.settings["interface"]["h1"] = json!("100-200");
+        record.settings["interface"]["h2"] = json!(300);
+        record.settings["interface"]["h3"] = json!(400);
+        record.settings["interface"]["h4"] = json!(500);
+        let link = wireguard_link(&record, 7, "awg.example.test", "Germany").unwrap();
+        assert!(link.starts_with("awg://client%2Bprivate%2Fkey%3D@awg.example.test:51820?"));
+        assert!(link.contains("&jc=4&jmin=40&jmax=70&s1=15&s2=20"));
+        assert!(link.contains("&h1=100-200&h2=300&h3=400&h4=500"));
+        assert!(link.contains("address=10.66.0.2%2F32"));
+        assert!(link.ends_with("#Germany"));
+    }
+
+    #[test]
+    fn wireguard_link_ignores_non_tunnel_protocols() {
         assert!(wireguard_link(&inbound("openvpn"), 7, "host", "x").is_none());
+    }
+
+    #[test]
+    fn openvpn_uri_embeds_the_complete_profile() {
+        let profile = "client\ndev tun\nremote vpn.test 1194\n<ca>\nCA\n</ca>\n";
+        let link = openvpn_uri(profile, "Germany", Some("user@example"), Some("p+a ss"));
+        let payload = link
+            .strip_prefix("ovpn://")
+            .unwrap()
+            .split(['?', '#'])
+            .next()
+            .unwrap();
+        let decoded = String::from_utf8(BASE64.decode(payload).unwrap()).unwrap();
+        assert_eq!(decoded, profile.trim());
+        assert!(link.contains("?user=user%40example&pass=p%2Ba%20ss#Germany"));
     }
 
     #[test]

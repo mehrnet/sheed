@@ -509,6 +509,7 @@ export function SubscriptionSettings(props: { manifest: Manifest; refresh: numbe
                                   <option value="base64">{t("subscriptionPage.formatBase64")}</option>
                                   <option value="v2rayng">{t("subscriptionPage.formatV2rayng")}</option>
                                   <option value="xray">{t("subscriptionPage.formatXray")}</option>
+                                  <option value="bundle">{t("subscriptionPage.formatBundle")}</option>
                                   <option value="links">{t("subscriptionPage.formatLinks")}</option>
                                   <option value="json">{t("subscriptionPage.formatJson")}</option>
                                   <option value="html">{t("subscriptionPage.formatHtml")}</option>
