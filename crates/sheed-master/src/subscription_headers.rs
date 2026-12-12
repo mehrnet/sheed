@@ -27,6 +27,7 @@ use crate::api::ApiState;
 const SETTINGS_KEY: &str = "response_headers";
 const MAX_TITLE_CHARS: usize = 256;
 const MAX_URL_CHARS: usize = 2048;
+const MAX_ANNOUNCE_CHARS: usize = 1024;
 const MAX_UPDATE_INTERVAL_HOURS: u64 = 168;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -36,6 +37,17 @@ struct Config {
     profile_web_page_url: Option<String>,
     support_url: Option<String>,
     profile_update_interval: Option<u64>,
+    announce: Option<String>,
+    announce_url: Option<String>,
+    reset_day: Option<u64>,
+    inject_body_comments: bool,
+}
+
+/// Headers and optional body comments for one subscription response.
+#[derive(Debug, Default, Clone)]
+pub struct SubscriptionHeaders {
+    pub headers: Vec<(HeaderName, HeaderValue)>,
+    pub comments: Vec<String>,
 }
 
 impl Config {
@@ -55,6 +67,16 @@ impl Config {
                 .get("profile_update_interval")
                 .and_then(Value::as_u64)
                 .filter(|hours| (1..=MAX_UPDATE_INTERVAL_HOURS).contains(hours)),
+            announce: string_value(headers.get("announce")),
+            announce_url: string_value(headers.get("announce_url")),
+            reset_day: headers
+                .get("reset_day")
+                .and_then(Value::as_u64)
+                .filter(|day| (1..=31).contains(day)),
+            inject_body_comments: headers
+                .get("inject_body_comments")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
         }
     }
 
@@ -64,21 +86,25 @@ impl Config {
             && self.profile_web_page_url.is_none()
             && self.support_url.is_none()
             && self.profile_update_interval.is_none()
+            && self.announce.is_none()
+            && self.announce_url.is_none()
+            && self.reset_day.is_none()
+            && !self.inject_body_comments
     }
 }
 
-/// Build the configured headers for one subscription package response.
-pub async fn response_headers(
+/// Build the configured headers and optional body comments for one response.
+pub async fn build(
     state: &ApiState,
     subscription_id: u64,
     settings: &Value,
     now: u64,
-) -> Result<Vec<(HeaderName, HeaderValue)>, String> {
+) -> Result<SubscriptionHeaders, String> {
     let config = Config::from_settings(settings);
     if config.is_empty() {
-        return Ok(Vec::new());
+        return Ok(SubscriptionHeaders::default());
     }
-    let mut headers = Vec::new();
+    let mut values: Vec<(&'static str, String)> = Vec::new();
     if config.subscription_userinfo {
         let persisted = state
             .store
@@ -90,23 +116,43 @@ pub async fn response_headers(
             .quota_overage(subscription_id)
             .await
             .map_err(|error| format!("reading quota overage: {error}"))?;
-        if let Some(value) = userinfo(persisted.as_ref(), &overage, now) {
-            push(&mut headers, "subscription-userinfo", &value);
+        let mut value = userinfo(persisted.as_ref(), &overage, now);
+        if let Some(day) = config.reset_day {
+            value.push_str(&format!("; reset_day={day}"));
         }
+        values.push(("subscription-userinfo", value));
     }
     if let Some(title) = config.profile_title {
-        push(&mut headers, "profile-title", &profile_title_value(&title));
+        values.push(("profile-title", profile_title_value(&title)));
     }
     if let Some(value) = config.profile_web_page_url {
-        push(&mut headers, "profile-web-page-url", &value);
+        values.push(("profile-web-page-url", value));
     }
     if let Some(value) = config.support_url {
-        push(&mut headers, "support-url", &value);
+        values.push(("support-url", value));
     }
     if let Some(hours) = config.profile_update_interval {
-        push(&mut headers, "profile-update-interval", &hours.to_string());
+        values.push(("profile-update-interval", hours.to_string()));
     }
-    Ok(headers)
+    if let Some(announce) = config.announce {
+        values.push(("announce", announce_value(&announce)));
+    }
+    if let Some(value) = config.announce_url {
+        values.push(("announce-url", value));
+    }
+    let comments = if config.inject_body_comments {
+        values
+            .iter()
+            .map(|(name, value)| format!("#{name}: {value}"))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let mut headers = Vec::with_capacity(values.len());
+    for (name, value) in values {
+        push(&mut headers, name, &value);
+    }
+    Ok(SubscriptionHeaders { headers, comments })
 }
 
 /// Validate the optional `response_headers` settings object.
@@ -137,7 +183,7 @@ pub fn validate_settings(settings: &Value) -> Result<(), String> {
             return Err("`profile_title` must not contain newlines".to_owned());
         }
     }
-    for key in ["profile_web_page_url", "support_url"] {
+    for key in ["profile_web_page_url", "support_url", "announce_url"] {
         let Some(value) = headers.get(key) else {
             continue;
         };
@@ -158,6 +204,16 @@ pub fn validate_settings(settings: &Value) -> Result<(), String> {
             return Err(format!("`{key}` must start with http:// or https://"));
         }
     }
+    if let Some(value) = headers.get("announce") {
+        let announce = value
+            .as_str()
+            .ok_or_else(|| "`announce` must be a string".to_owned())?;
+        if announce.trim().chars().count() > MAX_ANNOUNCE_CHARS {
+            return Err(format!(
+                "`announce` must be at most {MAX_ANNOUNCE_CHARS} characters"
+            ));
+        }
+    }
     if let Some(value) = headers.get("profile_update_interval") {
         let hours = value
             .as_u64()
@@ -168,6 +224,20 @@ pub fn validate_settings(settings: &Value) -> Result<(), String> {
             ));
         }
     }
+    if let Some(value) = headers.get("reset_day") {
+        let day = value
+            .as_u64()
+            .ok_or_else(|| "`reset_day` must be an integer".to_owned())?;
+        if !(1..=31).contains(&day) {
+            return Err("`reset_day` must be between 1 and 31".to_owned());
+        }
+    }
+    if headers
+        .get("inject_body_comments")
+        .is_some_and(|value| !value.is_boolean())
+    {
+        return Err("`inject_body_comments` must be boolean".to_owned());
+    }
     Ok(())
 }
 
@@ -176,6 +246,15 @@ fn profile_title_value(title: &str) -> String {
         title.to_owned()
     } else {
         format!("base64:{}", BASE64.encode(title.as_bytes()))
+    }
+}
+
+fn announce_value(announce: &str) -> String {
+    if announce.starts_with("base64:") || (announce.is_ascii() && !announce.contains(['\r', '\n']))
+    {
+        announce.to_owned()
+    } else {
+        format!("base64:{}", BASE64.encode(announce.as_bytes()))
     }
 }
 
@@ -202,37 +281,34 @@ fn userinfo(
     persisted: Option<&PersistedSubscription>,
     overage: &BTreeMap<u64, u64>,
     now: u64,
-) -> Option<String> {
-    let persisted = persisted?;
+) -> String {
     let mut total = 0u64;
     let mut remaining = 0u64;
     let mut extra = 0u64;
     let mut expires_at: Option<u64> = None;
-    for quota in persisted.subscription.quotas() {
-        if quota.burned() {
-            continue;
+    if let Some(persisted) = persisted {
+        for quota in persisted.subscription.quotas() {
+            if quota.burned() {
+                continue;
+            }
+            if let Some(bytes) = quota.terms().quota_bytes() {
+                total = total.saturating_add(bytes);
+            }
+            let expiry = (!quota.queued()).then_some(quota.expires_at());
+            if expiry.is_none_or(|expiry| expiry > now) {
+                remaining = remaining.saturating_add(quota.remaining_bytes());
+            }
+            if let Some(expiry) = expiry {
+                expires_at = Some(expires_at.map_or(expiry, |current| current.max(expiry)));
+            }
+            extra = extra.saturating_add(overage.get(&quota.id()).copied().unwrap_or(0));
         }
-        if let Some(bytes) = quota.terms().quota_bytes() {
-            total = total.saturating_add(bytes);
-        }
-        let expiry = (!quota.queued()).then_some(quota.expires_at());
-        if expiry.is_none_or(|expiry| expiry > now) {
-            remaining = remaining.saturating_add(quota.remaining_bytes());
-        }
-        if let Some(expiry) = expiry {
-            expires_at = Some(expires_at.map_or(expiry, |current| current.max(expiry)));
-        }
-        extra = extra.saturating_add(overage.get(&quota.id()).copied().unwrap_or(0));
     }
     let used = total.saturating_sub(remaining).saturating_add(extra);
-    let mut value = format!("upload=0; download={used}");
-    if total > 0 {
-        value.push_str(&format!("; total={total}"));
-    }
-    if let Some(expiry) = expires_at {
-        value.push_str(&format!("; expire={expiry}"));
-    }
-    Some(value)
+    format!(
+        "upload=0; download={used}; total={total}; expire={}",
+        expires_at.unwrap_or(0)
+    )
 }
 
 #[cfg(test)]
@@ -276,6 +352,15 @@ mod tests {
         assert_eq!(
             profile_title_value("شبکه من"),
             format!("base64:{}", BASE64.encode("شبکه من"))
+        );
+        assert_eq!(announce_value("Hello"), "Hello");
+        assert_eq!(
+            announce_value("line one\nline two"),
+            format!("base64:{}", BASE64.encode("line one\nline two"))
+        );
+        assert_eq!(
+            announce_value("اطلاعیه"),
+            format!("base64:{}", BASE64.encode("اطلاعیه"))
         );
     }
 }

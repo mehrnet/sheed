@@ -5754,6 +5754,38 @@
       "category": "subscriptions",
       "confirm": null,
       "danger": "normal",
+      "description": "List devices observed from subscription requests, newest first.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "User ID",
+          "max": null,
+          "min": 0,
+          "name": "subscription_id",
+          "placeholder": null,
+          "required": true,
+          "type": "integer"
+        }
+      ],
+      "id": "subscriptions.devices",
+      "method": "POST",
+      "path": "/api/v1/actions/subscriptions.devices",
+      "permissions": [
+        "subscriptions.read"
+      ],
+      "previewable": false,
+      "result": "Observed devices and last-seen times.",
+      "safe": true,
+      "title": "Subscription devices"
+    },
+    {
+      "audit_read": true,
+      "category": "subscriptions",
+      "confirm": null,
+      "danger": "normal",
       "description": "Return the exact persisted billing snapshot and a summary.",
       "fields": [
         {

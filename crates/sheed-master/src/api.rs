@@ -47,6 +47,7 @@ const INDEX_HTML: &str = include_str!("../web/dist/index.html");
 const CUSTOM_PAGE_CSP: &str = "sandbox allow-scripts allow-forms allow-popups allow-modals; \
                                default-src * data: blob: 'unsafe-inline' 'unsafe-eval'; \
                                base-uri 'none'";
+const DEVICE_ACTIVE_WINDOW_SECS: u64 = 30 * 24 * 60 * 60;
 const APP_JS: &str = include_str!("../web/dist/app.js");
 const STYLE_CSS: &str = include_str!("../web/dist/style.css");
 const FAVICON_SVG: &str = include_str!("../web/public/favicon.svg");
@@ -1537,6 +1538,40 @@ async fn subscription_package(
     let resolved = crate::subscription_page::resolve(&state.store, user_id)
         .await
         .map_err(|error| ApiFailure::internal(format!("reading subscription page: {error}")))?;
+    let now = now_secs();
+    let telemetry = crate::subscription_devices::ClientTelemetry::from_headers(&headers);
+    if let Some(device) = telemetry.device_input() {
+        let enforce = resolved
+            .settings
+            .get("enforce_device_limit")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if enforce && package.device_limit > 0 {
+            let count = state
+                .store
+                .count_recent_subscription_devices(
+                    package.subscription_id,
+                    now.saturating_sub(DEVICE_ACTIVE_WINDOW_SECS),
+                    Some(&device.hwid),
+                )
+                .await
+                .map_err(|error| {
+                    ApiFailure::internal(format!("reading subscription devices: {error}"))
+                })?;
+            if count >= u64::from(package.device_limit) {
+                return Err(ApiFailure::forbidden(
+                    "device limit reached for this subscription",
+                ));
+            }
+        }
+        if let Err(error) = state
+            .store
+            .upsert_subscription_device(package.subscription_id, device, now)
+            .await
+        {
+            tracing::warn!(%error, "failed to record subscription device");
+        }
+    }
     let user_agent = headers
         .get(header::USER_AGENT)
         .and_then(|value| value.to_str().ok());
@@ -1673,12 +1708,12 @@ async fn subscription_package(
         });
     }
     let subscription_headers = match effective_format.as_deref() {
-        None | Some("json" | "html") => Vec::new(),
-        _ => crate::subscription_headers::response_headers(
+        None | Some("json" | "html") => crate::subscription_headers::SubscriptionHeaders::default(),
+        _ => crate::subscription_headers::build(
             &state,
             package.subscription_id,
             &resolved.settings,
-            now_secs(),
+            now,
         )
         .await
         .map_err(ApiFailure::internal)?,
@@ -1717,7 +1752,7 @@ async fn subscription_package(
                     config,
                 )
                     .into_response(),
-                &subscription_headers,
+                &subscription_headers.headers,
             ));
         }
         Some("link") => {
@@ -1745,7 +1780,7 @@ async fn subscription_package(
                     link,
                 )
                     .into_response(),
-                &subscription_headers,
+                &subscription_headers.headers,
             ));
         }
         Some("base64") => {
@@ -1767,10 +1802,14 @@ async fn subscription_package(
                         (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
                         (header::CACHE_CONTROL, "no-store"),
                     ],
-                    crate::links::encode_subscription(&links),
+                    {
+                        let mut entries = subscription_headers.comments.clone();
+                        entries.extend(links.iter().cloned());
+                        crate::links::encode_subscription(&entries)
+                    },
                 )
                     .into_response(),
-                &subscription_headers,
+                &subscription_headers.headers,
             ));
         }
         Some("openvpn") => {
@@ -1806,7 +1845,7 @@ async fn subscription_package(
                     profile,
                 )
                     .into_response(),
-                &subscription_headers,
+                &subscription_headers.headers,
             ));
         }
         Some("xray") => {
@@ -1825,7 +1864,7 @@ async fn subscription_package(
             }
             return Ok(apply_subscription_headers(
                 ([(header::CACHE_CONTROL, "no-store")], Json(configs)).into_response(),
-                &subscription_headers,
+                &subscription_headers.headers,
             ));
         }
         Some("hybrid") => {
@@ -1861,7 +1900,7 @@ async fn subscription_package(
                     })),
                 )
                     .into_response(),
-                &subscription_headers,
+                &subscription_headers.headers,
             ));
         }
         Some("custom-outbound") => {
@@ -1874,7 +1913,7 @@ async fn subscription_package(
             .await?;
             return Ok(apply_subscription_headers(
                 ([(header::CACHE_CONTROL, "no-store")], Json(outbound)).into_response(),
-                &subscription_headers,
+                &subscription_headers.headers,
             ));
         }
         Some("auto") => {
@@ -1885,7 +1924,7 @@ async fn subscription_package(
                         config,
                     )
                         .into_response(),
-                    &subscription_headers,
+                    &subscription_headers.headers,
                 ));
             }
             if let Ok(profile) = openvpn_profile(&state, &selected_access, None, None).await {
@@ -1895,7 +1934,7 @@ async fn subscription_package(
                         profile,
                     )
                         .into_response(),
-                    &subscription_headers,
+                    &subscription_headers.headers,
                 ));
             }
             return Err(ApiFailure::not_found(
@@ -1905,7 +1944,6 @@ async fn subscription_package(
         _ => {}
     }
 
-    let now = now_secs();
     let mut channels = Vec::with_capacity(channel_ids.len());
     for channel_id in channel_ids {
         let access = if channel_id == package.subscription_id {

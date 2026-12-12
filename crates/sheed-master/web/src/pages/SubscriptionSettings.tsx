@@ -29,6 +29,10 @@ interface HeaderSettings {
   profileWebPageUrl: string;
   supportUrl: string;
   profileUpdateInterval: string;
+  announce: string;
+  announceUrl: string;
+  resetDay: string;
+  injectBodyComments: boolean;
 }
 
 interface SettingsData {
@@ -114,6 +118,13 @@ function parseHeaders(settings: Record<string, unknown>): HeaderSettings {
     supportUrl: typeof value.support_url === "string" ? value.support_url : "",
     profileUpdateInterval:
       typeof interval === "number" && Number.isFinite(interval) ? String(interval) : "",
+    announce: typeof value.announce === "string" ? value.announce : "",
+    announceUrl: typeof value.announce_url === "string" ? value.announce_url : "",
+    resetDay:
+      typeof value.reset_day === "number" && Number.isFinite(value.reset_day)
+        ? String(value.reset_day)
+        : "",
+    injectBodyComments: value.inject_body_comments === true,
   };
 }
 
@@ -130,6 +141,15 @@ function normalizeHeaders(headers: HeaderSettings): Record<string, unknown> | nu
   if (headers.profileUpdateInterval.trim() && Number.isInteger(interval) && interval > 0) {
     value.profile_update_interval = interval;
   }
+  const announce = headers.announce.trim();
+  if (announce) value.announce = announce;
+  const announceUrl = headers.announceUrl.trim();
+  if (announceUrl) value.announce_url = announceUrl;
+  const resetDay = Number(headers.resetDay);
+  if (headers.resetDay.trim() && Number.isInteger(resetDay) && resetDay >= 1 && resetDay <= 31) {
+    value.reset_day = resetDay;
+  }
+  if (headers.injectBodyComments) value.inject_body_comments = true;
   return Object.keys(value).length > 0 ? value : null;
 }
 
@@ -149,8 +169,14 @@ export function SubscriptionSettings(props: { manifest: Manifest; refresh: numbe
     profileWebPageUrl: "",
     supportUrl: "",
     profileUpdateInterval: "",
+    announce: "",
+    announceUrl: "",
+    resetDay: "",
+    injectBodyComments: false,
   });
   const [headersDirty, setHeadersDirty] = createSignal(false);
+  const [enforceDeviceLimit, setEnforceDeviceLimit] = createSignal(false);
+  const [deviceLimitDirty, setDeviceLimitDirty] = createSignal(false);
 
   const [editorOpen, setEditorOpen] = createSignal(false);
   const [editingId, setEditingId] = createSignal<string | null>(null);
@@ -187,6 +213,8 @@ export function SubscriptionSettings(props: { manifest: Manifest; refresh: numbe
         setRulesDirty(false);
         setHeaders(parseHeaders(response.settings));
         setHeadersDirty(false);
+        setEnforceDeviceLimit(response.settings.enforce_device_limit === true);
+        setDeviceLimitDirty(false);
         setSettingsError(null);
       }
     } catch (cause) {
@@ -244,6 +272,13 @@ export function SubscriptionSettings(props: { manifest: Manifest; refresh: numbe
         settings.response_headers = normalized;
       } else {
         delete settings.response_headers;
+      }
+    }
+    if (deviceLimitDirty()) {
+      if (enforceDeviceLimit()) {
+        settings.enforce_device_limit = true;
+      } else {
+        delete settings.enforce_device_limit;
       }
     }
     if (rulesDirty()) {
@@ -595,7 +630,79 @@ export function SubscriptionSettings(props: { manifest: Manifest; refresh: numbe
                       }
                     />
                   </label>
+                  <label class="field">
+                    <span>{t("subscriptionPage.headerAnnounce")}</span>
+                    <textarea
+                      rows={2}
+                      value={headers().announce}
+                      disabled={!canWrite()}
+                      placeholder={t("subscriptionPage.headerAnnouncePlaceholder")}
+                      onInput={(event) => updateHeaders({ announce: event.currentTarget.value })}
+                    />
+                  </label>
+                  <label class="field">
+                    <span>{t("subscriptionPage.headerAnnounceUrl")}</span>
+                    <input
+                      type="url"
+                      value={headers().announceUrl}
+                      disabled={!canWrite()}
+                      placeholder="https://t.me/announcements"
+                      onInput={(event) => updateHeaders({ announceUrl: event.currentTarget.value })}
+                    />
+                  </label>
+                  <label class="field">
+                    <span>{t("subscriptionPage.headerResetDay")}</span>
+                    <input
+                      type="number"
+                      min="1"
+                      max="31"
+                      value={headers().resetDay}
+                      disabled={!canWrite()}
+                      placeholder="1"
+                      onInput={(event) => updateHeaders({ resetDay: event.currentTarget.value })}
+                    />
+                  </label>
+                  <label class="checkbox-row">
+                    <input
+                      type="checkbox"
+                      checked={headers().injectBodyComments}
+                      disabled={!canWrite()}
+                      onChange={(event) =>
+                        updateHeaders({ injectBodyComments: event.currentTarget.checked })
+                      }
+                    />
+                    <span>{t("subscriptionPage.headerBodyComments")}</span>
+                  </label>
                 </div>
+                <Show when={canWrite()}>
+                  <div class="form-actions">
+                    <span />
+                    <button class="primary" disabled={saving()} onClick={() => void saveSettings()}>
+                      <Icon name="check" size={16} /> {t("subscriptionPage.saveSettings")}
+                    </button>
+                  </div>
+                </Show>
+              </section>
+
+              <section class="card form-card">
+                <div class="card-head">
+                  <div>
+                    <h2>{t("subscriptionPage.deviceTrackingTitle")}</h2>
+                    <p class="muted small">{t("subscriptionPage.deviceTrackingHint")}</p>
+                  </div>
+                </div>
+                <label class="checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={enforceDeviceLimit()}
+                    disabled={!canWrite()}
+                    onChange={(event) => {
+                      setEnforceDeviceLimit(event.currentTarget.checked);
+                      setDeviceLimitDirty(true);
+                    }}
+                  />
+                  <span>{t("subscriptionPage.enforceDeviceLimit")}</span>
+                </label>
                 <Show when={canWrite()}>
                   <div class="form-actions">
                     <span />

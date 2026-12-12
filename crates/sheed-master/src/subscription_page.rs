@@ -120,6 +120,12 @@ pub fn user_agent_format(settings: &Value, user_agent: Option<&str>) -> Option<S
 /// Validate the optional `user_agent_rules` setting.
 pub fn validate_settings(settings: &Value) -> Result<(), String> {
     crate::subscription_headers::validate_settings(settings)?;
+    if settings
+        .get("enforce_device_limit")
+        .is_some_and(|value| !value.is_boolean())
+    {
+        return Err("`enforce_device_limit` must be boolean".to_owned());
+    }
     let Some(rules) = settings.get("user_agent_rules") else {
         return Ok(());
     };
