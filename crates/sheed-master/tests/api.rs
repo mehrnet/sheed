@@ -2739,7 +2739,11 @@ async fn packages_issue_and_serve_a_subscription_url(pool: sqlx::PgPool) {
     let path = format!("/{}", path.trim_start_matches('/'));
     let response = app
         .clone()
-        .oneshot(request("GET", &path).body(Body::empty()).unwrap())
+        .oneshot(
+            request("GET", &format!("{path}?format=json"))
+                .body(Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
@@ -2767,7 +2771,11 @@ async fn packages_issue_and_serve_a_subscription_url(pool: sqlx::PgPool) {
     );
     let response = app
         .clone()
-        .oneshot(request("GET", &rotated_path).body(Body::empty()).unwrap())
+        .oneshot(
+            request("GET", &format!("{rotated_path}?format=json"))
+                .body(Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
@@ -3844,7 +3852,11 @@ async fn subscription_page_templates_and_overrides(pool: sqlx::PgPool) {
 
     let response = app
         .clone()
-        .oneshot(request("GET", &path).body(Body::empty()).unwrap())
+        .oneshot(
+            request("GET", &format!("{path}?format=json"))
+                .body(Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
     let view = body(response).await;

@@ -313,6 +313,24 @@ async fn xray_subscriptions_include_custom_configs_and_defaults(pool: sqlx::PgPo
     assert_eq!(hybrid["xray"].as_array().unwrap().len(), 2);
     assert!(hybrid["links"].as_array().unwrap().is_empty());
 
+    // No User-Agent and no explicit format chooses Xray because this package
+    // has an SS WebSocket and a custom template.
+    let response = app
+        .clone()
+        .oneshot(request("GET", &base).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok()),
+        Some("application/json")
+    );
+    let default_configs: Value = serde_json::from_str(&body_text(response).await).unwrap();
+    assert_eq!(default_configs.as_array().unwrap().len(), 2);
+
     // The format is valid in user-agent rules as well.
     let (status, _) = action(
         &app,

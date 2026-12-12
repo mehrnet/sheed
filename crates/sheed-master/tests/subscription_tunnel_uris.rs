@@ -244,6 +244,20 @@ async fn tunnel_uris_are_served_in_base64_xray_and_hybrid(pool: sqlx::PgPool) {
     assert!(profile.contains("remote vpn.test 1194"), "{profile}");
     assert!(profile.contains("<ca>"), "{profile}");
 
+    // No User-Agent and no explicit format stays on base64 because every
+    // selected inbound has a complete share link.
+    let response = app
+        .clone()
+        .oneshot(request("GET", &base).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let default_payload = body_text(response).await;
+    let default_links = String::from_utf8(BASE64.decode(default_payload.trim()).unwrap()).unwrap();
+    assert!(default_links.contains("wireguard://"), "{default_links}");
+    assert!(default_links.contains("awg://"), "{default_links}");
+    assert!(default_links.contains("ovpn://"), "{default_links}");
+
     let response = app
         .clone()
         .oneshot(

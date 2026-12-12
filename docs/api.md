@@ -923,8 +923,11 @@ and token together are the bearer secret.
 * The token is generated when the package is issued and rotated on re-issue;
   the package id stays stable so the URL survives quota changes.
 
-Without a format the response is the package descriptor. `?format=wireguard`
-returns a WireGuard profile instead:
+Without a format and with no matching user-agent rule, browser requests
+(`Accept: text/html`) receive the HTML subscription page. Other requests receive
+`xray` when a selected inbound needs an Xray-only config (Shadowsocks WebSocket
+or a custom template), otherwise `base64`. Use `?format=json` for the full
+package descriptor. `?format=wireguard` returns a WireGuard profile instead:
 
 * One `[Interface]` per package, because a package shares one client keypair
   across its WireGuard inbounds.

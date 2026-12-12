@@ -1639,20 +1639,38 @@ async fn subscription_package(
         }
         None => crate::subscription_files::restrict_access(&current_access, &package),
     };
+    let accepts_html = wants_html(&headers);
+    let needs_xray = if effective_format.as_deref() == Some("hybrid")
+        || (effective_format.is_none() && !accepts_html)
+    {
+        Some(
+            crate::xray::xray_required(
+                &state,
+                &selected_access,
+                query.inbound.as_deref(),
+                query.node.as_deref(),
+            )
+            .await
+            .map_err(ApiFailure::internal)?,
+        )
+    } else {
+        None
+    };
     // Hybrid is a smart format: when every selected inbound has a complete
     // share link, there is nothing Xray-specific to carry and base64 is the
     // better response for every client.
-    if effective_format.as_deref() == Some("hybrid")
-        && !crate::xray::xray_required(
-            &state,
-            &selected_access,
-            query.inbound.as_deref(),
-            query.node.as_deref(),
-        )
-        .await
-        .map_err(ApiFailure::internal)?
-    {
+    if effective_format.as_deref() == Some("hybrid") && needs_xray == Some(false) {
         effective_format = Some("base64".to_owned());
+    }
+    // With no explicit format and no matching user-agent rule, API clients get
+    // the smallest importable config: Xray only when a selected inbound needs
+    // it, otherwise the complete base64 link list. Browsers still get HTML.
+    if effective_format.is_none() && !accepts_html {
+        effective_format = Some(if needs_xray == Some(true) {
+            "xray".to_owned()
+        } else {
+            "base64".to_owned()
+        });
     }
     match effective_format.as_deref() {
         Some("wireguard") => {

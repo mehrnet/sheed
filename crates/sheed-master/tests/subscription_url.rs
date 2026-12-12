@@ -2,6 +2,9 @@
 
 mod common;
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
+
 use common::*;
 
 use axum::body::Body;
@@ -293,6 +296,25 @@ async fn subscription_url_serves_a_page_and_json(pool: sqlx::PgPool) {
     let html = body_text(response).await;
     assert!(html.contains("<div id=\"root\">"), "{html}");
     assert!(html.contains("/app.js"), "{html}");
+
+    // No User-Agent and no explicit format falls back to the complete link
+    // list when nothing needs an Xray-only config.
+    let response = app
+        .clone()
+        .oneshot(request("GET", &base).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok()),
+        Some("text/plain; charset=utf-8")
+    );
+    let payload = body_text(response).await;
+    let links = String::from_utf8(BASE64.decode(payload.trim()).unwrap()).unwrap();
+    assert!(links.starts_with("wireguard://"), "{links}");
 
     // User-agent rules choose the format only when ?format is absent.
     let (status, _) = action(
