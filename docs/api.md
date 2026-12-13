@@ -1013,6 +1013,27 @@ WireGuard is already in the `xray` array, and Shadowsocks/Trojan links are
 available through `base64`. Use a user-agent rule to return `hybrid` only to
 compatible clients. The legacy `?format=bundle` alias maps to `hybrid`.
 
+### Subscription display names
+
+Share links and Xray/hybrid profile remarks use:
+
+```text
+<egress flag><node flag> [<plan>] <city><superscript>
+```
+
+Examples:
+
+```text
+🇩🇪 [Eco] Frankfurt
+🇮🇷🇩🇪 [Pro] Frankfurt¹
+🇮🇷🇩🇪 [Pro] Frankfurt²
+```
+
+Flags come from the routed outbound country and the node country, deduplicated
+when they match. The plan is the package name and the city is the last segment
+of the node display name. Names that repeat within one response receive
+Unicode superscripts. Config/profile filenames are unchanged.
+
 ### Subscription metadata headers
 
 Admins can enable and customize common client metadata headers through
@@ -1024,9 +1045,6 @@ Admins can enable and customize common client metadata headers through
   "profile_title": "My VPN",
   "profile_web_page_url": true,
   "profile_update_interval": 12,
-  "announce": "Maintenance tonight",
-  "announce_url": "https://t.me/support",
-  "reset_day": 15,
   "inject_body_comments": true
 }
 ```
@@ -1035,15 +1053,11 @@ The response then includes:
 
 * `Subscription-Userinfo` — `upload=0; download=<used>; total=<total>; expire=<unix>`,
   aggregated across the subscription's non-burned quotas. `total=0` means
-  unlimited and `expire=0` means no expiry. A configured `reset_day` appends
-  `; reset_day=<1-31>` as client metadata; quota reset scheduling itself is
-  still controlled by the billing layer.
+  unlimited and `expire=0` means no expiry.
 * `Profile-Title` — sent as-is when ASCII; non-ASCII values become
   `base64:<utf-8-base64>` as expected by Hiddify and similar clients.
 * `Profile-Web-Page-Url` — the actual subscription URL for the package.
 * `Profile-Update-Interval` — hours, 1–168.
-* `announce` and `announce-url` — announcement metadata. Announcements with
-  non-ASCII characters or newlines are sent as `base64:<utf-8-base64>`.
 
 Empty values disable the corresponding header. The headers are attached to
 client config responses (`base64`, `xray`, `hybrid`, WireGuard, OpenVPN, and
@@ -1053,8 +1067,8 @@ merged before rendering.
 
 When `inject_body_comments` is enabled, the same enabled values are prepended
 to the `base64` link body as `#subscription-userinfo:`, `#profile-title:`,
-`#profile-web-page-url:`, `#profile-update-interval:`, `#announce:`, and
-`#announce-url:` lines before encoding.
+`#profile-web-page-url:` and `#profile-update-interval:` lines before
+encoding.
 
 Client telemetry headers (`User-Agent`, `x-hwid`, `x-device-os`, `x-ver-os`,
 and `x-device-model`) are recorded per subscription when `x-hwid` is present.

@@ -165,9 +165,6 @@ async fn subscription_headers_are_configurable(pool: sqlx::PgPool) {
                     "profile_title": "Sheed Test",
                     "profile_web_page_url": true,
                     "profile_update_interval": 12,
-                    "announce": "Maintenance tonight",
-                    "announce_url": "https://t.me/sheed_news",
-                    "reset_day": 15,
                     "inject_body_comments": true
                 }
             }
@@ -194,7 +191,6 @@ async fn subscription_headers_are_configurable(pool: sqlx::PgPool) {
     assert!(userinfo.contains("download=0"), "{userinfo}");
     assert!(userinfo.contains("total=10737418240"), "{userinfo}");
     assert!(userinfo.contains("expire="), "{userinfo}");
-    assert!(userinfo.contains("reset_day=15"), "{userinfo}");
     assert_eq!(header_value(&response, "profile-title"), Some("Sheed Test"));
     let expected_subscription_url = format!("http://127.0.0.1:54330{base}");
     assert_eq!(
@@ -205,14 +201,6 @@ async fn subscription_headers_are_configurable(pool: sqlx::PgPool) {
     assert_eq!(
         header_value(&response, "profile-update-interval"),
         Some("12")
-    );
-    assert_eq!(
-        header_value(&response, "announce"),
-        Some("Maintenance tonight")
-    );
-    assert_eq!(
-        header_value(&response, "announce-url"),
-        Some("https://t.me/sheed_news")
     );
 
     let body = body_text(response).await;
@@ -232,11 +220,7 @@ async fn subscription_headers_are_configurable(pool: sqlx::PgPool) {
         "{body}"
     );
     assert!(!body.contains("#support-url"), "{body}");
-    assert!(body.contains("#announce: Maintenance tonight"), "{body}");
-    assert!(
-        body.contains("#announce-url: https://t.me/sheed_news"),
-        "{body}"
-    );
+    assert!(!body.contains("#announce"), "{body}");
 
     let (status, _) = action(
         &app,
@@ -271,7 +255,7 @@ async fn subscription_headers_are_configurable(pool: sqlx::PgPool) {
         json!({
             "settings": {
                 "response_headers": {
-                    "announce_url": "javascript:alert(1)"
+                    "profile_update_interval": 0
                 }
             }
         }),

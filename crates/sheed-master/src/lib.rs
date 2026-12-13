@@ -35,6 +35,7 @@ mod subscription_devices;
 mod subscription_files;
 mod subscription_headers;
 mod subscription_links;
+mod subscription_names;
 pub mod subscription_page;
 pub mod telemetry;
 pub mod totp;
