@@ -26,8 +26,7 @@ interface UserAgentRule {
 interface HeaderSettings {
   subscriptionUserinfo: boolean;
   profileTitle: string;
-  profileWebPageUrl: string;
-  supportUrl: string;
+  profileWebPageUrl: boolean;
   profileUpdateInterval: string;
   announce: string;
   announceUrl: string;
@@ -114,8 +113,9 @@ function parseHeaders(settings: Record<string, unknown>): HeaderSettings {
     subscriptionUserinfo: value.subscription_userinfo === true,
     profileTitle: typeof value.profile_title === "string" ? value.profile_title : "",
     profileWebPageUrl:
-      typeof value.profile_web_page_url === "string" ? value.profile_web_page_url : "",
-    supportUrl: typeof value.support_url === "string" ? value.support_url : "",
+      value.profile_web_page_url === true ||
+      (typeof value.profile_web_page_url === "string" &&
+        value.profile_web_page_url.trim().length > 0),
     profileUpdateInterval:
       typeof interval === "number" && Number.isFinite(interval) ? String(interval) : "",
     announce: typeof value.announce === "string" ? value.announce : "",
@@ -133,10 +133,7 @@ function normalizeHeaders(headers: HeaderSettings): Record<string, unknown> | nu
   if (headers.subscriptionUserinfo) value.subscription_userinfo = true;
   const title = headers.profileTitle.trim();
   if (title) value.profile_title = title;
-  const webPage = headers.profileWebPageUrl.trim();
-  if (webPage) value.profile_web_page_url = webPage;
-  const support = headers.supportUrl.trim();
-  if (support) value.support_url = support;
+  if (headers.profileWebPageUrl) value.profile_web_page_url = true;
   const interval = Number(headers.profileUpdateInterval);
   if (headers.profileUpdateInterval.trim() && Number.isInteger(interval) && interval > 0) {
     value.profile_update_interval = interval;
@@ -166,8 +163,7 @@ export function SubscriptionSettings(props: { manifest: Manifest; refresh: numbe
   const [headers, setHeaders] = createSignal<HeaderSettings>({
     subscriptionUserinfo: false,
     profileTitle: "",
-    profileWebPageUrl: "",
-    supportUrl: "",
+    profileWebPageUrl: false,
     profileUpdateInterval: "",
     announce: "",
     announceUrl: "",
@@ -594,27 +590,16 @@ export function SubscriptionSettings(props: { manifest: Manifest; refresh: numbe
                       onInput={(event) => updateHeaders({ profileTitle: event.currentTarget.value })}
                     />
                   </label>
-                  <label class="field">
-                    <span>{t("subscriptionPage.headerWebPage")}</span>
+                  <label class="checkbox-row">
                     <input
-                      type="url"
-                      value={headers().profileWebPageUrl}
+                      type="checkbox"
+                      checked={headers().profileWebPageUrl}
                       disabled={!canWrite()}
-                      placeholder="https://panel.example"
-                      onInput={(event) =>
-                        updateHeaders({ profileWebPageUrl: event.currentTarget.value })
+                      onChange={(event) =>
+                        updateHeaders({ profileWebPageUrl: event.currentTarget.checked })
                       }
                     />
-                  </label>
-                  <label class="field">
-                    <span>{t("subscriptionPage.headerSupport")}</span>
-                    <input
-                      type="url"
-                      value={headers().supportUrl}
-                      disabled={!canWrite()}
-                      placeholder="https://t.me/support"
-                      onInput={(event) => updateHeaders({ supportUrl: event.currentTarget.value })}
-                    />
+                    <span>{t("subscriptionPage.headerWebPage")}</span>
                   </label>
                   <label class="field">
                     <span>{t("subscriptionPage.headerUpdateInterval")}</span>

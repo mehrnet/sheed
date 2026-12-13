@@ -1707,6 +1707,12 @@ async fn subscription_package(
             "base64".to_owned()
         });
     }
+    let package_url = format!(
+        "{}/sub/{}/{}",
+        state.public_url.trim_end_matches('/'),
+        package.package_id,
+        package.token
+    );
     let subscription_headers = match effective_format.as_deref() {
         None | Some("json" | "html") => crate::subscription_headers::SubscriptionHeaders::default(),
         _ => crate::subscription_headers::build(
@@ -1714,6 +1720,7 @@ async fn subscription_package(
             package.subscription_id,
             &resolved.settings,
             now,
+            &package_url,
         )
         .await
         .map_err(ApiFailure::internal)?,
