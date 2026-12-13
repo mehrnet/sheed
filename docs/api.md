@@ -1022,8 +1022,7 @@ Admins can enable and customize common client metadata headers through
 {
   "subscription_userinfo": true,
   "profile_title": "My VPN",
-  "profile_web_page_url": "https://panel.example",
-  "support_url": "https://t.me/support",
+  "profile_web_page_url": true,
   "profile_update_interval": 12,
   "announce": "Maintenance tonight",
   "announce_url": "https://t.me/support",
@@ -1041,8 +1040,7 @@ The response then includes:
   still controlled by the billing layer.
 * `Profile-Title` — sent as-is when ASCII; non-ASCII values become
   `base64:<utf-8-base64>` as expected by Hiddify and similar clients.
-* `Profile-Web-Page-Url` and `Support-Url` — must start with `http://` or
-  `https://`.
+* `Profile-Web-Page-Url` — the actual subscription URL for the package.
 * `Profile-Update-Interval` — hours, 1–168.
 * `announce` and `announce-url` — announcement metadata. Announcements with
   non-ASCII characters or newlines are sent as `base64:<utf-8-base64>`.
@@ -1055,8 +1053,8 @@ merged before rendering.
 
 When `inject_body_comments` is enabled, the same enabled values are prepended
 to the `base64` link body as `#subscription-userinfo:`, `#profile-title:`,
-`#profile-web-page-url:`, `#support-url:`, `#profile-update-interval:`,
-`#announce:`, and `#announce-url:` lines before encoding.
+`#profile-web-page-url:`, `#profile-update-interval:`, `#announce:`, and
+`#announce-url:` lines before encoding.
 
 Client telemetry headers (`User-Agent`, `x-hwid`, `x-device-os`, `x-ver-os`,
 and `x-device-model`) are recorded per subscription when `x-hwid` is present.

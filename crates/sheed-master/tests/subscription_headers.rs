@@ -163,8 +163,7 @@ async fn subscription_headers_are_configurable(pool: sqlx::PgPool) {
                 "response_headers": {
                     "subscription_userinfo": true,
                     "profile_title": "Sheed Test",
-                    "profile_web_page_url": "https://panel.example",
-                    "support_url": "https://t.me/sheed",
+                    "profile_web_page_url": true,
                     "profile_update_interval": 12,
                     "announce": "Maintenance tonight",
                     "announce_url": "https://t.me/sheed_news",
@@ -197,14 +196,12 @@ async fn subscription_headers_are_configurable(pool: sqlx::PgPool) {
     assert!(userinfo.contains("expire="), "{userinfo}");
     assert!(userinfo.contains("reset_day=15"), "{userinfo}");
     assert_eq!(header_value(&response, "profile-title"), Some("Sheed Test"));
+    let expected_subscription_url = format!("http://127.0.0.1:54330{base}");
     assert_eq!(
         header_value(&response, "profile-web-page-url"),
-        Some("https://panel.example")
+        Some(expected_subscription_url.as_str())
     );
-    assert_eq!(
-        header_value(&response, "support-url"),
-        Some("https://t.me/sheed")
-    );
+    assert!(header_value(&response, "support-url").is_none());
     assert_eq!(
         header_value(&response, "profile-update-interval"),
         Some("12")
@@ -228,6 +225,13 @@ async fn subscription_headers_are_configurable(pool: sqlx::PgPool) {
         "{body}"
     );
     assert!(body.contains("#profile-title: Sheed Test"), "{body}");
+    assert!(
+        body.contains(&format!(
+            "#profile-web-page-url: {expected_subscription_url}"
+        )),
+        "{body}"
+    );
+    assert!(!body.contains("#support-url"), "{body}");
     assert!(body.contains("#announce: Maintenance tonight"), "{body}");
     assert!(
         body.contains("#announce-url: https://t.me/sheed_news"),
@@ -267,7 +271,7 @@ async fn subscription_headers_are_configurable(pool: sqlx::PgPool) {
         json!({
             "settings": {
                 "response_headers": {
-                    "support_url": "javascript:alert(1)"
+                    "announce_url": "javascript:alert(1)"
                 }
             }
         }),

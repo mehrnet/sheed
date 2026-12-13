@@ -9,7 +9,6 @@
 //!   "subscription_userinfo": true,
 //!   "profile_title": "My VPN",
 //!   "profile_web_page_url": "https://panel.example",
-//!   "support_url": "https://t.me/support",
 //!   "profile_update_interval": 12
 //! }
 //! ```
@@ -34,8 +33,7 @@ const MAX_UPDATE_INTERVAL_HOURS: u64 = 168;
 struct Config {
     subscription_userinfo: bool,
     profile_title: Option<String>,
-    profile_web_page_url: Option<String>,
-    support_url: Option<String>,
+    profile_web_page_url: bool,
     profile_update_interval: Option<u64>,
     announce: Option<String>,
     announce_url: Option<String>,
@@ -61,8 +59,14 @@ impl Config {
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
             profile_title: string_value(headers.get("profile_title")),
-            profile_web_page_url: string_value(headers.get("profile_web_page_url")),
-            support_url: string_value(headers.get("support_url")),
+            // The value is intentionally ignored: the header always points at
+            // the real subscription URL for the current package. A boolean or
+            // a legacy non-empty URL both enable it.
+            profile_web_page_url: headers.get("profile_web_page_url").is_some_and(|value| {
+                value
+                    .as_bool()
+                    .unwrap_or_else(|| value.as_str().is_some_and(|text| !text.trim().is_empty()))
+            }),
             profile_update_interval: headers
                 .get("profile_update_interval")
                 .and_then(Value::as_u64)
@@ -83,8 +87,7 @@ impl Config {
     fn is_empty(&self) -> bool {
         !self.subscription_userinfo
             && self.profile_title.is_none()
-            && self.profile_web_page_url.is_none()
-            && self.support_url.is_none()
+            && !self.profile_web_page_url
             && self.profile_update_interval.is_none()
             && self.announce.is_none()
             && self.announce_url.is_none()
@@ -99,6 +102,7 @@ pub async fn build(
     subscription_id: u64,
     settings: &Value,
     now: u64,
+    subscription_url: &str,
 ) -> Result<SubscriptionHeaders, String> {
     let config = Config::from_settings(settings);
     if config.is_empty() {
@@ -125,11 +129,8 @@ pub async fn build(
     if let Some(title) = config.profile_title {
         values.push(("profile-title", profile_title_value(&title)));
     }
-    if let Some(value) = config.profile_web_page_url {
-        values.push(("profile-web-page-url", value));
-    }
-    if let Some(value) = config.support_url {
-        values.push(("support-url", value));
+    if config.profile_web_page_url {
+        values.push(("profile-web-page-url", subscription_url.to_owned()));
     }
     if let Some(hours) = config.profile_update_interval {
         values.push(("profile-update-interval", hours.to_string()));
@@ -183,7 +184,13 @@ pub fn validate_settings(settings: &Value) -> Result<(), String> {
             return Err("`profile_title` must not contain newlines".to_owned());
         }
     }
-    for key in ["profile_web_page_url", "support_url", "announce_url"] {
+    if let Some(value) = headers.get("profile_web_page_url")
+        && !value.is_boolean()
+        && !value.is_string()
+    {
+        return Err("`profile_web_page_url` must be boolean or a string".to_owned());
+    }
+    for key in ["announce_url"] {
         let Some(value) = headers.get(key) else {
             continue;
         };
@@ -325,7 +332,6 @@ mod tests {
                     "subscription_userinfo": true,
                     "profile_title": "My VPN",
                     "profile_web_page_url": "https://example.com",
-                    "support_url": "https://t.me/support",
                     "profile_update_interval": 12
                 }
             }))
@@ -333,9 +339,15 @@ mod tests {
         );
         assert!(
             validate_settings(&json!({
-                "response_headers": { "profile_web_page_url": "javascript:alert(1)" }
+                "response_headers": { "announce_url": "javascript:alert(1)" }
             }))
             .is_err()
+        );
+        assert!(
+            validate_settings(&json!({
+                "response_headers": { "profile_web_page_url": true }
+            }))
+            .is_ok()
         );
         assert!(
             validate_settings(&json!({
