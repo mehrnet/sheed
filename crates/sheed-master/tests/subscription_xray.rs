@@ -218,12 +218,30 @@ async fn xray_subscriptions_include_custom_configs_and_defaults(pool: sqlx::PgPo
     let configs = configs.as_array().expect("xray returns an array");
     assert_eq!(configs.len(), 2, "{configs:?}");
 
+    let base_name = "🇩🇪 [Xray package] vpn.test";
+    let remarks: Vec<_> = configs
+        .iter()
+        .map(|config| config["remarks"].as_str().unwrap())
+        .collect();
+    assert!(
+        remarks.contains(&format!("{base_name}¹").as_str()),
+        "{remarks:?}"
+    );
+    assert!(
+        remarks.contains(&format!("{base_name}²").as_str()),
+        "{remarks:?}"
+    );
     let custom = configs
         .iter()
-        .find(|config| config["remarks"] == "SS custom")
+        .find(|config| config["xray_template"] == "custom-ss")
         .expect("custom Shadowsocks config");
     assert_eq!(custom["xray_template"], "custom-ss");
-    assert_eq!(custom["note"], "SS custom");
+    assert!(
+        custom["note"]
+            .as_str()
+            .is_some_and(|note| note.starts_with(base_name)),
+        "{custom}"
+    );
     assert_eq!(custom["outbounds"][0]["protocol"], "shadowsocks");
     assert_eq!(
         custom["outbounds"][0]["settings"]["servers"][0]["address"],
@@ -241,7 +259,7 @@ async fn xray_subscriptions_include_custom_configs_and_defaults(pool: sqlx::PgPo
 
     let generated = configs
         .iter()
-        .find(|config| config["remarks"] == "Trojan default")
+        .find(|config| config["outbounds"][0]["protocol"] == "trojan")
         .expect("generated Trojan config");
     assert_eq!(generated["outbounds"][0]["protocol"], "trojan");
     assert_eq!(
@@ -272,7 +290,12 @@ async fn xray_subscriptions_include_custom_configs_and_defaults(pool: sqlx::PgPo
     let filtered: Value = serde_json::from_str(&body_text(response).await).unwrap();
     let filtered = filtered.as_array().unwrap();
     assert_eq!(filtered.len(), 1, "{filtered:?}");
-    assert_eq!(filtered[0]["remarks"], "SS custom");
+    assert!(
+        filtered[0]["remarks"]
+            .as_str()
+            .is_some_and(|remark| remark.starts_with(base_name)),
+        "{filtered:?}"
+    );
 
     // The legacy links name is an alias for the complete base64 link list,
     // even when the package contains WebSocket inbounds.
@@ -294,6 +317,11 @@ async fn xray_subscriptions_include_custom_configs_and_defaults(pool: sqlx::PgPo
     );
     assert!(
         links.lines().any(|link| link.starts_with("trojan://")),
+        "{links}"
+    );
+    assert!(links.contains("%5BXray%20package%5D%20vpn.test"), "{links}");
+    assert!(
+        links.contains("%C2%B9") && links.contains("%C2%B2"),
         "{links}"
     );
 

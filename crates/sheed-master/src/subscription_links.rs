@@ -193,6 +193,12 @@ pub(crate) async fn subscription_links(
         .list_nodes()
         .await
         .map_err(|error| ApiFailure::internal(format!("reading nodes: {error}")))?;
+    let outbounds = state
+        .store
+        .list_outbounds()
+        .await
+        .map_err(|error| ApiFailure::internal(format!("reading outbounds: {error}")))?;
+    let plan = crate::subscription_names::plan_name(access);
     let mut links = Vec::new();
     for inbound in inbounds
         .iter()
@@ -215,11 +221,16 @@ pub(crate) async fn subscription_links(
             else {
                 continue;
             };
-            let remark = match node.display_name.as_deref().map(str::trim) {
-                Some(name) if !name.is_empty() => format!("{} · {name}", inbound.name),
-                _ => inbound.name.clone(),
-            };
             let outbound = route_outbound(access, &inbound.id);
+            let flags = crate::subscription_names::country_flags(
+                crate::subscription_names::outbound_country(&outbounds, outbound),
+                node.country.as_deref(),
+            );
+            let remark = crate::subscription_names::base_name(
+                &flags,
+                plan.as_deref(),
+                &crate::subscription_names::city_name(node),
+            );
             let groups = state
                 .store
                 .listener_groups_for_node(node.id)
@@ -240,55 +251,55 @@ pub(crate) async fn subscription_links(
                 inbound,
                 access.subscription_id,
                 &address,
-                &remark,
+                "",
                 endpoint,
             ) {
-                links.push(link);
+                links.push((remark.clone(), link));
             }
             if let Some(link) = crate::links::shadowsocks_link_with_group(
                 inbound,
                 access.subscription_id,
                 &address,
-                &remark,
+                "",
                 endpoint,
             ) {
-                links.push(link);
+                links.push((remark.clone(), link));
             }
             if let Some(link) = crate::links::hysteria2_link_with_group(
                 inbound,
                 access.subscription_id,
                 &address,
-                &remark,
+                "",
                 endpoint,
             ) {
-                links.push(link);
+                links.push((remark.clone(), link));
             }
             if let Some(link) = crate::links::trojan_link_with_group(
                 inbound,
                 access.subscription_id,
                 &address,
-                &remark,
+                "",
                 endpoint,
             ) {
-                links.push(link);
+                links.push((remark.clone(), link));
             }
             if let Some(link) = crate::links::socks_link_with_group(
                 inbound,
                 access.subscription_id,
                 &address,
-                &remark,
+                "",
                 endpoint,
             ) {
-                links.push(link);
+                links.push((remark.clone(), link));
             }
             if let Some(link) = crate::links::http_link_with_group(
                 inbound,
                 access.subscription_id,
                 &address,
-                &remark,
+                "",
                 endpoint,
             ) {
-                links.push(link);
+                links.push((remark.clone(), link));
             }
             if inbound.protocol == "openvpn"
                 && let Ok(profile) =
@@ -308,13 +319,21 @@ pub(crate) async fn subscription_links(
                 } else {
                     None
                 };
-                links.push(crate::links::openvpn_uri(
-                    &profile, &remark, username, password,
+                links.push((
+                    remark.clone(),
+                    crate::links::openvpn_uri(&profile, "", username, password),
                 ));
             }
         }
     }
-    Ok(links)
+    let names = crate::subscription_names::number_names(
+        links.iter().map(|(name, _)| name.clone()).collect(),
+    );
+    Ok(links
+        .into_iter()
+        .zip(names)
+        .map(|((_, link), name)| crate::links::add_remark(&link, &name))
+        .collect())
 }
 
 /// Effective outbound for a subscription on one inbound.

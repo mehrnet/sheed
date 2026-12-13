@@ -675,6 +675,16 @@ pub fn hysteria2_link_with_group(
     Some(link)
 }
 
+/// Append a URL-encoded `#remark` fragment to a share link.
+pub fn add_remark(link: &str, remark: &str) -> String {
+    let mut out = link.to_owned();
+    if !remark.trim().is_empty() {
+        out.push('#');
+        out.push_str(&percent_encode(remark.trim()));
+    }
+    out
+}
+
 /// Encode a link list as a v2ray-style subscription payload.
 ///
 /// Clients accept base64 of the newline-joined links. An empty list encodes to

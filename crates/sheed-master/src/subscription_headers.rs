@@ -25,8 +25,6 @@ use crate::api::ApiState;
 
 const SETTINGS_KEY: &str = "response_headers";
 const MAX_TITLE_CHARS: usize = 256;
-const MAX_URL_CHARS: usize = 2048;
-const MAX_ANNOUNCE_CHARS: usize = 1024;
 const MAX_UPDATE_INTERVAL_HOURS: u64 = 168;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -35,9 +33,6 @@ struct Config {
     profile_title: Option<String>,
     profile_web_page_url: bool,
     profile_update_interval: Option<u64>,
-    announce: Option<String>,
-    announce_url: Option<String>,
-    reset_day: Option<u64>,
     inject_body_comments: bool,
 }
 
@@ -71,12 +66,6 @@ impl Config {
                 .get("profile_update_interval")
                 .and_then(Value::as_u64)
                 .filter(|hours| (1..=MAX_UPDATE_INTERVAL_HOURS).contains(hours)),
-            announce: string_value(headers.get("announce")),
-            announce_url: string_value(headers.get("announce_url")),
-            reset_day: headers
-                .get("reset_day")
-                .and_then(Value::as_u64)
-                .filter(|day| (1..=31).contains(day)),
             inject_body_comments: headers
                 .get("inject_body_comments")
                 .and_then(Value::as_bool)
@@ -89,9 +78,6 @@ impl Config {
             && self.profile_title.is_none()
             && !self.profile_web_page_url
             && self.profile_update_interval.is_none()
-            && self.announce.is_none()
-            && self.announce_url.is_none()
-            && self.reset_day.is_none()
             && !self.inject_body_comments
     }
 }
@@ -120,10 +106,7 @@ pub async fn build(
             .quota_overage(subscription_id)
             .await
             .map_err(|error| format!("reading quota overage: {error}"))?;
-        let mut value = userinfo(persisted.as_ref(), &overage, now);
-        if let Some(day) = config.reset_day {
-            value.push_str(&format!("; reset_day={day}"));
-        }
+        let value = userinfo(persisted.as_ref(), &overage, now);
         values.push(("subscription-userinfo", value));
     }
     if let Some(title) = config.profile_title {
@@ -134,12 +117,6 @@ pub async fn build(
     }
     if let Some(hours) = config.profile_update_interval {
         values.push(("profile-update-interval", hours.to_string()));
-    }
-    if let Some(announce) = config.announce {
-        values.push(("announce", announce_value(&announce)));
-    }
-    if let Some(value) = config.announce_url {
-        values.push(("announce-url", value));
     }
     let comments = if config.inject_body_comments {
         values
@@ -190,37 +167,6 @@ pub fn validate_settings(settings: &Value) -> Result<(), String> {
     {
         return Err("`profile_web_page_url` must be boolean or a string".to_owned());
     }
-    for key in ["announce_url"] {
-        let Some(value) = headers.get(key) else {
-            continue;
-        };
-        let url = value
-            .as_str()
-            .ok_or_else(|| format!("`{key}` must be a string"))?
-            .trim();
-        if url.is_empty() {
-            continue;
-        }
-        if url.chars().count() > MAX_URL_CHARS {
-            return Err(format!("`{key}` is too long"));
-        }
-        if url.chars().any(char::is_whitespace) {
-            return Err(format!("`{key}` must not contain whitespace"));
-        }
-        if !(url.starts_with("https://") || url.starts_with("http://")) {
-            return Err(format!("`{key}` must start with http:// or https://"));
-        }
-    }
-    if let Some(value) = headers.get("announce") {
-        let announce = value
-            .as_str()
-            .ok_or_else(|| "`announce` must be a string".to_owned())?;
-        if announce.trim().chars().count() > MAX_ANNOUNCE_CHARS {
-            return Err(format!(
-                "`announce` must be at most {MAX_ANNOUNCE_CHARS} characters"
-            ));
-        }
-    }
     if let Some(value) = headers.get("profile_update_interval") {
         let hours = value
             .as_u64()
@@ -229,14 +175,6 @@ pub fn validate_settings(settings: &Value) -> Result<(), String> {
             return Err(format!(
                 "`profile_update_interval` must be between 1 and {MAX_UPDATE_INTERVAL_HOURS} hours"
             ));
-        }
-    }
-    if let Some(value) = headers.get("reset_day") {
-        let day = value
-            .as_u64()
-            .ok_or_else(|| "`reset_day` must be an integer".to_owned())?;
-        if !(1..=31).contains(&day) {
-            return Err("`reset_day` must be between 1 and 31".to_owned());
         }
     }
     if headers
@@ -253,15 +191,6 @@ fn profile_title_value(title: &str) -> String {
         title.to_owned()
     } else {
         format!("base64:{}", BASE64.encode(title.as_bytes()))
-    }
-}
-
-fn announce_value(announce: &str) -> String {
-    if announce.starts_with("base64:") || (announce.is_ascii() && !announce.contains(['\r', '\n']))
-    {
-        announce.to_owned()
-    } else {
-        format!("base64:{}", BASE64.encode(announce.as_bytes()))
     }
 }
 
@@ -339,12 +268,6 @@ mod tests {
         );
         assert!(
             validate_settings(&json!({
-                "response_headers": { "announce_url": "javascript:alert(1)" }
-            }))
-            .is_err()
-        );
-        assert!(
-            validate_settings(&json!({
                 "response_headers": { "profile_web_page_url": true }
             }))
             .is_ok()
@@ -364,15 +287,6 @@ mod tests {
         assert_eq!(
             profile_title_value("شبکه من"),
             format!("base64:{}", BASE64.encode("شبکه من"))
-        );
-        assert_eq!(announce_value("Hello"), "Hello");
-        assert_eq!(
-            announce_value("line one\nline two"),
-            format!("base64:{}", BASE64.encode("line one\nline two"))
-        );
-        assert_eq!(
-            announce_value("اطلاعیه"),
-            format!("base64:{}", BASE64.encode("اطلاعیه"))
         );
     }
 }

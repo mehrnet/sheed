@@ -28,9 +28,6 @@ interface HeaderSettings {
   profileTitle: string;
   profileWebPageUrl: boolean;
   profileUpdateInterval: string;
-  announce: string;
-  announceUrl: string;
-  resetDay: string;
   injectBodyComments: boolean;
 }
 
@@ -118,12 +115,6 @@ function parseHeaders(settings: Record<string, unknown>): HeaderSettings {
         value.profile_web_page_url.trim().length > 0),
     profileUpdateInterval:
       typeof interval === "number" && Number.isFinite(interval) ? String(interval) : "",
-    announce: typeof value.announce === "string" ? value.announce : "",
-    announceUrl: typeof value.announce_url === "string" ? value.announce_url : "",
-    resetDay:
-      typeof value.reset_day === "number" && Number.isFinite(value.reset_day)
-        ? String(value.reset_day)
-        : "",
     injectBodyComments: value.inject_body_comments === true,
   };
 }
@@ -137,14 +128,6 @@ function normalizeHeaders(headers: HeaderSettings): Record<string, unknown> | nu
   const interval = Number(headers.profileUpdateInterval);
   if (headers.profileUpdateInterval.trim() && Number.isInteger(interval) && interval > 0) {
     value.profile_update_interval = interval;
-  }
-  const announce = headers.announce.trim();
-  if (announce) value.announce = announce;
-  const announceUrl = headers.announceUrl.trim();
-  if (announceUrl) value.announce_url = announceUrl;
-  const resetDay = Number(headers.resetDay);
-  if (headers.resetDay.trim() && Number.isInteger(resetDay) && resetDay >= 1 && resetDay <= 31) {
-    value.reset_day = resetDay;
   }
   if (headers.injectBodyComments) value.inject_body_comments = true;
   return Object.keys(value).length > 0 ? value : null;
@@ -165,9 +148,6 @@ export function SubscriptionSettings(props: { manifest: Manifest; refresh: numbe
     profileTitle: "",
     profileWebPageUrl: false,
     profileUpdateInterval: "",
-    announce: "",
-    announceUrl: "",
-    resetDay: "",
     injectBodyComments: false,
   });
   const [headersDirty, setHeadersDirty] = createSignal(false);
@@ -613,38 +593,6 @@ export function SubscriptionSettings(props: { manifest: Manifest; refresh: numbe
                       onInput={(event) =>
                         updateHeaders({ profileUpdateInterval: event.currentTarget.value })
                       }
-                    />
-                  </label>
-                  <label class="field">
-                    <span>{t("subscriptionPage.headerAnnounce")}</span>
-                    <textarea
-                      rows={2}
-                      value={headers().announce}
-                      disabled={!canWrite()}
-                      placeholder={t("subscriptionPage.headerAnnouncePlaceholder")}
-                      onInput={(event) => updateHeaders({ announce: event.currentTarget.value })}
-                    />
-                  </label>
-                  <label class="field">
-                    <span>{t("subscriptionPage.headerAnnounceUrl")}</span>
-                    <input
-                      type="url"
-                      value={headers().announceUrl}
-                      disabled={!canWrite()}
-                      placeholder="https://t.me/announcements"
-                      onInput={(event) => updateHeaders({ announceUrl: event.currentTarget.value })}
-                    />
-                  </label>
-                  <label class="field">
-                    <span>{t("subscriptionPage.headerResetDay")}</span>
-                    <input
-                      type="number"
-                      min="1"
-                      max="31"
-                      value={headers().resetDay}
-                      disabled={!canWrite()}
-                      placeholder="1"
-                      onInput={(event) => updateHeaders({ resetDay: event.currentTarget.value })}
                     />
                   </label>
                   <label class="checkbox-row">

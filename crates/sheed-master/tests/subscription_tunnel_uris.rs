@@ -286,7 +286,7 @@ async fn tunnel_uris_are_served_in_base64_xray_and_hybrid(pool: sqlx::PgPool) {
     let xray: Value = serde_json::from_str(&body_text(response).await).unwrap();
     let xray = xray.as_array().unwrap();
     assert_eq!(xray.len(), 1, "{xray:?}");
-    assert_eq!(xray[0]["remarks"], "WG");
+    assert_eq!(xray[0]["remarks"], "[Tunnel package] vpn.test");
     let outbound = &xray[0]["outbounds"][0];
     assert_eq!(outbound["protocol"], "wireguard");
     assert_eq!(outbound["settings"]["secretKey"], CLIENT_KEY);

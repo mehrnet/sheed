@@ -126,7 +126,13 @@ pub async fn subscription_xray_configs(
         .list_nodes()
         .await
         .map_err(|error| format!("reading nodes: {error}"))?;
-    let mut configs = Vec::new();
+    let outbounds = state
+        .store
+        .list_outbounds()
+        .await
+        .map_err(|error| format!("reading outbounds: {error}"))?;
+    let plan = crate::subscription_names::plan_name(access);
+    let mut configs: Vec<(String, Value)> = Vec::new();
     for inbound in inbounds
         .iter()
         .filter(|inbound| inbound.enabled && access.inbound_ids.contains(&inbound.id))
@@ -155,16 +161,21 @@ pub async fn subscription_xray_configs(
             else {
                 continue;
             };
-            let remark = match node.display_name.as_deref().map(str::trim) {
-                Some(name) if !name.is_empty() => format!("{} · {name}", inbound.name),
-                _ => inbound.name.clone(),
-            };
+            let route = crate::subscription_links::route_outbound(access, &inbound.id);
+            let flags = crate::subscription_names::country_flags(
+                crate::subscription_names::outbound_country(&outbounds, route),
+                node.country.as_deref(),
+            );
+            let remark = crate::subscription_names::base_name(
+                &flags,
+                plan.as_deref(),
+                &crate::subscription_names::city_name(node),
+            );
             let groups = state
                 .store
                 .listener_groups_for_node(node.id)
                 .await
                 .map_err(|error| format!("reading listener groups: {error}"))?;
-            let route = crate::subscription_links::route_outbound(access, &inbound.id);
             let group = groups.iter().find(|group| {
                 group.inbound_id == inbound.id && Some(group.outbound_id.as_str()) == route
             });
@@ -222,11 +233,21 @@ pub async fn subscription_xray_configs(
                         .map(|outbound| crate::links::xray_config_with_outbound(&remark, outbound))
                 });
             if let Some(config) = config {
-                configs.push(config);
+                configs.push((remark, config));
             }
         }
     }
-    Ok(configs)
+    let names = crate::subscription_names::number_names(
+        configs.iter().map(|(name, _)| name.clone()).collect(),
+    );
+    Ok(configs
+        .into_iter()
+        .zip(names)
+        .map(|((_, mut config), name)| {
+            config["remarks"] = Value::String(name);
+            config
+        })
+        .collect())
 }
 
 /// Render a custom full-config template, substituting placeholders and adding
