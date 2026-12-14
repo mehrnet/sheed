@@ -102,7 +102,8 @@ changing the accounting, control path, or panel capability set.
 
 ## Quick start
 
-Postgres is required for the store/master tests. For a disposable local cluster:
+Tests, web builds, and release binaries run in GitHub Actions on pull requests
+and tags. For a disposable local development cluster:
 
 ```bash
 eval "$(./scripts/dev-postgres.sh)"
@@ -112,23 +113,27 @@ cargo clippy --all-targets -- -D warnings
 (cd web && npm ci && npm run check && npm run build)
 ```
 
-CI additionally runs the privileged kernel-routing harness, verifies the
-committed web bundle matches the source, and runs focused regression tests for
-OpenVPN/AmneziaWG profile downloads, default routes, CCD generation, and
-routing isolation. `tests/panel_ui_parity.rs` enforces the
-API/UI contract: every action has a UI route or menu entry, every UI action
-exists in the manifest, modal field kinds and static payload fields match the
-API, and every UI path is documented. `docs/api-contract.json` is the
-content-addressed API surface snapshot; `docs/api.md` carries its hash.
-`tests/panel_api_contract.rs` also compares the router's actual
-routes against the documented endpoint catalog. When the contract changes,
-review the docs and run
-`UPDATE_API_CONTRACT=1 cargo test --test panel_api_contract`.
-`scripts/ci-local.sh` mirrors these checks locally, and optional pre-push hooks
+GitHub Actions additionally runs the privileged kernel-routing harness, verifies
+the committed web bundle matches the source, and runs focused regression tests
+for OpenVPN/AmneziaWG profile downloads, default routes, CCD generation, and
+routing isolation. `tests/panel_ui_parity.rs` enforces the API/UI contract:
+every action has a UI route or menu entry, every UI action exists in the
+manifest, modal field kinds and static payload fields match the API, and every
+UI path is documented. `docs/api-contract.json` is the content-addressed API
+surface snapshot; `docs/api.md` carries its hash.
+`tests/panel_api_contract.rs` also compares the router's actual routes against
+the documented endpoint catalog. When the contract changes, review the docs and
+run `UPDATE_API_CONTRACT=1 cargo test --test panel_api_contract`.
+`scripts/ci-local.sh` is an optional local mirror, and optional pre-push hooks
 can be installed with `scripts/install-hooks.sh`.
 
-Operational hardening, deployment, backup/restore, alerts, staging smoke tests,
-and recovery checks are documented in [`docs/hardening.md`](docs/hardening.md).
+Version tags `v*` trigger `.github/workflows/release.yml`, which publishes
+static `sheed-panel` and `sheed-node` binaries for `linux-amd64` and
+`linux-arm64` with SHA-256 checksums on GitHub Releases.
+
+Operational hardening, release/upgrade flow, deployment, backup/restore, alerts,
+staging smoke tests, and recovery checks are documented in
+[`docs/hardening.md`](docs/hardening.md).
 Code-size and duplication rules are documented in
 [`docs/code-health.md`](docs/code-health.md).
 
