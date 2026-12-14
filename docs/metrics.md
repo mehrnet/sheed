@@ -127,22 +127,17 @@ pipeline:
 A rate of zero or disabled maps to blackhole/block. Changing a rate touches
 only that mark.
 
-## Package and quota enforcement
+## Subscription and quota enforcement
 
-A subscription can hold several packages, each carrying one or more quotas. A
-route is allowed by every package whose outbound set contains the route's
-outbound. The route stays open while at least one quota under those packages has
-remaining balance; it is blackholed only when all of them are exhausted and the
-subscription has no other active quota.
-
-Direct `activate_quota` quotas have no explicit package owner. They are treated
-as account-level top-ups and keep every route open while they have remaining
-quota.
+A subscription owns one Access Group and one or more stacked quotas. A route is
+allowed when the subscription's Access Group contains its inbound/outbound pair.
+The route stays open while the subscription has remaining quota; it is
+blackholed only when its quotas are exhausted or expired.
 
 The billing ledger is the only quota authority. The master re-plans a node
-when a subscription report changes the active balance; nodes apply the new
-blackhole policy and core cutoffs immediately. There is no separate route-usage
-rollup quota path.
+when a subscription report changes the active quota or remaining bytes; nodes
+apply the new blackhole policy and core cutoffs immediately. There is no
+separate route-usage rollup quota path.
 
 The node also tracks unreported and in-flight bytes against the latest snapshot.
 When that local estimate reaches zero, it installs a hard-drop `tc` filter

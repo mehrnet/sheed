@@ -34,8 +34,8 @@ check "subscriptions with a missing managing admin" \
 check "duplicate route fwmarks" \
   "SELECT count(*) FROM (SELECT fwmark FROM subscription_routes GROUP BY fwmark HAVING count(*) > 1) AS duplicates"
 
-check "duplicate package tokens" \
-  "SELECT count(*) FROM (SELECT token FROM packages GROUP BY token HAVING count(*) > 1) AS duplicates"
+check "duplicate subscription tokens" \
+  "SELECT count(*) FROM (SELECT subscription_token FROM subscriptions WHERE subscription_token IS NOT NULL GROUP BY subscription_token HAVING count(*) > 1) AS duplicates"
 
 check "assignments without a subscription or node" \
   "SELECT count(*) FROM assignments a LEFT JOIN subscriptions s ON s.id = a.subscription_id LEFT JOIN nodes n ON n.id = a.node_id WHERE s.id IS NULL OR n.id IS NULL"
@@ -49,8 +49,8 @@ check "duplicate listener ports on one node" \
 check "listener groups whose outbound is not assigned to the node" \
   "SELECT count(*) FROM inbound_listener_groups g LEFT JOIN outbound_nodes o ON o.outbound_id = g.outbound_id AND o.node_id = g.node_id WHERE o.outbound_id IS NULL"
 
-check "packages with suspiciously short public tokens" \
-  "SELECT count(*) FROM packages WHERE length(token) < 32"
+check "subscriptions with suspiciously short public tokens" \
+  "SELECT count(*) FROM subscriptions WHERE subscription_token IS NOT NULL AND length(subscription_token) < 32"
 
 check "routes whose outbound does not exist" \
   "SELECT count(*) FROM subscription_routes r LEFT JOIN outbounds o ON o.id = r.outbound_id WHERE o.id IS NULL"

@@ -1,6 +1,6 @@
 # Durable master: Postgres, stateless service, server
 
-Status: **implemented** in `crates/sheed-store` and `crates/sheed-master`.
+Status: **implemented** in `src/store` and `src/panel`.
 The billing semantics remain in [`billing.md`](billing.md); the wire contract
 remains in [`control-protocol.md`](control-protocol.md).
 
@@ -18,19 +18,23 @@ and connection routing.
 | `sheed-billing` | Pure engine. `SubscriptionSnapshot` v1 captures its exact state. |
 | `sheed-store` | Postgres schema, row-locked report/tick transactions, assignments, atomic voucher redemption, `LISTEN/NOTIFY`. |
 | `sheed-master` | `MasterService`: stateless ledger operations, sessions/acks, local snapshot fan-out, redemption/admin API. |
-| `sheed-master::server` | Actor-owned service, per-connection queues, Postgres notification listener, insecure TCP helper. |
+| `src/panel::server` | Actor-owned service, per-connection queues, Postgres notification listener, insecure TCP helper. |
 
 ---
 
 ## 2. Snapshot format
 
-`sheed-billing::snapshot::SubscriptionSnapshot` (schema version **2**) is a
+`sheed-billing::snapshot::SubscriptionSnapshot` (schema version **3**) is a
 postcard-serialized blob containing:
 
-* subscription id, balance, `last_event_at`, active device count;
-* next package id and next activation sequence;
-* every package: terms, activation/expiry, activation sequence, remaining
-  bytes, roaming remainder numerator, burned/exhausted flags.
+* subscription id, `last_event_at`, active device count;
+* next quota id and next activation sequence;
+* every quota: terms, activation/expiry, activation sequence, remaining bytes,
+  burned/exhausted flags.
+
+Version 2 blobs are converted on read when they have no balance, no roaming
+remainder, and no roaming quota. Any other version 2 state is rejected instead
+of silently discarding value.
 
 `Subscription::from_snapshot` validates every invariant before accepting the
 state. Corrupt state is rejected, not normalized (except a quota persisted at
@@ -42,13 +46,15 @@ stored outside the billing snapshot:
 
 * inbounds (`inbounds`, `inbound_nodes`, `inbound_users`) and outbounds
   (`outbounds`, `outbound_nodes`);
-* user templates and their default access (`user_templates`,
-  `user_template_inbounds`, `user_template_outbounds`);
-* issued packages and their materialized access and template defaults
-  (`packages` with its own name, description, and default terms;
-  `package_inbounds`, `package_outbounds`, `quota_packages`);
-* subscription routes (`subscription_inbounds`, `subscription_outbounds`,
-  `subscription_routes`);
+* access groups (`access_groups`, `access_group_inbounds`,
+  `access_group_outbounds`) and provisioning templates
+  (`provisioning_templates` with `access_group_id` and default quota terms);
+* the subscription's single `access_group_id` and public `subscription_token`
+  (`subscription_token` may contain `/` for preserved legacy URLs);
+* voucher product mappings (`voucher_products`) from `(provider_id, product_id)`
+  to an Access Group;
+* subscription routes (`subscription_routes`), validated against the
+  subscription's Access Group;
 * a stable per-subscription `fwmark` in `subscriptions` for kernel policy
   routing;
 * `subscription_quota_overage` bytes consumed after a quota exhausted, keyed by
@@ -60,7 +66,7 @@ stored outside the billing snapshot:
 
 ## 3. Postgres schema
 
-Migrations live in `crates/sheed-store/migrations` and run automatically on
+Migrations live in `migrations` and run automatically on
 `PgStore::connect` and via `#[sqlx::test]`.
 
 ```sql
@@ -288,8 +294,8 @@ store emits `pg_notify` in the same transaction:
 
 * `sheed_subscription` — payload `<subscription_id>:<control_version>`;
 * `sheed_assignments` — payload `<node_id>`;
-* `sheed_node_sync` — payload `<node_id>`; used for inbound, user template,
-  package, and route changes that affect a node's rendered policy.
+* `sheed_node_sync` — payload `<node_id>`; used for inbound, provisioning template,
+  subscription access-group, and route changes that affect a node's rendered policy.
 
 Every master process runs a `PgListener` and feeds events into its actor:
 
@@ -388,10 +394,10 @@ journal compacts by size or record count.
 ## Subscription replicas
 
 An optional node role (`[subscription_replica] enabled = true`) serves the
-public subscription page from a compact projection. The panel exports package
-display metadata keyed by SHA-256 of the public token, user page settings, and
-templates. It never exports the ledger, usage buckets, credentials, or raw
-tokens.
+public subscription page from a compact projection. The panel exports
+subscription display metadata keyed by SHA-256 of the public token, user page
+settings, and templates. It never exports the ledger, usage buckets,
+credentials, or raw tokens.
 
 The control connection negotiates `+replica1`. A node asks for its current
 generation; the panel answers with either a bounded `ReplicaDelta` or a zstd
@@ -403,9 +409,10 @@ whose triggers ignore usage-only subscription updates.
 
 Each replica carries a short lease and a minimum generation. A node stops
 serving when the lease expires or its local generation falls behind the floor,
-so a revoked package cannot be served indefinitely by a stale or partitioned
-replica. The listener serves only `/sub/{package}/{token}` and `/healthz`;
-requests for profile files redirect to the panel public URL.
+so a rotated or cleared subscription token cannot be served indefinitely by a
+stale or partitioned replica. The listener serves only `/sub/{token}` (which
+also covers legacy slash-containing tokens) and `/healthz`; requests for
+profile files redirect to the panel public URL.
 
 Assignment and sync jobs write `control_requests` rows in the same transaction
 as the assignment change. Direct assignment actions do the same through the
@@ -475,7 +482,7 @@ Every ledger operation reads/writes Postgres. The service methods:
 | `handle` (Hello/report/heartbeat) | Load assignments/snapshots or apply a report transaction. |
 | `tick` | `tick_due` with `SKIP LOCKED`; local snapshot fan-out. |
 | `handle_event` | React to another process's `NOTIFY`. |
-| `activate` / `credit` / `burn` / `set_active_devices` | Row-locked read-modify-write in the store. |
+| `activate` / `burn` / `set_active_devices` | Row-locked read-modify-write in the store. |
 | `assign` / `unassign` | Assignment row + notification + local replay/diff. |
 | `redeem` | Store transaction + local snapshot fan-out. |
 | `insert_subscription` | Initial version-1 state. |
@@ -488,7 +495,7 @@ and the server's `a_second_process_receives_the_notification`.
 
 ## 8. Server actor
 
-`sheed-master::server::spawn(service)` (async) creates:
+`src/panel::server::spawn(service)` (async) creates:
 
 * a Postgres `PgListener` task feeding `ServiceEvent`s;
 * the actor loop selecting over commands, events, and a one-second tick;
@@ -537,7 +544,7 @@ passthrough.
 ```bash
 # Example local cluster (Postgres 18)
 export DATABASE_URL=postgres://sheed@127.0.0.1:55432/sheed_test
-cargo test -p sheed-store -p sheed-master
+cargo test --test store --test panel_service
 ```
 
 CI runs a `postgres:16` service and sets `DATABASE_URL` for the test job.
@@ -563,5 +570,5 @@ Current tests cover:
 * certificate-enrollment UI/CLI and API idempotency keys;
 * multi-master/HA beyond Postgres row locking, and migrations beyond v1.
 
-The action-manifest API, `sheed` (`sheed serve`), `sheedctl`, and the web shell
+The action-manifest API, `sheed-panel` (`sheed-panel serve`), and the web shell
 are implemented; see [`api.md`](api.md) and [`instances.md`](instances.md).

@@ -170,16 +170,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "assert-json-diff"
-version = "2.0.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "47e4f2b81832e72834d7518d8487a0396a28cc408186a2e8854c0f98011faf12"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "assert_cmd"
 version = "2.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -223,29 +213,6 @@ name = "autocfg"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
-
-[[package]]
-name = "aws-lc-rs"
-version = "1.19.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "048006790404103c488e6c5616b3e7e702a71292aadda08e8f7698a9e0d2eb53"
-dependencies = [
- "aws-lc-sys",
- "zeroize",
-]
-
-[[package]]
-name = "aws-lc-sys"
-version = "0.47.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8bfbe32ac36b3c428696ce315464181bc4029d689fd58e3f2a4e58c252242f52"
-dependencies = [
- "cc",
- "cmake",
- "dunce",
- "fs_extra",
- "pkg-config",
-]
 
 [[package]]
 name = "axum"
@@ -548,15 +515,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "cmake"
-version = "0.1.58"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c0f78a02292a74a88ac736019ab962ece0bc380e3f977bf72e376c5d78ff0678"
-dependencies = [
- "cc",
-]
-
-[[package]]
 name = "cmov"
 version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -730,24 +688,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "deadpool"
-version = "0.12.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0be2b1d1d6ec8d846f05e137292d0b89133caf95ef33695424c09568bdd39b1b"
-dependencies = [
- "deadpool-runtime",
- "lazy_static",
- "num_cpus",
- "tokio",
-]
-
-[[package]]
-name = "deadpool-runtime"
-version = "0.1.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "092966b41edc516079bdf31ec78a2e0588d1d0c08f78b91d8307215928642b2b"
-
-[[package]]
 name = "der-parser"
 version = "10.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -811,12 +751,6 @@ name = "dotenvy"
 version = "0.15.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1aaf95b3e5c8f23aa320147307562d361db0ae0d51242340f558153b4eb2439b"
-
-[[package]]
-name = "dunce"
-version = "1.0.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "either"
@@ -947,27 +881,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fs_extra"
-version = "1.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "42703706b716c37f96a77aea830392ad231f44c9e9a67872fa5548707e11b11c"
-
-[[package]]
-name = "futures"
-version = "0.3.34"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9a31d2a3fbaaeb2af2368bbdd904aa8e812d3c04a1ee10d3171f52d556e5d0a3"
-dependencies = [
- "futures-channel",
- "futures-core",
- "futures-executor",
- "futures-io",
- "futures-sink",
- "futures-task",
- "futures-util",
-]
-
-[[package]]
 name = "futures-channel"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1040,7 +953,6 @@ version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0d50a92467f8ba5dd6e3ee5d4bd04d73ab2e4e1c44474a0674821dfce14b79bc"
 dependencies = [
- "futures-channel",
  "futures-core",
  "futures-io",
  "futures-macro",
@@ -1098,25 +1010,6 @@ dependencies = [
  "r-efi 6.0.0",
  "rand_core 0.10.1",
  "wasm-bindgen",
-]
-
-[[package]]
-name = "h2"
-version = "0.4.20"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7d29020232d6aa3fb1daca64c1127cf662cf97f254ae16c18c05b8ab635fc118"
-dependencies = [
- "atomic-waker",
- "bytes",
- "fnv",
- "futures-core",
- "futures-sink",
- "http",
- "indexmap",
- "slab",
- "tokio",
- "tokio-util",
- "tracing",
 ]
 
 [[package]]
@@ -1185,12 +1078,6 @@ name = "heck"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
-
-[[package]]
-name = "hermit-abi"
-version = "0.5.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e17592d60ebacc7d5e169f4663c5f84f9161cc90328abcfe8456f41e4dfcb284"
 
 [[package]]
 name = "hex"
@@ -1287,9 +1174,7 @@ checksum = "2c3e324da4c95177d6291d4c8730197c0d1822f8a9766814a4a44fa5ab797c9c"
 dependencies = [
  "atomic-waker",
  "bytes",
- "futures-channel",
  "futures-core",
- "h2",
  "http",
  "http-body",
  "httparse",
@@ -1664,16 +1549,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "muv"
-version = "0.1.0"
-dependencies = [
- "aes-siv",
- "proptest",
- "thiserror",
- "zeroize",
-]
-
-[[package]]
 name = "nom"
 version = "7.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1730,16 +1605,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841"
 dependencies = [
  "autocfg",
-]
-
-[[package]]
-name = "num_cpus"
-version = "1.17.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "91df4bbde75afed763b708b7eee1e8e7651e02d97f6d5dd763e89367e957b23b"
-dependencies = [
- "hermit-abi",
- "libc",
 ]
 
 [[package]]
@@ -2323,7 +2188,6 @@ version = "0.23.46"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf"
 dependencies = [
- "aws-lc-rs",
  "log",
  "once_cell",
  "ring",
@@ -2358,7 +2222,6 @@ version = "0.103.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4443b1b6d39d7c663139942cc4558262562d2c84123bb6282ef177009ca8b281"
 dependencies = [
- "aws-lc-rs",
  "ring",
  "rustls-pki-types",
  "untrusted",
@@ -2532,147 +2395,20 @@ dependencies = [
 name = "sheed"
 version = "0.1.0"
 dependencies = [
+ "aes-siv",
  "anyhow",
+ "argon2",
  "assert_cmd",
- "clap",
- "futures-util",
- "hex",
- "muv",
- "predicates",
- "rand 0.8.8",
- "rpassword",
- "rustls",
- "serde",
- "serde_json",
- "sheed-client",
- "sheed-control",
- "sheed-id",
- "sheed-master",
- "sheed-store",
- "sheed-transport",
- "tempfile",
- "tokio",
- "tokio-rustls",
- "tokio-tungstenite",
- "toml",
-]
-
-[[package]]
-name = "sheed-api"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "sheed-billing"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "muv",
- "proptest",
- "serde",
- "thiserror",
-]
-
-[[package]]
-name = "sheed-cli"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "assert_cmd",
- "clap",
- "predicates",
- "serde_json",
- "sheed-api",
- "sheed-client",
- "tokio",
- "wiremock",
-]
-
-[[package]]
-name = "sheed-client"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "reqwest",
- "rpassword",
- "serde_json",
- "sheed-api",
-]
-
-[[package]]
-name = "sheed-control"
-version = "0.1.0"
-dependencies = [
- "postcard",
- "proptest",
- "serde",
- "serde_json",
- "sheed-billing",
- "sheed-id",
- "sheed-replica",
- "thiserror",
- "tokio",
-]
-
-[[package]]
-name = "sheed-id"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "thiserror",
- "ulid",
-]
-
-[[package]]
-name = "sheed-master"
-version = "0.1.0"
-dependencies = [
- "anyhow",
  "axum",
  "base64 0.22.1",
+ "chrono",
+ "clap",
  "curve25519-dalek",
  "data-encoding",
+ "futures-util",
  "hex",
  "hmac 0.12.1",
  "http-body-util",
- "minijinja",
- "muv",
- "rand 0.8.8",
- "reqwest",
- "serde",
- "serde_json",
- "sha1 0.10.7",
- "sha2 0.10.9",
- "sheed-api",
- "sheed-billing",
- "sheed-control",
- "sheed-id",
- "sheed-replica",
- "sheed-store",
- "sheed-transport",
- "sqlx",
- "tempfile",
- "thiserror",
- "tokio",
- "tower",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "sheed-node"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "assert_cmd",
- "base64 0.22.1",
- "clap",
- "futures-util",
- "hex",
  "httparse",
  "libc",
  "minijinja",
@@ -2680,66 +2416,31 @@ dependencies = [
  "predicates",
  "proptest",
  "rand 0.8.8",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "sheed-control",
- "sheed-id",
- "sheed-replica",
- "sheed-transport",
- "socket2",
- "tempfile",
- "tokio",
- "tokio-tungstenite",
- "toml",
-]
-
-[[package]]
-name = "sheed-replica"
-version = "0.1.0"
-dependencies = [
- "hex",
- "postcard",
- "serde",
- "sha2 0.10.9",
- "thiserror",
- "zstd",
-]
-
-[[package]]
-name = "sheed-store"
-version = "0.1.0"
-dependencies = [
- "argon2",
- "hex",
- "muv",
- "postcard",
- "proptest",
- "rand 0.8.8",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "sheed-billing",
- "sheed-id",
- "sheed-replica",
- "sqlx",
- "subtle",
- "thiserror",
- "tokio",
-]
-
-[[package]]
-name = "sheed-transport"
-version = "0.1.0"
-dependencies = [
  "rcgen",
+ "reqwest",
+ "rpassword",
+ "rusqlite",
  "rustls",
  "rustls-pemfile",
+ "serde",
+ "serde_json",
+ "sha1 0.10.7",
  "sha2 0.10.9",
+ "socket2",
+ "sqlx",
+ "subtle",
+ "tempfile",
  "thiserror",
  "tokio",
  "tokio-rustls",
+ "tokio-tungstenite",
+ "toml",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
+ "ulid",
+ "zeroize",
+ "zstd",
 ]
 
 [[package]]
@@ -3207,20 +2908,6 @@ dependencies = [
  "log",
  "tokio",
  "tungstenite",
-]
-
-[[package]]
-name = "tokio-util"
-version = "0.7.20"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e464cf451ba96ebfc6f9b6542f17ee8b8956e33f1e40d9690624e59d7a7f8a4b"
-dependencies = [
- "bytes",
- "futures-core",
- "futures-sink",
- "libc",
- "pin-project-lite",
- "tokio",
 ]
 
 [[package]]
@@ -3830,29 +3517,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 dependencies = [
  "memchr",
-]
-
-[[package]]
-name = "wiremock"
-version = "0.6.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "08db1edfb05d9b3c1542e521aea074442088292f00b5f28e435c714a98f85031"
-dependencies = [
- "assert-json-diff",
- "base64 0.22.1",
- "deadpool",
- "futures",
- "http",
- "http-body-util",
- "hyper",
- "hyper-util",
- "log",
- "once_cell",
- "regex",
- "serde",
- "serde_json",
- "tokio",
- "url",
 ]
 
 [[package]]

@@ -1,0 +1,20 @@
+//! sheed library: the panel, the node agent, and their shared protocol and
+//! billing modules.
+
+pub mod api;
+pub mod billing;
+pub mod control;
+pub mod id;
+pub mod muv;
+pub mod replica;
+pub mod transport;
+
+#[cfg(feature = "panel")]
+pub mod client;
+#[cfg(feature = "panel")]
+pub mod panel;
+#[cfg(feature = "panel")]
+pub mod store;
+
+#[cfg(feature = "node")]
+pub mod node;

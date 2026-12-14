@@ -4,7 +4,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-MIGRATIONS="$ROOT/crates/sheed-store/migrations"
+MIGRATIONS="$ROOT/migrations"
 
 : "${DATABASE_URL:?set DATABASE_URL to a maintenance database}"
 for tool in psql createdb dropdb pg_dump pg_restore; do

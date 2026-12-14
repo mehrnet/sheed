@@ -184,15 +184,15 @@ stream {
 
 ## 7. Wiring the listeners
 
-Production wiring is packaged by `sheed`:
+Production wiring is packaged by `sheed-panel`:
 
 ```bash
-sheed -C /srv/sheed/one serve
+sheed-panel -C /srv/sheed/one serve
 ```
 
 It binds the configured API and control listeners, shares the actor's lifecycle
 state between `/readyz` and drain, writes `run/sheed.pid`, and removes it on
-exit. `sheed -C /srv/sheed/one service unit` renders the matching systemd unit.
+exit. `sheed-panel -C /srv/sheed/one service unit` renders the matching systemd unit.
 See [`instances.md`](instances.md).
 
 The equivalent library wiring, for embedders:
@@ -247,7 +247,7 @@ routing decisions, not `/healthz`.
 
 ## 9. Tests
 
-`crates/sheed-master/tests/server.rs` covers:
+`tests/panel_server.rs` covers:
 
 * `Drain` delivery and actor completion when the last connection closes;
 * drain deadline forcing a stuck connection to finish;
@@ -256,7 +256,7 @@ routing decisions, not `/healthz`.
 * the TCP listener helper shutting down through a shutdown future;
 * full mTLS + token + report/ack + drain over a real TLS stream.
 
-`crates/sheed-control/src/node.rs` covers:
+`src/control/node.rs` covers:
 
 * `Drain` epoch checking and `NodeError::Drain`;
 * final report flushing.

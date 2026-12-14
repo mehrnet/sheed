@@ -82,7 +82,7 @@ enabled panel admin, and each admin has independent read/ack state in
 active the rule reminds at most once per reminder window. Acknowledging an
 alert notification also acknowledges the shared alert rule, so reminders stop
 until the condition clears; a later recurrence fires again. User events
-(`created`, `activated`, `credited`, `debited`) create user-scoped
+(`created`, `activated`, `quota_activated`, `devices_set`) create user-scoped
 notifications. Firings still land in the unified journal under the `alert`
 source.
 
@@ -102,7 +102,6 @@ Notifications modal (**Hooks**) or the API.
 - `SHEED_ALERT_INTERVAL_SECS` (default 30)
 - `SHEED_ALERT_REMINDER_SECS` (default 3600; minimum 60)
 - `SHEED_ALERT_WEBHOOK`
-- `SHEED_ALERT_LOW_BALANCE_CENTI` (0 disables the low-balance rule)
 
 ## Proxy and PII
 

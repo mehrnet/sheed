@@ -10,7 +10,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-MIGRATIONS="$ROOT/crates/sheed-store/migrations"
+MIGRATIONS="$ROOT/migrations"
 BASE_VERSION=""
 
 while [ "$#" -gt 0 ]; do

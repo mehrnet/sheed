@@ -3,7 +3,6 @@
 
 CSV columns:
   name            required
-  balance_centi   optional non-negative integer (default 0)
   template_id     optional; overrides --template-id for that row
 
 The importer chunks work at 1000 users per request, which is the panel's batch
@@ -30,7 +29,7 @@ from collections import OrderedDict
 from pathlib import Path
 
 MAX_BATCH = 1000
-ALLOWED_COLUMNS = {"name", "balance_centi", "template_id"}
+ALLOWED_COLUMNS = {"name", "template_id"}
 
 
 def fail(message: str) -> "NoReturn":
@@ -64,17 +63,9 @@ def read_rows(path: Path) -> list[dict[str, str]]:
             name = (row.get("name") or "").strip()
             if not name:
                 fail(f"line {line}: `name` is empty")
-            balance_raw = (row.get("balance_centi") or "0").strip() or "0"
-            try:
-                balance = int(balance_raw)
-            except ValueError:
-                fail(f"line {line}: `balance_centi` must be an integer")
-            if balance < 0:
-                fail(f"line {line}: `balance_centi` must be non-negative")
             rows.append(
                 {
                     "name": name,
-                    "balance_centi": str(balance),
                     "template_id": (row.get("template_id") or "").strip(),
                 }
             )
@@ -151,8 +142,7 @@ def main() -> None:
         print(f"dry run: {len(rows)} users in {args.csv}")
         for row in rows[:3]:
             print(
-                f"  {row['name']}  balance_centi={row['balance_centi']}  "
-                f"template={row['template_id'] or '-'}"
+                f"  {row['name']}  template={row['template_id'] or '-'}"
             )
         if len(rows) > 3:
             print(f"  ... {len(rows) - 3} more")
@@ -169,7 +159,6 @@ def main() -> None:
                 "users": [
                     {
                         "name": row["name"],
-                        "balance_centi": int(row["balance_centi"]),
                     }
                     for row in batch
                 ]
@@ -198,20 +187,20 @@ def main() -> None:
             response = call(
                 api_url,
                 token,
-                "subscriptions.batch_add_package",
+                "subscriptions.batch_apply_template",
                 {
                     "subscriptions": batch,
                     "template_id": template_id,
                 },
             )
             print(
-                f"issued {response.get('applied', 0)} packages "
+                f"applied template to {response.get('applied', 0)} subscriptions "
                 f"from template {template_id}"
             )
 
     print(
         f"done: created {len(created_ids)} users; "
-        f"issued packages for {sum(len(ids) for ids in by_template.values())} users"
+        f"applied templates for {sum(len(ids) for ids in by_template.values())} users"
     )
 
 

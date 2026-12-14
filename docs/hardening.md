@@ -6,7 +6,7 @@ requiring a manual database edit.
 
 ## CI and local gates
 
-- `.github/workflows/ci.yml` runs format, clippy, workspace tests, focused
+- `.github/workflows/ci.yml` runs format, clippy, all-target tests, focused
   regressions, web typecheck/build, and the privileged kernel harness.
 - `.github/workflows/security.yml` runs RustSec and production npm audits.
 - `.github/workflows/staging-smoke.yml` runs real OpenVPN/AmneziaWG traffic on
@@ -56,7 +56,7 @@ for `policy_matches: true`.
 ```bash
 scripts/deploy-panel.sh \
   --host root@panel.example \
-  --binary target/x86_64-unknown-linux-musl/release/sheed
+  --binary target/x86_64-unknown-linux-musl/release/sheed-panel
 ```
 
 The panel deploy requests `system.backup` through the running panel, backs up
@@ -91,7 +91,6 @@ records firings in the unified journal. Current rules include:
 - authentication failures and rate limiting
 - failed/stuck jobs
 - offline nodes
-- low balance (optional threshold)
 - node policy mismatch
 - node apply errors
 - excessive blackholed routes
@@ -160,7 +159,7 @@ Before a release or after a restore:
 DATABASE_URL=postgres://... scripts/check-db-invariants.sh
 ```
 
-It rejects duplicate route marks/package tokens, orphan assignments and users,
+It rejects duplicate route marks and subscription tokens, orphan assignments and users,
 duplicate listener ports, unassigned listener outbounds, short public tokens,
 and routes without an outbound.
 
@@ -193,7 +192,7 @@ leaves the panel unready, and the deploy script restores the previous binary.
 
   The panel still verifies the client certificate fingerprint and token; the
   ACL is defense in depth, not authentication.
-- Nginx access logs redact `/sub/<package>/<token>` to `/sub/[redacted]`.
+- Nginx access logs redact `/sub/<token>` to `/sub/[redacted]`.
   Access logs are mode `0600` and rotated by `packaging/panel/logrotate`.
 - The panel systemd unit runs as the unprivileged `sheed-panel` account.
 - JSON/action bodies are capped at 2 MiB and concurrent actions are capped by
@@ -209,12 +208,12 @@ leaves the panel unready, and the deploy script restores the previous binary.
   the authenticator has imported the secret.
 - The login limiter is still per process. Multiple panel processes need a shared
   limiter (for example Redis or the database) before horizontal scaling.
-- Package subscription URLs can be rotated with
-  `subscriptions.rotate_package_token`; the old URL stops working immediately.
+- Subscription URLs can be rotated with `subscriptions.rotate_token`; the old
+  URL stops working immediately.
 - Keep the node CA private key offline. The live panel has only the public CA
   certificate; `nodes.enroll` returns `unavailable` because the signing key is
   absent. Issue new node certificates on the offline host with
-  `sheed node-cert --ca-key <offline-key>` and provision the token and
+  `sheed-panel node-cert --ca-key <offline-key>` and provision the token and
   fingerprint with `nodes.provision`. Node tokens and keys are mode `0600`.
   The panel still accepts `SHEED_NODE_CA_KEY` for deployments that choose to
   keep the key on the panel.
@@ -248,11 +247,11 @@ leaves the panel unready, and the deploy script restores the previous binary.
 
 ## Log and token exposure
 
-- Access logs redact `/sub/<package>/<token>` and are mode `0600`.
+- Access logs redact `/sub/<token>` and are mode `0600`.
 - The historical access log was world-readable before redaction. It was
   truncated and no other local copies were found. If that log was shipped to a
-  logging service, object store, or backup, rotate the affected package tokens
-  with `subscriptions.rotate_package_token`; existing subscription URLs then
+  logging service, object store, or backup, rotate the affected subscription
+  tokens with `subscriptions.rotate_token`; existing subscription URLs then
   stop working immediately, so rotation is a deliberate user-visible action.
 
 ## Dependency policy

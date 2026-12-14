@@ -37,7 +37,7 @@ def source_files() -> list[tuple[Path, int]]:
         if path.suffix == ".rs":
             limit = 2500
         elif path.suffix in (".ts", ".tsx") and rel.startswith(
-            "crates/sheed-master/web/src/"
+            "web/src/"
         ):
             limit = 1500
         else:

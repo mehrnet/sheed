@@ -8,7 +8,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-BIN="${SHEED_E2E_BINARY:-$ROOT/target/debug/sheed}"
+BIN="${SHEED_E2E_BINARY:-$ROOT/target/debug/sheed-panel}"
 PORT="${SHEED_E2E_PORT:-55430}"
 ENV_FILE="${SHEED_E2E_ENV_FILE:-/tmp/sheed-e2e.env}"
 PASSWORD="${SHEED_E2E_PASSWORD:-e2e-owner-password}"

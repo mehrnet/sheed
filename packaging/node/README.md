@@ -6,8 +6,7 @@ packages or core binaries.
 ## Contents
 
 ```text
-bin/sheed-node          node agent
-bin/sheed-openvpn-auth  OpenVPN username/password helper
+bin/sheed-node          node agent and OpenVPN auth helper
 bin/openvpn             OpenVPN
 bin/wg, bin/wg-quick    WireGuard tools
 bin/awg, bin/awg-quick  AmneziaWG tools

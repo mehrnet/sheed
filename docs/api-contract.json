@@ -2,6 +2,253 @@
   "actions": [
     {
       "audit_read": false,
+      "category": "access_groups",
+      "confirm": {
+        "body": "Provisioning templates using this group must be moved or deleted first.",
+        "confirm_label": "Delete",
+        "danger": "danger",
+        "title": "Delete this access group?"
+      },
+      "danger": "danger",
+      "description": "Remove an unused access group.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Access group ID",
+          "max": null,
+          "min": null,
+          "name": "access_group_id",
+          "placeholder": null,
+          "required": true,
+          "type": "string"
+        }
+      ],
+      "id": "access_groups.delete",
+      "method": "POST",
+      "path": "/api/v1/actions/access_groups.delete",
+      "permissions": [
+        "subscriptions.write"
+      ],
+      "previewable": false,
+      "result": "JSON object",
+      "safe": false,
+      "title": "Delete access group"
+    },
+    {
+      "audit_read": true,
+      "category": "access_groups",
+      "confirm": null,
+      "danger": "normal",
+      "description": "Read one access group with its allowed inbounds and outbounds.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Access group ID",
+          "max": null,
+          "min": null,
+          "name": "access_group_id",
+          "placeholder": null,
+          "required": true,
+          "type": "string"
+        }
+      ],
+      "id": "access_groups.get",
+      "method": "POST",
+      "path": "/api/v1/actions/access_groups.get",
+      "permissions": [
+        "subscriptions.read"
+      ],
+      "previewable": false,
+      "result": "Access group definition and access sets.",
+      "safe": true,
+      "title": "Access group details"
+    },
+    {
+      "audit_read": false,
+      "category": "access_groups",
+      "confirm": {
+        "body": "The access group name, description, and access sets are replaced.",
+        "confirm_label": "Import",
+        "danger": "warning",
+        "title": "Import this access group?"
+      },
+      "danger": "warning",
+      "description": "Create or fully replace an access group and its access sets.",
+      "fields": [
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Access group ID",
+          "max": null,
+          "min": null,
+          "name": "access_group_id",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Name",
+          "max": null,
+          "min": null,
+          "name": "name",
+          "placeholder": null,
+          "required": true,
+          "type": "string"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Description",
+          "max": null,
+          "min": null,
+          "name": "description",
+          "placeholder": null,
+          "required": false,
+          "type": "text"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "JSON array of inbound IDs.",
+          "label": "Inbounds (JSON)",
+          "max": null,
+          "min": null,
+          "name": "inbound_ids",
+          "placeholder": null,
+          "required": true,
+          "type": "json"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "JSON array of outbound IDs.",
+          "label": "Outbounds (JSON)",
+          "max": null,
+          "min": null,
+          "name": "outbound_ids",
+          "placeholder": null,
+          "required": true,
+          "type": "json"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": true,
+          "description": "",
+          "label": "Enabled",
+          "max": null,
+          "min": null,
+          "name": "enabled",
+          "placeholder": null,
+          "required": false,
+          "type": "boolean"
+        }
+      ],
+      "id": "access_groups.import",
+      "method": "POST",
+      "path": "/api/v1/actions/access_groups.import",
+      "permissions": [
+        "subscriptions.write"
+      ],
+      "previewable": false,
+      "result": "JSON object",
+      "safe": false,
+      "title": "Import access group"
+    },
+    {
+      "audit_read": true,
+      "category": "access_groups",
+      "confirm": null,
+      "danger": "normal",
+      "description": "List reusable access definitions of inbounds and outbounds.",
+      "fields": [],
+      "id": "access_groups.list",
+      "method": "POST",
+      "path": "/api/v1/actions/access_groups.list",
+      "permissions": [
+        "subscriptions.read"
+      ],
+      "previewable": false,
+      "result": "Access group summaries.",
+      "safe": true,
+      "title": "List access groups"
+    },
+    {
+      "audit_read": false,
+      "category": "access_groups",
+      "confirm": null,
+      "danger": "normal",
+      "description": "Replace the inbounds and outbounds allowed by an access group.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Access group ID",
+          "max": null,
+          "min": null,
+          "name": "access_group_id",
+          "placeholder": null,
+          "required": true,
+          "type": "string"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "JSON array of inbound IDs.",
+          "label": "Inbounds (JSON)",
+          "max": null,
+          "min": null,
+          "name": "inbound_ids",
+          "placeholder": null,
+          "required": true,
+          "type": "json"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "JSON array of outbound IDs.",
+          "label": "Outbounds (JSON)",
+          "max": null,
+          "min": null,
+          "name": "outbound_ids",
+          "placeholder": null,
+          "required": true,
+          "type": "json"
+        }
+      ],
+      "id": "access_groups.set_access",
+      "method": "POST",
+      "path": "/api/v1/actions/access_groups.set_access",
+      "permissions": [
+        "subscriptions.write"
+      ],
+      "previewable": false,
+      "result": "Updated access group.",
+      "safe": false,
+      "title": "Set access group access"
+    },
+    {
+      "audit_read": false,
       "category": "account",
       "confirm": {
         "body": "Password-only login will be possible again.",
@@ -301,11 +548,11 @@
           "advanced": false,
           "choices": [
             {
-              "label": "Users — Read users and packages",
+              "label": "Users — Read users and quotas",
               "value": "subscriptions.read"
             },
             {
-              "label": "Users — Manage users and packages",
+              "label": "Users — Manage users and quotas",
               "value": "subscriptions.write"
             },
             {
@@ -387,11 +634,11 @@
           "advanced": false,
           "choices": [
             {
-              "label": "Users — Read users and packages",
+              "label": "Users — Read users and quotas",
               "value": "subscriptions.read"
             },
             {
-              "label": "Users — Manage users and packages",
+              "label": "Users — Manage users and quotas",
               "value": "subscriptions.write"
             }
           ],
@@ -588,11 +835,11 @@
           "advanced": false,
           "choices": [
             {
-              "label": "Users — Read users and packages",
+              "label": "Users — Read users and quotas",
               "value": "subscriptions.read"
             },
             {
-              "label": "Users — Manage users and packages",
+              "label": "Users — Manage users and quotas",
               "value": "subscriptions.write"
             },
             {
@@ -674,11 +921,11 @@
           "advanced": false,
           "choices": [
             {
-              "label": "Users — Read users and packages",
+              "label": "Users — Read users and quotas",
               "value": "subscriptions.read"
             },
             {
-              "label": "Users — Manage users and packages",
+              "label": "Users — Manage users and quotas",
               "value": "subscriptions.write"
             }
           ],
@@ -3443,11 +3690,11 @@
           "advanced": false,
           "choices": [
             {
-              "label": "Users — Read users and packages",
+              "label": "Users — Read users and quotas",
               "value": "subscriptions.read"
             },
             {
-              "label": "Users — Manage users and packages",
+              "label": "Users — Manage users and quotas",
               "value": "subscriptions.write"
             },
             {
@@ -3529,11 +3776,11 @@
           "advanced": false,
           "choices": [
             {
-              "label": "Users — Read users and packages",
+              "label": "Users — Read users and quotas",
               "value": "subscriptions.read"
             },
             {
-              "label": "Users — Manage users and packages",
+              "label": "Users — Manage users and quotas",
               "value": "subscriptions.write"
             }
           ],
@@ -3691,11 +3938,11 @@
           "advanced": false,
           "choices": [
             {
-              "label": "Users — Read users and packages",
+              "label": "Users — Read users and quotas",
               "value": "subscriptions.read"
             },
             {
-              "label": "Users — Manage users and packages",
+              "label": "Users — Manage users and quotas",
               "value": "subscriptions.write"
             },
             {
@@ -3777,11 +4024,11 @@
           "advanced": false,
           "choices": [
             {
-              "label": "Users — Read users and packages",
+              "label": "Users — Read users and quotas",
               "value": "subscriptions.read"
             },
             {
-              "label": "Users — Manage users and packages",
+              "label": "Users — Manage users and quotas",
               "value": "subscriptions.write"
             }
           ],
@@ -3820,6 +4067,234 @@
       "result": "The updated panel admin.",
       "safe": false,
       "title": "Update panel admin"
+    },
+    {
+      "audit_read": false,
+      "category": "provisioning_templates",
+      "confirm": {
+        "body": "New subscriptions can no longer be provisioned from this template.",
+        "confirm_label": "Delete",
+        "danger": "danger",
+        "title": "Delete this provisioning template?"
+      },
+      "danger": "danger",
+      "description": "Remove a provisioning template. Existing subscriptions keep their Access Group.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Template ID",
+          "max": null,
+          "min": null,
+          "name": "template_id",
+          "placeholder": null,
+          "required": true,
+          "type": "string"
+        }
+      ],
+      "id": "provisioning_templates.delete",
+      "method": "POST",
+      "path": "/api/v1/actions/provisioning_templates.delete",
+      "permissions": [
+        "subscriptions.write"
+      ],
+      "previewable": false,
+      "result": "JSON object",
+      "safe": false,
+      "title": "Delete provisioning template"
+    },
+    {
+      "audit_read": true,
+      "category": "provisioning_templates",
+      "confirm": null,
+      "danger": "normal",
+      "description": "Read one provisioning template.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Template ID",
+          "max": null,
+          "min": null,
+          "name": "template_id",
+          "placeholder": null,
+          "required": true,
+          "type": "string"
+        }
+      ],
+      "id": "provisioning_templates.get",
+      "method": "POST",
+      "path": "/api/v1/actions/provisioning_templates.get",
+      "permissions": [
+        "subscriptions.read"
+      ],
+      "previewable": false,
+      "result": "Provisioning template definition.",
+      "safe": true,
+      "title": "Provisioning template details"
+    },
+    {
+      "audit_read": false,
+      "category": "provisioning_templates",
+      "confirm": {
+        "body": "The template name, description, access group, and quota defaults are replaced.",
+        "confirm_label": "Import",
+        "danger": "warning",
+        "title": "Import this provisioning template?"
+      },
+      "danger": "warning",
+      "description": "Create or fully replace a provisioning template.",
+      "fields": [
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Template ID",
+          "max": null,
+          "min": null,
+          "name": "template_id",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Access group ID",
+          "max": null,
+          "min": null,
+          "name": "access_group_id",
+          "placeholder": null,
+          "required": true,
+          "type": "string"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Name",
+          "max": null,
+          "min": null,
+          "name": "name",
+          "placeholder": null,
+          "required": true,
+          "type": "string"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Description",
+          "max": null,
+          "min": null,
+          "name": "description",
+          "placeholder": null,
+          "required": false,
+          "type": "text"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": 0,
+          "description": "Data allowance in GiB; 0 means access-only.",
+          "label": "Quota (GiB)",
+          "max": null,
+          "min": null,
+          "name": "quota_gb",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": 0,
+          "description": "Default validity in hours; 0 means no default.",
+          "label": "Validity (hours)",
+          "max": null,
+          "min": null,
+          "name": "duration_h",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": 0,
+          "description": "Concurrent devices; 0 means unlimited.",
+          "label": "Device limit",
+          "max": null,
+          "min": null,
+          "name": "device_limit",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": false,
+          "description": "Allow the holder to burn the allowance early.",
+          "label": "Burnable",
+          "max": null,
+          "min": null,
+          "name": "burnable",
+          "placeholder": null,
+          "required": false,
+          "type": "boolean"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": true,
+          "description": "",
+          "label": "Enabled",
+          "max": null,
+          "min": null,
+          "name": "enabled",
+          "placeholder": null,
+          "required": false,
+          "type": "boolean"
+        }
+      ],
+      "id": "provisioning_templates.import",
+      "method": "POST",
+      "path": "/api/v1/actions/provisioning_templates.import",
+      "permissions": [
+        "subscriptions.write"
+      ],
+      "previewable": false,
+      "result": "JSON object",
+      "safe": false,
+      "title": "Import provisioning template"
+    },
+    {
+      "audit_read": true,
+      "category": "provisioning_templates",
+      "confirm": null,
+      "danger": "normal",
+      "description": "List creation presets: an access group plus default quota terms.",
+      "fields": [],
+      "id": "provisioning_templates.list",
+      "method": "POST",
+      "path": "/api/v1/actions/provisioning_templates.list",
+      "permissions": [
+        "subscriptions.read"
+      ],
+      "previewable": false,
+      "result": "Provisioning template summaries.",
+      "safe": true,
+      "title": "List provisioning templates"
     },
     {
       "audit_read": false,
@@ -4303,7 +4778,7 @@
       "category": "subscriptions",
       "confirm": null,
       "danger": "normal",
-      "description": "Read a user's fwmark, packages, quotas, allowed inbounds/outbounds, and routes.",
+      "description": "Read a user's fwmark, access group, quotas, allowed inbounds/outbounds, and routes.",
       "fields": [
         {
           "advanced": false,
@@ -4326,7 +4801,7 @@
         "subscriptions.read"
       ],
       "previewable": false,
-      "result": "Packages, quotas, and route plan.",
+      "result": "Access group, quotas, and route plan.",
       "safe": true,
       "title": "User access and route"
     },
@@ -4335,7 +4810,7 @@
       "category": "subscriptions",
       "confirm": null,
       "danger": "normal",
-      "description": "Activate an all-day or windowed prepaid quota under a package.",
+      "description": "Activate an all-day or windowed prepaid quota on this subscription.",
       "fields": [
         {
           "advanced": false,
@@ -4349,19 +4824,6 @@
           "placeholder": null,
           "required": true,
           "type": "integer"
-        },
-        {
-          "advanced": false,
-          "choices": [],
-          "default": null,
-          "description": "Package that owns this quota. Omit for an account-level top-up.",
-          "label": "Package ID (optional)",
-          "max": null,
-          "min": null,
-          "name": "package_id",
-          "placeholder": null,
-          "required": false,
-          "type": "string"
         },
         {
           "advanced": false,
@@ -4432,7 +4894,7 @@
           "advanced": true,
           "choices": [],
           "default": null,
-          "description": "Optional: {\"tz_offset_15m\":14,\"days\":127,\"start_slot\":8,\"end_slot\":28}. Omit for an all-day package.",
+          "description": "Optional: {\"tz_offset_15m\":14,\"days\":127,\"start_slot\":8,\"end_slot\":28}. Omit for an all-day quota.",
           "label": "Daily window (JSON)",
           "max": null,
           "min": null,
@@ -4456,124 +4918,14 @@
     {
       "audit_read": false,
       "category": "subscriptions",
-      "confirm": null,
-      "danger": "normal",
-      "description": "Activate a per-GiB pass that drains the shared user balance.",
-      "fields": [
-        {
-          "advanced": false,
-          "choices": [],
-          "default": null,
-          "description": "",
-          "label": "User ID",
-          "max": null,
-          "min": 0,
-          "name": "subscription_id",
-          "placeholder": null,
-          "required": true,
-          "type": "integer"
-        },
-        {
-          "advanced": false,
-          "choices": [],
-          "default": null,
-          "description": "",
-          "label": "Rate (centi/GiB)",
-          "max": 4294967295,
-          "min": 1,
-          "name": "centi_per_gb",
-          "placeholder": null,
-          "required": true,
-          "type": "integer"
-        },
-        {
-          "advanced": false,
-          "choices": [],
-          "default": 720,
-          "description": "",
-          "label": "Validity (hours)",
-          "max": 8760,
-          "min": 1,
-          "name": "duration_h",
-          "placeholder": null,
-          "required": false,
-          "type": "integer"
-        },
-        {
-          "advanced": false,
-          "choices": [],
-          "default": 10,
-          "description": "",
-          "label": "Priority (0 highest)",
-          "max": 255,
-          "min": 0,
-          "name": "priority",
-          "placeholder": null,
-          "required": false,
-          "type": "integer"
-        },
-        {
-          "advanced": false,
-          "choices": [],
-          "default": 0,
-          "description": "",
-          "label": "Device limit (0 unlimited)",
-          "max": 255,
-          "min": 0,
-          "name": "device_limit",
-          "placeholder": null,
-          "required": false,
-          "type": "integer"
-        },
-        {
-          "advanced": false,
-          "choices": [],
-          "default": false,
-          "description": "",
-          "label": "User may burn",
-          "max": null,
-          "min": null,
-          "name": "burnable",
-          "placeholder": null,
-          "required": false,
-          "type": "boolean"
-        },
-        {
-          "advanced": true,
-          "choices": [],
-          "default": null,
-          "description": "Optional: {\"tz_offset_15m\":14,\"days\":127,\"start_slot\":8,\"end_slot\":28}. Omit for an all-day package.",
-          "label": "Daily window (JSON)",
-          "max": null,
-          "min": null,
-          "name": "schedule",
-          "placeholder": null,
-          "required": false,
-          "type": "json"
-        }
-      ],
-      "id": "subscriptions.activate_roaming",
-      "method": "POST",
-      "path": "/api/v1/actions/subscriptions.activate_roaming",
-      "permissions": [
-        "subscriptions.write"
-      ],
-      "previewable": true,
-      "result": "JSON object",
-      "safe": false,
-      "title": "Activate roaming pass"
-    },
-    {
-      "audit_read": false,
-      "category": "subscriptions",
       "confirm": {
-        "body": "The package gets its own quota and public subscription URL.",
-        "confirm_label": "Add",
+        "body": "The user receives the template's Access Group and default quota.",
+        "confirm_label": "Apply",
         "danger": "warning",
-        "title": "Add this package?"
+        "title": "Apply this provisioning template?"
       },
       "danger": "normal",
-      "description": "Issue a user template to this user with its own quota, subscription URL, and automatic assignment to the nodes that serve its inbounds.",
+      "description": "Apply a provisioning template's Access Group and default quota to this user. A user may have only one Access Group, so a different template is rejected.",
       "fields": [
         {
           "advanced": false,
@@ -4592,7 +4944,7 @@
           "advanced": false,
           "choices": [],
           "default": null,
-          "description": "User template to issue to this package.",
+          "description": "Provisioning template to apply.",
           "label": "Template ID",
           "max": null,
           "min": null,
@@ -4602,16 +4954,16 @@
           "type": "string"
         }
       ],
-      "id": "subscriptions.add_package",
+      "id": "subscriptions.apply_template",
       "method": "POST",
-      "path": "/api/v1/actions/subscriptions.add_package",
+      "path": "/api/v1/actions/subscriptions.apply_template",
       "permissions": [
         "subscriptions.write"
       ],
       "previewable": false,
-      "result": "Package and its subscription URL.",
+      "result": "Updated access and subscription URL.",
       "safe": false,
-      "title": "Add package"
+      "title": "Apply provisioning template"
     },
     {
       "audit_read": false,
@@ -4752,7 +5104,7 @@
           "advanced": true,
           "choices": [],
           "default": null,
-          "description": "Optional: {\"tz_offset_15m\":14,\"days\":127,\"start_slot\":8,\"end_slot\":28}. Omit for an all-day package.",
+          "description": "Optional: {\"tz_offset_15m\":14,\"days\":127,\"start_slot\":8,\"end_slot\":28}. Omit for an all-day quota.",
           "label": "Daily window (JSON)",
           "max": null,
           "min": null,
@@ -4777,13 +5129,13 @@
       "audit_read": false,
       "category": "subscriptions",
       "confirm": {
-        "body": "This adds a new balance-funded quota to every selected user.",
-        "confirm_label": "Confirm",
+        "body": "Every selected user receives the template's Access Group and quota in one transaction.",
+        "confirm_label": "Apply template",
         "danger": "warning",
-        "title": "Activate a roaming pass on the selected users?"
+        "title": "Apply this template to the selected users?"
       },
       "danger": "warning",
-      "description": "Add the same roaming quota to every selected user.",
+      "description": "Apply one provisioning template to selected users atomically, including Access Group, default quota, routes, generated credentials, and automatic assignment to the nodes that serve its inbounds.",
       "fields": [
         {
           "advanced": true,
@@ -4802,123 +5154,8 @@
           "advanced": false,
           "choices": [],
           "default": null,
-          "description": "",
-          "label": "Rate (centi/GiB)",
-          "max": 4294967295,
-          "min": 1,
-          "name": "centi_per_gb",
-          "placeholder": null,
-          "required": true,
-          "type": "integer"
-        },
-        {
-          "advanced": false,
-          "choices": [],
-          "default": 720,
-          "description": "",
-          "label": "Validity (hours)",
-          "max": 8760,
-          "min": 1,
-          "name": "duration_h",
-          "placeholder": null,
-          "required": false,
-          "type": "integer"
-        },
-        {
-          "advanced": false,
-          "choices": [],
-          "default": 10,
-          "description": "",
-          "label": "Priority (0 highest)",
-          "max": 255,
-          "min": 0,
-          "name": "priority",
-          "placeholder": null,
-          "required": false,
-          "type": "integer"
-        },
-        {
-          "advanced": false,
-          "choices": [],
-          "default": 0,
-          "description": "",
-          "label": "Device limit (0 unlimited)",
-          "max": 255,
-          "min": 0,
-          "name": "device_limit",
-          "placeholder": null,
-          "required": false,
-          "type": "integer"
-        },
-        {
-          "advanced": false,
-          "choices": [],
-          "default": false,
-          "description": "",
-          "label": "User may burn",
-          "max": null,
-          "min": null,
-          "name": "burnable",
-          "placeholder": null,
-          "required": false,
-          "type": "boolean"
-        },
-        {
-          "advanced": true,
-          "choices": [],
-          "default": null,
-          "description": "Optional: {\"tz_offset_15m\":14,\"days\":127,\"start_slot\":8,\"end_slot\":28}. Omit for an all-day package.",
-          "label": "Daily window (JSON)",
-          "max": null,
-          "min": null,
-          "name": "schedule",
-          "placeholder": null,
-          "required": false,
-          "type": "json"
-        }
-      ],
-      "id": "subscriptions.batch_activate_roaming",
-      "method": "POST",
-      "path": "/api/v1/actions/subscriptions.batch_activate_roaming",
-      "permissions": [
-        "subscriptions.write"
-      ],
-      "previewable": false,
-      "result": "JSON object",
-      "safe": false,
-      "title": "Activate roaming pass on selected"
-    },
-    {
-      "audit_read": false,
-      "category": "subscriptions",
-      "confirm": {
-        "body": "Every selected user receives the template's access and quota in one transaction.",
-        "confirm_label": "Add package",
-        "danger": "warning",
-        "title": "Add this package to the selected users?"
-      },
-      "danger": "warning",
-      "description": "Issue the same user template to selected users atomically, including quota, package access, routes, generated credentials, and automatic assignment to the nodes that serve its inbounds.",
-      "fields": [
-        {
-          "advanced": true,
-          "choices": [],
-          "default": null,
-          "description": "JSON array of user ids (1–1000).",
-          "label": "Users",
-          "max": null,
-          "min": null,
-          "name": "subscriptions",
-          "placeholder": null,
-          "required": true,
-          "type": "json"
-        },
-        {
-          "advanced": false,
-          "choices": [],
-          "default": null,
-          "description": "Template issued to every selected user.",
-          "label": "User template",
+          "description": "Template applied to every selected user.",
+          "label": "Provisioning template",
           "max": null,
           "min": null,
           "name": "template_id",
@@ -4927,16 +5164,16 @@
           "type": "string"
         }
       ],
-      "id": "subscriptions.batch_add_package",
+      "id": "subscriptions.batch_apply_template",
       "method": "POST",
-      "path": "/api/v1/actions/subscriptions.batch_add_package",
+      "path": "/api/v1/actions/subscriptions.batch_apply_template",
       "permissions": [
         "subscriptions.write"
       ],
       "previewable": false,
-      "result": "Issued packages and subscription URLs.",
+      "result": "Updated subscriptions and URLs.",
       "safe": false,
-      "title": "Batch add package"
+      "title": "Batch apply template"
     },
     {
       "audit_read": false,
@@ -4998,13 +5235,13 @@
         "title": "Create these users?"
       },
       "danger": "warning",
-      "description": "Create up to 1000 users atomically from a JSON array. Each item accepts `name` and `balance_centi`.",
+      "description": "Create up to 1000 users atomically from a JSON array. Each item accepts `name`.",
       "fields": [
         {
           "advanced": false,
           "choices": [],
           "default": null,
-          "description": "JSON array, for example [{\"name\":\"alice\",\"balance_centi\":0},{\"name\":\"bob\"}]. Maximum 1000 users per request.",
+          "description": "JSON array, for example [{\"name\":\"alice\"},{\"name\":\"bob\"}]. Maximum 1000 users per request.",
           "label": "Users (JSON)",
           "max": null,
           "min": null,
@@ -5029,139 +5266,13 @@
       "audit_read": false,
       "category": "subscriptions",
       "confirm": {
-        "body": "Every selected balance changes immediately and atomically.",
-        "confirm_label": "Credit all",
-        "danger": "warning",
-        "title": "Credit the selected users?"
-      },
-      "danger": "warning",
-      "description": "Add centi-units to every selected user in one transaction.",
-      "fields": [
-        {
-          "advanced": true,
-          "choices": [],
-          "default": null,
-          "description": "JSON array of user ids (1–1000).",
-          "label": "Users",
-          "max": null,
-          "min": null,
-          "name": "subscriptions",
-          "placeholder": null,
-          "required": true,
-          "type": "json"
-        },
-        {
-          "advanced": false,
-          "choices": [],
-          "default": null,
-          "description": "",
-          "label": "Amount (centi)",
-          "max": null,
-          "min": 1,
-          "name": "centi",
-          "placeholder": null,
-          "required": true,
-          "type": "integer"
-        },
-        {
-          "advanced": false,
-          "choices": [],
-          "default": null,
-          "description": "",
-          "label": "Note",
-          "max": null,
-          "min": null,
-          "name": "note",
-          "placeholder": null,
-          "required": false,
-          "type": "string"
-        }
-      ],
-      "id": "subscriptions.batch_credit",
-      "method": "POST",
-      "path": "/api/v1/actions/subscriptions.batch_credit",
-      "permissions": [
-        "subscriptions.write"
-      ],
-      "previewable": false,
-      "result": "JSON object",
-      "safe": false,
-      "title": "Credit selected users"
-    },
-    {
-      "audit_read": false,
-      "category": "subscriptions",
-      "confirm": {
-        "body": "The whole batch is rejected if any balance would go below zero.",
-        "confirm_label": "Debit all",
-        "danger": "warning",
-        "title": "Debit the selected users?"
-      },
-      "danger": "warning",
-      "description": "Remove centi-units from every selected user in one transaction.",
-      "fields": [
-        {
-          "advanced": true,
-          "choices": [],
-          "default": null,
-          "description": "JSON array of user ids (1–1000).",
-          "label": "Users",
-          "max": null,
-          "min": null,
-          "name": "subscriptions",
-          "placeholder": null,
-          "required": true,
-          "type": "json"
-        },
-        {
-          "advanced": false,
-          "choices": [],
-          "default": null,
-          "description": "",
-          "label": "Amount (centi)",
-          "max": null,
-          "min": 1,
-          "name": "centi",
-          "placeholder": null,
-          "required": true,
-          "type": "integer"
-        },
-        {
-          "advanced": false,
-          "choices": [],
-          "default": null,
-          "description": "",
-          "label": "Note",
-          "max": null,
-          "min": null,
-          "name": "note",
-          "placeholder": null,
-          "required": false,
-          "type": "string"
-        }
-      ],
-      "id": "subscriptions.batch_debit",
-      "method": "POST",
-      "path": "/api/v1/actions/subscriptions.batch_debit",
-      "permissions": [
-        "subscriptions.write"
-      ],
-      "previewable": false,
-      "result": "JSON object",
-      "safe": false,
-      "title": "Debit selected users"
-    },
-    {
-      "audit_read": false,
-      "category": "subscriptions",
-      "confirm": {
-        "body": "Packages, assignments, inbound credentials, routes, and page overrides are removed permanently. This cannot be undone.",
+        "body": "Assignments, inbound credentials, routes, and page overrides are removed permanently. This cannot be undone.",
         "confirm_label": "Delete users",
         "danger": "danger",
         "title": "Delete these users?"
       },
       "danger": "danger",
-      "description": "Permanently delete selected users and every package, assignment, credential, route, notification, and page override that depends on them.",
+      "description": "Permanently delete selected users and every assignment, credential, route, notification, and page override that depends on them.",
       "fields": [
         {
           "advanced": true,
@@ -5187,56 +5298,6 @@
       "result": "Deleted user ids.",
       "safe": false,
       "title": "Batch delete users"
-    },
-    {
-      "audit_read": false,
-      "category": "subscriptions",
-      "confirm": {
-        "body": "Matching packages are revoked and credentials no other package needs are removed.",
-        "confirm_label": "Revoke package",
-        "danger": "warning",
-        "title": "Revoke this package from the selected users?"
-      },
-      "danger": "warning",
-      "description": "Revoke the package issued from one user template for selected users atomically and remove credentials no other package needs.",
-      "fields": [
-        {
-          "advanced": true,
-          "choices": [],
-          "default": null,
-          "description": "JSON array of user ids (1–1000).",
-          "label": "Users",
-          "max": null,
-          "min": null,
-          "name": "subscriptions",
-          "placeholder": null,
-          "required": true,
-          "type": "json"
-        },
-        {
-          "advanced": false,
-          "choices": [],
-          "default": null,
-          "description": "Package issued from this template is revoked on every selected user.",
-          "label": "User template",
-          "max": null,
-          "min": null,
-          "name": "template_id",
-          "placeholder": null,
-          "required": true,
-          "type": "string"
-        }
-      ],
-      "id": "subscriptions.batch_revoke_package",
-      "method": "POST",
-      "path": "/api/v1/actions/subscriptions.batch_revoke_package",
-      "permissions": [
-        "subscriptions.write"
-      ],
-      "previewable": false,
-      "result": "Revoked packages.",
-      "safe": false,
-      "title": "Batch revoke package"
     },
     {
       "audit_read": false,
@@ -5470,7 +5531,7 @@
       "category": "subscriptions",
       "confirm": null,
       "danger": "normal",
-      "description": "Create a user with optional name, balance, and starter package.",
+      "description": "Create a user with an optional name, starter quota, or provisioning template.",
       "fields": [
         {
           "advanced": false,
@@ -5489,27 +5550,14 @@
           "advanced": false,
           "choices": [],
           "default": null,
-          "description": "Optional user template to issue as a package. The template defines access and default quota terms.",
-          "label": "User template",
+          "description": "Optional provisioning template. It sets the user's Access Group and default quota terms.",
+          "label": "Provisioning template",
           "max": null,
           "min": null,
           "name": "template_id",
           "placeholder": null,
           "required": false,
           "type": "string"
-        },
-        {
-          "advanced": false,
-          "choices": [],
-          "default": 0,
-          "description": "Enter centi units: 100 centi = 1.00 credit.",
-          "label": "Starting balance",
-          "max": null,
-          "min": 0,
-          "name": "balance_centi",
-          "placeholder": null,
-          "required": false,
-          "type": "integer"
         },
         {
           "advanced": false,
@@ -5571,7 +5619,7 @@
         "subscriptions.write"
       ],
       "previewable": false,
-      "result": "The created user id, balance, and optional package.",
+      "result": "The created user id, access group, and optional quota.",
       "safe": false,
       "title": "Create user"
     },
@@ -5580,7 +5628,7 @@
       "category": "subscriptions",
       "confirm": null,
       "danger": "normal",
-      "description": "Create a user with no packages and zero balance.",
+      "description": "Create a user with no access group or quotas.",
       "fields": [
         {
           "advanced": false,
@@ -5632,122 +5680,6 @@
       "result": "The created user id.",
       "safe": false,
       "title": "Create empty user"
-    },
-    {
-      "audit_read": false,
-      "category": "subscriptions",
-      "confirm": null,
-      "danger": "warning",
-      "description": "Add centi-units to the user balance.",
-      "fields": [
-        {
-          "advanced": false,
-          "choices": [],
-          "default": null,
-          "description": "",
-          "label": "User ID",
-          "max": null,
-          "min": 0,
-          "name": "subscription_id",
-          "placeholder": null,
-          "required": true,
-          "type": "integer"
-        },
-        {
-          "advanced": false,
-          "choices": [],
-          "default": null,
-          "description": "",
-          "label": "Amount (centi)",
-          "max": null,
-          "min": 1,
-          "name": "centi",
-          "placeholder": null,
-          "required": true,
-          "type": "integer"
-        },
-        {
-          "advanced": false,
-          "choices": [],
-          "default": null,
-          "description": "",
-          "label": "Note",
-          "max": null,
-          "min": null,
-          "name": "note",
-          "placeholder": null,
-          "required": false,
-          "type": "string"
-        }
-      ],
-      "id": "subscriptions.credit",
-      "method": "POST",
-      "path": "/api/v1/actions/subscriptions.credit",
-      "permissions": [
-        "subscriptions.write"
-      ],
-      "previewable": true,
-      "result": "JSON object",
-      "safe": false,
-      "title": "Credit balance"
-    },
-    {
-      "audit_read": false,
-      "category": "subscriptions",
-      "confirm": null,
-      "danger": "warning",
-      "description": "Remove centi-units from the user balance.",
-      "fields": [
-        {
-          "advanced": false,
-          "choices": [],
-          "default": null,
-          "description": "",
-          "label": "User ID",
-          "max": null,
-          "min": 0,
-          "name": "subscription_id",
-          "placeholder": null,
-          "required": true,
-          "type": "integer"
-        },
-        {
-          "advanced": false,
-          "choices": [],
-          "default": null,
-          "description": "",
-          "label": "Amount (centi)",
-          "max": null,
-          "min": 1,
-          "name": "centi",
-          "placeholder": null,
-          "required": true,
-          "type": "integer"
-        },
-        {
-          "advanced": false,
-          "choices": [],
-          "default": null,
-          "description": "",
-          "label": "Note",
-          "max": null,
-          "min": null,
-          "name": "note",
-          "placeholder": null,
-          "required": false,
-          "type": "string"
-        }
-      ],
-      "id": "subscriptions.debit",
-      "method": "POST",
-      "path": "/api/v1/actions/subscriptions.debit",
-      "permissions": [
-        "subscriptions.write"
-      ],
-      "previewable": true,
-      "result": "JSON object",
-      "safe": false,
-      "title": "Debit balance"
     },
     {
       "audit_read": true,
@@ -5875,82 +5807,50 @@
       "audit_read": false,
       "category": "subscriptions",
       "confirm": {
-        "body": "The package's access is removed and its subscription URL stops working.",
-        "confirm_label": "Revoke",
-        "danger": "danger",
-        "title": "Revoke this package?"
+        "body": "The old URL stops working immediately. Clients must import the new URL.",
+        "confirm_label": "Rotate",
+        "danger": "warning",
+        "title": "Rotate this subscription URL?"
       },
-      "danger": "danger",
-      "description": "Revoke one package and invalidate its subscription URL.",
+      "danger": "normal",
+      "description": "Generate a new bearer token for this user's public subscription URL.",
       "fields": [
         {
           "advanced": false,
           "choices": [],
           "default": null,
           "description": "",
-          "label": "Package ID",
+          "label": "User ID",
           "max": null,
-          "min": null,
-          "name": "package_id",
+          "min": 0,
+          "name": "subscription_id",
           "placeholder": null,
           "required": true,
-          "type": "string"
+          "type": "integer"
         }
       ],
-      "id": "subscriptions.revoke_package",
+      "id": "subscriptions.rotate_token",
       "method": "POST",
-      "path": "/api/v1/actions/subscriptions.revoke_package",
+      "path": "/api/v1/actions/subscriptions.rotate_token",
       "permissions": [
         "subscriptions.write"
       ],
       "previewable": false,
-      "result": "JSON object",
+      "result": "The subscription's new public URL.",
       "safe": false,
-      "title": "Revoke package"
+      "title": "Rotate subscription URL"
     },
     {
       "audit_read": false,
       "category": "subscriptions",
       "confirm": {
-        "body": "The old URL stops working immediately. Clients must import the new URL.",
-        "confirm_label": "Rotate",
+        "body": "Access, provisioned credentials, and routes are reconciled to the chosen group.",
+        "confirm_label": "Set access group",
         "danger": "warning",
-        "title": "Rotate this package URL?"
+        "title": "Set this access group?"
       },
       "danger": "normal",
-      "description": "Generate a new bearer token for one package's public subscription URL.",
-      "fields": [
-        {
-          "advanced": false,
-          "choices": [],
-          "default": null,
-          "description": "",
-          "label": "Package ID",
-          "max": null,
-          "min": null,
-          "name": "package_id",
-          "placeholder": null,
-          "required": true,
-          "type": "string"
-        }
-      ],
-      "id": "subscriptions.rotate_package_token",
-      "method": "POST",
-      "path": "/api/v1/actions/subscriptions.rotate_package_token",
-      "permissions": [
-        "subscriptions.write"
-      ],
-      "previewable": false,
-      "result": "Package and its new subscription URL.",
-      "safe": false,
-      "title": "Rotate package URL"
-    },
-    {
-      "audit_read": false,
-      "category": "subscriptions",
-      "confirm": null,
-      "danger": "normal",
-      "description": "Replace explicit inbound and outbound access for this user.",
+      "description": "Assign or replace the single Access Group that governs this user's access and node assignments.",
       "fields": [
         {
           "advanced": false,
@@ -5969,39 +5869,26 @@
           "advanced": false,
           "choices": [],
           "default": null,
-          "description": "JSON array of inbound IDs.",
-          "label": "Inbounds (JSON)",
+          "description": "",
+          "label": "Access group ID",
           "max": null,
           "min": null,
-          "name": "inbound_ids",
+          "name": "access_group_id",
           "placeholder": null,
           "required": true,
-          "type": "json"
-        },
-        {
-          "advanced": false,
-          "choices": [],
-          "default": null,
-          "description": "JSON array of outbound IDs.",
-          "label": "Outbounds (JSON)",
-          "max": null,
-          "min": null,
-          "name": "outbound_ids",
-          "placeholder": null,
-          "required": true,
-          "type": "json"
+          "type": "string"
         }
       ],
-      "id": "subscriptions.set_access",
+      "id": "subscriptions.set_access_group",
       "method": "POST",
-      "path": "/api/v1/actions/subscriptions.set_access",
+      "path": "/api/v1/actions/subscriptions.set_access_group",
       "permissions": [
         "subscriptions.write"
       ],
       "previewable": false,
       "result": "Updated access and quotas.",
       "safe": false,
-      "title": "Set direct access"
+      "title": "Set access group"
     },
     {
       "audit_read": false,
@@ -6053,7 +5940,7 @@
       "category": "subscriptions",
       "confirm": null,
       "danger": "normal",
-      "description": "Update the concurrent device count used by package limits.",
+      "description": "Update the concurrent device count used by quota limits.",
       "fields": [
         {
           "advanced": false,
@@ -6325,314 +6212,146 @@
     },
     {
       "audit_read": false,
-      "category": "user_templates",
+      "category": "vouchers",
       "confirm": {
-        "body": "New packages will no longer be issued from this template.",
+        "body": "New vouchers for this product will be rejected until it is mapped again.",
         "confirm_label": "Delete",
         "danger": "danger",
-        "title": "Delete this user template?"
+        "title": "Delete this voucher product mapping?"
       },
       "danger": "danger",
-      "description": "Remove a user template. Issued packages keep their materialized access.",
+      "description": "Remove a voucher (provider, product) mapping.",
       "fields": [
         {
           "advanced": false,
           "choices": [],
           "default": null,
           "description": "",
-          "label": "Template ID",
-          "max": null,
-          "min": null,
-          "name": "template_id",
+          "label": "Provider ID",
+          "max": 65535,
+          "min": 0,
+          "name": "provider_id",
           "placeholder": null,
           "required": true,
-          "type": "string"
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Product ID",
+          "max": 65535,
+          "min": 0,
+          "name": "product_id",
+          "placeholder": null,
+          "required": true,
+          "type": "integer"
         }
       ],
-      "id": "user_templates.delete",
+      "id": "vouchers.products.delete",
       "method": "POST",
-      "path": "/api/v1/actions/user_templates.delete",
+      "path": "/api/v1/actions/vouchers.products.delete",
       "permissions": [
-        "subscriptions.write"
+        "vouchers.write"
       ],
       "previewable": false,
       "result": "JSON object",
       "safe": false,
-      "title": "Delete user template"
+      "title": "Delete voucher product"
     },
     {
       "audit_read": true,
-      "category": "user_templates",
+      "category": "vouchers",
       "confirm": null,
       "danger": "normal",
-      "description": "Read one user template with its allowed inbounds and outbounds.",
-      "fields": [
-        {
-          "advanced": false,
-          "choices": [],
-          "default": null,
-          "description": "",
-          "label": "Template ID",
-          "max": null,
-          "min": null,
-          "name": "template_id",
-          "placeholder": null,
-          "required": true,
-          "type": "string"
-        }
-      ],
-      "id": "user_templates.get",
-      "method": "POST",
-      "path": "/api/v1/actions/user_templates.get",
-      "permissions": [
-        "subscriptions.read"
-      ],
-      "previewable": false,
-      "result": "User template definition and access sets.",
-      "safe": true,
-      "title": "User template details"
-    },
-    {
-      "audit_read": false,
-      "category": "user_templates",
-      "confirm": {
-        "body": "The template name, description, and access bundles are replaced.",
-        "confirm_label": "Import",
-        "danger": "warning",
-        "title": "Import this user template?"
-      },
-      "danger": "warning",
-      "description": "Create or fully replace a user template and its access bundles.",
-      "fields": [
-        {
-          "advanced": true,
-          "choices": [],
-          "default": null,
-          "description": "",
-          "label": "Template ID",
-          "max": null,
-          "min": null,
-          "name": "template_id",
-          "placeholder": null,
-          "required": false,
-          "type": "string"
-        },
-        {
-          "advanced": false,
-          "choices": [],
-          "default": null,
-          "description": "",
-          "label": "Name",
-          "max": null,
-          "min": null,
-          "name": "name",
-          "placeholder": null,
-          "required": true,
-          "type": "string"
-        },
-        {
-          "advanced": false,
-          "choices": [],
-          "default": null,
-          "description": "",
-          "label": "Description",
-          "max": null,
-          "min": null,
-          "name": "description",
-          "placeholder": null,
-          "required": false,
-          "type": "text"
-        },
-        {
-          "advanced": false,
-          "choices": [],
-          "default": 0,
-          "description": "Data allowance in GiB; 0 means access-only.",
-          "label": "Quota (GiB)",
-          "max": null,
-          "min": null,
-          "name": "quota_gb",
-          "placeholder": null,
-          "required": false,
-          "type": "integer"
-        },
-        {
-          "advanced": false,
-          "choices": [],
-          "default": 0,
-          "description": "Default validity in hours; 0 means no default.",
-          "label": "Validity (hours)",
-          "max": null,
-          "min": null,
-          "name": "duration_h",
-          "placeholder": null,
-          "required": false,
-          "type": "integer"
-        },
-        {
-          "advanced": false,
-          "choices": [],
-          "default": 0,
-          "description": "Concurrent devices; 0 means unlimited.",
-          "label": "Device limit",
-          "max": null,
-          "min": null,
-          "name": "device_limit",
-          "placeholder": null,
-          "required": false,
-          "type": "integer"
-        },
-        {
-          "advanced": false,
-          "choices": [],
-          "default": false,
-          "description": "Allow the holder to burn the allowance early.",
-          "label": "Burnable",
-          "max": null,
-          "min": null,
-          "name": "burnable",
-          "placeholder": null,
-          "required": false,
-          "type": "boolean"
-        },
-        {
-          "advanced": false,
-          "choices": [],
-          "default": null,
-          "description": "JSON array of inbound IDs.",
-          "label": "Inbounds (JSON)",
-          "max": null,
-          "min": null,
-          "name": "inbound_ids",
-          "placeholder": null,
-          "required": true,
-          "type": "json"
-        },
-        {
-          "advanced": false,
-          "choices": [],
-          "default": null,
-          "description": "JSON array of outbound IDs.",
-          "label": "Outbounds (JSON)",
-          "max": null,
-          "min": null,
-          "name": "outbound_ids",
-          "placeholder": null,
-          "required": true,
-          "type": "json"
-        },
-        {
-          "advanced": false,
-          "choices": [],
-          "default": true,
-          "description": "",
-          "label": "Enabled",
-          "max": null,
-          "min": null,
-          "name": "enabled",
-          "placeholder": null,
-          "required": false,
-          "type": "boolean"
-        }
-      ],
-      "id": "user_templates.import",
-      "method": "POST",
-      "path": "/api/v1/actions/user_templates.import",
-      "permissions": [
-        "subscriptions.write"
-      ],
-      "previewable": false,
-      "result": "JSON object",
-      "safe": false,
-      "title": "Import user template"
-    },
-    {
-      "audit_read": true,
-      "category": "user_templates",
-      "confirm": null,
-      "danger": "normal",
-      "description": "List reusable templates of inbounds and outbounds.",
+      "description": "List voucher (provider, product) mappings to Access Groups.",
       "fields": [],
-      "id": "user_templates.list",
+      "id": "vouchers.products.list",
       "method": "POST",
-      "path": "/api/v1/actions/user_templates.list",
+      "path": "/api/v1/actions/vouchers.products.list",
       "permissions": [
         "subscriptions.read"
       ],
       "previewable": false,
-      "result": "User template summaries.",
+      "result": "Voucher product mappings.",
       "safe": true,
-      "title": "List user templates"
-    },
-    {
-      "audit_read": false,
-      "category": "user_templates",
-      "confirm": null,
-      "danger": "normal",
-      "description": "Replace the inbounds and outbounds allowed by a user template.",
-      "fields": [
-        {
-          "advanced": false,
-          "choices": [],
-          "default": null,
-          "description": "",
-          "label": "Template ID",
-          "max": null,
-          "min": null,
-          "name": "template_id",
-          "placeholder": null,
-          "required": true,
-          "type": "string"
-        },
-        {
-          "advanced": false,
-          "choices": [],
-          "default": null,
-          "description": "JSON array of inbound IDs.",
-          "label": "Inbounds (JSON)",
-          "max": null,
-          "min": null,
-          "name": "inbound_ids",
-          "placeholder": null,
-          "required": true,
-          "type": "json"
-        },
-        {
-          "advanced": false,
-          "choices": [],
-          "default": null,
-          "description": "JSON array of outbound IDs.",
-          "label": "Outbounds (JSON)",
-          "max": null,
-          "min": null,
-          "name": "outbound_ids",
-          "placeholder": null,
-          "required": true,
-          "type": "json"
-        }
-      ],
-      "id": "user_templates.set_access",
-      "method": "POST",
-      "path": "/api/v1/actions/user_templates.set_access",
-      "permissions": [
-        "subscriptions.write"
-      ],
-      "previewable": false,
-      "result": "Updated user template.",
-      "safe": false,
-      "title": "Set user template access"
+      "title": "List voucher products"
     },
     {
       "audit_read": false,
       "category": "vouchers",
       "confirm": {
-        "body": "A voucher can only be redeemed once. The resulting package is activated immediately.",
+        "body": "Vouchers with this provider and product id can only bootstrap or top up this Access Group.",
+        "confirm_label": "Save mapping",
+        "danger": "warning",
+        "title": "Map this voucher product?"
+      },
+      "danger": "warning",
+      "description": "Map a voucher (provider_id, product_id) pair to the Access Group it may bootstrap or top up.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Provider ID",
+          "max": 65535,
+          "min": 0,
+          "name": "provider_id",
+          "placeholder": null,
+          "required": true,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Product ID",
+          "max": 65535,
+          "min": 0,
+          "name": "product_id",
+          "placeholder": null,
+          "required": true,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Access group ID",
+          "max": null,
+          "min": null,
+          "name": "access_group_id",
+          "placeholder": null,
+          "required": true,
+          "type": "string"
+        }
+      ],
+      "id": "vouchers.products.set",
+      "method": "POST",
+      "path": "/api/v1/actions/vouchers.products.set",
+      "permissions": [
+        "vouchers.write"
+      ],
+      "previewable": false,
+      "result": "Saved voucher product mapping.",
+      "safe": false,
+      "title": "Set voucher product"
+    },
+    {
+      "audit_read": false,
+      "category": "vouchers",
+      "confirm": {
+        "body": "A voucher can only be redeemed once. The resulting quota is activated immediately.",
         "confirm_label": "Redeem",
         "danger": "warning",
         "title": "Redeem this voucher?"
       },
       "danger": "warning",
-      "description": "Redeem a muv token, bootstrapping an account or topping up an existing one.",
+      "description": "Redeem a muv token. Omit the subscription token to bootstrap a new subscription; provide it to top up that subscription.",
       "fields": [
         {
           "advanced": false,
@@ -6649,38 +6368,16 @@
         },
         {
           "advanced": false,
-          "choices": [
-            {
-              "label": "Bootstrap new account",
-              "value": "bootstrap"
-            },
-            {
-              "label": "Top up existing account",
-              "value": "topup"
-            }
-          ],
-          "default": "bootstrap",
-          "description": "",
-          "label": "Target",
-          "max": null,
-          "min": null,
-          "name": "target",
-          "placeholder": null,
-          "required": false,
-          "type": "select"
-        },
-        {
-          "advanced": false,
           "choices": [],
           "default": null,
-          "description": "",
-          "label": "User ID (top-up only)",
+          "description": "Bearer token from the subscription URL. Omit to bootstrap a new subscription.",
+          "label": "Subscription token (top-up only)",
           "max": null,
-          "min": 0,
-          "name": "subscription_id",
+          "min": null,
+          "name": "subscription_token",
           "placeholder": null,
           "required": false,
-          "type": "integer"
+          "type": "string"
         }
       ],
       "id": "vouchers.redeem",
@@ -6689,7 +6386,7 @@
       "permissions": [
         "vouchers.write"
       ],
-      "previewable": false,
+      "previewable": true,
       "result": "JSON object",
       "safe": false,
       "title": "Redeem voucher"
@@ -6772,7 +6469,7 @@
       "auth": "public token",
       "description": "Public subscription payload and client links.",
       "method": "GET",
-      "path": "/sub/{{package_id}}/{{token}}"
+      "path": "/sub/{{token}}"
     },
     {
       "auth": "bearer",
@@ -6867,10 +6564,10 @@
       "label": "Manage panel admins"
     },
     {
-      "description": "Read users, packages, quotas, assignments, and subscription access.",
+      "description": "Read users, access groups, quotas, assignments, and subscription access.",
       "group": "Users",
       "id": "subscriptions.read",
-      "label": "Read users and packages"
+      "label": "Read users and quotas"
     },
     {
       "description": "Read subscription page templates, settings, and per-user overrides.",
@@ -6885,10 +6582,10 @@
       "label": "Manage subscription page"
     },
     {
-      "description": "Create users, change balances and quotas, issue packages, and edit user templates.",
+      "description": "Create users, add quotas, assign access groups, and edit provisioning templates.",
       "group": "Users",
       "id": "subscriptions.write",
-      "label": "Manage users and packages"
+      "label": "Manage users and quotas"
     },
     {
       "description": "Read server status and routing graph data.",
@@ -6903,7 +6600,7 @@
       "label": "Manage system"
     },
     {
-      "description": "Redeem voucher tokens and credit or bootstrap subscriptions.",
+      "description": "Redeem voucher tokens and bootstrap or top up subscriptions.",
       "group": "Users",
       "id": "vouchers.write",
       "label": "Redeem vouchers"

@@ -6,16 +6,16 @@ single-file or copy-paste bloat.
 ## Function limit
 
 - Maximum function length: **300 lines** (`clippy.toml`).
-- CI runs `cargo clippy --workspace --all-targets -- -D warnings -D clippy::too_many_lines`.
+- CI runs `cargo clippy --all-targets -- -D warnings -D clippy::too_many_lines`.
 - Three existing functions explicitly carry `#[allow(clippy::too_many_lines)]`
   and a `TODO(cleanup)` comment. The count is capped at **3** by
   `scripts/check-code-health.sh`; new long functions must be split.
 
 Current exceptions:
 
-- `Projection::with_paths` in `crates/sheed-node/src/data_plane.rs`
-- `run_action` in `crates/sheed-master/src/api.rs`
-- `subscription_package` in `crates/sheed-master/src/api.rs`
+- `Projection::with_paths` in `src/node/data_plane.rs`
+- `run_action` in `src/panel/api/mod.rs`
+- `subscription_token` in `src/panel/api/mod.rs`
 
 Split one of these before adding another exception.
 
@@ -49,11 +49,11 @@ over time, not to raise the numbers.
 budget is **5%** (`.jscpd.json`). CI fails when duplicated code exceeds it.
 
 ```bash
-npx --yes jscpd@5.4.3 --config .jscpd.json crates
+npx --yes jscpd@5.4.3 --config .jscpd.json src tests web/src examples
 ```
 
 Prefer extracting a shared helper over adding another copy of the same pattern.
-The largest current duplication cluster is in `sheed-store` query/mapping code;
+The largest current duplication cluster is in `src/store` query/mapping code;
 split or parameterize it when touching those areas.
 
 ## Full gate

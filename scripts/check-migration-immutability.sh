@@ -24,8 +24,8 @@ fi
 
 CHANGED="$(
   {
-    git diff --name-status "$BASE_REF"...HEAD -- crates/sheed-store/migrations
-    git diff --name-status HEAD -- crates/sheed-store/migrations
+    git diff --name-status "$BASE_REF"...HEAD -- migrations
+    git diff --name-status HEAD -- migrations
   } | sort -u
 )"
 

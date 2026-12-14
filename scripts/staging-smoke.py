@@ -87,11 +87,10 @@ def remaining_bytes(panel_url: str, token: str, subscription_id: int) -> int:
 
 
 def find_profile(view: dict, node_id: str) -> dict:
-    for package in view.get("packages", []):
-        for profile in package.get("profiles", []):
-            for endpoint in profile.get("endpoints", []):
-                if endpoint.get("node_id") == node_id:
-                    return profile
+    for profile in view.get("profiles", []):
+        for endpoint in profile.get("endpoints", []):
+            if endpoint.get("node_id") == node_id:
+                return profile
     raise RuntimeError(f"no profile for node {node_id}")
 
 

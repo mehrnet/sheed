@@ -1,21 +1,21 @@
 # Action-manifest API, CLI, and web shell
 
-<!-- api-contract: 5c08b84ab279f1592219906157314b923eec150be16f6a83c69776dc19ec2a8a -->
+<!-- api-contract: dfef070600f8541cb8401872aa8bbc3a122a2c60cd16b838b9dc9ac1893a7216 -->
 
 The hash above pins this document to the content-addressed contract in
 [`api-contract.json`](api-contract.json). The contract covers actions, fields,
 permission scopes, and documented endpoints. When it changes, review this
 document and refresh both the snapshot and pin with
-`UPDATE_API_CONTRACT=1 cargo test -p sheed-master --test api_contract`.
+`UPDATE_API_CONTRACT=1 cargo test --test panel_api_contract`.
 
-Status: **implemented** in `crates/sheed-api`, `crates/sheed-master::api`,
-`crates/sheed-master::actions`, and `crates/sheed-cli`.
+Status: **implemented** in `src/api.rs`, `src/panel/api`, and
+`src/panel/actions.rs`.
 
-The master exposes one capability contract. The CLI (`sheedctl`) and the web
+The master exposes one capability contract. The CLI (`sheed-panel`) and the web
 shell do **not** hardcode menus, forms, buttons, choices, permission checks, or
 confirmation dialogs. They fetch `/api/v1/manifest` and render and execute
 whatever the authenticated principal is allowed to see. Adding an action to
-`crates/sheed-master/src/actions.rs` exposes it in both interfaces at once.
+`src/panel/actions.rs` exposes it in both interfaces at once.
 
 This API belongs to **panels only**. `sheed-node` has no HTTP API, no login, and
 no action manifest; see [`node.md`](node.md).
@@ -23,7 +23,7 @@ no action manifest; see [`node.md`](node.md).
 ### Ownership and attribution
 
 The panel owns every piece of state: nodes, inbounds, outbounds, user
-templates, packages, quotas, routes, credentials, and certificates. There is no
+templates, access groups, subscriptions, quotas, routes, credentials, and certificates. There is no
 out-of-band configuration that an outside party manages — every change goes
 through a panel action, which validates it against current access.
 
@@ -72,7 +72,7 @@ Owner creation is deliberately **not an HTTP endpoint**. Run it on the panel
 host, where the CLI can reach the instance database and configuration:
 
 ```bash
-sheed -C /srv/sheed/panel setup --username root
+sheed-panel -C /srv/sheed/panel setup --username root
 ```
 
 The CLI connects directly to the instance Postgres database, creates the only
@@ -146,12 +146,12 @@ The response is filtered to the caller's permissions.
   ],
   "actions": [
     {
-      "id": "subscriptions.credit",
-      "title": "Credit balance",
-      "description": "Add centi-units to the user balance.",
+      "id": "subscriptions.set_devices",
+      "title": "Set active devices",
+      "description": "Update the concurrent device count used by quota limits.",
       "category": "subscriptions",
       "method": "POST",
-      "path": "/api/v1/actions/subscriptions.credit",
+      "path": "/api/v1/actions/subscriptions.set_devices",
       "permissions": ["subscriptions.write"],
       "fields": [
         {
@@ -166,10 +166,23 @@ The response is filtered to the caller's permissions.
           "max": null,
           "placeholder": null,
           "advanced": false
+        },
+        {
+          "name": "devices",
+          "label": "Active devices",
+          "description": "",
+          "type": "integer",
+          "required": true,
+          "default": null,
+          "choices": [],
+          "min": 0,
+          "max": 4294967295,
+          "placeholder": null,
+          "advanced": false
         }
       ],
       "confirm": null,
-      "danger": "warning",
+      "danger": "normal",
       "result": "JSON object",
       "safe": false,
       "previewable": true
@@ -202,15 +215,14 @@ bearer token. The HTML page is linked from the account menu as **API documentati
   unless `--yes` is passed; the web shell opens the confirmation panel.
 - Confirmation is reserved for destructive or security-sensitive mutations:
   burn, voucher redemption, node provision/revoke/drain, API-token creation,
-  and batch operations. Reversible single-subscription actions (credit, debit,
-  package activation, set devices, assign/unassign) execute immediately.
+  and batch operations. Reversible single-subscription actions (quota
+  activation, set devices, assign/unassign) execute immediately.
 - Successful mutations are reported as localized human summaries; the raw
   action response stays behind a `Details` disclosure. API-token creation shows
   the token once with a copy button.
 - Reversible actions raise a five-second toast with `Undo`. Undo issues the
-  inverse mutation: credit↔debit, assign↔unassign, set devices restores the
-  previous count, and a quota activation is voided through
-  `subscriptions.void_quota`. That operator action bypasses the quota's
+  inverse mutation: assign↔unassign, set devices restores the previous count,
+  and a quota activation is voided through `subscriptions.void_quota`. That operator action bypasses the quota's
   `burnable` flag and marks it spent so it can no longer be selected.
 
 ---
@@ -265,34 +277,31 @@ Infrastructure identifiers (`node_id`) are machine-appointed ULIDs: 26-character
 | `journal.get` | `audit.read` | `id` | Read one journal entry (hot or archived). Safe. |
 | `system.backup` | `backups.write` | `label` | Run `pg_dump` into `SHEED_BACKUP_DIR` and journal the result. |
 | `subscriptions.list` | `subscriptions.read` | `query`, `limit` (default 50, 1–1000), `cursor` | Search by id and keyset-paginate. Returns `subscriptions`, `total`, and `next_cursor`. Safe. |
-| `subscriptions.get` | `subscriptions.read` | `subscription_id` | Full persisted snapshot plus the package/quota hierarchy, assignment list, and summary. Safe. |
-| `subscriptions.create` | `subscriptions.write` | — | Creates an empty subscription with the next machine-appointed id. |
+| `subscriptions.get` | `subscriptions.read` | `subscription_id` | Full persisted snapshot plus the Access Group, quota list, assignment list, subscription URL, and summary. Safe. |
+| `subscriptions.create` | `subscriptions.write` | `name`, `template_id` (optional), starter quota fields | Creates a subscription and optionally applies a provisioning template. |
 | `subscriptions.create_empty` | `subscriptions.write` | `subscription_id` | Compatibility/import path; fails with `409` if it already exists. |
-| `subscriptions.activate_quota` | `subscriptions.write` | `subscription_id`, `package_id` (optional owner), `gb`, `duration_h` (default 720), `priority` (default 10), `device_limit` (default 0), `burnable` (default false), `schedule` (advanced JSON) | `priority` `0` is highest. |
-| `subscriptions.activate_roaming` | `subscriptions.write` | `subscription_id`, `centi_per_gb`, `duration_h`, `priority`, `device_limit`, `burnable`, `schedule` (advanced JSON) | Drains the shared balance. |
-| `subscriptions.credit` | `subscriptions.write` | `subscription_id`, `centi` (≥1), `note` | Adds balance. |
-| `subscriptions.debit` | `subscriptions.write` | `subscription_id`, `centi` (≥1), `note` | Removes balance; rejects overdraft. |
+| `subscriptions.activate_quota` | `subscriptions.write` | `subscription_id`, `gb`, `duration_h` (default 720), `priority` (default 10), `device_limit` (default 0), `burnable` (default false), `schedule` (advanced JSON) | Stacks a quota on the subscription. `priority` `0` is highest. |
 | `subscriptions.burn_quota` | `subscriptions.write` | `subscription_id`, `quota_id` | Danger; forfeits the quota. |
 | `subscriptions.set_devices` | `subscriptions.write` | `subscription_id`, `devices` | Active device count. |
 | `subscriptions.assign` | `subscriptions.write` | `node_id` (ULID), `subscription_id` | Idempotent. Missing subscription is `404`. |
 | `subscriptions.set_assignments` | `subscriptions.write` | `subscription_id`, `node_ids` (JSON array of ULIDs) | Queues the authoritative node set as a fleet job. An empty array removes all assignments. |
 | `subscriptions.unassign` | `subscriptions.write` | `node_id` (ULID), `subscription_id` | Returns `unassigned: true/false`. |
-| `subscriptions.batch_credit` / `batch_debit` | `subscriptions.write` | `subscriptions` (JSON array, 1–1000 ids), `centi`, `note` | One transaction; all-or-nothing. |
-| `subscriptions.batch_activate_quota` / `batch_activate_roaming` | `subscriptions.write` | `subscriptions`, quota fields | Adds the same quota to every selected subscription atomically. |
+| `subscriptions.batch_activate_quota` | `subscriptions.write` | `subscriptions`, quota fields | Adds the same quota to every selected subscription atomically. |
 | `subscriptions.batch_set_devices` | `subscriptions.write` | `subscriptions`, `devices` | Applies one device count to every selection. |
 | `subscriptions.batch_assign` / `batch_unassign` | `subscriptions.write` | `subscriptions`, `node_id` (ULID) | Assigns or removes the whole selection from one node. |
-| `subscriptions.batch_create` | `subscriptions.write` | `users` (JSON array, 1–1000 objects) | Creates users atomically. Each object accepts `name` and `balance_centi`; the caller becomes `managed_by`. |
-| `subscriptions.batch_delete` | `subscriptions.write` | `subscriptions` (JSON array, 1–1000 ids) | Danger; deletes users and cascades packages, assignments, credentials, routes, notifications, and page overrides in one transaction. |
-| `subscriptions.batch_add_package` | `subscriptions.write` | `subscriptions`, `template_id` | Issues the same template to every selected user atomically, including quota, package access, routes, generated credentials, and automatic assignment to the nodes that serve its inbounds. |
-| `subscriptions.batch_revoke_package` | `subscriptions.write` | `subscriptions`, `template_id` | Revokes the package issued from that template for every selected user atomically and removes unused credentials. |
-| `subscriptions.access` | `subscriptions.read` | `subscription_id` | Stable fwmark, packages, quotas, explicit access, and route plan. Safe. |
+| `subscriptions.batch_create` | `subscriptions.write` | `users` (JSON array, 1–1000 objects) | Creates users atomically. Each object accepts `name`; the caller becomes `managed_by`. |
+| `subscriptions.batch_delete` | `subscriptions.write` | `subscriptions` (JSON array, 1–1000 ids) | Danger; deletes users and cascades assignments, credentials, routes, notifications, and page overrides in one transaction. |
+| `subscriptions.batch_apply_template` | `subscriptions.write` | `subscriptions`, `template_id` | Applies the same provisioning template to every selected user atomically, including Access Group, default quota, routes, generated credentials, and auto-assignment to serving nodes. |
+| `subscriptions.access` | `subscriptions.read` | `subscription_id` | Stable fwmark, Access Group, quotas, allowed inbounds/outbounds, and route plan. Safe. |
 | `subscriptions.devices` | `subscriptions.read` | `subscription_id` | Devices observed from subscription requests, newest first. Safe. |
-| `subscriptions.add_package` | `subscriptions.write` | `subscription_id`, `template_id` | Issues a user template as a package: copies inbounds/outbounds, mints an initial quota when the template has a data allowance, provisions missing credentials, assigns the nodes that serve its inbounds, and returns a package URL. |
-| `subscriptions.rotate_package_token` | `subscriptions.write` | `package_id` | Rotates the package bearer token and returns the new public URL. The old URL is invalid immediately. |
-| `subscriptions.revoke_package` | `subscriptions.write` | `package_id` | Revokes one package, removes its access and now-unused credentials, and invalidates its URL. Danger. |
-| `subscriptions.set_access` | `subscriptions.write` | `subscription_id`, `inbound_ids` (JSON), `outbound_ids` (JSON) | Replaces explicit access bindings. Invalid routes are pruned. |
+| `subscriptions.apply_template` | `subscriptions.write` | `subscription_id`, `template_id` | Applies a provisioning template. Rejects a different Access Group; re-applying the same Access Group stacks its default quota. Returns the subscription URL. |
+| `subscriptions.set_access_group` | `subscriptions.write` | `subscription_id`, `access_group_id` | Sets the subscription's single Access Group and reconciles credentials, assignments, and routes. |
+| `subscriptions.rotate_token` | `subscriptions.write` | `subscription_id` | Rotates the subscription bearer token and returns the new public URL. The old URL is invalid immediately. |
 | `subscriptions.set_route` | `subscriptions.write` | `subscription_id`, `outbound_id`, `inbound_id` (advanced) | Selects the route; omitted `inbound_id` is the subscription-wide default. The outbound and optional inbound must already be allowed. |
-| `vouchers.redeem` | `vouchers.write` | `token` (secret), `target` (`bootstrap`/`topup`), `subscription_id` for top-up | Atomic and single-use. |
+| `vouchers.products.list` | `subscriptions.read` | — | List voucher `(provider_id, product_id)` to Access Group mappings. Safe. |
+| `vouchers.products.set` | `vouchers.write` | `provider_id`, `product_id`, `access_group_id` | Map a voucher product to the Access Group it may bootstrap or top up. |
+| `vouchers.products.delete` | `vouchers.write` | `provider_id`, `product_id` | Remove a voucher product mapping. |
+| `vouchers.redeem` | `vouchers.write` | `token` (secret), optional `subscription_token` | Previewable. Omit `subscription_token` to bootstrap; provide it to top up that subscription. Atomic and single-use; rejects mismatched Access Groups. |
 | `nodes.list` | `nodes.read` | — | Safe. |
 | `nodes.set_address` | `nodes.write` | `node_id`, `address` | Public host clients dial in generated configs. Empty clears it. |
 | `nodes.provision` | `nodes.write` | `node_id` (ULID), `token` (secret), `cert_fingerprint` (64 hex) | Rotates token/cert and clears revocation. |
@@ -311,11 +320,15 @@ Infrastructure identifiers (`node_id`) are machine-appointed ULIDs: 26-character
 | `outbounds.assign` | `nodes.write` | `outbound_id`, `node_ids` (JSON) | Replaces the nodes that receive the outbound. |
 | `outbounds.set_enabled` | `nodes.write` | `outbound_id`, `enabled` | Enables/disables the outbound on assigned nodes. |
 | `outbounds.delete` | `nodes.write` | `outbound_id` | Danger; removes the outbound and subscription routes that use it. |
-| `user_templates.list` | `subscriptions.read` | — | Reusable templates for packages with inbounds, outbounds, and default quota terms. Safe. |
-| `user_templates.get` | `subscriptions.read` | `template_id` | One user template and its access sets. Safe. |
-| `user_templates.import` | `subscriptions.write` | `template_id` (advanced), `name`, `description`, `quota_gb`, `duration_h`, `device_limit`, `burnable`, `inbound_ids` (JSON), `outbound_ids` (JSON), `enabled` | Creates or fully replaces a user template. `quota_gb = 0` means access-only. |
-| `user_templates.set_access` | `subscriptions.write` | `template_id`, `inbound_ids` (JSON), `outbound_ids` (JSON) | Replaces the template's default access bundles. |
-| `user_templates.delete` | `subscriptions.write` | `template_id` | Danger; new packages can no longer be issued from it. Existing packages keep materialized access. |
+| `access_groups.list` | `subscriptions.read` | — | Reusable access definitions with inbounds and outbounds. Safe. |
+| `access_groups.get` | `subscriptions.read` | `access_group_id` | One access group and its access sets. Safe. |
+| `access_groups.import` | `subscriptions.write` | `access_group_id` (advanced), `name`, `description`, `inbound_ids` (JSON), `outbound_ids` (JSON), `enabled` | Creates or fully replaces an access group. |
+| `access_groups.set_access` | `subscriptions.write` | `access_group_id`, `inbound_ids` (JSON), `outbound_ids` (JSON) | Replaces the group's access sets. |
+| `access_groups.delete` | `subscriptions.write` | `access_group_id` | Danger; only unused groups can be deleted. |
+| `provisioning_templates.list` | `subscriptions.read` | — | Provisioning presets with an access group and default quota terms. Safe. |
+| `provisioning_templates.get` | `subscriptions.read` | `template_id` | One provisioning template. Safe. |
+| `provisioning_templates.import` | `subscriptions.write` | `template_id` (advanced), `access_group_id`, `name`, `description`, `quota_gb`, `duration_h`, `device_limit`, `burnable`, `enabled` | Creates or fully replaces a provisioning template. `quota_gb = 0` means access-only. |
+| `provisioning_templates.delete` | `subscriptions.write` | `template_id` | Danger; new subscriptions can no longer be provisioned from it. Existing subscriptions keep their Access Group. |
 | `nodes.revoke` | `nodes.write` | `node_id` (ULID), `revoked` (default true) | Danger. Missing node is `404`. |
 | `nodes.drain` | `nodes.write`, `system.write` | `deadline_seconds` (default 30, 1–3600), `reason` (`upgrade`/`shutdown`/`maintenance`) | Danger. `503` if no control server is attached. |
 | `routing.graph` | `system.read` | — | User→node assignment topology with live billing/node counters. Safe. |
@@ -343,18 +356,25 @@ Infrastructure identifiers (`node_id`) are machine-appointed ULIDs: 26-character
 ### 4.2 Example
 
 ```bash
-curl -sS http://127.0.0.1:54330/api/v1/actions/subscriptions.credit \
+curl -sS http://127.0.0.1:54330/api/v1/actions/subscriptions.activate_quota \
   -H "Authorization: Bearer $SHEED_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"subscription_id":1,"centi":500}'
+  -d '{"subscription_id":1,"gb":10,"duration_h":720}'
 ```
 
 ```json
 {
   "subscription_id": 1,
-  "credited_centi": 500,
-  "balance_centi": 500,
-  "control_version": 2
+  "quota_id": 0,
+  "control_version": 2,
+  "summary": {
+    "subscription_id": 1,
+    "control_version": 2,
+    "active_quota_id": 0,
+    "remaining_bytes": 10737418240,
+    "quotas": 1,
+    "last_event_at": 1797253182
+  }
 }
 ```
 
@@ -366,7 +386,7 @@ Every API error uses the same envelope:
 {
   "error": {
     "code": "bad_request",
-    "message": "`centi` is required"
+    "message": "`gb` is required"
   }
 }
 ```
@@ -417,10 +437,10 @@ The overview page still shows pending/failed counts.
 Actions with `previewable: true` accept a non-mutating preview request:
 
 ```bash
-curl -sS http://127.0.0.1:54330/api/v1/actions/subscriptions.credit/preview \
+curl -sS http://127.0.0.1:54330/api/v1/actions/subscriptions.activate_quota/preview \
   -H "Authorization: Bearer $SHEED_TOKEN" \
   -H "content-type: application/json" \
-  -d '{"subscription_id": 1, "centi": 500}'
+  -d '{"subscription_id": 1, "gb": 5, "duration_h": 720}'
 ```
 
 The response is a preview document, not the action result:
@@ -428,20 +448,20 @@ The response is a preview document, not the action result:
 ```json
 {
   "dry_run": true,
-  "action_id": "subscriptions.credit",
-  "summary": "Balance will increase by 5.00; new balance 10.00.",
-  "description": "User #1 balance: 5.00 → 10.00.",
+  "action_id": "subscriptions.activate_quota",
+  "summary": "A new data quota will be activated as quota #1.",
+  "description": "User #1 will have 2 quota(s) after activation.",
   "changes": [
-    { "field": "balance_centi", "before": 500, "after": 1000 }
+    { "field": "quotas", "before": 1, "after": 2 }
   ],
   "warnings": [],
-  "details": { "subscription_id": 1, "amount_centi": 500 }
+  "details": { "subscription_id": 1, "quota_id": 1 }
 }
 ```
 
-Previews are available for balance changes, package activation, burn/void,
-device changes, assignment changes, node provision/revoke/sync, job replay,
-and API-token creation. A preview never writes the ledger, assignments, jobs,
+Previews are available for quota activation, burn/void, device changes,
+assignment changes, node provision/revoke/sync, job replay, and API-token
+creation. A preview never writes the ledger, assignments, jobs,
 or tokens. The web action modal shows a **Preview** button for these actions
 and renders the summary, description, changes, warnings, and details before
 the operator runs the action.
@@ -511,7 +531,6 @@ fires at most once per five minutes per rule:
 - failed jobs in ten minutes,
 - jobs stuck pending for ten minutes,
 - nodes not seen for two minutes,
-- low-balance subscriptions when `SHEED_ALERT_LOW_BALANCE_CENTI` is set.
 
 Each firing writes an `alert` journal entry and, when
 `SHEED_ALERT_WEBHOOK` is set, POSTs a JSON payload to that URL.
@@ -545,10 +564,9 @@ result instead of creating duplicates.
 
 Typical migration flow:
 
-1. `subscriptions.batch_create` with a `users` array of `{name, balance_centi}`.
-2. `subscriptions.batch_add_package` per template, with the returned ids.
-3. `subscriptions.batch_revoke_package` or `subscriptions.batch_delete` for
-   cleanup.
+1. `subscriptions.batch_create` with a `users` array of `{name}`.
+2. `subscriptions.batch_apply_template` per template, with the returned ids.
+3. `subscriptions.batch_delete` for cleanup.
 
 The repository includes a CSV importer that performs the chunking and
 idempotency-key handling:
@@ -559,8 +577,8 @@ SHEED_TOKEN_FILE=/srv/sheed/panel/secrets/api.token \
 scripts/import-sheed-users.py users.csv --template-id <template-id>
 ```
 
-CSV columns are `name` (required), `balance_centi` (optional), and
-`template_id` (optional per-row override). Use `--dry-run` to validate the file
+CSV columns are `name` (required) and `template_id` (optional per-row
+override). Use `--dry-run` to validate the file
 without writing.
 
 ## 5. Owner and admin permission scopes
@@ -573,8 +591,8 @@ in to the panel.
 
 | Scope | Allows |
 |---|---|
-| `subscriptions.read` | Read subscription users, packages, quotas, assignments, and access |
-| `subscriptions.write` | Manage subscription users, balances, quotas, packages, and user templates |
+| `subscriptions.read` | Read subscription users, access groups, quotas, assignments, and access |
+| `subscriptions.write` | Manage subscription users, quotas, access groups, and provisioning templates |
 | `vouchers.write` | Redeem vouchers |
 | `nodes.read` | Read nodes, inbounds, outbounds, assignments, and routing |
 | `nodes.write` | Manage nodes, inbounds, outbounds, assignments, and routing |
@@ -609,7 +627,7 @@ subscription page templates and admin-wide settings remain all-data.
 
 The capability check and the data-range check live in one policy module. Every
 subscription action declares the target fields the policy knows
-(`subscription_id`, `subscriptions`, `package_id`, or `user_id`), and the
+(`subscription_id`, `subscriptions`, or `user_id`), and the
 authorization contract test fails when a new subscription action appears without
 one. Authorization denials and changes to panel-admin scopes or API-key scopes
 are journaled as explicit security events.
@@ -630,7 +648,7 @@ does not need to touch individual handlers.
 
 ### 5.1 Subscription page templates
 
-The public `/sub/{package}/{token}` URL serves the built-in SolidJS page unless
+The public `/sub/{token}` URL serves the built-in SolidJS page unless
 an admin selects a custom template. The effective page is resolved in this
 order:
 
@@ -648,9 +666,11 @@ They receive these top-level values:
 |---|---|
 | `name` | Subscription/user display name, when set |
 | `subscription_id`, `user_id` | Subscription and parent user ids |
-| `package_id` | Package that opened the URL |
+| `access_group_id`, `access_group_name` | Access Group that governs the subscription |
 | `subscription_url` | Canonical subscription URL |
-| `packages` | Package cards with quotas, profiles, and endpoints |
+| `total_bytes`, `remaining_bytes`, `used_bytes`, `expires_at`, `active` | Aggregated quota summary |
+| `quotas` | Stacked quota views for the subscription |
+| `profiles` | Reachable endpoints grouped by egress and node |
 | `settings` | Default settings merged with the user's settings |
 | `page_template` | Selected template metadata (`id`, `name`) |
 
@@ -666,10 +686,12 @@ any keys they need.
   <body>
     <h1>{{ settings.title }}</h1>
     <p>{{ name }}</p>
-    {% for package in packages %}
+    {% for profile in profiles %}
       <section>
-        <h2>{{ package.name }}</h2>
-        <a href="{{ package.subscription_url }}">Open</a>
+        <h2>{{ profile.display_name }}</h2>
+        {% for endpoint in profile.endpoints %}
+          <span>{{ endpoint.address }}</span>
+        {% endfor %}
       </section>
     {% endfor %}
   </body>
@@ -706,28 +728,28 @@ its metadata.
 
 ---
 
-## 6. `sheed` CLI
+## 6. `sheed-panel` CLI
 
-`sheed` is the primary CLI. It is directory-scoped (`-C`), can control a local
+`sheed-panel` is the primary CLI. It is directory-scoped (`-C`), can control a local
 or remote instance, and can serve one. See [`instances.md`](instances.md) for
 the full instance model.
 
 ```bash
-cargo build -p sheed
+cargo build --bins
 
 # Local instance (starts the API separately with `serve`).
-sheed -C /tmp/sheed1 setup --username root   # local DB; no HTTP setup
-sheed -C /tmp/sheed1 actions
-sheed -C /tmp/sheed1 show subscriptions.credit
-sheed -C /tmp/sheed1 manifest
+sheed-panel -C /tmp/sheed1 setup --username root   # local DB; no HTTP setup
+sheed-panel -C /tmp/sheed1 actions
+sheed-panel -C /tmp/sheed1 show subscriptions.activate_quota
+sheed-panel -C /tmp/sheed1 manifest
 
 # Typed fields are parsed from the manifest.
-sheed -C /tmp/sheed1 run subscriptions.create --yes
-sheed -C /tmp/sheed1 run subscriptions.credit \
-  --field subscription_id=1 --field centi=500 --yes
+sheed-panel -C /tmp/sheed1 run subscriptions.create --yes
+sheed-panel -C /tmp/sheed1 run subscriptions.activate_quota \
+  --field subscription_id=1 --field gb=10 --yes
 
 # Or send a full JSON object.
-sheed -C /tmp/sheed1 run nodes.provision --json \
+sheed-panel -C /tmp/sheed1 run nodes.provision --json \
   '{"node_id":"01J...","token":"...","cert_fingerprint":"..."}' --yes
 
 # Remote instance, authenticating per command.
@@ -755,10 +777,6 @@ Common command behavior:
 - `--json` accepts a JSON object; repeated `--field name=value` overrides win.
 - Tokens and secrets are never echoed by the CLI's own output.
 
-`sheedctl` remains as a compatibility wrapper for the original flat interface:
-`sheedctl --server URL --token TOKEN actions|show|run|manifest|status|me`.
-It uses the same manifest-driven client.
-
 ---
 
 ## 7. Web shell
@@ -771,7 +789,7 @@ GET /app.js      manifest-driven UI
 GET /style.css   styling
 ```
 
-The shell is a SolidJS application (source in `crates/sheed-master/web/src`,
+The shell is a SolidJS application (source in `web/src`,
 built into `web/dist` and embedded in the Rust binary).
 
 1. calls `GET /api/v1/setup`; if no owner exists, it shows the CLI command
@@ -782,16 +800,15 @@ built into `web/dist` and embedded in the Rust binary).
 5. uses one History API route per category (`/`, `/subscriptions`, `/nodes`,
    `/vouchers`, `/logs`, `/access`) and serves the SPA shell for non-API GETs;
 6. keeps listings on the category page; subscription details open in one
-   scrollable modal with balance, remaining, devices, assigned nodes, package
-   cards, and collapsible details. Balance/devices/package `…` menus open a new
+   scrollable modal with remaining, devices, assigned nodes, Access Group, stacked
+   maintenance menus. `…` menus open a new
    action modal on top; closing it returns to the subscription modal. Node
    assignment uses a multi-select dropdown with a tick button. Saving queues
    an assignment job; the panel polls `jobs.get` until the fleet applies it;
 7. shows one primary category action (for example Create subscription) and a
    quiet `…` menu for secondary operations;
-8. supports checkbox multi-select with batch actions in the `…` menu (credit,
-   debit, quota, roaming, devices, assign, unassign) for up to 1,000 selected
-   subscriptions;
+8. supports checkbox multi-select with batch actions in the `…` menu (quota,
+   devices, assign, unassign) for up to 1,000 selected subscriptions;
 9. renders field types, choices, defaults, advanced sections, and confirmation
    modals from the manifest;
 10. reports success as a localized summary with a human-readable JSON viewer
@@ -855,8 +872,8 @@ never appear in a URL.
 
 - **Idempotency is opt-in.** Mutating actions replay only when the client sends
   an `Idempotency-Key`; clients that omit it can still repeat a mutation.
-- **Undo is client-side compensation.** It runs the inverse action (credit↔debit,
-  assign↔unassign, restore devices, void a new package, restore revocation) and
+- **Undo is client-side compensation.** It runs the inverse action
+  (assign↔unassign, restore devices, void a new quota, restore revocation) and
   can fail if state changed since the original action. It is not a server-side
   transactional rollback.
 - **Previews cover the main fleet-facing actions.** Batch actions and voucher
@@ -885,63 +902,65 @@ never appear in a URL.
   invalidation published by the new one. Reloading the view is always safe.
   Postgres `LISTEN/NOTIFY` can be added to bridge this later.
 
-`sheed serve` is the runnable master. `sheed-master` also remains usable as a
+`sheed-panel serve` is the runnable master. The panel service also remains usable as a
 library for embedding the same API and control actor.
 
 ---
 
 ## 9. Tests
 
-- `crates/sheed-api`: manifest validation, defaults, permissions.
-- `crates/sheed-store/tests/store.rs`: owner setup, login, token auth/revocation,
+- `src/api.rs`: manifest validation, defaults, permissions.
+- `tests/store.rs`: owner setup, login, token auth/revocation,
   node and subscription summaries, subscription search/cursor pagination.
-- `crates/sheed-master/tests/batch.rs`: atomic batch create, package,
-  revoke, delete, own-scope enforcement, and rollback behavior.
-- `crates/sheed-master/tests/api.rs`: CLI-seeded owner, manifest filtering,
+- `tests/panel_batch.rs`: atomic batch create, template apply,
+  delete, own-scope enforcement, and rollback behavior.
+- `tests/panel_api.rs`: CLI-seeded owner, manifest filtering,
   action execution, preview dry-runs, journal filters, routing topology,
   bearer auth, empty/invalid bodies, missing resources, subscription
   search/pagination, event ticket + long-poll backlog, readiness, static shell.
-- `crates/sheed-client`: typed field parsing, defaults, missing-field behavior.
-- `crates/sheed`: config/path resolution, init idempotence and key retention,
+- `src/client.rs`: typed field parsing, defaults, missing-field behavior.
+- `src/panel`: config/path resolution, init idempotence and key retention,
   API URL derivation, systemd unit rendering, URL redaction, and CLI instance
   tests.
-- `crates/sheed-cli/tests/cli.rs`: compatibility `sheedctl` `actions`, `show`,
+- `tests/panel_cli.rs`: panel CLI `init`, `config`, `service unit`,
   and `run` against a wiremock manifest, including missing-field behavior.
 
 ---
 
 ## Public subscription endpoint
 
-`GET /sub/{package_id}/{token}` is the only unauthenticated route. The package id
-and token together are the bearer secret.
+`GET /sub/{token}` is the only unauthenticated route. The complete path token is
+the bearer secret. Legacy `/sub/{package_id}/{token}` URLs continue to work
+unchanged because those stored subscription tokens contain a `/` and the route
+captures the full path suffix.
 
-* A valid, non-revoked package returns its inbounds, outbounds, quota list, and
-  subscription URL.
-* Direct `subscriptions.activate_quota` quotas with no explicit package owner
-  are grouped under the subscription's canonical package.
-* An unknown id, a wrong token, and a revoked package all return the same `404`,
-  so the route cannot be used to enumerate packages.
-* The token is generated when the package is issued and rotated on re-issue;
-  the package id stays stable so the URL survives quota changes.
+* A valid token returns the subscription's Access Group access, stacked quotas,
+  profiles, and canonical subscription URL.
+* Quotas belong directly to the subscription; top-ups stack on the same list.
+* An unknown token and a rotated or cleared token all return the same `404`, so
+  the route cannot be used to enumerate subscriptions.
+* New tokens are generated when a subscription is first assigned an Access Group
+  and rotated with `subscriptions.rotate_token`; legacy URL tokens are preserved
+  by migration `0050_remove_packages.sql`.
 
 Without a format and with no matching user-agent rule, browser requests
 (`Accept: text/html`) receive the HTML subscription page. Other requests receive
 `xray` when a selected inbound needs an Xray-only config (Shadowsocks WebSocket
 or a custom template), otherwise `base64`. Use `?format=json` for the full
-package descriptor. `?format=wireguard` returns a WireGuard profile instead:
+subscription descriptor. `?format=wireguard` returns a WireGuard profile instead:
 
-* One `[Interface]` per package, because a package shares one client keypair
+* One `[Interface]` per subscription, because it shares one client keypair
   across its WireGuard inbounds.
-* One `[Peer]` per package WireGuard inbound and node that has an address, using
-  the server public key derived from the inbound's private key.
+* One `[Peer]` per subscription WireGuard inbound and node that has an address,
+  using the server public key derived from the inbound's private key.
 * AmneziaWG inbounds add their `Jc`, `Jmin`, `Jmax`, `S1`, `S2`, and `H1`-`H4`
   obfuscation parameters to `[Interface]`, so the same URL works for the
   AmneziaWG client.
-* `404` when the package has no provisioned WireGuard/AmneziaWG inbound or no
-  serving node has an address.
+* `404` when the subscription has no provisioned WireGuard/AmneziaWG inbound or
+  no serving node has an address.
 
 `?format=base64` returns a v2ray-style subscription: the base64 of one share
-link per package inbound and public node, separated by newlines. It is the
+link per subscription inbound and public node, separated by newlines. It is the
 complete all-URI format and includes every link type below. The legacy
 `?format=links` alias maps to `base64`. WireGuard inbounds produce:
 
@@ -986,11 +1005,11 @@ The legacy `?format=v2rayng` alias maps to `xray`. The legacy
 no longer part of the supported format set. Use `xray` for Xray JSON and
 `base64` for share links.
 
-`?format=xray` returns an array of complete Xray JSON configs, one per package
+`?format=xray` returns an array of complete Xray JSON configs, one per subscription
 inbound and public node. It generates standard Xray outbounds for Shadowsocks,
 Trojan WebSocket, WireGuard, SOCKS5, and HTTP inbounds; other protocols can
 supply their own config. WireGuard peers use the client key, server public key,
-preshared key, keepalive, MTU, and shared-port client address from the package.
+preshared key, keepalive, MTU, and shared-port client address from the subscription.
 This is the format for clients that import full Xray profiles, such as Happ,
 Streisand, and Ktor.
 
@@ -1030,7 +1049,7 @@ Examples:
 ```
 
 Flags come from the routed outbound country and the node country, deduplicated
-when they match. The plan is the package name and the city is the last segment
+when they match. The plan is the Access Group name and the city is the last segment
 of the node display name. Names that repeat within one response receive
 Unicode superscripts. Config/profile filenames are unchanged.
 
@@ -1056,7 +1075,7 @@ The response then includes:
   unlimited and `expire=0` means no expiry.
 * `Profile-Title` — sent as-is when ASCII; non-ASCII values become
   `base64:<utf-8-base64>` as expected by Hiddify and similar clients.
-* `Profile-Web-Page-Url` — the actual subscription URL for the package.
+* `Profile-Web-Page-Url` — the actual subscription URL.
 * `Profile-Update-Interval` — hours, 1–168.
 
 Empty values disable the corresponding header. The headers are attached to
@@ -1074,7 +1093,7 @@ Client telemetry headers (`User-Agent`, `x-hwid`, `x-device-os`, `x-ver-os`,
 and `x-device-model`) are recorded per subscription when `x-hwid` is present.
 The last-seen time is refreshed on every request. `subscriptions.devices`
 lists the observed devices. Set `settings.enforce_device_limit` to `true` to
-reject a new `x-hwid` when the package `device_limit` is already reached;
+reject a new `x-hwid` when the active quota device limit is already reached;
 devices not seen for 30 days do not count toward the limit.
 
 An inbound can replace its generated config with a full template in
@@ -1090,13 +1109,13 @@ The generated proxy outbound is inserted into the template by default. Use a
 `{ "tag": "proxy" }` object in `outbounds` as the insertion point; if no proxy
 tag exists it is prepended. Set
 `settings.subscription_xray_inject_outbound` to `false` when the template
-already contains its complete outbound. The response is `404` when no package
+already contains its complete outbound. The response is `404` when no subscription
 inbound has a public node and either a generated outbound or a template.
 
 The client private key is the URL userinfo and `publickey` is derived from the
 inbound's server private key. The name combines the inbound name with the node
 display name. Nodes without an advertised address are skipped, and the endpoint
-returns `404` when no package inbound has a share link.
+returns `404` when no subscription inbound has a share link.
 
 `?format=openvpn` returns an `.ovpn` profile: the panel CA, `remote` pointing at
 the node address, and the credentials selected by the inbound's `auth_mode`:

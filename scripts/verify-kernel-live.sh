@@ -47,10 +47,10 @@ fi
 ip netns exec "$NS" ip link set sheedtest0 up
 
 if [ "$BUILD" = yes ]; then
-  cargo build -q -p sheed-node --example kernel_live
+  cargo build -q --example kernel_live
 fi
 if [ ! -x "$BIN" ]; then
-  echo "missing $BIN; build it with: cargo build -p sheed-node --example kernel_live" >&2
+  echo "missing $BIN; build it with: cargo build --example kernel_live" >&2
   exit 1
 fi
 ip netns exec "$NS" "$BIN" sheedtest0 1000000 10.99.0.2

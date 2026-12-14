@@ -1,7 +1,7 @@
 # Installations, instances, and directory scoping
 
-Status: **implemented** by the `sheed` binary (`crates/sheed`) and
-`sheed-client` (`crates/sheed-client`).
+Status: **implemented** by the `sheed-panel` binary (`src/panel`) and
+`sheed-client` (`src/client.rs`).
 
 One machine can host many independent sheed deployments. The **installation**
 is shared and versioned; each **instance** is a directory with its own
@@ -12,19 +12,19 @@ shared installation                    instances
 /opt/sheed/                            /srv/sheed/one/
   current -> versions/0.1.0              sheed.toml
   versions/                              data/  run/  logs/
-    0.1.0/bin/sheed                      certs/  secrets/  services/
+    0.1.0/bin/sheed-panel                      certs/  secrets/  services/
     0.1.0/...                          /srv/sheed/two/
                                          sheed.toml
                                          ...
 ```
 
-The `sheed` binary is stateless with respect to an instance. `-C <dir>` selects
+The `sheed-panel` binary is stateless with respect to an instance. `-C <dir>` selects
 the instance root; every relative path in that instance's `sheed.toml` resolves
 against that root. Nothing is written to the shared installation at runtime.
 
 ```bash
-/opt/sheed/current/bin/sheed -C /srv/sheed/one serve
-/opt/sheed/current/bin/sheed -C /srv/sheed/two serve
+/opt/sheed/current/bin/sheed-panel -C /srv/sheed/one serve
+/opt/sheed/current/bin/sheed-panel -C /srv/sheed/two serve
 ```
 
 ## Panel and node are different modes
@@ -49,7 +49,7 @@ without a node if all data-plane work happens on remote nodes.
 
 ## 1. Instance layout
 
-`sheed init` creates this default layout:
+`sheed-panel init` creates this default layout:
 
 ```
 <instance>/
@@ -160,7 +160,7 @@ automation. Database credentials are redacted as `postgres://***@host/db`.
 ## 3. Creating an instance
 
 ```bash
-sheed -C /srv/sheed/one init \
+sheed-panel -C /srv/sheed/one init \
   --name one \
   --database-url postgres://sheed@127.0.0.1:5432/sheed_one
 ```
@@ -179,7 +179,7 @@ certificates. It does not touch the master key.
 ### Certificates
 
 ```bash
-sheed -C /srv/sheed/one init --generate-certs --force
+sheed-panel -C /srv/sheed/one init --generate-certs --force
 ```
 
 This generates a local CA and master certificate and writes:
@@ -202,7 +202,7 @@ A panel that is not reachable from the internet can still drive nodes: the node
 listens for a TLS WebSocket and the panel dials it.
 
 ```bash
-sheed -C /srv/sheed/one node-cert --node-id 01J... \
+sheed-panel -C /srv/sheed/one node-cert --node-id 01J... \
   --dns-name node1.example.com --output /srv/sheed/issued/node1
 ```
 
@@ -218,7 +218,7 @@ handshake; the panel verifies the node certificate against `control.client_ca`.
 ## 4. Serving an instance
 
 ```bash
-sheed -C /srv/sheed/one serve
+sheed-panel -C /srv/sheed/one serve
 ```
 
 This connects to Postgres, opens the control and API listeners, serves the web
@@ -229,7 +229,7 @@ process exits after the drain deadline.
 Useful overrides:
 
 ```bash
-sheed -C /srv/sheed/one serve \
+sheed-panel -C /srv/sheed/one serve \
   --api-listen 127.0.0.1:54330 \
   --control-listen 127.0.0.1:54331 \
   --database-url postgres://sheed@127.0.0.1:5432/one \
@@ -256,14 +256,14 @@ that instance's API URL and cached token:
 
 ```bash
 # Owner creation is local-only: it writes to the instance Postgres database.
-sheed -C /srv/sheed/one setup --username root
+sheed-panel -C /srv/sheed/one setup --username root
 # Login obtains a fresh HTTP bearer token from the running panel.
-sheed -C /srv/sheed/one login --username root
-sheed -C /srv/sheed/one actions
-sheed -C /srv/sheed/one show subscriptions.credit
-sheed -C /srv/sheed/one run subscriptions.credit \
-  --field subscription_id=1 --field centi=500 --yes
-sheed -C /srv/sheed/one status
+sheed-panel -C /srv/sheed/one login --username root
+sheed-panel -C /srv/sheed/one actions
+sheed-panel -C /srv/sheed/one show subscriptions.activate_quota
+sheed-panel -C /srv/sheed/one run subscriptions.activate_quota \
+  --field subscription_id=1 --field gb=10 --yes
+sheed-panel -C /srv/sheed/one status
 ```
 
 `setup` and `login` save the returned token to `secrets/api.token` by default
@@ -293,9 +293,6 @@ Credential resolution:
 Passing `--user` bypasses the cached token, which is useful after a password
 change. For automation, prefer a token.
 
-`sheedctl` remains available as a compatibility wrapper for the original
-`--server`/`--token` interface. New deployments should use `sheed`.
-
 ---
 
 ## 6. Service units
@@ -303,20 +300,20 @@ change. For automation, prefer a token.
 Render a systemd unit for one instance:
 
 ```bash
-sheed -C /srv/sheed/one service unit
-sheed -C /srv/sheed/one service unit --user sheed \
+sheed-panel -C /srv/sheed/one service unit
+sheed-panel -C /srv/sheed/one service unit --user sheed-panel \
   --output /etc/systemd/system/sheed-one.service
 ```
 
 The unit uses the current executable, sets `WorkingDirectory`, runs
-`sheed -C <root> serve`, restarts on failure, and allows a stop timeout derived
+`sheed-panel -C <root> serve`, restarts on failure, and allows a stop timeout derived
 from `master.drain_timeout_seconds`. The command only writes the file; it does
 not call `systemctl`.
 
 Typical install:
 
 ```bash
-sheed -C /srv/sheed/one service unit --user sheed \
+sheed-panel -C /srv/sheed/one service unit --user sheed-panel \
   --output /etc/systemd/system/sheed-one.service
 systemctl daemon-reload
 systemctl enable --now sheed-one
@@ -330,7 +327,7 @@ Give every instance distinct listeners, database, root, and secrets:
 
 ```bash
 for name in one two three; do
-  sheed -C "/srv/sheed/$name" init --name "$name" \
+  sheed-panel -C "/srv/sheed/$name" init --name "$name" \
     --database-url "postgres://sheed@127.0.0.1:5432/sheed_$name"
 done
 ```
@@ -380,27 +377,26 @@ deployments on the same host.
 
 ## 9. Tests
 
-* `crates/sheed`: config defaults, path resolution, API URL derivation, TLS
+* `src/panel`: config defaults, path resolution, API URL derivation, TLS
   completeness, init idempotence/key retention, unit rendering, URL redaction,
   and CLI integration tests for `init`, `config`, and `service unit`.
-* `crates/sheed-client`: field parsing, defaults, and missing-field behavior.
-* `crates/sheed-cli`: the compatibility `sheedctl` manifest-driven flow.
+* `src/client.rs`: field parsing, defaults, and missing-field behavior.
 
 A manual multi-instance smoke test runs two instances against separate
 databases and confirms each sees only its own subscriptions.
 
-### User templates and package tiers
+### Access groups and provisioning templates
 
-A user template expresses a tier: it defines a set of inbounds and outbounds plus
-the default quota terms that issued packages inherit. Typical tiers:
+An access group defines inbounds and outbounds. A provisioning template combines
+one access group with default quota terms applied when provisioning. Typical
+presets:
 
 | Tier | Access | Default quota |
 |---|---|---|
 | Basic | WireGuard inbound + one direct outbound | 50 GiB |
 | VIP | WireGuard inbound + premium tunnel outbounds | 200 GiB |
-| Roaming | WireGuard inbound + roaming outbound | roaming pass |
-
-A subscription can hold several packages issued from different templates, so it
-can mix tiers (for example VIP plus a roaming package). Routes may only use
-outbounds in one of its packages. When every quota under a package is exhausted,
-that package's routes are blackholed without affecting other packages.
+A subscription owns one Access Group. Top-ups stack quotas on the same
+subscription. Routes may only use outbounds allowed by that Access Group. When
+the subscription has no remaining quota, its routes are blackholed without
+affecting other subscriptions. Legacy shared `/sub/{package_id}/{token}` URLs
+continue to resolve because the stored subscription token preserves the slash.
