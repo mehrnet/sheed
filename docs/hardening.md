@@ -4,25 +4,118 @@ This document covers the operational guardrails around the panel and nodes.
 The goal is to make failures visible, bounded, and recoverable without
 requiring a manual database edit.
 
-## CI and local gates
+## GitHub Actions tests, builds, and releases
 
-- `.github/workflows/ci.yml` runs format, clippy, all-target tests, focused
-  regressions, web typecheck/build, and the privileged kernel harness.
-- `.github/workflows/security.yml` runs RustSec and production npm audits.
-- `.github/workflows/staging-smoke.yml` runs real OpenVPN/AmneziaWG traffic on
-  a self-hosted staging runner.
-- `scripts/ci-local.sh` mirrors the core checks locally.
-- `.githooks/pre-push` is optional. Install it with:
+Tests and release artifacts are built in GitHub Actions rather than on
+developer hosts.
 
-  ```bash
-  scripts/install-hooks.sh
-  ```
+- `.github/workflows/ci.yml` runs format, clippy, all-target Postgres tests,
+  focused regressions, migration upgrade/restore drills, browser E2E with axe,
+  web typecheck/build, code-health, the privileged kernel harness, and real
+  OpenVPN/AmneziaWG/strongSwan/accel-ppp config loads.
+- `.github/workflows/security.yml` runs dependency policy, RustSec and
+  production npm audits, secret scanning, and SBOM generation.
+- `.github/workflows/release.yml` runs on `v*` tags and builds static musl
+  binaries for `linux-amd64` and `linux-arm64`:
+  - `sheed-panel-linux-amd64` / `sheed-panel-linux-arm64`
+  - `sheed-node-linux-amd64` / `sheed-node-linux-arm64`
+  - `SHA256SUMS-linux-amd64` / `SHA256SUMS-linux-arm64`
 
+  The workflow uploads Actions artifacts and attaches the same files to the
+  GitHub Release. `node-bundle.yml` remains the separate `node-v*` portable
+  node bundle workflow.
+- `.github/workflows/staging-smoke.yml` runs real tunnel traffic on a
+  self-hosted staging runner when dispatched.
+- `scripts/ci-local.sh` remains available as an optional local mirror, and
+  optional pre-push hooks can be installed with `scripts/install-hooks.sh`.
   Bypass one push with `SKIP_CI=1 git push ...`.
 
-The repository is public, Actions run on GitHub-hosted runners, and `main` is
-protected by required checks for all CI/security jobs. If a job fails before
-any step runs, check the repository's Actions runner/billing settings first.
+`main` is protected by required checks for all CI/security jobs. If a job fails
+before any step runs, check the repository's Actions runner/billing settings
+first.
+
+## Release and upgrade flow
+
+1. Merge the change after the required GitHub Actions checks pass.
+2. Create and push a version tag, for example `v0.1.0`. The `release` workflow
+   builds the static binaries and publishes the GitHub Release assets.
+3. On the deployment workstation, download and verify the release:
+
+   ```bash
+   gh release download v0.1.0 --repo mehrnet/sheed \
+     --pattern 'sheed-*-linux-amd64' \
+     --pattern 'SHA256SUMS-linux-amd64'
+   sha256sum -c SHA256SUMS-linux-amd64
+   ```
+
+4. Take and verify a database backup through the running panel before changing
+   binaries:
+
+   ```bash
+   curl -fsS "$PANEL_URL/api/v1/actions/system.backup" \
+     -H "Authorization: Bearer $SHEED_API_TOKEN" \
+     -H "Content-Type: application/json" \
+     -d '{"label":"pre-upgrade-v0.1.0"}'
+   ```
+
+   Confirm the dump and `.manifest.json` exist in `SHEED_BACKUP_DIR` and that
+   the reported size/SHA-256 match.
+5. Upgrade the panel. Back up the systemd unit, instance config, and previous
+   binary; install the release as `sheed-panel`; reload systemd; restart; wait
+   for `/readyz`. Migrations run automatically at startup.
+6. Upgrade the node. Stage the new binary and run preflight **before** stopping
+   the service; back up the old binary; stop, install, start, and verify
+   `state: running`. For replica nodes, upgrade panel and node during the same
+   rollout because the replica snapshot/delta format changes together.
+7. Run the post-upgrade checks below.
+
+### Upgrading from the legacy `sheed` binary name
+
+Through `v0.1.0` the panel binary was named `sheed`; from `v0.1.0` onward it is
+`sheed-panel`.
+
+Existing hosts may have:
+
+```ini
+ExecStart=/opt/sheed/bin/sheed -C /srv/sheed/panel serve
+```
+
+Install the new release as `/usr/local/bin/sheed-panel`, update the systemd
+unit `ExecStart` to `/usr/local/bin/sheed-panel -C /srv/sheed/panel serve`, run
+`systemctl daemon-reload`, and restart `sheed-panel`. Keep the old binary as a
+rollback copy. The node binary name remains `sheed-node`.
+
+### Upgrade compatibility notes
+
+- Migrations `0048`–`0051` are applied by `sheed-panel` startup. They add Access
+  Groups/Provisioning Templates, move subscriptions to one Access Group and
+  one public token, preserve canonical legacy `/sub/{package_id}/{token}` URLs
+  in `subscriptions.subscription_token`, drop package tables, and add
+  `voucher_products`.
+- Because `0050_remove_packages.sql` is destructive, rolling back to a pre-`v0.1.0`
+  binary after migration requires restoring the pre-upgrade backup.
+- Voucher redemption requires `(provider_id, product_id)` mappings to Access
+  Groups via `vouchers.products.set`; unmapped or mismatched voucher products
+  are rejected.
+- Non-empty deployments should verify a preserved legacy subscription URL after
+  upgrade. Empty installations still apply the schema changes normally.
+
+### Post-upgrade checks
+
+- Both `systemctl is-active sheed-panel sheed-node` report `active`.
+- `GET /readyz` returns `ready`.
+- `_sqlx_migrations` has successful rows through `0051`; `packages` and
+  `subscription_inbounds` are gone; `access_groups`, `provisioning_templates`,
+  and `voucher_products` exist.
+- `scripts/check-db-invariants.sh` passes against the upgraded database.
+- The panel manifest contains `access_groups.*`, `provisioning_templates.*`,
+  `subscriptions.apply_template`, `subscriptions.rotate_token`,
+  `subscriptions.set_access_group`, and `vouchers.products.*`, and does not
+  contain the removed package actions.
+- `nodes.list` shows every node online with `policy_matches: true` and no
+  `last_error`; `sheed-node -C <config> status` reports `state: running` with no
+  executor error.
+- Installed binary SHA-256 values match the downloaded GitHub Release checksums.
 
 ## Node preflight and deployment
 
@@ -43,7 +136,7 @@ Deploy a node safely:
 ```bash
 scripts/deploy-node.sh \
   --host root@node.example \
-  --binary target/x86_64-unknown-linux-musl/release/sheed-node
+  --binary ./sheed-node-linux-amd64
 ```
 
 The script backs up the binary/config, runs `check`, restarts the service,
@@ -56,12 +149,14 @@ for `policy_matches: true`.
 ```bash
 scripts/deploy-panel.sh \
   --host root@panel.example \
-  --binary target/x86_64-unknown-linux-musl/release/sheed-panel
+  --binary ./sheed-panel-linux-amd64
 ```
 
 The panel deploy requests `system.backup` through the running panel, backs up
 the config/binary, restarts, and waits for `/readyz`. A failed readiness check
-rolls the binary and config back.
+rolls the binary and config back. The script installs to
+`/usr/local/bin/sheed-panel`; legacy `/opt/sheed/bin/sheed` hosts must update
+the unit path as described in the upgrade flow above.
 
 Scheduled backups are controlled by:
 
