@@ -1928,6 +1928,20 @@ impl PgStore {
         .bind(template_id)
         .execute(&mut *tx)
         .await?;
+        // Auto-assign serving nodes; existing assignments are kept (union).
+        sqlx::query(
+            "INSERT INTO assignments (node_id, subscription_id)
+             SELECT DISTINCT n.id, $1
+             FROM package_inbounds pi
+             JOIN inbound_nodes inb ON inb.inbound_id = pi.inbound_id
+             JOIN nodes n ON n.id = inb.node_id AND n.revoked = FALSE
+             WHERE pi.package_id = $2
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(id_i64(subscription_id)?)
+        .bind(&package_id)
+        .execute(&mut *tx)
+        .await?;
         sqlx::query("DELETE FROM package_outbounds WHERE package_id = $1")
             .bind(&package_id)
             .execute(&mut *tx)

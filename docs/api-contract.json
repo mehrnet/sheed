@@ -4573,7 +4573,7 @@
         "title": "Add this package?"
       },
       "danger": "normal",
-      "description": "Issue a user template to this user with its own quota and subscription URL.",
+      "description": "Issue a user template to this user with its own quota, subscription URL, and automatic assignment to the nodes that serve its inbounds.",
       "fields": [
         {
           "advanced": false,
@@ -4898,7 +4898,7 @@
         "title": "Add this package to the selected users?"
       },
       "danger": "warning",
-      "description": "Issue the same user template to selected users atomically, including quota, package access, routes, and generated credentials.",
+      "description": "Issue the same user template to selected users atomically, including quota, package access, routes, generated credentials, and automatic assignment to the nodes that serve its inbounds.",
       "fields": [
         {
           "advanced": true,

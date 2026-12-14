@@ -1,6 +1,6 @@
 # Action-manifest API, CLI, and web shell
 
-<!-- api-contract: f7684e8b94931bcbb42a246c15b99867c6456d345a491115f51fe39ed75ace02 -->
+<!-- api-contract: 5c08b84ab279f1592219906157314b923eec150be16f6a83c69776dc19ec2a8a -->
 
 The hash above pins this document to the content-addressed contract in
 [`api-contract.json`](api-contract.json). The contract covers actions, fields,
@@ -283,11 +283,11 @@ Infrastructure identifiers (`node_id`) are machine-appointed ULIDs: 26-character
 | `subscriptions.batch_assign` / `batch_unassign` | `subscriptions.write` | `subscriptions`, `node_id` (ULID) | Assigns or removes the whole selection from one node. |
 | `subscriptions.batch_create` | `subscriptions.write` | `users` (JSON array, 1–1000 objects) | Creates users atomically. Each object accepts `name` and `balance_centi`; the caller becomes `managed_by`. |
 | `subscriptions.batch_delete` | `subscriptions.write` | `subscriptions` (JSON array, 1–1000 ids) | Danger; deletes users and cascades packages, assignments, credentials, routes, notifications, and page overrides in one transaction. |
-| `subscriptions.batch_add_package` | `subscriptions.write` | `subscriptions`, `template_id` | Issues the same template to every selected user atomically, including quota, package access, routes, and generated credentials. |
+| `subscriptions.batch_add_package` | `subscriptions.write` | `subscriptions`, `template_id` | Issues the same template to every selected user atomically, including quota, package access, routes, generated credentials, and automatic assignment to the nodes that serve its inbounds. |
 | `subscriptions.batch_revoke_package` | `subscriptions.write` | `subscriptions`, `template_id` | Revokes the package issued from that template for every selected user atomically and removes unused credentials. |
 | `subscriptions.access` | `subscriptions.read` | `subscription_id` | Stable fwmark, packages, quotas, explicit access, and route plan. Safe. |
 | `subscriptions.devices` | `subscriptions.read` | `subscription_id` | Devices observed from subscription requests, newest first. Safe. |
-| `subscriptions.add_package` | `subscriptions.write` | `subscription_id`, `template_id` | Issues a user template as a package: copies inbounds/outbounds, mints an initial quota when the template has a data allowance, provisions missing credentials, and returns a package URL. |
+| `subscriptions.add_package` | `subscriptions.write` | `subscription_id`, `template_id` | Issues a user template as a package: copies inbounds/outbounds, mints an initial quota when the template has a data allowance, provisions missing credentials, assigns the nodes that serve its inbounds, and returns a package URL. |
 | `subscriptions.rotate_package_token` | `subscriptions.write` | `package_id` | Rotates the package bearer token and returns the new public URL. The old URL is invalid immediately. |
 | `subscriptions.revoke_package` | `subscriptions.write` | `package_id` | Revokes one package, removes its access and now-unused credentials, and invalidates its URL. Danger. |
 | `subscriptions.set_access` | `subscriptions.write` | `subscription_id`, `inbound_ids` (JSON), `outbound_ids` (JSON) | Replaces explicit access bindings. Invalid routes are pruned. |

@@ -308,6 +308,21 @@ impl PgStore {
             .bind(template_id)
             .execute(&mut *tx)
             .await?;
+            // Auto-assign the nodes that serve this package's inbounds. This
+            // mirrors single-package creation and keeps multi-package access
+            // additive instead of replacing manual assignments.
+            sqlx::query(
+                "INSERT INTO assignments (node_id, subscription_id)
+                 SELECT DISTINCT n.id, $1
+                 FROM inbound_nodes inb
+                 JOIN nodes n ON n.id = inb.node_id AND n.revoked = FALSE
+                 WHERE inb.inbound_id = ANY($2)
+                 ON CONFLICT DO NOTHING",
+            )
+            .bind(id_i64(entry.subscription_id)?)
+            .bind(&inbound_ids)
+            .execute(&mut *tx)
+            .await?;
             sqlx::query("DELETE FROM package_outbounds WHERE package_id = $1")
                 .bind(&package_id)
                 .execute(&mut *tx)
