@@ -1,14 +1,14 @@
-# sheed billing specification — contract v1
+# sheed billing specification — contract v1 (roaming retired)
 
 Status: **frozen for implementation**. This document is normative for
-`crates/sheed-billing` and `crates/muv`. Any semantic change requires a new
+`src/billing` and `src/muv.rs`. Any semantic change requires a new
 contract/version field or an explicit migration note; silently changing a
 rule here is a billing bug.
 
 The crate is a pure, deterministic library. It does not read the clock, open
 sockets, or touch a database. Callers supply Unix timestamps and byte counts;
-the library decides which quota is charged, how much balance is spent, and
-when the next decision boundary is.
+the library decides which quota is charged and when the next decision boundary
+is.
 
 ---
 
@@ -19,7 +19,7 @@ In scope:
 * voucher envelope and redemption (`muv` + `sheed-billing::redemption`);
 * self-describing quotas carried in the token (`order_opts` v1);
 * activation, priority selection, calendar windows, validity;
-* quota and roaming consumption, balance accounting;
+* quota consumption and validity;
 * burn, device limits, throttling;
 * soft multi-node accounting.
 
@@ -29,7 +29,7 @@ Out of scope:
 * a product catalog or price list — the token *is* the quota;
 * per-hour pricing, proration, refunds, currency conversion;
 * DST or more than one daily window per quota;
-* strict single-node balance leases.
+* strict single-node quota leases.
 
 ---
 
@@ -53,14 +53,14 @@ A quota is 16 bytes inside the voucher payload. `contract_id` **must** be
 
 | Byte(s) | Field | Encoding | Validation |
 |---|---|---|---|
-| 0 | `flags` | bit 0: kind (`0` quota, `1` roaming); bit 1: has schedule; bit 2: burnable; bits 3–7 reserved | reserved bits must be zero |
+| 0 | `flags` | bit 0: kind (`0` quota; `1` is retired roaming and rejected); bit 1: has schedule; bit 2: burnable; bits 3–7 reserved | reserved bits must be zero |
 | 1 | `tz_offset_15m` | `i8` | `-48..=56` if a schedule is present; `0` otherwise |
 | 2 | `days` | `u8` bitmask | bits 0–6 only, at least one bit; `0` otherwise |
 | 3 | `start_slot` | `u8` | `0..=95`; `0` otherwise |
 | 4 | `end_slot` | `u8` | `1..=96`; `0` otherwise |
 | 5 | `device_limit` | `u8` | `0` = unlimited |
 | 6–7 | `duration_h` | `u16` big-endian | `1..=8760` (one year) |
-| 8–11 | `amount` | `u32` big-endian | quota: GiB, `>=1`; roaming: centi per GiB, `>=1` |
+| 8–11 | `amount` | `u32` big-endian | quota GiB, `>=1` |
 | 12 | `priority` | `u8` | `0` = highest |
 | 13–15 | reserved | zero | must be zero |
 
@@ -71,7 +71,6 @@ Rules:
 * `Quota::encode` validates before writing; `Quota::decode` validates
   after reading. A decoded quota re-encodes to exactly the same bytes.
 * Quota is stored in **GiB**; `1 GiB = 2^30` bytes.
-* Roaming is stored in **centi-units per GiB**.
 * `product_id` is reporting metadata only. The master has no catalog and no
   price tag.
 
@@ -119,8 +118,7 @@ The slot oracle in `tests/properties.rs` verifies these rules by scanning every
   the next window opening, and its calendar validity is already running. A
   quota whose validity ends before its next window opens is simply never
   usable; choosing a compatible duration/offset is the minter's job.
-* A quota ends at the first of: validity end, quota exhaustion, or (for a
-  roaming pass) inability to buy another byte from the balance.
+* A quota ends at the first of: validity end or quota exhaustion.
 * Activating a quota does not retroactively charge bytes; the caller must
   settle bytes up to `now` first.
 
@@ -134,8 +132,7 @@ A quota is **eligible** at `now` when all hold:
 2. `activated_at <= now < expires_at`;
 3. if a schedule exists, the window is open;
 4. `device_limit == 0` or `active_devices <= device_limit`;
-5. quota: `remaining_bytes > 0`;
-   roaming: `affordable_bytes(balance, rate, remainder) >= 1`.
+5. `remaining_bytes > 0`.
 
 Among eligible quotas, choose the minimum key:
 
@@ -180,13 +177,12 @@ with the next eligible quota. `ChargeReport` aggregates per quota and
 reports `unconsumed` bytes when no quota can pay. The store records those bytes
 as overusage against the last quota charged in the report (or the most recently
 activated exhausted quota), so the ledger can display a negative remaining
-balance without rewriting the billing snapshot.
+allowance without rewriting the billing snapshot.
 
 Conservation within one charge:
 
 ```text
 sum(report.entries.bytes) + report.unconsumed == requested_bytes
-sum(report.entries.centi) + balance_after == balance_before
 ```
 
 ---
@@ -200,53 +196,24 @@ sum(report.entries.centi) + balance_after == balance_before
 
 ---
 
-## 9. Roaming passes and balance
+## 9. Roaming and balance (removed)
 
-A roaming pass has **no own quota**. It drains the subscription's shared
-balance at its rate.
+Roaming passes and the shared monetary balance were removed. A subscription
+has only prepaid data quotas.
 
-* Balance unit: centi (1/100 unit).
-* Rate unit: centi per GiB.
-* State: `remainder_num` in `0..2^30`, carried across charges.
-
-On charging `bytes`:
-
-```text
-numerator   = remainder_num + rate * bytes
-cost        = floor(numerator / 2^30)
-new_remainder_num = numerator mod 2^30
-balance    -= cost
-```
-
-The largest affordable byte count is:
-
-```text
-max_take = floor(((balance + 1) * 2^30 - 1 - remainder_num) / rate)
-affordable = min(max_take, u64::MAX)
-```
-
-with `affordable = 0` when `balance == 0` or `rate == 0`.
-
-Rounding policy: `cost` is floored, so the last fractional centi is delivered
-in the user's favor. A balance can over-deliver **less than one centi worth**
-of bytes; the balance never goes negative. This policy is deliberate and
-tested by `roaming_cost_is_exact_floor` and
-`affordable_is_the_largest_purchase`.
-
-A roaming pass ends at validity or when the balance cannot buy one more byte.
-If the balance is credited later while the pass is still valid, it becomes
-eligible again automatically at the next event.
-
-The balance is credited externally (admin/panel). It cannot buy plans; plans
-arrive only through vouchers.
-
----
+* Billing amounts are bytes; there is no centi/currency unit.
+* There is no credit, debit, wallet, or low-balance state.
+* `order_opts` kind bit `1` is rejected with
+  `InvalidOrderOpts("roaming vouchers are no longer supported")`.
+* Snapshot schema version 3 drops `balance_centi` and `roam_remainder_num`.
+  The store converts version 2 rows only when the balance and roaming fields
+  are zero and every quota is a data quota; otherwise loading fails explicitly.
 
 ## 10. Burn
 
 * `burnable` is set by the minter. A non-burnable quota rejects `burn` with
   `NotBurnable`.
-* Burning forfeits the remaining quota or balance-buying ability.
+* Burning forfeits the remaining quota.
 * Burning is immediate and re-selects the next quota.
 * Burning an unknown, already-burned, or exhausted quota is a no-op
   (`Ok(false)`), not an error.
@@ -282,8 +249,7 @@ meter/limiter. `ThrottlePolicy` is a table of absolute thresholds:
 2. first tier with `remaining <= threshold` → that tier's rate;
 3. otherwise → full rate.
 
-For a roaming pass, "remaining" is the balance converted to bytes at the pass
-rate. Throttling is deliberately hysteretic-free and stateless.
+Throttling is deliberately hysteretic-free and stateless.
 
 ---
 
@@ -328,7 +294,7 @@ Rules:
   what it can and reports the rest as `unconsumed`. It never charges beyond
   the ledger.
 * Partition damage is bounded by `throttle_rate * report_interval` plus the
-  convergence delay, not by the whole balance.
+  convergence delay, not by the whole quota.
 
 The wire protocol that carries these snapshots and reports is specified in
 [`control-protocol.md`](control-protocol.md).
@@ -405,20 +371,17 @@ The test suite enforces these:
    `None`; never a burned/exhausted/expired quota.
 3. **Byte conservation** — `charged + unconsumed == requested`; quota
    `remaining + charged == initial`.
-4. **Balance conservation** — `balance_after + cost == balance_before` and the
-   balance never goes negative.
-5. **No overcharge** — a quota never charges more than its allowance; a roaming
-   pass never charges more than the balance can pay.
-6. **No double redemption** — one winner per `(provider_id, order_id)`; a
+4. **No overcharge** — a quota never charges more than its allowance.
+5. **No double redemption** — one winner per `(provider_id, order_id)`; a
    rejected token never inserts.
-7. **Clock monotonicity** — `now` may not go backwards; the caller gets
+6. **Clock monotonicity** — `now` may not go backwards; the caller gets
    `ClockWentBackwards`.
-8. **Schedule exactness** — `next_transition` is verified against a 15-minute
+7. **Schedule exactness** — `next_transition` is verified against a 15-minute
    slot oracle; adjacent open days do not generate phantom transitions.
-9. **Canonical encoding** — a decoded quota re-encodes byte-for-byte.
-10. **Master never overcharges** — a report larger than the ledger charges the
-    remainder and reports the excess as `unconsumed`.
-11. **Soft estimate safety** — acknowledged reports are not subtracted twice;
+8. **Canonical encoding** — a decoded quota re-encodes byte-for-byte.
+9. **Master never overcharges** — a report larger than the ledger charges the
+   remainder and reports the excess as `unconsumed`.
+10. **Soft estimate safety** — acknowledged reports are not subtracted twice;
     a higher local sequence is never reused after an ack.
 
 ---
@@ -441,19 +404,18 @@ The test suite enforces these:
 
 | Area | Tests |
 |---|---|
-| Token envelope, base62, SIV vector | `crates/muv/src/lib.rs`, `crates/muv/tests/properties.rs` |
-| Quota encoding/validation | `crates/sheed-billing/src/quota.rs`, `tests/properties.rs` |
+| Token envelope, base62, SIV vector | `src/muv.rs`, `tests/muv_properties.rs` |
+| Quota encoding/validation | `src/billing/quota.rs`, `tests/properties.rs` |
 | Schedule boundaries, wrap, offsets, adjacent days | `src/time.rs`, `tests/schedule.rs`, `tests/properties.rs` |
 | Priority/expiry/sequence selection | `src/state.rs`, `tests/selection.rs`, `tests/properties.rs` |
 | Quota spill and conservation | `src/state.rs`, `tests/consumption.rs`, `tests/properties.rs` |
-| Roaming arithmetic and balance | `src/state.rs`, `tests/consumption.rs`, `tests/properties.rs` |
 | Burn and device limits | `src/state.rs`, `tests/selection.rs` |
 | Redemption/replay/concurrency | `src/redemption.rs`, `tests/redemption_flow.rs`, `tests/properties.rs` |
 | Throttle tiers | `src/throttle.rs`, `tests/soft_accounting.rs` |
 | Soft multi-node accounting | `src/node.rs`, `tests/soft_accounting.rs` |
 
-CI runs `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D
-warnings`, and `cargo test --workspace --all-targets`.
+CI runs `cargo fmt --check`, `cargo clippy --all-targets -- -D
+warnings`, and `cargo test --all-targets`.
 
 ---
 
@@ -461,8 +423,9 @@ warnings`, and `cargo test --workspace --all-targets`.
 
 * `contract_id = 1` is frozen. Any change to the `order_opts` layout or
   semantics requires a new `contract_id`.
-* Durable state uses `SubscriptionSnapshot` schema version 1; see
-  [`persistence.md`](persistence.md).
+* Durable state uses `SubscriptionSnapshot` schema version 3; see
+  [`persistence.md`](persistence.md). The roaming removal retired contract v1
+  kind bit `1` and bumped the snapshot schema.
 * Reserved bits/bytes must stay zero in v1. They are rejected, not ignored.
 * Old tokens remain redeemable only while their contract version is
   implemented. The current implementation supports contract 1 only.

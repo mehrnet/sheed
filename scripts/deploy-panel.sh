@@ -8,7 +8,7 @@
 # Usage:
 #   scripts/deploy-panel.sh \
 #     --host root@panel.example \
-#     --binary target/x86_64-unknown-linux-musl/release/sheed \
+#     --binary target/x86_64-unknown-linux-musl/release/sheed-panel \
 #     --instance /srv/sheed/panel \
 #     --panel-url http://127.0.0.1:54330 \
 #     --token-file /srv/sheed/panel/secrets/api.token
@@ -20,7 +20,7 @@ INSTANCE="/srv/sheed/panel"
 PANEL_URL="http://127.0.0.1:54330"
 TOKEN_FILE="/srv/sheed/panel/secrets/api.token"
 UNIT="sheed-panel"
-REMOTE_BIN="/usr/local/bin/sheed"
+REMOTE_BIN="/usr/local/bin/sheed-panel"
 WAIT_SECONDS=60
 
 usage() {

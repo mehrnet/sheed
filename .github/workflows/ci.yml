@@ -46,29 +46,29 @@ jobs:
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings -D clippy::too_many_lines
+        run: cargo clippy --locked --all-targets -- -D warnings -D clippy::too_many_lines
       - name: Test
-        run: cargo test --locked --workspace --all-targets
+        run: cargo test --locked --all-targets
       - name: Node snapshot drill
         run: |
-          cargo build --locked -p sheed-node
+          cargo build --locked --bin sheed-node
           scripts/test-node-snapshot.sh target/debug/sheed-node
       - name: Regression coverage
         run: |
-          cargo test -p sheed-node --lib amneziawg_peer_removal_uses_awg
-          cargo test -p sheed-node --lib failing_amneziawg_refresh_does_not_block_openvpn
-          cargo test -p sheed-node --lib data_plane_failure_still_applies_kernel_routes_without_fail_closed
-          cargo test -p sheed-node --lib openvpn_inbound_writes_config_auth_and_ccd
-          cargo test -p sheed-node --test cli
-          cargo test -p sheed-node --test properties
-          cargo test -p sheed-master --lib backup::tests
-          cargo test -p sheed-master --test service heartbeat_refreshes_node_liveness
-          cargo test -p sheed-master --test api openvpn_inbounds_get_panel_certificates_and_a_client_profile
-          cargo test -p sheed-master --test api amneziawg_package_profiles_and_download_are_served
-          cargo test -p sheed-master --test api create_subscription_can_issue_a_user_template
-          cargo test -p sheed-master --test api subscription_url_serves_a_page_and_json
-          cargo test -p sheed-master --test api login_is_rate_limited_and_security_headers_are_sent
-          cargo test -p sheed-master --test api packages_issue_and_serve_a_subscription_url
+          cargo test --lib amneziawg_peer_removal_uses_awg
+          cargo test --lib failing_amneziawg_refresh_does_not_block_openvpn
+          cargo test --lib data_plane_failure_still_applies_kernel_routes_without_fail_closed
+          cargo test --lib openvpn_inbound_writes_config_auth_and_ccd
+          cargo test --test node_cli
+          cargo test --test node_properties
+          cargo test --lib panel::backup::tests
+          cargo test --test panel_service heartbeat_refreshes_node_liveness
+          cargo test --test panel_api_profiles openvpn_inbounds_get_panel_certificates_and_a_client_profile
+          cargo test --test panel_api_subscriptions amneziawg_package_profiles_and_download_are_served
+          cargo test --test panel_api create_subscription_can_issue_a_user_template
+          cargo test --test panel_subscription_url subscription_url_serves_a_page_and_json
+          cargo test --test panel_api login_is_rate_limited_and_security_headers_are_sent
+          cargo test --test panel_api_inbounds templates_issue_and_serve_a_subscription_url
 
   migrations:
     name: migration and restore safety
@@ -144,16 +144,16 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: crates/sheed-master/web/package-lock.json
+          cache-dependency-path: web/package-lock.json
       - name: Install PostgreSQL client
         run: sudo apt-get update && sudo apt-get install -y postgresql-client
       - name: Build panel binary
-        run: cargo build --locked -p sheed
+        run: cargo build --locked --bin sheed-panel
       - name: Install web dependencies
-        working-directory: crates/sheed-master/web
+        working-directory: web
         run: npm ci
       - name: Install Chromium
-        working-directory: crates/sheed-master/web
+        working-directory: web
         run: npx playwright install --with-deps chromium
       - name: Start disposable panel
         run: scripts/e2e-panel.sh start
@@ -162,7 +162,7 @@ jobs:
           set -a
           . /tmp/sheed-e2e.env
           set +a
-          npm --prefix crates/sheed-master/web run e2e
+          npm --prefix web run e2e
       - name: Stop disposable panel
         if: always()
         run: scripts/e2e-panel.sh stop
@@ -172,14 +172,14 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: crates/sheed-master/web
+        working-directory: web
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: crates/sheed-master/web/package-lock.json
+          cache-dependency-path: web/package-lock.json
       - name: Install
         run: npm ci
       - name: Typecheck
@@ -216,7 +216,7 @@ jobs:
       - name: Load tc modules
         run: sudo modprobe sch_ingress cls_flower act_police || true
       - name: Build live-test example
-        run: cargo build -p sheed-node --example kernel_live
+        run: cargo build --example kernel_live
       - name: Apply kernel policy and data-plane failure regression in a network namespace
         run: sudo env "PATH=$PATH" "CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-target}" scripts/verify-kernel-live.sh --no-build
 
@@ -240,7 +240,7 @@ jobs:
             "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" \
             SHEED_TEST_WG_QUICK="$PWD/scripts/wg-quick-strip-wrapper.sh" \
             SHEED_TEST_OPENVPN=openvpn \
-            cargo test -p sheed-node --lib
+            cargo test --lib node::
 
   strongswan:
     name: strongSwan config load
@@ -264,7 +264,7 @@ jobs:
             "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" \
             SHEED_TEST_CHARON="$GITHUB_WORKSPACE/strongswan-out/bin/charon" \
             SHEED_TEST_SWANCTL="$GITHUB_WORKSPACE/strongswan-out/bin/swanctl" \
-            cargo test -p sheed-node --lib strongswan_loads_generated_config
+            cargo test --lib strongswan_loads_generated_config
 
   accel-ppp:
     name: accel-ppp config load
@@ -294,4 +294,4 @@ jobs:
         env:
           SHEED_TEST_ACCEL_PPPD: ${{ github.workspace }}/accel-ppp-out/sbin/accel-pppd
           SHEED_TEST_ACCEL_CMD: ${{ github.workspace }}/accel-ppp-out/bin/accel-cmd
-        run: cargo test -p sheed-node --lib accel_ppp_accepts_generated_config
+        run: cargo test --lib accel_ppp_accepts_generated_config

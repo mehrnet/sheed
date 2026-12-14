@@ -224,7 +224,7 @@ listens and the panel dials it.
 * The node requires `Authorization: Bearer <reverse_token>` on the WebSocket
   handshake; a wrong or missing token gets `401` and no session.
 * The node certificate needs a SAN the panel can verify (its public DNS name),
-  issued with `sheed node-cert --dns-name`. `sheed-node-<id>` remains the
+  issued with `sheed-panel node-cert --dns-name`. `sheed-node-<id>` remains the
   common name and first SAN.
 
 The panel still authenticates the node's `Hello` token and certificate
@@ -242,7 +242,7 @@ The HTTP panel uses a separate credential system from node mTLS:
 * **Bearer tokens** are 32 random bytes rendered as 64 hex characters. The
   database stores only `SHA-256(token)`; the raw value is returned once at
   setup/login/token creation.
-* **Owner creation is CLI-only.** `sheed -C <instance> setup` writes directly
+* **Owner creation is CLI-only.** `sheed-panel -C <instance> setup` writes directly
   to the instance Postgres database. There is no owner-creation HTTP endpoint;
   `POST /api/v1/setup` is not routed (405). This prevents a remote race where an
   attacker creates the first owner through a proxied panel. `panel_users` still
@@ -284,14 +284,14 @@ The HTTP panel uses a separate credential system from node mTLS:
   (`127.0.0.1:54330`). The public edge must terminate HTTPS. The web shell keeps
   the token in `localStorage` and sends it as `Authorization: Bearer`, so there
   is no cookie-based CSRF surface; do not expose the loopback port directly.
-* **Instance scoping.** `sheed` keeps each deployment's cached CLI token at
+* **Instance scoping.** `sheed-panel` keeps each deployment's cached CLI token at
   `<instance>/secrets/api.token` with mode `0600`; `sheed logout` removes it.
   Remote invocations can instead pass `--token`, or `--user`/`--password` for
   automatic login. No token is shared between instances by default.
 
 API keys can be listed, re-scoped, revoked, or deleted with `api_keys.*`;
-package subscription URLs can be rotated with
-`subscriptions.rotate_package_token`. The owner, or an admin holding the
+subscription URLs can be rotated with `subscriptions.rotate_token`. The owner,
+or an admin holding the
 `panel.admins.*` scopes, can create and manage less-privileged admins.
 Subscription users are not panel logins.
 See [`api.md`](api.md) and [`instances.md`](instances.md) for the full contract.
@@ -317,19 +317,19 @@ while draining or failed.
 
 ## 9. Tests
 
-* `crates/sheed-transport/tests/transport.rs`:
+* `tests/transport.rs`:
   * mTLS roundtrip and fingerprint equality;
   * a client certificate from another CA is rejected;
   * generated fingerprints match the DER digest.
-* `crates/sheed-store/tests/store.rs`:
+* `tests/store.rs`:
   * token/certificate binding, wrong token, wrong fingerprint, missing node,
     revocation, and re-provisioning.
-* `crates/sheed-master/tests/service.rs`:
+* `tests/panel_service.rs`:
   * authenticated `Hello`, wrong token, unverified peer, and revoked node.
-* `crates/sheed-master/tests/tls.rs`:
+* `tests/panel_tls.rs`:
   * full mTLS + token + report/ack + drain over a real TLS stream.
-* `crates/sheed-store/tests/store.rs` and
-  `crates/sheed-master/tests/api.rs`:
+* `tests/store.rs` and
+  `tests/panel_api.rs`:
   * CLI owner creation, login, Argon2 verification, bearer-token hashing and
     revocation, one-owner enforcement, manifest permission filtering, and
     401/403 paths.

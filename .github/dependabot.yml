@@ -13,7 +13,7 @@ updates:
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
   - package-ecosystem: npm
-    directory: /crates/sheed-master/web
+    directory: /web
     schedule:
       interval: weekly
     open-pull-requests-limit: 5

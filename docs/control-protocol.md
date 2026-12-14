@@ -1,6 +1,6 @@
 # sheed control protocol — v4
 
-Status: **implemented in `crates/sheed-control`**. This document is normative
+Status: **implemented in `src/control`**. This document is normative
 for the node↔master control stream. Billing semantics remain in
 [`billing.md`](billing.md).
 
@@ -151,7 +151,7 @@ Snapshot {
     version,            // monotonic per subscription
     remaining_bytes,    // zero when blocked/closed/exhausted
     acked_report_seq,   // per (node, epoch, subscription)
-    enabled,            // an eligible package exists
+    enabled,            // an eligible quota exists
 }
 ```
 
@@ -171,9 +171,9 @@ Rules:
 
 `version` is bumped on:
 
-* package activation, burn, credit, device-count changes;
+* quota activation, burn, and device-count changes;
 * a report that moves the ledger;
-* a window/validity transition that changes the active package or remaining.
+* a window/validity transition that changes the active quota or remaining.
 
 `acked_report_seq` is per node and per epoch; it is not a global watermark.
 
@@ -237,7 +237,7 @@ seconds have passed.
   `MasterService` is stateless and applies every operation in a database
   transaction. See [`persistence.md`](persistence.md).
 * `Registry::apply_report` calls `Subscription::advance(now, bytes)`. The
-  ledger never charges more than the package/balance allows; excess is reported
+  ledger never charges more than the quota allows; excess is reported
   as `unconsumed` and the report is still acknowledged.
 * `Registry::tick(now)` advances every subscription to `now` with zero bytes
   and bumps versions for visible changes. The runtime calls it at
@@ -333,7 +333,7 @@ same way.
 * multi-master / HA and schema migrations beyond v2;
 * data-plane credential provisioning and kernel meter/limiter adapters;
 * panel/HTTP APIs and the offline minting CLI;
-* strict balance leases (deliberately rejected; see the billing spec).
+* strict quota leases (deliberately rejected; see the billing spec).
 
 Persistence, transactional redemption, the connection actor, mTLS + per-node
 token authentication, readiness, and graceful drain are now implemented in
@@ -354,5 +354,5 @@ token authentication, readiness, and graceful drain are now implemented in
 | Node↔master simulation | `tests/e2e.rs` |
 | Async stream poll loop | `src/runtime.rs` |
 
-CI runs `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D
-warnings`, and `cargo test --workspace --all-targets`.
+CI runs `cargo fmt --check`, `cargo clippy --all-targets -- -D
+warnings`, and `cargo test --all-targets`.

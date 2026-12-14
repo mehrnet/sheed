@@ -12,7 +12,7 @@ cd "$ROOT"
 python3 scripts/check-file-lengths.py
 
 ALLOW_COUNT="$(
-  grep -R --include='*.rs' -F -o '#[allow(clippy::too_many_lines)]' crates \
+  grep -R --include='*.rs' -F -o '#[allow(clippy::too_many_lines)]' src tests examples \
     | wc -l | tr -d ' '
 )"
 if [ "$ALLOW_COUNT" -gt 3 ]; then
@@ -26,5 +26,5 @@ command -v npx >/dev/null 2>&1 || {
   echo "missing required tool: npx (install Node.js)" >&2
   exit 2
 }
-npx --yes jscpd@5.4.3 --config .jscpd.json crates
+npx --yes jscpd@5.4.3 --config .jscpd.json src tests web/src examples
 echo "code-health gate passed"

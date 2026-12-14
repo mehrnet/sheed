@@ -1,0 +1,455 @@
+//! Atomic bulk subscription operations.
+//!
+//! Every method in this module runs in one Postgres transaction. A partial
+//! failure rolls the whole batch back, including template, quota, credential,
+//! route, and notification side effects.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::billing::Quota;
+use serde_json::Value;
+
+use super::*;
+
+#[derive(Debug, Clone)]
+pub struct NewSubscriptionInput {
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CreatedSubscription {
+    pub subscription_id: u64,
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct BatchTemplateEntry {
+    pub subscription_id: u64,
+    /// Two ULIDs give roughly 260 bits of entropy for the public URL.
+    pub token: String,
+    /// Credentials to insert, keyed by inbound id. Existing rows are left alone.
+    pub credentials: Vec<(String, Value)>,
+}
+
+#[derive(Debug, Clone)]
+pub struct BatchTemplateResult {
+    pub subscription_id: u64,
+    pub access_group_id: String,
+    pub token: String,
+    pub quota_id: Option<u64>,
+    pub control_version: i64,
+    pub inbound_ids: Vec<String>,
+    pub outbound_ids: Vec<String>,
+}
+
+impl PgStore {
+    /// Create up to 1000 subscriptions in one transaction. The creating admin
+    /// owns every new row.
+    pub async fn batch_create_subscriptions(
+        &self,
+        manager_id: u64,
+        inputs: &[NewSubscriptionInput],
+        now: u64,
+    ) -> Result<Vec<CreatedSubscription>, StoreError> {
+        if inputs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut tx = self.pool.begin().await?;
+        let mut created = Vec::with_capacity(inputs.len());
+        for input in inputs {
+            let id: i64 = sqlx::query_scalar("SELECT nextval('subscription_id_seq')")
+                .fetch_one(&mut *tx)
+                .await?;
+            let id = u64_from_i64(id)?;
+            let subscription = Subscription::new(id);
+            insert_subscription_tx(
+                &mut tx,
+                &subscription,
+                input.name.as_deref(),
+                id,
+                Some(manager_id),
+                1,
+                now,
+            )
+            .await?;
+            created.push(CreatedSubscription {
+                subscription_id: id,
+                name: input.name.clone(),
+            });
+        }
+        tx.commit().await?;
+        Ok(created)
+    }
+
+    /// Delete subscriptions and every row that depends on them in one
+    /// transaction. Voucher redemption history is intentionally retained so a
+    /// deleted account cannot make its voucher reusable.
+    pub async fn batch_delete_subscriptions(
+        &self,
+        subscription_ids: &[u64],
+        now: u64,
+    ) -> Result<Vec<u64>, StoreError> {
+        let ids = sorted_ids(subscription_ids)?;
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let sql_ids = ids
+            .iter()
+            .map(|id| id_i64(*id))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut tx = self.pool.begin().await?;
+        let rows = sqlx::query("SELECT id FROM subscriptions WHERE id = ANY($1) FOR UPDATE")
+            .bind(&sql_ids)
+            .fetch_all(&mut *tx)
+            .await?;
+        ensure_all_present(&ids, &rows)?;
+
+        let node_ids: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT node_id FROM assignments WHERE subscription_id = ANY($1)",
+        )
+        .bind(&sql_ids)
+        .fetch_all(&mut *tx)
+        .await?;
+        let inbound_ids: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT inbound_id FROM inbound_users WHERE subscription_id = ANY($1)",
+        )
+        .bind(&sql_ids)
+        .fetch_all(&mut *tx)
+        .await?;
+        let redemptions: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM redemptions WHERE subscription_id = ANY($1)")
+                .bind(&sql_ids)
+                .fetch_one(&mut *tx)
+                .await?;
+        if redemptions > 0 {
+            return Err(StoreError::Conflict(
+                "cannot delete users with voucher redemption history",
+            ));
+        }
+
+        sqlx::query("DELETE FROM notifications WHERE subscription_id = ANY($1)")
+            .bind(&sql_ids)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM subscriptions WHERE id = ANY($1)")
+            .bind(&sql_ids)
+            .execute(&mut *tx)
+            .await?;
+
+        for inbound_id in &inbound_ids {
+            bump_inbound(&mut tx, inbound_id, now).await?;
+        }
+        for node_id in &node_ids {
+            notify(&mut tx, ASSIGNMENTS_CHANNEL, node_id).await?;
+        }
+        tx.commit().await?;
+        Ok(ids)
+    }
+
+    /// Apply one provisioning template to many subscriptions in one
+    /// transaction. Every subscription may own only one Access Group, and the
+    /// caller supplies generated credentials for the group's inbounds.
+    pub async fn batch_apply_provisioning_template(
+        &self,
+        template_id: &str,
+        entries: &[BatchTemplateEntry],
+        now: u64,
+    ) -> Result<Vec<BatchTemplateResult>, StoreError> {
+        if entries.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut ids = entries
+            .iter()
+            .map(|entry| entry.subscription_id)
+            .collect::<Vec<_>>();
+        ids.sort_unstable();
+        ids.dedup();
+        if ids.len() != entries.len() {
+            return Err(StoreError::Conflict(
+                "a subscription appears more than once in the batch",
+            ));
+        }
+        let sql_ids = ids
+            .iter()
+            .map(|id| id_i64(*id))
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mut tx = self.pool.begin().await?;
+        let template = sqlx::query(
+            "SELECT access_group_id, quota_gb, duration_h, device_limit, burnable, enabled
+             FROM provisioning_templates WHERE template_id = $1",
+        )
+        .bind(template_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(StoreError::Conflict("provisioning template not found"))?;
+        let enabled: bool = template.try_get("enabled")?;
+        if !enabled {
+            return Err(StoreError::Conflict("provisioning template is disabled"));
+        }
+        let quota_gb: i64 = template.try_get("quota_gb")?;
+        let duration_h: i32 = template.try_get("duration_h")?;
+        let device_limit: i32 = template.try_get("device_limit")?;
+        let burnable: bool = template.try_get("burnable")?;
+        let access_group_id: String = template.try_get("access_group_id")?;
+        let inbound_ids: Vec<String> = sqlx::query_scalar(
+            "SELECT inbound_id FROM access_group_inbounds
+             WHERE access_group_id = $1 ORDER BY inbound_id",
+        )
+        .bind(&access_group_id)
+        .fetch_all(&mut *tx)
+        .await?;
+        let outbound_ids: Vec<String> = sqlx::query_scalar(
+            "SELECT outbound_id FROM access_group_outbounds
+             WHERE access_group_id = $1 ORDER BY outbound_id",
+        )
+        .bind(&access_group_id)
+        .fetch_all(&mut *tx)
+        .await?;
+
+        let rows = sqlx::query(
+            "SELECT id, control_version, state, next_event_at, access_group_id
+             FROM subscriptions WHERE id = ANY($1)
+             ORDER BY id FOR UPDATE",
+        )
+        .bind(&sql_ids)
+        .fetch_all(&mut *tx)
+        .await?;
+        ensure_all_present(&ids, &rows)?;
+        let mut subscriptions = BTreeMap::new();
+        let mut existing_groups = BTreeMap::new();
+        for row in &rows {
+            let item = decode_subscription(row)?;
+            existing_groups.insert(
+                item.id,
+                row.try_get::<Option<String>, _>("access_group_id")?,
+            );
+            subscriptions.insert(item.id, item);
+        }
+
+        let quota_terms = if quota_gb > 0 {
+            let gb = u32::try_from(quota_gb)
+                .map_err(|_| StoreError::Corrupt("template quota is too large"))?;
+            let duration_h = if duration_h == 0 {
+                720
+            } else {
+                u16::try_from(duration_h)
+                    .map_err(|_| StoreError::Corrupt("template duration is too large"))?
+            };
+            Some(Quota {
+                gb,
+                schedule: None,
+                duration_h,
+                device_limit: u8::try_from(device_limit)
+                    .map_err(|_| StoreError::Corrupt("template device limit is too large"))?,
+                priority: 0,
+                burnable,
+            })
+        } else {
+            None
+        };
+
+        let mut inserted_inbounds = BTreeSet::new();
+        let mut results = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let existing_group = existing_groups
+                .get(&entry.subscription_id)
+                .ok_or(StoreError::UnknownSubscription(entry.subscription_id))?;
+            if let Some(existing) = existing_group
+                && existing != &access_group_id
+            {
+                return Err(StoreError::Conflict(
+                    "subscription already has a different access group",
+                ));
+            }
+            let item = subscriptions
+                .get_mut(&entry.subscription_id)
+                .ok_or(StoreError::UnknownSubscription(entry.subscription_id))?;
+            let effective = now.max(item.subscription.last_event_at());
+            let quota_id = if let Some(terms) = &quota_terms {
+                let quota_id = item.subscription.activate(*terms, effective)?;
+                item.control_version = item.control_version.saturating_add(1);
+                item.next_event_at = next_event_at(&item.subscription)?;
+                upsert_subscription(&mut tx, item, now_i64(effective)?, true).await?;
+                Some(quota_id)
+            } else {
+                None
+            };
+
+            let token: String = sqlx::query_scalar(
+                "UPDATE subscriptions
+                 SET access_group_id = $2,
+                     subscription_token = COALESCE(subscription_token, $3),
+                     updated_at = $4
+                 WHERE id = $1
+                 RETURNING subscription_token",
+            )
+            .bind(id_i64(entry.subscription_id)?)
+            .bind(&access_group_id)
+            .bind(&entry.token)
+            .bind(now_i64(now)?)
+            .fetch_one(&mut *tx)
+            .await?;
+            sync_subscription_access_group_tx(
+                &mut tx,
+                entry.subscription_id,
+                &access_group_id,
+                now,
+            )
+            .await?;
+
+            for (inbound_id, credentials) in &entry.credentials {
+                let inserted = sqlx::query(
+                    "INSERT INTO inbound_users
+                        (inbound_id, subscription_id, credentials, enabled, provisioned_by)
+                     VALUES ($1, $2, $3, TRUE, $4)
+                     ON CONFLICT (inbound_id, subscription_id) DO NOTHING",
+                )
+                .bind(inbound_id)
+                .bind(id_i64(entry.subscription_id)?)
+                .bind(credentials)
+                .bind(&access_group_id)
+                .execute(&mut *tx)
+                .await?
+                .rows_affected()
+                    > 0;
+                if inserted {
+                    inserted_inbounds.insert(inbound_id.clone());
+                }
+            }
+
+            if let Some(outbound_id) = outbound_ids.first() {
+                let has_route: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(
+                        SELECT 1 FROM subscription_routes WHERE subscription_id = $1
+                     )",
+                )
+                .bind(id_i64(entry.subscription_id)?)
+                .fetch_one(&mut *tx)
+                .await?;
+                if !has_route {
+                    sqlx::query(
+                        "INSERT INTO subscription_routes
+                            (subscription_id, inbound_id, outbound_id, updated_at)
+                         VALUES ($1, '', $2, $3)
+                         ON CONFLICT DO NOTHING",
+                    )
+                    .bind(id_i64(entry.subscription_id)?)
+                    .bind(outbound_id)
+                    .bind(now_i64(now)?)
+                    .execute(&mut *tx)
+                    .await?;
+                }
+            }
+            notify_subscription_nodes(&mut tx, entry.subscription_id).await?;
+
+            results.push(BatchTemplateResult {
+                subscription_id: entry.subscription_id,
+                access_group_id: access_group_id.clone(),
+                token,
+                quota_id,
+                control_version: item.control_version,
+                inbound_ids: inbound_ids.clone(),
+                outbound_ids: outbound_ids.clone(),
+            });
+        }
+        for inbound_id in &inserted_inbounds {
+            bump_inbound(&mut tx, inbound_id, now).await?;
+        }
+        tx.commit().await?;
+        Ok(results)
+    }
+
+    /// Subscription ids that already have a user row on an inbound.
+    pub async fn inbound_user_subscription_ids(
+        &self,
+        inbound_id: &str,
+    ) -> Result<BTreeSet<u64>, StoreError> {
+        let rows: Vec<i64> =
+            sqlx::query_scalar("SELECT subscription_id FROM inbound_users WHERE inbound_id = $1")
+                .bind(inbound_id)
+                .fetch_all(&self.pool)
+                .await?;
+        rows.into_iter().map(u64_from_i64).collect()
+    }
+
+    /// One existing WireGuard/AmneziaWG private key per subscription, used so a
+    /// single client config can hold every peer.
+    pub async fn subscription_wireguard_privates(
+        &self,
+        subscription_ids: &[u64],
+    ) -> Result<BTreeMap<u64, String>, StoreError> {
+        let ids = sorted_ids(subscription_ids)?;
+        if ids.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let sql_ids = ids
+            .iter()
+            .map(|id| id_i64(*id))
+            .collect::<Result<Vec<_>, _>>()?;
+        let rows = sqlx::query(
+            "SELECT iu.subscription_id, iu.credentials
+             FROM inbound_users iu
+             JOIN inbounds i ON i.id = iu.inbound_id
+             WHERE iu.subscription_id = ANY($1)
+               AND i.protocol IN ('wireguard', 'amneziawg')
+               AND iu.credentials ? 'private_key'
+             ORDER BY iu.subscription_id",
+        )
+        .bind(&sql_ids)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut out = BTreeMap::new();
+        for row in rows {
+            let subscription_id = u64_from_i64(row.try_get("subscription_id")?)?;
+            if out.contains_key(&subscription_id) {
+                continue;
+            }
+            let credentials: Value = row.try_get("credentials")?;
+            if let Some(private) = credentials.get("private_key").and_then(Value::as_str) {
+                out.insert(subscription_id, private.to_owned());
+            }
+        }
+        Ok(out)
+    }
+}
+
+fn ensure_all_present(ids: &[u64], rows: &[PgRow]) -> Result<(), StoreError> {
+    let existing: BTreeSet<u64> = rows
+        .iter()
+        .map(|row| u64_from_i64(row.get::<i64, _>("id")))
+        .collect::<Result<_, _>>()?;
+    if let Some(missing) = ids.iter().find(|id| !existing.contains(id)) {
+        return Err(StoreError::UnknownSubscription(*missing));
+    }
+    Ok(())
+}
+
+async fn insert_subscription_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    subscription: &Subscription,
+    name: Option<&str>,
+    user_id: u64,
+    manager_id: Option<u64>,
+    control_version: i64,
+    now: u64,
+) -> Result<(), StoreError> {
+    let blob = postcard::to_stdvec(&subscription.snapshot())?;
+    sqlx::query(
+        "INSERT INTO subscriptions
+            (id, user_id, name, managed_by, control_version, state, next_event_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+    )
+    .bind(id_i64(subscription.id())?)
+    .bind(id_i64(user_id)?)
+    .bind(name)
+    .bind(manager_id.map(id_i64).transpose()?)
+    .bind(control_version)
+    .bind(blob)
+    .bind(next_event_at(subscription)?)
+    .bind(now_i64(now)?)
+    .execute(&mut **tx)
+    .await
+    .map_err(map_conflict("subscription already exists"))?;
+    Ok(())
+}

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the same checks as CI locally. Requires Postgres for the workspace tests.
+# Run the same checks as CI locally. Requires Postgres for the integration tests.
 #
 # Usage:
 #   scripts/ci-local.sh              # fmt, clippy, tests, web build
@@ -35,10 +35,10 @@ echo "==> format"
 cargo fmt --all --check
 
 echo "==> clippy"
-cargo clippy --locked --workspace --all-targets -- -D warnings -D clippy::too_many_lines
+cargo clippy --locked --all-targets -- -D warnings -D clippy::too_many_lines
 
 echo "==> tests"
-cargo test --locked --workspace --all-targets
+cargo test --locked --all-targets
 
 echo "==> migration immutability"
 scripts/check-migration-immutability.sh
@@ -53,7 +53,7 @@ scripts/check-code-health.sh
 
 echo "==> web typecheck and build"
 (
-  cd crates/sheed-master/web
+  cd web
   npm ci
   npm run check
   npm run build
@@ -62,7 +62,7 @@ echo "==> web typecheck and build"
 
 if [ "$KERNEL" -eq 1 ]; then
   echo "==> privileged kernel harness"
-  cargo build -q -p sheed-node --example kernel_live
+  cargo build -q --example kernel_live
   sudo env "PATH=$PATH" "CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$ROOT/target}" \
     scripts/verify-kernel-live.sh --no-build
 fi
@@ -74,7 +74,7 @@ if [ "$SECURITY" -eq 1 ]; then
   fi
   cargo audit
   (
-    cd crates/sheed-master/web
+    cd web
     npm audit --omit=dev --audit-level=high
   )
 fi

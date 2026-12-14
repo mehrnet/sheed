@@ -13,7 +13,7 @@ Type=simple
 # The panel binds loopback HTTP only; TLS terminates at the edge.
 User=sheed-panel
 Group=sheed-panel
-ExecStart=@PREFIX@/bin/sheed -C @INSTANCE@ serve
+ExecStart=@PREFIX@/bin/sheed-panel -C @INSTANCE@ serve
 WorkingDirectory=@INSTANCE@
 Environment=SHEED_BACKUP_DIR=@INSTANCE@/backups
 EnvironmentFile=-@INSTANCE@/backup.env

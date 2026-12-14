@@ -60,9 +60,9 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: crates/sheed-master/web/package-lock.json
+          cache-dependency-path: web/package-lock.json
       - name: npm production audit
-        working-directory: crates/sheed-master/web
+        working-directory: web
         run: |
           npm ci
           npm audit --omit=dev --audit-level=high

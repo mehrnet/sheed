@@ -1,20 +1,79 @@
-[workspace]
-resolver = "2"
-members = ["crates/muv", "crates/sheed-id", "crates/sheed-billing", "crates/sheed-replica", "crates/sheed-control", "crates/sheed-store", "crates/sheed-master", "crates/sheed-transport", "crates/sheed-api", "crates/sheed-client", "crates/sheed-cli", "crates/sheed", "crates/sheed-node"]
-
-[workspace.package]
+[package]
+name = "sheed"
+version = "0.1.0"
+description = "Deterministic VPN control plane, panel, and data-plane node"
 edition = "2024"
 license = "MIT"
 rust-version = "1.90"
 
-[workspace.dependencies]
+[lib]
+name = "sheed"
+path = "src/lib.rs"
+
+[[bin]]
+name = "sheed-panel"
+path = "src/bin/sheed-panel.rs"
+required-features = ["panel"]
+
+[[bin]]
+name = "sheed-node"
+path = "src/bin/sheed-node.rs"
+required-features = ["node"]
+
+[features]
+default = ["panel", "node"]
+panel = []
+node = []
+
+[dependencies]
 aes-siv = "0.8"
+anyhow = "1"
+argon2 = "0.5"
+axum = { version = "0.8", features = ["ws"] }
+base64 = "0.22"
+clap = { version = "4", features = ["derive", "env"] }
+curve25519-dalek = "5.1"
+data-encoding = "2"
+futures-util = "0.3"
+hex = "0.4"
+hmac = "0.12"
+httparse = "1"
+libc = "0.2"
+minijinja = { version = "2", features = ["json"] }
 postcard = { version = "1", features = ["use-std"] }
+rand = "0.8"
+rcgen = { version = "0.14", features = ["pem", "x509-parser"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+rpassword = "7"
+rusqlite = { version = "0.41", features = ["bundled"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pemfile = "2"
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha1 = "0.10"
+sha2 = "0.10"
+socket2 = "0.6"
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "migrate", "macros"] }
+subtle = "2"
 thiserror = "2"
-tokio = { version = "1", features = ["io-util", "macros", "rt", "sync", "time"] }
+tokio = { version = "1", features = ["io-util", "macros", "rt", "rt-multi-thread", "sync", "time", "net", "signal", "process", "fs"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
+tokio-tungstenite = "0.29"
+toml = "0.8"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "fmt"] }
+ulid = { version = "1", features = ["serde"] }
+zeroize = "1"
+zstd = "0.13"
+
+[dev-dependencies]
+assert_cmd = "2"
+chrono = "0.4"
+http-body-util = "0.1"
+predicates = "3"
+proptest = "1"
+tempfile = "3"
+tower = { version = "0.5", features = ["util"] }
 
 [profile.dev]
 # Keep dev/test artifacts small on storage-constrained machines. No debug

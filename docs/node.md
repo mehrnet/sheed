@@ -1,6 +1,6 @@
 # `sheed-node`: the data-plane node
 
-Status: **implemented** in `crates/sheed-node`.
+Status: **implemented** in `src/node`.
 
 A node is **not** a panel. It has no web UI, no login, no action manifest, no
 user database, and no authoritative billing state. It is a projection and
@@ -16,7 +16,7 @@ is exactly one user authority, and no node can create a competing user record.
 
 ## 1. Panel vs node
 
-| | `sheed` panel | `sheed-node` node |
+| | `sheed-panel` panel | `sheed-node` node |
 |---|---|---|
 | Login / UI | Yes | **No** |
 | Action manifest | Yes | **No** |
@@ -24,8 +24,8 @@ is exactly one user authority, and no node can create a competing user record.
 | Database | Postgres | local state only |
 | HTTP API | Yes | **No** |
 | Control connection | Parent/child panels, nodes | Dials the owning panel |
-| Main job | users, billing, packages, quotas, audit | apply assignments, meter, report |
-| Binary | `sheed` | `sheed-node` |
+| Main job | users, billing, access groups, quotas, audit | apply assignments, meter, report |
+| Binary | `sheed-panel` | `sheed-node` |
 
 A node can run on a customer VPS with no Postgres and no public API. It only
 needs its config, certificates, token, and a data directory.
@@ -84,8 +84,8 @@ certs = "certs"
 
 [subscription_replica]
 # Optional read-only subscription-page replica. The node receives a compact
-# projection of package display metadata, page settings, and templates; it
-# never receives the panel ledger, usage buckets, or raw package tokens.
+# projection of subscription display metadata, page settings, and templates; it
+# never receives the panel ledger, usage buckets, or raw subscription tokens.
 enabled = false
 # Plain HTTP. Put a TLS proxy in front when exposing it beyond loopback.
 # Do not reuse a port owned by an inbound (for example the Shadowsocks WS port).
@@ -185,9 +185,9 @@ Note the printed 26-character node ID.
 On the panel instance, issue a certificate for that exact ID:
 
 ```bash
-sheed -C /srv/sheed/panel init --generate-certs
+sheed-panel -C /srv/sheed/panel init --generate-certs
 
-sheed -C /srv/sheed/panel node-cert \
+sheed-panel -C /srv/sheed/panel node-cert \
   --node-id <printed-id> \
   --output /srv/sheed/issued/node-5
 ```
@@ -209,7 +209,7 @@ sheed-node -C /srv/sheed/node-5 init \
 Provision the token and fingerprint on the panel with the same ID:
 
 ```bash
-sheed -C /srv/sheed/panel run nodes.provision \
+sheed-panel -C /srv/sheed/panel run nodes.provision \
   --field node_id=<printed-id> \
   --field token=<node-token> \
   --field cert_fingerprint=<fingerprint> --yes
@@ -387,7 +387,7 @@ Each user supplies a username, password material, and tunnel IPv4 address:
 
 `password_sha256` may be supplied instead of `password`; it is required only
 for `user_pass` and `both`. The node writes `state/openvpn-auth.json` and
-invokes the bundled `sheed-openvpn-auth` helper through
+invokes its own `sheed-node openvpn-auth` helper through
 `auth-user-pass-verify` for those modes. CCD files under `state/openvpn-ccd/`
 assign the user's address. Auth/CCD changes do not restart OpenVPN; listener or
 certificate changes do. The assigned address is used by the kernel source-IP
@@ -514,7 +514,7 @@ listener and a per-inbound uPSK store:
 ```
 
 The panel generates `server_psk` on import when it is empty. Each subscription
-with a package receives a `username` and a `u_psk` of the method's key length.
+with a subscription receives a `username` and a `u_psk` of the method's key length.
 The node writes `state/shadowsocks-users/<inbound-id>.json` with mode `0600`
 and starts `shadowsocks_binary` with `shadowsocks_args` followed by the config
 path when `apply = true`.
@@ -645,7 +645,7 @@ both SOCKS5 and HTTP on the same port). Settings:
 `listen` is deliberately not restricted: `127.0.0.1`, a private address, or
 `0.0.0.0` are all allowed. `auth` can be `none` or `userpass`; when `none`,
 clients need no credentials. The inbound still uses the normal subscription
-route/package model to allocate its egress group, so a subscription and route
+route/access-group model to allocate its egress group, so a subscription and route
 (even with no client authentication) determine the outbound.
 
 One listener is started per `(inbound, outbound)` group. With `auth =
@@ -907,7 +907,7 @@ issues the server certificate, and injects `ca_pem`, `cert_pem`, `key_pem`, and
 `state/openvpn-*.crt|key` and renders `verify-client-cert require`; certificate
 files never leave the panel and node.
 
-Issuing a package with an OpenVPN inbound provisions `username`, `password`,
+Applying a template with an OpenVPN inbound provisions `username`, `password`,
 and a client certificate issued with the username as common name. The public
 subscription URL renders an `.ovpn` profile with the CA and client certificate
 embedded.

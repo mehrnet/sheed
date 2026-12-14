@@ -40,4 +40,4 @@ export SHEED_TEST_OPENVPN
 export SHEED_TEST_ACCEL_PPPD SHEED_TEST_ACCEL_CMD
 
 cd "$ROOT"
-exec cargo test -p sheed-node --lib
+exec cargo test --lib node::

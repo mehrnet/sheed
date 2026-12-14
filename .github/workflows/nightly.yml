@@ -46,7 +46,7 @@ jobs:
         run: cargo install cargo-llvm-cov --locked
       - name: Collect coverage
         run: |
-          cargo llvm-cov --locked --workspace --all-targets \
+          cargo llvm-cov --locked --all-targets \
             --lcov --output-path lcov.info
       - name: Upload coverage report
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -82,21 +82,21 @@ jobs:
         run: cargo install cargo-mutants --locked
       - name: Mutate permission composition
         run: |
-          cargo mutants -p sheed-store \
+          cargo mutants \
             --cargo-arg=--locked \
             --cargo-test-arg=--lib \
-            --file crates/sheed-store/src/tokens.rs \
+            --file src/store/tokens.rs \
             --timeout 120
       - name: Mutate central authorization policy
         if: always()
         run: |
-          cargo mutants -p sheed-master \
+          cargo mutants \
             --cargo-arg=--locked \
             --cargo-test-arg=--test \
-            --cargo-test-arg=authorization_contract \
+            --cargo-test-arg=panel_authorization_contract \
             --cargo-test-arg=--test \
-            --cargo-test-arg=authorization_audit \
-            --file crates/sheed-master/src/policy.rs \
+            --cargo-test-arg=panel_authorization_audit \
+            --file src/panel/policy.rs \
             --timeout 120
       - name: Upload mutation outcomes
         if: always()
