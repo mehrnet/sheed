@@ -57,7 +57,7 @@ pub(super) fn specs() -> Vec<ActionSpec> {
         ActionSpec::new(
             "subscriptions.batch_add_package",
             "Batch add package",
-            "Issue the same user template to selected users atomically, including quota, package access, routes, and generated credentials.",
+            "Issue the same user template to selected users atomically, including quota, package access, routes, generated credentials, and automatic assignment to the nodes that serve its inbounds.",
             "subscriptions",
             vec!["subscriptions.write".into()],
             vec![

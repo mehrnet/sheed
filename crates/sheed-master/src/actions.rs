@@ -1128,7 +1128,7 @@ fn subscriptions_specs_3() -> Vec<ActionSpec> {
         ActionSpec::new(
             "subscriptions.add_package",
             "Add package",
-            "Issue a user template to this user with its own quota and subscription URL.",
+            "Issue a user template to this user with its own quota, subscription URL, and automatic assignment to the nodes that serve its inbounds.",
             "subscriptions",
             vec!["subscriptions.write".into()],
             vec![
