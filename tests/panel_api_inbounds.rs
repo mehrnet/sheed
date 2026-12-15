@@ -15,27 +15,9 @@ async fn inbounds_are_imported_assigned_and_deleted(pool: sqlx::PgPool) {
     let app = router(state(pool.clone()));
     let token = seed_owner(&pool).await;
 
-    let (status, value) = action(
-        &app,
-        &token,
-        "subscriptions.create_empty",
-        json!({"subscription_id": 1}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{value}");
+    let _ = create_empty_subscription(&app, &token, 1).await;
 
-    let (status, value) = action(
-        &app,
-        &token,
-        "nodes.provision",
-        json!({
-            "node_id": NODE_ID,
-            "token": "node-secret",
-            "cert_fingerprint": "11".repeat(32)
-        }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{value}");
+    let _ = provision_node(&app, &token, NODE_ID, "11".repeat(32)).await;
 
     let (status, value) = action(
         &app,
@@ -127,27 +109,9 @@ async fn outbounds_packages_and_routes_are_validated(pool: sqlx::PgPool) {
     let app = router(state(pool.clone()));
     let token = seed_owner(&pool).await;
 
-    let (status, value) = action(
-        &app,
-        &token,
-        "subscriptions.create_empty",
-        json!({"subscription_id": 1}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{value}");
+    let _ = create_empty_subscription(&app, &token, 1).await;
 
-    let (status, value) = action(
-        &app,
-        &token,
-        "nodes.provision",
-        json!({
-            "node_id": NODE_ID,
-            "token": "node-secret",
-            "cert_fingerprint": "11".repeat(32)
-        }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{value}");
+    let _ = provision_node(&app, &token, NODE_ID, "11".repeat(32)).await;
 
     let (status, value) = action(
         &app,
@@ -350,27 +314,9 @@ async fn openvpn_inbounds_are_validated(pool: sqlx::PgPool) {
     let app = router(state(pool.clone()));
     let token = seed_owner(&pool).await;
 
-    let (status, value) = action(
-        &app,
-        &token,
-        "subscriptions.create_empty",
-        json!({"subscription_id": 1}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{value}");
+    let _ = create_empty_subscription(&app, &token, 1).await;
 
-    let (status, value) = action(
-        &app,
-        &token,
-        "nodes.provision",
-        json!({
-            "node_id": NODE_ID,
-            "token": "node-secret",
-            "cert_fingerprint": "11".repeat(32)
-        }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{value}");
+    let _ = provision_node(&app, &token, NODE_ID, "11".repeat(32)).await;
 
     let (status, value) = action(
         &app,
@@ -427,27 +373,9 @@ async fn l2tp_inbounds_are_validated(pool: sqlx::PgPool) {
     let app = router(state(pool.clone()));
     let token = seed_owner(&pool).await;
 
-    let (status, value) = action(
-        &app,
-        &token,
-        "subscriptions.create_empty",
-        json!({"subscription_id": 1}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{value}");
+    let _ = create_empty_subscription(&app, &token, 1).await;
 
-    let (status, value) = action(
-        &app,
-        &token,
-        "nodes.provision",
-        json!({
-            "node_id": NODE_ID,
-            "token": "node-secret",
-            "cert_fingerprint": "11".repeat(32)
-        }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{value}");
+    let _ = provision_node(&app, &token, NODE_ID, "11".repeat(32)).await;
 
     let (status, value) = action(
         &app,
@@ -492,27 +420,9 @@ async fn l2tp_ipsec_and_ikev2_inbounds_are_validated(pool: sqlx::PgPool) {
     let app = router(state(pool.clone()));
     let token = seed_owner(&pool).await;
 
-    let (status, value) = action(
-        &app,
-        &token,
-        "subscriptions.create_empty",
-        json!({"subscription_id": 1}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{value}");
+    let _ = create_empty_subscription(&app, &token, 1).await;
 
-    let (status, value) = action(
-        &app,
-        &token,
-        "nodes.provision",
-        json!({
-            "node_id": NODE_ID,
-            "token": "node-secret",
-            "cert_fingerprint": "11".repeat(32)
-        }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{value}");
+    let _ = provision_node(&app, &token, NODE_ID, "11".repeat(32)).await;
 
     let (status, value) = action(
         &app,
@@ -736,27 +646,9 @@ async fn granting_a_template_provisions_inbound_credentials(pool: sqlx::PgPool) 
     let app = router(state(pool.clone()));
     let token = seed_owner(&pool).await;
 
-    let (status, created) = action(
-        &app,
-        &token,
-        "subscriptions.create_empty",
-        json!({ "subscription_id": 1 }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{created}");
+    let _ = create_empty_subscription(&app, &token, 1).await;
 
-    let (status, _) = action(
-        &app,
-        &token,
-        "nodes.provision",
-        json!({
-            "node_id": NODE_ID,
-            "token": "node-secret",
-            "cert_fingerprint": "11".repeat(32)
-        }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
+    let _ = provision_node(&app, &token, NODE_ID, "11".repeat(32)).await;
     let (status, _) = action(
         &app,
         &token,

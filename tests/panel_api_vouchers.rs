@@ -103,14 +103,7 @@ async fn voucher_products_map_groups_and_topups_use_the_subscription_token(pool:
     .await;
     assert_eq!(status, StatusCode::CONFLICT, "{denied}");
 
-    let (status, created) = action(
-        &app,
-        &token,
-        "subscriptions.create_empty",
-        json!({ "subscription_id": 1 }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{created}");
+    let _ = create_empty_subscription(&app, &token, 1).await;
     let (status, assigned) = action(
         &app,
         &token,

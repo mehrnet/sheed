@@ -13,41 +13,13 @@ use serde_json::{Value, json};
 use sheed::panel::api::router;
 use tower::ServiceExt;
 
-const NODE_ID: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
-const SERVER_KEY: &str = "c3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3M=";
-const CLIENT_KEY: &str = "Y2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2M=";
-
-async fn body_text(response: axum::response::Response) -> String {
-    use http_body_util::BodyExt;
-    let bytes = response.into_body().collect().await.unwrap().to_bytes();
-    String::from_utf8_lossy(&bytes).into_owned()
-}
-
 #[sqlx::test(migrations = "./migrations")]
 async fn tunnel_uris_are_served_in_base64_xray_and_hybrid(pool: sqlx::PgPool) {
     let app = router(state(pool.clone()));
     let token = seed_owner(&pool).await;
 
-    let (status, _) = action(
-        &app,
-        &token,
-        "subscriptions.create_empty",
-        json!({ "subscription_id": 1 }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    let (status, _) = action(
-        &app,
-        &token,
-        "nodes.provision",
-        json!({
-            "node_id": NODE_ID,
-            "token": "node-secret",
-            "cert_fingerprint": "44".repeat(32)
-        }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
+    let _ = create_empty_subscription(&app, &token, 1).await;
+    let _ = provision_node(&app, &token, NODE_ID, "44".repeat(32)).await;
     let (status, _) = action(
         &app,
         &token,

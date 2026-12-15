@@ -86,6 +86,59 @@ pub async fn login(app: &axum::Router, input: Value) -> (StatusCode, Value) {
 pub const NODE_ID: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
 pub const SECOND_NODE_ID: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAX";
 pub const MISSING_NODE_ID: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
+pub const SERVER_KEY: &str = "c3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3M=";
+pub const CLIENT_KEY: &str = "Y2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2M=";
+
+pub async fn create_empty_subscription(
+    app: &axum::Router,
+    token: &str,
+    subscription_id: u64,
+) -> Value {
+    create_empty_subscription_input(app, token, json!({ "subscription_id": subscription_id })).await
+}
+
+pub async fn create_empty_subscription_input(
+    app: &axum::Router,
+    token: &str,
+    input: Value,
+) -> Value {
+    let (status, value) = action(app, token, "subscriptions.create_empty", input).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    value
+}
+
+pub async fn provision_node(
+    app: &axum::Router,
+    token: &str,
+    node_id: &str,
+    fingerprint: impl AsRef<str>,
+) -> Value {
+    provision_node_with(app, token, node_id, "node-secret", fingerprint).await
+}
+
+pub async fn provision_node_with(
+    app: &axum::Router,
+    token: &str,
+    node_id: &str,
+    node_token: impl AsRef<str>,
+    fingerprint: impl AsRef<str>,
+) -> Value {
+    let node_token = node_token.as_ref();
+    let fingerprint = fingerprint.as_ref();
+    let (status, value) = action(
+        app,
+        token,
+        "nodes.provision",
+        json!({
+            "node_id": node_id,
+            "token": node_token,
+            "cert_fingerprint": fingerprint,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    value
+}
 
 pub async fn body_text(response: axum::response::Response) -> String {
     let bytes = response.into_body().collect().await.unwrap().to_bytes();

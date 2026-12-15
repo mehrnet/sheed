@@ -15,27 +15,9 @@ async fn amneziawg_package_profiles_and_download_are_served(pool: sqlx::PgPool) 
     let app = router(state(pool.clone()));
     let token = seed_owner(&pool).await;
 
-    let (status, _) = action(
-        &app,
-        &token,
-        "subscriptions.create_empty",
-        json!({ "subscription_id": 1 }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
+    let _ = create_empty_subscription(&app, &token, 1).await;
 
-    let (status, _) = action(
-        &app,
-        &token,
-        "nodes.provision",
-        json!({
-            "node_id": NODE_ID,
-            "token": "node-secret",
-            "cert_fingerprint": "55".repeat(32)
-        }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
+    let _ = provision_node(&app, &token, NODE_ID, "55".repeat(32)).await;
     let (status, _) = action(
         &app,
         &token,
@@ -221,27 +203,9 @@ async fn one_access_group_per_subscription_and_stacked_quotas(pool: sqlx::PgPool
     let app = router(state(pool.clone()));
     let token = seed_owner(&pool).await;
 
-    let (status, _) = action(
-        &app,
-        &token,
-        "subscriptions.create_empty",
-        json!({ "subscription_id": 1 }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
+    let _ = create_empty_subscription(&app, &token, 1).await;
 
-    let (status, _) = action(
-        &app,
-        &token,
-        "nodes.provision",
-        json!({
-            "node_id": NODE_ID,
-            "token": "node-secret",
-            "cert_fingerprint": "55".repeat(32)
-        }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
+    let _ = provision_node(&app, &token, NODE_ID, "55".repeat(32)).await;
     let (status, _) = action(
         &app,
         &token,
@@ -453,14 +417,7 @@ async fn one_access_group_per_subscription_and_stacked_quotas(pool: sqlx::PgPool
     assert!(!config.contains(&vip_inbound_id));
 
     // Another subscription can own the other Access Group.
-    let (status, _) = action(
-        &app,
-        &token,
-        "subscriptions.create_empty",
-        json!({ "subscription_id": 2 }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
+    let _ = create_empty_subscription(&app, &token, 2).await;
     let (status, vip_grant) = action(
         &app,
         &token,
@@ -520,14 +477,7 @@ async fn direct_outbound_profiles_use_each_nodes_location(pool: sqlx::PgPool) {
     let app = router(state(pool.clone()));
     let token = seed_owner(&pool).await;
 
-    let (status, _) = action(
-        &app,
-        &token,
-        "subscriptions.create_empty",
-        json!({ "subscription_id": 1 }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
+    let _ = create_empty_subscription(&app, &token, 1).await;
 
     for (node_id, address, display_name, country, country_name) in [
         (NODE_ID, "de.test", "Germany · Frankfurt", "DE", "Germany"),
@@ -539,18 +489,14 @@ async fn direct_outbound_profiles_use_each_nodes_location(pool: sqlx::PgPool) {
             "Finland",
         ),
     ] {
-        let (status, _) = action(
+        let _ = provision_node_with(
             &app,
             &token,
-            "nodes.provision",
-            json!({
-                "node_id": node_id,
-                "token": format!("node-secret-{node_id}"),
-                "cert_fingerprint": "66".repeat(32)
-            }),
+            node_id,
+            format!("node-secret-{node_id}"),
+            "66".repeat(32),
         )
         .await;
-        assert_eq!(status, StatusCode::OK);
         let (status, _) = action(
             &app,
             &token,
@@ -706,27 +652,9 @@ async fn reapplying_template_stacks_quotas_without_changing_access(pool: sqlx::P
     let app = router(state(pool.clone()));
     let token = seed_owner(&pool).await;
 
-    let (status, _) = action(
-        &app,
-        &token,
-        "subscriptions.create_empty",
-        json!({ "subscription_id": 1 }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
+    let _ = create_empty_subscription(&app, &token, 1).await;
 
-    let (status, _) = action(
-        &app,
-        &token,
-        "nodes.provision",
-        json!({
-            "node_id": NODE_ID,
-            "token": "node-secret",
-            "cert_fingerprint": "77".repeat(32)
-        }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
+    let _ = provision_node(&app, &token, NODE_ID, "77".repeat(32)).await;
     let (status, _) = action(
         &app,
         &token,
@@ -848,35 +776,20 @@ async fn multi_channel_user_exposes_each_subscription_independently(pool: sqlx::
     let app = router(state(pool.clone()));
     let token = seed_owner(&pool).await;
 
-    let (status, _) = action(
+    let _ = create_empty_subscription_input(
         &app,
         &token,
-        "subscriptions.create_empty",
         json!({ "subscription_id": 1, "name": "Eco" }),
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
-    let (status, _) = action(
+    let _ = create_empty_subscription_input(
         &app,
         &token,
-        "subscriptions.create_empty",
         json!({ "subscription_id": 2, "user_id": 1, "name": "Pro" }),
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
 
-    let (status, _) = action(
-        &app,
-        &token,
-        "nodes.provision",
-        json!({
-            "node_id": NODE_ID,
-            "token": "node-secret",
-            "cert_fingerprint": "88".repeat(32)
-        }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
+    let _ = provision_node(&app, &token, NODE_ID, "88".repeat(32)).await;
     let (status, _) = action(
         &app,
         &token,

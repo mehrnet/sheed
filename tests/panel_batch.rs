@@ -8,8 +8,6 @@ use serde_json::{Value, json};
 use sheed::panel::api::router;
 use sheed::store::PgStore;
 
-const NODE_ID: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
-
 struct Fixture {
     template_id: String,
     access_group_id: String,

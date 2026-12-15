@@ -15,27 +15,9 @@ async fn shadowsocks_inbounds_are_validated_and_serve_links(pool: sqlx::PgPool) 
     let app = router(state(pool.clone()));
     let token = seed_owner(&pool).await;
 
-    let (status, created) = action(
-        &app,
-        &token,
-        "subscriptions.create_empty",
-        json!({ "subscription_id": 1 }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{created}");
+    let _ = create_empty_subscription(&app, &token, 1).await;
 
-    let (status, node) = action(
-        &app,
-        &token,
-        "nodes.provision",
-        json!({
-            "node_id": NODE_ID,
-            "token": "node-secret",
-            "cert_fingerprint": "33".repeat(32)
-        }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{node}");
+    let _ = provision_node(&app, &token, NODE_ID, "33".repeat(32)).await;
     let (status, node) = action(
         &app,
         &token,
@@ -211,27 +193,9 @@ async fn hysteria2_inbounds_are_validated_and_serve_links(pool: sqlx::PgPool) {
     let app = router(state(pool.clone()));
     let token = seed_owner(&pool).await;
 
-    let (status, created) = action(
-        &app,
-        &token,
-        "subscriptions.create_empty",
-        json!({ "subscription_id": 1 }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{created}");
+    let _ = create_empty_subscription(&app, &token, 1).await;
 
-    let (status, node) = action(
-        &app,
-        &token,
-        "nodes.provision",
-        json!({
-            "node_id": NODE_ID,
-            "token": "node-secret",
-            "cert_fingerprint": "44".repeat(32)
-        }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{node}");
+    let _ = provision_node(&app, &token, NODE_ID, "44".repeat(32)).await;
     let (status, node) = action(
         &app,
         &token,
@@ -428,27 +392,9 @@ async fn openvpn_inbounds_get_panel_certificates_and_a_client_profile(pool: sqlx
     let app = router(state(pool.clone()));
     let token = seed_owner(&pool).await;
 
-    let (status, created) = action(
-        &app,
-        &token,
-        "subscriptions.create_empty",
-        json!({ "subscription_id": 1 }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{created}");
+    let _ = create_empty_subscription(&app, &token, 1).await;
 
-    let (status, node) = action(
-        &app,
-        &token,
-        "nodes.provision",
-        json!({
-            "node_id": NODE_ID,
-            "token": "node-secret",
-            "cert_fingerprint": "44".repeat(32)
-        }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{node}");
+    let _ = provision_node(&app, &token, NODE_ID, "44".repeat(32)).await;
     let (status, _) = action(
         &app,
         &token,
@@ -592,27 +538,9 @@ async fn openvpn_cert_mode_profile_embeds_a_client_certificate(pool: sqlx::PgPoo
     let app = router(state(pool.clone()));
     let token = seed_owner(&pool).await;
 
-    let (status, created) = action(
-        &app,
-        &token,
-        "subscriptions.create_empty",
-        json!({ "subscription_id": 1 }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{created}");
+    let _ = create_empty_subscription(&app, &token, 1).await;
 
-    let (status, node) = action(
-        &app,
-        &token,
-        "nodes.provision",
-        json!({
-            "node_id": NODE_ID,
-            "token": "node-secret",
-            "cert_fingerprint": "44".repeat(32)
-        }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{node}");
+    let _ = provision_node(&app, &token, NODE_ID, "44".repeat(32)).await;
     let (status, _) = action(
         &app,
         &token,
@@ -744,14 +672,12 @@ async fn subscription_page_templates_and_overrides(pool: sqlx::PgPool) {
     let app = router(state(pool.clone()));
     let token = seed_owner(&pool).await;
 
-    let (status, created) = action(
+    let _ = create_empty_subscription_input(
         &app,
         &token,
-        "subscriptions.create_empty",
         json!({ "subscription_id": 1, "name": "grantee" }),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{created}");
 
     let (status, package) = import_template(
         &app,
