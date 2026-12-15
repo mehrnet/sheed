@@ -903,6 +903,47 @@ async fn record_control_request(
     Ok(())
 }
 
+async fn replace_link_rows_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    delete_sql: &'static str,
+    insert_sql: &'static str,
+    owner: &str,
+    targets: &[String],
+) -> Result<(), StoreError> {
+    sqlx::query(delete_sql)
+        .bind(owner)
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query(insert_sql)
+        .bind(owner)
+        .bind(targets)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+async fn notify_nodes_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    nodes: &[String],
+) -> Result<(), StoreError> {
+    for node in nodes {
+        notify(tx, NODE_SYNC_CHANNEL, node).await?;
+    }
+    Ok(())
+}
+
+async fn notify_node_changes_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    old_nodes: &[String],
+    new_nodes: &[String],
+) -> Result<(), StoreError> {
+    let mut nodes = new_nodes.to_vec();
+    nodes.extend_from_slice(old_nodes);
+    nodes.sort();
+    nodes.dedup();
+    notify_nodes_tx(tx, &nodes).await
+}
+
 async fn bump_inbound(
     tx: &mut Transaction<'_, Postgres>,
     inbound_id: &str,
@@ -910,7 +951,7 @@ async fn bump_inbound(
 ) -> Result<(), StoreError> {
     sqlx::query("UPDATE inbounds SET generation = generation + 1, updated_at = $2 WHERE id = $1")
         .bind(inbound_id)
-        .bind(i64::try_from(now).map_err(|_| StoreError::Corrupt("timestamp overflow"))?)
+        .bind(now_i64(now)?)
         .execute(&mut **tx)
         .await?;
     let nodes: Vec<String> =
@@ -921,6 +962,17 @@ async fn bump_inbound(
     for node in nodes {
         notify(tx, NODE_SYNC_CHANNEL, &node).await?;
     }
+    Ok(())
+}
+
+async fn sync_subscription_access_group_effects_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    subscription_id: u64,
+    now: u64,
+) -> Result<(), StoreError> {
+    prune_provisioned_inbound_users_tx(tx, subscription_id, now).await?;
+    prune_subscription_routes(tx, subscription_id).await?;
+    notify_subscription_nodes(tx, subscription_id).await?;
     Ok(())
 }
 
@@ -946,10 +998,7 @@ async fn sync_subscription_access_group_tx(
     .bind(access_group_id)
     .execute(&mut **tx)
     .await?;
-    prune_provisioned_inbound_users_tx(tx, subscription_id, now).await?;
-    prune_subscription_routes(tx, subscription_id).await?;
-    notify_subscription_nodes(tx, subscription_id).await?;
-    Ok(())
+    sync_subscription_access_group_effects_tx(tx, subscription_id, now).await
 }
 
 /// Drop provisioned inbound users that the subscription's Access Group no

@@ -62,7 +62,7 @@ impl PgStore {
             .unwrap_or_else(|| crate::id::new().to_string());
         let mut tx = self.pool.begin().await?;
         let now_u64 = now;
-        let now = i64::try_from(now).map_err(|_| StoreError::Corrupt("timestamp overflow"))?;
+        let now_sql = now_i64(now)?;
         let row = sqlx::query(
             "INSERT INTO access_groups (access_group_id, name, description, enabled, created_at, updated_at)
              VALUES ($1, $2, $3, $4, $5, $5)
@@ -77,37 +77,11 @@ impl PgStore {
         .bind(&input.name)
         .bind(&input.description)
         .bind(input.enabled)
-        .bind(now)
+        .bind(now_sql)
         .fetch_one(&mut *tx)
         .await?;
-        sqlx::query("DELETE FROM access_group_inbounds WHERE access_group_id = $1")
-            .bind(&id)
-            .execute(&mut *tx)
+        replace_access_group_links_tx(&mut tx, &id, &input.inbound_ids, &input.outbound_ids)
             .await?;
-        for inbound in &input.inbound_ids {
-            sqlx::query(
-                "INSERT INTO access_group_inbounds (access_group_id, inbound_id) VALUES ($1, $2)
-                 ON CONFLICT DO NOTHING",
-            )
-            .bind(&id)
-            .bind(inbound)
-            .execute(&mut *tx)
-            .await?;
-        }
-        sqlx::query("DELETE FROM access_group_outbounds WHERE access_group_id = $1")
-            .bind(&id)
-            .execute(&mut *tx)
-            .await?;
-        for outbound in &input.outbound_ids {
-            sqlx::query(
-                "INSERT INTO access_group_outbounds (access_group_id, outbound_id) VALUES ($1, $2)
-                 ON CONFLICT DO NOTHING",
-            )
-            .bind(&id)
-            .bind(outbound)
-            .execute(&mut *tx)
-            .await?;
-        }
         sync_access_group_tx(&mut tx, &id, now_u64).await?;
         tx.commit().await?;
         Ok(AccessGroupRecord {
@@ -160,37 +134,10 @@ impl PgStore {
         if !exists {
             return Err(StoreError::Conflict("access group not found"));
         }
-        sqlx::query("DELETE FROM access_group_inbounds WHERE access_group_id = $1")
-            .bind(access_group_id)
-            .execute(&mut *tx)
-            .await?;
-        for inbound in inbound_ids {
-            sqlx::query(
-                "INSERT INTO access_group_inbounds (access_group_id, inbound_id) VALUES ($1, $2)
-                 ON CONFLICT DO NOTHING",
-            )
-            .bind(access_group_id)
-            .bind(inbound)
-            .execute(&mut *tx)
-            .await?;
-        }
-        sqlx::query("DELETE FROM access_group_outbounds WHERE access_group_id = $1")
-            .bind(access_group_id)
-            .execute(&mut *tx)
-            .await?;
-        for outbound in outbound_ids {
-            sqlx::query(
-                "INSERT INTO access_group_outbounds (access_group_id, outbound_id) VALUES ($1, $2)
-                 ON CONFLICT DO NOTHING",
-            )
-            .bind(access_group_id)
-            .bind(outbound)
-            .execute(&mut *tx)
-            .await?;
-        }
+        replace_access_group_links_tx(&mut tx, access_group_id, inbound_ids, outbound_ids).await?;
         sqlx::query("UPDATE access_groups SET updated_at = $2 WHERE access_group_id = $1")
             .bind(access_group_id)
-            .bind(i64::try_from(now).map_err(|_| StoreError::Corrupt("timestamp overflow"))?)
+            .bind(now_i64(now)?)
             .execute(&mut *tx)
             .await?;
         sync_access_group_tx(&mut tx, access_group_id, now).await?;
@@ -227,9 +174,35 @@ async fn sync_access_group_tx(
             .await?;
     for subscription_id in subscription_ids {
         let subscription_id = u64_from_i64(subscription_id)?;
-        prune_provisioned_inbound_users_tx(tx, subscription_id, now).await?;
-        prune_subscription_routes(tx, subscription_id).await?;
-        notify_subscription_nodes(tx, subscription_id).await?;
+        sync_subscription_access_group_effects_tx(tx, subscription_id, now).await?;
     }
     Ok(())
+}
+
+async fn replace_access_group_links_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    access_group_id: &str,
+    inbound_ids: &[String],
+    outbound_ids: &[String],
+) -> Result<(), StoreError> {
+    replace_link_rows_tx(
+        tx,
+        "DELETE FROM access_group_inbounds WHERE access_group_id = $1",
+        "INSERT INTO access_group_inbounds (access_group_id, inbound_id)
+         SELECT $1, unnest($2::text[])
+         ON CONFLICT DO NOTHING",
+        access_group_id,
+        inbound_ids,
+    )
+    .await?;
+    replace_link_rows_tx(
+        tx,
+        "DELETE FROM access_group_outbounds WHERE access_group_id = $1",
+        "INSERT INTO access_group_outbounds (access_group_id, outbound_id)
+         SELECT $1, unnest($2::text[])
+         ON CONFLICT DO NOTHING",
+        access_group_id,
+        outbound_ids,
+    )
+    .await
 }
