@@ -338,43 +338,7 @@ pub(super) fn hex_digest(bytes: &[u8]) -> String {
 
 impl Projection {
     pub(super) fn refresh_openvpn_outbounds(&mut self) -> Result<()> {
-        let mut desired: BTreeMap<String, DesiredOpenVpn> = BTreeMap::new();
-        for outbound in self.outbounds.iter().filter(|outbound| outbound.enabled) {
-            if outbound.protocol != "openvpn" {
-                continue;
-            }
-            let settings: OutboundOpenVpnSettings = serde_json::from_str(&outbound.settings)
-                .with_context(|| {
-                    format!(
-                        "parsing OpenVPN outbound settings for {} ({})",
-                        outbound.id, outbound.name
-                    )
-                })?;
-            if settings.device.trim().is_empty() || settings.config.trim().is_empty() {
-                continue;
-            }
-            validate_no_newlines("outbound.device", &settings.device)?;
-            let path = self.outbound_dir.join(format!("{}.ovpn", settings.device));
-            let auth = match (&settings.username, &settings.password) {
-                (Some(username), Some(password)) => {
-                    validate_no_newlines("outbound.username", username)?;
-                    validate_no_newlines("outbound.password", password)?;
-                    Some((
-                        self.outbound_dir.join(format!("{}.auth", settings.device)),
-                        format!("{username}\n{password}\n"),
-                    ))
-                }
-                _ => None,
-            };
-            desired.insert(
-                outbound.id.clone(),
-                DesiredOpenVpn {
-                    config: settings.config,
-                    path,
-                    auth,
-                },
-            );
-        }
+        let desired = plan_openvpn_outbounds(&self.outbounds, &self.outbound_dir)?;
 
         let mut next = BTreeMap::new();
         for (id, desired) in desired {
