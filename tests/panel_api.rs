@@ -105,14 +105,7 @@ async fn setup_manifest_and_core_actions(pool: sqlx::PgPool) {
         );
     }
 
-    let (status, value) = action(
-        &app,
-        &token,
-        "subscriptions.create_empty",
-        json!({"subscription_id": 1}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{value}");
+    let value = create_empty_subscription(&app, &token, 1).await;
     assert_eq!(value["created"], true);
 
     let (status, value) = action(
@@ -129,18 +122,7 @@ async fn setup_manifest_and_core_actions(pool: sqlx::PgPool) {
     assert_eq!(status, StatusCode::OK, "{value}");
     assert_eq!(value["subscriptions"].as_array().unwrap().len(), 1);
 
-    let (status, value) = action(
-        &app,
-        &token,
-        "nodes.provision",
-        json!({
-            "node_id": NODE_ID,
-            "token": "node-secret",
-            "cert_fingerprint": "11".repeat(32)
-        }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{value}");
+    let _ = provision_node(&app, &token, NODE_ID, "11".repeat(32)).await;
     let (status, value) = action(&app, &token, "nodes.list", json!({})).await;
     assert_eq!(status, StatusCode::OK, "{value}");
     assert_eq!(value["nodes"].as_array().unwrap().len(), 1);
@@ -184,27 +166,9 @@ async fn assignment_jobs_apply_and_remove_nodes(pool: sqlx::PgPool) {
     let app = router(state(pool.clone()));
     let token = seed_owner(&pool).await;
 
-    let (status, value) = action(
-        &app,
-        &token,
-        "subscriptions.create_empty",
-        json!({"subscription_id": 1}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{value}");
+    let _ = create_empty_subscription(&app, &token, 1).await;
 
-    let (status, value) = action(
-        &app,
-        &token,
-        "nodes.provision",
-        json!({
-            "node_id": NODE_ID,
-            "token": "node-secret",
-            "cert_fingerprint": "11".repeat(32)
-        }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{value}");
+    let _ = provision_node(&app, &token, NODE_ID, "11".repeat(32)).await;
 
     let (status, value) = action(
         &app,
@@ -266,27 +230,9 @@ async fn jobs_list_logs_and_replay(pool: sqlx::PgPool) {
     let app = router(state(pool.clone()));
     let token = seed_owner(&pool).await;
 
-    let (status, value) = action(
-        &app,
-        &token,
-        "subscriptions.create_empty",
-        json!({"subscription_id": 1}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{value}");
+    let _ = create_empty_subscription(&app, &token, 1).await;
 
-    let (status, value) = action(
-        &app,
-        &token,
-        "nodes.provision",
-        json!({
-            "node_id": NODE_ID,
-            "token": "node-secret",
-            "cert_fingerprint": "11".repeat(32)
-        }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{value}");
+    let _ = provision_node(&app, &token, NODE_ID, "11".repeat(32)).await;
 
     let (status, value) = action(
         &app,
@@ -356,14 +302,7 @@ async fn preview_is_dry_run_and_journal_lists_actions_and_jobs(pool: sqlx::PgPoo
     let app = router(state(pool.clone()));
     let token = seed_owner(&pool).await;
 
-    let (status, value) = action(
-        &app,
-        &token,
-        "subscriptions.create_empty",
-        json!({"subscription_id": 1}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{value}");
+    let _ = create_empty_subscription(&app, &token, 1).await;
 
     let (status, value) = action(
         &app,
@@ -401,18 +340,7 @@ async fn preview_is_dry_run_and_journal_lists_actions_and_jobs(pool: sqlx::PgPoo
     let (status, value) = preview(&app, &token, "subscriptions.list", json!({"limit": 5})).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
 
-    let (status, value) = action(
-        &app,
-        &token,
-        "nodes.provision",
-        json!({
-            "node_id": NODE_ID,
-            "token": "node-secret",
-            "cert_fingerprint": "11".repeat(32)
-        }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{value}");
+    let _ = provision_node(&app, &token, NODE_ID, "11".repeat(32)).await;
 
     let (status, value) = action(
         &app,
@@ -555,27 +483,9 @@ async fn routing_graph_returns_assignment_topology(pool: sqlx::PgPool) {
     let app = router(state(pool.clone()));
     let token = seed_owner(&pool).await;
 
-    let (status, value) = action(
-        &app,
-        &token,
-        "subscriptions.create_empty",
-        json!({"subscription_id": 1}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{value}");
+    let _ = create_empty_subscription(&app, &token, 1).await;
 
-    let (status, value) = action(
-        &app,
-        &token,
-        "nodes.provision",
-        json!({
-            "node_id": NODE_ID,
-            "token": "node-secret",
-            "cert_fingerprint": "11".repeat(32)
-        }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{value}");
+    let _ = provision_node(&app, &token, NODE_ID, "11".repeat(32)).await;
 
     let (status, value) = action(
         &app,
@@ -680,14 +590,7 @@ async fn login_bearer_and_auth_errors(pool: sqlx::PgPool) {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
 
-    let (status, _) = action(
-        &app,
-        &token,
-        "subscriptions.create_empty",
-        json!({"subscription_id": 1}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
+    let _ = create_empty_subscription(&app, &token, 1).await;
 
     let (status, value) = action(&app, &token, "nodes.drain", json!({"deadline_seconds": 5})).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{value}");
@@ -751,14 +654,8 @@ async fn subscription_search_pagination_and_event_feed(pool: sqlx::PgPool) {
     let token = seed_owner(&pool).await;
 
     for id in 1..=3 {
-        let (status, value) = action(
-            &app,
-            &token,
-            "subscriptions.create_empty",
-            json!({ "subscription_id": id }),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "{value}");
+        let _ =
+            create_empty_subscription_input(&app, &token, json!({ "subscription_id": id })).await;
     }
 
     let (status, page) = action(&app, &token, "subscriptions.list", json!({ "limit": 2 })).await;
@@ -837,14 +734,8 @@ async fn batch_quota_activation_and_errors(pool: sqlx::PgPool) {
     let app = router(state(pool.clone()));
     let token = seed_owner(&pool).await;
     for id in 1..=2 {
-        let (status, value) = action(
-            &app,
-            &token,
-            "subscriptions.create_empty",
-            json!({ "subscription_id": id }),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "{value}");
+        let _ =
+            create_empty_subscription_input(&app, &token, json!({ "subscription_id": id })).await;
     }
 
     let (status, value) = action(

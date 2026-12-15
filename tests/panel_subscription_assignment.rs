@@ -8,11 +8,6 @@ use axum::http::StatusCode;
 use serde_json::json;
 use sheed::panel::api::router;
 
-const NODE_ONE: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
-const NODE_TWO: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAX";
-const SERVER_KEY: &str = "c3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3M=";
-const CLIENT_KEY: &str = "Y2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2M=";
-
 async fn import_wireguard(app: &axum::Router, token: &str, name: &str, node: &str) -> String {
     let (status, inbound) = action(
         app,
@@ -91,28 +86,17 @@ async fn template_application_auto_assigns_serving_nodes_and_enforces_one_group(
     let app = router(state(pool.clone()));
     let token = seed_owner(&pool).await;
 
-    let (status, _) = action(
-        &app,
-        &token,
-        "subscriptions.create_empty",
-        json!({ "subscription_id": 1 }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
+    let _ = create_empty_subscription(&app, &token, 1).await;
 
-    for (index, node) in [NODE_ONE, NODE_TWO].into_iter().enumerate() {
-        let (status, _) = action(
+    for (index, node) in [NODE_ID, SECOND_NODE_ID].into_iter().enumerate() {
+        let _ = provision_node_with(
             &app,
             &token,
-            "nodes.provision",
-            json!({
-                "node_id": node,
-                "token": format!("node-secret-{index}"),
-                "cert_fingerprint": format!("{index}4").repeat(32)
-            }),
+            node,
+            format!("node-secret-{index}"),
+            format!("{index}4").repeat(32),
         )
         .await;
-        assert_eq!(status, StatusCode::OK);
         let (status, _) = action(
             &app,
             &token,
@@ -123,7 +107,7 @@ async fn template_application_auto_assigns_serving_nodes_and_enforces_one_group(
         assert_eq!(status, StatusCode::OK);
     }
 
-    let inbound_one = import_wireguard(&app, &token, "wg-one", NODE_ONE).await;
+    let inbound_one = import_wireguard(&app, &token, "wg-one", NODE_ID).await;
     let template_one = create_template(&app, &token, "One", &inbound_one).await;
     let (status, _) = action(
         &app,
@@ -133,9 +117,9 @@ async fn template_application_auto_assigns_serving_nodes_and_enforces_one_group(
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(assignments(&app, &token).await, vec![NODE_ONE]);
+    assert_eq!(assignments(&app, &token).await, vec![NODE_ID]);
 
-    let inbound_two = import_wireguard(&app, &token, "wg-two", NODE_TWO).await;
+    let inbound_two = import_wireguard(&app, &token, "wg-two", SECOND_NODE_ID).await;
     let template_two = create_template(&app, &token, "Two", &inbound_two).await;
     let (status, rejected) = action(
         &app,
@@ -147,5 +131,5 @@ async fn template_application_auto_assigns_serving_nodes_and_enforces_one_group(
     assert_eq!(status, StatusCode::CONFLICT, "{rejected}");
 
     let assigned = assignments(&app, &token).await;
-    assert_eq!(assigned, vec![NODE_ONE]);
+    assert_eq!(assigned, vec![NODE_ID]);
 }

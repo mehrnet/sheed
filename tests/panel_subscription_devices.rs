@@ -10,10 +10,6 @@ use serde_json::json;
 use sheed::panel::api::router;
 use tower::ServiceExt;
 
-const NODE_ID: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
-const SERVER_KEY: &str = "c3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3M=";
-const CLIENT_KEY: &str = "Y2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2M=";
-
 fn device_request(path: &str, hwid: &str) -> axum::http::Request<Body> {
     request("GET", path)
         .header("x-hwid", hwid)
@@ -30,26 +26,8 @@ async fn subscription_requests_record_devices_and_enforce_the_limit(pool: sqlx::
     let app = router(state(pool.clone()));
     let token = seed_owner(&pool).await;
 
-    let (status, _) = action(
-        &app,
-        &token,
-        "subscriptions.create_empty",
-        json!({ "subscription_id": 1 }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    let (status, _) = action(
-        &app,
-        &token,
-        "nodes.provision",
-        json!({
-            "node_id": NODE_ID,
-            "token": "node-secret",
-            "cert_fingerprint": "44".repeat(32)
-        }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
+    let _ = create_empty_subscription(&app, &token, 1).await;
+    let _ = provision_node(&app, &token, NODE_ID, "44".repeat(32)).await;
     let (status, _) = action(
         &app,
         &token,

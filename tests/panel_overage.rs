@@ -14,14 +14,7 @@ async fn subscriptions_get_reports_negative_quota(pool: sqlx::PgPool) {
     let app = router(state(pool.clone()));
     let token = seed_owner(&pool).await;
 
-    let (status, value) = action(
-        &app,
-        &token,
-        "subscriptions.create_empty",
-        json!({ "subscription_id": 1 }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{value}");
+    let _ = create_empty_subscription(&app, &token, 1).await;
 
     let (status, value) = action(
         &app,
