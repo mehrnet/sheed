@@ -19,6 +19,7 @@ pub mod meter;
 pub mod metrics;
 pub mod openvpn_auth;
 pub mod openvpn_management;
+pub mod planner;
 pub mod process;
 pub mod proxy;
 pub mod replica;
