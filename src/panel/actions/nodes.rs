@@ -167,7 +167,7 @@ pub(super) async fn sync_node(
     request_id: Option<&str>,
     now: u64,
 ) -> Result<Value, ActionError> {
-    let node_id = get_id(input, "node_id")?;
+    let node_id = input.get_id("node_id")?;
     if state
         .store
         .node_revoked(node_id)
@@ -203,8 +203,8 @@ pub(super) async fn set_assignments(
     request_id: Option<&str>,
     now: u64,
 ) -> Result<Value, ActionError> {
-    let subscription_id = get_u64(input, "subscription_id")?;
-    let node_ids = get_node_ids(input)?;
+    let subscription_id = input.get_u64("subscription_id")?;
+    let node_ids = input.get_node_ids()?;
     if state
         .store
         .load_subscription(subscription_id)
@@ -305,9 +305,9 @@ pub(super) async fn provision_node(
     input: &Map<String, Value>,
     now: u64,
 ) -> Result<Value, ActionError> {
-    let node_id = get_id(input, "node_id")?;
-    let token = get_str(input, "token")?;
-    let fingerprint_hex = get_str(input, "cert_fingerprint")?;
+    let node_id = input.get_id("node_id")?;
+    let token = input.get_str("token")?;
+    let fingerprint_hex = input.get_str("cert_fingerprint")?;
     let bytes = hex::decode(fingerprint_hex)
         .map_err(|_| ActionError::bad_request("cert_fingerprint is not valid hex"))?;
     let fingerprint: [u8; 32] = bytes
@@ -325,11 +325,11 @@ pub(super) async fn enroll_node(
     input: &Map<String, Value>,
     now: u64,
 ) -> Result<Value, ActionError> {
-    let name = get_str(input, "name")?.trim().to_owned();
+    let name = input.get_str("name")?.trim().to_owned();
     if name.is_empty() {
         return Err(ActionError::bad_request("`name` must not be empty"));
     }
-    let address = get_optional_string(input, "address")?;
+    let address = input.get_optional_string("address")?;
     let dns_names = match input.get("dns_names") {
         None => Vec::new(),
         Some(value) => value
@@ -461,7 +461,7 @@ pub(super) async fn set_node_address(
     state: &ApiState,
     input: &Map<String, Value>,
 ) -> Result<Value, ActionError> {
-    let node_id = get_id(input, "node_id")?;
+    let node_id = input.get_id("node_id")?;
     let address = input.get("address").and_then(Value::as_str);
     if !state
         .store
@@ -477,7 +477,7 @@ pub(super) async fn set_node_location(
     state: &ApiState,
     input: &Map<String, Value>,
 ) -> Result<Value, ActionError> {
-    let node_id = get_id(input, "node_id")?;
+    let node_id = input.get_id("node_id")?;
     let display_name = input.get("display_name").and_then(Value::as_str);
     let country = input.get("country").and_then(Value::as_str);
     let country_name = input.get("country_name").and_then(Value::as_str);
@@ -500,7 +500,7 @@ pub(super) async fn revoke_node(
     state: &ApiState,
     input: &Map<String, Value>,
 ) -> Result<Value, ActionError> {
-    let node_id = get_id(input, "node_id")?;
+    let node_id = input.get_id("node_id")?;
     let revoked = input
         .get("revoked")
         .and_then(Value::as_bool)
@@ -541,7 +541,7 @@ pub(super) async fn drain(
         .and_then(Value::as_u64)
         .unwrap_or(30);
     let deadline = now.saturating_add(seconds);
-    let reason = match get_str(input, "reason")? {
+    let reason = match input.get_str("reason")? {
         "upgrade" => DrainReason::Upgrade,
         "shutdown" => DrainReason::Shutdown,
         "maintenance" => DrainReason::Maintenance,

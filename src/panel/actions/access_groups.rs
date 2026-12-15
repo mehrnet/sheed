@@ -119,7 +119,7 @@ pub(super) async fn get_access_group(
     state: &ApiState,
     input: &Map<String, Value>,
 ) -> Result<Value, ActionError> {
-    let id = get_str(input, "access_group_id")?;
+    let id = input.get_str("access_group_id")?;
     let group = state
         .store
         .list_access_groups()
@@ -136,17 +136,19 @@ pub(super) async fn import_access_group(
     input: &Map<String, Value>,
     now: u64,
 ) -> Result<Value, ActionError> {
-    let inbound_ids = get_string_ids(input, "inbound_ids")?;
-    let outbound_ids = get_string_ids(input, "outbound_ids")?;
+    let inbound_ids = input.get_string_ids("inbound_ids")?;
+    let outbound_ids = input.get_string_ids("outbound_ids")?;
     ensure_known_inbounds(state, &inbound_ids).await?;
     ensure_known_outbounds(state, &outbound_ids).await?;
     let group = state
         .store
         .upsert_access_group(
             crate::store::AccessGroupInput {
-                access_group_id: get_optional_string(input, "access_group_id")?,
-                name: get_str(input, "name")?.to_owned(),
-                description: get_optional_string(input, "description")?.unwrap_or_default(),
+                access_group_id: input.get_optional_string("access_group_id")?,
+                name: input.get_str("name")?.to_owned(),
+                description: input
+                    .get_optional_string("description")?
+                    .unwrap_or_default(),
                 enabled: input
                     .get("enabled")
                     .and_then(Value::as_bool)
@@ -166,9 +168,9 @@ pub(super) async fn set_access_group_access(
     input: &Map<String, Value>,
     now: u64,
 ) -> Result<Value, ActionError> {
-    let id = get_str(input, "access_group_id")?;
-    let inbound_ids = get_string_ids(input, "inbound_ids")?;
-    let outbound_ids = get_string_ids(input, "outbound_ids")?;
+    let id = input.get_str("access_group_id")?;
+    let inbound_ids = input.get_string_ids("inbound_ids")?;
+    let outbound_ids = input.get_string_ids("outbound_ids")?;
     ensure_known_inbounds(state, &inbound_ids).await?;
     ensure_known_outbounds(state, &outbound_ids).await?;
     let group = state
@@ -183,7 +185,7 @@ pub(super) async fn delete_access_group(
     state: &ApiState,
     input: &Map<String, Value>,
 ) -> Result<Value, ActionError> {
-    let id = get_str(input, "access_group_id")?;
+    let id = input.get_str("access_group_id")?;
     state
         .store
         .delete_access_group(id)

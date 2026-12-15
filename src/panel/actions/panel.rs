@@ -3,7 +3,7 @@
 use crate::api::{ActionSpec, Choice, Confirm, DangerLevel, Field, FieldKind, Principal};
 use serde_json::{Map, Value, json};
 
-use super::{ActionError, ApiState, get_str, get_u64, store_error};
+use super::{ActionError, ActionInput, ApiState, store_error};
 use crate::store::PanelAdminSummary;
 
 fn permission_field(name: &str, required: bool) -> Field {
@@ -294,13 +294,13 @@ pub(super) async fn create_admin(
     input: &Map<String, Value>,
     now: u64,
 ) -> Result<Value, ActionError> {
-    let username = get_str(input, "username")?.trim();
+    let username = input.get_str("username")?.trim();
     if !(3..=64).contains(&username.len()) {
         return Err(ActionError::bad_request(
             "username must be between 3 and 64 characters",
         ));
     }
-    let password = get_str(input, "password")?;
+    let password = input.get_str("password")?;
     if !(8..=256).contains(&password.len()) {
         return Err(ActionError::bad_request(
             "password must be between 8 and 256 characters",
@@ -323,7 +323,7 @@ pub(super) async fn update_admin(
     principal: &Principal,
     input: &Map<String, Value>,
 ) -> Result<Value, ActionError> {
-    let admin_id = get_u64(input, "admin_id")?;
+    let admin_id = input.get_u64("admin_id")?;
     target_admin(state, principal, admin_id).await?;
     let permissions = parse_permissions(input, false)?;
     let own_permissions = parse_own_permissions(input)?;
@@ -359,9 +359,9 @@ pub(super) async fn reset_password(
     input: &Map<String, Value>,
     now: u64,
 ) -> Result<Value, ActionError> {
-    let admin_id = get_u64(input, "admin_id")?;
+    let admin_id = input.get_u64("admin_id")?;
     target_admin(state, principal, admin_id).await?;
-    let password = get_str(input, "new_password")?;
+    let password = input.get_str("new_password")?;
     if !(8..=256).contains(&password.len()) {
         return Err(ActionError::bad_request(
             "password must be between 8 and 256 characters",
@@ -383,7 +383,7 @@ pub(super) async fn delete_admin(
     principal: &Principal,
     input: &Map<String, Value>,
 ) -> Result<Value, ActionError> {
-    let admin_id = get_u64(input, "admin_id")?;
+    let admin_id = input.get_u64("admin_id")?;
     if admin_id == principal.user_id {
         return Err(ActionError::bad_request(
             "you cannot delete your own panel admin account",
