@@ -285,7 +285,7 @@ async fn xray_subscriptions_include_custom_configs_and_defaults(pool: sqlx::PgPo
         links.lines().any(|link| link.starts_with("trojan://")),
         "{links}"
     );
-    assert!(links.contains("%5BXray%20package%5D%20vpn.test"), "{links}");
+    assert!(links.contains("%5BXray%20template%5D%20vpn.test"), "{links}");
     assert!(
         links.contains("%C2%B9") && links.contains("%C2%B2"),
         "{links}"
