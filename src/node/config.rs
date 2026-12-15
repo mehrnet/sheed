@@ -360,10 +360,8 @@ impl NodeInstance {
             }
         };
 
-        let root =
-            std::path::absolute(&root).with_context(|| format!("resolving {}", root.display()))?;
-        let config_path = std::path::absolute(&config_path)
-            .with_context(|| format!("resolving {}", config_path.display()))?;
+        let root = crate::config_fs::absolute(&root)?;
+        let config_path = crate::config_fs::absolute(&config_path)?;
         let config = if config_path.exists() {
             Config::load(&config_path)?
         } else {
@@ -553,48 +551,11 @@ impl NodeInstance {
     }
 }
 
-pub fn resolve(root: &Path, value: &str) -> PathBuf {
-    if let Some(rest) = value.strip_prefix("~/")
-        && let Some(home) = std::env::var_os("HOME")
-    {
-        return PathBuf::from(home).join(rest);
-    }
-    let path = Path::new(value);
-    if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        root.join(path)
-    }
-}
+pub use crate::config_fs::resolve;
 
+/// Write `bytes` plus a trailing newline with mode `0600` on Unix.
 pub fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("creating {}", parent.display()))?;
-    }
-    #[cfg(unix)]
-    {
-        use std::io::Write as _;
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .mode(0o600)
-            .open(path)
-            .with_context(|| format!("writing {}", path.display()))?;
-        file.write_all(bytes)?;
-        file.write_all(b"\n")?;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-            .with_context(|| format!("restricting {}", path.display()))?;
-    }
-    #[cfg(not(unix))]
-    {
-        let mut data = bytes.to_vec();
-        data.push(b'\n');
-        std::fs::write(path, data).with_context(|| format!("writing {}", path.display()))?;
-    }
-    Ok(())
+    crate::config_fs::write_private_line(path, bytes)
 }
 
 /// Hex-encode bytes without pulling in a hex dependency.

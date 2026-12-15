@@ -152,7 +152,7 @@ impl PgStore {
         tx.commit().await?;
         Ok(inserted)
     }
-    /// Remove a package-provisioned user from an inbound.
+    /// Remove a panel-provisioned user from an inbound.
     ///
     /// Rows an admin added through the panel (`provisioned_by IS NULL`) are
     /// left alone. Returns

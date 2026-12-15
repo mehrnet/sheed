@@ -411,7 +411,7 @@ pub fn manifest(principal: &Principal, now: u64) -> Manifest {
         NavItem {
             id: "provisioning_templates".into(),
             label: "Provisioning templates".into(),
-            icon: "package".into(),
+            icon: "template".into(),
             order: 25,
             actions: Vec::new(),
         },

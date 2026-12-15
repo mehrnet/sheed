@@ -427,22 +427,8 @@ Copy this directory to the node, then:\n\n\
     }))
 }
 pub(super) fn write_private_file(path: &std::path::Path, bytes: &[u8]) -> Result<(), ActionError> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| {
-            ActionError::unavailable(format!("creating {}: {error}", parent.display()))
-        })?;
-    }
-    std::fs::write(path, bytes).map_err(|error| {
-        ActionError::unavailable(format!("writing {}: {error}", path.display()))
-    })?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(
-            |error| ActionError::unavailable(format!("restricting {}: {error}", path.display())),
-        )?;
-    }
-    Ok(())
+    crate::config_fs::write_private(path, bytes)
+        .map_err(|error| ActionError::unavailable(format!("writing {}: {error:#}", path.display())))
 }
 pub(super) fn panel_control_host(public_url: &str) -> String {
     let rest = public_url

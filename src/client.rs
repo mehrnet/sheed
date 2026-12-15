@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::api::{ActionSpec, ApiErrorBody, Field, FieldKind, Manifest};
+use crate::config_fs::write_private_line;
 use anyhow::{Context, Result, bail};
 use reqwest::Client as HttpClient;
 use reqwest::header::{HeaderMap, HeaderValue};
@@ -253,38 +254,9 @@ fn save_token(value: &Value, path: Option<&PathBuf>) -> Result<()> {
     let token = value["token"]
         .as_str()
         .context("response did not contain a token")?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("creating {}", parent.display()))?;
-    }
-    write_private(path, token.as_bytes())?;
+    write_private_line(path, token.as_bytes())?;
     eprintln!("saved token to {}", path.display());
     Ok(())
-}
-
-#[cfg(unix)]
-fn write_private(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
-    use std::io::Write as _;
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .write(true)
-        .mode(0o600)
-        .open(path)
-        .with_context(|| format!("writing {}", path.display()))?;
-    file.write_all(bytes)?;
-    file.write_all(b"\n")?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-        .with_context(|| format!("restricting {}", path.display()))?;
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn write_private(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
-    let mut data = bytes.to_vec();
-    data.push(b'\n');
-    std::fs::write(path, data).with_context(|| format!("writing {}", path.display()))
 }
 
 fn read_password() -> String {

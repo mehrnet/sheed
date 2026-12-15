@@ -128,11 +128,11 @@ async fn xray_subscriptions_include_custom_configs_and_defaults(pool: sqlx::PgPo
     .await;
     let outbound_id = outbound["outbound_id"].as_str().unwrap().to_owned();
 
-    let package = import_template_ok(
+    let template = import_template_ok(
         &app,
         &token,
         json!({
-            "name": "Xray package",
+            "name": "Xray template",
             "description": "Xray output",
             "quota_gb": 10,
             "duration_h": 720,
@@ -144,13 +144,13 @@ async fn xray_subscriptions_include_custom_configs_and_defaults(pool: sqlx::PgPo
         }),
     )
     .await;
-    let package_id = package["template_id"].as_str().unwrap().to_owned();
+    let template_id = template["template_id"].as_str().unwrap().to_owned();
 
     let (status, granted) = action(
         &app,
         &token,
         "subscriptions.apply_template",
-        json!({ "subscription_id": 1, "template_id": package_id }),
+        json!({ "subscription_id": 1, "template_id": template_id }),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{granted}");
@@ -184,7 +184,7 @@ async fn xray_subscriptions_include_custom_configs_and_defaults(pool: sqlx::PgPo
     let configs = configs.as_array().expect("xray returns an array");
     assert_eq!(configs.len(), 2, "{configs:?}");
 
-    let base_name = "🇩🇪 [Xray package] vpn.test";
+    let base_name = "🇩🇪 [Xray template] vpn.test";
     let remarks: Vec<_> = configs
         .iter()
         .map(|config| config["remarks"].as_str().unwrap())
@@ -264,7 +264,7 @@ async fn xray_subscriptions_include_custom_configs_and_defaults(pool: sqlx::PgPo
     );
 
     // The legacy links name is an alias for the complete base64 link list,
-    // even when the package contains WebSocket inbounds.
+    // even when the subscription contains WebSocket inbounds.
     let response = app
         .clone()
         .oneshot(
@@ -291,7 +291,7 @@ async fn xray_subscriptions_include_custom_configs_and_defaults(pool: sqlx::PgPo
         "{links}"
     );
 
-    // This package has an SS WebSocket inbound, so hybrid keeps the Xray
+    // This subscription has an SS WebSocket inbound, so hybrid keeps the Xray
     // configs together with any AWG/OpenVPN links.
     let response = app
         .clone()
@@ -307,7 +307,7 @@ async fn xray_subscriptions_include_custom_configs_and_defaults(pool: sqlx::PgPo
     assert_eq!(hybrid["xray"].as_array().unwrap().len(), 2);
     assert!(hybrid["links"].as_array().unwrap().is_empty());
 
-    // No User-Agent and no explicit format chooses Xray because this package
+    // No User-Agent and no explicit format chooses Xray because this subscription
     // has an SS WebSocket and a custom template.
     let response = app
         .clone()

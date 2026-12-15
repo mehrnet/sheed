@@ -79,7 +79,7 @@ async fn amneziawg_package_profiles_and_download_are_served(pool: sqlx::PgPool) 
         &app,
         &token,
         json!({
-            "name": "AWG package",
+            "name": "AWG template",
             "description": "AmneziaWG only",
             "quota_gb": 1,
             "duration_h": 720,
@@ -116,7 +116,7 @@ async fn amneziawg_package_profiles_and_download_are_served(pool: sqlx::PgPool) 
             .is_some_and(|key| !key.is_empty())
     );
 
-    // Package issuance must create a default route; otherwise the public page
+    // Template issuance must create a default route; otherwise the public page
     // has no profile to download.
     let (status, access) = action(
         &app,
@@ -547,7 +547,7 @@ async fn direct_outbound_profiles_use_each_nodes_location(pool: sqlx::PgPool) {
     .await;
     let outbound_id = outbound["outbound_id"].as_str().unwrap().to_owned();
 
-    let package = import_template_ok(
+    let template = import_template_ok(
         &app,
         &token,
         json!({
@@ -563,13 +563,13 @@ async fn direct_outbound_profiles_use_each_nodes_location(pool: sqlx::PgPool) {
         }),
     )
     .await;
-    let package_id = package["template_id"].as_str().unwrap().to_owned();
+    let template_id = template["template_id"].as_str().unwrap().to_owned();
 
     let (status, granted) = action(
         &app,
         &token,
         "subscriptions.apply_template",
-        json!({ "subscription_id": 1, "template_id": package_id }),
+        json!({ "subscription_id": 1, "template_id": template_id }),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{granted}");

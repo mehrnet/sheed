@@ -1,4 +1,4 @@
-//! Package creation auto-assigns the nodes that serve its inbounds.
+//! Template creation auto-assigns the nodes that serve its inbounds.
 
 mod common;
 
@@ -40,7 +40,7 @@ async fn import_wireguard(app: &axum::Router, token: &str, name: &str, node: &st
 }
 
 async fn create_template(app: &axum::Router, token: &str, name: &str, inbound: &str) -> String {
-    let package = import_template_ok(
+    let template = import_template_ok(
         app,
         token,
         json!({
@@ -56,7 +56,7 @@ async fn create_template(app: &axum::Router, token: &str, name: &str, inbound: &
         }),
     )
     .await;
-    package["template_id"].as_str().unwrap().to_owned()
+    template["template_id"].as_str().unwrap().to_owned()
 }
 
 async fn assignments(app: &axum::Router, token: &str) -> Vec<String> {
