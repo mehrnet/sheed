@@ -24,6 +24,7 @@ mod account;
 mod api_keys;
 mod batch;
 mod inbounds;
+mod input;
 mod logs;
 mod mfa;
 mod nodes;
@@ -38,6 +39,7 @@ mod trojan;
 
 use self::access_groups::*;
 use self::inbounds::*;
+pub(super) use self::input::ActionInput;
 use self::logs::*;
 use self::nodes::*;
 use self::outbounds::*;
@@ -130,17 +132,17 @@ fn schedule_field() -> Field {
 }
 
 fn data_quota(input: &Map<String, Value>) -> Result<Quota, ActionError> {
-    let gb = get_u64(input, "gb")?;
+    let gb = input.get_u64("gb")?;
     let gb = u32::try_from(gb).map_err(|_| ActionError::bad_request("gb is too large"))?;
     build_quota(input, gb)
 }
 
 fn build_quota(input: &Map<String, Value>, gb: u32) -> Result<Quota, ActionError> {
-    let duration_h = u16::try_from(get_u64(input, "duration_h")?)
+    let duration_h = u16::try_from(input.get_u64("duration_h")?)
         .map_err(|_| ActionError::bad_request("duration_h is too large"))?;
-    let priority = u8::try_from(get_u64(input, "priority")?)
+    let priority = u8::try_from(input.get_u64("priority")?)
         .map_err(|_| ActionError::bad_request("priority is too large"))?;
-    let device_limit = u8::try_from(get_u64(input, "device_limit")?)
+    let device_limit = u8::try_from(input.get_u64("device_limit")?)
         .map_err(|_| ActionError::bad_request("device_limit is too large"))?;
     let burnable = input
         .get("burnable")
@@ -656,7 +658,7 @@ async fn preview_activate(
     input: &Map<String, Value>,
     now: u64,
 ) -> Result<Value, ActionError> {
-    let id = get_u64(input, "subscription_id")?;
+    let id = input.get_u64("subscription_id")?;
     let quota = data_quota(input)?;
     quota.validate().map_err(billing_action_error)?;
     let persisted = load_preview_subscription(state, id).await?;
@@ -690,7 +692,7 @@ async fn preview_redeem(
     input: &Map<String, Value>,
     now: u64,
 ) -> Result<Value, ActionError> {
-    let token = get_str(input, "token")?;
+    let token = input.get_str("token")?;
     let verified = crate::billing::verify_claim(&state.key, token).map_err(action_billing_error)?;
     verified.verify_time(now).map_err(action_billing_error)?;
     let product = state
@@ -704,7 +706,8 @@ async fn preview_redeem(
                 verified.provider_id, verified.product_id
             ))
         })?;
-    let subscription_token = get_optional_string(input, "subscription_token")?
+    let subscription_token = input
+        .get_optional_string("subscription_token")?
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty());
     let existing_id = match &subscription_token {
@@ -797,8 +800,8 @@ async fn preview_burn(
     input: &Map<String, Value>,
     void: bool,
 ) -> Result<Value, ActionError> {
-    let id = get_u64(input, "subscription_id")?;
-    let quota_id = get_u64(input, "quota_id")?;
+    let id = input.get_u64("subscription_id")?;
+    let quota_id = input.get_u64("quota_id")?;
     let persisted = load_preview_subscription(state, id).await?;
     let quota = persisted.subscription.quota(quota_id).ok_or_else(|| {
         ActionError::not_found(format!("quota {quota_id} on user {id} does not exist"))
@@ -838,8 +841,8 @@ async fn preview_set_devices(
     input: &Map<String, Value>,
     now: u64,
 ) -> Result<Value, ActionError> {
-    let id = get_u64(input, "subscription_id")?;
-    let devices = u32::try_from(get_u64(input, "devices")?)
+    let id = input.get_u64("subscription_id")?;
+    let devices = u32::try_from(input.get_u64("devices")?)
         .map_err(|_| ActionError::bad_request("devices is too large"))?;
     let persisted = load_preview_subscription(state, id).await?;
     let before = persisted.subscription.active_devices();
@@ -878,8 +881,8 @@ async fn preview_assign(
     input: &Map<String, Value>,
     assign: bool,
 ) -> Result<Value, ActionError> {
-    let node_id = get_id(input, "node_id")?;
-    let subscription_id = get_u64(input, "subscription_id")?;
+    let node_id = input.get_id("node_id")?;
+    let subscription_id = input.get_u64("subscription_id")?;
     let _ = load_preview_subscription(state, subscription_id).await?;
     if state
         .store
@@ -946,8 +949,8 @@ async fn preview_set_assignments(
     state: &ApiState,
     input: &Map<String, Value>,
 ) -> Result<Value, ActionError> {
-    let subscription_id = get_u64(input, "subscription_id")?;
-    let desired = get_node_ids(input)?;
+    let subscription_id = input.get_u64("subscription_id")?;
+    let desired = input.get_node_ids()?;
     let _ = load_preview_subscription(state, subscription_id).await?;
     for node_id in &desired {
         if state
@@ -1008,7 +1011,7 @@ async fn preview_node_provision(
     state: &ApiState,
     input: &Map<String, Value>,
 ) -> Result<Value, ActionError> {
-    let node_id = get_id(input, "node_id")?;
+    let node_id = input.get_id("node_id")?;
     let current = state
         .store
         .node_revoked(node_id)
@@ -1032,7 +1035,7 @@ async fn preview_node_revoke(
     state: &ApiState,
     input: &Map<String, Value>,
 ) -> Result<Value, ActionError> {
-    let node_id = get_id(input, "node_id")?;
+    let node_id = input.get_id("node_id")?;
     let revoked = input
         .get("revoked")
         .and_then(Value::as_bool)
@@ -1060,7 +1063,7 @@ async fn preview_node_sync(
     state: &ApiState,
     input: &Map<String, Value>,
 ) -> Result<Value, ActionError> {
-    let node_id = get_id(input, "node_id")?;
+    let node_id = input.get_id("node_id")?;
     if state
         .store
         .node_revoked(node_id)
@@ -1098,7 +1101,7 @@ async fn preview_job_replay(
     state: &ApiState,
     input: &Map<String, Value>,
 ) -> Result<Value, ActionError> {
-    let job_id = get_u64(input, "job_id")?;
+    let job_id = input.get_u64("job_id")?;
     let job = state
         .store
         .get_job(job_id)
@@ -1182,34 +1185,6 @@ fn subscription_ids(input: &Map<String, Value>) -> Result<Vec<u64>, ActionError>
     Ok(ids)
 }
 
-fn get_string_ids(input: &Map<String, Value>, name: &str) -> Result<Vec<String>, ActionError> {
-    let value = input
-        .get(name)
-        .ok_or_else(|| ActionError::bad_request(format!("`{name}` is required")))?;
-    let array = value
-        .as_array()
-        .ok_or_else(|| ActionError::bad_request(format!("`{name}` must be an array")))?;
-    if array.len() > 1000 {
-        return Err(ActionError::bad_request(format!(
-            "`{name}` may contain at most 1000 entries"
-        )));
-    }
-    let mut ids = std::collections::BTreeSet::new();
-    for value in array {
-        let text = value
-            .as_str()
-            .ok_or_else(|| ActionError::bad_request(format!("`{name}` must contain strings")))?
-            .trim();
-        if text.is_empty() || text.chars().count() > 200 {
-            return Err(ActionError::bad_request(format!(
-                "`{name}` entries must be 1-200 characters"
-            )));
-        }
-        ids.insert(text.to_owned());
-    }
-    Ok(ids.into_iter().collect())
-}
-
 fn ensure_known(
     ids: &[String],
     known: &std::collections::BTreeSet<String>,
@@ -1236,33 +1211,6 @@ async fn ensure_subscription(state: &ApiState, id: u64) -> Result<(), ActionErro
         return Err(ActionError::not_found(format!("user {id} does not exist")));
     }
     Ok(())
-}
-
-fn get_node_ids(input: &Map<String, Value>) -> Result<Vec<crate::id::Id>, ActionError> {
-    let value = input
-        .get("node_ids")
-        .ok_or_else(|| ActionError::bad_request("`node_ids` is required"))?;
-    let array = value
-        .as_array()
-        .ok_or_else(|| ActionError::bad_request("`node_ids` must be an array of node ULIDs"))?;
-    if array.len() > 1000 {
-        return Err(ActionError::bad_request(
-            "`node_ids` may contain at most 1000 nodes",
-        ));
-    }
-    let mut ids = std::collections::BTreeSet::new();
-    for value in array {
-        let text = value
-            .as_str()
-            .ok_or_else(|| ActionError::bad_request("`node_ids` must contain strings"))?;
-        let id = crate::id::parse(text).map_err(|_| {
-            ActionError::bad_request(
-                "`node_ids` entries must be 26-character machine-appointed ULIDs",
-            )
-        })?;
-        ids.insert(id);
-    }
-    Ok(ids.into_iter().collect())
 }
 
 /// Credentials for a subscription's OpenVPN user. The panel issues the client
@@ -1322,8 +1270,8 @@ async fn change_password(
     input: &Map<String, Value>,
     now: u64,
 ) -> Result<Value, ActionError> {
-    let current = get_str(input, "current_password")?;
-    let new = get_str(input, "new_password")?;
+    let current = input.get_str("current_password")?;
+    let new = input.get_str("new_password")?;
     if new.len() < 8 || new.len() > 256 {
         return Err(ActionError::bad_request(
             "new password must be between 8 and 256 characters",
@@ -1359,56 +1307,6 @@ async fn account_settings(state: &ApiState, principal: &Principal) -> Result<Val
         "password_changed_at": password_changed_at,
         "mfa_enabled": mfa_enabled,
     }))
-}
-
-fn get_str<'a>(input: &'a Map<String, Value>, name: &str) -> Result<&'a str, ActionError> {
-    input
-        .get(name)
-        .and_then(Value::as_str)
-        .ok_or_else(|| ActionError::bad_request(format!("`{name}` is required")))
-}
-
-fn get_optional_string(
-    input: &Map<String, Value>,
-    name: &str,
-) -> Result<Option<String>, ActionError> {
-    match input.get(name) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(value)) => {
-            let trimmed = value.trim();
-            if trimmed.is_empty() {
-                Ok(None)
-            } else if trimmed.chars().count() > 200 {
-                Err(ActionError::bad_request(format!(
-                    "`{name}` must be at most 200 characters"
-                )))
-            } else {
-                Ok(Some(trimmed.to_owned()))
-            }
-        }
-        Some(_) => Err(ActionError::bad_request(format!(
-            "`{name}` must be a string"
-        ))),
-    }
-}
-
-fn get_id(input: &Map<String, Value>, name: &str) -> Result<crate::id::Id, ActionError> {
-    let value = input
-        .get(name)
-        .and_then(Value::as_str)
-        .ok_or_else(|| ActionError::bad_request(format!("`{name}` is required")))?;
-    crate::id::parse(value).map_err(|_| {
-        ActionError::bad_request(format!(
-            "`{name}` must be a 26-character machine-appointed ULID"
-        ))
-    })
-}
-
-fn get_u64(input: &Map<String, Value>, name: &str) -> Result<u64, ActionError> {
-    let value = input.get(name).and_then(Value::as_u64).ok_or_else(|| {
-        ActionError::bad_request(format!("`{name}` must be a non-negative integer"))
-    })?;
-    Ok(value)
 }
 
 pub(crate) fn store_error(error: StoreError) -> ActionError {

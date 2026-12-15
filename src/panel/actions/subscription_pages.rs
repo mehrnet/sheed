@@ -3,7 +3,7 @@
 use crate::api::{ActionSpec, Confirm, DangerLevel, Field, FieldKind};
 use serde_json::{Map, Value, json};
 
-use super::{ActionError, ApiState, get_str, get_u64, store_error};
+use super::{ActionError, ActionInput, ApiState, store_error};
 use crate::panel::subscription_page::{self, MAX_TEMPLATE_BYTES};
 
 fn template_json(template: &crate::store::SubscriptionTemplateRecord) -> Value {
@@ -302,11 +302,11 @@ pub(super) async fn create_template(
     input: &Map<String, Value>,
     now: u64,
 ) -> Result<Value, ActionError> {
-    let name = get_str(input, "name")?.trim();
+    let name = input.get_str("name")?.trim();
     validate_name(name)?;
     let description = optional_raw_string(input, "description")?.unwrap_or_default();
     validate_description(&description)?;
-    let content = get_str(input, "content")?;
+    let content = input.get_str("content")?;
     validate_content(content)?;
     let enabled = input
         .get("enabled")
@@ -325,7 +325,7 @@ pub(super) async fn update_template(
     input: &Map<String, Value>,
     now: u64,
 ) -> Result<Value, ActionError> {
-    let template_id = get_str(input, "template_id")?.trim();
+    let template_id = input.get_str("template_id")?.trim();
     require_template(state, template_id).await?;
     let name = optional_raw_string(input, "name")?;
     if let Some(name) = name.as_deref() {
@@ -365,7 +365,7 @@ pub(super) async fn delete_template(
     state: &ApiState,
     input: &Map<String, Value>,
 ) -> Result<Value, ActionError> {
-    let template_id = get_str(input, "template_id")?.trim();
+    let template_id = input.get_str("template_id")?.trim();
     if !state
         .store
         .delete_subscription_template(template_id)
@@ -381,7 +381,7 @@ pub(super) async fn get_override(
     state: &ApiState,
     input: &Map<String, Value>,
 ) -> Result<Value, ActionError> {
-    let user_id = get_u64(input, "user_id")?;
+    let user_id = input.get_u64("user_id")?;
     require_user(state, user_id).await?;
     let page = state
         .store
@@ -407,7 +407,7 @@ pub(super) async fn update_override(
     input: &Map<String, Value>,
     now: u64,
 ) -> Result<Value, ActionError> {
-    let user_id = get_u64(input, "user_id")?;
+    let user_id = input.get_u64("user_id")?;
     require_user(state, user_id).await?;
     let template_id =
         optional_raw_string(input, "template_id")?.map(|value| value.trim().to_owned());
@@ -437,7 +437,7 @@ pub(super) async fn delete_override(
     state: &ApiState,
     input: &Map<String, Value>,
 ) -> Result<Value, ActionError> {
-    let user_id = get_u64(input, "user_id")?;
+    let user_id = input.get_u64("user_id")?;
     require_user(state, user_id).await?;
     let deleted = state
         .store

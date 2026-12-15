@@ -9,7 +9,7 @@ use crate::api::{ActionSpec, Choice, Confirm, DangerLevel, Field, FieldKind, Pri
 use crate::store::PanelAdminSummary;
 use serde_json::{Map, Value, json};
 
-use super::{ActionError, ApiState, get_str, get_u64, store_error};
+use super::{ActionError, ActionInput, ApiState, store_error};
 
 fn key_fields(include_key_id: bool, creating: bool) -> Vec<Field> {
     let mut name =
@@ -416,7 +416,7 @@ pub(super) async fn create(
 ) -> Result<Value, ActionError> {
     let admin_id = target_id(input, principal)?;
     let admin = target_admin(state, principal, admin_id).await?;
-    let name = get_str(input, "name")?.trim();
+    let name = input.get_str("name")?.trim();
     validate_name(name)?;
     let description = optional_string(input, "description")?.unwrap_or_default();
     validate_description(&description)?;
@@ -480,7 +480,7 @@ pub(super) async fn update(
     input: &Map<String, Value>,
     now: u64,
 ) -> Result<Value, ActionError> {
-    let key_id = get_u64(input, "key_id")?;
+    let key_id = input.get_u64("key_id")?;
     let key = state
         .store
         .api_key(key_id)
@@ -579,7 +579,7 @@ pub(super) async fn delete(
     principal: &Principal,
     input: &Map<String, Value>,
 ) -> Result<Value, ActionError> {
-    let key_id = get_u64(input, "key_id")?;
+    let key_id = input.get_u64("key_id")?;
     let key = state
         .store
         .api_key(key_id)

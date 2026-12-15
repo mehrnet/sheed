@@ -729,7 +729,7 @@ pub(super) async fn acknowledge_alert(
     input: &Map<String, Value>,
     now: u64,
 ) -> Result<Value, ActionError> {
-    let rule = get_str(input, "rule")?;
+    let rule = input.get_str("rule")?;
     let found = state
         .store
         .acknowledge_alert(rule, &principal.username, now)
@@ -796,7 +796,7 @@ pub(super) async fn read_notification(
     input: &Map<String, Value>,
     now: u64,
 ) -> Result<Value, ActionError> {
-    let id = get_u64(input, "notification_id")?;
+    let id = input.get_u64("notification_id")?;
     let found = state
         .store
         .mark_notification_read(id, principal.user_id, now)
@@ -815,7 +815,7 @@ pub(super) async fn acknowledge_notification(
     input: &Map<String, Value>,
     now: u64,
 ) -> Result<Value, ActionError> {
-    let id = get_u64(input, "notification_id")?;
+    let id = input.get_u64("notification_id")?;
     let found = state
         .store
         .acknowledge_notification(id, principal.user_id, now)
@@ -882,13 +882,13 @@ pub(super) async fn create_notification_hook(
     input: &Map<String, Value>,
     now: u64,
 ) -> Result<Value, ActionError> {
-    let scope = get_str(input, "scope")?;
+    let scope = input.get_str("scope")?;
     if !matches!(scope, "panel" | "subscription" | "all") {
         return Err(ActionError::bad_request(
             "`scope` must be `panel`, `subscription`, or `all`",
         ));
     }
-    let url = get_str(input, "url")?;
+    let url = input.get_str("url")?;
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return Err(ActionError::bad_request("`url` must be http(s)"));
     }
@@ -912,7 +912,7 @@ pub(super) async fn delete_notification_hook(
     state: &ApiState,
     input: &Map<String, Value>,
 ) -> Result<Value, ActionError> {
-    let id = get_u64(input, "hook_id")?;
+    let id = input.get_u64("hook_id")?;
     let found = state
         .store
         .delete_notification_hook(id)
@@ -928,14 +928,14 @@ pub(super) async fn send_notification(
     input: &Map<String, Value>,
     now: u64,
 ) -> Result<Value, ActionError> {
-    let scope = get_str(input, "scope")?;
+    let scope = input.get_str("scope")?;
     if !matches!(scope, "panel" | "subscription") {
         return Err(ActionError::bad_request(
             "`scope` must be `panel` or `subscription`",
         ));
     }
     let subscription_id = if scope == "subscription" {
-        Some(get_u64(input, "subscription_id")?)
+        Some(input.get_u64("subscription_id")?)
     } else {
         None
     };
@@ -943,7 +943,7 @@ pub(super) async fn send_notification(
         scope: scope.to_owned(),
         kind: filter_str(input, "kind").unwrap_or("custom").to_owned(),
         severity: filter_str(input, "severity").unwrap_or("info").to_owned(),
-        title: get_str(input, "title")?.to_owned(),
+        title: input.get_str("title")?.to_owned(),
         body: filter_str(input, "body").map(str::to_owned),
         context: input
             .get("context")
@@ -972,7 +972,7 @@ pub(super) async fn get_journal_entry(
     state: &ApiState,
     input: &Map<String, Value>,
 ) -> Result<Value, ActionError> {
-    let id = get_u64(input, "id")?;
+    let id = input.get_u64("id")?;
     let entry = state
         .store
         .journal_entry(id)
@@ -1026,7 +1026,7 @@ pub(super) async fn get_job(
     state: &ApiState,
     input: &Map<String, Value>,
 ) -> Result<Value, ActionError> {
-    let job_id = get_u64(input, "job_id")?;
+    let job_id = input.get_u64("job_id")?;
     let job = state
         .store
         .get_job(job_id)
@@ -1069,7 +1069,7 @@ pub(super) async fn replay_job(
     input: &Map<String, Value>,
     now: u64,
 ) -> Result<Value, ActionError> {
-    let job_id = get_u64(input, "job_id")?;
+    let job_id = input.get_u64("job_id")?;
     let job = state
         .store
         .replay_job(job_id, &principal.username, now)

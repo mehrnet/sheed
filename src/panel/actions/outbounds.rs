@@ -203,7 +203,7 @@ pub(super) async fn get_outbound(
     state: &ApiState,
     input: &Map<String, Value>,
 ) -> Result<Value, ActionError> {
-    let id = get_str(input, "outbound_id")?;
+    let id = input.get_str("outbound_id")?;
     let outbound = state
         .store
         .list_outbounds()
@@ -226,9 +226,10 @@ pub(super) async fn import_outbound(
     if !settings.is_object() {
         return Err(ActionError::bad_request("`settings` must be a JSON object"));
     }
-    let protocol = get_str(input, "protocol")?;
+    let protocol = input.get_str("protocol")?;
     validate_outbound(protocol, &settings)?;
-    let nodes = get_node_ids(input)?
+    let nodes = input
+        .get_node_ids()?
         .into_iter()
         .map(|id| id.to_string())
         .collect();
@@ -236,8 +237,8 @@ pub(super) async fn import_outbound(
         .store
         .upsert_outbound(
             OutboundInput {
-                id: get_optional_string(input, "outbound_id")?,
-                name: get_str(input, "name")?.to_owned(),
+                id: input.get_optional_string("outbound_id")?,
+                name: input.get_str("name")?.to_owned(),
                 protocol: protocol.to_owned(),
                 settings,
                 enabled: input
@@ -257,8 +258,9 @@ pub(super) async fn assign_outbound(
     input: &Map<String, Value>,
     now: u64,
 ) -> Result<Value, ActionError> {
-    let id = get_str(input, "outbound_id")?.to_owned();
-    let nodes: Vec<String> = get_node_ids(input)?
+    let id = input.get_str("outbound_id")?.to_owned();
+    let nodes: Vec<String> = input
+        .get_node_ids()?
         .into_iter()
         .map(|id| id.to_string())
         .collect();
@@ -274,7 +276,7 @@ pub(super) async fn set_outbound_enabled(
     input: &Map<String, Value>,
     now: u64,
 ) -> Result<Value, ActionError> {
-    let id = get_str(input, "outbound_id")?.to_owned();
+    let id = input.get_str("outbound_id")?.to_owned();
     let enabled = input
         .get("enabled")
         .and_then(Value::as_bool)
@@ -290,7 +292,7 @@ pub(super) async fn delete_outbound(
     state: &ApiState,
     input: &Map<String, Value>,
 ) -> Result<Value, ActionError> {
-    let id = get_str(input, "outbound_id")?;
+    let id = input.get_str("outbound_id")?;
     state.store.delete_outbound(id).await.map_err(store_error)?;
     Ok(json!({ "outbound_id": id, "deleted": true }))
 }

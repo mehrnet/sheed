@@ -3,7 +3,7 @@
 use crate::api::Principal;
 use serde_json::{Value, json};
 
-use super::{ActionError, ApiState, get_str, store_error};
+use super::{ActionError, ActionInput, ApiState, store_error};
 
 pub(super) async fn enroll(
     state: &ApiState,
@@ -42,7 +42,7 @@ pub(super) async fn enable(
     input: &serde_json::Map<String, Value>,
     now: u64,
 ) -> Result<Value, ActionError> {
-    let code = get_str(input, "code")?;
+    let code = input.get_str("code")?;
     let current = state
         .store
         .totp_state(principal.user_id)
@@ -81,7 +81,7 @@ pub(super) async fn disable(
     input: &serde_json::Map<String, Value>,
     now: u64,
 ) -> Result<Value, ActionError> {
-    let code = get_str(input, "code")?;
+    let code = input.get_str("code")?;
     let current = state
         .store
         .totp_state(principal.user_id)

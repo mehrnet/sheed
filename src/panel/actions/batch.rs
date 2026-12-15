@@ -7,7 +7,7 @@ use crate::store::{BatchTemplateEntry, NewSubscriptionInput};
 use serde_json::{Map, Value, json};
 
 use super::{
-    ActionError, ApiState, get_str, multi_sub_id, openvpn_credentials, store_error,
+    ActionError, ActionInput, ApiState, multi_sub_id, openvpn_credentials, store_error,
     subscription_ids,
 };
 
@@ -126,7 +126,7 @@ pub(super) async fn apply_template(
     now: u64,
 ) -> Result<Value, ActionError> {
     let ids = subscription_ids(input)?;
-    let template_id = get_str(input, "template_id")?.to_owned();
+    let template_id = input.get_str("template_id")?.to_owned();
     let template = state
         .store
         .list_provisioning_templates()

@@ -117,7 +117,7 @@ pub(super) async fn get_provisioning_template(
     state: &ApiState,
     input: &Map<String, Value>,
 ) -> Result<Value, ActionError> {
-    let id = get_str(input, "template_id")?;
+    let id = input.get_str("template_id")?;
     let template = state
         .store
         .list_provisioning_templates()
@@ -138,10 +138,12 @@ pub(super) async fn import_provisioning_template(
         .store
         .upsert_provisioning_template(
             crate::store::ProvisioningTemplateInput {
-                template_id: get_optional_string(input, "template_id")?,
-                access_group_id: get_str(input, "access_group_id")?.to_owned(),
-                name: get_str(input, "name")?.to_owned(),
-                description: get_optional_string(input, "description")?.unwrap_or_default(),
+                template_id: input.get_optional_string("template_id")?,
+                access_group_id: input.get_str("access_group_id")?.to_owned(),
+                name: input.get_str("name")?.to_owned(),
+                description: input
+                    .get_optional_string("description")?
+                    .unwrap_or_default(),
                 enabled: input
                     .get("enabled")
                     .and_then(Value::as_bool)
@@ -174,7 +176,7 @@ pub(super) async fn delete_provisioning_template(
     state: &ApiState,
     input: &Map<String, Value>,
 ) -> Result<Value, ActionError> {
-    let id = get_str(input, "template_id")?;
+    let id = input.get_str("template_id")?;
     state
         .store
         .delete_provisioning_template(id)

@@ -157,7 +157,7 @@ pub(super) async fn get_inbound(
     state: &ApiState,
     input: &Map<String, Value>,
 ) -> Result<Value, ActionError> {
-    let id = get_str(input, "inbound_id")?;
+    let id = input.get_str("inbound_id")?;
     let inbound = state
         .store
         .list_inbounds()
@@ -180,16 +180,17 @@ pub(super) async fn import_inbound(
     if !settings.is_object() {
         return Err(ActionError::bad_request("`settings` must be a JSON object"));
     }
-    let nodes = get_node_ids(input)?
+    let nodes = input
+        .get_node_ids()?
         .into_iter()
         .map(|id| id.to_string())
         .collect();
     let users = parse_inbound_users(input)?;
-    let protocol = get_str(input, "protocol")?;
+    let protocol = input.get_str("protocol")?;
     // The panel owns the OpenVPN trust domain: create the CA on first use,
     // issue the server certificate, and issue any missing client certificates.
     let (settings, users) = if protocol == "openvpn" {
-        let settings = ensure_openvpn_certificates(state, settings, get_str(input, "name")?)?;
+        let settings = ensure_openvpn_certificates(state, settings, input.get_str("name")?)?;
         let users = ensure_openvpn_user_certificates(state, &settings, users)?;
         (settings, users)
     } else if protocol == "shadowsocks" {
@@ -202,8 +203,8 @@ pub(super) async fn import_inbound(
         .store
         .upsert_inbound(
             InboundInput {
-                id: get_optional_string(input, "inbound_id")?,
-                name: get_str(input, "name")?.to_owned(),
+                id: input.get_optional_string("inbound_id")?,
+                name: input.get_str("name")?.to_owned(),
                 protocol: protocol.to_owned(),
                 settings,
                 enabled: input
@@ -224,8 +225,9 @@ pub(super) async fn assign_inbound(
     input: &Map<String, Value>,
     now: u64,
 ) -> Result<Value, ActionError> {
-    let id = get_str(input, "inbound_id")?.to_owned();
-    let nodes: Vec<String> = get_node_ids(input)?
+    let id = input.get_str("inbound_id")?.to_owned();
+    let nodes: Vec<String> = input
+        .get_node_ids()?
         .into_iter()
         .map(|id| id.to_string())
         .collect();
@@ -241,7 +243,7 @@ pub(super) async fn set_inbound_enabled(
     input: &Map<String, Value>,
     now: u64,
 ) -> Result<Value, ActionError> {
-    let id = get_str(input, "inbound_id")?.to_owned();
+    let id = input.get_str("inbound_id")?.to_owned();
     let enabled = input
         .get("enabled")
         .and_then(Value::as_bool)
@@ -257,7 +259,7 @@ pub(super) async fn delete_inbound(
     state: &ApiState,
     input: &Map<String, Value>,
 ) -> Result<Value, ActionError> {
-    let id = get_str(input, "inbound_id")?;
+    let id = input.get_str("inbound_id")?;
     state.store.delete_inbound(id).await.map_err(store_error)?;
     Ok(json!({ "inbound_id": id, "deleted": true }))
 }

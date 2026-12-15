@@ -559,9 +559,9 @@ pub(super) async fn list_voucher_products(state: &ApiState) -> Result<Value, Act
 }
 
 fn voucher_product_ids(input: &Map<String, Value>) -> Result<(u16, u16), ActionError> {
-    let provider_id = u16::try_from(get_u64(input, "provider_id")?)
+    let provider_id = u16::try_from(input.get_u64("provider_id")?)
         .map_err(|_| ActionError::bad_request("provider_id is out of range"))?;
-    let product_id = u16::try_from(get_u64(input, "product_id")?)
+    let product_id = u16::try_from(input.get_u64("product_id")?)
         .map_err(|_| ActionError::bad_request("product_id is out of range"))?;
     Ok((provider_id, product_id))
 }
@@ -572,7 +572,7 @@ pub(super) async fn set_voucher_product(
     now: u64,
 ) -> Result<Value, ActionError> {
     let (provider_id, product_id) = voucher_product_ids(input)?;
-    let access_group_id = get_str(input, "access_group_id")?;
+    let access_group_id = input.get_str("access_group_id")?;
     let product = state
         .store
         .set_voucher_product(provider_id, product_id, access_group_id, now)
@@ -652,7 +652,7 @@ pub(super) async fn list_channels(
     state: &ApiState,
     input: &Map<String, Value>,
 ) -> Result<Value, ActionError> {
-    let id = get_u64(input, "subscription_id")?;
+    let id = input.get_u64("subscription_id")?;
     let user_id = state
         .store
         .user_id_for_subscription(id)
@@ -709,7 +709,7 @@ pub(super) async fn get_subscription(
     state: &ApiState,
     input: &Map<String, Value>,
 ) -> Result<Value, ActionError> {
-    let id = get_u64(input, "subscription_id")?;
+    let id = input.get_u64("subscription_id")?;
     let persisted = state
         .store
         .load_subscription(id)
@@ -766,8 +766,8 @@ pub(super) async fn create(
     input: &Map<String, Value>,
     now: u64,
 ) -> Result<Value, ActionError> {
-    let name = get_optional_string(input, "name")?;
-    let template_id = get_optional_string(input, "template_id")?;
+    let name = input.get_optional_string("name")?;
+    let template_id = input.get_optional_string("template_id")?;
     if let Some(template_id) = &template_id {
         let template = state
             .store
@@ -785,7 +785,7 @@ pub(super) async fn create(
     }
     let starter_gb = match input.get("gb") {
         None | Some(Value::Null) => None,
-        Some(_) => Some(get_u64(input, "gb")?),
+        Some(_) => Some(input.get_u64("gb")?),
     };
     let starter_gb = starter_gb.filter(|gb| *gb > 0 && template_id.is_none());
 
@@ -867,9 +867,9 @@ pub(super) async fn create_empty(
     input: &Map<String, Value>,
     now: u64,
 ) -> Result<Value, ActionError> {
-    let id = get_u64(input, "subscription_id")?;
+    let id = input.get_u64("subscription_id")?;
     let user_id = input.get("user_id").and_then(Value::as_u64).unwrap_or(id);
-    let name = get_optional_string(input, "name")?;
+    let name = input.get_optional_string("name")?;
     let subscription = Subscription::new(id);
     state
         .store
@@ -901,8 +901,8 @@ pub(super) async fn set_subscription_user(
     state: &ApiState,
     input: &Map<String, Value>,
 ) -> Result<Value, ActionError> {
-    let id = get_u64(input, "subscription_id")?;
-    let user_id = get_u64(input, "user_id")?;
+    let id = input.get_u64("subscription_id")?;
+    let user_id = input.get_u64("user_id")?;
     if !state
         .store
         .set_subscription_user(id, user_id)
@@ -919,7 +919,7 @@ pub(super) async fn activate(
     now: u64,
     quota: Quota,
 ) -> Result<Value, ActionError> {
-    let id = get_u64(input, "subscription_id")?;
+    let id = input.get_u64("subscription_id")?;
     let persisted = state
         .store
         .activate(id, quota, now)
@@ -972,7 +972,7 @@ pub(super) async fn batch_set_devices(
     now: u64,
 ) -> Result<Value, ActionError> {
     let ids = subscription_ids(input)?;
-    let devices = u32::try_from(get_u64(input, "devices")?)
+    let devices = u32::try_from(input.get_u64("devices")?)
         .map_err(|_| ActionError::bad_request("devices is too large"))?;
     let changed = state
         .store
@@ -986,7 +986,7 @@ pub(super) async fn batch_assign(
     input: &Map<String, Value>,
 ) -> Result<Value, ActionError> {
     let ids = subscription_ids(input)?;
-    let node_id = get_id(input, "node_id")?;
+    let node_id = input.get_id("node_id")?;
     let applied = state
         .store
         .save_assignments(node_id, &ids)
@@ -1003,7 +1003,7 @@ pub(super) async fn batch_unassign(
     input: &Map<String, Value>,
 ) -> Result<Value, ActionError> {
     let ids = subscription_ids(input)?;
-    let node_id = get_id(input, "node_id")?;
+    let node_id = input.get_id("node_id")?;
     let removed = state
         .store
         .remove_assignments(node_id, &ids)
@@ -1053,8 +1053,8 @@ pub(super) async fn burn_quota(
     input: &Map<String, Value>,
     now: u64,
 ) -> Result<Value, ActionError> {
-    let id = get_u64(input, "subscription_id")?;
-    let quota_id = get_u64(input, "quota_id")?;
+    let id = input.get_u64("subscription_id")?;
+    let quota_id = input.get_u64("quota_id")?;
     let persisted = state
         .store
         .burn_quota(id, quota_id, now)
@@ -1077,8 +1077,8 @@ pub(super) async fn void_quota(
     input: &Map<String, Value>,
     now: u64,
 ) -> Result<Value, ActionError> {
-    let id = get_u64(input, "subscription_id")?;
-    let quota_id = get_u64(input, "quota_id")?;
+    let id = input.get_u64("subscription_id")?;
+    let quota_id = input.get_u64("quota_id")?;
     let persisted = state
         .store
         .void_quota(id, quota_id, now)
@@ -1099,8 +1099,8 @@ pub(super) async fn set_devices(
     input: &Map<String, Value>,
     now: u64,
 ) -> Result<Value, ActionError> {
-    let id = get_u64(input, "subscription_id")?;
-    let devices = u32::try_from(get_u64(input, "devices")?)
+    let id = input.get_u64("subscription_id")?;
+    let devices = u32::try_from(input.get_u64("devices")?)
         .map_err(|_| ActionError::bad_request("devices is too large"))?;
     let previous = state
         .store
@@ -1126,8 +1126,8 @@ pub(super) async fn assign(
     state: &ApiState,
     input: &Map<String, Value>,
 ) -> Result<Value, ActionError> {
-    let node_id = get_id(input, "node_id")?;
-    let subscription_id = get_u64(input, "subscription_id")?;
+    let node_id = input.get_id("node_id")?;
+    let subscription_id = input.get_u64("subscription_id")?;
     if state
         .store
         .load_subscription(subscription_id)
@@ -1154,8 +1154,8 @@ pub(super) async fn unassign(
     state: &ApiState,
     input: &Map<String, Value>,
 ) -> Result<Value, ActionError> {
-    let node_id = get_id(input, "node_id")?;
-    let subscription_id = get_u64(input, "subscription_id")?;
+    let node_id = input.get_id("node_id")?;
+    let subscription_id = input.get_u64("subscription_id")?;
     let removed = state
         .store
         .remove_assignment(node_id, subscription_id)
@@ -1195,8 +1195,9 @@ pub(super) async fn redeem(
     input: &Map<String, Value>,
     now: u64,
 ) -> Result<Value, ActionError> {
-    let token = get_str(input, "token")?;
-    let subscription_token = get_optional_string(input, "subscription_token")?
+    let token = input.get_str("token")?;
+    let subscription_token = input
+        .get_optional_string("subscription_token")?
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty());
     let target = match &subscription_token {
@@ -1276,7 +1277,7 @@ pub(super) async fn get_subscription_access(
     state: &ApiState,
     input: &Map<String, Value>,
 ) -> Result<Value, ActionError> {
-    let id = get_u64(input, "subscription_id")?;
+    let id = input.get_u64("subscription_id")?;
     ensure_subscription(state, id).await?;
     let access = state
         .store
@@ -1289,7 +1290,7 @@ pub(super) async fn list_subscription_devices(
     state: &ApiState,
     input: &Map<String, Value>,
 ) -> Result<Value, ActionError> {
-    let id = get_u64(input, "subscription_id")?;
+    let id = input.get_u64("subscription_id")?;
     ensure_subscription(state, id).await?;
     let devices = state
         .store
@@ -1316,7 +1317,7 @@ pub(super) async fn rotate_token(
     input: &Map<String, Value>,
     now: u64,
 ) -> Result<Value, ActionError> {
-    let subscription_id = get_u64(input, "subscription_id")?;
+    let subscription_id = input.get_u64("subscription_id")?;
     ensure_subscription(state, subscription_id).await?;
     let token = format!("{}{}", crate::id::new(), crate::id::new());
     let updated = state
@@ -1349,9 +1350,9 @@ pub(super) async fn apply_template(
     input: &Map<String, Value>,
     now: u64,
 ) -> Result<Value, ActionError> {
-    let subscription_id = get_u64(input, "subscription_id")?;
+    let subscription_id = input.get_u64("subscription_id")?;
     ensure_subscription(state, subscription_id).await?;
-    let template_id = get_str(input, "template_id")?.to_owned();
+    let template_id = input.get_str("template_id")?.to_owned();
     apply_template_for_subscription(state, subscription_id, &template_id, now).await
 }
 
@@ -1448,9 +1449,9 @@ pub(super) async fn set_access_group(
     input: &Map<String, Value>,
     now: u64,
 ) -> Result<Value, ActionError> {
-    let subscription_id = get_u64(input, "subscription_id")?;
+    let subscription_id = input.get_u64("subscription_id")?;
     ensure_subscription(state, subscription_id).await?;
-    let access_group_id = get_str(input, "access_group_id")?.to_owned();
+    let access_group_id = input.get_str("access_group_id")?.to_owned();
     let group = state
         .store
         .list_access_groups()
@@ -1557,9 +1558,9 @@ pub(super) async fn clear_subscription_route(
     input: &Map<String, Value>,
     now: u64,
 ) -> Result<Value, ActionError> {
-    let id = get_u64(input, "subscription_id")?;
+    let id = input.get_u64("subscription_id")?;
     ensure_subscription(state, id).await?;
-    let inbound_id = get_optional_string(input, "inbound_id")?;
+    let inbound_id = input.get_optional_string("inbound_id")?;
     let access = state
         .store
         .delete_subscription_route(id, inbound_id.as_deref(), now)
@@ -1572,10 +1573,10 @@ pub(super) async fn set_subscription_route(
     input: &Map<String, Value>,
     now: u64,
 ) -> Result<Value, ActionError> {
-    let id = get_u64(input, "subscription_id")?;
+    let id = input.get_u64("subscription_id")?;
     ensure_subscription(state, id).await?;
-    let outbound_id = get_str(input, "outbound_id")?.to_owned();
-    let inbound_id = get_optional_string(input, "inbound_id")?;
+    let outbound_id = input.get_str("outbound_id")?.to_owned();
+    let inbound_id = input.get_optional_string("inbound_id")?;
     let access = state
         .store
         .subscription_access(id)
