@@ -574,6 +574,50 @@ pub enum ErrorCode {
 }
 
 impl Message {
+    /// Stable message variant name used in diagnostics and test failures.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Message::Hello(_) => "Hello",
+            Message::Welcome(_) => "Welcome",
+            Message::Assign(_) => "Assign",
+            Message::AssignmentsComplete => "AssignmentsComplete",
+            Message::Unassign(_) => "Unassign",
+            Message::Snapshot(_) => "Snapshot",
+            Message::Report(_) => "Report",
+            Message::Heartbeat(_) => "Heartbeat",
+            Message::HeartbeatAck(_) => "HeartbeatAck",
+            Message::Resync(_) => "Resync",
+            Message::Error(_) => "Error",
+            Message::Drain(_) => "Drain",
+            Message::NodeLog(_) => "NodeLog",
+            Message::Inbounds(_) => "Inbounds",
+            Message::Policy(_) => "Policy",
+            Message::NodeMetrics(_) => "NodeMetrics",
+            Message::MetricsBatch(_) => "MetricsBatch",
+            Message::MetricsAck(_) => "MetricsAck",
+            Message::NodeState(_) => "NodeState",
+            Message::IngestReady => "IngestReady",
+            Message::NodeIngest(_) => "NodeIngest",
+            Message::NodeLogAck(_) => "NodeLogAck",
+            Message::Lease(_) => "Lease",
+            Message::ReplicaReady => "ReplicaReady",
+            Message::ReplicaHello(_) => "ReplicaHello",
+            Message::ReplicaManifest(_) => "ReplicaManifest",
+            Message::ReplicaChunk(_) => "ReplicaChunk",
+            Message::ReplicaAck(_) => "ReplicaAck",
+            Message::ReplicaDelta(_) => "ReplicaDelta",
+            Message::ReplicaLease(_) => "ReplicaLease",
+        }
+    }
+
+    /// Construct a protocol error message.
+    pub fn error(code: ErrorCode, detail: impl Into<String>) -> Self {
+        Message::Error(ErrorMessage {
+            code,
+            detail: detail.into(),
+        })
+    }
+
     /// Semantic limits that are cheap to check after decoding.
     pub fn validate(&self) -> Result<(), ProtocolError> {
         match self {

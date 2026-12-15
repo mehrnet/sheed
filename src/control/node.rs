@@ -630,7 +630,7 @@ impl NodeSession {
                 Err(NodeError::Drain(drain))
             }
             Message::Error(error) => Err(NodeError::Remote(error)),
-            other => Err(NodeError::Unexpected(kind(&other))),
+            other => Err(NodeError::Unexpected(other.kind())),
         }
     }
 
@@ -1096,41 +1096,6 @@ fn apply_subscription_throttle<S: ThrottleSink>(
         sink.apply(subscription_id, rate, enabled);
         runtime.applied_rate_bps = rate;
         runtime.applied_enabled = enabled;
-    }
-}
-
-fn kind(message: &Message) -> &'static str {
-    match message {
-        Message::Hello(_) => "Hello",
-        Message::Welcome(_) => "Welcome",
-        Message::Assign(_) => "Assign",
-        Message::AssignmentsComplete => "AssignmentsComplete",
-        Message::Unassign(_) => "Unassign",
-        Message::Snapshot(_) => "Snapshot",
-        Message::Report(_) => "Report",
-        Message::Heartbeat(_) => "Heartbeat",
-        Message::HeartbeatAck(_) => "HeartbeatAck",
-        Message::Resync(_) => "Resync",
-        Message::Error(_) => "Error",
-        Message::Drain(_) => "Drain",
-        Message::NodeLog(_) => "NodeLog",
-        Message::Inbounds(_) => "Inbounds",
-        Message::Policy(_) => "Policy",
-        Message::NodeMetrics(_) => "NodeMetrics",
-        Message::MetricsBatch(_) => "MetricsBatch",
-        Message::MetricsAck(_) => "MetricsAck",
-        Message::NodeState(_) => "NodeState",
-        Message::IngestReady => "IngestReady",
-        Message::NodeIngest(_) => "NodeIngest",
-        Message::NodeLogAck(_) => "NodeLogAck",
-        Message::Lease(_) => "Lease",
-        Message::ReplicaReady => "ReplicaReady",
-        Message::ReplicaHello(_) => "ReplicaHello",
-        Message::ReplicaManifest(_) => "ReplicaManifest",
-        Message::ReplicaChunk(_) => "ReplicaChunk",
-        Message::ReplicaAck(_) => "ReplicaAck",
-        Message::ReplicaDelta(_) => "ReplicaDelta",
-        Message::ReplicaLease(_) => "ReplicaLease",
     }
 }
 

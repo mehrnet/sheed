@@ -48,12 +48,12 @@ pub use live::{LiveMetrics, LiveNode, LivePoint, LiveSnapshot};
 
 use crate::billing::{BillingError, Quota, Subscription};
 use crate::control::{
-    Assign, ConnectionId, ErrorCode, ErrorMessage, HeartbeatAck, Hello, InboundSpec, InboundUser,
-    LEASE_FEATURE, LOG_INGEST_FEATURE, Lease, ListenerGroup, MAX_METRICS_BATCH,
-    MAX_REPORTS_PER_MESSAGE, MAX_STRING_BYTES, MasterConfig, Message, MetricsAck, MetricsBatch,
-    NodeId, NodeIngestBatch, NodeLogAck, NodeMetrics, NodePolicy, NodeStateReport, OutboundSpec,
-    PROTOCOL_VERSION, PolicyRoute, Report, Resync, SessionEpoch, Snapshot, SubscriptionId,
-    Unassign, UnassignReason, Welcome,
+    Assign, ConnectionId, ErrorCode, HeartbeatAck, Hello, InboundSpec, InboundUser, LEASE_FEATURE,
+    LOG_INGEST_FEATURE, Lease, ListenerGroup, MAX_METRICS_BATCH, MAX_REPORTS_PER_MESSAGE,
+    MAX_STRING_BYTES, MasterConfig, Message, MetricsAck, MetricsBatch, NodeId, NodeIngestBatch,
+    NodeLogAck, NodeMetrics, NodePolicy, NodeStateReport, OutboundSpec, PROTOCOL_VERSION,
+    PolicyRoute, Report, Resync, SessionEpoch, Snapshot, SubscriptionId, Unassign, UnassignReason,
+    Welcome,
 };
 use crate::muv::MasterKey;
 use crate::replica::REPLICA_FEATURE;
@@ -292,9 +292,9 @@ impl MasterService {
             Message::Error(_) => Ok(Vec::new()),
             other => Ok(vec![(
                 connection_id,
-                protocol_error(
+                Message::error(
                     ErrorCode::UnexpectedMessage,
-                    format!("unexpected {}", message_kind(&other)),
+                    format!("unexpected {}", other.kind()),
                 ),
             )]),
         }
@@ -589,7 +589,7 @@ impl MasterService {
             .await;
             return Ok(vec![(
                 connection_id,
-                protocol_error(
+                Message::error(
                     ErrorCode::ProtocolVersion,
                     format!("unsupported protocol version {}", hello.protocol_version),
                 ),
@@ -598,7 +598,7 @@ impl MasterService {
         if hello.software_version.len() > MAX_STRING_BYTES {
             return Ok(vec![(
                 connection_id,
-                protocol_error(ErrorCode::InvalidMessage, "software_version too long"),
+                Message::error(ErrorCode::InvalidMessage, "software_version too long"),
             )]);
         }
         if self.config.require_node_auth {
@@ -610,7 +610,7 @@ impl MasterService {
             let Some(fingerprint) = peer.fingerprint() else {
                 return Ok(vec![(
                     connection_id,
-                    protocol_error(ErrorCode::Unauthorized, "client certificate is required"),
+                    Message::error(ErrorCode::Unauthorized, "client certificate is required"),
                 )]);
             };
             let authenticated = self
@@ -635,7 +635,7 @@ impl MasterService {
                 .await;
                 return Ok(vec![(
                     connection_id,
-                    protocol_error(ErrorCode::Unauthorized, "node authentication failed"),
+                    Message::error(ErrorCode::Unauthorized, "node authentication failed"),
                 )]);
             }
             self.store.touch_node(hello.node_id, now).await?;
@@ -643,7 +643,7 @@ impl MasterService {
         if self.sessions.contains_key(&connection_id) {
             return Ok(vec![(
                 connection_id,
-                protocol_error(
+                Message::error(
                     ErrorCode::UnexpectedMessage,
                     "connection already registered",
                 ),
@@ -670,7 +670,7 @@ impl MasterService {
                 .await;
                 out.push((
                     old_connection,
-                    protocol_error(ErrorCode::Internal, "replaced by a new session"),
+                    Message::error(ErrorCode::Internal, "replaced by a new session"),
                 ));
             }
         }
@@ -781,13 +781,13 @@ impl MasterService {
         let Some(session) = self.sessions.get(&connection_id) else {
             return Ok(vec![(
                 connection_id,
-                protocol_error(ErrorCode::NotRegistered, "send Hello first"),
+                Message::error(ErrorCode::NotRegistered, "send Hello first"),
             )]);
         };
         if !session.replica_ready {
             return Ok(vec![(
                 connection_id,
-                protocol_error(ErrorCode::UnexpectedMessage, "replica role not negotiated"),
+                Message::error(ErrorCode::UnexpectedMessage, "replica role not negotiated"),
             )]);
         }
         let generation = self.store.replica_generation().await?;
@@ -915,7 +915,7 @@ impl MasterService {
         let Some(session) = self.sessions.get_mut(&connection_id) else {
             return Ok(vec![(
                 connection_id,
-                protocol_error(ErrorCode::NotRegistered, "send Hello first"),
+                Message::error(ErrorCode::NotRegistered, "send Hello first"),
             )]);
         };
         let Some(stream) = &session.replica_stream else {
@@ -924,7 +924,7 @@ impl MasterService {
         if ack.generation != stream.generation || ack.next_offset != stream.next_offset as u64 {
             return Ok(vec![(
                 connection_id,
-                protocol_error(
+                Message::error(
                     ErrorCode::InvalidMessage,
                     "replica chunk acknowledgement mismatch",
                 ),
@@ -981,20 +981,20 @@ impl MasterService {
         let Some(session) = self.sessions.get(&connection_id).cloned() else {
             return Ok(vec![(
                 connection_id,
-                protocol_error(ErrorCode::NotRegistered, "send Hello first"),
+                Message::error(ErrorCode::NotRegistered, "send Hello first"),
             )]);
         };
         if report.epoch != session.epoch {
             return Ok(vec![(
                 connection_id,
-                protocol_error(ErrorCode::StaleEpoch, "report epoch does not match session"),
+                Message::error(ErrorCode::StaleEpoch, "report epoch does not match session"),
             )]);
         }
         self.store.touch_node(session.node_id, now).await?;
         if report.entries.len() > MAX_REPORTS_PER_MESSAGE {
             return Ok(vec![(
                 connection_id,
-                protocol_error(ErrorCode::InvalidMessage, "too many report entries"),
+                Message::error(ErrorCode::InvalidMessage, "too many report entries"),
             )]);
         }
 
@@ -1010,7 +1010,7 @@ impl MasterService {
             if !session.assignments.contains(&entry.subscription_id) {
                 out.push((
                     connection_id,
-                    protocol_error(
+                    Message::error(
                         ErrorCode::UnknownSubscription,
                         format!("node is not assigned to {}", entry.subscription_id),
                     ),
@@ -1060,7 +1060,7 @@ impl MasterService {
                     ReportApply::UnknownSubscription(subscription_id) => {
                         out.push((
                             connection_id,
-                            protocol_error(
+                            Message::error(
                                 ErrorCode::UnknownSubscription,
                                 format!("unknown subscription {subscription_id}"),
                             ),
@@ -1085,7 +1085,7 @@ impl MasterService {
         let Some(session) = self.sessions.get(&connection_id).cloned() else {
             return Ok(vec![(
                 connection_id,
-                protocol_error(ErrorCode::NotRegistered, "send Hello first"),
+                Message::error(ErrorCode::NotRegistered, "send Hello first"),
             )]);
         };
         let entries = node_log_journal_entries(session.node_id, &batch.entries, now);
@@ -1117,13 +1117,13 @@ impl MasterService {
         let Some(session) = self.sessions.get(&connection_id).cloned() else {
             return Ok(vec![(
                 connection_id,
-                protocol_error(ErrorCode::NotRegistered, "send Hello first"),
+                Message::error(ErrorCode::NotRegistered, "send Hello first"),
             )]);
         };
         if session.node_id != batch.node_id {
             return Ok(vec![(
                 connection_id,
-                protocol_error(ErrorCode::Unauthorized, "node id does not match session"),
+                Message::error(ErrorCode::Unauthorized, "node id does not match session"),
             )]);
         }
         let entries = node_log_journal_entries(session.node_id, &batch.entries, now);
@@ -1172,13 +1172,13 @@ impl MasterService {
         let Some(session) = self.sessions.get(&connection_id) else {
             return Ok(vec![(
                 connection_id,
-                protocol_error(ErrorCode::NotRegistered, "send Hello first"),
+                Message::error(ErrorCode::NotRegistered, "send Hello first"),
             )]);
         };
         if heartbeat.epoch != session.epoch {
             return Ok(vec![(
                 connection_id,
-                protocol_error(
+                Message::error(
                     ErrorCode::StaleEpoch,
                     "heartbeat epoch does not match session",
                 ),
@@ -1379,6 +1379,38 @@ impl MasterService {
             version: u64::try_from(item.control_version).unwrap_or(0),
             active_until,
         }
+    }
+
+    fn assignment_messages(
+        &self,
+        connection_id: ConnectionId,
+        item: &PersistedSubscription,
+        request_id: Option<&str>,
+    ) -> Vec<(ConnectionId, Message)> {
+        let mut out = vec![
+            (
+                connection_id,
+                Message::Assign(Assign {
+                    subscription_id: item.id,
+                    request_id: request_id.map(str::to_owned),
+                }),
+            ),
+            (
+                connection_id,
+                Message::Snapshot(self.snapshot_for(item, connection_id, request_id)),
+            ),
+        ];
+        if self
+            .sessions
+            .get(&connection_id)
+            .is_some_and(|session| session.lease_ready)
+        {
+            out.push((
+                connection_id,
+                Message::Lease(self.lease_for(item, connection_id)),
+            ));
+        }
+        out
     }
 
     async fn policy_message(
@@ -1670,31 +1702,7 @@ impl MasterService {
                     self.last_now,
                 )
                 .await;
-                out.push((
-                    connection_id,
-                    Message::Assign(Assign {
-                        subscription_id: item.id,
-                        request_id: request_id.clone(),
-                    }),
-                ));
-                out.push((
-                    connection_id,
-                    Message::Snapshot(self.snapshot_for(
-                        &item,
-                        connection_id,
-                        request_id.as_deref(),
-                    )),
-                ));
-                if self
-                    .sessions
-                    .get(&connection_id)
-                    .is_some_and(|session| session.lease_ready)
-                {
-                    out.push((
-                        connection_id,
-                        Message::Lease(self.lease_for(&item, connection_id)),
-                    ));
-                }
+                out.extend(self.assignment_messages(connection_id, &item, request_id.as_deref()));
             }
         }
         for subscription_id in removed {
@@ -1783,27 +1791,7 @@ impl MasterService {
         .await;
         let mut out = Vec::new();
         for item in subscriptions {
-            out.push((
-                connection_id,
-                Message::Assign(Assign {
-                    subscription_id: item.id,
-                    request_id: request_id.clone(),
-                }),
-            ));
-            out.push((
-                connection_id,
-                Message::Snapshot(self.snapshot_for(&item, connection_id, request_id.as_deref())),
-            ));
-            if self
-                .sessions
-                .get(&connection_id)
-                .is_some_and(|session| session.lease_ready)
-            {
-                out.push((
-                    connection_id,
-                    Message::Lease(self.lease_for(&item, connection_id)),
-                ));
-            }
+            out.extend(self.assignment_messages(connection_id, &item, request_id.as_deref()));
         }
         for subscription_id in session.assignments.difference(&latest).copied() {
             self.acks.remove(&(connection_id, subscription_id));
@@ -1908,13 +1896,6 @@ fn unix_now() -> u64 {
         .as_secs()
 }
 
-fn protocol_error(code: ErrorCode, detail: impl Into<String>) -> Message {
-    Message::Error(ErrorMessage {
-        code,
-        detail: detail.into(),
-    })
-}
-
 fn node_log_journal_entries(
     node_id: NodeId,
     entries: &[crate::control::NodeLogEntry],
@@ -1938,41 +1919,6 @@ fn node_log_journal_entries(
             journal
         })
         .collect()
-}
-
-fn message_kind(message: &Message) -> &'static str {
-    match message {
-        Message::Hello(_) => "Hello",
-        Message::Welcome(_) => "Welcome",
-        Message::Assign(_) => "Assign",
-        Message::AssignmentsComplete => "AssignmentsComplete",
-        Message::Unassign(_) => "Unassign",
-        Message::Snapshot(_) => "Snapshot",
-        Message::Report(_) => "Report",
-        Message::Heartbeat(_) => "Heartbeat",
-        Message::HeartbeatAck(_) => "HeartbeatAck",
-        Message::Resync(_) => "Resync",
-        Message::Error(_) => "Error",
-        Message::Drain(_) => "Drain",
-        Message::NodeLog(_) => "NodeLog",
-        Message::Inbounds(_) => "Inbounds",
-        Message::Policy(_) => "Policy",
-        Message::NodeMetrics(_) => "NodeMetrics",
-        Message::MetricsBatch(_) => "MetricsBatch",
-        Message::MetricsAck(_) => "MetricsAck",
-        Message::NodeState(_) => "NodeState",
-        Message::IngestReady => "IngestReady",
-        Message::NodeIngest(_) => "NodeIngest",
-        Message::NodeLogAck(_) => "NodeLogAck",
-        Message::Lease(_) => "Lease",
-        Message::ReplicaReady => "ReplicaReady",
-        Message::ReplicaHello(_) => "ReplicaHello",
-        Message::ReplicaManifest(_) => "ReplicaManifest",
-        Message::ReplicaChunk(_) => "ReplicaChunk",
-        Message::ReplicaAck(_) => "ReplicaAck",
-        Message::ReplicaDelta(_) => "ReplicaDelta",
-        Message::ReplicaLease(_) => "ReplicaLease",
-    }
 }
 
 // Directory-scoped panel instance and CLI support.
