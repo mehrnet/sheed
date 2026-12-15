@@ -8,6 +8,7 @@
 
 mod hysteria2;
 mod openvpn;
+mod plan;
 mod shadowsocks;
 mod shadowsocks_ws;
 mod strongswan_config;
@@ -16,6 +17,7 @@ mod usage;
 mod wireguard;
 
 use self::openvpn::*;
+use self::plan::*;
 use self::wireguard::*;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -400,13 +402,6 @@ struct DesiredOpenVpn {
     config: String,
     path: PathBuf,
     auth: Option<(PathBuf, String)>,
-}
-
-fn device_from_path(path: &Path) -> String {
-    path.file_stem()
-        .and_then(|value| value.to_str())
-        .unwrap_or_default()
-        .to_owned()
 }
 
 impl Projection {
@@ -924,15 +919,11 @@ impl Projection {
     }
 
     pub fn apply_policy(&mut self, policy: &NodePolicy) -> Result<()> {
-        self.inbounds = Some(InboundSet {
-            node_id: policy.node_id,
-            epoch: policy.epoch,
-            generation: policy.generation,
-            inbounds: policy.inbounds.clone(),
-        });
-        self.routes = policy.routes.clone();
-        self.outbounds = policy.outbounds.clone();
-        self.groups = policy.groups.clone();
+        let update = plan_policy_update(policy);
+        self.inbounds = Some(update.inbounds);
+        self.routes = update.routes;
+        self.outbounds = update.outbounds;
+        self.groups = update.groups;
         self.write_checked(true)
     }
 
@@ -973,48 +964,13 @@ impl Projection {
     /// apply succeeded. A failed render must never become restart state.
     fn write_checked(&mut self, include_outbounds: bool) -> Result<()> {
         let generation = self.generation.saturating_add(1);
-        let assignments = self
-            .assignments
-            .iter()
-            .map(|(subscription_id, assignment)| DesiredAssignment {
-                subscription_id: *subscription_id,
-                rate_bps: assignment.rate_bps,
-                enabled: assignment.enabled,
-            })
-            .collect::<Vec<_>>();
-        let inbounds = self
-            .inbounds
-            .as_ref()
-            .map(|set| {
-                set.inbounds
-                    .iter()
-                    .map(|inbound| DesiredInbound {
-                        id: inbound.id.clone(),
-                        name: inbound.name.clone(),
-                        protocol: inbound.protocol.clone(),
-                        enabled: inbound.enabled,
-                        users: inbound
-                            .users
-                            .iter()
-                            .map(|user| DesiredInboundUser {
-                                subscription_id: user.subscription_id,
-                                enabled: user.enabled,
-                            })
-                            .collect(),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        let state = DesiredState {
-            node_id: self.node_id.clone(),
+        let DesiredStatePlan { state, json } = plan_desired_state(
+            &self.node_id,
             generation,
-            updated_at: unix_time(),
-            inbound_generation: self.inbounds.as_ref().map_or(0, |set| set.generation),
-            inbounds_received: self.inbounds.is_some(),
-            assignments,
-            inbounds,
-        };
-        let json = serde_json::to_vec_pretty(&state).context("encoding desired state")?;
+            unix_time(),
+            self.inbounds.as_ref(),
+            &self.assignments,
+        )?;
 
         let mut failures = Vec::new();
         for kind in self.kinds.clone() {
@@ -1060,35 +1016,16 @@ impl Projection {
     }
 
     fn refresh_tunnel_outbounds(&mut self) -> Result<()> {
-        let mut desired: BTreeMap<String, (String, String, String)> = BTreeMap::new();
-        for outbound in self.outbounds.iter().filter(|outbound| outbound.enabled) {
-            let amnezia = match outbound.protocol.as_str() {
-                "wireguard" => false,
-                "amneziawg" => true,
-                _ => continue,
-            };
-            let settings: OutboundTunnelSettings = serde_json::from_str(&outbound.settings)
-                .with_context(|| {
-                    format!(
-                        "parsing outbound tunnel settings for {} ({})",
-                        outbound.id, outbound.name
-                    )
-                })?;
-            if settings.device.trim().is_empty() {
-                // Kernel routing reports the missing device with a clearer
-                // error; do not create a tunnel without a deterministic name.
-                continue;
-            }
-            let config = render_outbound_tunnel_config(&outbound.id, &settings, amnezia)?;
-            desired.insert(
-                outbound.id.clone(),
-                (outbound.protocol.clone(), settings.device, config),
-            );
-        }
+        let desired = plan_tunnel_outbounds(&self.outbounds, &self.outbound_dir)?;
 
         let mut next = BTreeMap::new();
-        for (id, (protocol, device, config)) in desired {
-            let path = self.outbound_dir.join(format!("{device}.conf"));
+        for (id, planned) in desired {
+            let PlannedTunnelOutbound {
+                protocol,
+                device,
+                config,
+                path,
+            } = planned;
             let existing = self.outbound_tunnels.remove(&id);
             let mut tunnel = match existing {
                 Some(tunnel) if tunnel.protocol == protocol && tunnel.device == device => tunnel,
@@ -1334,17 +1271,6 @@ struct Hysteria2Rendered {
     signature: String,
 }
 
-/// Derive a per-group stats port from the node's base stats address.
-fn stats_address(base: &str, index: usize) -> String {
-    let Some((host, port)) = base.rsplit_once(':') else {
-        return base.to_owned();
-    };
-    let Ok(port) = port.parse::<u16>() else {
-        return base.to_owned();
-    };
-    format!("{host}:{}", port.saturating_add(index as u16))
-}
-
 /// Render a shadowsocks-go config and one uPSK store per inbound.
 #[derive(Debug)]
 struct ShadowsocksRendered {
@@ -1365,116 +1291,6 @@ struct ShadowsocksGroupRendered {
     map: String,
     signature: String,
     users_signature: String,
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_shadowsocks_listener(
-    inbound: &InboundSpec,
-    settings: &serde_json::Value,
-    group: &crate::control::ListenerGroup,
-    users: &[&crate::control::InboundUser],
-    users_path: &Path,
-    api: &str,
-    api_secret: &str,
-    listen: &str,
-    port: u16,
-) -> Result<ShadowsocksGroupRendered> {
-    let method = settings
-        .get("method")
-        .and_then(serde_json::Value::as_str)
-        .with_context(|| format!("Shadowsocks inbound {} needs a method", inbound.id))?;
-    let server_psk = settings
-        .get("server_psk")
-        .and_then(serde_json::Value::as_str)
-        .with_context(|| format!("Shadowsocks inbound {} needs server_psk", inbound.id))?;
-    let mtu = settings
-        .get("mtu")
-        .and_then(serde_json::Value::as_u64)
-        .filter(|mtu| *mtu > 0)
-        .unwrap_or(1500);
-    let address = shadowsocks_listen_address(listen.trim(), port);
-
-    let mut store = serde_json::Map::new();
-    let mut map = serde_json::Map::new();
-    for user in users.iter().filter(|user| user.enabled) {
-        let credentials: ShadowsocksCredentials = serde_json::from_str(&user.credentials)
-            .with_context(|| {
-                format!(
-                    "parsing Shadowsocks credentials for {}",
-                    user.subscription_id
-                )
-            })?;
-        let username = credentials.username.trim();
-        if username.is_empty() {
-            bail!("Shadowsocks user {} needs a username", user.subscription_id);
-        }
-        if credentials.u_psk.trim().is_empty() {
-            bail!("Shadowsocks user {username} needs a u_psk");
-        }
-        store.insert(
-            username.to_owned(),
-            serde_json::Value::String(credentials.u_psk.trim().to_owned()),
-        );
-        map.insert(
-            username.to_owned(),
-            serde_json::Value::from(user.subscription_id),
-        );
-    }
-    let users_json = serde_json::to_string_pretty(&store)
-        .with_context(|| format!("encoding Shadowsocks users for {}", inbound.id))?;
-    let map_json = serde_json::to_string_pretty(&map)
-        .with_context(|| format!("encoding Shadowsocks user map for {}", inbound.id))?;
-
-    let mut api_config = serde_json::json!({
-        "enabled": true,
-        "listeners": [{ "network": "tcp", "address": api }],
-    });
-    if !api_secret.trim().is_empty() {
-        api_config["secretPath"] = serde_json::Value::String(api_secret.trim().to_owned());
-    }
-    let config = serde_json::json!({
-        "servers": [{
-            "name": inbound.id,
-            "protocol": method,
-            "tcpListeners": [{ "network": "tcp", "address": address }],
-            "udpListeners": [{ "network": "udp", "address": address }],
-            "mtu": mtu,
-            "psk": server_psk,
-            "uPSKStorePath": users_path.display().to_string(),
-        }],
-        "clients": [{
-            "name": "sheed-egress",
-            "protocol": "direct",
-            "dialerFwmark": group.fwmark,
-            "enableTCP": true,
-            "enableUDP": true,
-            "mtu": mtu,
-        }],
-        "router": {
-            "defaultTCPClientName": "sheed-egress",
-            "defaultUDPClientName": "sheed-egress",
-        },
-        "api": api_config,
-    });
-    let config = serde_json::to_string_pretty(&config)
-        .with_context(|| format!("encoding Shadowsocks group config for {}", inbound.id))?;
-    Ok(ShadowsocksGroupRendered {
-        signature: config.clone(),
-        users_signature: format!("{users_json}|{map_json}"),
-        config,
-        users: users_json,
-        map: map_json,
-    })
-}
-
-fn shadowsocks_listen_address(listen: &str, port: u16) -> String {
-    if listen.is_empty() {
-        format!(":{port}")
-    } else if listen.contains(':') && !listen.starts_with('[') {
-        format!("[{listen}]:{port}")
-    } else {
-        format!("{listen}:{port}")
-    }
 }
 
 impl Projection {
@@ -1706,35 +1522,6 @@ struct OpenVpnRendered {
     ccd: BTreeMap<String, String>,
     users: BTreeMap<String, String>,
     signature: String,
-}
-
-fn route_for_user<'a>(
-    routes: &'a [PolicyRoute],
-    inbound_id: &str,
-    subscription_id: u64,
-) -> Option<&'a PolicyRoute> {
-    routes
-        .iter()
-        .find(|route| {
-            route.subscription_id == subscription_id
-                && route.inbound_id.as_deref() == Some(inbound_id)
-        })
-        .or_else(|| {
-            routes.iter().find(|route| {
-                route.subscription_id == subscription_id && route.inbound_id.is_none()
-            })
-        })
-}
-
-fn changed_users(
-    previous: &BTreeMap<String, String>,
-    current: &BTreeMap<String, String>,
-) -> Vec<String> {
-    previous
-        .iter()
-        .filter(|(username, hash)| current.get(*username) != Some(*hash))
-        .map(|(username, _)| username.clone())
-        .collect()
 }
 
 #[derive(Debug, Clone, Deserialize)]
