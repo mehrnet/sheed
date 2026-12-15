@@ -1,70 +1,38 @@
-import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { errorMessage, runAction } from "../api";
 import { navigate } from "../router";
 import type {
   AccessGroupSummary,
-  ActionSpec,
   InboundSummary,
   Manifest,
   OutboundSummary,
 } from "../types";
 import { Icon } from "../components/Icon";
 import { Menu } from "../components/Menu";
-import { ActionModal } from "../components/ActionModal";
-import { ErrorPanel, Loading } from "../components/ui";
 import { PageHeader } from "../components/PageHeader";
+import { ActionModalHost, ResourceTable, RowActionButton } from "../components/ActionPage";
+import { createActionList, createActionState } from "../actionPage";
 import { packagesHintDetails } from "../hints";
 import { dateTime, num, t, tOr } from "../i18n";
 import { showToast } from "../toast";
 import { isTopModal, modalDepth, newModalId, registerModal } from "../modalStack";
 
 export function AccessGroups(props: { manifest: Manifest; refresh: number; focus?: string }) {
-  const [groups, setGroups] = createSignal<AccessGroupSummary[]>([]);
-  const [loading, setLoading] = createSignal(true);
-  const [error, setError] = createSignal<string | null>(null);
-  const [selectedAction, setSelectedAction] = createSignal<ActionSpec | null>(null);
-  const [initial, setInitial] = createSignal<Record<string, unknown> | undefined>();
   const [editing, setEditing] = createSignal<string | null>(null);
   const [accessTarget, setAccessTarget] = createSignal<AccessGroupSummary | null>(null);
+  const actions = createActionState(() => props.manifest);
+  const { selectedAction, initial, open, close } = actions;
+  const { items: groups, loading, error, setError, load } = createActionList<AccessGroupSummary>({
+    fetchItems: async () =>
+      (await runAction<{ access_groups: AccessGroupSummary[] }>("access_groups.list", {}))
+        .access_groups,
+    key: (group) => group.access_group_id,
+    refresh: () => props.refresh,
+  });
 
-  const importAction = () => props.manifest.actions.find((action) => action.id === "access_groups.import");
-  const accessAction = () => props.manifest.actions.find((action) => action.id === "access_groups.set_access");
-  const deleteAction = () => props.manifest.actions.find((action) => action.id === "access_groups.delete");
-
-  let inFlight = false;
-
-  async function load() {
-    if (inFlight) return;
-    inFlight = true;
-    const showSkeleton = groups().length === 0;
-    if (showSkeleton) setLoading(true);
-    setError(null);
-    try {
-      const response = await runAction<{ access_groups: AccessGroupSummary[] }>(
-        "access_groups.list",
-        {},
-      );
-      setGroups((current) => {
-        const byId = new Map(current.map((group) => [group.access_group_id, group]));
-        return response.access_groups.map((group) => byId.get(group.access_group_id) ?? group);
-      });
-    } catch (cause) {
-      setError(errorMessage(cause));
-      if (groups().length === 0) setGroups([]);
-    } finally {
-      inFlight = false;
-      setLoading(false);
-    }
-  }
-
-  onMount(() => void load());
-  createEffect(
-    on(
-      () => props.refresh,
-      () => void load(),
-      { defer: true },
-    ),
-  );
+  const importAction = () => actions.action("access_groups.import");
+  const accessAction = () => actions.action("access_groups.set_access");
+  const deleteAction = () => actions.action("access_groups.delete");
 
   createEffect(() => {
     const id = props.focus;
@@ -73,14 +41,8 @@ export function AccessGroups(props: { manifest: Manifest; refresh: number; focus
     if (match) void editGroup(match);
   });
 
-  function openAction(action: ActionSpec, values?: Record<string, unknown>) {
-    setInitial(values);
-    setSelectedAction(action);
-  }
-
   function createGroup() {
-    const action = importAction();
-    if (action) openAction(action);
+    open(importAction());
   }
 
   async function editGroup(group: AccessGroupSummary) {
@@ -92,7 +54,7 @@ export function AccessGroups(props: { manifest: Manifest; refresh: number; focus
       const detail = await runAction<AccessGroupSummary>("access_groups.get", {
         access_group_id: group.access_group_id,
       });
-      openAction(action, {
+      open(action, {
         access_group_id: detail.access_group_id,
         name: detail.name,
         description: detail.description,
@@ -108,8 +70,7 @@ export function AccessGroups(props: { manifest: Manifest; refresh: number; focus
   }
 
   function removeGroup(group: AccessGroupSummary) {
-    const action = deleteAction();
-    if (action) openAction(action, { access_group_id: group.access_group_id });
+    open(deleteAction(), { access_group_id: group.access_group_id });
   }
 
   return (
@@ -134,32 +95,17 @@ export function AccessGroups(props: { manifest: Manifest; refresh: number; focus
         </Menu>
       </PageHeader>
 
-      <Show when={error()}>
-        <ErrorPanel message={error()!} retry={() => void load()} />
-      </Show>
-
-      <Show when={loading()}>
-        <Loading label={t("catalog.loading")} rows={5} />
-      </Show>
-
-      <Show when={!loading() && !error()}>
-        <Show
-          when={groups().length > 0}
-          fallback={
-            <div class="empty-state">
-              <div class="empty-icon"><Icon name="globe" size={28} /></div>
-              <h3>{t("catalog.emptyAccessTitle")}</h3>
-              <p>{t("catalog.emptyAccessBody")}</p>
-            </div>
-          }
-        >
-          <section class="table-card">
-            <p class="table-scroll-hint">
-              <Icon name="arrow-right" class="directional" size={13} />
-              {t("common.scrollTable")}
-            </p>
-            <div class="table-scroll">
-              <table>
+      <ResourceTable
+        loading={loading()}
+        error={error()}
+        retry={() => void load()}
+        loadingLabel={t("catalog.loading")}
+        empty={groups().length === 0}
+        emptyIcon="globe"
+        emptyTitle={t("catalog.emptyAccessTitle")}
+        emptyBody={t("catalog.emptyAccessBody")}
+      >
+        <table>
                 <thead>
                   <tr>
                     <th class="sticky-identity">{t("catalog.colAccessGroup")}</th>
@@ -207,40 +153,28 @@ export function AccessGroups(props: { manifest: Manifest; refresh: number; focus
                         <td class="row-action">
                           <div class="row-actions">
                             <Show when={importAction()}>
-                              <button
-                                class="icon-button"
+                              <RowActionButton
+                                icon="code"
+                                iconSize={16}
+                                label={t("catalog.edit")}
+                                loading={editing() === group.access_group_id}
                                 onClick={() => void editGroup(group)}
-                                disabled={editing() === group.access_group_id}
-                                title={t("catalog.edit")}
-                                aria-label={t("catalog.edit")}
-                              >
-                                <Show
-                                  when={editing() === group.access_group_id}
-                                  fallback={<Icon name="code" size={16} />}
-                                >
-                                  <span class="spinner" />
-                                </Show>
-                              </button>
+                              />
                             </Show>
                             <Show when={accessAction()}>
-                              <button
-                                class="icon-button"
+                              <RowActionButton
+                                icon="shield"
+                                label={t("catalog.setAccess")}
                                 onClick={() => setAccessTarget(group)}
-                                title={t("catalog.setAccess")}
-                                aria-label={t("catalog.setAccess")}
-                              >
-                                <Icon name="shield" size={17} />
-                              </button>
+                              />
                             </Show>
                             <Show when={deleteAction()}>
-                              <button
-                                class="icon-button danger-hover"
+                              <RowActionButton
+                                icon="x"
+                                label={t("catalog.delete")}
+                                danger
                                 onClick={() => removeGroup(group)}
-                                title={t("catalog.delete")}
-                                aria-label={t("catalog.delete")}
-                              >
-                                <Icon name="x" size={17} />
-                              </button>
+                              />
                             </Show>
                           </div>
                         </td>
@@ -248,25 +182,18 @@ export function AccessGroups(props: { manifest: Manifest; refresh: number; focus
                     )}
                   </For>
                 </tbody>
-              </table>
-            </div>
-          </section>
-        </Show>
-      </Show>
+        </table>
+      </ResourceTable>
 
-      <Show when={selectedAction()}>
-        {(action) => (
-          <ActionModal
-            action={action()}
-            initial={initial()}
-            onClose={() => {
-              setSelectedAction(null);
-              if (props.focus) navigate("/access_groups", true);
-            }}
-            onExecuted={() => void load()}
-          />
-        )}
-      </Show>
+      <ActionModalHost
+        action={selectedAction()}
+        initial={initial()}
+        onClose={() => {
+          close();
+          if (props.focus) navigate("/access_groups", true);
+        }}
+        onExecuted={() => void load()}
+      />
 
       <Show when={accessTarget()}>
         {(group) => (

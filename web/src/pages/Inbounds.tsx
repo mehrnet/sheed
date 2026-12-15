@@ -1,7 +1,6 @@
-import { createEffect, createSignal, For, on, onMount, Show } from "solid-js";
+import { createSignal, For, Show } from "solid-js";
 import { errorMessage, runAction } from "../api";
 import type {
-  ActionSpec,
   InboundDetail,
   InboundOutbound,
   InboundSummary,
@@ -9,70 +8,35 @@ import type {
 } from "../types";
 import { Icon } from "../components/Icon";
 import { Menu } from "../components/Menu";
-import { ActionModal } from "../components/ActionModal";
-import { ErrorPanel, Loading } from "../components/ui";
 import { PageHeader } from "../components/PageHeader";
+import { ActionModalHost, ResourceTable, RowActionButton } from "../components/ActionPage";
+import { createActionList, createActionState } from "../actionPage";
 import { inboundsHintDetails } from "../hints";
 import { dateTime, num, t, tOr } from "../i18n";
 
 export function Inbounds(props: { manifest: Manifest; refresh: number }) {
-  const [inbounds, setInbounds] = createSignal<InboundSummary[]>([]);
-  const [loading, setLoading] = createSignal(true);
-  const [error, setError] = createSignal<string | null>(null);
-  const [selectedAction, setSelectedAction] = createSignal<ActionSpec | null>(null);
-  const [initial, setInitial] = createSignal<Record<string, unknown> | undefined>();
   const [editing, setEditing] = createSignal<string | null>(null);
+  const actions = createActionState(() => props.manifest);
+  const { selectedAction, initial, open, close } = actions;
+  const { items: inbounds, loading, error, setError, load } =
+    createActionList<InboundSummary>({
+      fetchItems: async () =>
+        (await runAction<{ inbounds: InboundSummary[] }>("inbounds.list", {})).inbounds,
+      key: (inbound) => inbound.inbound_id,
+      refresh: () => props.refresh,
+    });
 
-  const importAction = () => props.manifest.actions.find((action) => action.id === "inbounds.import");
-  const assignAction = () => props.manifest.actions.find((action) => action.id === "inbounds.assign");
-  const enabledAction = () => props.manifest.actions.find((action) => action.id === "inbounds.set_enabled");
-  const deleteAction = () => props.manifest.actions.find((action) => action.id === "inbounds.delete");
-
-  let inFlight = false;
-
-  async function load() {
-    if (inFlight) return;
-    inFlight = true;
-    const showSkeleton = inbounds().length === 0;
-    if (showSkeleton) setLoading(true);
-    setError(null);
-    try {
-      const response = await runAction<{ inbounds: InboundSummary[] }>("inbounds.list", {});
-      setInbounds((current) => {
-        const byId = new Map(current.map((inbound) => [inbound.inbound_id, inbound]));
-        return response.inbounds.map((inbound) => byId.get(inbound.inbound_id) ?? inbound);
-      });
-    } catch (cause) {
-      setError(errorMessage(cause));
-      if (inbounds().length === 0) setInbounds([]);
-    } finally {
-      inFlight = false;
-      setLoading(false);
-    }
-  }
-
-  onMount(() => void load());
-  createEffect(
-    on(
-      () => props.refresh,
-      () => void load(),
-      { defer: true },
-    ),
-  );
-
-  function openAction(action: ActionSpec, values?: Record<string, unknown>) {
-    setInitial(values);
-    setSelectedAction(action);
-  }
+  const importAction = () => actions.action("inbounds.import");
+  const assignAction = () => actions.action("inbounds.assign");
+  const enabledAction = () => actions.action("inbounds.set_enabled");
+  const deleteAction = () => actions.action("inbounds.delete");
 
   function createInbound() {
-    const action = importAction();
-    if (action) openAction(action);
+    open(importAction());
   }
 
   function createFromPreset(preset: Record<string, unknown>) {
-    const action = importAction();
-    if (action) openAction(action, preset);
+    open(importAction(), preset);
   }
 
   async function editInbound(inbound: InboundSummary) {
@@ -84,7 +48,7 @@ export function Inbounds(props: { manifest: Manifest; refresh: number }) {
       const detail = await runAction<InboundDetail>("inbounds.get", {
         inbound_id: inbound.inbound_id,
       });
-      openAction(action, {
+      open(action, {
         inbound_id: detail.inbound_id,
         name: detail.name,
         protocol: detail.protocol,
@@ -101,20 +65,18 @@ export function Inbounds(props: { manifest: Manifest; refresh: number }) {
   }
 
   function assignInbound(inbound: InboundSummary) {
-    const action = assignAction();
-    if (action) openAction(action, { inbound_id: inbound.inbound_id, node_ids: inbound.nodes });
+    open(assignAction(), { inbound_id: inbound.inbound_id, node_ids: inbound.nodes });
   }
 
   function toggleInbound(inbound: InboundSummary) {
-    const action = enabledAction();
-    if (action) {
-      openAction(action, { inbound_id: inbound.inbound_id, enabled: !inbound.enabled });
-    }
+    open(enabledAction(), {
+      inbound_id: inbound.inbound_id,
+      enabled: !inbound.enabled,
+    });
   }
 
   function removeInbound(inbound: InboundSummary) {
-    const action = deleteAction();
-    if (action) openAction(action, { inbound_id: inbound.inbound_id });
+    open(deleteAction(), { inbound_id: inbound.inbound_id });
   }
 
   return (
@@ -180,32 +142,18 @@ export function Inbounds(props: { manifest: Manifest; refresh: number }) {
         </Menu>
       </PageHeader>
 
-      <Show when={error()}>
-        <ErrorPanel message={error()!} retry={() => void load()} />
-      </Show>
-
-      <Show when={loading()}>
-        <Loading label={t("inbounds.loading")} rows={5} />
-      </Show>
-
-      <Show when={!loading() && !error()}>
-        <Show
-          when={inbounds().length > 0}
-          fallback={
-            <div class="empty-state">
-              <div class="empty-icon"><Icon name="globe" size={28} /></div>
-              <h3>{t("inbounds.emptyTitle")}</h3>
-              <p>{t("inbounds.emptyBody")}</p>
-            </div>
-          }
-        >
-          <section class="table-card responsive-table">
-            <p class="table-scroll-hint">
-              <Icon name="arrow-right" class="directional" size={13} />
-              {t("common.scrollTable")}
-            </p>
-            <div class="table-scroll">
-              <table>
+      <ResourceTable
+        loading={loading()}
+        error={error()}
+        retry={() => void load()}
+        loadingLabel={t("inbounds.loading")}
+        empty={inbounds().length === 0}
+        emptyIcon="globe"
+        emptyTitle={t("inbounds.emptyTitle")}
+        emptyBody={t("inbounds.emptyBody")}
+        tableClass="responsive-table"
+      >
+        <table>
                 <thead>
                   <tr>
                     <th class="sticky-identity">{t("inbounds.colName")}</th>
@@ -257,56 +205,49 @@ export function Inbounds(props: { manifest: Manifest; refresh: number }) {
                         <td class="row-action">
                           <div class="row-actions">
                             <Show when={importAction()}>
-                              <button
-                                class="icon-button"
+                              <RowActionButton
+                                icon="code"
+                                iconSize={16}
+                                label={t("inbounds.edit")}
+                                loading={editing() === inbound.inbound_id}
                                 onClick={() => void editInbound(inbound)}
-                                disabled={editing() === inbound.inbound_id}
-                                title={t("inbounds.edit")}
-                                aria-label={t("inbounds.edit")}
                               >
-                                <Show
-                                  when={editing() === inbound.inbound_id}
-                                  fallback={<Icon name="code" size={16} />}
-                                >
-                                  <span class="spinner" />
-                                </Show>
                                 <span class="action-label">{t("inbounds.editShort")}</span>
-                              </button>
+                              </RowActionButton>
                             </Show>
                             <Show when={assignAction()}>
-                              <button
-                                class="icon-button"
+                              <RowActionButton
+                                icon="link"
+                                label={t("inbounds.assign")}
                                 onClick={() => assignInbound(inbound)}
-                                title={t("inbounds.assign")}
-                                aria-label={t("inbounds.assign")}
                               >
-                                <Icon name="link" size={17} />
                                 <span class="action-label">{t("inbounds.assignShort")}</span>
-                              </button>
+                              </RowActionButton>
                             </Show>
                             <Show when={enabledAction()}>
-                              <button
-                                class="icon-button"
+                              <RowActionButton
+                                icon="power"
+                                label={
+                                  inbound.enabled ? t("inbounds.disable") : t("inbounds.enable")
+                                }
                                 onClick={() => toggleInbound(inbound)}
-                                title={inbound.enabled ? t("inbounds.disable") : t("inbounds.enable")}
-                                aria-label={inbound.enabled ? t("inbounds.disable") : t("inbounds.enable")}
                               >
-                                <Icon name="power" size={17} />
                                 <span class="action-label">
-                                  {inbound.enabled ? t("inbounds.disableShort") : t("inbounds.enableShort")}
+                                  {inbound.enabled
+                                    ? t("inbounds.disableShort")
+                                    : t("inbounds.enableShort")}
                                 </span>
-                              </button>
+                              </RowActionButton>
                             </Show>
                             <Show when={deleteAction()}>
-                              <button
-                                class="icon-button danger-hover"
+                              <RowActionButton
+                                icon="x"
+                                label={t("inbounds.delete")}
+                                danger
                                 onClick={() => removeInbound(inbound)}
-                                title={t("inbounds.delete")}
-                                aria-label={t("inbounds.delete")}
                               >
-                                <Icon name="x" size={17} />
                                 <span class="action-label">{t("inbounds.deleteShort")}</span>
-                              </button>
+                              </RowActionButton>
                             </Show>
                           </div>
                         </td>
@@ -314,22 +255,15 @@ export function Inbounds(props: { manifest: Manifest; refresh: number }) {
                     )}
                   </For>
                 </tbody>
-              </table>
-            </div>
-          </section>
-        </Show>
-      </Show>
+        </table>
+      </ResourceTable>
 
-      <Show when={selectedAction()}>
-        {(action) => (
-          <ActionModal
-            action={action()}
-            initial={initial()}
-            onClose={() => setSelectedAction(null)}
-            onExecuted={() => void load()}
-          />
-        )}
-      </Show>
+      <ActionModalHost
+        action={selectedAction()}
+        initial={initial()}
+        onClose={close}
+        onExecuted={() => void load()}
+      />
     </div>
   );
 }
