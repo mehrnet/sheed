@@ -849,10 +849,9 @@ async fn create_subscription_can_issue_a_user_template(pool: sqlx::PgPool) {
     let app = router(state(pool.clone()));
     let token = seed_owner(&pool).await;
 
-    let (status, outbound) = action(
+    let outbound = import_outbound(
         &app,
         &token,
-        "outbounds.import",
         json!({
             "name": "direct",
             "protocol": "direct",
@@ -861,10 +860,9 @@ async fn create_subscription_can_issue_a_user_template(pool: sqlx::PgPool) {
         }),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{outbound}");
     let outbound_id = outbound["outbound_id"].as_str().unwrap();
 
-    let (status, template) = import_template(
+    let template = import_template_ok(
         &app,
         &token,
         json!({
@@ -879,7 +877,6 @@ async fn create_subscription_can_issue_a_user_template(pool: sqlx::PgPool) {
         }),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{template}");
     let template_id = template["template_id"].as_str().unwrap();
 
     let (status, created) = action(

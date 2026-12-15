@@ -140,6 +140,24 @@ pub async fn provision_node_with(
     value
 }
 
+pub async fn import_inbound(app: &axum::Router, token: &str, input: Value) -> Value {
+    let (status, value) = action(app, token, "inbounds.import", input).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    value
+}
+
+pub async fn import_outbound(app: &axum::Router, token: &str, input: Value) -> Value {
+    let (status, value) = action(app, token, "outbounds.import", input).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    value
+}
+
+pub async fn import_template_ok(app: &axum::Router, token: &str, input: Value) -> Value {
+    let (status, value) = import_template(app, token, input).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    value
+}
+
 pub async fn body_text(response: axum::response::Response) -> String {
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
     String::from_utf8_lossy(&bytes).into_owned()

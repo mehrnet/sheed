@@ -54,8 +54,7 @@ async fn tunnel_uris_are_served_in_base64_xray_and_hybrid(pool: sqlx::PgPool) {
         }],
         "enabled": true
     });
-    let (status, wg) = action(&app, &token, "inbounds.import", wg).await;
-    assert_eq!(status, StatusCode::OK, "{wg}");
+    let wg = import_inbound(&app, &token, wg).await;
     let wg_id = wg["inbound_id"].as_str().unwrap().to_owned();
 
     let awg = json!({
@@ -90,8 +89,7 @@ async fn tunnel_uris_are_served_in_base64_xray_and_hybrid(pool: sqlx::PgPool) {
         }],
         "enabled": true
     });
-    let (status, awg) = action(&app, &token, "inbounds.import", awg).await;
-    assert_eq!(status, StatusCode::OK, "{awg}");
+    let awg = import_inbound(&app, &token, awg).await;
     let awg_id = awg["inbound_id"].as_str().unwrap().to_owned();
 
     let ovpn = json!({
@@ -111,14 +109,12 @@ async fn tunnel_uris_are_served_in_base64_xray_and_hybrid(pool: sqlx::PgPool) {
         "users": [],
         "enabled": true
     });
-    let (status, ovpn) = action(&app, &token, "inbounds.import", ovpn).await;
-    assert_eq!(status, StatusCode::OK, "{ovpn}");
+    let ovpn = import_inbound(&app, &token, ovpn).await;
     let ovpn_id = ovpn["inbound_id"].as_str().unwrap().to_owned();
 
-    let (status, outbound) = action(
+    let outbound = import_outbound(
         &app,
         &token,
-        "outbounds.import",
         json!({
             "name": "lab-direct",
             "protocol": "direct",
@@ -128,10 +124,9 @@ async fn tunnel_uris_are_served_in_base64_xray_and_hybrid(pool: sqlx::PgPool) {
         }),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{outbound}");
     let outbound_id = outbound["outbound_id"].as_str().unwrap().to_owned();
 
-    let (status, package) = import_template(
+    let package = import_template_ok(
         &app,
         &token,
         json!({
@@ -147,7 +142,6 @@ async fn tunnel_uris_are_served_in_base64_xray_and_hybrid(pool: sqlx::PgPool) {
         }),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{package}");
     let package_id = package["template_id"].as_str().unwrap().to_owned();
     let (status, granted) = action(
         &app,

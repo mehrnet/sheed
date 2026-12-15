@@ -15,23 +15,11 @@ struct Fixture {
 }
 
 async fn fixture(app: &axum::Router, token: &str) -> Fixture {
-    let (status, value) = action(
-        app,
-        token,
-        "nodes.provision",
-        json!({
-            "node_id": NODE_ID,
-            "token": "node-secret",
-            "cert_fingerprint": "11".repeat(32),
-        }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{value}");
+    let _ = provision_node(app, token, NODE_ID, "11".repeat(32)).await;
 
-    let (status, outbound) = action(
+    let outbound = import_outbound(
         app,
         token,
-        "outbounds.import",
         json!({
             "name": "batch-direct",
             "protocol": "direct",
@@ -45,13 +33,11 @@ async fn fixture(app: &axum::Router, token: &str) -> Fixture {
         }),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{outbound}");
     let outbound_id = outbound["outbound_id"].as_str().unwrap().to_owned();
 
-    let (status, inbound) = action(
+    let inbound = import_inbound(
         app,
         token,
-        "inbounds.import",
         json!({
             "name": "batch-ss",
             "protocol": "shadowsocks",
@@ -67,10 +53,9 @@ async fn fixture(app: &axum::Router, token: &str) -> Fixture {
         }),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{inbound}");
     let inbound_id = inbound["inbound_id"].as_str().unwrap().to_owned();
 
-    let (status, template) = import_template(
+    let template = import_template_ok(
         app,
         token,
         json!({
@@ -86,7 +71,6 @@ async fn fixture(app: &axum::Router, token: &str) -> Fixture {
         }),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{template}");
     Fixture {
         template_id: template["template_id"].as_str().unwrap().to_owned(),
         access_group_id: template["access_group_id"].as_str().unwrap().to_owned(),

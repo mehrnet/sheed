@@ -30,10 +30,9 @@ async fn xray_subscriptions_include_custom_configs_and_defaults(pool: sqlx::PgPo
     .await;
     assert_eq!(status, StatusCode::OK);
 
-    let (status, inbound) = action(
+    let inbound = import_inbound(
         &app,
         &token,
-        "inbounds.import",
         json!({
             "name": "SS custom",
             "protocol": "shadowsocks",
@@ -78,13 +77,11 @@ async fn xray_subscriptions_include_custom_configs_and_defaults(pool: sqlx::PgPo
         }),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{inbound}");
     let ss_inbound_id = inbound["inbound_id"].as_str().unwrap().to_owned();
 
-    let (status, inbound) = action(
+    let inbound = import_inbound(
         &app,
         &token,
-        "inbounds.import",
         json!({
             "name": "Trojan default",
             "protocol": "trojan",
@@ -111,13 +108,11 @@ async fn xray_subscriptions_include_custom_configs_and_defaults(pool: sqlx::PgPo
         }),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{inbound}");
     let trojan_inbound_id = inbound["inbound_id"].as_str().unwrap().to_owned();
 
-    let (status, outbound) = action(
+    let outbound = import_outbound(
         &app,
         &token,
-        "outbounds.import",
         json!({
             "name": "lab-direct",
             "protocol": "direct",
@@ -131,10 +126,9 @@ async fn xray_subscriptions_include_custom_configs_and_defaults(pool: sqlx::PgPo
         }),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{outbound}");
     let outbound_id = outbound["outbound_id"].as_str().unwrap().to_owned();
 
-    let (status, package) = import_template(
+    let package = import_template_ok(
         &app,
         &token,
         json!({
@@ -150,7 +144,6 @@ async fn xray_subscriptions_include_custom_configs_and_defaults(pool: sqlx::PgPo
         }),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{package}");
     let package_id = package["template_id"].as_str().unwrap().to_owned();
 
     let (status, granted) = action(

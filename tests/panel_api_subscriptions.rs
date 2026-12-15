@@ -27,10 +27,9 @@ async fn amneziawg_package_profiles_and_download_are_served(pool: sqlx::PgPool) 
     .await;
     assert_eq!(status, StatusCode::OK);
 
-    let (status, inbound) = action(
+    let inbound = import_inbound(
         &app,
         &token,
-        "inbounds.import",
         json!({
             "name": "awg-main",
             "protocol": "amneziawg",
@@ -56,13 +55,11 @@ async fn amneziawg_package_profiles_and_download_are_served(pool: sqlx::PgPool) 
         }),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{inbound}");
     let inbound_id = inbound["inbound_id"].as_str().unwrap().to_owned();
 
-    let (status, outbound) = action(
+    let outbound = import_outbound(
         &app,
         &token,
-        "outbounds.import",
         json!({
             "name": "lab-direct",
             "protocol": "direct",
@@ -76,10 +73,9 @@ async fn amneziawg_package_profiles_and_download_are_served(pool: sqlx::PgPool) 
         }),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{outbound}");
     let outbound_id = outbound["outbound_id"].as_str().unwrap().to_owned();
 
-    let (status, template) = import_template(
+    let template = import_template_ok(
         &app,
         &token,
         json!({
@@ -95,7 +91,6 @@ async fn amneziawg_package_profiles_and_download_are_served(pool: sqlx::PgPool) 
         }),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{template}");
     let template_id = template["template_id"].as_str().unwrap().to_owned();
 
     let (status, granted) = action(
@@ -215,10 +210,9 @@ async fn one_access_group_per_subscription_and_stacked_quotas(pool: sqlx::PgPool
     .await;
     assert_eq!(status, StatusCode::OK);
 
-    let (status, economy_inbound) = action(
+    let economy_inbound = import_inbound(
         &app,
         &token,
-        "inbounds.import",
         json!({
             "name": "economy-wg",
             "protocol": "wireguard",
@@ -235,13 +229,11 @@ async fn one_access_group_per_subscription_and_stacked_quotas(pool: sqlx::PgPool
         }),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{economy_inbound}");
     let economy_inbound_id = economy_inbound["inbound_id"].as_str().unwrap().to_owned();
 
-    let (status, vip_inbound) = action(
+    let vip_inbound = import_inbound(
         &app,
         &token,
-        "inbounds.import",
         json!({
             "name": "vip-wg",
             "protocol": "wireguard",
@@ -258,13 +250,11 @@ async fn one_access_group_per_subscription_and_stacked_quotas(pool: sqlx::PgPool
         }),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{vip_inbound}");
     let vip_inbound_id = vip_inbound["inbound_id"].as_str().unwrap().to_owned();
 
-    let (status, economy_outbound) = action(
+    let economy_outbound = import_outbound(
         &app,
         &token,
-        "outbounds.import",
         json!({
             "name": "economy-exit",
             "protocol": "direct",
@@ -278,13 +268,11 @@ async fn one_access_group_per_subscription_and_stacked_quotas(pool: sqlx::PgPool
         }),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{economy_outbound}");
     let economy_outbound_id = economy_outbound["outbound_id"].as_str().unwrap().to_owned();
 
-    let (status, vip_outbound) = action(
+    let vip_outbound = import_outbound(
         &app,
         &token,
-        "outbounds.import",
         json!({
             "name": "vip-exit",
             "protocol": "direct",
@@ -298,10 +286,9 @@ async fn one_access_group_per_subscription_and_stacked_quotas(pool: sqlx::PgPool
         }),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{vip_outbound}");
     let vip_outbound_id = vip_outbound["outbound_id"].as_str().unwrap().to_owned();
 
-    let (status, economy_template) = import_template(
+    let economy_template = import_template_ok(
         &app,
         &token,
         json!({
@@ -317,10 +304,9 @@ async fn one_access_group_per_subscription_and_stacked_quotas(pool: sqlx::PgPool
         }),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{economy_template}");
     let economy_template_id = economy_template["template_id"].as_str().unwrap().to_owned();
 
-    let (status, vip_template) = import_template(
+    let vip_template = import_template_ok(
         &app,
         &token,
         json!({
@@ -336,7 +322,6 @@ async fn one_access_group_per_subscription_and_stacked_quotas(pool: sqlx::PgPool
         }),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{vip_template}");
     let vip_template_id = vip_template["template_id"].as_str().unwrap().to_owned();
 
     let (status, economy_grant) = action(
@@ -520,10 +505,9 @@ async fn direct_outbound_profiles_use_each_nodes_location(pool: sqlx::PgPool) {
         assert_eq!(status, StatusCode::OK);
     }
 
-    let (status, inbound) = action(
+    let inbound = import_inbound(
         &app,
         &token,
-        "inbounds.import",
         json!({
             "name": "lab-wg",
             "protocol": "wireguard",
@@ -547,13 +531,11 @@ async fn direct_outbound_profiles_use_each_nodes_location(pool: sqlx::PgPool) {
         }),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{inbound}");
     let inbound_id = inbound["inbound_id"].as_str().unwrap().to_owned();
 
-    let (status, outbound) = action(
+    let outbound = import_outbound(
         &app,
         &token,
-        "outbounds.import",
         json!({
             "name": "lab-direct",
             "protocol": "direct",
@@ -563,10 +545,9 @@ async fn direct_outbound_profiles_use_each_nodes_location(pool: sqlx::PgPool) {
         }),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{outbound}");
     let outbound_id = outbound["outbound_id"].as_str().unwrap().to_owned();
 
-    let (status, package) = import_template(
+    let package = import_template_ok(
         &app,
         &token,
         json!({
@@ -582,7 +563,6 @@ async fn direct_outbound_profiles_use_each_nodes_location(pool: sqlx::PgPool) {
         }),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{package}");
     let package_id = package["template_id"].as_str().unwrap().to_owned();
 
     let (status, granted) = action(
@@ -664,10 +644,9 @@ async fn reapplying_template_stacks_quotas_without_changing_access(pool: sqlx::P
     .await;
     assert_eq!(status, StatusCode::OK);
 
-    let (status, inbound) = action(
+    let inbound = import_inbound(
         &app,
         &token,
-        "inbounds.import",
         json!({
             "name": "eco-wg",
             "protocol": "wireguard",
@@ -684,13 +663,11 @@ async fn reapplying_template_stacks_quotas_without_changing_access(pool: sqlx::P
         }),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{inbound}");
     let inbound_id = inbound["inbound_id"].as_str().unwrap().to_owned();
 
-    let (status, outbound) = action(
+    let outbound = import_outbound(
         &app,
         &token,
-        "outbounds.import",
         json!({
             "name": "lab-direct",
             "protocol": "direct",
@@ -700,10 +677,9 @@ async fn reapplying_template_stacks_quotas_without_changing_access(pool: sqlx::P
         }),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{outbound}");
     let outbound_id = outbound["outbound_id"].as_str().unwrap().to_owned();
 
-    let (status, template) = import_template(
+    let template = import_template_ok(
         &app,
         &token,
         json!({
@@ -719,7 +695,6 @@ async fn reapplying_template_stacks_quotas_without_changing_access(pool: sqlx::P
         }),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{template}");
     let template_id = template["template_id"].as_str().unwrap().to_owned();
 
     let (status, first) = action(
@@ -799,10 +774,9 @@ async fn multi_channel_user_exposes_each_subscription_independently(pool: sqlx::
     .await;
     assert_eq!(status, StatusCode::OK);
 
-    let (status, inbound) = action(
+    let inbound = import_inbound(
         &app,
         &token,
-        "inbounds.import",
         json!({
             "name": "shared-wg",
             "protocol": "wireguard",
@@ -819,13 +793,11 @@ async fn multi_channel_user_exposes_each_subscription_independently(pool: sqlx::
         }),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{inbound}");
     let inbound_id = inbound["inbound_id"].as_str().unwrap().to_owned();
 
-    let (status, outbound) = action(
+    let outbound = import_outbound(
         &app,
         &token,
-        "outbounds.import",
         json!({
             "name": "lab-direct",
             "protocol": "direct",
@@ -835,10 +807,9 @@ async fn multi_channel_user_exposes_each_subscription_independently(pool: sqlx::
         }),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{outbound}");
     let outbound_id = outbound["outbound_id"].as_str().unwrap().to_owned();
 
-    let (status, eco_template) = import_template(
+    let eco_template = import_template_ok(
         &app,
         &token,
         json!({
@@ -854,10 +825,9 @@ async fn multi_channel_user_exposes_each_subscription_independently(pool: sqlx::
         }),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{eco_template}");
     let eco_template_id = eco_template["template_id"].as_str().unwrap().to_owned();
 
-    let (status, pro_template) = import_template(
+    let pro_template = import_template_ok(
         &app,
         &token,
         json!({
@@ -873,7 +843,6 @@ async fn multi_channel_user_exposes_each_subscription_independently(pool: sqlx::
         }),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{pro_template}");
     let pro_template_id = pro_template["template_id"].as_str().unwrap().to_owned();
 
     let (status, eco_grant) = action(
