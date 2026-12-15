@@ -398,5 +398,5 @@ presets:
 A subscription owns one Access Group. Top-ups stack quotas on the same
 subscription. Routes may only use outbounds allowed by that Access Group. When
 the subscription has no remaining quota, its routes are blackholed without
-affecting other subscriptions. Legacy shared `/sub/{package_id}/{token}` URLs
-continue to resolve because the stored subscription token preserves the slash.
+affecting other subscriptions. Old `/sub/{package_id}/{token}` URLs remain
+usable as data-only aliases when stored in `subscriptions.subscription_token`.

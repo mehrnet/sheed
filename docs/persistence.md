@@ -49,8 +49,9 @@ stored outside the billing snapshot:
 * access groups (`access_groups`, `access_group_inbounds`,
   `access_group_outbounds`) and provisioning templates
   (`provisioning_templates` with `access_group_id` and default quota terms);
-* the subscription's single `access_group_id` and public `subscription_token`
-  (`subscription_token` may contain `/` for preserved legacy URLs);
+* the subscription's single `access_group_id` and opaque public
+  `subscription_token` (may contain `/` or other URL-safe path characters for
+  custom aliases);
 * voucher product mappings (`voucher_products`) from `(provider_id, product_id)`
   to an Access Group;
 * subscription routes (`subscription_routes`), validated against the

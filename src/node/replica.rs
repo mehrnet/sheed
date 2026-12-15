@@ -451,12 +451,15 @@ async fn handle_connection(
     if path == "/healthz" {
         return write_response(stream, 200, "text/plain", "ok\n").await;
     }
-    let Some(token) = path.strip_prefix("/sub/") else {
+    let Some(raw_token) = path.strip_prefix("/sub/") else {
         return write_response(stream, 404, "text/plain", "not found\n").await;
     };
-    if token.is_empty() {
+    if raw_token.is_empty() {
         return write_response(stream, 404, "text/plain", "not found\n").await;
     }
+    let Some(token) = crate::subscription_token::decode_path(raw_token) else {
+        return write_response(stream, 400, "text/plain", "bad token\n").await;
+    };
     let upstream = {
         let store = handle.lock();
         store.meta("upstream_url")?.unwrap_or_default()
@@ -467,8 +470,8 @@ async fn handle_connection(
     });
     if wants_file && !upstream.is_empty() {
         let target = format!(
-            "{}/sub/{token}{}",
-            upstream.trim_end_matches('/'),
+            "{}{}",
+            crate::subscription_token::url(&upstream, &token),
             if query.is_empty() {
                 String::new()
             } else {
@@ -478,7 +481,6 @@ async fn handle_connection(
         return write_redirect(stream, &target).await;
     }
     let handle = handle.clone();
-    let token = token.to_owned();
     let response = tokio::task::spawn_blocking(move || handle.resolve(&token, now())).await??;
     match response {
         ReplicaResponse::Html(html) => {
@@ -557,7 +559,7 @@ fn render_page(
         "access_group_id": subscription.access_group_id,
         "access_group_name": subscription.access_group_name,
         "description": subscription.access_group_description,
-        "subscription_url": format!("{base}/sub/{token_path}"),
+        "subscription_url": crate::subscription_token::url(base, token_path),
         "settings": settings,
         "page_template": {
             "id": template.map(|template| template.template_id.clone()),
@@ -846,6 +848,30 @@ mod tests {
         );
         let missing = http_get(address, "/sub/wrong").await;
         assert!(missing.starts_with("HTTP/1.1 404"));
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn http_listener_serves_encoded_alias_tokens() {
+        let (_dir, handle) = handle("alias");
+        let alias = "alias/one?two=three";
+        let mut projection = projection(5);
+        projection.subscriptions = vec![subscription(1, alias, 7)];
+        install(&handle, &projection, u64::MAX);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let task = tokio::spawn(serve_on(listener, handle));
+        let path = crate::subscription_token::path(alias);
+        let response = http_get(address, &path).await;
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        let redirect = http_get(address, &format!("{path}?format=wireguard")).await;
+        assert!(redirect.starts_with("HTTP/1.1 302"), "{redirect}");
+        assert!(
+            redirect.contains(&format!(
+                "Location: https://panel.example{path}?format=wireguard"
+            )),
+            "{redirect}"
+        );
         task.abort();
     }
 

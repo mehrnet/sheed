@@ -1168,7 +1168,7 @@ pub(super) async fn unassign(
     }))
 }
 pub(super) fn subscription_url(state: &ApiState, token: &str) -> String {
-    format!("{}/sub/{token}", state.public_url.trim_end_matches('/'))
+    crate::subscription_token::url(&state.public_url, token)
 }
 pub(super) fn subscription_access_json(
     state: &ApiState,
@@ -1200,6 +1200,9 @@ pub(super) async fn redeem(
         .get_optional_string("subscription_token")?
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty());
+    if let Some(token) = subscription_token.as_deref() {
+        crate::subscription_token::validate(token).map_err(ActionError::bad_request)?;
+    }
     let target = match &subscription_token {
         Some(subscription_token) => {
             let id = state

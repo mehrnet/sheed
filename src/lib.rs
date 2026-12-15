@@ -8,6 +8,7 @@ pub mod control;
 pub mod id;
 pub mod muv;
 pub mod replica;
+pub mod subscription_token;
 pub mod transport;
 
 #[cfg(feature = "panel")]

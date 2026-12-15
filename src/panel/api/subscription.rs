@@ -398,7 +398,7 @@ pub(super) async fn subscription_token(
             "base64".to_owned()
         });
     }
-    let subscription_url = format!("{}/sub/{}", state.public_url.trim_end_matches('/'), token);
+    let subscription_url = crate::subscription_token::url(&state.public_url, &token);
     let subscription_headers = match effective_format.as_deref() {
         None | Some("json" | "html") => {
             crate::panel::subscription_headers::SubscriptionHeaders::default()
@@ -697,7 +697,7 @@ pub(super) async fn subscription_token(
             "burnable": quota.terms().burnable,
         }));
     }
-    let base_path = format!("/sub/{token}");
+    let base_path = crate::subscription_token::path(&token);
     let profiles = build_profiles(
         &inbounds,
         &outbounds,

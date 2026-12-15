@@ -89,8 +89,8 @@ rollback copy. The node binary name remains `sheed-node`.
 
 - Migrations `0048`–`0051` are applied by `sheed-panel` startup. They add Access
   Groups/Provisioning Templates, move subscriptions to one Access Group and
-  one public token, preserve canonical legacy `/sub/{package_id}/{token}` URLs
-  in `subscriptions.subscription_token`, drop package tables, and add
+  one public token, preserve old `/sub/{package_id}/{token}` paths as
+  data-only aliases in `subscriptions.subscription_token`, drop package tables, and add
   `voucher_products`.
 - Because `0050_remove_packages.sql` is destructive, rolling back to a pre-`v0.1.0`
   binary after migration requires restoring the pre-upgrade backup.

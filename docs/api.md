@@ -930,9 +930,11 @@ library for embedding the same API and control actor.
 ## Public subscription endpoint
 
 `GET /sub/{token}` is the only unauthenticated route. The complete path token is
-the bearer secret. Legacy `/sub/{package_id}/{token}` URLs continue to work
-unchanged because those stored subscription tokens contain a `/` and the route
-captures the full path suffix.
+the bearer secret. Tokens are opaque strings and may contain URL path
+characters such as `/` or query-like characters such as `?`; generated URLs
+percent-encode characters that would otherwise be parsed as query or fragment
+delimiters. Old `/sub/{package_id}/{token}` paths work as data-only aliases
+when stored in `subscriptions.subscription_token`.
 
 * A valid token returns the subscription's Access Group access, stacked quotas,
   profiles, and canonical subscription URL.
@@ -940,8 +942,9 @@ captures the full path suffix.
 * An unknown token and a rotated or cleared token all return the same `404`, so
   the route cannot be used to enumerate subscriptions.
 * New tokens are generated when a subscription is first assigned an Access Group
-  and rotated with `subscriptions.rotate_token`; legacy URL tokens are preserved
-  by migration `0050_remove_packages.sql`.
+  and rotated with `subscriptions.rotate_token`; migration
+  `0050_remove_packages.sql` preserves old URL paths as slash-containing token
+  aliases.
 
 Without a format and with no matching user-agent rule, browser requests
 (`Accept: text/html`) receive the HTML subscription page. Other requests receive
