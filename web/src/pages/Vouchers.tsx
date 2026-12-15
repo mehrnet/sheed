@@ -1,52 +1,35 @@
-import { createSignal, For, onMount, Show } from "solid-js";
-import { errorMessage, runAction } from "../api";
+import { For, Show } from "solid-js";
+import { runAction } from "../api";
 import type {
-  ActionSpec,
   Manifest,
   VoucherProductSummary,
 } from "../types";
 import { Icon } from "../components/Icon";
-import { ActionModal } from "../components/ActionModal";
 import { Menu } from "../components/Menu";
 import { PageHeader } from "../components/PageHeader";
 import { vouchersHintDetails } from "../hints";
 import { dateTime, num, t, tOr } from "../i18n";
 import { ErrorPanel, Loading } from "../components/ui";
+import { ActionModalHost, RowActionButton } from "../components/ActionPage";
+import { createActionList, createActionState } from "../actionPage";
 
 export function Vouchers(props: { manifest: Manifest }) {
-  const [products, setProducts] = createSignal<VoucherProductSummary[]>([]);
-  const [loading, setLoading] = createSignal(true);
-  const [error, setError] = createSignal<string | null>(null);
-  const [selectedAction, setSelectedAction] = createSignal<ActionSpec | null>(null);
-  const [initial, setInitial] = createSignal<Record<string, unknown> | undefined>();
+  const actions = createActionState(() => props.manifest);
+  const { selectedAction, initial, open, close } = actions;
+  const { items: products, loading, error, load } = createActionList<VoucherProductSummary>({
+    fetchItems: async () =>
+      (
+        await runAction<{ products: VoucherProductSummary[] }>(
+          "vouchers.products.list",
+          {},
+        )
+      ).products,
+    key: (product) => `${product.provider_id}:${product.product_id}`,
+  });
 
-  const redeemAction = () => props.manifest.actions.find((action) => action.id === "vouchers.redeem");
-  const setAction = () => props.manifest.actions.find((action) => action.id === "vouchers.products.set");
-  const deleteAction = () =>
-    props.manifest.actions.find((action) => action.id === "vouchers.products.delete");
-
-  async function load() {
-    setError(null);
-    try {
-      const response = await runAction<{ products: VoucherProductSummary[] }>(
-        "vouchers.products.list",
-        {},
-      );
-      setProducts(response.products);
-    } catch (cause) {
-      setError(errorMessage(cause));
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  onMount(() => void load());
-
-  function openAction(action: ActionSpec | undefined, values?: Record<string, unknown>) {
-    if (!action) return;
-    setInitial(values);
-    setSelectedAction(action);
-  }
+  const redeemAction = () => actions.action("vouchers.redeem");
+  const setAction = () => actions.action("vouchers.products.set");
+  const deleteAction = () => actions.action("vouchers.products.delete");
 
   return (
     <div class="stack">
@@ -57,7 +40,7 @@ export function Vouchers(props: { manifest: Manifest }) {
       >
         <Show when={redeemAction()}>
           {(action) => (
-            <button class="primary" onClick={() => openAction(action())}>
+            <button class="primary" onClick={() => open(action())}>
               <Icon name="ticket" size={16} />
               {tOr(`actions.${action().id}.title`, action().title)}
             </button>
@@ -66,7 +49,7 @@ export function Vouchers(props: { manifest: Manifest }) {
         <Menu title={t("common.moreActions")}>
           <Show when={setAction()}>
             {(action) => (
-              <button class="menu-item" onClick={() => openAction(action())}>
+              <button class="menu-item" onClick={() => open(action())}>
                 <Icon name="plus" size={15} />
                 {tOr(`actions.${action().id}.title`, action().title)}
               </button>
@@ -123,35 +106,31 @@ export function Vouchers(props: { manifest: Manifest }) {
                       <td class="row-action">
                         <div class="row-actions">
                           <Show when={setAction()}>
-                            <button
-                              class="icon-button"
+                            <RowActionButton
+                              icon="code"
+                              iconSize={16}
+                              label={t("common.edit")}
                               onClick={() =>
-                                openAction(setAction(), {
+                                open(actions.action("vouchers.products.set"), {
                                   provider_id: product.provider_id,
                                   product_id: product.product_id,
                                   access_group_id: product.access_group_id,
                                 })
                               }
-                              title={t("common.edit")}
-                              aria-label={t("common.edit")}
-                            >
-                              <Icon name="code" size={16} />
-                            </button>
+                            />
                           </Show>
                           <Show when={deleteAction()}>
-                            <button
-                              class="icon-button danger-hover"
+                            <RowActionButton
+                              icon="x"
+                              label={t("common.delete")}
+                              danger
                               onClick={() =>
-                                openAction(deleteAction(), {
+                                open(actions.action("vouchers.products.delete"), {
                                   provider_id: product.provider_id,
                                   product_id: product.product_id,
                                 })
                               }
-                              title={t("common.delete")}
-                              aria-label={t("common.delete")}
-                            >
-                              <Icon name="x" size={17} />
-                            </button>
+                            />
                           </Show>
                         </div>
                       </td>
@@ -164,16 +143,12 @@ export function Vouchers(props: { manifest: Manifest }) {
         </Show>
       </section>
 
-      <Show when={selectedAction()}>
-        {(action) => (
-          <ActionModal
-            action={action()}
-            initial={initial()}
-            onClose={() => setSelectedAction(null)}
-            onExecuted={() => void load()}
-          />
-        )}
-      </Show>
+      <ActionModalHost
+        action={selectedAction()}
+        initial={initial()}
+        onClose={close}
+        onExecuted={() => void load()}
+      />
     </div>
   );
 }

@@ -1,62 +1,31 @@
-import { createEffect, createSignal, For, on, onMount, Show } from "solid-js";
+import { createEffect, createSignal, For, Show } from "solid-js";
 import { navigate } from "../router";
 import { errorMessage, runAction } from "../api";
-import type { ActionSpec, Manifest, OutboundDetail, OutboundSummary } from "../types";
+import type { Manifest, OutboundDetail, OutboundSummary } from "../types";
 import { Icon } from "../components/Icon";
 import { Menu } from "../components/Menu";
-import { ActionModal } from "../components/ActionModal";
-import { ErrorPanel, Loading } from "../components/ui";
 import { PageHeader } from "../components/PageHeader";
+import { ActionModalHost, ResourceTable, RowActionButton } from "../components/ActionPage";
+import { createActionList, createActionState } from "../actionPage";
 import { outboundsHintDetails } from "../hints";
 import { dateTime, num, t, tOr } from "../i18n";
 
 export function Outbounds(props: { manifest: Manifest; refresh: number; focus?: string }) {
-  const [outbounds, setOutbounds] = createSignal<OutboundSummary[]>([]);
-  const [loading, setLoading] = createSignal(true);
-  const [error, setError] = createSignal<string | null>(null);
-  const [selectedAction, setSelectedAction] = createSignal<ActionSpec | null>(null);
-  const [initial, setInitial] = createSignal<Record<string, unknown> | undefined>();
   const [editing, setEditing] = createSignal<string | null>(null);
+  const actions = createActionState(() => props.manifest);
+  const { selectedAction, initial, open, close } = actions;
+  const { items: outbounds, loading, error, setError, load } =
+    createActionList<OutboundSummary>({
+      fetchItems: async () =>
+        (await runAction<{ outbounds: OutboundSummary[] }>("outbounds.list", {})).outbounds,
+      key: (outbound) => outbound.outbound_id,
+      refresh: () => props.refresh,
+    });
 
-  const importAction = () => props.manifest.actions.find((action) => action.id === "outbounds.import");
-  const assignAction = () => props.manifest.actions.find((action) => action.id === "outbounds.assign");
-  const enabledAction = () => props.manifest.actions.find((action) => action.id === "outbounds.set_enabled");
-  const deleteAction = () => props.manifest.actions.find((action) => action.id === "outbounds.delete");
-
-  let inFlight = false;
-
-  async function load() {
-    if (inFlight) return;
-    inFlight = true;
-    const showSkeleton = outbounds().length === 0;
-    if (showSkeleton) setLoading(true);
-    setError(null);
-    try {
-      const response = await runAction<{ outbounds: OutboundSummary[] }>("outbounds.list", {});
-      setOutbounds((current) => {
-        // Keep unchanged rows so keyed <For> does not rebuild them.
-        const byId = new Map(current.map((outbound) => [outbound.outbound_id, outbound]));
-        return response.outbounds.map(
-          (outbound) => byId.get(outbound.outbound_id) ?? outbound,
-        );
-      });
-    } catch (cause) {
-      setError(errorMessage(cause));
-      if (outbounds().length === 0) setOutbounds([]);
-    } finally {
-      inFlight = false;
-      setLoading(false);
-    }
-  }
-
-  onMount(() => void load());
-  createEffect(
-    on(
-      () => props.refresh,
-      () => void load(),
-      { defer: true },
-    ),
-  );
+  const importAction = () => actions.action("outbounds.import");
+  const assignAction = () => actions.action("outbounds.assign");
+  const enabledAction = () => actions.action("outbounds.set_enabled");
+  const deleteAction = () => actions.action("outbounds.delete");
 
   // Deep link: /outbounds/<id> opens that row's editor once it is loaded.
   createEffect(() => {
@@ -66,14 +35,8 @@ export function Outbounds(props: { manifest: Manifest; refresh: number; focus?: 
     if (match) void editOutbound(match);
   });
 
-  function openAction(action: ActionSpec, values?: Record<string, unknown>) {
-    setInitial(values);
-    setSelectedAction(action);
-  }
-
   function createOutbound() {
-    const action = importAction();
-    if (action) openAction(action);
+    open(importAction());
   }
 
   async function editOutbound(outbound: OutboundSummary) {
@@ -85,7 +48,7 @@ export function Outbounds(props: { manifest: Manifest; refresh: number; focus?: 
       const detail = await runAction<OutboundDetail>("outbounds.get", {
         outbound_id: outbound.outbound_id,
       });
-      openAction(action, {
+      open(action, {
         outbound_id: detail.outbound_id,
         name: detail.name,
         protocol: detail.protocol,
@@ -101,20 +64,18 @@ export function Outbounds(props: { manifest: Manifest; refresh: number; focus?: 
   }
 
   function assignOutbound(outbound: OutboundSummary) {
-    const action = assignAction();
-    if (action) openAction(action, { outbound_id: outbound.outbound_id, node_ids: outbound.nodes });
+    open(assignAction(), { outbound_id: outbound.outbound_id, node_ids: outbound.nodes });
   }
 
   function toggleOutbound(outbound: OutboundSummary) {
-    const action = enabledAction();
-    if (action) {
-      openAction(action, { outbound_id: outbound.outbound_id, enabled: !outbound.enabled });
-    }
+    open(enabledAction(), {
+      outbound_id: outbound.outbound_id,
+      enabled: !outbound.enabled,
+    });
   }
 
   function removeOutbound(outbound: OutboundSummary) {
-    const action = deleteAction();
-    if (action) openAction(action, { outbound_id: outbound.outbound_id });
+    open(deleteAction(), { outbound_id: outbound.outbound_id });
   }
 
   return (
@@ -139,32 +100,17 @@ export function Outbounds(props: { manifest: Manifest; refresh: number; focus?: 
         </Menu>
       </PageHeader>
 
-      <Show when={error()}>
-        <ErrorPanel message={error()!} retry={() => void load()} />
-      </Show>
-
-      <Show when={loading()}>
-        <Loading label={t("outbounds.loading")} rows={5} />
-      </Show>
-
-      <Show when={!loading() && !error()}>
-        <Show
-          when={outbounds().length > 0}
-          fallback={
-            <div class="empty-state">
-              <div class="empty-icon"><Icon name="link" size={28} /></div>
-              <h3>{t("outbounds.emptyTitle")}</h3>
-              <p>{t("outbounds.emptyBody")}</p>
-            </div>
-          }
-        >
-          <section class="table-card">
-            <p class="table-scroll-hint">
-              <Icon name="arrow-right" class="directional" size={13} />
-              {t("common.scrollTable")}
-            </p>
-            <div class="table-scroll">
-              <table>
+      <ResourceTable
+        loading={loading()}
+        error={error()}
+        retry={() => void load()}
+        loadingLabel={t("outbounds.loading")}
+        empty={outbounds().length === 0}
+        emptyIcon="link"
+        emptyTitle={t("outbounds.emptyTitle")}
+        emptyBody={t("outbounds.emptyBody")}
+      >
+        <table>
                 <thead>
                   <tr>
                     <th class="sticky-identity">{t("outbounds.colName")}</th>
@@ -212,58 +158,39 @@ export function Outbounds(props: { manifest: Manifest; refresh: number; focus?: 
                         <td class="row-action">
                           <div class="row-actions">
                             <Show when={importAction()}>
-                              <button
-                                class="icon-button"
+                              <RowActionButton
+                                icon="code"
+                                iconSize={16}
+                                label={t("outbounds.edit")}
+                                loading={editing() === outbound.outbound_id}
                                 onClick={() => void editOutbound(outbound)}
-                                disabled={editing() === outbound.outbound_id}
-                                title={t("outbounds.edit")}
-                                aria-label={t("outbounds.edit")}
-                              >
-                                <Show
-                                  when={editing() === outbound.outbound_id}
-                                  fallback={<Icon name="code" size={16} />}
-                                >
-                                  <span class="spinner" />
-                                </Show>
-                              </button>
+                              />
                             </Show>
                             <Show when={assignAction()}>
-                              <button
-                                class="icon-button"
+                              <RowActionButton
+                                icon="link"
+                                label={t("outbounds.assign")}
                                 onClick={() => assignOutbound(outbound)}
-                                title={t("outbounds.assign")}
-                                aria-label={t("outbounds.assign")}
-                              >
-                                <Icon name="link" size={17} />
-                              </button>
+                              />
                             </Show>
                             <Show when={enabledAction()}>
-                              <button
-                                class="icon-button"
+                              <RowActionButton
+                                icon="power"
+                                label={
+                                  outbound.enabled
+                                    ? t("outbounds.disable")
+                                    : t("outbounds.enable")
+                                }
                                 onClick={() => toggleOutbound(outbound)}
-                                title={
-                                  outbound.enabled
-                                    ? t("outbounds.disable")
-                                    : t("outbounds.enable")
-                                }
-                                aria-label={
-                                  outbound.enabled
-                                    ? t("outbounds.disable")
-                                    : t("outbounds.enable")
-                                }
-                              >
-                                <Icon name="power" size={17} />
-                              </button>
+                              />
                             </Show>
                             <Show when={deleteAction()}>
-                              <button
-                                class="icon-button danger-hover"
+                              <RowActionButton
+                                icon="x"
+                                label={t("outbounds.delete")}
+                                danger
                                 onClick={() => removeOutbound(outbound)}
-                                title={t("outbounds.delete")}
-                                aria-label={t("outbounds.delete")}
-                              >
-                                <Icon name="x" size={17} />
-                              </button>
+                              />
                             </Show>
                           </div>
                         </td>
@@ -271,25 +198,18 @@ export function Outbounds(props: { manifest: Manifest; refresh: number; focus?: 
                     )}
                   </For>
                 </tbody>
-              </table>
-            </div>
-          </section>
-        </Show>
-      </Show>
+        </table>
+      </ResourceTable>
 
-      <Show when={selectedAction()}>
-        {(action) => (
-          <ActionModal
-            action={action()}
-            initial={initial()}
-            onClose={() => {
-              setSelectedAction(null);
-              if (props.focus) navigate("/outbounds", true);
-            }}
-            onExecuted={() => void load()}
-          />
-        )}
-      </Show>
+      <ActionModalHost
+        action={selectedAction()}
+        initial={initial()}
+        onClose={() => {
+          close();
+          if (props.focus) navigate("/outbounds", true);
+        }}
+        onExecuted={() => void load()}
+      />
     </div>
   );
 }

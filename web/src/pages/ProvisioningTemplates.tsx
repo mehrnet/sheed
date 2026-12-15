@@ -1,61 +1,37 @@
-import { createEffect, createSignal, For, on, onMount, Show } from "solid-js";
+import { createEffect, createSignal, For, Show } from "solid-js";
 import { errorMessage, runAction } from "../api";
 import { navigate } from "../router";
 import type {
-  ActionSpec,
   Manifest,
   ProvisioningTemplateSummary,
 } from "../types";
 import { Icon } from "../components/Icon";
 import { Menu } from "../components/Menu";
-import { ActionModal } from "../components/ActionModal";
-import { ErrorPanel, Loading } from "../components/ui";
 import { PageHeader } from "../components/PageHeader";
+import { ActionModalHost, ResourceTable, RowActionButton } from "../components/ActionPage";
+import { createActionList, createActionState } from "../actionPage";
 import { packagesHintDetails } from "../hints";
 import { dateTime, num, t, tOr } from "../i18n";
 
 export function ProvisioningTemplates(props: { manifest: Manifest; refresh: number; focus?: string }) {
-  const [packages, setPackages] = createSignal<ProvisioningTemplateSummary[]>([]);
-  const [loading, setLoading] = createSignal(true);
-  const [error, setError] = createSignal<string | null>(null);
-  const [selectedAction, setSelectedAction] = createSignal<ActionSpec | null>(null);
-  const [initial, setInitial] = createSignal<Record<string, unknown> | undefined>();
   const [editing, setEditing] = createSignal<string | null>(null);
+  const actions = createActionState(() => props.manifest);
+  const { selectedAction, initial, open, close } = actions;
+  const { items: packages, loading, error, setError, load } =
+    createActionList<ProvisioningTemplateSummary>({
+      fetchItems: async () =>
+        (
+          await runAction<{ templates: ProvisioningTemplateSummary[] }>(
+            "provisioning_templates.list",
+            {},
+          )
+        ).templates,
+      key: (pkg) => pkg.template_id,
+      refresh: () => props.refresh,
+    });
 
-  const importAction = () => props.manifest.actions.find((action) => action.id === "provisioning_templates.import");
-  const deleteAction = () => props.manifest.actions.find((action) => action.id === "provisioning_templates.delete");
-
-  let inFlight = false;
-
-  async function load() {
-    if (inFlight) return;
-    inFlight = true;
-    const showSkeleton = packages().length === 0;
-    if (showSkeleton) setLoading(true);
-    setError(null);
-    try {
-      const response = await runAction<{ templates: ProvisioningTemplateSummary[] }>("provisioning_templates.list", {});
-      setPackages((current) => {
-        const byId = new Map(current.map((pkg) => [pkg.template_id, pkg]));
-        return response.templates.map((pkg) => byId.get(pkg.template_id) ?? pkg);
-      });
-    } catch (cause) {
-      setError(errorMessage(cause));
-      if (packages().length === 0) setPackages([]);
-    } finally {
-      inFlight = false;
-      setLoading(false);
-    }
-  }
-
-  onMount(() => void load());
-  createEffect(
-    on(
-      () => props.refresh,
-      () => void load(),
-      { defer: true },
-    ),
-  );
+  const importAction = () => actions.action("provisioning_templates.import");
+  const deleteAction = () => actions.action("provisioning_templates.delete");
 
   // Deep link: /packages/<id> opens that row's editor once it is loaded.
   createEffect(() => {
@@ -65,14 +41,8 @@ export function ProvisioningTemplates(props: { manifest: Manifest; refresh: numb
     if (match) void editPackage(match);
   });
 
-  function openAction(action: ActionSpec, values?: Record<string, unknown>) {
-    setInitial(values);
-    setSelectedAction(action);
-  }
-
   function createPackage() {
-    const action = importAction();
-    if (action) openAction(action);
+    open(importAction());
   }
 
   async function editPackage(pkg: ProvisioningTemplateSummary) {
@@ -84,7 +54,7 @@ export function ProvisioningTemplates(props: { manifest: Manifest; refresh: numb
       const detail = await runAction<ProvisioningTemplateSummary>("provisioning_templates.get", {
         template_id: pkg.template_id,
       });
-      openAction(action, {
+      open(action, {
         template_id: detail.template_id,
         name: detail.name,
         description: detail.description,
@@ -103,8 +73,7 @@ export function ProvisioningTemplates(props: { manifest: Manifest; refresh: numb
   }
 
   function removePackage(pkg: ProvisioningTemplateSummary) {
-    const action = deleteAction();
-    if (action) openAction(action, { template_id: pkg.template_id });
+    open(deleteAction(), { template_id: pkg.template_id });
   }
 
   return (
@@ -129,32 +98,17 @@ export function ProvisioningTemplates(props: { manifest: Manifest; refresh: numb
         </Menu>
       </PageHeader>
 
-      <Show when={error()}>
-        <ErrorPanel message={error()!} retry={() => void load()} />
-      </Show>
-
-      <Show when={loading()}>
-        <Loading label={t("catalog.loading")} rows={5} />
-      </Show>
-
-      <Show when={!loading() && !error()}>
-        <Show
-          when={packages().length > 0}
-          fallback={
-            <div class="empty-state">
-              <div class="empty-icon"><Icon name="package" size={28} /></div>
-              <h3>{t("catalog.emptyTitle")}</h3>
-              <p>{t("catalog.emptyBody")}</p>
-            </div>
-          }
-        >
-          <section class="table-card">
-            <p class="table-scroll-hint">
-              <Icon name="arrow-right" class="directional" size={13} />
-              {t("common.scrollTable")}
-            </p>
-            <div class="table-scroll">
-              <table>
+      <ResourceTable
+        loading={loading()}
+        error={error()}
+        retry={() => void load()}
+        loadingLabel={t("catalog.loading")}
+        empty={packages().length === 0}
+        emptyIcon="package"
+        emptyTitle={t("catalog.emptyTitle")}
+        emptyBody={t("catalog.emptyBody")}
+      >
+        <table>
                 <thead>
                   <tr>
                     <th class="sticky-identity">{t("catalog.colName")}</th>
@@ -213,30 +167,21 @@ export function ProvisioningTemplates(props: { manifest: Manifest; refresh: numb
                         <td class="row-action">
                           <div class="row-actions">
                             <Show when={importAction()}>
-                              <button
-                                class="icon-button"
+                              <RowActionButton
+                                icon="code"
+                                iconSize={16}
+                                label={t("catalog.edit")}
+                                loading={editing() === pkg.template_id}
                                 onClick={() => void editPackage(pkg)}
-                                disabled={editing() === pkg.template_id}
-                                title={t("catalog.edit")}
-                                aria-label={t("catalog.edit")}
-                              >
-                                <Show
-                                  when={editing() === pkg.template_id}
-                                  fallback={<Icon name="code" size={16} />}
-                                >
-                                  <span class="spinner" />
-                                </Show>
-                              </button>
+                              />
                             </Show>
                             <Show when={deleteAction()}>
-                              <button
-                                class="icon-button danger-hover"
+                              <RowActionButton
+                                icon="x"
+                                label={t("catalog.delete")}
+                                danger
                                 onClick={() => removePackage(pkg)}
-                                title={t("catalog.delete")}
-                                aria-label={t("catalog.delete")}
-                              >
-                                <Icon name="x" size={17} />
-                              </button>
+                              />
                             </Show>
                           </div>
                         </td>
@@ -244,25 +189,18 @@ export function ProvisioningTemplates(props: { manifest: Manifest; refresh: numb
                     )}
                   </For>
                 </tbody>
-              </table>
-            </div>
-          </section>
-        </Show>
-      </Show>
+        </table>
+      </ResourceTable>
 
-      <Show when={selectedAction()}>
-        {(action) => (
-          <ActionModal
-            action={action()}
-            initial={initial()}
-            onClose={() => {
-              setSelectedAction(null);
-              if (props.focus) navigate("/provisioning_templates", true);
-            }}
-            onExecuted={() => void load()}
-          />
-        )}
-      </Show>
+      <ActionModalHost
+        action={selectedAction()}
+        initial={initial()}
+        onClose={() => {
+          close();
+          if (props.focus) navigate("/provisioning_templates", true);
+        }}
+        onExecuted={() => void load()}
+      />
 
     </div>
   );
