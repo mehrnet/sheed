@@ -717,7 +717,9 @@ The node writes `state/outbounds/<device>.ovpn` and a mode-0600 auth file,
 then starts OpenVPN with `--dev <device>` so the kernel route device matches
 the policy.
 
-When `kernel_routing = true`, the node executor reconciles:
+When `kernel_routing = true`, the pure planner in `src/node/planner.rs` derives
+the desired kernel routing, source-mark, tunnel-device, and shaping plan from
+the node policy without performing IO. The node executor then reconciles:
 
 * one routing table per kernel outbound (`1001`, `1002`, …);
 * one `ip rule` per subscription route mark: `fwmark <mark> lookup <table>`;

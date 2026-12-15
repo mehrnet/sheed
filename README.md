@@ -285,6 +285,8 @@ src/
     init.rs                 node layout, token, certificate copies
     runtime.rs              mTLS control loop, pid, shutdown
     data_plane.rs           protocol config generation and application
+    planner.rs              pure kernel policy and shaping plan derivation
+    executor.rs             data-plane and kernel reconciliation
     openvpn_auth.rs         OpenVPN auth-user-pass-verify helper
 
 web/                        SolidJS panel UI
