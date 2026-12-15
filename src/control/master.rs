@@ -19,9 +19,9 @@ use crate::control::node::{
     MAX_REPORT_INTERVAL_MS, MIN_HEARTBEAT_INTERVAL_MS, MIN_REPORT_INTERVAL_MS,
 };
 use crate::control::protocol::{
-    Assign, ConnectionId, ErrorCode, ErrorMessage, Heartbeat, HeartbeatAck, Hello,
-    MAX_REPORTS_PER_MESSAGE, MAX_STRING_BYTES, Message, NodeId, PROTOCOL_VERSION, Report, Resync,
-    SessionEpoch, Snapshot, SubscriptionId, Unassign, UnassignReason, Welcome,
+    Assign, ConnectionId, ErrorCode, Heartbeat, HeartbeatAck, Hello, MAX_REPORTS_PER_MESSAGE,
+    MAX_STRING_BYTES, Message, NodeId, PROTOCOL_VERSION, Report, Resync, SessionEpoch, Snapshot,
+    SubscriptionId, Unassign, UnassignReason, Welcome,
 };
 
 #[derive(Debug, Clone)]
@@ -639,9 +639,9 @@ impl MasterHub {
             Message::Error(_) => Vec::new(),
             other => vec![(
                 connection_id,
-                error(
+                Message::error(
                     ErrorCode::UnexpectedMessage,
-                    format!("unexpected {} from node", kind(&other)),
+                    format!("unexpected {} from node", other.kind()),
                 ),
             )],
         }
@@ -667,7 +667,7 @@ impl MasterHub {
         if hello.protocol_version != self.config.protocol_version {
             return vec![(
                 connection_id,
-                error(
+                Message::error(
                     ErrorCode::ProtocolVersion,
                     format!("unsupported protocol version {}", hello.protocol_version),
                 ),
@@ -676,13 +676,13 @@ impl MasterHub {
         if hello.software_version.len() > MAX_STRING_BYTES {
             return vec![(
                 connection_id,
-                error(ErrorCode::InvalidMessage, "software_version too long"),
+                Message::error(ErrorCode::InvalidMessage, "software_version too long"),
             )];
         }
         if self.sessions.contains_key(&connection_id) {
             return vec![(
                 connection_id,
-                error(
+                Message::error(
                     ErrorCode::UnexpectedMessage,
                     "connection already registered",
                 ),
@@ -695,7 +695,7 @@ impl MasterHub {
             if old_connection != connection_id {
                 out.push((
                     old_connection,
-                    error(ErrorCode::Internal, "replaced by a new session"),
+                    Message::error(ErrorCode::Internal, "replaced by a new session"),
                 ));
             }
         }
@@ -754,19 +754,19 @@ impl MasterHub {
         let Some(session) = self.sessions.get(&connection_id).cloned() else {
             return vec![(
                 connection_id,
-                error(ErrorCode::NotRegistered, "send Hello first"),
+                Message::error(ErrorCode::NotRegistered, "send Hello first"),
             )];
         };
         if report.epoch != session.epoch {
             return vec![(
                 connection_id,
-                error(ErrorCode::StaleEpoch, "report epoch does not match session"),
+                Message::error(ErrorCode::StaleEpoch, "report epoch does not match session"),
             )];
         }
         if report.entries.len() > MAX_REPORTS_PER_MESSAGE {
             return vec![(
                 connection_id,
-                error(ErrorCode::InvalidMessage, "too many report entries"),
+                Message::error(ErrorCode::InvalidMessage, "too many report entries"),
             )];
         }
 
@@ -784,7 +784,7 @@ impl MasterHub {
             {
                 out.push((
                     connection_id,
-                    error(
+                    Message::error(
                         ErrorCode::UnknownSubscription,
                         format!("node is not assigned to {}", entry.subscription_id),
                     ),
@@ -819,14 +819,17 @@ impl MasterHub {
                 Err(MasterError::UnknownSubscription(_)) => {
                     out.push((
                         connection_id,
-                        error(
+                        Message::error(
                             ErrorCode::UnknownSubscription,
                             format!("unknown subscription {}", entry.subscription_id),
                         ),
                     ));
                 }
                 Err(err) => {
-                    out.push((connection_id, error(ErrorCode::Internal, err.to_string())));
+                    out.push((
+                        connection_id,
+                        Message::error(ErrorCode::Internal, err.to_string()),
+                    ));
                 }
             }
         }
@@ -846,13 +849,13 @@ impl MasterHub {
         let Some(session) = self.sessions.get(&connection_id) else {
             return vec![(
                 connection_id,
-                error(ErrorCode::NotRegistered, "send Hello first"),
+                Message::error(ErrorCode::NotRegistered, "send Hello first"),
             )];
         };
         if heartbeat.epoch != session.epoch {
             return vec![(
                 connection_id,
-                error(
+                Message::error(
                     ErrorCode::StaleEpoch,
                     "heartbeat epoch does not match session",
                 ),
@@ -916,48 +919,6 @@ impl MasterHub {
             }
         }
         out
-    }
-}
-
-fn error(code: ErrorCode, detail: impl Into<String>) -> Message {
-    Message::Error(ErrorMessage {
-        code,
-        detail: detail.into(),
-    })
-}
-
-fn kind(message: &Message) -> &'static str {
-    match message {
-        Message::Hello(_) => "Hello",
-        Message::Welcome(_) => "Welcome",
-        Message::Assign(_) => "Assign",
-        Message::AssignmentsComplete => "AssignmentsComplete",
-        Message::Unassign(_) => "Unassign",
-        Message::Snapshot(_) => "Snapshot",
-        Message::Report(_) => "Report",
-        Message::Heartbeat(_) => "Heartbeat",
-        Message::HeartbeatAck(_) => "HeartbeatAck",
-        Message::Resync(_) => "Resync",
-        Message::Error(_) => "Error",
-        Message::Drain(_) => "Drain",
-        Message::NodeLog(_) => "NodeLog",
-        Message::Inbounds(_) => "Inbounds",
-        Message::Policy(_) => "Policy",
-        Message::NodeMetrics(_) => "NodeMetrics",
-        Message::MetricsBatch(_) => "MetricsBatch",
-        Message::MetricsAck(_) => "MetricsAck",
-        Message::NodeState(_) => "NodeState",
-        Message::IngestReady => "IngestReady",
-        Message::NodeIngest(_) => "NodeIngest",
-        Message::NodeLogAck(_) => "NodeLogAck",
-        Message::Lease(_) => "Lease",
-        Message::ReplicaReady => "ReplicaReady",
-        Message::ReplicaHello(_) => "ReplicaHello",
-        Message::ReplicaManifest(_) => "ReplicaManifest",
-        Message::ReplicaChunk(_) => "ReplicaChunk",
-        Message::ReplicaAck(_) => "ReplicaAck",
-        Message::ReplicaDelta(_) => "ReplicaDelta",
-        Message::ReplicaLease(_) => "ReplicaLease",
     }
 }
 
