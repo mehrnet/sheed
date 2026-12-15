@@ -551,8 +551,8 @@ export function SubscriptionModal(props: {
                 </Show>
               </section>
 
-              <section class="packages-section">
-                <div class="packages-head">
+              <section class="grant-section">
+                <div class="grant-section-head">
                   <div>
                     <h3 class="title-with-info">
                       {t("subscription.routing")}
@@ -608,8 +608,8 @@ export function SubscriptionModal(props: {
                 </Show>
               </section>
 
-              <section class="packages-section">
-                <div class="packages-head">
+              <section class="grant-section">
+                <div class="grant-section-head">
                   <div>
                     <h3>{t("subscription.devices")}</h3>
                     <p class="muted">
@@ -657,14 +657,14 @@ export function SubscriptionModal(props: {
                 </Show>
               </section>
 
-              <section class="packages-section">
-                <div class="packages-head">
+              <section class="grant-section">
+                <div class="grant-section-head">
                   <div>
                     <h3 class="title-with-info">
                       {t("subscription.accessAndQuotas")}
                       <InfoHint
-                        title={t("packages.infoTitle")}
-                        info={t("packages.info")}
+                        title={t("accessQuotas.infoTitle")}
+                        info={t("accessQuotas.info")}
                         class="table-info-button"
                       />
                     </h3>
@@ -689,7 +689,7 @@ export function SubscriptionModal(props: {
                             })
                           }
                         >
-                          <Icon name="package-plus" size={15} />
+                          <Icon name="quota-plus" size={15} />
                           <span>
                             {item.name}
                             <span class="subtle small"> {templatePlan(item)}</span>
@@ -775,12 +775,12 @@ export function SubscriptionModal(props: {
                     </For>
                   </div>
                 </Show>
-                <Menu label={t("subscription.addQuota")} icon="package-plus" title={t("subscription.addQuota")}>
+                <Menu label={t("subscription.addQuota")} icon="quota-plus" title={t("subscription.addQuota")}>
                   <button
                     class="menu-item"
                     onClick={() => openAction(action("subscriptions.activate_quota"))}
                   >
-                    <Icon name="package-plus" size={15} />
+                    <Icon name="quota-plus" size={15} />
                     {t("subscription.addQuota")}
                   </button>
                 </Menu>

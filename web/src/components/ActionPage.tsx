@@ -8,8 +8,9 @@ import { t } from "../i18n";
 export function ActionModalHost(props: {
   action: ActionSpec | null;
   initial?: Record<string, unknown>;
+  hideFields?: string[];
   onClose: () => void;
-  onExecuted: () => void;
+  onExecuted: (action: ActionSpec) => void;
 }) {
   return (
     <Show when={props.action}>
@@ -17,8 +18,9 @@ export function ActionModalHost(props: {
         <ActionModal
           action={action()}
           initial={props.initial}
+          hideFields={props.hideFields}
           onClose={props.onClose}
-          onExecuted={props.onExecuted}
+          onExecuted={() => props.onExecuted(action())}
         />
       )}
     </Show>

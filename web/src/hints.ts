@@ -32,31 +32,13 @@ export function logsHintDetails(): HintDetails {
   };
 }
 
-export function activePackageHintDetails(): HintDetails {
-  return {
-    sections: [
-      {
-        title: t("activePackage.doc.title"),
-        body: t("activePackage.doc.body"),
-      },
-    ],
-    examples: [
-      {
-        title: t("activePackage.doc.exampleTitle"),
-        body: t("activePackage.doc.exampleBody"),
-      },
-    ],
-    note: t("activePackage.doc.note"),
-  };
-}
-
 export function remainingHintDetails(): HintDetails {
   return {
     sections: [
       {
         title: t("remaining.doc.title"),
         body: t("remaining.doc.body"),
-        items: [t("remaining.doc.itemPackages"), t("remaining.doc.itemMetering")],
+        items: [t("remaining.doc.itemQuotas"), t("remaining.doc.itemMetering")],
       },
     ],
     note: t("remaining.doc.note"),
@@ -118,7 +100,7 @@ export function vouchersHintDetails(): HintDetails {
         body: t("vouchers.doc.body"),
         items: [
           t("vouchers.doc.itemVoucher"),
-          t("vouchers.doc.itemPackage"),
+          t("vouchers.doc.itemQuota"),
         ],
       },
     ],
@@ -212,7 +194,7 @@ export function outboundsHintDetails(): HintDetails {
   };
 }
 
-export function packagesHintDetails(): HintDetails {
+export function catalogHintDetails(): HintDetails {
   return {
     sections: [
       {
@@ -255,23 +237,23 @@ export function apiTokensHintDetails(): HintDetails {
   };
 }
 
-export function packageActionsHintDetails(): HintDetails {
+export function quotaActionsHintDetails(): HintDetails {
   return {
     sections: [
       {
-        title: t("packageActions.doc.burnTitle"),
-        body: t("packageActions.doc.burnBody"),
+        title: t("quotaActions.doc.burnTitle"),
+        body: t("quotaActions.doc.burnBody"),
       },
       {
-        title: t("packageActions.doc.voidTitle"),
-        body: t("packageActions.doc.voidBody"),
+        title: t("quotaActions.doc.voidTitle"),
+        body: t("quotaActions.doc.voidBody"),
       },
       {
-        title: t("packageActions.doc.quotaTitle"),
-        body: t("packageActions.doc.quotaBody"),
+        title: t("quotaActions.doc.quotaTitle"),
+        body: t("quotaActions.doc.quotaBody"),
       },
     ],
-    note: t("packageActions.doc.note"),
+    note: t("quotaActions.doc.note"),
   };
 }
 
@@ -279,16 +261,16 @@ export function userTableHintDetails(): HintDetails {
   return {
     sections: [
       {
-        title: t("activePackage.infoTitle"),
-        body: t("activePackage.info"),
+        title: t("activeQuota.infoTitle"),
+        body: t("activeQuota.info"),
       },
       {
         title: t("remaining.infoTitle"),
         body: t("remaining.info"),
       },
       {
-        title: t("packages.infoTitle"),
-        body: t("packages.info"),
+        title: t("accessQuotas.infoTitle"),
+        body: t("accessQuotas.info"),
       },
     ],
     note: t("catalog.doc.note"),

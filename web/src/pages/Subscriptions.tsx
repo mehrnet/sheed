@@ -9,7 +9,8 @@ import type {
 } from "../types";
 import { Icon } from "../components/Icon";
 import { Menu } from "../components/Menu";
-import { ActionModal } from "../components/ActionModal";
+import { ActionModalHost } from "../components/ActionPage";
+import { createActionState } from "../actionPage";
 import { SubscriptionModal } from "../components/SubscriptionModal";
 import { ErrorPanel, Loading, bytes, relative } from "../components/ui";
 import { PageHeader } from "../components/PageHeader";
@@ -18,11 +19,11 @@ import { userTableHintDetails } from "../hints";
 import { num, t, tOr } from "../i18n";
 
 const BATCH_BUTTONS: Array<{ id: string; icon: string; label: string }> = [
-  { id: "subscriptions.batch_activate_quota", icon: "package-plus", label: "bulk.quota" },
+  { id: "subscriptions.batch_activate_quota", icon: "quota-plus", label: "bulk.quota" },
   { id: "subscriptions.batch_set_devices", icon: "devices", label: "bulk.devices" },
   { id: "subscriptions.batch_assign", icon: "link", label: "bulk.assign" },
   { id: "subscriptions.batch_unassign", icon: "unlink", label: "bulk.unassign" },
-  { id: "subscriptions.batch_apply_template", icon: "package-plus", label: "bulk.applyTemplate" },
+  { id: "subscriptions.batch_apply_template", icon: "quota-plus", label: "bulk.applyTemplate" },
   { id: "subscriptions.batch_delete", icon: "trash", label: "bulk.delete" },
 ];
 
@@ -40,8 +41,8 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
   const [error, setError] = createSignal<string | null>(null);
   const [entering, setEntering] = createSignal<Set<number>>(new Set());
   const [leaving, setLeaving] = createSignal<Set<number>>(new Set());
-  const [selectedAction, setSelectedAction] = createSignal<ActionSpec | null>(null);
-  const [initial, setInitial] = createSignal<Record<string, unknown> | undefined>();
+  const actions = createActionState(() => props.manifest);
+  const { selectedAction, initial, open, close } = actions;
   const [selectedSubscription, setSelectedSubscription] = createSignal<number | null>(initialRoute.editId);
   let returnPath = usersPath({ query: initialRoute.query, cursor: initialRoute.cursor });
   let skipNextSearch = false;
@@ -54,15 +55,12 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
   let latestRows: SubscriptionSummary[] = [];
   const rowCache = new Map<number, SubscriptionSummary>();
 
-  const createEmptyAction = () =>
-    props.manifest.actions.find((action) => action.id === "subscriptions.create_empty");
-  const createAction = () =>
-    props.manifest.actions.find((action) => action.id === "subscriptions.create");
-  const batchCreateAction = () =>
-    props.manifest.actions.find((action) => action.id === "subscriptions.batch_create");
+  const createEmptyAction = () => actions.action("subscriptions.create_empty");
+  const createAction = () => actions.action("subscriptions.create");
+  const batchCreateAction = () => actions.action("subscriptions.batch_create");
   const batchActions = () =>
     BATCH_BUTTONS.flatMap((button) => {
-      const action = props.manifest.actions.find((candidate) => candidate.id === button.id);
+      const action = actions.action(button.id);
       return action ? [{ ...button, action }] : [];
     });
   const allSelected = () =>
@@ -294,11 +292,6 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
     void load(previous, { reset: true });
   }
 
-  function openAction(action: ActionSpec, values?: Record<string, unknown>) {
-    setInitial(values);
-    setSelectedAction(action);
-  }
-
   function toggle(id: number) {
     const next = new Set(selected());
     if (next.has(id)) next.delete(id);
@@ -346,7 +339,7 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
       void openBatchWithTemplate(action);
       return;
     }
-    openAction(action, { subscriptions: [...selected()] });
+    open(action, { subscriptions: [...selected()] });
   }
 
   async function openBatchWithTemplate(action: ActionSpec) {
@@ -370,7 +363,7 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
             }
           : field,
       );
-      openAction({ ...action, fields }, { subscriptions: [...selected()] });
+      open({ ...action, fields }, { subscriptions: [...selected()] });
     } catch (cause) {
       setError(errorMessage(cause));
     }
@@ -400,7 +393,7 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
               }
             : field,
         );
-      openAction({
+      open({
         ...action,
         description:
           "Create a user and optionally apply a provisioning template.",
@@ -448,7 +441,7 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
           </button>
           <Show when={batchCreateAction()}>
             {(action) => (
-              <button class="menu-item" onClick={() => openAction(action())}>
+              <button class="menu-item" onClick={() => open(action())}>
                 <Icon name="groups" size={15} />
                 {t("bulk.create")}
               </button>
@@ -456,7 +449,7 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
           </Show>
           <Show when={createEmptyAction()}>
             {(action) => (
-              <button class="menu-item" onClick={() => openAction(action())}>
+              <button class="menu-item" onClick={() => open(action())}>
                 <Icon name="user-plus" size={15} />
                 {tOr(`actions.${action().id}.title`, action().title)}
               </button>
@@ -645,29 +638,27 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
         </div>
       </Show>
 
-      <Show when={selectedAction()}>
-        {(action) => (
-          <ActionModal
-            action={action()}
-            initial={initial()}
-            hideFields={action().id.startsWith("subscriptions.batch_") ? ["subscriptions"] : []}
-            onClose={() => setSelectedAction(null)}
-            onExecuted={() => {
-              setSelected(new Set<number>());
-              if (
-                action().id === "subscriptions.create" ||
-                action().id === "subscriptions.batch_create"
-              ) {
-                setStack([]);
-                setQuery("");
-                void load(null, { reset: true });
-              } else {
-                void load(cursor(), { silent: true });
-              }
-            }}
-          />
-        )}
-      </Show>
+      <ActionModalHost
+        action={selectedAction()}
+        initial={initial()}
+        hideFields={
+          selectedAction()?.id.startsWith("subscriptions.batch_") ? ["subscriptions"] : []
+        }
+        onClose={close}
+        onExecuted={(action) => {
+          setSelected(new Set<number>());
+          if (
+            action.id === "subscriptions.create" ||
+            action.id === "subscriptions.batch_create"
+          ) {
+            setStack([]);
+            setQuery("");
+            void load(null, { reset: true });
+          } else {
+            void load(cursor(), { silent: true });
+          }
+        }}
+      />
 
       <Show when={selectedSubscription()}>
         {(id) => (

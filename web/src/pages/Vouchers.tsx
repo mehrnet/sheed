@@ -71,7 +71,7 @@ export function Vouchers(props: { manifest: Manifest }) {
       </Show>
 
       <section class="table-card">
-        <div class="packages-head">
+        <div class="grant-section-head">
           <div>
             <h3>{t("vouchers.productsTitle")}</h3>
             <p class="muted">{t("vouchers.productsHint")}</p>

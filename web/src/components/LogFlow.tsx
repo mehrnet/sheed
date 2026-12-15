@@ -227,7 +227,7 @@ function resultMetrics(result: Record<string, unknown>): FlowMetric[] | undefine
   }
   if (typeof result.access_group_id === "string") {
     metrics.push({
-      label: t("flow.package"),
+      label: t("flow.accessGroup"),
       value: shortId(result.access_group_id),
     });
   }

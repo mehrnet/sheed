@@ -3,7 +3,7 @@ import type { ActionSpec } from "../types";
 import { Icon, actionIcon } from "./Icon";
 import { ActionForm } from "./ActionForm";
 import { InfoHint } from "./InfoHint";
-import { packageActionsHintDetails } from "../hints";
+import { quotaActionsHintDetails } from "../hints";
 import { t, tOr } from "../i18n";
 import { isTopModal, modalDepth, newModalId, registerModal } from "../modalStack";
 
@@ -64,9 +64,9 @@ export function ActionModal(props: {
               {tOr(`actions.${props.action.id}.title`, props.action.title)}
               <Show when={quotaAction()}>
                 <InfoHint
-                  title={t("packageActions.doc.title")}
+                  title={t("quotaActions.doc.title")}
                   info={tOr(`actions.${props.action.id}.description`, props.action.description)}
-                  details={packageActionsHintDetails()}
+                  details={quotaActionsHintDetails()}
                   class="table-info-button"
                 />
               </Show>

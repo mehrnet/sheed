@@ -468,7 +468,7 @@ export function SubscriptionPage(props: { token: string }) {
     if (!current) return "";
     if (current.kind === "share") return current.label;
     if (current.kind === "details") {
-      return pt("packageDetails", { name: subscriptionName() });
+      return pt("subscriptionDetails", { name: subscriptionName() });
     }
     if (current.kind === "protocol") {
       return pt("connectTitle", {
@@ -701,9 +701,9 @@ export function SubscriptionPage(props: { token: string }) {
               </div>
             </section>
 
-            <section class="card sub-package-card">
-              <div class="sub-package-head">
-                <div class="sub-package-title">
+            <section class="card sub-summary-card">
+              <div class="sub-summary-head">
+                <div class="sub-summary-title">
                   <p class="sub-eyebrow">{pt("subscription")}</p>
                   <h2>{subscriptionName()}</h2>
                   <div class="sub-meta">
@@ -753,7 +753,7 @@ export function SubscriptionPage(props: { token: string }) {
                     </a>
                   </div>
                 </div>
-                <div class="sub-package-quota">
+                <div class="sub-summary-quota">
                   <Show
                     when={view().total_bytes > 0}
                     fallback={

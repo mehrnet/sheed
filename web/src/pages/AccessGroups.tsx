@@ -13,7 +13,7 @@ import { PageHeader } from "../components/PageHeader";
 import { Loading } from "../components/ui";
 import { ActionModalHost, ResourceTable, RowActionButton } from "../components/ActionPage";
 import { createActionList, createActionState } from "../actionPage";
-import { packagesHintDetails } from "../hints";
+import { catalogHintDetails } from "../hints";
 import { dateTime, num, t, tOr } from "../i18n";
 import { showToast } from "../toast";
 import { isTopModal, modalDepth, newModalId, registerModal } from "../modalStack";
@@ -79,7 +79,7 @@ export function AccessGroups(props: { manifest: Manifest; refresh: number; focus
       <PageHeader
         title={t("nav.access_groups")}
         info={t("catalog.accessGroupsSubtitle")}
-        details={packagesHintDetails()}
+        details={catalogHintDetails()}
       >
         <Show when={importAction()}>
           {(action) => (

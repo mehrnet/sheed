@@ -1,11 +1,12 @@
-import { createEffect, createSignal, For, on, onMount, Show } from "solid-js";
+import { For, Show } from "solid-js";
 import { errorMessage, runAction } from "../api";
-import type { ActionSpec, Job, Manifest, NodeSummary } from "../types";
+import type { Job, Manifest, NodeSummary } from "../types";
 import { Icon } from "../components/Icon";
 import { ExtraActions } from "../components/ExtraActions";
 import { Menu } from "../components/Menu";
-import { ActionModal } from "../components/ActionModal";
-import { ErrorPanel, Loading, relative } from "../components/ui";
+import { ActionModalHost, ResourceTable, RowActionButton } from "../components/ActionPage";
+import { createActionList, createActionState } from "../actionPage";
+import { relative } from "../components/ui";
 import { PageHeader } from "../components/PageHeader";
 import { nodesHintDetails } from "../hints";
 import { dateTime, num, t, tOr } from "../i18n";
@@ -14,53 +15,20 @@ import { copyText } from "../clipboard";
 import { locationLabel } from "../location";
 
 export function Nodes(props: { manifest: Manifest; refresh: number }) {
-  const [nodes, setNodes] = createSignal<NodeSummary[]>([]);
-  const [loading, setLoading] = createSignal(true);
-  const [error, setError] = createSignal<string | null>(null);
-  const [selectedAction, setSelectedAction] = createSignal<ActionSpec | null>(null);
-  const [initial, setInitial] = createSignal<Record<string, unknown> | undefined>();
+  const actions = createActionState(() => props.manifest);
+  const { selectedAction, initial, open, close } = actions;
+  const { items: nodes, loading, error, setError, load } = createActionList<NodeSummary>({
+    fetchItems: async () =>
+      (await runAction<{ nodes: NodeSummary[] }>("nodes.list", {})).nodes,
+    key: (node) => node.node_id,
+    refresh: () => props.refresh,
+  });
 
-  const provisionAction = () => props.manifest.actions.find((action) => action.id === "nodes.provision");
-  const enrollAction = () => props.manifest.actions.find((action) => action.id === "nodes.enroll");
-  const drainAction = () => props.manifest.actions.find((action) => action.id === "nodes.drain");
-  const revokeAction = () => props.manifest.actions.find((action) => action.id === "nodes.revoke");
-  const syncAction = () => props.manifest.actions.find((action) => action.id === "nodes.sync");
-
-  let inFlight = false;
-
-  async function load() {
-    if (inFlight) return;
-    inFlight = true;
-    // Only show the skeleton when there is nothing to keep on screen, and
-    // never clear the table for a background refresh.
-    const showSkeleton = nodes().length === 0;
-    if (showSkeleton) setLoading(true);
-    setError(null);
-    try {
-      const response = await runAction<{ nodes: NodeSummary[] }>("nodes.list", {});
-      setNodes((current) => {
-        // Reuse objects for nodes that are still present so Solid's keyed
-        // <For> does not tear down and rebuild unchanged rows.
-        const byId = new Map(current.map((node) => [node.node_id, node]));
-        return response.nodes.map((node) => byId.get(node.node_id) ?? node);
-      });
-    } catch (cause) {
-      setError(errorMessage(cause));
-      if (nodes().length === 0) setNodes([]);
-    } finally {
-      inFlight = false;
-      setLoading(false);
-    }
-  }
-
-  onMount(() => void load());
-  createEffect(
-    on(
-      () => props.refresh,
-      () => void load(),
-      { defer: true },
-    ),
-  );
+  const provisionAction = () => actions.action("nodes.provision");
+  const enrollAction = () => actions.action("nodes.enroll");
+  const drainAction = () => actions.action("nodes.drain");
+  const revokeAction = () => actions.action("nodes.revoke");
+  const syncAction = () => actions.action("nodes.sync");
 
   async function syncNode(node: NodeSummary) {
     if (!syncAction()) return;
@@ -74,15 +42,8 @@ export function Nodes(props: { manifest: Manifest; refresh: number }) {
     }
   }
 
-  function openAction(action: ActionSpec, values?: Record<string, unknown>) {
-    setInitial(values);
-    setSelectedAction(action);
-  }
-
   function toggleRevocation(node: NodeSummary) {
-    const action = revokeAction();
-    if (!action) return;
-    openAction(action, { node_id: node.node_id, revoked: !node.revoked });
+    open(revokeAction(), { node_id: node.node_id, revoked: !node.revoked });
   }
 
   return (
@@ -94,7 +55,7 @@ export function Nodes(props: { manifest: Manifest; refresh: number }) {
       >
         <Show when={provisionAction()}>
           {(action) => (
-            <button class="primary" onClick={() => openAction(action())}>
+            <button class="primary" onClick={() => open(action())}>
               <Icon name="server-plus" size={16} />
               {tOr(`actions.${action().id}.title`, action().title)}
             </button>
@@ -108,7 +69,7 @@ export function Nodes(props: { manifest: Manifest; refresh: number }) {
         <Menu title={t("common.moreActions")}>
           <Show when={enrollAction()}>
             {(action) => (
-              <button class="menu-item" onClick={() => openAction(action())}>
+              <button class="menu-item" onClick={() => open(action())}>
                 <Icon name="server-plus" size={15} />
                 {tOr(`actions.${action().id}.title`, action().title)}
               </button>
@@ -116,7 +77,7 @@ export function Nodes(props: { manifest: Manifest; refresh: number }) {
           </Show>
           <Show when={drainAction()}>
             {(action) => (
-              <button class="menu-item danger" onClick={() => openAction(action())}>
+              <button class="menu-item danger" onClick={() => open(action())}>
                 <Icon name="power" size={15} />
                 {tOr(`actions.${action().id}.title`, action().title)}
               </button>
@@ -129,32 +90,18 @@ export function Nodes(props: { manifest: Manifest; refresh: number }) {
         </Menu>
       </PageHeader>
 
-      <Show when={error()}>
-        <ErrorPanel message={error()!} retry={() => void load()} />
-      </Show>
-
-      <Show when={loading()}>
-        <Loading label={t("nodes.loading")} rows={5} />
-      </Show>
-
-      <Show when={!loading() && !error()}>
-        <Show
-          when={nodes().length > 0}
-          fallback={
-            <div class="empty-state">
-              <div class="empty-icon"><Icon name="server" size={28} /></div>
-              <h3>{t("nodes.emptyTitle")}</h3>
-              <p>{t("nodes.emptyBody")}</p>
-            </div>
-          }
-        >
-          <section class="table-card responsive-table">
-            <p class="table-scroll-hint">
-              <Icon name="arrow-right" class="directional" size={13} />
-              {t("common.scrollTable")}
-            </p>
-            <div class="table-scroll">
-              <table>
+      <ResourceTable
+        loading={loading()}
+        error={error()}
+        retry={() => void load()}
+        loadingLabel={t("nodes.loading")}
+        empty={nodes().length === 0}
+        emptyIcon="server"
+        emptyTitle={t("nodes.emptyTitle")}
+        emptyBody={t("nodes.emptyBody")}
+        tableClass="responsive-table"
+      >
+        <table>
                 <thead>
                   <tr>
                     <th class="sticky-identity">{t("nodes.colNode")}</th>
@@ -216,49 +163,39 @@ export function Nodes(props: { manifest: Manifest; refresh: number }) {
                         <td class="row-action">
                           <div class="row-actions">
                             <Show when={syncAction()}>
-                              <button
-                                class="icon-button"
+                              <RowActionButton
+                                icon="refresh"
+                                label={t("nodes.sync")}
                                 onClick={() => void syncNode(node)}
-                                title={t("nodes.sync")}
-                                aria-label={t("nodes.sync")}
                               >
-                                <Icon name="refresh" size={17} />
                                 <span class="action-label">{t("nodes.syncShort")}</span>
-                              </button>
+                              </RowActionButton>
                             </Show>
-                            <button
-                              class={`icon-button ${node.revoked ? "" : "danger-hover"}`}
+                            <RowActionButton
+                              icon={node.revoked ? "check" : "shield-off"}
+                              label={node.revoked ? t("nodes.restore") : t("nodes.revoke")}
+                              danger={!node.revoked}
                               onClick={() => toggleRevocation(node)}
-                              title={node.revoked ? t("nodes.restore") : t("nodes.revoke")}
-                              aria-label={node.revoked ? t("nodes.restore") : t("nodes.revoke")}
                             >
-                              <Icon name={node.revoked ? "check" : "shield-off"} size={17} />
                               <span class="action-label">
                                 {node.revoked ? t("nodes.restoreShort") : t("nodes.revokeShort")}
                               </span>
-                            </button>
+                            </RowActionButton>
                           </div>
                         </td>
                       </tr>
                     )}
                   </For>
                 </tbody>
-              </table>
-            </div>
-          </section>
-        </Show>
-      </Show>
+        </table>
+      </ResourceTable>
 
-      <Show when={selectedAction()}>
-        {(action) => (
-          <ActionModal
-            action={action()}
-            initial={initial()}
-            onClose={() => setSelectedAction(null)}
-            onExecuted={() => void load()}
-          />
-        )}
-      </Show>
+      <ActionModalHost
+        action={selectedAction()}
+        initial={initial()}
+        onClose={close}
+        onExecuted={() => void load()}
+      />
     </div>
   );
 }

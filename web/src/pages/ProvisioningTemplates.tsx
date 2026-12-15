@@ -10,14 +10,14 @@ import { Menu } from "../components/Menu";
 import { PageHeader } from "../components/PageHeader";
 import { ActionModalHost, ResourceTable, RowActionButton } from "../components/ActionPage";
 import { createActionList, createActionState } from "../actionPage";
-import { packagesHintDetails } from "../hints";
+import { catalogHintDetails } from "../hints";
 import { dateTime, num, t, tOr } from "../i18n";
 
 export function ProvisioningTemplates(props: { manifest: Manifest; refresh: number; focus?: string }) {
   const [editing, setEditing] = createSignal<string | null>(null);
   const actions = createActionState(() => props.manifest);
   const { selectedAction, initial, open, close } = actions;
-  const { items: packages, loading, error, setError, load } =
+  const { items: templates, loading, error, setError, load } =
     createActionList<ProvisioningTemplateSummary>({
       fetchItems: async () =>
         (
@@ -26,33 +26,33 @@ export function ProvisioningTemplates(props: { manifest: Manifest; refresh: numb
             {},
           )
         ).templates,
-      key: (pkg) => pkg.template_id,
+      key: (template) => template.template_id,
       refresh: () => props.refresh,
     });
 
   const importAction = () => actions.action("provisioning_templates.import");
   const deleteAction = () => actions.action("provisioning_templates.delete");
 
-  // Deep link: /packages/<id> opens that row's editor once it is loaded.
+  // Deep link: /provisioning_templates/<id> opens that row's editor once it is loaded.
   createEffect(() => {
     const id = props.focus;
     if (!id || selectedAction()) return;
-    const match = packages().find((item) => item.template_id === id);
-    if (match) void editPackage(match);
+    const match = templates().find((item) => item.template_id === id);
+    if (match) void editTemplate(match);
   });
 
-  function createPackage() {
+  function createTemplate() {
     open(importAction());
   }
 
-  async function editPackage(pkg: ProvisioningTemplateSummary) {
+  async function editTemplate(template: ProvisioningTemplateSummary) {
     const action = importAction();
     if (!action) return;
-    setEditing(pkg.template_id);
+    setEditing(template.template_id);
     setError(null);
     try {
       const detail = await runAction<ProvisioningTemplateSummary>("provisioning_templates.get", {
-        template_id: pkg.template_id,
+        template_id: template.template_id,
       });
       open(action, {
         template_id: detail.template_id,
@@ -72,8 +72,8 @@ export function ProvisioningTemplates(props: { manifest: Manifest; refresh: numb
     }
   }
 
-  function removePackage(pkg: ProvisioningTemplateSummary) {
-    open(deleteAction(), { template_id: pkg.template_id });
+  function removeTemplate(template: ProvisioningTemplateSummary) {
+    open(deleteAction(), { template_id: template.template_id });
   }
 
   return (
@@ -81,11 +81,11 @@ export function ProvisioningTemplates(props: { manifest: Manifest; refresh: numb
       <PageHeader
         title={t("nav.provisioning_templates")}
         info={t("catalog.subtitle")}
-        details={packagesHintDetails()}
+        details={catalogHintDetails()}
       >
         <Show when={importAction()}>
           {(action) => (
-            <button class="primary" onClick={createPackage}>
+            <button class="primary" onClick={createTemplate}>
               <Icon name="plus" size={16} />
               {tOr(`actions.${action().id}.title`, action().title)}
             </button>
@@ -103,8 +103,8 @@ export function ProvisioningTemplates(props: { manifest: Manifest; refresh: numb
         error={error()}
         retry={() => void load()}
         loadingLabel={t("catalog.loading")}
-        empty={packages().length === 0}
-        emptyIcon="package"
+        empty={templates().length === 0}
+        emptyIcon="template"
         emptyTitle={t("catalog.emptyTitle")}
         emptyBody={t("catalog.emptyBody")}
       >
@@ -120,50 +120,50 @@ export function ProvisioningTemplates(props: { manifest: Manifest; refresh: numb
                   </tr>
                 </thead>
                 <tbody>
-                  <For each={packages()}>
-                    {(pkg) => (
+                  <For each={templates()}>
+                    {(template) => (
                       <tr>
                         <td class="sticky-identity">
                           <div class="user-cell-copy">
-                            <span class="strong">{pkg.name}</span>
-                            <span class="user-cell-name mono">{pkg.template_id}</span>
-                            <Show when={pkg.description}>
-                              <span class="subtle small">{pkg.description}</span>
+                            <span class="strong">{template.name}</span>
+                            <span class="user-cell-name mono">{template.template_id}</span>
+                            <Show when={template.description}>
+                              <span class="subtle small">{template.description}</span>
                             </Show>
                           </div>
                         </td>
                         <td>
-                          <span class={`node-status ${pkg.enabled ? "ok" : "bad"}`}>
+                          <span class={`node-status ${template.enabled ? "ok" : "bad"}`}>
                             <span class="status-dot" />
-                            {pkg.enabled
+                            {template.enabled
                               ? t("catalog.enabled")
                               : t("catalog.disabled")}
                           </span>
                         </td>
                         <td>
                           <Show
-                            when={pkg.quota_gb > 0}
+                            when={template.quota_gb > 0}
                             fallback={<span class="subtle">{t("catalog.noQuota")}</span>}
                           >
                             <span class="mono">
-                              {num(pkg.quota_gb)} {t("catalog.gib")}
+                              {num(template.quota_gb)} {t("catalog.gib")}
                             </span>
-                            <Show when={pkg.duration_h > 0}>
+                            <Show when={template.duration_h > 0}>
                               <span class="subtle small">
                                 {" · "}
                                 {t("time.days", {
-                                  count: num(Math.round(pkg.duration_h / 24)),
+                                  count: num(Math.round(template.duration_h / 24)),
                                 })}
                               </span>
                             </Show>
                           </Show>
                         </td>
                         <td>
-                          <span class="mono" title={pkg.access_group_id}>
-                            {pkg.access_group_id}
+                          <span class="mono" title={template.access_group_id}>
+                            {template.access_group_id}
                           </span>
                         </td>
-                        <td>{dateTime(pkg.updated_at)}</td>
+                        <td>{dateTime(template.updated_at)}</td>
                         <td class="row-action">
                           <div class="row-actions">
                             <Show when={importAction()}>
@@ -171,8 +171,8 @@ export function ProvisioningTemplates(props: { manifest: Manifest; refresh: numb
                                 icon="code"
                                 iconSize={16}
                                 label={t("catalog.edit")}
-                                loading={editing() === pkg.template_id}
-                                onClick={() => void editPackage(pkg)}
+                                loading={editing() === template.template_id}
+                                onClick={() => void editTemplate(template)}
                               />
                             </Show>
                             <Show when={deleteAction()}>
@@ -180,7 +180,7 @@ export function ProvisioningTemplates(props: { manifest: Manifest; refresh: numb
                                 icon="x"
                                 label={t("catalog.delete")}
                                 danger
-                                onClick={() => removePackage(pkg)}
+                                onClick={() => removeTemplate(template)}
                               />
                             </Show>
                           </div>
