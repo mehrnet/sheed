@@ -1,7 +1,8 @@
-import { createEffect, createSignal, For, on, onMount, Show } from "solid-js";
-import { errorMessage, runAction } from "../api";
+import { createSignal, For, Show } from "solid-js";
+import { runAction } from "../api";
 import type { ActionSpec, ApiKeyPage, ApiKeySummary, Manifest } from "../types";
-import { ActionModal } from "../components/ActionModal";
+import { ActionModalHost } from "../components/ActionPage";
+import { createActionList, createActionState } from "../actionPage";
 import { Icon } from "../components/Icon";
 import { PageHeader } from "../components/PageHeader";
 import { ErrorPanel, Loading, relative } from "../components/ui";
@@ -9,60 +10,29 @@ import { apiTokensHintDetails } from "../hints";
 import { dateTime, t } from "../i18n";
 
 export function ApiKeys(props: { manifest: Manifest; refresh: number }) {
-  const [keys, setKeys] = createSignal<ApiKeySummary[]>([]);
   const [adminId, setAdminId] = createSignal(props.manifest.principal.user_id);
   const [adminInput, setAdminInput] = createSignal(String(props.manifest.principal.user_id));
   const [includeRevoked, setIncludeRevoked] = createSignal(false);
-  const [loading, setLoading] = createSignal(true);
-  const [error, setError] = createSignal<string | null>(null);
-  const [selectedAction, setSelectedAction] = createSignal<ActionSpec | null>(null);
-  const [initial, setInitial] = createSignal<Record<string, unknown> | undefined>();
   const [hideFields, setHideFields] = createSignal<string[]>([]);
-  let inFlight = false;
-
+  const actions = createActionState(() => props.manifest);
+  const { selectedAction, initial, action, open, close } = actions;
   const isOwner = () => props.manifest.principal.role === "owner";
   const listAction = () => action("api_keys.list");
   const createAction = () => action("api_keys.create");
   const updateAction = () => action("api_keys.update");
   const deleteAction = () => action("api_keys.delete");
-
-  function action(id: string): ActionSpec | undefined {
-    return props.manifest.actions.find((candidate) => candidate.id === id);
-  }
-
-  async function load() {
-    if (inFlight) return;
-    inFlight = true;
-    const showSkeleton = keys().length === 0;
-    if (showSkeleton) setLoading(true);
-    setError(null);
-    try {
-      if (!listAction()) {
-        setKeys([]);
-        return;
-      }
+  const { items: keys, loading, error, setError, load } = createActionList<ApiKeySummary>({
+    fetchItems: async () => {
+      if (!listAction()) return [];
       const response = await runAction<ApiKeyPage>("api_keys.list", {
         admin_id: adminId(),
         include_revoked: includeRevoked(),
       });
-      setKeys(response.keys);
-    } catch (cause) {
-      setError(errorMessage(cause));
-      if (keys().length === 0) setKeys([]);
-    } finally {
-      inFlight = false;
-      setLoading(false);
-    }
-  }
-
-  onMount(() => void load());
-  createEffect(
-    on(
-      () => props.refresh,
-      () => void load(),
-      { defer: true },
-    ),
-  );
+      return response.keys;
+    },
+    key: (key) => String(key.key_id),
+    refresh: () => props.refresh,
+  });
 
   function loadAdmin() {
     const next = Number(adminInput());
@@ -80,9 +50,8 @@ export function ApiKeys(props: { manifest: Manifest; refresh: number }) {
     hidden: string[] = [],
   ) {
     if (!current) return;
-    setInitial(values);
     setHideFields(hidden);
-    setSelectedAction(current);
+    open(current, values);
   }
 
   function createKey() {
@@ -293,17 +262,13 @@ export function ApiKeys(props: { manifest: Manifest; refresh: number }) {
 
       <p class="muted small">{t("apiKeys.hint")}</p>
 
-      <Show when={selectedAction()}>
-        {(current) => (
-          <ActionModal
-            action={current()}
-            initial={initial()}
-            hideFields={hideFields()}
-            onClose={() => setSelectedAction(null)}
-            onExecuted={() => void load()}
-          />
-        )}
-      </Show>
+      <ActionModalHost
+        action={selectedAction()}
+        initial={initial()}
+        hideFields={hideFields()}
+        onClose={close}
+        onExecuted={() => void load()}
+      />
     </div>
   );
 }

@@ -32,10 +32,10 @@ const icons: Record<string, string[]> = {
   palette: ["M12 22a10 10 0 1 1 0-20c6 0 9 4 9 8 0 3-2 5-5 5h-2a2 2 0 0 0-1.5 3.3A2 2 0 0 1 12 22z", "M7.5 10.5h.01", "M10 7h.01", "M14 7h.01", "M16.5 10.5h.01"],
   "chevron-down": ["M6 9l6 6 6-6"],
   user: ["M20 21a8 8 0 0 0-16 0", "M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8"],
-  package: ["M21 8l-9-5-9 5 9 5 9-5z", "M3 8v8l9 5 9-5V8", "M12 13v8"],
+  template: ["M21 8l-9-5-9 5 9 5 9-5z", "M3 8v8l9 5 9-5V8", "M12 13v8"],
   list: ["M8 6h13", "M8 12h13", "M8 18h13", "M3 6h.01", "M3 12h.01", "M3 18h.01"],
   "user-plus": ["M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2", "M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8", "M19 8v6", "M22 11h-6"],
-  "package-plus": ["M21 8l-9-5-9 5 9 5 9-5z", "M3 8v8l9 5 9-5V8", "M12 13v8", "M16 16v6", "M19 19h-6"],
+  "quota-plus": ["M21 8l-9-5-9 5 9 5 9-5z", "M3 8v8l9 5 9-5V8", "M12 13v8", "M16 16v6", "M19 19h-6"],
   wallet: ["M20 7H5a2 2 0 0 1 0-4h13v4", "M3 5v14a2 2 0 0 0 2 2h15V7H5a2 2 0 0 1-2-2z", "M16 13h.01"],
   flame: ["M12 22c4 0 7-3 7-7 0-4-3-6-4-9-1 2-2 3-4 4 0-3-2-5-3-7-1 4-5 7-5 12 0 4 3 7 6 7z"],
   devices: ["M2 4h14v10H2z", "M2 18h14", "M18 8h4v12h-4z", "M20 16h.01"],
@@ -89,7 +89,7 @@ const OLD_ICON_IDS: Record<string, string> = {
   palette: "settings",
   settings: "settings",
   user: "user",
-  package: "invoice",
+  template: "invoice",
   list: "book",
   "user-plus": "groups",
   wallet: "wallet",
@@ -114,10 +114,10 @@ export function actionIcon(id: string): string {
     case "subscriptions.list": return "list";
     case "subscriptions.get": return "eye";
     case "subscriptions.create_empty": return "user-plus";
-    case "subscriptions.activate_quota": return "package-plus";
+    case "subscriptions.activate_quota": return "quota-plus";
     case "subscriptions.burn_quota": return "flame";
     case "subscriptions.void_quota": return "shield-off";
-    case "subscriptions.apply_template": return "package-plus";
+    case "subscriptions.apply_template": return "quota-plus";
     case "subscriptions.rotate_token": return "refresh";
     case "subscriptions.set_access_group": return "globe";
     case "subscriptions.set_devices": return "devices";
@@ -151,7 +151,7 @@ export function actionIcon(id: string): string {
     case "access_groups.import": return "plus";
     case "access_groups.set_access": return "link";
     case "access_groups.delete": return "x";
-    case "provisioning_templates.list": return "package";
+    case "provisioning_templates.list": return "template";
     case "provisioning_templates.get": return "eye";
     case "provisioning_templates.import": return "plus";
     case "provisioning_templates.delete": return "x";
@@ -164,7 +164,7 @@ export function actionIcon(id: string): string {
       if (id.startsWith("routing.")) return "route";
       if (id.startsWith("subscriptions.")) return "users";
       if (id.startsWith("access_groups.")) return "globe";
-      if (id.startsWith("provisioning_templates.")) return "package";
+      if (id.startsWith("provisioning_templates.")) return "template";
       return "activity";
   }
 }

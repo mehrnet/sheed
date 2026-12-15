@@ -49,7 +49,7 @@ export function ErrorPanel(props: { message: string; retry?: () => void }) {
 export function EmptyState(props: { icon?: string; title: string; body: string; action?: () => void; actionLabel?: string }) {
   return (
     <div class="empty-state">
-      <div class="empty-icon"><Icon name={props.icon ?? "package"} size={28} /></div>
+      <div class="empty-icon"><Icon name={props.icon ?? "template"} size={28} /></div>
       <h3>{props.title}</h3>
       <p>{props.body}</p>
       <Show when={props.action}>
