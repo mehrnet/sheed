@@ -36,10 +36,9 @@ async fn subscription_headers_are_configurable(pool: sqlx::PgPool) {
     .await;
     assert_eq!(status, StatusCode::OK);
 
-    let (status, inbound) = action(
+    let inbound = import_inbound(
         &app,
         &token,
-        "inbounds.import",
         json!({
             "name": "wg",
             "protocol": "wireguard",
@@ -64,13 +63,11 @@ async fn subscription_headers_are_configurable(pool: sqlx::PgPool) {
         }),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{inbound}");
     let inbound_id = inbound["inbound_id"].as_str().unwrap().to_owned();
 
-    let (status, outbound) = action(
+    let outbound = import_outbound(
         &app,
         &token,
-        "outbounds.import",
         json!({
             "name": "direct",
             "protocol": "direct",
@@ -80,10 +77,9 @@ async fn subscription_headers_are_configurable(pool: sqlx::PgPool) {
         }),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{outbound}");
     let outbound_id = outbound["outbound_id"].as_str().unwrap().to_owned();
 
-    let (status, package) = import_template(
+    let package = import_template_ok(
         &app,
         &token,
         json!({
@@ -99,7 +95,6 @@ async fn subscription_headers_are_configurable(pool: sqlx::PgPool) {
         }),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{package}");
     let package_id = package["template_id"].as_str().unwrap().to_owned();
     let (status, granted) = action(
         &app,

@@ -19,10 +19,9 @@ async fn inbounds_are_imported_assigned_and_deleted(pool: sqlx::PgPool) {
 
     let _ = provision_node(&app, &token, NODE_ID, "11".repeat(32)).await;
 
-    let (status, value) = action(
+    let value = import_inbound(
         &app,
         &token,
-        "inbounds.import",
         json!({
             "name": "wg-main",
             "protocol": "wireguard",
@@ -46,7 +45,6 @@ async fn inbounds_are_imported_assigned_and_deleted(pool: sqlx::PgPool) {
         }),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{value}");
     let inbound_id = value["inbound_id"].as_str().unwrap().to_owned();
     assert_eq!(value["protocol"], "wireguard");
     assert_eq!(value["nodes"], json!([NODE_ID]));
@@ -113,10 +111,9 @@ async fn outbounds_packages_and_routes_are_validated(pool: sqlx::PgPool) {
 
     let _ = provision_node(&app, &token, NODE_ID, "11".repeat(32)).await;
 
-    let (status, value) = action(
+    let value = import_inbound(
         &app,
         &token,
-        "inbounds.import",
         json!({
             "name": "wg-main",
             "protocol": "wireguard",
@@ -129,13 +126,11 @@ async fn outbounds_packages_and_routes_are_validated(pool: sqlx::PgPool) {
         }),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{value}");
     let inbound_id = value["inbound_id"].as_str().unwrap().to_owned();
 
-    let (status, value) = action(
+    let value = import_outbound(
         &app,
         &token,
-        "outbounds.import",
         json!({
             "name": "direct",
             "protocol": "direct",
@@ -144,22 +139,14 @@ async fn outbounds_packages_and_routes_are_validated(pool: sqlx::PgPool) {
         }),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{value}");
     let direct_id = value["outbound_id"].as_str().unwrap().to_owned();
 
-    let (status, value) = action(
-        &app,
-        &token,
-        "outbounds.import",
-        json!({
+    let value = import_outbound(&app, &token, json!({
             "name": "wg-eu",
             "protocol": "wireguard",
             "settings": {"device": "wg0", "gateway": "10.0.0.1", "interface": {"private_key": "egress"}},
             "node_ids": [NODE_ID]
-        }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{value}");
+        })).await;
     let tunnel_id = value["outbound_id"].as_str().unwrap().to_owned();
 
     let (status, value) = action(
@@ -187,7 +174,7 @@ async fn outbounds_packages_and_routes_are_validated(pool: sqlx::PgPool) {
     assert_eq!(value["protocol"], "wireguard");
     assert_eq!(value["settings"]["interface"]["private_key"], "egress");
 
-    let (status, value) = import_template(
+    let value = import_template_ok(
         &app,
         &token,
         json!({
@@ -198,7 +185,6 @@ async fn outbounds_packages_and_routes_are_validated(pool: sqlx::PgPool) {
         }),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{value}");
     let template_id = value["template_id"].as_str().unwrap().to_owned();
     let access_group_id = value["access_group_id"].as_str().unwrap().to_owned();
 
@@ -318,10 +304,9 @@ async fn openvpn_inbounds_are_validated(pool: sqlx::PgPool) {
 
     let _ = provision_node(&app, &token, NODE_ID, "11".repeat(32)).await;
 
-    let (status, value) = action(
+    let value = import_inbound(
         &app,
         &token,
-        "inbounds.import",
         json!({
             "name": "ovpn-main",
             "protocol": "openvpn",
@@ -340,7 +325,6 @@ async fn openvpn_inbounds_are_validated(pool: sqlx::PgPool) {
         }),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{value}");
     assert_eq!(value["protocol"], "openvpn");
 
     let (status, value) = action(
@@ -377,10 +361,9 @@ async fn l2tp_inbounds_are_validated(pool: sqlx::PgPool) {
 
     let _ = provision_node(&app, &token, NODE_ID, "11".repeat(32)).await;
 
-    let (status, value) = action(
+    let value = import_inbound(
         &app,
         &token,
-        "inbounds.import",
         json!({
             "name": "l2tp-main",
             "protocol": "l2tp",
@@ -393,7 +376,6 @@ async fn l2tp_inbounds_are_validated(pool: sqlx::PgPool) {
         }),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{value}");
     assert_eq!(value["protocol"], "l2tp");
 
     let (status, value) = action(
@@ -424,10 +406,9 @@ async fn l2tp_ipsec_and_ikev2_inbounds_are_validated(pool: sqlx::PgPool) {
 
     let _ = provision_node(&app, &token, NODE_ID, "11".repeat(32)).await;
 
-    let (status, value) = action(
+    let _ = import_inbound(
         &app,
         &token,
-        "inbounds.import",
         json!({
             "name": "l2tp-ipsec",
             "protocol": "l2tp-ipsec",
@@ -445,12 +426,10 @@ async fn l2tp_ipsec_and_ikev2_inbounds_are_validated(pool: sqlx::PgPool) {
         }),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{value}");
 
-    let (status, value) = action(
+    let _ = import_inbound(
         &app,
         &token,
-        "inbounds.import",
         json!({
             "name": "ikev2",
             "protocol": "ikev2",
@@ -469,7 +448,6 @@ async fn l2tp_ipsec_and_ikev2_inbounds_are_validated(pool: sqlx::PgPool) {
         }),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{value}");
 
     let (status, value) = action(
         &app,
@@ -550,7 +528,7 @@ async fn templates_issue_and_serve_a_subscription_url(pool: sqlx::PgPool) {
     assert_eq!(status, StatusCode::OK, "{created}");
     let subscription_id = created["subscription_id"].as_u64().unwrap();
 
-    let (status, template) = import_template(
+    let template = import_template_ok(
         &app,
         &token,
         json!({
@@ -566,7 +544,6 @@ async fn templates_issue_and_serve_a_subscription_url(pool: sqlx::PgPool) {
         }),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{template}");
     let template_id = template["template_id"].as_str().unwrap().to_owned();
 
     let (status, granted) = action(
@@ -658,10 +635,9 @@ async fn granting_a_template_provisions_inbound_credentials(pool: sqlx::PgPool) 
     .await;
     assert_eq!(status, StatusCode::OK);
 
-    let (status, inbound) = action(
+    let inbound = import_inbound(
         &app,
         &token,
-        "inbounds.import",
         json!({
             "name": "wg-grant",
             "protocol": "wireguard",
@@ -678,10 +654,9 @@ async fn granting_a_template_provisions_inbound_credentials(pool: sqlx::PgPool) 
         }),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{inbound}");
     let inbound_id = inbound["inbound_id"].as_str().unwrap().to_owned();
 
-    let (status, template) = import_template(
+    let template = import_template_ok(
         &app,
         &token,
         json!({
@@ -697,7 +672,6 @@ async fn granting_a_template_provisions_inbound_credentials(pool: sqlx::PgPool) 
         }),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{template}");
     let template_id = template["template_id"].as_str().unwrap().to_owned();
 
     let (status, granted) = action(

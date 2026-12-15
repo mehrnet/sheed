@@ -9,10 +9,9 @@ use serde_json::json;
 use sheed::panel::api::router;
 
 async fn import_wireguard(app: &axum::Router, token: &str, name: &str, node: &str) -> String {
-    let (status, inbound) = action(
+    let inbound = import_inbound(
         app,
         token,
-        "inbounds.import",
         json!({
             "name": name,
             "protocol": "wireguard",
@@ -37,12 +36,11 @@ async fn import_wireguard(app: &axum::Router, token: &str, name: &str, node: &st
         }),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{inbound}");
     inbound["inbound_id"].as_str().unwrap().to_owned()
 }
 
 async fn create_template(app: &axum::Router, token: &str, name: &str, inbound: &str) -> String {
-    let (status, package) = common::import_template(
+    let package = import_template_ok(
         app,
         token,
         json!({
@@ -58,7 +56,6 @@ async fn create_template(app: &axum::Router, token: &str, name: &str, inbound: &
         }),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{package}");
     package["template_id"].as_str().unwrap().to_owned()
 }
 
