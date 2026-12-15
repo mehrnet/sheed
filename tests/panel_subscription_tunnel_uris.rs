@@ -126,11 +126,11 @@ async fn tunnel_uris_are_served_in_base64_xray_and_hybrid(pool: sqlx::PgPool) {
     .await;
     let outbound_id = outbound["outbound_id"].as_str().unwrap().to_owned();
 
-    let package = import_template_ok(
+    let template = import_template_ok(
         &app,
         &token,
         json!({
-            "name": "Tunnel package",
+            "name": "Tunnel template",
             "description": "",
             "quota_gb": 0,
             "duration_h": 0,
@@ -142,12 +142,12 @@ async fn tunnel_uris_are_served_in_base64_xray_and_hybrid(pool: sqlx::PgPool) {
         }),
     )
     .await;
-    let package_id = package["template_id"].as_str().unwrap().to_owned();
+    let template_id = template["template_id"].as_str().unwrap().to_owned();
     let (status, granted) = action(
         &app,
         &token,
         "subscriptions.apply_template",
-        json!({ "subscription_id": 1, "template_id": package_id }),
+        json!({ "subscription_id": 1, "template_id": template_id }),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{granted}");
@@ -251,7 +251,7 @@ async fn tunnel_uris_are_served_in_base64_xray_and_hybrid(pool: sqlx::PgPool) {
     let xray: Value = serde_json::from_str(&body_text(response).await).unwrap();
     let xray = xray.as_array().unwrap();
     assert_eq!(xray.len(), 1, "{xray:?}");
-    assert_eq!(xray[0]["remarks"], "[Tunnel package] vpn.test");
+    assert_eq!(xray[0]["remarks"], "[Tunnel template] vpn.test");
     let outbound = &xray[0]["outbounds"][0];
     assert_eq!(outbound["protocol"], "wireguard");
     assert_eq!(outbound["settings"]["secretKey"], CLIENT_KEY);

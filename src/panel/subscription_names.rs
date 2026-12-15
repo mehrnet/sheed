@@ -1,6 +1,6 @@
 //! Display names for subscription links and Xray profiles.
 //!
-//! Names are built from the egress and node country flags, the package/plan
+//! Names are built from the egress and node country flags, the template/plan
 //! name, and the node city. Duplicate names receive Unicode superscripts so a
 //! client can distinguish otherwise identical entries. Config filenames are
 //! intentionally not derived from these names.

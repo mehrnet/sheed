@@ -121,8 +121,7 @@ impl ReplicaStore {
                  payload BLOB NOT NULL
              );
              CREATE INDEX IF NOT EXISTS subscriptions_user ON subscriptions (user_id);
-             CREATE INDEX IF NOT EXISTS subscriptions_hash ON subscriptions (token_hash);
-             DROP TABLE IF EXISTS packages;",
+             CREATE INDEX IF NOT EXISTS subscriptions_hash ON subscriptions (token_hash);",
         )?;
         #[cfg(unix)]
         {

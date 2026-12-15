@@ -1497,7 +1497,7 @@ fn next_event_at(subscription: &Subscription) -> Result<Option<i64>, StoreError>
 
 fn fingerprint(subscription: &Subscription) -> (Option<u64>, u64) {
     (
-        subscription.active().map(|package| package.id()),
+        subscription.active().map(|quota| quota.id()),
         subscription.estimated_remaining_bytes(),
     )
 }

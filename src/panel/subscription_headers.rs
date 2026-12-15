@@ -55,7 +55,7 @@ impl Config {
                 .unwrap_or(false),
             profile_title: string_value(headers.get("profile_title")),
             // The value is intentionally ignored: the header always points at
-            // the real subscription URL for the current package. A boolean or
+            // the real subscription URL for the current subscription. A boolean or
             // a legacy non-empty URL both enable it.
             profile_web_page_url: headers.get("profile_web_page_url").is_some_and(|value| {
                 value

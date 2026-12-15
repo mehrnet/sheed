@@ -1,6 +1,6 @@
 //! Generic Xray JSON subscription output.
 //!
-//! This builder emits one complete Xray config per package inbound/node and
+//! This builder emits one complete Xray config per subscription inbound/node and
 //! returns them as a JSON array. Any
 //! inbound can replace the generated default with a full config template in
 //! `settings.subscription_xray_template`. Templates may use `{{key}}`
@@ -48,7 +48,7 @@ pub fn validate_settings(settings: &Value) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether this package needs an Xray config instead of a pure link list.
+/// Whether this subscription needs an Xray config instead of a pure link list.
 ///
 /// A Shadowsocks WebSocket inbound cannot be imported from its `ss://` plugin
 /// URI by several clients, and an inbound with a custom template has no
@@ -107,7 +107,7 @@ pub async fn xray_required(
     Ok(false)
 }
 
-/// Build one Xray config for every enabled package inbound/node that has a
+/// Build one Xray config for every enabled subscription inbound/node that has a
 /// public address, a matching user, and either a custom template or a
 /// protocol the default builder understands.
 pub async fn subscription_xray_configs(

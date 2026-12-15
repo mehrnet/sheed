@@ -87,7 +87,7 @@ async fn shadowsocks_inbounds_are_validated_and_serve_links(pool: sqlx::PgPool) 
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
 
-    let package = import_template_ok(
+    let template = import_template_ok(
         &app,
         &token,
         json!({
@@ -103,13 +103,13 @@ async fn shadowsocks_inbounds_are_validated_and_serve_links(pool: sqlx::PgPool) 
         }),
     )
     .await;
-    let package_id = package["template_id"].as_str().unwrap().to_owned();
+    let template_id = template["template_id"].as_str().unwrap().to_owned();
 
     let (status, granted) = action(
         &app,
         &token,
         "subscriptions.apply_template",
-        json!({ "subscription_id": 1, "template_id": package_id }),
+        json!({ "subscription_id": 1, "template_id": template_id }),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{granted}");
@@ -239,7 +239,7 @@ async fn hysteria2_inbounds_are_validated_and_serve_links(pool: sqlx::PgPool) {
     .await;
     let inbound_id = inbound["inbound_id"].as_str().unwrap().to_owned();
 
-    let package = import_template_ok(
+    let template = import_template_ok(
         &app,
         &token,
         json!({
@@ -255,13 +255,13 @@ async fn hysteria2_inbounds_are_validated_and_serve_links(pool: sqlx::PgPool) {
         }),
     )
     .await;
-    let package_id = package["template_id"].as_str().unwrap().to_owned();
+    let template_id = template["template_id"].as_str().unwrap().to_owned();
 
     let (status, granted) = action(
         &app,
         &token,
         "subscriptions.apply_template",
-        json!({ "subscription_id": 1, "template_id": package_id }),
+        json!({ "subscription_id": 1, "template_id": template_id }),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{granted}");
@@ -450,7 +450,7 @@ async fn openvpn_inbounds_get_panel_certificates_and_a_client_profile(pool: sqlx
     );
     assert_eq!(detail["settings"]["client_cert"], false);
 
-    let package = import_template_ok(
+    let template = import_template_ok(
         &app,
         &token,
         json!({
@@ -466,13 +466,13 @@ async fn openvpn_inbounds_get_panel_certificates_and_a_client_profile(pool: sqlx
         }),
     )
     .await;
-    let package_id = package["template_id"].as_str().unwrap().to_owned();
+    let template_id = template["template_id"].as_str().unwrap().to_owned();
 
     let (status, granted) = action(
         &app,
         &token,
         "subscriptions.apply_template",
-        json!({ "subscription_id": 1, "template_id": package_id }),
+        json!({ "subscription_id": 1, "template_id": template_id }),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{granted}");
@@ -585,7 +585,7 @@ async fn openvpn_cert_mode_profile_embeds_a_client_certificate(pool: sqlx::PgPoo
         "{detail}"
     );
 
-    let package = import_template_ok(
+    let template = import_template_ok(
         &app,
         &token,
         json!({
@@ -601,13 +601,13 @@ async fn openvpn_cert_mode_profile_embeds_a_client_certificate(pool: sqlx::PgPoo
         }),
     )
     .await;
-    let package_id = package["template_id"].as_str().unwrap().to_owned();
+    let template_id = template["template_id"].as_str().unwrap().to_owned();
 
     let (status, granted) = action(
         &app,
         &token,
         "subscriptions.apply_template",
-        json!({ "subscription_id": 1, "template_id": package_id }),
+        json!({ "subscription_id": 1, "template_id": template_id }),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{granted}");
@@ -667,7 +667,7 @@ async fn subscription_page_templates_and_overrides(pool: sqlx::PgPool) {
     )
     .await;
 
-    let package = import_template_ok(
+    let template = import_template_ok(
         &app,
         &token,
         json!({
@@ -683,7 +683,7 @@ async fn subscription_page_templates_and_overrides(pool: sqlx::PgPool) {
         }),
     )
     .await;
-    let template_id = package["template_id"].as_str().unwrap().to_owned();
+    let template_id = template["template_id"].as_str().unwrap().to_owned();
 
     let (status, granted) = action(
         &app,

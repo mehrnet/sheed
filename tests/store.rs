@@ -56,7 +56,7 @@ fn token(
     created_at: u64,
     provider_id: u16,
     order_id: u32,
-    package: &Quota,
+    quota: &Quota,
     expiry_hr: u16,
 ) -> String {
     let payload = sheed::muv::VoucherPayload {
@@ -66,7 +66,7 @@ fn token(
         provider_id,
         product_id: 1,
         order_id,
-        order_opts: package.encode().unwrap(),
+        order_opts: quota.encode().unwrap(),
     };
     sheed::muv::issue(key, &payload).unwrap()
 }
@@ -1152,7 +1152,7 @@ async fn outbounds_packages_and_subscription_routes_roundtrip(pool: sqlx::PgPool
         .unwrap();
 
     let applied = store
-        .apply_provisioning_template(1, &template.template_id, "package-token", NOW)
+        .apply_provisioning_template(1, &template.template_id, "template-token", NOW)
         .await
         .unwrap();
     assert_eq!(applied.access_group_id, group.access_group_id);

@@ -2,12 +2,13 @@
 //!
 //! The panel is the source of truth: it creates the CA once per instance,
 //! issues the server certificate for each inbound, and issues one client
-//! certificate per subscription package. Every issuance is attributed to the
+//! certificate per subscription. Every issuance is attributed to the
 //! action that triggered it in the journal.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
+use crate::config_fs::write_private;
 use crate::transport::certs::{GeneratedCa, GeneratedCert};
 use anyhow::{Context, Result};
 use serde_json::Value;
@@ -120,18 +121,6 @@ impl OpenVpnCa {
             .issue_named(name, false)
             .with_context(|| format!("issuing the OpenVPN client certificate for {name}"))
     }
-}
-
-fn write_private(path: &PathBuf, bytes: &[u8]) -> Result<()> {
-    fs::write(path, bytes).with_context(|| format!("writing {}", path.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut permissions = fs::metadata(path)?.permissions();
-        permissions.set_mode(0o600);
-        fs::set_permissions(path, permissions)?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]

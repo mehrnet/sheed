@@ -5,7 +5,7 @@ use super::*;
 impl PgStore {
     /// Atomically redeem a voucher and persist the resulting subscription.
     ///
-    /// The uniqueness insert, package activation, and state save commit
+    /// The uniqueness insert, quota activation, and state save commit
     /// together. A crash cannot burn a voucher without activating its quota.
     pub async fn redeem(
         &self,

@@ -1,4 +1,4 @@
-//! Inbound, outbound, package, and profile API tests.
+//! Inbound, outbound, provisioning template, and profile API tests.
 
 mod common;
 use common::*;

@@ -6,8 +6,8 @@ use super::*;
 ///
 /// The complete path token is the bearer secret. Unknown, rotated, and cleared
 /// tokens all return the same 404 so the endpoint cannot enumerate subscriptions.
-/// Legacy `/sub/{package_id}/{token}` links resolve unchanged because those
-/// tokens contain a slash.
+/// Custom slash-containing path aliases resolve unchanged because the token
+/// is matched as the complete path suffix.
 #[derive(Debug, Deserialize)]
 pub(super) struct SubscriptionQuery {
     #[serde(default)]
@@ -23,11 +23,11 @@ pub(super) struct SubscriptionQuery {
     scheme: Option<String>,
 }
 
-/// Group a package's reachable inbounds/nodes by their exit outbound and then
+/// Group a subscription's reachable inbounds/nodes by their exit outbound and then
 /// by endpoint. This is the end-user view: one file per endpoint, labeled by
 /// the exit country/name. `inbound_ids`/`outbound_ids` scope the result to one
-/// package so two packages on the same subscription can expose different
-/// locations and protocols.
+/// subscription so different subscriptions can expose different locations
+/// and protocols.
 fn build_profiles(
     inbounds: &[Value],
     outbounds: &[Value],
@@ -64,9 +64,9 @@ fn build_profiles(
         let Some(route) = route else {
             continue;
         };
-        // A package with its own outbounds must only show locations it can
-        // actually exit through. Packages without outbounds inherit the
-        // subscription-wide route plan.
+        // A subscription with its own outbounds must only show locations it
+        // can actually exit through. Subscriptions without outbounds inherit
+        // the subscription-wide route plan.
         if !outbound_ids.is_empty() && !outbound_ids.iter().any(|id| id == &route.outbound_id) {
             continue;
         }
@@ -794,7 +794,7 @@ fn wants_html(headers: &HeaderMap) -> bool {
         })
 }
 
-/// Render one WireGuard/AmneziaWG profile for a package, inbound, and node.
+/// Render one WireGuard/AmneziaWG profile for a subscription, inbound, and node.
 ///
 /// Each public node gets its own config: WireGuard identifies peers by public
 /// key, and a node without an address is private (control/testing only) and is

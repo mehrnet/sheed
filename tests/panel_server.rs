@@ -192,8 +192,8 @@ async fn a_second_process_receives_the_notification(pool: sqlx::PgPool) {
             _ => None,
         })
         .unwrap();
-    // The 11 GiB top-up is queued behind the active 10 GiB package, so the
-    // snapshot still reports the active package's remaining allowance.
+    // The 11 GiB top-up is queued behind the active 10 GiB quota, so the
+    // snapshot still reports the active quota's remaining allowance.
     assert_eq!(snapshot.remaining_bytes, 10 * GB);
 }
 

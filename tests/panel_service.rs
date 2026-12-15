@@ -125,7 +125,7 @@ fn token(
     created_at: u64,
     provider_id: u16,
     order_id: u32,
-    package: &Quota,
+    quota: &Quota,
     expiry_hr: u16,
 ) -> String {
     let payload = sheed::muv::VoucherPayload {
@@ -135,7 +135,7 @@ fn token(
         provider_id,
         product_id: 1,
         order_id,
-        order_opts: package.encode().unwrap(),
+        order_opts: quota.encode().unwrap(),
     };
     sheed::muv::issue(key, &payload).unwrap()
 }
@@ -179,9 +179,9 @@ fn snapshot_for(out: &[(ConnectionId, Message)], conn: ConnectionId) -> Option<S
     })
 }
 
-async fn bootstrap(service: &mut MasterService, package: Quota) {
+async fn bootstrap(service: &mut MasterService, quota: Quota) {
     service.insert_empty_subscription(SUB, T0).await.unwrap();
-    service.activate(SUB, package, T0).await.unwrap();
+    service.activate(SUB, quota, T0).await.unwrap();
     service.assign(node_a(), SUB, T0).await.unwrap();
 }
 
@@ -1619,9 +1619,9 @@ async fn lease_tracks_the_active_schedule_window(pool: sqlx::PgPool) {
         .upsert_node(node_a(), "token-a", [5u8; 32], T0)
         .await
         .unwrap();
-    let package = nightly(10, 720);
-    let schedule = package.schedule.unwrap();
-    bootstrap(&mut service, package).await;
+    let quota = nightly(10, 720);
+    let schedule = quota.schedule.unwrap();
+    bootstrap(&mut service, quota).await;
 
     let mut open = T0;
     while !schedule.is_open(open) {

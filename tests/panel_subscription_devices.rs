@@ -80,7 +80,7 @@ async fn subscription_requests_record_devices_and_enforce_the_limit(pool: sqlx::
     .await;
     let outbound_id = outbound["outbound_id"].as_str().unwrap().to_owned();
 
-    let package = import_template_ok(
+    let template = import_template_ok(
         &app,
         &token,
         json!({
@@ -96,12 +96,12 @@ async fn subscription_requests_record_devices_and_enforce_the_limit(pool: sqlx::
         }),
     )
     .await;
-    let package_id = package["template_id"].as_str().unwrap().to_owned();
+    let template_id = template["template_id"].as_str().unwrap().to_owned();
     let (status, granted) = action(
         &app,
         &token,
         "subscriptions.apply_template",
-        json!({ "subscription_id": 1, "template_id": package_id }),
+        json!({ "subscription_id": 1, "template_id": template_id }),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{granted}");

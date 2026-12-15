@@ -3,6 +3,7 @@
 
 pub mod api;
 pub mod billing;
+mod config_fs;
 pub mod control;
 pub mod id;
 pub mod muv;

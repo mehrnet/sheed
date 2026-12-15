@@ -77,11 +77,11 @@ async fn subscription_url_serves_a_page_and_json(pool: sqlx::PgPool) {
     .await;
     let outbound_id = outbound["outbound_id"].as_str().unwrap().to_owned();
 
-    let package = import_template_ok(
+    let template = import_template_ok(
         &app,
         &token,
         json!({
-            "name": "Test package",
+            "name": "Test template",
             "description": "A test",
             "quota_gb": 10,
             "duration_h": 720,
@@ -93,13 +93,13 @@ async fn subscription_url_serves_a_page_and_json(pool: sqlx::PgPool) {
         }),
     )
     .await;
-    let package_id = package["template_id"].as_str().unwrap().to_owned();
+    let template_id = template["template_id"].as_str().unwrap().to_owned();
 
     let (status, granted) = action(
         &app,
         &token,
         "subscriptions.apply_template",
-        json!({ "subscription_id": 1, "template_id": package_id }),
+        json!({ "subscription_id": 1, "template_id": template_id }),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{granted}");
@@ -133,7 +133,7 @@ async fn subscription_url_serves_a_page_and_json(pool: sqlx::PgPool) {
     assert_eq!(view["subscription_id"], 1);
     assert!(view.get("quota").is_none());
     assert!(view.get("packages").is_none());
-    assert_eq!(view["access_group_name"], "Test package");
+    assert_eq!(view["access_group_name"], "Test template");
     assert_eq!(view["total_bytes"].as_u64(), Some(10 * 1_073_741_824));
     assert_eq!(view["remaining_bytes"].as_u64(), Some(10 * 1_073_741_824));
     assert_eq!(view["used_bytes"].as_u64(), Some(0));
