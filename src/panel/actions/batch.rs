@@ -8,7 +8,7 @@ use serde_json::{Map, Value, json};
 
 use super::{
     ActionError, ActionInput, ApiState, multi_sub_id, openvpn_credentials, store_error,
-    subscription_ids,
+    subscription_ids, subscription_url,
 };
 
 pub(super) fn specs() -> Vec<ActionSpec> {
@@ -246,11 +246,7 @@ pub(super) async fn apply_template(
                 "control_version": result.control_version,
                 "inbound_ids": result.inbound_ids,
                 "outbound_ids": result.outbound_ids,
-                "subscription_url": format!(
-                    "{}/sub/{}",
-                    state.public_url.trim_end_matches('/'),
-                    result.token
-                ),
+                "subscription_url": subscription_url(state, &result.token),
             })
         })
         .collect::<Vec<_>>();

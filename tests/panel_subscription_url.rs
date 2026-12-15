@@ -338,3 +338,58 @@ async fn subscription_url_serves_a_page_and_json(pool: sqlx::PgPool) {
         Some("text/html; charset=utf-8")
     );
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn opaque_subscription_tokens_allow_url_safe_aliases(pool: sqlx::PgPool) {
+    let app = router(state(pool.clone()));
+    let token = seed_owner(&pool).await;
+    let _ = create_empty_subscription(&app, &token, 1).await;
+    let alias = "legacy-plan/user?token=1%2Ftwo&x=3";
+    sqlx::query("UPDATE subscriptions SET subscription_token = $1 WHERE id = 1")
+        .bind(alias)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "subscriptions.get",
+        json!({ "subscription_id": 1 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let expected_path = sheed::subscription_token::path(alias);
+    assert!(
+        value["subscription_url"]
+            .as_str()
+            .unwrap()
+            .ends_with(&expected_path),
+        "{value}"
+    );
+
+    let response = app
+        .clone()
+        .oneshot(
+            request("GET", &format!("{expected_path}?format=json"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let view: serde_json::Value = serde_json::from_str(&body_text(response).await).unwrap();
+    assert_eq!(view["subscription_id"], 1);
+    assert_eq!(view["subscription_url"], expected_path);
+
+    let raw = app
+        .clone()
+        .oneshot(
+            request("GET", "/sub/legacy-plan/user?token=1")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(raw.status(), StatusCode::NOT_FOUND);
+}

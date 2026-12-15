@@ -710,6 +710,9 @@ async fn preview_redeem(
         .get_optional_string("subscription_token")?
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty());
+    if let Some(token) = subscription_token.as_deref() {
+        crate::subscription_token::validate(token).map_err(ActionError::bad_request)?;
+    }
     let existing_id = match &subscription_token {
         Some(subscription_token) => Some(
             state
