@@ -216,23 +216,19 @@ impl PgStore {
         .bind(&input.protocol)
         .bind(&input.settings)
         .bind(input.enabled)
-        .bind(i64::try_from(now).map_err(|_| StoreError::Corrupt("timestamp overflow"))?)
+        .bind(now_i64(now)?)
         .fetch_one(&mut *tx)
         .await?;
-        sqlx::query("DELETE FROM inbound_nodes WHERE inbound_id = $1")
-            .bind(&id)
-            .execute(&mut *tx)
-            .await?;
-        for node in &input.nodes {
-            sqlx::query(
-                "INSERT INTO inbound_nodes (inbound_id, node_id) VALUES ($1, $2)
-                 ON CONFLICT DO NOTHING",
-            )
-            .bind(&id)
-            .bind(node)
-            .execute(&mut *tx)
-            .await?;
-        }
+        replace_link_rows_tx(
+            &mut tx,
+            "DELETE FROM inbound_nodes WHERE inbound_id = $1",
+            "INSERT INTO inbound_nodes (inbound_id, node_id)
+             SELECT $1, unnest($2::text[])
+             ON CONFLICT DO NOTHING",
+            &id,
+            &input.nodes,
+        )
+        .await?;
         sqlx::query("DELETE FROM inbound_users WHERE inbound_id = $1")
             .bind(&id)
             .execute(&mut *tx)
@@ -250,13 +246,7 @@ impl PgStore {
             .execute(&mut *tx)
             .await?;
         }
-        let mut notify_nodes = input.nodes.clone();
-        notify_nodes.extend(old_nodes);
-        notify_nodes.sort();
-        notify_nodes.dedup();
-        for node in notify_nodes {
-            notify(&mut tx, NODE_SYNC_CHANNEL, &node).await?;
-        }
+        notify_node_changes_tx(&mut tx, &old_nodes, &input.nodes).await?;
         let generation = u64_from_i64(row.try_get("generation")?)?;
         let created_at = u64_from_i64(row.try_get("created_at")?)?;
         let updated_at = u64_from_i64(row.try_get("updated_at")?)?;
@@ -295,7 +285,7 @@ impl PgStore {
         )
         .bind(id)
         .bind(enabled)
-        .bind(i64::try_from(now).map_err(|_| StoreError::Corrupt("timestamp overflow"))?)
+        .bind(now_i64(now)?)
         .execute(&mut *tx)
         .await?;
         let nodes: Vec<String> =
@@ -303,9 +293,7 @@ impl PgStore {
                 .bind(id)
                 .fetch_all(&mut *tx)
                 .await?;
-        for node in &nodes {
-            notify(&mut tx, NODE_SYNC_CHANNEL, node).await?;
-        }
+        notify_nodes_tx(&mut tx, &nodes).await?;
         tx.commit().await?;
         self.list_inbounds()
             .await?
@@ -325,34 +313,24 @@ impl PgStore {
                 .bind(id)
                 .fetch_all(&mut *tx)
                 .await?;
-        sqlx::query("DELETE FROM inbound_nodes WHERE inbound_id = $1")
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
-        for node in nodes {
-            sqlx::query(
-                "INSERT INTO inbound_nodes (inbound_id, node_id) VALUES ($1, $2)
-                 ON CONFLICT DO NOTHING",
-            )
-            .bind(id)
-            .bind(node)
-            .execute(&mut *tx)
-            .await?;
-        }
+        replace_link_rows_tx(
+            &mut tx,
+            "DELETE FROM inbound_nodes WHERE inbound_id = $1",
+            "INSERT INTO inbound_nodes (inbound_id, node_id)
+             SELECT $1, unnest($2::text[])
+             ON CONFLICT DO NOTHING",
+            id,
+            nodes,
+        )
+        .await?;
         sqlx::query(
             "UPDATE inbounds SET generation = generation + 1, updated_at = $2 WHERE id = $1",
         )
         .bind(id)
-        .bind(i64::try_from(now).map_err(|_| StoreError::Corrupt("timestamp overflow"))?)
+        .bind(now_i64(now)?)
         .execute(&mut *tx)
         .await?;
-        let mut notify_nodes = nodes.to_vec();
-        notify_nodes.extend(old_nodes);
-        notify_nodes.sort();
-        notify_nodes.dedup();
-        for node in notify_nodes {
-            notify(&mut tx, NODE_SYNC_CHANNEL, &node).await?;
-        }
+        notify_node_changes_tx(&mut tx, &old_nodes, nodes).await?;
         tx.commit().await?;
         self.list_inbounds()
             .await?
@@ -371,9 +349,7 @@ impl PgStore {
             .bind(id)
             .execute(&mut *tx)
             .await?;
-        for node in nodes {
-            notify(&mut tx, NODE_SYNC_CHANNEL, &node).await?;
-        }
+        notify_nodes_tx(&mut tx, &nodes).await?;
         tx.commit().await?;
         Ok(())
     }

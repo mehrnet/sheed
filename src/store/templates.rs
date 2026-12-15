@@ -53,7 +53,7 @@ impl PgStore {
         if !group_exists {
             return Err(StoreError::Conflict("access group not found"));
         }
-        let now = i64::try_from(now).map_err(|_| StoreError::Corrupt("timestamp overflow"))?;
+        let now = now_i64(now)?;
         let row = sqlx::query(
             "INSERT INTO provisioning_templates
                 (template_id, access_group_id, name, description, enabled, quota_gb,

@@ -228,7 +228,7 @@ impl PgStore {
         .bind(id_i64(subscription_id)?)
         .bind(inbound_id.unwrap_or(""))
         .bind(outbound_id)
-        .bind(i64::try_from(now).map_err(|_| StoreError::Corrupt("timestamp overflow"))?)
+        .bind(now_i64(now)?)
         .execute(&mut *tx)
         .await?;
         notify_subscription_nodes(&mut tx, subscription_id).await?;
