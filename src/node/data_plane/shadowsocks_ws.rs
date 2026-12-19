@@ -16,6 +16,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::node::process::{ProcessSpec, ProcessSupervisor};
 
+use super::plan::ProtocolPlan;
 use super::{
     Projection, inbound_ws_transport, render_shadowsocks_listener, stats_address, write_atomic,
 };
@@ -36,9 +37,30 @@ pub(super) struct ShadowsocksWsGroup {
     pub last_users: BTreeMap<String, String>,
 }
 
-pub(super) fn refresh(projection: &mut Projection) -> Result<()> {
+pub(super) struct PlannedShadowsocksWsGroup {
+    key: String,
+    config_path: PathBuf,
+    users_path: PathBuf,
+    map_path: PathBuf,
+    api: String,
+    server: String,
+    public_port: u16,
+    upstream_port: u16,
+    config: String,
+    users: String,
+    map: String,
+    signature: String,
+    users_signature: String,
+    plugin_args: Vec<String>,
+    plugin_signature: String,
+    current_users: BTreeMap<String, String>,
+}
+
+pub(super) fn plan(
+    projection: &Projection,
+) -> Result<ProtocolPlan<Vec<PlannedShadowsocksWsGroup>>> {
     let Some(set) = projection.inbounds.as_ref() else {
-        return Ok(());
+        return Ok(ProtocolPlan::Keep);
     };
     let inbounds: Vec<InboundSpec> = set
         .inbounds
@@ -51,14 +73,11 @@ pub(super) fn refresh(projection: &mut Projection) -> Result<()> {
         .cloned()
         .collect();
     if inbounds.is_empty() {
-        stop(projection)?;
-        return Ok(());
+        return Ok(ProtocolPlan::Stop);
     }
 
     let raw_group_count = projection.shadowsocks_groups.len();
-    let mut next = BTreeMap::new();
-    let mut kicks = Vec::new();
-
+    let mut planned = Vec::new();
     for (ws_index, inbound) in inbounds.iter().enumerate() {
         let settings: serde_json::Value = serde_json::from_str(&inbound.settings)
             .with_context(|| format!("parsing Shadowsocks settings for {}", inbound.id))?;
@@ -75,7 +94,6 @@ pub(super) fn refresh(projection: &mut Projection) -> Result<()> {
         if groups.is_empty() {
             continue;
         }
-
         for (group_index, group) in groups.into_iter().enumerate() {
             let public_port = group.port;
             let upstream_port = ws.upstream_port(public_port);
@@ -90,7 +108,6 @@ pub(super) fn refresh(projection: &mut Projection) -> Result<()> {
             if users.is_empty() {
                 continue;
             }
-
             let key = format!(
                 "{}\u{0}{}\u{0}{}",
                 inbound.id, group.outbound_id, public_port
@@ -117,102 +134,152 @@ pub(super) fn refresh(projection: &mut Projection) -> Result<()> {
                 "127.0.0.1",
                 upstream_port,
             )?;
-            write_atomic(&users_path, rendered.users.as_bytes(), true)?;
-            write_atomic(&map_path, rendered.map.as_bytes(), true)?;
-            write_atomic(&config_path, rendered.config.as_bytes(), true)?;
-
             let plugin_args = plugin_args(&ws, public_port, upstream_port);
             let plugin_signature = plugin_args.join("\u{0}");
             let current_users: BTreeMap<String, String> =
                 serde_json::from_str(&rendered.users).unwrap_or_default();
-            let mut entry = projection
-                .shadowsocks_ws_groups
-                .remove(&key)
-                .unwrap_or_else(|| ShadowsocksWsGroup {
-                    config_path: config_path.clone(),
-                    users_path: users_path.clone(),
-                    map_path: map_path.clone(),
-                    api: api.clone(),
-                    server: inbound.id.clone(),
-                    public_port,
-                    upstream_port,
-                    process: None,
-                    transport_process: None,
-                    last_signature: None,
-                    last_users_signature: None,
-                    last_plugin_signature: None,
-                    last_users: BTreeMap::new(),
-                });
-            let previous_users = entry.last_users.clone();
-            let revoked: Vec<String> = previous_users
-                .iter()
-                .filter(|(username, psk)| current_users.get(*username) != Some(*psk))
-                .map(|(username, _)| username.clone())
-                .collect();
-
-            if projection.apply && entry.process.is_none() {
-                let mut spec = ProcessSpec::new(
-                    "shadowsocks-ws",
-                    projection.shadowsocks_binary.clone(),
-                    config_path.with_file_name(format!("shadowsocks-ws-{public_port}.log")),
-                );
-                spec.args = projection.shadowsocks_args.clone();
-                spec.args.push(config_path.display().to_string());
-                spec.workdir = config_path.parent().map(Path::to_path_buf);
-                entry.process = Some(ProcessSupervisor::new(spec));
-            }
-            if projection.apply && entry.transport_process.is_none() {
-                let mut spec = ProcessSpec::new(
-                    "v2ray-plugin",
-                    projection.v2ray_plugin_binary.clone(),
-                    config_path.with_file_name(format!("v2ray-plugin-{public_port}.log")),
-                );
-                spec.args = plugin_args.clone();
-                spec.workdir = config_path.parent().map(Path::to_path_buf);
-                entry.transport_process = Some(ProcessSupervisor::new(spec));
-            }
-
-            if let Some(process) = &mut entry.process {
-                if !process.is_running() {
-                    process.start()?;
-                } else if entry.last_signature.as_deref() != Some(rendered.signature.as_str()) {
-                    process.restart()?;
-                } else if entry.last_users_signature.as_deref()
-                    != Some(rendered.users_signature.as_str())
-                {
-                    process.signal("USR1")?;
-                    if !revoked.is_empty() {
-                        kicks.push(crate::node::shadowsocks_stats::KickRequest {
-                            api: api.clone(),
-                            secret: projection.shadowsocks_api_secret.clone(),
-                            server: inbound.id.clone(),
-                            users: revoked,
-                        });
-                    }
-                }
-            }
-            if let Some(process) = &mut entry.transport_process {
-                if !process.is_running() {
-                    process.start()?;
-                } else if entry.last_plugin_signature.as_deref() != Some(plugin_signature.as_str())
-                {
-                    process.restart()?;
-                }
-            }
-
-            entry.config_path = config_path;
-            entry.users_path = users_path;
-            entry.map_path = map_path;
-            entry.api = api;
-            entry.server = inbound.id.clone();
-            entry.public_port = public_port;
-            entry.upstream_port = upstream_port;
-            entry.last_signature = Some(rendered.signature);
-            entry.last_users_signature = Some(rendered.users_signature);
-            entry.last_plugin_signature = Some(plugin_signature);
-            entry.last_users = current_users;
-            next.insert(key, entry);
+            planned.push(PlannedShadowsocksWsGroup {
+                key,
+                config_path,
+                users_path,
+                map_path,
+                api,
+                server: inbound.id.clone(),
+                public_port,
+                upstream_port,
+                config: rendered.config,
+                users: rendered.users,
+                map: rendered.map,
+                signature: rendered.signature,
+                users_signature: rendered.users_signature,
+                plugin_args,
+                plugin_signature,
+                current_users,
+            });
         }
+    }
+    Ok(ProtocolPlan::Apply(planned))
+}
+
+pub(super) fn refresh(projection: &mut Projection) -> Result<()> {
+    let planned = match plan(projection)? {
+        ProtocolPlan::Keep => return Ok(()),
+        ProtocolPlan::Stop => {
+            stop(projection)?;
+            return Ok(());
+        }
+        ProtocolPlan::Apply(groups) => groups,
+    };
+
+    let mut next = BTreeMap::new();
+    let mut kicks = Vec::new();
+    for planned in planned {
+        let PlannedShadowsocksWsGroup {
+            key,
+            config_path,
+            users_path,
+            map_path,
+            api,
+            server,
+            public_port,
+            upstream_port,
+            config,
+            users,
+            map,
+            signature,
+            users_signature,
+            plugin_args,
+            plugin_signature,
+            current_users,
+        } = planned;
+        write_atomic(&users_path, users.as_bytes(), true)?;
+        write_atomic(&map_path, map.as_bytes(), true)?;
+        write_atomic(&config_path, config.as_bytes(), true)?;
+
+        let mut entry = projection
+            .shadowsocks_ws_groups
+            .remove(&key)
+            .unwrap_or_else(|| ShadowsocksWsGroup {
+                config_path: config_path.clone(),
+                users_path: users_path.clone(),
+                map_path: map_path.clone(),
+                api: api.clone(),
+                server: server.clone(),
+                public_port,
+                upstream_port,
+                process: None,
+                transport_process: None,
+                last_signature: None,
+                last_users_signature: None,
+                last_plugin_signature: None,
+                last_users: BTreeMap::new(),
+            });
+        let previous_users = entry.last_users.clone();
+        let revoked: Vec<String> = previous_users
+            .iter()
+            .filter(|(username, psk)| current_users.get(*username) != Some(*psk))
+            .map(|(username, _)| username.clone())
+            .collect();
+
+        if projection.apply && entry.process.is_none() {
+            let mut spec = ProcessSpec::new(
+                "shadowsocks-ws",
+                projection.shadowsocks_binary.clone(),
+                config_path.with_file_name(format!("shadowsocks-ws-{public_port}.log")),
+            );
+            spec.args = projection.shadowsocks_args.clone();
+            spec.args.push(config_path.display().to_string());
+            spec.workdir = config_path.parent().map(Path::to_path_buf);
+            entry.process = Some(ProcessSupervisor::new(spec));
+        }
+        if projection.apply && entry.transport_process.is_none() {
+            let mut spec = ProcessSpec::new(
+                "v2ray-plugin",
+                projection.v2ray_plugin_binary.clone(),
+                config_path.with_file_name(format!("v2ray-plugin-{public_port}.log")),
+            );
+            spec.args = plugin_args.clone();
+            spec.workdir = config_path.parent().map(Path::to_path_buf);
+            entry.transport_process = Some(ProcessSupervisor::new(spec));
+        }
+
+        if let Some(process) = &mut entry.process {
+            if !process.is_running() {
+                process.start()?;
+            } else if entry.last_signature.as_deref() != Some(signature.as_str()) {
+                process.restart()?;
+            } else if entry.last_users_signature.as_deref() != Some(users_signature.as_str()) {
+                process.signal("USR1")?;
+                if !revoked.is_empty() {
+                    kicks.push(crate::node::shadowsocks_stats::KickRequest {
+                        api: api.clone(),
+                        secret: projection.shadowsocks_api_secret.clone(),
+                        server: server.clone(),
+                        users: revoked,
+                    });
+                }
+            }
+        }
+        if let Some(process) = &mut entry.transport_process {
+            if !process.is_running() {
+                process.start()?;
+            } else if entry.last_plugin_signature.as_deref() != Some(plugin_signature.as_str()) {
+                process.restart()?;
+            }
+        }
+
+        entry.config_path = config_path;
+        entry.users_path = users_path;
+        entry.map_path = map_path;
+        entry.api = api;
+        entry.server = server;
+        entry.public_port = public_port;
+        entry.upstream_port = upstream_port;
+        entry.last_signature = Some(signature);
+        entry.last_users_signature = Some(users_signature);
+        entry.last_plugin_signature = Some(plugin_signature);
+        entry.last_users = current_users;
+        next.insert(key, entry);
     }
 
     for (_, mut entry) in std::mem::take(&mut projection.shadowsocks_ws_groups) {

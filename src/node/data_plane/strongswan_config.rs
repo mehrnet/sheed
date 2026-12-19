@@ -1,5 +1,6 @@
 //! Data-plane strongswan handling.
 
+use super::plan::ProtocolPlan;
 use super::*;
 
 pub(super) fn render_l2tp(
@@ -449,40 +450,105 @@ pub(super) fn strongswan_threads(inbound: &InboundSpec) -> u16 {
         .unwrap_or(4)
 }
 
+pub(super) struct PlannedL2tp {
+    inbound: InboundSpec,
+    config: String,
+    secrets: String,
+    swanctl: Option<String>,
+    users: BTreeMap<String, String>,
+    signature: String,
+}
+
+pub(super) fn plan_l2tp(projection: &Projection) -> Result<ProtocolPlan<PlannedL2tp>> {
+    let Some(set) = projection.inbounds.as_ref() else {
+        return Ok(ProtocolPlan::Keep);
+    };
+    let Some(inbound) = set
+        .inbounds
+        .iter()
+        .find(|inbound| inbound.protocol == "l2tp" || inbound.protocol == "l2tp-ipsec")
+    else {
+        return Ok(ProtocolPlan::Stop);
+    };
+    let inbound = inbound.clone();
+    let rendered = render_l2tp(
+        &inbound,
+        &projection.routes,
+        &projection.blocked,
+        &projection.l2tp_secrets_path,
+        &projection.l2tp_dictionary,
+        &projection.l2tp_cli,
+        &projection.l2tp_cli_password,
+    )?;
+    let swanctl = if inbound.protocol == "l2tp-ipsec" {
+        Some(render_l2tp_ipsec_swanctl(&inbound)?)
+    } else {
+        None
+    };
+    Ok(ProtocolPlan::Apply(PlannedL2tp {
+        inbound,
+        config: rendered.config,
+        secrets: rendered.secrets,
+        swanctl,
+        users: rendered.users,
+        signature: rendered.signature,
+    }))
+}
+
+pub(super) struct PlannedIkev2 {
+    inbound: InboundSpec,
+    swanctl: String,
+    users: BTreeMap<String, String>,
+}
+
+pub(super) fn plan_ikev2(projection: &Projection) -> Result<ProtocolPlan<PlannedIkev2>> {
+    let Some(set) = projection.inbounds.as_ref() else {
+        return Ok(ProtocolPlan::Keep);
+    };
+    let Some(inbound) = set
+        .inbounds
+        .iter()
+        .find(|inbound| inbound.protocol == "ikev2")
+    else {
+        return Ok(ProtocolPlan::Stop);
+    };
+    let inbound = inbound.clone();
+    let rendered = render_ikev2_swanctl(&inbound, &projection.routes, &projection.blocked)?;
+    Ok(ProtocolPlan::Apply(PlannedIkev2 {
+        inbound,
+        swanctl: rendered.config,
+        users: rendered.users,
+    }))
+}
+
 impl Projection {
     pub(super) fn refresh_l2tp(&mut self) -> Result<()> {
-        let Some(set) = self.inbounds.as_ref() else {
-            return Ok(());
-        };
-        let inbound = set
-            .inbounds
-            .iter()
-            .find(|inbound| inbound.protocol == "l2tp" || inbound.protocol == "l2tp-ipsec");
-        let Some(inbound) = inbound else {
-            if let Some(process) = &mut self.l2tp_process {
-                process.stop()?;
+        let planned = match plan_l2tp(self)? {
+            ProtocolPlan::Keep => return Ok(()),
+            ProtocolPlan::Stop => {
+                if let Some(process) = &mut self.l2tp_process {
+                    process.stop()?;
+                }
+                let _ = fs::remove_file(&self.l2tp_config_path);
+                let _ = fs::remove_file(&self.l2tp_secrets_path);
+                self.stop_strongswan()?;
+                self.last_l2tp_signature = None;
+                self.last_l2tp_users.clear();
+                return Ok(());
             }
-            let _ = fs::remove_file(&self.l2tp_config_path);
-            let _ = fs::remove_file(&self.l2tp_secrets_path);
-            self.stop_strongswan()?;
-            self.last_l2tp_signature = None;
-            self.last_l2tp_users.clear();
-            return Ok(());
+            ProtocolPlan::Apply(planned) => planned,
         };
-        let inbound = inbound.clone();
-        let rendered = render_l2tp(
-            &inbound,
-            &self.routes,
-            &self.blocked,
-            &self.l2tp_secrets_path,
-            &self.l2tp_dictionary,
-            &self.l2tp_cli,
-            &self.l2tp_cli_password,
-        )?;
-        write_atomic(&self.l2tp_config_path, rendered.config.as_bytes(), false)?;
-        write_atomic(&self.l2tp_secrets_path, rendered.secrets.as_bytes(), true)?;
-        if inbound.protocol == "l2tp-ipsec" {
-            let swanctl = render_l2tp_ipsec_swanctl(&inbound)?;
+        let PlannedL2tp {
+            inbound,
+            config,
+            secrets,
+            swanctl,
+            users,
+            signature,
+        } = planned;
+        write_atomic(&self.l2tp_config_path, config.as_bytes(), false)?;
+        write_atomic(&self.l2tp_secrets_path, secrets.as_bytes(), true)?;
+        if let Some(swanctl) = swanctl {
             write_atomic(&self.swanctl_config_path, swanctl.as_bytes(), true)?;
             self.apply_strongswan(&inbound, &swanctl)?;
         } else {
@@ -492,38 +558,38 @@ impl Projection {
         if let Some(process) = &mut self.l2tp_process {
             if !process.is_running() {
                 process.start()?;
-            } else if self.last_l2tp_signature.as_deref() == Some(rendered.signature.as_str()) {
+            } else if self.last_l2tp_signature.as_deref() == Some(signature.as_str()) {
                 process.signal("USR1")?;
                 crate::node::l2tp_cli::spawn_terminate(
                     self.l2tp_cmd_binary.clone(),
                     self.l2tp_cli.clone(),
                     self.l2tp_cli_password.clone(),
-                    changed_users(&previous_users, &rendered.users),
+                    changed_users(&previous_users, &users),
                 );
             } else {
                 process.restart()?;
             }
         }
-        self.last_l2tp_signature = Some(rendered.signature);
-        self.last_l2tp_users = rendered.users;
+        self.last_l2tp_signature = Some(signature);
+        self.last_l2tp_users = users;
         Ok(())
     }
+
     pub(super) fn refresh_ikev2(&mut self) -> Result<()> {
-        let Some(set) = self.inbounds.as_ref() else {
-            return Ok(());
+        let planned = match plan_ikev2(self)? {
+            ProtocolPlan::Keep => return Ok(()),
+            ProtocolPlan::Stop => {
+                self.stop_strongswan()?;
+                self.last_ikev2_users.clear();
+                return Ok(());
+            }
+            ProtocolPlan::Apply(planned) => planned,
         };
-        let inbound = set
-            .inbounds
-            .iter()
-            .find(|inbound| inbound.protocol == "ikev2");
-        let Some(inbound) = inbound else {
-            self.stop_strongswan()?;
-            self.last_ikev2_users.clear();
-            return Ok(());
-        };
-        let inbound = inbound.clone();
-        let rendered = render_ikev2_swanctl(&inbound, &self.routes, &self.blocked)?;
-        let swanctl = rendered.config;
+        let PlannedIkev2 {
+            inbound,
+            swanctl,
+            users,
+        } = planned;
         if fs::read_to_string(&self.swanctl_config_path)
             .ok()
             .as_deref()
@@ -538,7 +604,7 @@ impl Projection {
             .is_some_and(|process| process.is_running());
         self.apply_strongswan(&inbound, &swanctl)?;
         if was_running {
-            for username in changed_users(&previous_users, &rendered.users) {
+            for username in changed_users(&previous_users, &users) {
                 let name = ikev2_connection_name(&username);
                 if let Some(loader) = &mut self.swanctl_loader
                     && let Err(error) = loader.terminate_ike(&name)
@@ -547,9 +613,10 @@ impl Projection {
                 }
             }
         }
-        self.last_ikev2_users = rendered.users;
+        self.last_ikev2_users = users;
         Ok(())
     }
+
     pub(super) fn apply_strongswan(&mut self, inbound: &InboundSpec, swanctl: &str) -> Result<()> {
         let threads = strongswan_threads(inbound);
         let conf = strongswan::render_conf(threads);

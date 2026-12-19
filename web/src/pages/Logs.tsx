@@ -4,7 +4,7 @@ import type { JournalCounts, JournalEntry, Manifest } from "../types";
 import { ExtraActions } from "../components/ExtraActions";
 import { Icon } from "../components/Icon";
 import { LogModal } from "../components/LogModal";
-import { ErrorPanel, Loading } from "../components/ui";
+import { ResourceTable } from "../components/ActionPage";
 import { PageHeader } from "../components/PageHeader";
 import { logsHintDetails } from "../hints";
 import { navigate, path, readLogsRoute, logsPath, type LogsRoute } from "../router";
@@ -661,32 +661,17 @@ export function Logs(props: { manifest: Manifest; refresh: number; active: boole
         )}
       </Show>
 
-      <Show when={error()}>
-        <ErrorPanel message={error()!} retry={() => void load()} />
-      </Show>
-
-      <Show when={loading()}>
-        <Loading label={t("logs.loading")} rows={5} />
-      </Show>
-
-      <Show when={!loading() && !error()}>
-        <Show
-          when={entries().length > 0}
-          fallback={
-            <div class="empty-state">
-              <div class="empty-icon"><Icon name="receipt" size={28} /></div>
-              <h3>{t("logs.emptyTitle")}</h3>
-              <p>{t("logs.emptyBody")}</p>
-            </div>
-          }
-        >
-          <section class="table-card">
-            <p class="table-scroll-hint">
-              <Icon name="arrow-right" class="directional" size={13} />
-              {t("common.scrollTable")}
-            </p>
-            <div class="table-scroll">
-              <table>
+      <ResourceTable
+        loading={loading()}
+        error={error()}
+        retry={() => void load()}
+        loadingLabel={t("logs.loading")}
+        empty={entries().length === 0}
+        emptyIcon="receipt"
+        emptyTitle={t("logs.emptyTitle")}
+        emptyBody={t("logs.emptyBody")}
+      >
+        <table>
                 <thead>
                   <tr>
                     <th class="log-select-col">
@@ -780,21 +765,18 @@ export function Logs(props: { manifest: Manifest; refresh: number; active: boole
                       </tr>
                     )}
                   </For>
-                </tbody>
-              </table>
-            </div>
-          </section>
+        </tbody>
+      </table>
+      </ResourceTable>
 
-          <Show when={cursor()}>
-            <div class="log-load-more">
-              <button class="secondary" disabled={loadingMore()} onClick={() => void loadOlder()}>
-                <Show when={loadingMore()} fallback={<>{t("logs.loadOlder")}</>}>
-                  <span class="spinner" /> {t("logs.loading")}
-                </Show>
-              </button>
-            </div>
-          </Show>
-        </Show>
+      <Show when={!loading() && !error() && entries().length > 0 && cursor()}>
+        <div class="log-load-more">
+          <button class="secondary" disabled={loadingMore()} onClick={() => void loadOlder()}>
+            <Show when={loadingMore()} fallback={<>{t("logs.loadOlder")}</>}>
+              <span class="spinner" /> {t("logs.loading")}
+            </Show>
+          </button>
+        </div>
       </Show>
 
       <Show when={selected()}>

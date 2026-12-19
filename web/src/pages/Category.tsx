@@ -1,14 +1,16 @@
-import { createSignal, For, Show } from "solid-js";
+import { For, Show } from "solid-js";
 import { navigate } from "../router";
-import type { ActionSpec, Manifest } from "../types";
+import type { Manifest } from "../types";
 import { Icon, actionIcon } from "../components/Icon";
 import { Menu } from "../components/Menu";
-import { ActionModal } from "../components/ActionModal";
+import { ActionModalHost } from "../components/ActionPage";
+import { createActionState } from "../actionPage";
 import { PageHeader } from "../components/PageHeader";
 import { t, tOr } from "../i18n";
 
 export function Category(props: { category: string; manifest: Manifest }) {
-  const [selectedAction, setSelectedAction] = createSignal<ActionSpec | null>(null);
+  const actionsState = createActionState(() => props.manifest);
+  const { selectedAction, open, close } = actionsState;
   const nav = () => props.manifest.navigation.find((item) => item.id === props.category);
   const actions = () =>
     props.manifest.actions.filter(
@@ -34,7 +36,7 @@ export function Category(props: { category: string; manifest: Manifest }) {
           >
             <Show when={primary()}>
               {(action) => (
-                <button class="primary" onClick={() => setSelectedAction(action())}>
+                <button class="primary" onClick={() => open(action())}>
                   <Icon name={actionIcon(action().id)} size={16} />
                   {tOr(`actions.${action().id}.title`, action().title)}
                 </button>
@@ -44,7 +46,7 @@ export function Category(props: { category: string; manifest: Manifest }) {
               <Menu title={t("common.moreActions")}>
                 <For each={rest()}>
                   {(action) => (
-                    <button class="menu-item" onClick={() => setSelectedAction(action)}>
+                    <button class="menu-item" onClick={() => open(action)}>
                       <Icon name={actionIcon(action.id)} size={15} />
                       {tOr(`actions.${action.id}.title`, action.title)}
                     </button>
@@ -68,7 +70,7 @@ export function Category(props: { category: string; manifest: Manifest }) {
               <div class="quick-links">
                 <For each={actions()}>
                   {(action) => (
-                    <button class="quick-link" onClick={() => setSelectedAction(action)}>
+                    <button class="quick-link" onClick={() => open(action)}>
                       <span class="quick-icon"><Icon name={actionIcon(action.id)} size={18} /></span>
                       <span class="quick-copy">
                         <strong>{tOr(`actions.${action.id}.title`, action.title)}</strong>
@@ -82,15 +84,11 @@ export function Category(props: { category: string; manifest: Manifest }) {
             </div>
           </Show>
 
-          <Show when={selectedAction()}>
-            {(action) => (
-              <ActionModal
-                action={action()}
-                onClose={() => setSelectedAction(null)}
-                onExecuted={() => undefined}
-              />
-            )}
-          </Show>
+          <ActionModalHost
+            action={selectedAction()}
+            onClose={close}
+            onExecuted={() => undefined}
+          />
         </div>
       )}
     </Show>

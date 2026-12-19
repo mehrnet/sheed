@@ -18,6 +18,18 @@ use super::{
     ShadowsocksGroupRendered, validate_no_newlines,
 };
 
+/// Outcome of a pure protocol planner.
+///
+/// `Keep` leaves the last-good state in place (for example before the first
+/// inbound set arrives), `Stop` tears the protocol down, and `Apply` supplies
+/// the complete desired state for the thin applier.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ProtocolPlan<T> {
+    Keep,
+    Stop,
+    Apply(T),
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct DesiredStatePlan {
     pub state: DesiredState,

@@ -1,6 +1,7 @@
-import { createSignal, For, Show } from "solid-js";
-import type { ActionSpec, Manifest } from "../types";
-import { ActionModal } from "./ActionModal";
+import { For, Show } from "solid-js";
+import type { Manifest } from "../types";
+import { ActionModalHost } from "./ActionPage";
+import { createActionState } from "../actionPage";
 import { Icon, actionIcon } from "./Icon";
 import { Menu } from "./Menu";
 import { t, tOr } from "../i18n";
@@ -15,34 +16,31 @@ export function ExtraActions(props: {
   ids: string[];
   onExecuted?: () => void;
 }) {
+  const actionsState = createActionState(() => props.manifest);
+  const { selectedAction, open, close } = actionsState;
   const actions = () =>
     props.ids.flatMap((id) => {
-      const action = props.manifest.actions.find((candidate) => candidate.id === id);
+      const action = actionsState.action(id);
       return action ? [action] : [];
     });
-  const [selected, setSelected] = createSignal<ActionSpec | null>(null);
 
   return (
     <Show when={actions().length > 0}>
       <Menu title={t("common.moreActions")}>
         <For each={actions()}>
           {(action) => (
-            <button class="menu-item" onClick={() => setSelected(action)}>
+            <button class="menu-item" onClick={() => open(action)}>
               <Icon name={actionIcon(action.id)} size={15} />
               {tOr(`actions.${action.id}.title`, action.title)}
             </button>
           )}
         </For>
       </Menu>
-      <Show when={selected()}>
-        {(action) => (
-          <ActionModal
-            action={action()}
-            onClose={() => setSelected(null)}
-            onExecuted={() => props.onExecuted?.()}
-          />
-        )}
-      </Show>
+      <ActionModalHost
+        action={selectedAction()}
+        onClose={close}
+        onExecuted={() => props.onExecuted?.()}
+      />
     </Show>
   );
 }

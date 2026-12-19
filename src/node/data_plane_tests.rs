@@ -2216,5 +2216,116 @@ fn openvpn_user_removal_updates_auth_and_ccd_without_config_restart() {
     assert!(!dir.path().join("state/openvpn-ccd/bob").exists());
 }
 
+#[test]
+fn wireguard_planner_is_side_effect_free() {
+    let dir = tempdir().unwrap();
+    let mut projection = projection_with_id(dir.path(), crate::id::Id::from(7u128));
+    projection.inbounds = Some(inbound_set(4));
+    let plan = super::wireguard::plan_wireguard(&projection).unwrap();
+    assert!(matches!(
+        plan,
+        super::wireguard::WireGuardPlan::Listener(super::wireguard::PlannedWireGuard { .. })
+    ));
+    assert!(!dir.path().join("state/wireguard.conf").exists());
+    assert!(!dir.path().join("state/desired-state.json").exists());
+}
+
+#[test]
+fn strongswan_planner_is_side_effect_free() {
+    let dir = tempdir().unwrap();
+    let mut projection = l2tp_projection(dir.path(), crate::id::Id::from(7u128));
+    projection.inbounds = Some(InboundSet {
+        node_id: crate::id::Id::from(7u128),
+        epoch: 1,
+        generation: 1,
+        inbounds: vec![InboundSpec {
+            id: "01L2TPIPSEC000000000000000".into(),
+            name: "l2tp-ipsec".into(),
+            protocol: "l2tp-ipsec".into(),
+            enabled: true,
+            settings: json!({
+                "port": 1701,
+                "gateway": "10.10.0.1",
+                "pool": "10.10.0.2-254",
+                "ipsec": { "server_id": "vpn.example.com", "psk": "shared-secret" }
+            })
+            .to_string(),
+            users: vec![crate::control::InboundUser {
+                subscription_id: 1,
+                enabled: true,
+                credentials: json!({
+                    "username": "alice",
+                    "password": "secret",
+                    "ip": "10.10.0.2"
+                })
+                .to_string(),
+            }],
+        }],
+    });
+    let plan = super::strongswan_config::plan_l2tp(&projection).unwrap();
+    assert!(matches!(plan, super::plan::ProtocolPlan::Apply(_)));
+    assert!(!dir.path().join("state/l2tp.conf").exists());
+    assert!(!dir.path().join("state/swanctl.conf").exists());
+}
+
+#[test]
+fn trojan_planner_is_side_effect_free() {
+    let dir = tempdir().unwrap();
+    let mut projection = Projection::with_paths(
+        crate::id::Id::from(7u128),
+        vec![DataPlaneKind::Trojan],
+        test_paths(dir.path()),
+        test_commands(),
+        false,
+    )
+    .unwrap()
+    .unwrap();
+    projection.inbounds = Some(InboundSet {
+        node_id: crate::id::Id::from(7u128),
+        epoch: 1,
+        generation: 1,
+        inbounds: vec![InboundSpec {
+            id: "trojan-in".into(),
+            name: "Trojan".into(),
+            protocol: "trojan".into(),
+            enabled: true,
+            settings: json!({
+                "port": 8443,
+                "transport": "websocket",
+                "ws": {
+                    "host": "trojan.example.test",
+                    "path": "/cdn/trojan",
+                    "client_host": "edge.example.test",
+                    "client_port": 443,
+                    "tls": true
+                }
+            })
+            .to_string(),
+            users: vec![crate::control::InboundUser {
+                subscription_id: 1,
+                enabled: true,
+                credentials: json!({"username": "u1", "password": "pw"}).to_string(),
+            }],
+        }],
+    });
+    projection.groups = vec![crate::control::ListenerGroup {
+        inbound_id: "trojan-in".into(),
+        outbound_id: "direct".into(),
+        port: 28443,
+        address: String::new(),
+        fwmark: 10_028_443,
+    }];
+    projection.routes = vec![PolicyRoute {
+        subscription_id: 1,
+        fwmark: 1,
+        inbound_id: Some("trojan-in".into()),
+        outbound_id: "direct".into(),
+        blackhole: false,
+    }];
+    let plan = super::trojan::plan(&projection).unwrap();
+    assert!(matches!(plan, super::plan::ProtocolPlan::Apply(groups) if groups.len() == 1));
+    assert!(!dir.path().join("state/trojan-28443.json").exists());
+}
+
 #[path = "data_plane_tests_privileged.rs"]
 mod privileged;

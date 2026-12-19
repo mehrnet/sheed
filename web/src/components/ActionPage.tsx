@@ -9,6 +9,7 @@ export function ActionModalHost(props: {
   action: ActionSpec | null;
   initial?: Record<string, unknown>;
   hideFields?: string[];
+  undo?: { label?: string; run: () => Promise<void> | void };
   onClose: () => void;
   onExecuted: (action: ActionSpec) => void;
 }) {
@@ -19,6 +20,7 @@ export function ActionModalHost(props: {
           action={action()}
           initial={props.initial}
           hideFields={props.hideFields}
+          undo={props.undo}
           onClose={props.onClose}
           onExecuted={() => props.onExecuted(action())}
         />
