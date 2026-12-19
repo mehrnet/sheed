@@ -15,6 +15,7 @@ use sha2::{Digest, Sha224};
 
 use crate::node::process::{ProcessSpec, ProcessSupervisor};
 
+use super::plan::ProtocolPlan;
 use super::{Projection, inbound_ws_transport, stats_address, write_atomic};
 
 pub(super) struct TrojanGroup {
@@ -26,9 +27,20 @@ pub(super) struct TrojanGroup {
     pub last_signature: Option<String>,
 }
 
-pub(super) fn refresh(projection: &mut Projection) -> Result<()> {
+pub(super) struct PlannedTrojanGroup {
+    key: String,
+    config_path: PathBuf,
+    map_path: PathBuf,
+    api: String,
+    public_port: u16,
+    config: String,
+    map: String,
+    signature: String,
+}
+
+pub(super) fn plan(projection: &Projection) -> Result<ProtocolPlan<Vec<PlannedTrojanGroup>>> {
     let Some(set) = projection.inbounds.as_ref() else {
-        return Ok(());
+        return Ok(ProtocolPlan::Keep);
     };
     let inbounds: Vec<InboundSpec> = set
         .inbounds
@@ -37,11 +49,10 @@ pub(super) fn refresh(projection: &mut Projection) -> Result<()> {
         .cloned()
         .collect();
     if inbounds.is_empty() {
-        stop(projection)?;
-        return Ok(());
+        return Ok(ProtocolPlan::Stop);
     }
 
-    let mut next = BTreeMap::new();
+    let mut planned = Vec::new();
     let mut api_index = 0usize;
     for inbound in &inbounds {
         let settings: serde_json::Value = serde_json::from_str(&inbound.settings)
@@ -80,46 +91,81 @@ pub(super) fn refresh(projection: &mut Projection) -> Result<()> {
                 &api,
                 &projection.trojan_api_token,
             )?;
-            write_atomic(&config_path, rendered.config.as_bytes(), true)?;
-            write_atomic(&map_path, rendered.map.as_bytes(), true)?;
-
-            let key = format!("{}\u{0}{}", inbound.id, port);
-            let mut entry = projection
-                .trojan_groups
-                .remove(&key)
-                .unwrap_or_else(|| TrojanGroup {
-                    config_path: config_path.clone(),
-                    map_path: map_path.clone(),
-                    api: api.clone(),
-                    public_port: port,
-                    process: None,
-                    last_signature: None,
-                });
-            if projection.apply && entry.process.is_none() {
-                let mut spec = ProcessSpec::new(
-                    "trojan",
-                    projection.trojan_binary.clone(),
-                    config_path.with_file_name(format!("trojan-{port}.log")),
-                );
-                spec.args = projection.trojan_args.clone();
-                spec.args.push(config_path.display().to_string());
-                spec.workdir = config_path.parent().map(Path::to_path_buf);
-                entry.process = Some(ProcessSupervisor::new(spec));
-            }
-            if let Some(process) = &mut entry.process {
-                if !process.is_running() {
-                    process.start()?;
-                } else if entry.last_signature.as_deref() != Some(rendered.signature.as_str()) {
-                    process.restart()?;
-                }
-            }
-            entry.config_path = config_path;
-            entry.map_path = map_path;
-            entry.api = api;
-            entry.public_port = port;
-            entry.last_signature = Some(rendered.signature);
-            next.insert(key, entry);
+            planned.push(PlannedTrojanGroup {
+                key: format!("{}\u{0}{}", inbound.id, port),
+                config_path,
+                map_path,
+                api,
+                public_port: port,
+                config: rendered.config,
+                map: rendered.map,
+                signature: rendered.signature,
+            });
         }
+    }
+    Ok(ProtocolPlan::Apply(planned))
+}
+
+pub(super) fn refresh(projection: &mut Projection) -> Result<()> {
+    let planned = match plan(projection)? {
+        ProtocolPlan::Keep => return Ok(()),
+        ProtocolPlan::Stop => {
+            stop(projection)?;
+            return Ok(());
+        }
+        ProtocolPlan::Apply(groups) => groups,
+    };
+
+    let mut next = BTreeMap::new();
+    for planned in planned {
+        let PlannedTrojanGroup {
+            key,
+            config_path,
+            map_path,
+            api,
+            public_port,
+            config,
+            map,
+            signature,
+        } = planned;
+        write_atomic(&config_path, config.as_bytes(), true)?;
+        write_atomic(&map_path, map.as_bytes(), true)?;
+
+        let mut entry = projection
+            .trojan_groups
+            .remove(&key)
+            .unwrap_or_else(|| TrojanGroup {
+                config_path: config_path.clone(),
+                map_path: map_path.clone(),
+                api: api.clone(),
+                public_port,
+                process: None,
+                last_signature: None,
+            });
+        if projection.apply && entry.process.is_none() {
+            let mut spec = ProcessSpec::new(
+                "trojan",
+                projection.trojan_binary.clone(),
+                config_path.with_file_name(format!("trojan-{public_port}.log")),
+            );
+            spec.args = projection.trojan_args.clone();
+            spec.args.push(config_path.display().to_string());
+            spec.workdir = config_path.parent().map(Path::to_path_buf);
+            entry.process = Some(ProcessSupervisor::new(spec));
+        }
+        if let Some(process) = &mut entry.process {
+            if !process.is_running() {
+                process.start()?;
+            } else if entry.last_signature.as_deref() != Some(signature.as_str()) {
+                process.restart()?;
+            }
+        }
+        entry.config_path = config_path;
+        entry.map_path = map_path;
+        entry.api = api;
+        entry.public_port = public_port;
+        entry.last_signature = Some(signature);
+        next.insert(key, entry);
     }
 
     for (_, mut entry) in std::mem::take(&mut projection.trojan_groups) {

@@ -244,31 +244,115 @@ pub(super) fn remap_allowed_ips(allowed: &str, base: &str, group: &str) -> Strin
     )
 }
 
-impl Projection {
-    pub(super) fn refresh_wireguard(&mut self) -> Result<()> {
-        let Some(set) = self.inbounds.as_ref() else {
-            // Assignments can arrive before the first desired inbound set.
-            // Keep the last-good interface config until the panel tells us
-            // that the inbound set is empty.
-            return Ok(());
-        };
-        let inbound = set
-            .inbounds
-            .iter()
-            .find(|inbound| inbound.protocol == "wireguard")
-            .cloned();
-        let Some(inbound) = inbound else {
-            self.stop_wireguard()?;
-            return Ok(());
-        };
-        let has_groups = self
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PlannedWireGuard {
+    pub path: PathBuf,
+    pub config: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PlannedWireGuardGroup {
+    pub key: String,
+    pub path: PathBuf,
+    pub config: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum WireGuardPlan {
+    Keep,
+    Stop,
+    Listener(PlannedWireGuard),
+    Groups(Vec<PlannedWireGuardGroup>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum AmneziaPlan {
+    Keep,
+    Stop,
+    Config(PlannedWireGuard),
+}
+
+pub(super) fn plan_wireguard(projection: &Projection) -> Result<WireGuardPlan> {
+    let Some(set) = projection.inbounds.as_ref() else {
+        // Assignments can arrive before the first desired inbound set.
+        // Keep the last-good interface config until the panel tells us
+        // that the inbound set is empty.
+        return Ok(WireGuardPlan::Keep);
+    };
+    let Some(inbound) = set
+        .inbounds
+        .iter()
+        .find(|inbound| inbound.protocol == "wireguard")
+    else {
+        return Ok(WireGuardPlan::Stop);
+    };
+    if projection
+        .groups
+        .iter()
+        .any(|group| group.inbound_id == inbound.id)
+    {
+        let mut groups = Vec::new();
+        for group in projection
             .groups
             .iter()
-            .any(|group| group.inbound_id == inbound.id);
-        if has_groups {
-            return self.refresh_wireguard_groups(&inbound);
+            .filter(|group| group.inbound_id == inbound.id)
+        {
+            let users = projection.group_users(inbound, group);
+            if users.is_empty() {
+                continue;
+            }
+            let key = format!("{}\u{0}{}", group.inbound_id, group.outbound_id);
+            let path = projection
+                .wireguard_config_path
+                .with_file_name(format!("sheedwg{}.conf", group.port));
+            let config = render_wireguard_config_for(
+                &projection.node_id,
+                inbound,
+                false,
+                Some(group),
+                &users,
+            )?;
+            groups.push(PlannedWireGuardGroup { key, path, config });
         }
-        // Legacy single listener: the panel did not send egress groups.
+        return Ok(WireGuardPlan::Groups(groups));
+    }
+    let config = render_wireguard_config(&projection.node_id, inbound, false)?;
+    Ok(WireGuardPlan::Listener(PlannedWireGuard {
+        path: projection.wireguard_config_path.clone(),
+        config,
+    }))
+}
+
+pub(super) fn plan_amneziawg(projection: &Projection) -> Result<AmneziaPlan> {
+    let Some(set) = projection.inbounds.as_ref() else {
+        return Ok(AmneziaPlan::Keep);
+    };
+    let Some(inbound) = set
+        .inbounds
+        .iter()
+        .find(|inbound| inbound.protocol == "amneziawg")
+    else {
+        return Ok(AmneziaPlan::Stop);
+    };
+    let config = render_wireguard_config(&projection.node_id, inbound, true)?;
+    Ok(AmneziaPlan::Config(PlannedWireGuard {
+        path: projection.amneziawg_config_path.clone(),
+        config,
+    }))
+}
+
+impl Projection {
+    pub(super) fn refresh_wireguard(&mut self) -> Result<()> {
+        match plan_wireguard(self)? {
+            WireGuardPlan::Keep => Ok(()),
+            WireGuardPlan::Stop => self.stop_wireguard(),
+            WireGuardPlan::Listener(planned) => self.apply_wireguard_listener(planned),
+            WireGuardPlan::Groups(groups) => self.apply_wireguard_groups(groups),
+        }
+    }
+
+    fn apply_wireguard_listener(&mut self, planned: PlannedWireGuard) -> Result<()> {
+        let PlannedWireGuard { path, config } = planned;
         if self.wireguard_config_path.exists() {
             if let Some(applier) = &mut self.applier {
                 applier.down(&self.wireguard_config_path)?;
@@ -277,24 +361,19 @@ impl Projection {
                 .with_context(|| format!("removing {}", self.wireguard_config_path.display()))?;
         }
         self.last_wireguard_config = None;
-        let config = render_wireguard_config(&self.node_id, &inbound, false)?;
         if self.last_wireguard_config.as_deref() != Some(config.as_str()) {
             let previous = self.last_wireguard_config.clone();
-            write_atomic(&self.wireguard_config_path, config.as_bytes(), true)?;
+            write_atomic(&path, config.as_bytes(), true)?;
             if let Some(applier) = &mut self.applier {
                 applier
-                    .sync(&self.wireguard_config_path, previous.as_deref(), &config)
-                    .with_context(|| {
-                        format!(
-                            "applying WireGuard config {}",
-                            self.wireguard_config_path.display()
-                        )
-                    })?;
+                    .sync(&path, previous.as_deref(), &config)
+                    .with_context(|| format!("applying WireGuard config {}", path.display()))?;
             }
             self.last_wireguard_config = Some(config);
         }
         Ok(())
     }
+
     pub(super) fn stop_wireguard(&mut self) -> Result<()> {
         if self.wireguard_config_path.exists() {
             if let Some(applier) = &mut self.applier {
@@ -312,8 +391,8 @@ impl Projection {
         }
         Ok(())
     }
-    /// One WireGuard interface per `(inbound, outbound)` egress group.
-    pub(super) fn refresh_wireguard_groups(&mut self, inbound: &InboundSpec) -> Result<()> {
+
+    fn apply_wireguard_groups(&mut self, groups: Vec<PlannedWireGuardGroup>) -> Result<()> {
         // The legacy single-interface config is replaced by group interfaces.
         if self.wireguard_config_path.exists() {
             if let Some(applier) = &mut self.applier {
@@ -322,24 +401,8 @@ impl Projection {
             let _ = fs::remove_file(&self.wireguard_config_path);
             self.last_wireguard_config = None;
         }
-        let groups: Vec<_> = self
-            .groups
-            .iter()
-            .filter(|group| group.inbound_id == inbound.id)
-            .cloned()
-            .collect();
         let mut next = BTreeMap::new();
-        for group in groups {
-            let users = self.group_users(inbound, &group);
-            if users.is_empty() {
-                continue;
-            }
-            let key = format!("{}\u{0}{}", group.inbound_id, group.outbound_id);
-            let path = self
-                .wireguard_config_path
-                .with_file_name(format!("sheedwg{}.conf", group.port));
-            let config =
-                render_wireguard_config_for(&self.node_id, inbound, false, Some(&group), &users)?;
+        for PlannedWireGuardGroup { key, path, config } in groups {
             let mut entry = match self.wireguard_groups.remove(&key) {
                 Some(entry) if entry.path == path => entry,
                 Some(mut entry) => {
@@ -390,42 +453,38 @@ impl Projection {
         self.wireguard_groups = next;
         Ok(())
     }
+
     pub(super) fn refresh_amneziawg(&mut self) -> Result<()> {
-        let Some(set) = self.inbounds.as_ref() else {
-            return Ok(());
-        };
-        let inbound = set
-            .inbounds
-            .iter()
-            .find(|inbound| inbound.protocol == "amneziawg");
-        let Some(inbound) = inbound else {
-            if self.amneziawg_config_path.exists() {
-                if let Some(applier) = &mut self.amneziawg_applier {
-                    applier.down(&self.amneziawg_config_path)?;
-                }
-                fs::remove_file(&self.amneziawg_config_path).with_context(|| {
-                    format!("removing {}", self.amneziawg_config_path.display())
-                })?;
-            }
-            self.last_amneziawg_config = None;
-            return Ok(());
-        };
-        let config = render_wireguard_config(&self.node_id, inbound, true)?;
-        if self.last_amneziawg_config.as_deref() != Some(config.as_str()) {
-            let previous = self.last_amneziawg_config.clone();
-            write_atomic(&self.amneziawg_config_path, config.as_bytes(), true)?;
-            if let Some(applier) = &mut self.amneziawg_applier {
-                applier
-                    .sync(&self.amneziawg_config_path, previous.as_deref(), &config)
-                    .with_context(|| {
-                        format!(
-                            "applying AmneziaWG config {}",
-                            self.amneziawg_config_path.display()
-                        )
+        match plan_amneziawg(self)? {
+            AmneziaPlan::Keep => Ok(()),
+            AmneziaPlan::Stop => {
+                if self.amneziawg_config_path.exists() {
+                    if let Some(applier) = &mut self.amneziawg_applier {
+                        applier.down(&self.amneziawg_config_path)?;
+                    }
+                    fs::remove_file(&self.amneziawg_config_path).with_context(|| {
+                        format!("removing {}", self.amneziawg_config_path.display())
                     })?;
+                }
+                self.last_amneziawg_config = None;
+                Ok(())
             }
-            self.last_amneziawg_config = Some(config);
+            AmneziaPlan::Config(planned) => {
+                let PlannedWireGuard { path, config } = planned;
+                if self.last_amneziawg_config.as_deref() != Some(config.as_str()) {
+                    let previous = self.last_amneziawg_config.clone();
+                    write_atomic(&path, config.as_bytes(), true)?;
+                    if let Some(applier) = &mut self.amneziawg_applier {
+                        applier
+                            .sync(&path, previous.as_deref(), &config)
+                            .with_context(|| {
+                                format!("applying AmneziaWG config {}", path.display())
+                            })?;
+                    }
+                    self.last_amneziawg_config = Some(config);
+                }
+                Ok(())
+            }
         }
-        Ok(())
     }
 }

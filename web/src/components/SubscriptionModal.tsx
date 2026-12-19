@@ -15,12 +15,13 @@ import type {
   SubscriptionSummary,
 } from "../types";
 import { Icon, actionIcon } from "./Icon";
-import { ActionModal } from "./ActionModal";
 import { Menu } from "./Menu";
 import { InfoHint } from "./InfoHint";
 import { remainingHintDetails, devicesHintDetails, assignmentHintDetails } from "../hints";
 import { ErrorPanel, Loading, bytes } from "./ui";
+import { ActionModalHost } from "./ActionPage";
 import { JsonView } from "./JsonView";
+import { createActionState } from "../actionPage";
 import { dateTime, num, t, tOr } from "../i18n";
 import { showToast } from "../toast";
 import { copyText } from "../clipboard";
@@ -74,8 +75,8 @@ export function SubscriptionModal(props: {
   const [devices, setDevices] = createSignal<SubscriptionDevice[]>([]);
   const [catalog, setCatalog] = createSignal<ProvisioningTemplateSummary[]>([]);
   const [accessError, setAccessError] = createSignal<string | null>(null);
-  const [selectedAction, setSelectedAction] = createSignal<ActionSpec | null>(null);
-  const [actionInitial, setActionInitial] = createSignal<Record<string, unknown>>({});
+  const actionsState = createActionState(() => props.manifest);
+  const { selectedAction, initial: actionInitial, action, open, close } = actionsState;
   const [actionUndo, setActionUndo] = createSignal<
     { label?: string; run: () => Promise<void> | void } | undefined
   >();
@@ -85,7 +86,6 @@ export function SubscriptionModal(props: {
   const [userId, setUserId] = createSignal<number | null>(null);
   const channelId = () => selectedChannel();
 
-  const action = (id: string) => props.manifest.actions.find((candidate) => candidate.id === id);
   const advancedActions = () =>
     [
       "subscriptions.assign",
@@ -300,9 +300,8 @@ export function SubscriptionModal(props: {
     undo?: { label?: string; run: () => Promise<void> | void },
   ) {
     if (!current) return;
-    setActionInitial({ subscription_id: channelId(), ...extra });
     setActionUndo(undo);
-    setSelectedAction(current);
+    open(current, { subscription_id: channelId(), ...extra });
   }
 
   const modalId = newModalId("subscription");
@@ -796,22 +795,18 @@ export function SubscriptionModal(props: {
         </div>
       </div>
     </div>
-    <Show when={selectedAction()}>
-      {(current) => (
-        <ActionModal
-          action={current()}
-          initial={actionInitial()}
-          hideFields={["subscription_id"]}
-          undo={actionUndo()}
-          onClose={() => setSelectedAction(null)}
-          onExecuted={() => {
-            props.onExecuted();
-            void load(false);
-            void loadAccess();
-          }}
-        />
-      )}
-    </Show>
+    <ActionModalHost
+      action={selectedAction()}
+      initial={actionInitial()}
+      hideFields={["subscription_id"]}
+      undo={actionUndo()}
+      onClose={close}
+      onExecuted={() => {
+        props.onExecuted();
+        void load(false);
+        void loadAccess();
+      }}
+    />
     </>
   );
 }
