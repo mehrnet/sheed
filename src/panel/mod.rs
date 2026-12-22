@@ -58,9 +58,10 @@ use crate::control::{
 use crate::muv::MasterKey;
 use crate::replica::REPLICA_FEATURE;
 use crate::store::{
-    ASSIGNMENTS_CHANNEL, JournalAppend, ListenerGroupInput, NODE_SYNC_CHANNEL, NodeIngestInput,
-    PersistedSubscription, PgStore, RedeemResult, RedeemTarget, ReplicaUpdate, ReportApply,
-    ReportUpdate, RequestContext, SUBSCRIPTION_CHANNEL, StoreError, node_ingest_max_rows,
+    ASSIGNMENTS_CHANNEL, JournalAppend, ListenerGroupInput, NODE_SESSION_CHANNEL,
+    NODE_SYNC_CHANNEL, NodeIngestInput, PersistedSubscription, PgStore, RedeemResult, RedeemTarget,
+    ReplicaUpdate, ReportApply, ReportUpdate, RequestContext, SUBSCRIPTION_CHANNEL, StoreError,
+    node_ingest_max_rows,
 };
 
 const TICK_BATCH: usize = 1024;
@@ -96,6 +97,7 @@ pub enum ServiceEvent {
     },
     AssignmentsChanged(NodeId),
     NodeSync(NodeId),
+    NodeSessionInvalidated(NodeId),
 }
 
 impl ServiceEvent {
@@ -117,6 +119,7 @@ impl ServiceEvent {
             }
             ASSIGNMENTS_CHANNEL => payload.parse().ok().map(Self::AssignmentsChanged),
             NODE_SYNC_CHANNEL => payload.parse().ok().map(Self::NodeSync),
+            NODE_SESSION_CHANNEL => payload.parse().ok().map(Self::NodeSessionInvalidated),
             _ => None,
         }
     }
@@ -454,7 +457,44 @@ impl MasterService {
             }
             ServiceEvent::AssignmentsChanged(node_id) => self.on_assignments_changed(node_id).await,
             ServiceEvent::NodeSync(node_id) => self.on_node_sync(node_id).await,
+            ServiceEvent::NodeSessionInvalidated(node_id) => {
+                self.on_node_session_invalidated(node_id).await
+            }
         }
+    }
+
+    async fn on_node_session_invalidated(
+        &mut self,
+        node_id: NodeId,
+    ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
+        let Some(connection_id) = self.node_connections.remove(&node_id) else {
+            return Ok(Vec::new());
+        };
+        self.sessions.remove(&connection_id);
+        self.acks
+            .retain(|(connection, _), _| *connection != connection_id);
+        self.audit(
+            "security",
+            "warn",
+            "Node session invalidated",
+            Some(node_id.to_string()),
+            None,
+            None,
+            "success",
+            serde_json::json!({
+                "node_id": node_id.to_string(),
+                "connection_id": connection_id,
+            }),
+            self.last_now,
+        )
+        .await;
+        Ok(vec![(
+            connection_id,
+            Message::error(
+                ErrorCode::Unauthorized,
+                "node credentials changed or revoked",
+            ),
+        )])
     }
 
     pub async fn redeem(
@@ -599,6 +639,24 @@ impl MasterService {
             return Ok(vec![(
                 connection_id,
                 Message::error(ErrorCode::InvalidMessage, "software_version too long"),
+            )]);
+        }
+        if self.store.node_revoked(hello.node_id).await? == Some(true) {
+            self.audit(
+                "security",
+                "warn",
+                "Node handshake rejected",
+                Some(hello.node_id.to_string()),
+                Some("node-token"),
+                None,
+                "denied",
+                serde_json::json!({ "reason": "node revoked" }),
+                now,
+            )
+            .await;
+            return Ok(vec![(
+                connection_id,
+                Message::error(ErrorCode::Unauthorized, "node revoked"),
             )]);
         }
         if self.config.require_node_auth {

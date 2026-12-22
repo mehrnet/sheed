@@ -12,10 +12,10 @@ fn nid(n: u128) -> sheed::id::Id {
 use sheed::billing::{BillingError, GB, Quota, Subscription};
 use sheed::store::{
     AccessGroupInput, InboundInput, InboundUserInput, JournalAppend, ListenerGroupInput,
-    MetricRollupRow, NODE_SYNC_CHANNEL, NodeIngestInput, NotificationCursor, NotificationFilter,
-    NotificationInput, OutboundInput, PgStore, ProvisioningTemplateInput, RedeemOutcome,
-    RedeemTarget, ReportApply, ReportUpdate, RequestContext, SUBSCRIPTION_CHANNEL, StoreError,
-    with_request_context,
+    MetricRollupRow, NODE_SESSION_CHANNEL, NODE_SYNC_CHANNEL, NodeIngestInput, NotificationCursor,
+    NotificationFilter, NotificationInput, OutboundInput, PgStore, ProvisioningTemplateInput,
+    RedeemOutcome, RedeemTarget, ReportApply, ReportUpdate, RequestContext, SUBSCRIPTION_CHANNEL,
+    StoreError, with_request_context,
 };
 
 const NOW: u64 = sheed::muv::FIXED_EPOCH + 1_000_000;
@@ -485,6 +485,14 @@ async fn changes_emit_cross_process_notifications(pool: sqlx::PgPool) {
         .expect("node sync notification timed out")
         .unwrap();
     assert_eq!(notification.channel(), NODE_SYNC_CHANNEL);
+    assert_eq!(notification.payload(), nid(5).to_string());
+
+    store.set_node_revoked(nid(5), true).await.unwrap();
+    let notification = tokio::time::timeout(Duration::from_secs(2), listener.recv())
+        .await
+        .expect("node session invalidation timed out")
+        .unwrap();
+    assert_eq!(notification.channel(), NODE_SESSION_CHANNEL);
     assert_eq!(notification.payload(), nid(5).to_string());
 }
 

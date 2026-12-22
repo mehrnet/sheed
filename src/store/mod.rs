@@ -72,6 +72,7 @@ pub use totp::TotpState;
 pub const SUBSCRIPTION_CHANNEL: &str = "sheed_subscription";
 pub const ASSIGNMENTS_CHANNEL: &str = "sheed_assignments";
 pub const NODE_SYNC_CHANNEL: &str = "sheed_node_sync";
+pub const NODE_SESSION_CHANNEL: &str = "sheed_node_session";
 
 /// Scoped request attribution for store mutations.
 ///
@@ -708,7 +709,12 @@ impl PgStore {
     pub async fn listener(&self) -> Result<PgListener, StoreError> {
         let mut listener = PgListener::connect_with(&self.pool).await?;
         listener
-            .listen_all([SUBSCRIPTION_CHANNEL, ASSIGNMENTS_CHANNEL, NODE_SYNC_CHANNEL])
+            .listen_all([
+                SUBSCRIPTION_CHANNEL,
+                ASSIGNMENTS_CHANNEL,
+                NODE_SYNC_CHANNEL,
+                NODE_SESSION_CHANNEL,
+            ])
             .await?;
         Ok(listener)
     }
