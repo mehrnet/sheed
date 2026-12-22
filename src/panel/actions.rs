@@ -706,6 +706,16 @@ async fn preview_redeem(
                 verified.provider_id, verified.product_id
             ))
         })?;
+    match state
+        .store
+        .access_group_enabled(&product.access_group_id)
+        .await
+        .map_err(store_error)?
+    {
+        None => return Err(ActionError::not_found("access group not found")),
+        Some(false) => return Err(ActionError::bad_request("access group is disabled")),
+        Some(true) => {}
+    }
     let subscription_token = input
         .get_optional_string("subscription_token")?
         .map(|value| value.trim().to_owned())

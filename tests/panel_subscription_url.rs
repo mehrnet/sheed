@@ -94,6 +94,7 @@ async fn subscription_url_serves_a_page_and_json(pool: sqlx::PgPool) {
     )
     .await;
     let template_id = template["template_id"].as_str().unwrap().to_owned();
+    let access_group_id = template["access_group_id"].as_str().unwrap().to_owned();
 
     let (status, granted) = action(
         &app,
@@ -165,6 +166,171 @@ async fn subscription_url_serves_a_page_and_json(pool: sqlx::PgPool) {
             .unwrap()
             .contains("format=wireguard")
     );
+
+    let fetch_json = || {
+        let app = app.clone();
+        let base = base.clone();
+        async move {
+            let response = app
+                .oneshot(
+                    request("GET", &format!("{base}?format=json"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let value: serde_json::Value =
+                serde_json::from_str(&body_text(response).await).unwrap();
+            value
+        }
+    };
+    let fetch_wireguard_status = || {
+        let app = app.clone();
+        let base = base.clone();
+        async move {
+            app.oneshot(
+                request("GET", &format!("{base}?format=wireguard"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+            .status()
+        }
+    };
+    let set_group_enabled = |enabled: bool| {
+        let app = app.clone();
+        let token = token.clone();
+        let access_group_id = access_group_id.clone();
+        let inbound_id = inbound_id.clone();
+        let outbound_id = outbound_id.clone();
+        async move {
+            action(
+                &app,
+                &token,
+                "access_groups.import",
+                json!({
+                    "access_group_id": access_group_id,
+                    "name": "Test template",
+                    "description": "A test",
+                    "inbound_ids": [inbound_id],
+                    "outbound_ids": [outbound_id],
+                    "enabled": enabled
+                }),
+            )
+            .await
+        }
+    };
+
+    let (status, _) = set_group_enabled(false).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        fetch_json().await["profiles"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(fetch_wireguard_status().await, StatusCode::NOT_FOUND);
+    let (status, _) = set_group_enabled(true).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(fetch_json().await["profiles"].as_array().unwrap().len(), 1);
+
+    let (status, _) = action(
+        &app,
+        &token,
+        "outbounds.set_enabled",
+        json!({ "outbound_id": outbound_id, "enabled": false }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        fetch_json().await["profiles"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(fetch_wireguard_status().await, StatusCode::NOT_FOUND);
+    let (status, _) = action(
+        &app,
+        &token,
+        "outbounds.set_enabled",
+        json!({ "outbound_id": outbound_id, "enabled": true }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(fetch_json().await["profiles"].as_array().unwrap().len(), 1);
+
+    let (status, _) = action(
+        &app,
+        &token,
+        "nodes.revoke",
+        json!({ "node_id": NODE_ID, "revoked": true }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        fetch_json().await["profiles"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(fetch_wireguard_status().await, StatusCode::NOT_FOUND);
+    let (status, _) = action(
+        &app,
+        &token,
+        "nodes.revoke",
+        json!({ "node_id": NODE_ID, "revoked": false }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(fetch_json().await["profiles"].as_array().unwrap().len(), 1);
+
+    let set_user_enabled = |enabled: bool| {
+        let app = app.clone();
+        let token = token.clone();
+        let inbound_id = inbound_id.clone();
+        async move {
+            import_inbound(
+                &app,
+                &token,
+                json!({
+                    "inbound_id": inbound_id,
+                    "name": "wg",
+                    "protocol": "wireguard",
+                    "settings": {
+                        "interface": {
+                            "private_key": "c3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3M=",
+                            "address": "10.66.0.1/24",
+                            "listen_port": 51820
+                        }
+                    },
+                    "node_ids": [NODE_ID],
+                    "users": [{
+                        "subscription_id": 1,
+                        "credentials": {
+                            "public_key": "client-public",
+                            "private_key": "Y2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2M=",
+                            "allowed_ips": "10.66.0.2/32"
+                        },
+                        "enabled": enabled
+                    }],
+                    "enabled": true
+                }),
+            )
+            .await
+        }
+    };
+    let _ = set_user_enabled(false).await;
+    assert!(
+        fetch_json().await["profiles"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(fetch_wireguard_status().await, StatusCode::NOT_FOUND);
+    let _ = set_user_enabled(true).await;
+    assert_eq!(fetch_json().await["profiles"].as_array().unwrap().len(), 1);
 
     // A direct activate_quota top-up stacks on the subscription quota list and
     // unblocks the exhausted subscription.

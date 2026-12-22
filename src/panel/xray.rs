@@ -83,6 +83,9 @@ pub async fn xray_required(
         if !custom && !shadowsocks_ws {
             continue;
         }
+        if crate::panel::subscription_links::route_outbound(access, &inbound.id).is_none() {
+            continue;
+        }
         let has_user = inbound
             .users
             .iter()
@@ -93,7 +96,8 @@ pub async fn xray_required(
         let has_node = inbound.nodes.iter().any(|node_id| {
             node_filter.is_none_or(|filter| filter == node_id)
                 && nodes.iter().any(|node| {
-                    node.id.to_string() == *node_id
+                    !node.revoked
+                        && node.id.to_string() == *node_id
                         && node
                             .address
                             .as_deref()
@@ -144,7 +148,10 @@ pub async fn subscription_xray_configs(
             if node_filter.is_some_and(|filter| filter != node_id.as_str()) {
                 continue;
             }
-            let Some(node) = nodes.iter().find(|node| node.id.to_string() == *node_id) else {
+            let Some(node) = nodes
+                .iter()
+                .find(|node| !node.revoked && node.id.to_string() == *node_id)
+            else {
                 continue;
             };
             let Some(node_address) = node
@@ -161,9 +168,12 @@ pub async fn subscription_xray_configs(
             else {
                 continue;
             };
-            let route = crate::panel::subscription_links::route_outbound(access, &inbound.id);
+            let Some(route) = crate::panel::subscription_links::route_outbound(access, &inbound.id)
+            else {
+                continue;
+            };
             let flags = crate::panel::subscription_names::country_flags(
-                crate::panel::subscription_names::outbound_country(&outbounds, route),
+                crate::panel::subscription_names::outbound_country(&outbounds, Some(route)),
                 node.country.as_deref(),
             );
             let remark = crate::panel::subscription_names::base_name(
@@ -176,9 +186,9 @@ pub async fn subscription_xray_configs(
                 .listener_groups_for_node(node.id)
                 .await
                 .map_err(|error| format!("reading listener groups: {error}"))?;
-            let group = groups.iter().find(|group| {
-                group.inbound_id == inbound.id && Some(group.outbound_id.as_str()) == route
-            });
+            let group = groups
+                .iter()
+                .find(|group| group.inbound_id == inbound.id && group.outbound_id == route);
             let group_port = group.map(|group| group.port);
             let group_address = group.and_then(|group| {
                 (!group.address.trim().is_empty()).then_some(group.address.as_str())

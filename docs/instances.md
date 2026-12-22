@@ -397,7 +397,8 @@ presets:
 | VIP | WireGuard inbound + premium tunnel outbounds | 200 GiB |
 A subscription owns one Access Group. Top-ups stack quotas on the same
 subscription. Routes may only use outbounds allowed by that Access Group, and
-node policy only projects inbound users allowed by it. When
+node policy only projects inbound users allowed by it. Disabled Access Groups
+and disabled outbounds do not grant runtime access. When
 the subscription has no remaining quota, its routes are blackholed without
 affecting other subscriptions. Old `/sub/{package_id}/{token}` URLs remain
 usable as data-only aliases when stored in `subscriptions.subscription_token`.

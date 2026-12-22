@@ -33,14 +33,15 @@ impl PgStore {
         if !exists {
             return Err(StoreError::UnknownSubscription(subscription_id));
         }
-        let group_exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM access_groups WHERE access_group_id = $1)",
-        )
-        .bind(access_group_id)
-        .fetch_one(&mut *tx)
-        .await?;
-        if !group_exists {
-            return Err(StoreError::Conflict("access group not found"));
+        let group_enabled: Option<bool> =
+            sqlx::query_scalar("SELECT enabled FROM access_groups WHERE access_group_id = $1")
+                .bind(access_group_id)
+                .fetch_optional(&mut *tx)
+                .await?;
+        match group_enabled {
+            None => return Err(StoreError::Conflict("access group not found")),
+            Some(false) => return Err(StoreError::Conflict("access group is disabled")),
+            Some(true) => {}
         }
         sqlx::query(
             "UPDATE subscriptions
@@ -72,8 +73,11 @@ impl PgStore {
     ) -> Result<AppliedTemplate, StoreError> {
         let mut tx = self.pool.begin().await?;
         let template = sqlx::query(
-            "SELECT access_group_id, quota_gb, duration_h, device_limit, burnable, enabled
-             FROM provisioning_templates WHERE template_id = $1",
+            "SELECT pt.access_group_id, pt.quota_gb, pt.duration_h, pt.device_limit,
+                    pt.burnable, pt.enabled, ag.enabled AS access_group_enabled
+             FROM provisioning_templates pt
+             JOIN access_groups ag ON ag.access_group_id = pt.access_group_id
+             WHERE pt.template_id = $1",
         )
         .bind(template_id)
         .fetch_optional(&mut *tx)
@@ -82,6 +86,10 @@ impl PgStore {
         let enabled: bool = template.try_get("enabled")?;
         if !enabled {
             return Err(StoreError::Conflict("provisioning template is disabled"));
+        }
+        let access_group_enabled: bool = template.try_get("access_group_enabled")?;
+        if !access_group_enabled {
+            return Err(StoreError::Conflict("access group is disabled"));
         }
         let access_group_id: String = template.try_get("access_group_id")?;
         let quota_gb = u64_from_i64(template.try_get("quota_gb")?)?;
@@ -152,8 +160,11 @@ impl PgStore {
         .fetch_all(&mut *tx)
         .await?;
         let outbound_ids: Vec<String> = sqlx::query_scalar(
-            "SELECT outbound_id FROM access_group_outbounds
-             WHERE access_group_id = $1 ORDER BY outbound_id",
+            "SELECT ago.outbound_id
+             FROM access_group_outbounds ago
+             JOIN outbounds o ON o.id = ago.outbound_id AND o.enabled
+             WHERE ago.access_group_id = $1
+             ORDER BY ago.outbound_id",
         )
         .bind(&access_group_id)
         .fetch_all(&mut *tx)
@@ -321,6 +332,8 @@ impl PgStore {
         let rows = sqlx::query(
             "SELECT s.id AS subscription_id, agi.inbound_id
              FROM subscriptions s
+             JOIN access_groups ag
+               ON ag.access_group_id = s.access_group_id AND ag.enabled
              JOIN access_group_inbounds agi
                ON agi.access_group_id = s.access_group_id
              ORDER BY s.id, agi.inbound_id",
@@ -344,7 +357,8 @@ impl PgStore {
         subscription_id: u64,
     ) -> Result<SubscriptionAccess, StoreError> {
         let row = sqlx::query(
-            "SELECT s.fwmark, s.access_group_id, ag.name AS access_group_name
+            "SELECT s.fwmark, s.access_group_id, ag.name AS access_group_name,
+                    ag.enabled AS access_group_enabled
              FROM subscriptions s
              LEFT JOIN access_groups ag ON ag.access_group_id = s.access_group_id
              WHERE s.id = $1",
@@ -356,8 +370,10 @@ impl PgStore {
         let fwmark = u64_from_i64(row.try_get("fwmark")?)?;
         let access_group_id: Option<String> = row.try_get("access_group_id")?;
         let access_group_name: Option<String> = row.try_get("access_group_name")?;
-        let (inbound_ids, outbound_ids) = match &access_group_id {
-            Some(group_id) => (
+        let access_group_enabled: Option<bool> = row.try_get("access_group_enabled")?;
+        let access_enabled = access_group_enabled.unwrap_or(false);
+        let (inbound_ids, outbound_ids) = match (&access_group_id, access_enabled) {
+            (Some(group_id), true) => (
                 sqlx::query_scalar(
                     "SELECT inbound_id FROM access_group_inbounds
                      WHERE access_group_id = $1 ORDER BY inbound_id",
@@ -366,22 +382,29 @@ impl PgStore {
                 .fetch_all(&self.pool)
                 .await?,
                 sqlx::query_scalar(
-                    "SELECT outbound_id FROM access_group_outbounds
-                     WHERE access_group_id = $1 ORDER BY outbound_id",
+                    "SELECT ago.outbound_id
+                     FROM access_group_outbounds ago
+                     JOIN outbounds o ON o.id = ago.outbound_id AND o.enabled
+                     WHERE ago.access_group_id = $1
+                     ORDER BY ago.outbound_id",
                 )
                 .bind(group_id)
                 .fetch_all(&self.pool)
                 .await?,
             ),
-            None => (Vec::new(), Vec::new()),
+            _ => (Vec::new(), Vec::new()),
         };
-        let route_rows = sqlx::query(
-            "SELECT inbound_id, outbound_id, fwmark FROM subscription_routes
-             WHERE subscription_id = $1 ORDER BY inbound_id",
-        )
-        .bind(id_i64(subscription_id)?)
-        .fetch_all(&self.pool)
-        .await?;
+        let route_rows = if access_group_id.is_some() && !access_enabled {
+            Vec::new()
+        } else {
+            sqlx::query(
+                "SELECT inbound_id, outbound_id, fwmark FROM subscription_routes
+                 WHERE subscription_id = $1 ORDER BY inbound_id",
+            )
+            .bind(id_i64(subscription_id)?)
+            .fetch_all(&self.pool)
+            .await?
+        };
         let routes = route_rows
             .iter()
             .map(|row| {

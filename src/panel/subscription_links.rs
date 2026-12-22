@@ -82,7 +82,7 @@ pub(crate) async fn openvpn_profile(
             }
             nodes
                 .iter()
-                .find(|node| node.id.to_string() == *node_id)
+                .find(|node| !node.revoked && node.id.to_string() == *node_id)
                 .and_then(|node| {
                     node.address
                         .clone()
@@ -92,7 +92,9 @@ pub(crate) async fn openvpn_profile(
         }) else {
             continue;
         };
-        let outbound = route_outbound(access, &inbound.id);
+        let Some(outbound) = route_outbound(access, &inbound.id) else {
+            continue;
+        };
         let groups = state
             .store
             .listener_groups_for_node(node_id)
@@ -100,9 +102,7 @@ pub(crate) async fn openvpn_profile(
             .map_err(|error| ApiFailure::internal(format!("reading listener groups: {error}")))?;
         let port = groups
             .iter()
-            .find(|group| {
-                group.inbound_id == inbound.id && Some(group.outbound_id.as_str()) == outbound
-            })
+            .find(|group| group.inbound_id == inbound.id && group.outbound_id == outbound)
             .map(|group| u64::from(group.port))
             .unwrap_or(port);
         let proto = settings
@@ -214,7 +214,10 @@ pub(crate) async fn subscription_links(
             if node_filter.is_some_and(|filter| filter != node_id.as_str()) {
                 continue;
             }
-            let Some(node) = nodes.iter().find(|node| node.id.to_string() == *node_id) else {
+            let Some(node) = nodes
+                .iter()
+                .find(|node| !node.revoked && node.id.to_string() == *node_id)
+            else {
                 continue;
             };
             let Some(address) = node
@@ -224,9 +227,11 @@ pub(crate) async fn subscription_links(
             else {
                 continue;
             };
-            let outbound = route_outbound(access, &inbound.id);
+            let Some(outbound) = route_outbound(access, &inbound.id) else {
+                continue;
+            };
             let flags = crate::panel::subscription_names::country_flags(
-                crate::panel::subscription_names::outbound_country(&outbounds, outbound),
+                crate::panel::subscription_names::outbound_country(&outbounds, Some(outbound)),
                 node.country.as_deref(),
             );
             let remark = crate::panel::subscription_names::base_name(
@@ -243,9 +248,7 @@ pub(crate) async fn subscription_links(
                 })?;
             let endpoint = groups
                 .iter()
-                .find(|group| {
-                    group.inbound_id == inbound.id && Some(group.outbound_id.as_str()) == outbound
-                })
+                .find(|group| group.inbound_id == inbound.id && group.outbound_id == outbound)
                 .map(|group| crate::panel::links::GroupEndpoint {
                     port: group.port,
                     address: (!group.address.trim().is_empty()).then_some(group.address.as_str()),
@@ -353,6 +356,12 @@ pub(crate) fn route_outbound<'a>(
                 .routes
                 .iter()
                 .find(|route| route.inbound_id.is_none())
+        })
+        .filter(|route| {
+            access
+                .outbound_ids
+                .iter()
+                .any(|id| id == &route.outbound_id)
         })
         .map(|route| route.outbound_id.as_str())
 }

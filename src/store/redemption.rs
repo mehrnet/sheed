@@ -24,9 +24,11 @@ impl PgStore {
         }
 
         verified.verify_time(now)?;
-        let access_group_id: String = sqlx::query_scalar(
-            "SELECT access_group_id FROM voucher_products
-             WHERE provider_id = $1 AND product_id = $2",
+        let product = sqlx::query(
+            "SELECT vp.access_group_id, COALESCE(ag.enabled, FALSE) AS access_group_enabled
+             FROM voucher_products vp
+             LEFT JOIN access_groups ag ON ag.access_group_id = vp.access_group_id
+             WHERE vp.provider_id = $1 AND vp.product_id = $2",
         )
         .bind(i32::from(verified.provider_id))
         .bind(i32::from(verified.product_id))
@@ -36,6 +38,11 @@ impl PgStore {
             provider_id: verified.provider_id,
             product_id: verified.product_id,
         })?;
+        let access_group_id: String = product.try_get("access_group_id")?;
+        let access_group_enabled: bool = product.try_get("access_group_enabled")?;
+        if !access_group_enabled {
+            return Err(StoreError::Conflict("access group is disabled"));
+        }
 
         let (subscription_id, bootstrap, managed_by) = match target {
             RedeemTarget::Bootstrap | RedeemTarget::BootstrapFor(_) => {

@@ -48,6 +48,9 @@ fn build_profiles(
         if inbound.get("enabled").and_then(Value::as_bool) == Some(false) {
             continue;
         }
+        if inbound.get("user_ready").and_then(Value::as_bool) != Some(true) {
+            continue;
+        }
         let Some(protocol) = inbound.get("protocol").and_then(Value::as_str) else {
             continue;
         };
@@ -329,7 +332,9 @@ pub(super) async fn subscription_token(
                 .nodes
                 .iter()
                 .filter_map(|node_id| {
-                    let node = nodes.iter().find(|node| node.id.to_string() == *node_id)?;
+                    let node = nodes
+                        .iter()
+                        .find(|node| !node.revoked && node.id.to_string() == *node_id)?;
                     let address = node
                         .address
                         .clone()
@@ -343,11 +348,19 @@ pub(super) async fn subscription_token(
                     }))
                 })
                 .collect::<Vec<_>>();
+            let user_ready = inbound
+                .users
+                .iter()
+                .any(|user| user.subscription_id == subscription_id && user.enabled)
+                || (inbound.protocol == "openvpn"
+                    && crate::panel::openvpn::AuthMode::from_settings(&inbound.settings)
+                        == crate::panel::openvpn::AuthMode::None);
             serde_json::json!({
                 "id": inbound.id,
                 "name": inbound.name,
                 "protocol": inbound.protocol,
                 "enabled": inbound.enabled,
+                "user_ready": user_ready,
                 "websocket": crate::control::ws_transport(&inbound.settings).is_some(),
                 "nodes": endpoints,
             })
@@ -843,7 +856,7 @@ async fn wireguard_config(
         let Some(user) = inbound
             .users
             .iter()
-            .find(|user| user.subscription_id == access.subscription_id)
+            .find(|user| user.subscription_id == access.subscription_id && user.enabled)
         else {
             continue;
         };
@@ -860,7 +873,7 @@ async fn wireguard_config(
             }
             nodes
                 .iter()
-                .find(|node| node.id.to_string() == *node_id)
+                .find(|node| !node.revoked && node.id.to_string() == *node_id)
                 .and_then(|node| {
                     node.address
                         .clone()
@@ -870,15 +883,17 @@ async fn wireguard_config(
         }) else {
             continue;
         };
-        let outbound = route_outbound(access, &inbound.id);
+        let Some(outbound) = route_outbound(access, &inbound.id) else {
+            continue;
+        };
         let groups = state
             .store
             .listener_groups_for_node(node_id)
             .await
             .map_err(|error| ApiFailure::internal(format!("reading listener groups: {error}")))?;
-        let group = groups.iter().find(|group| {
-            group.inbound_id == inbound.id && Some(group.outbound_id.as_str()) == outbound
-        });
+        let group = groups
+            .iter()
+            .find(|group| group.inbound_id == inbound.id && group.outbound_id == outbound);
         let port = group.map(|group| u64::from(group.port)).unwrap_or(port);
         let client_address = match group
             .and_then(|group| (!group.address.trim().is_empty()).then_some(group.address.as_str()))
@@ -958,11 +973,17 @@ async fn subscription_custom_outbound(
         if inbound_filter.is_some_and(|filter| filter != inbound.id.as_str()) {
             continue;
         }
+        if route_outbound(access, &inbound.id).is_none() {
+            continue;
+        }
         for node_id in &inbound.nodes {
             if node_filter.is_some_and(|filter| filter != node_id.as_str()) {
                 continue;
             }
-            let Some(node) = nodes.iter().find(|node| node.id.to_string() == *node_id) else {
+            let Some(node) = nodes
+                .iter()
+                .find(|node| !node.revoked && node.id.to_string() == *node_id)
+            else {
                 continue;
             };
             let remark = match node.display_name.as_deref().map(str::trim) {
