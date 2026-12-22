@@ -311,6 +311,31 @@ impl PgStore {
             .collect()
     }
 
+    /// Inbound IDs each subscription may use according to its Access Group.
+    ///
+    /// Used when projecting node policy so stored credentials that the
+    /// subscription's current Access Group does not grant never reach a node.
+    pub async fn subscription_allowed_inbounds(
+        &self,
+    ) -> Result<BTreeMap<u64, BTreeSet<String>>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT s.id AS subscription_id, agi.inbound_id
+             FROM subscriptions s
+             JOIN access_group_inbounds agi
+               ON agi.access_group_id = s.access_group_id
+             ORDER BY s.id, agi.inbound_id",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let mut allowed: BTreeMap<u64, BTreeSet<String>> = BTreeMap::new();
+        for row in rows {
+            let subscription_id = u64_from_i64(row.try_get("subscription_id")?)?;
+            let inbound_id: String = row.try_get("inbound_id")?;
+            allowed.entry(subscription_id).or_default().insert(inbound_id);
+        }
+        Ok(allowed)
+    }
+
     pub async fn subscription_access(
         &self,
         subscription_id: u64,
