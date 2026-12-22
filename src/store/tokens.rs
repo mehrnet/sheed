@@ -163,7 +163,7 @@ impl PgStore {
         };
         let (set_own_permissions, own_permissions) = match own_permissions {
             None => (false, None),
-            Some(None) => (true, None),
+            Some(None) => (true, Some(serde_json::Value::Array(Vec::new()))),
             Some(Some(scopes)) => (
                 true,
                 Some(
