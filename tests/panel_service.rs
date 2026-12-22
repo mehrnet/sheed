@@ -273,6 +273,26 @@ async fn hello_and_node_sync_send_node_policy(pool: sqlx::PgPool) {
         )
         .await
         .unwrap();
+    let group = service
+        .store()
+        .upsert_access_group(
+            AccessGroupInput {
+                access_group_id: None,
+                name: "wg-main access".into(),
+                description: String::new(),
+                enabled: true,
+                inbound_ids: vec![inbound.id.clone()],
+                outbound_ids: vec![outbound.id.clone()],
+            },
+            T0,
+        )
+        .await
+        .unwrap();
+    service
+        .store()
+        .set_subscription_access_group(SUB, &group.access_group_id, None, T0)
+        .await
+        .unwrap();
     service.assign(node_a(), SUB, T0).await.unwrap();
     service
         .store()
@@ -344,6 +364,175 @@ async fn hello_and_node_sync_send_node_policy(pool: sqlx::PgPool) {
     assert!(set.routes[0].blackhole);
     assert!(set.routes[0].fwmark >= 1000);
     assert_eq!(set.generation, 0);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn node_policy_filters_inbound_users_outside_access_group(pool: sqlx::PgPool) {
+    let mut service = make_service(pool, key());
+    service.insert_empty_subscription(SUB, T0).await.unwrap();
+    service.activate(SUB, quota(1, 1, 0), T0).await.unwrap();
+    service
+        .store()
+        .upsert_node(node_a(), "token", [5u8; 32], T0)
+        .await
+        .unwrap();
+
+    let mut inbound_ids = Vec::new();
+    for name in ["allowed", "blocked"] {
+        let inbound = service
+            .store()
+            .upsert_inbound(
+                InboundInput {
+                    id: None,
+                    name: name.into(),
+                    protocol: "wireguard".into(),
+                    settings: serde_json::json!({"interface": {"private_key": "key"}}),
+                    enabled: true,
+                    nodes: vec![node_a().to_string()],
+                    users: vec![InboundUserInput {
+                        subscription_id: SUB,
+                        credentials: serde_json::json!({"public_key": format!("{name}-peer")}),
+                        enabled: true,
+                    }],
+                },
+                T0,
+            )
+            .await
+            .unwrap();
+        inbound_ids.push(inbound.id);
+    }
+    let outbound = service
+        .store()
+        .upsert_outbound(
+            OutboundInput {
+                id: None,
+                name: "direct".into(),
+                protocol: "direct".into(),
+                settings: serde_json::json!({}),
+                enabled: true,
+                nodes: vec![node_a().to_string()],
+            },
+            T0,
+        )
+        .await
+        .unwrap();
+    let group = service
+        .store()
+        .upsert_access_group(
+            AccessGroupInput {
+                access_group_id: None,
+                name: "allowed-only".into(),
+                description: String::new(),
+                enabled: true,
+                inbound_ids: vec![inbound_ids[0].clone()],
+                outbound_ids: vec![outbound.id.clone()],
+            },
+            T0,
+        )
+        .await
+        .unwrap();
+    service
+        .store()
+        .set_subscription_access_group(SUB, &group.access_group_id, None, T0)
+        .await
+        .unwrap();
+    service
+        .store()
+        .set_subscription_route(SUB, None, &outbound.id, T0)
+        .await
+        .unwrap();
+
+    // Stored operator credentials are preserved, but only the Access Group's
+    // inbound is projected into node policy.
+    let stored = service.store().inbounds_for_node(node_a()).await.unwrap();
+    assert_eq!(
+        stored
+            .iter()
+            .map(|inbound| inbound.users.len())
+            .sum::<usize>(),
+        2
+    );
+
+    let conn = service.connect();
+    let out = service
+        .handle(conn, hello(node_a(), EPOCH_A), T0)
+        .await
+        .unwrap();
+    let policy = out
+        .iter()
+        .find_map(|(_, message)| match message {
+            Message::Policy(policy) => Some(policy.as_ref().clone()),
+            _ => None,
+        })
+        .expect("desired policy");
+    let users = |inbound_id: &str| {
+        policy
+            .inbounds
+            .iter()
+            .find(|inbound| inbound.id == inbound_id)
+            .expect("inbound in policy")
+            .users
+            .clone()
+    };
+    assert_eq!(users(&inbound_ids[0]).len(), 1);
+    assert_eq!(users(&inbound_ids[0])[0].subscription_id, SUB);
+    assert!(users(&inbound_ids[1]).is_empty());
+    let sub_routes: Vec<_> = policy
+        .routes
+        .iter()
+        .filter(|route| route.subscription_id == SUB)
+        .collect();
+    assert_eq!(sub_routes.len(), 1);
+    assert_eq!(
+        sub_routes[0].inbound_id.as_deref(),
+        Some(inbound_ids[0].as_str())
+    );
+
+    service
+        .store()
+        .set_access_group_access(
+            &group.access_group_id,
+            &inbound_ids,
+            std::slice::from_ref(&outbound.id),
+            T0 + 1,
+        )
+        .await
+        .unwrap();
+    let out = service
+        .handle_event(ServiceEvent::NodeSync(node_a()), T0 + 1)
+        .await
+        .unwrap();
+    let policy = out
+        .iter()
+        .find_map(|(_, message)| match message {
+            Message::Policy(policy) => Some(policy.as_ref().clone()),
+            _ => None,
+        })
+        .expect("updated desired policy");
+    for inbound_id in &inbound_ids {
+        let users = policy
+            .inbounds
+            .iter()
+            .find(|inbound| &inbound.id == inbound_id)
+            .expect("inbound in policy")
+            .users
+            .clone();
+        assert_eq!(users.len(), 1);
+        assert_eq!(users[0].subscription_id, SUB);
+    }
+    let sub_routes: Vec<_> = policy
+        .routes
+        .iter()
+        .filter(|route| route.subscription_id == SUB)
+        .collect();
+    assert_eq!(sub_routes.len(), 2);
+    for inbound_id in &inbound_ids {
+        assert!(
+            sub_routes
+                .iter()
+                .any(|route| route.inbound_id.as_deref() == Some(inbound_id.as_str()))
+        );
+    }
 }
 
 #[sqlx::test(migrations = "./migrations")]

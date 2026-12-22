@@ -1426,23 +1426,32 @@ impl MasterService {
             .chain(outbound_records.iter().map(|outbound| outbound.generation))
             .max()
             .unwrap_or(0);
+        let allowed_inbounds = self.store.subscription_allowed_inbounds().await?;
         let inbounds: Vec<InboundSpec> = inbound_records
             .into_iter()
-            .map(|inbound| InboundSpec {
-                id: inbound.id,
-                name: inbound.name,
-                protocol: inbound.protocol,
-                enabled: inbound.enabled,
-                settings: inbound.settings.to_string(),
-                users: inbound
-                    .users
-                    .into_iter()
-                    .map(|user| InboundUser {
-                        subscription_id: user.subscription_id,
-                        enabled: user.enabled,
-                        credentials: user.credentials.to_string(),
-                    })
-                    .collect(),
+            .map(|inbound| {
+                let inbound_id = inbound.id.clone();
+                InboundSpec {
+                    id: inbound.id,
+                    name: inbound.name,
+                    protocol: inbound.protocol,
+                    enabled: inbound.enabled,
+                    settings: inbound.settings.to_string(),
+                    users: inbound
+                        .users
+                        .into_iter()
+                        .filter(|user| {
+                            allowed_inbounds
+                                .get(&user.subscription_id)
+                                .is_some_and(|ids| ids.contains(&inbound_id))
+                        })
+                        .map(|user| InboundUser {
+                            subscription_id: user.subscription_id,
+                            enabled: user.enabled,
+                            credentials: user.credentials.to_string(),
+                        })
+                        .collect(),
+                }
             })
             .collect();
         let outbound_ids: BTreeSet<String> = outbound_records
