@@ -79,6 +79,19 @@ pub async fn authorize(
     authorize_data_scope(state, principal, spec, input).await
 }
 
+/// Shared global configuration uses subscription scopes for capability checks,
+/// but own-data subscription admins must not be able to mutate it.
+fn requires_all_data(action_id: &str) -> bool {
+    matches!(
+        action_id,
+        "access_groups.import"
+            | "access_groups.set_access"
+            | "access_groups.delete"
+            | "provisioning_templates.import"
+            | "provisioning_templates.delete"
+    )
+}
+
 /// Enforce own-vs-all ranges for actions that target existing subscription data.
 ///
 /// All-data access bypasses the per-row check. Own-data access only matches rows
@@ -90,10 +103,6 @@ pub async fn authorize_data_scope(
     spec: &ActionSpec,
     input: &Map<String, Value>,
 ) -> Result<(), ActionError> {
-    let fields = target_fields(&spec.id);
-    if fields.is_empty() {
-        return Ok(());
-    }
     let ownable = spec
         .permissions
         .iter()
@@ -109,6 +118,12 @@ pub async fn authorize_data_scope(
     {
         return Ok(());
     }
+    if requires_all_data(&spec.id) {
+        return Err(ActionError::denied_forbidden(format!(
+            "permission denied for `{}`",
+            spec.id
+        )));
+    }
     if !ownable
         .iter()
         .all(|permission| principal.can_own(permission))
@@ -117,6 +132,10 @@ pub async fn authorize_data_scope(
             "permission denied for `{}`",
             spec.id
         )));
+    }
+    let fields = target_fields(&spec.id);
+    if fields.is_empty() {
+        return Ok(());
     }
 
     let mut targets = Vec::new();

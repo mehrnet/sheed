@@ -446,14 +446,16 @@ impl PgStore {
             return Ok(IdempotencyState::Started);
         }
         let row = sqlx::query(
-            "SELECT action_id, status, response_status, response_body, error_code, error_message
+            "SELECT action_id, actor, status, response_status, response_body, error_code,
+                    error_message
              FROM idempotency_keys WHERE key = $1",
         )
         .bind(key)
         .fetch_one(&self.pool)
         .await?;
         let existing_action: String = row.try_get("action_id")?;
-        if existing_action != action_id {
+        let existing_actor: Option<String> = row.try_get("actor")?;
+        if existing_action != action_id || existing_actor.as_deref() != actor {
             return Ok(IdempotencyState::Conflict {
                 action_id: existing_action,
             });
