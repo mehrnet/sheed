@@ -2212,3 +2212,112 @@ async fn replica_projection_syncs_snapshot_and_deltas(pool: sqlx::PgPool) {
         .expect("replica delete delta");
     assert_eq!(delta.deletes, vec![SUB]);
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn node_policy_blackholes_routes_outside_access_group(pool: sqlx::PgPool) {
+    let mut service = make_service(pool, key());
+    service.insert_empty_subscription(SUB, T0).await.unwrap();
+    service.activate(SUB, quota(1, 1, 0), T0).await.unwrap();
+    service
+        .store()
+        .upsert_node(node_a(), "token", [5u8; 32], T0)
+        .await
+        .unwrap();
+    let inbound = service
+        .store()
+        .upsert_inbound(
+            InboundInput {
+                id: None,
+                name: "wg".into(),
+                protocol: "wireguard".into(),
+                settings: serde_json::json!({"interface": {"private_key": "key"}}),
+                enabled: true,
+                nodes: vec![node_a().to_string()],
+                users: vec![InboundUserInput {
+                    subscription_id: SUB,
+                    credentials: serde_json::json!({"public_key": "peer"}),
+                    enabled: true,
+                }],
+            },
+            T0,
+        )
+        .await
+        .unwrap();
+    let allowed = service
+        .store()
+        .upsert_outbound(
+            OutboundInput {
+                id: None,
+                name: "allowed".into(),
+                protocol: "direct".into(),
+                settings: serde_json::json!({}),
+                enabled: true,
+                nodes: vec![node_a().to_string()],
+            },
+            T0,
+        )
+        .await
+        .unwrap();
+    let denied = service
+        .store()
+        .upsert_outbound(
+            OutboundInput {
+                id: None,
+                name: "denied".into(),
+                protocol: "direct".into(),
+                settings: serde_json::json!({}),
+                enabled: true,
+                nodes: vec![node_a().to_string()],
+            },
+            T0,
+        )
+        .await
+        .unwrap();
+    let group = service
+        .store()
+        .upsert_access_group(
+            AccessGroupInput {
+                access_group_id: None,
+                name: "allowed-outbound-only".into(),
+                description: String::new(),
+                enabled: true,
+                inbound_ids: vec![inbound.id.clone()],
+                outbound_ids: vec![allowed.id.clone()],
+            },
+            T0,
+        )
+        .await
+        .unwrap();
+    service
+        .store()
+        .set_subscription_access_group(SUB, &group.access_group_id, None, T0)
+        .await
+        .unwrap();
+    // Bypass the action-layer route check to verify node policy does not trust
+    // stale/disallowed route rows.
+    service
+        .store()
+        .set_subscription_route(SUB, None, &denied.id, T0)
+        .await
+        .unwrap();
+
+    let conn = service.connect();
+    let out = service
+        .handle(conn, hello(node_a(), EPOCH_A), T0)
+        .await
+        .unwrap();
+    let policy = out
+        .iter()
+        .find_map(|(_, message)| match message {
+            Message::Policy(policy) => Some(policy.as_ref().clone()),
+            _ => None,
+        })
+        .expect("desired policy");
+    let route = policy
+        .routes
+        .iter()
+        .find(|route| route.subscription_id == SUB)
+        .expect("subscription route");
+    assert!(route.blackhole);
+    assert_eq!(route.outbound_id, denied.id);
+}

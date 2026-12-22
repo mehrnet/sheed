@@ -133,18 +133,17 @@ impl EventHub {
         let mut bytes = [0u8; 32];
         rand::rngs::OsRng.fill_bytes(&mut bytes);
         let ticket = hex::encode(bytes);
-        let expires_at = now_secs().saturating_add(TICKET_TTL_SECONDS);
-        self.inner
-            .tickets
-            .lock()
-            .expect("event tickets poisoned")
-            .insert(
-                ticket.clone(),
-                Ticket {
-                    expires_at,
-                    live_metrics,
-                },
-            );
+        let now = now_secs();
+        let expires_at = now.saturating_add(TICKET_TTL_SECONDS);
+        let mut tickets = self.inner.tickets.lock().expect("event tickets poisoned");
+        tickets.retain(|_, ticket| ticket.expires_at > now);
+        tickets.insert(
+            ticket.clone(),
+            Ticket {
+                expires_at,
+                live_metrics,
+            },
+        );
         ticket
     }
 

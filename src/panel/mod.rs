@@ -1519,6 +1519,7 @@ impl MasterService {
             .max()
             .unwrap_or(0);
         let allowed_inbounds = self.store.subscription_allowed_inbounds().await?;
+        let allowed_outbounds = self.store.subscription_allowed_outbounds().await?;
         let inbounds: Vec<InboundSpec> = inbound_records
             .into_iter()
             .map(|inbound| {
@@ -1598,14 +1599,20 @@ impl MasterService {
                     blackhole: true,
                 });
             }
-            routes.extend(entries.into_iter().map(|route| PolicyRoute {
-                subscription_id: route.subscription_id,
-                fwmark: route.fwmark,
-                inbound_id: route.inbound_id,
-                blackhole: exhausted
-                    || !route.outbound_enabled
-                    || !outbound_ids.contains(&route.outbound_id),
-                outbound_id: route.outbound_id,
+            routes.extend(entries.into_iter().map(|route| {
+                let outbound_allowed = allowed_outbounds
+                    .get(&route.subscription_id)
+                    .is_some_and(|allowed| allowed.contains(&route.outbound_id));
+                PolicyRoute {
+                    subscription_id: route.subscription_id,
+                    fwmark: route.fwmark,
+                    inbound_id: route.inbound_id,
+                    blackhole: exhausted
+                        || !route.outbound_enabled
+                        || !outbound_ids.contains(&route.outbound_id)
+                        || !outbound_allowed,
+                    outbound_id: route.outbound_id,
+                }
             }));
         }
         // Expand subscription-wide routes per inbound so the node can pick the

@@ -1350,6 +1350,73 @@ async fn own_scope_channels_do_not_leak_sibling_subscriptions(pool: sqlx::PgPool
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn creating_with_disabled_template_group_leaves_no_orphan(pool: sqlx::PgPool) {
+    let app = router(state(pool.clone()));
+    let token = seed_owner(&pool).await;
+    let (status, group) = action(
+        &app,
+        &token,
+        "access_groups.import",
+        json!({
+            "name": "Disabled group",
+            "inbound_ids": [],
+            "outbound_ids": [],
+            "enabled": false
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{group}");
+    let group_id = group["access_group_id"].as_str().unwrap().to_owned();
+    let (status, template) = action(
+        &app,
+        &token,
+        "provisioning_templates.import",
+        json!({
+            "access_group_id": group_id,
+            "name": "Disabled group template",
+            "description": "",
+            "quota_gb": 0,
+            "duration_h": 0,
+            "device_limit": 0,
+            "burnable": false,
+            "enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{template}");
+    let template_id = template["template_id"].as_str().unwrap().to_owned();
+    let (status, rejected) = action(
+        &app,
+        &token,
+        "subscriptions.create",
+        json!({ "name": "orphan-check", "template_id": template_id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{rejected}");
+    let (status, listed) = action(&app, &token, "subscriptions.list", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert_eq!(listed["total"], 0, "{listed}");
+
+    let (status, missing) = action(
+        &app,
+        &token,
+        "provisioning_templates.import",
+        json!({
+            "access_group_id": "missing-group",
+            "name": "Broken template",
+            "description": "",
+            "quota_gb": 0,
+            "duration_h": 0,
+            "device_limit": 0,
+            "burnable": false,
+            "enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{missing}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn live_metrics_requires_node_or_system_read(pool: sqlx::PgPool) {
     let app = router(state(pool.clone()));
     let owner_token = seed_owner(&pool).await;

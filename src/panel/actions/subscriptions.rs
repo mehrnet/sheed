@@ -794,6 +794,16 @@ pub(super) async fn create(
                 "provisioning template is disabled",
             ));
         }
+        match state
+            .store
+            .access_group_enabled(&template.access_group_id)
+            .await
+            .map_err(store_error)?
+        {
+            None => return Err(ActionError::not_found("access group not found")),
+            Some(false) => return Err(ActionError::bad_request("access group is disabled")),
+            Some(true) => {}
+        }
     }
     let starter_gb = match input.get("gb") {
         None | Some(Value::Null) => None,
@@ -841,7 +851,13 @@ pub(super) async fn create(
     let mut subscription_url_value = None;
     let mut quota_id = quota_id;
     if let Some(template_id) = &template_id {
-        let applied = apply_template_for_subscription(state, id, template_id, now).await?;
+        let applied = match apply_template_for_subscription(state, id, template_id, now).await {
+            Ok(applied) => applied,
+            Err(error) => {
+                let _ = state.store.batch_delete_subscriptions(&[id], now).await;
+                return Err(error);
+            }
+        };
         access_group_id = applied["access_group_id"].as_str().map(str::to_owned);
         quota_id = applied["quota_id"].as_u64().or(quota_id);
         subscription_url_value = applied["subscription_url"].as_str().map(str::to_owned);

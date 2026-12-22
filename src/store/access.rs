@@ -352,6 +352,37 @@ impl PgStore {
         Ok(allowed)
     }
 
+    /// Outbound IDs each subscription may use according to its Access Group.
+    ///
+    /// Disabled outbounds are excluded here; node policy also checks the node's
+    /// outbound set and enabled flag.
+    pub async fn subscription_allowed_outbounds(
+        &self,
+    ) -> Result<BTreeMap<u64, BTreeSet<String>>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT s.id AS subscription_id, ago.outbound_id
+             FROM subscriptions s
+             JOIN access_groups ag
+               ON ag.access_group_id = s.access_group_id AND ag.enabled
+             JOIN access_group_outbounds ago
+               ON ago.access_group_id = s.access_group_id
+             JOIN outbounds o ON o.id = ago.outbound_id AND o.enabled
+             ORDER BY s.id, ago.outbound_id",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let mut allowed: BTreeMap<u64, BTreeSet<String>> = BTreeMap::new();
+        for row in rows {
+            let subscription_id = u64_from_i64(row.try_get("subscription_id")?)?;
+            let outbound_id: String = row.try_get("outbound_id")?;
+            allowed
+                .entry(subscription_id)
+                .or_default()
+                .insert(outbound_id);
+        }
+        Ok(allowed)
+    }
+
     pub async fn subscription_access(
         &self,
         subscription_id: u64,
