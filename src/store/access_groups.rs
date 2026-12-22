@@ -3,6 +3,19 @@
 use super::*;
 
 impl PgStore {
+    /// Whether an access group exists and is enabled.
+    pub async fn access_group_enabled(
+        &self,
+        access_group_id: &str,
+    ) -> Result<Option<bool>, StoreError> {
+        let enabled: Option<bool> =
+            sqlx::query_scalar("SELECT enabled FROM access_groups WHERE access_group_id = $1")
+                .bind(access_group_id)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(enabled)
+    }
+
     pub async fn list_access_groups(&self) -> Result<Vec<AccessGroupRecord>, StoreError> {
         let rows = sqlx::query(
             "SELECT access_group_id, name, description, enabled, created_at, updated_at

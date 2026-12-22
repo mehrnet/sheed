@@ -82,7 +82,7 @@ pub(crate) async fn openvpn_profile(
             }
             nodes
                 .iter()
-                .find(|node| node.id.to_string() == *node_id)
+                .find(|node| !node.revoked && node.id.to_string() == *node_id)
                 .and_then(|node| {
                     node.address
                         .clone()
@@ -93,6 +93,9 @@ pub(crate) async fn openvpn_profile(
             continue;
         };
         let outbound = route_outbound(access, &inbound.id);
+        if !route_outbound_allowed(access, outbound) {
+            continue;
+        }
         let groups = state
             .store
             .listener_groups_for_node(node_id)
@@ -214,7 +217,10 @@ pub(crate) async fn subscription_links(
             if node_filter.is_some_and(|filter| filter != node_id.as_str()) {
                 continue;
             }
-            let Some(node) = nodes.iter().find(|node| node.id.to_string() == *node_id) else {
+            let Some(node) = nodes
+                .iter()
+                .find(|node| !node.revoked && node.id.to_string() == *node_id)
+            else {
                 continue;
             };
             let Some(address) = node
@@ -225,6 +231,9 @@ pub(crate) async fn subscription_links(
                 continue;
             };
             let outbound = route_outbound(access, &inbound.id);
+            if !route_outbound_allowed(access, outbound) {
+                continue;
+            }
             let flags = crate::panel::subscription_names::country_flags(
                 crate::panel::subscription_names::outbound_country(&outbounds, outbound),
                 node.country.as_deref(),
@@ -355,4 +364,16 @@ pub(crate) fn route_outbound<'a>(
                 .find(|route| route.inbound_id.is_none())
         })
         .map(|route| route.outbound_id.as_str())
+}
+
+/// Whether the effective outbound may be rendered.
+///
+/// Access-only subscriptions without a configured route retain the legacy
+/// direct profile behavior. A configured route must still point at an outbound
+/// the Access Group allows and that is enabled.
+pub(crate) fn route_outbound_allowed(
+    access: &crate::store::SubscriptionAccess,
+    outbound: Option<&str>,
+) -> bool {
+    outbound.is_none_or(|outbound| access.outbound_ids.iter().any(|id| id == outbound))
 }

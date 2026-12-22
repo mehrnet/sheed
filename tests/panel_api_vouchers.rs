@@ -248,3 +248,79 @@ async fn voucher_products_map_groups_and_topups_use_the_subscription_token(pool:
     assert_eq!(status, StatusCode::OK, "{deleted}");
     assert_eq!(deleted["deleted"], true);
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn disabled_access_groups_are_rejected_by_vouchers(pool: sqlx::PgPool) {
+    let app = router(state(pool.clone()));
+    let token = seed_owner(&pool).await;
+    let key = key();
+    let group = create_group(&app, &token, "Eco").await;
+    map_product(&app, &token, 0, 1, &group).await;
+
+    let (status, _) = action(
+        &app,
+        &token,
+        "access_groups.import",
+        json!({
+            "access_group_id": group,
+            "name": "Eco",
+            "description": "",
+            "inbound_ids": [],
+            "outbound_ids": [],
+            "enabled": false
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, mapped) = action(
+        &app,
+        &token,
+        "vouchers.products.set",
+        json!({
+            "provider_id": 0,
+            "product_id": 2,
+            "access_group_id": group
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{mapped}");
+
+    let voucher = voucher_token(&key, 0, 1, 11, 10);
+    let (status, preview_error) = preview(
+        &app,
+        &token,
+        "vouchers.redeem",
+        json!({ "token": voucher.clone() }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{preview_error}");
+    let (status, redeem_error) = action(
+        &app,
+        &token,
+        "vouchers.redeem",
+        json!({ "token": voucher.clone() }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{redeem_error}");
+
+    let (status, _) = action(
+        &app,
+        &token,
+        "access_groups.import",
+        json!({
+            "access_group_id": group,
+            "name": "Eco",
+            "description": "",
+            "inbound_ids": [],
+            "outbound_ids": [],
+            "enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, redeemed) =
+        action(&app, &token, "vouchers.redeem", json!({ "token": voucher })).await;
+    assert_eq!(status, StatusCode::OK, "{redeemed}");
+    assert_eq!(redeemed["access_group_id"], group);
+}

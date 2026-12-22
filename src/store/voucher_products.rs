@@ -33,14 +33,10 @@ impl PgStore {
         access_group_id: &str,
         now: u64,
     ) -> Result<VoucherProductRecord, StoreError> {
-        let group_exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM access_groups WHERE access_group_id = $1)",
-        )
-        .bind(access_group_id)
-        .fetch_one(&self.pool)
-        .await?;
-        if !group_exists {
-            return Err(StoreError::Conflict("access group not found"));
+        match self.access_group_enabled(access_group_id).await? {
+            None => return Err(StoreError::Conflict("access group not found")),
+            Some(false) => return Err(StoreError::Conflict("access group is disabled")),
+            Some(true) => {}
         }
         let now_i = now_i64(now)?;
         let row = sqlx::query(

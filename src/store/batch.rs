@@ -176,8 +176,11 @@ impl PgStore {
 
         let mut tx = self.pool.begin().await?;
         let template = sqlx::query(
-            "SELECT access_group_id, quota_gb, duration_h, device_limit, burnable, enabled
-             FROM provisioning_templates WHERE template_id = $1",
+            "SELECT pt.access_group_id, pt.quota_gb, pt.duration_h, pt.device_limit,
+                    pt.burnable, pt.enabled, ag.enabled AS access_group_enabled
+             FROM provisioning_templates pt
+             JOIN access_groups ag ON ag.access_group_id = pt.access_group_id
+             WHERE pt.template_id = $1",
         )
         .bind(template_id)
         .fetch_optional(&mut *tx)
@@ -186,6 +189,10 @@ impl PgStore {
         let enabled: bool = template.try_get("enabled")?;
         if !enabled {
             return Err(StoreError::Conflict("provisioning template is disabled"));
+        }
+        let access_group_enabled: bool = template.try_get("access_group_enabled")?;
+        if !access_group_enabled {
+            return Err(StoreError::Conflict("access group is disabled"));
         }
         let quota_gb: i64 = template.try_get("quota_gb")?;
         let duration_h: i32 = template.try_get("duration_h")?;
@@ -200,8 +207,11 @@ impl PgStore {
         .fetch_all(&mut *tx)
         .await?;
         let outbound_ids: Vec<String> = sqlx::query_scalar(
-            "SELECT outbound_id FROM access_group_outbounds
-             WHERE access_group_id = $1 ORDER BY outbound_id",
+            "SELECT ago.outbound_id
+             FROM access_group_outbounds ago
+             JOIN outbounds o ON o.id = ago.outbound_id AND o.enabled
+             WHERE ago.access_group_id = $1
+             ORDER BY ago.outbound_id",
         )
         .bind(&access_group_id)
         .fetch_all(&mut *tx)

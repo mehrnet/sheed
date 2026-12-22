@@ -533,6 +533,43 @@ async fn node_policy_filters_inbound_users_outside_access_group(pool: sqlx::PgPo
                 .any(|route| route.inbound_id.as_deref() == Some(inbound_id.as_str()))
         );
     }
+
+    service
+        .store()
+        .upsert_access_group(
+            AccessGroupInput {
+                access_group_id: Some(group.access_group_id.clone()),
+                name: "allowed-only".into(),
+                description: String::new(),
+                enabled: false,
+                inbound_ids: inbound_ids.clone(),
+                outbound_ids: vec![outbound.id.clone()],
+            },
+            T0 + 2,
+        )
+        .await
+        .unwrap();
+    let out = service
+        .handle_event(ServiceEvent::NodeSync(node_a()), T0 + 2)
+        .await
+        .unwrap();
+    let policy = out
+        .iter()
+        .find_map(|(_, message)| match message {
+            Message::Policy(policy) => Some(policy.as_ref().clone()),
+            _ => None,
+        })
+        .expect("policy for disabled access group");
+    for inbound_id in &inbound_ids {
+        let users = policy
+            .inbounds
+            .iter()
+            .find(|inbound| &inbound.id == inbound_id)
+            .expect("inbound in policy")
+            .users
+            .clone();
+        assert!(users.is_empty(), "{users:?}");
+    }
 }
 
 #[sqlx::test(migrations = "./migrations")]

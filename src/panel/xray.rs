@@ -83,6 +83,10 @@ pub async fn xray_required(
         if !custom && !shadowsocks_ws {
             continue;
         }
+        let route = crate::panel::subscription_links::route_outbound(access, &inbound.id);
+        if !crate::panel::subscription_links::route_outbound_allowed(access, route) {
+            continue;
+        }
         let has_user = inbound
             .users
             .iter()
@@ -93,7 +97,8 @@ pub async fn xray_required(
         let has_node = inbound.nodes.iter().any(|node_id| {
             node_filter.is_none_or(|filter| filter == node_id)
                 && nodes.iter().any(|node| {
-                    node.id.to_string() == *node_id
+                    !node.revoked
+                        && node.id.to_string() == *node_id
                         && node
                             .address
                             .as_deref()
@@ -144,7 +149,10 @@ pub async fn subscription_xray_configs(
             if node_filter.is_some_and(|filter| filter != node_id.as_str()) {
                 continue;
             }
-            let Some(node) = nodes.iter().find(|node| node.id.to_string() == *node_id) else {
+            let Some(node) = nodes
+                .iter()
+                .find(|node| !node.revoked && node.id.to_string() == *node_id)
+            else {
                 continue;
             };
             let Some(node_address) = node
@@ -162,6 +170,9 @@ pub async fn subscription_xray_configs(
                 continue;
             };
             let route = crate::panel::subscription_links::route_outbound(access, &inbound.id);
+            if !crate::panel::subscription_links::route_outbound_allowed(access, route) {
+                continue;
+            }
             let flags = crate::panel::subscription_names::country_flags(
                 crate::panel::subscription_names::outbound_country(&outbounds, route),
                 node.country.as_deref(),
