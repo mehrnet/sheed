@@ -2327,5 +2327,134 @@ fn trojan_planner_is_side_effect_free() {
     assert!(!dir.path().join("state/trojan-28443.json").exists());
 }
 
+fn protocol_user(
+    subscription_id: u64,
+    credentials: serde_json::Value,
+) -> crate::control::InboundUser {
+    crate::control::InboundUser {
+        subscription_id,
+        enabled: true,
+        credentials: credentials.to_string(),
+    }
+}
+
+#[test]
+fn policy_amneziawg_omits_users_without_an_open_route() {
+    let dir = tempdir().unwrap();
+    let mut projection = amneziawg_projection(dir.path(), crate::id::Id::from(7u128));
+    let set = InboundSet {
+        node_id: crate::id::Id::from(7u128),
+        epoch: 1,
+        generation: 1,
+        inbounds: vec![InboundSpec {
+            id: "01AWG000000000000000000001".into(),
+            name: "awg".into(),
+            protocol: "amneziawg".into(),
+            enabled: true,
+            settings: json!({
+                "interface": {
+                    "private_key": "awg-private",
+                    "address": "10.77.0.1/24"
+                }
+            })
+            .to_string(),
+            users: vec![
+                protocol_user(
+                    1,
+                    json!({
+                        "public_key": "allowed-peer",
+                        "allowed_ips": "10.77.0.2/32"
+                    }),
+                ),
+                protocol_user(
+                    2,
+                    json!({
+                        "public_key": "blocked-peer",
+                        "allowed_ips": "10.77.0.3/32"
+                    }),
+                ),
+            ],
+        }],
+    };
+    projection.apply_policy(&test_policy(set, &[1])).unwrap();
+    let config = fs::read_to_string(dir.path().join("state/amneziawg.conf")).unwrap();
+    assert!(config.contains("allowed-peer"), "{config}");
+    assert!(!config.contains("blocked-peer"), "{config}");
+}
+
+#[test]
+fn policy_shadowsocks_without_groups_does_not_start_a_legacy_server() {
+    let dir = tempdir().unwrap();
+    let mut projection = shadowsocks_projection(dir.path(), crate::id::Id::from(7u128));
+    let set = InboundSet {
+        node_id: crate::id::Id::from(7u128),
+        epoch: 1,
+        generation: 1,
+        inbounds: vec![InboundSpec {
+            id: "01SS0000000000000000000001".into(),
+            name: "ss".into(),
+            protocol: "shadowsocks".into(),
+            enabled: true,
+            settings: json!({
+                "method": "2022-blake3-aes-128-gcm",
+                "port": 8388,
+                "server_psk": "qQln3GlVCZi5iJUObJVNCw=="
+            })
+            .to_string(),
+            users: vec![protocol_user(
+                1,
+                json!({
+                    "username": "alice",
+                    "u_psk": "oE/s2z9Q8EWORAB8B3UCxw=="
+                }),
+            )],
+        }],
+    };
+    projection
+        .apply_policy(&blackhole_policy(set, &[1]))
+        .unwrap();
+    assert!(!dir.path().join("state/shadowsocks.json").exists());
+    assert!(projection.shadowsocks_process.is_none());
+}
+
+#[test]
+fn policy_hysteria2_without_groups_does_not_start_a_legacy_server() {
+    let dir = tempdir().unwrap();
+    let mut projection = hysteria2_projection(dir.path(), crate::id::Id::from(7u128));
+    let set = InboundSet {
+        node_id: crate::id::Id::from(7u128),
+        epoch: 1,
+        generation: 1,
+        inbounds: vec![InboundSpec {
+            id: "hy2-policy".into(),
+            name: "hy2".into(),
+            protocol: "hysteria2".into(),
+            enabled: true,
+            settings: json!({
+                "port": 443,
+                "cert_pem": "CERT",
+                "key_pem": "KEY"
+            })
+            .to_string(),
+            users: vec![protocol_user(
+                1,
+                json!({
+                    "username": "u1",
+                    "password": "p1"
+                }),
+            )],
+        }],
+    };
+    projection
+        .apply_policy(&blackhole_policy(set, &[1]))
+        .unwrap();
+    assert!(projection.hysteria2_groups.is_empty());
+    let token = projection.hysteria2_auth.token("hy2-policy\u{0}");
+    assert_eq!(
+        projection.hysteria2_auth.authenticate(&token, "u1:p1"),
+        None
+    );
+}
+
 #[path = "data_plane_tests_privileged.rs"]
 mod privileged;

@@ -282,6 +282,7 @@ pub struct Projection {
     trojan_api_token: String,
     trojan_groups: BTreeMap<String, trojan::TrojanGroup>,
     routes: Vec<PolicyRoute>,
+    routes_authoritative: bool,
     assignments: BTreeMap<u64, Assignment>,
     blocked: BTreeSet<u64>,
     inbounds: Option<InboundSet>,
@@ -692,6 +693,7 @@ impl Projection {
             hysteria2_auth: crate::node::hysteria2_auth::Hysteria2Auth::new(),
             hysteria2_auth_server: None,
             routes: Vec::new(),
+            routes_authoritative: false,
             assignments: BTreeMap::new(),
             blocked: BTreeSet::new(),
             inbounds: None,
@@ -914,6 +916,7 @@ impl Projection {
 
     pub fn apply_inbounds(&mut self, set: &InboundSet) -> Result<()> {
         self.inbounds = Some(set.clone());
+        self.routes_authoritative = false;
         self.routes.clear();
         self.write()
     }
@@ -922,6 +925,7 @@ impl Projection {
         let update = plan_policy_update(policy);
         self.inbounds = Some(update.inbounds);
         self.routes = update.routes;
+        self.routes_authoritative = true;
         self.outbounds = update.outbounds;
         self.groups = update.groups;
         self.write_checked(true)
@@ -1296,6 +1300,11 @@ struct ShadowsocksGroupRendered {
 impl Projection {
     fn route_open(&self, route: &PolicyRoute) -> bool {
         !route.blackhole && !self.blocked.contains(&route.subscription_id)
+    }
+
+    pub(super) fn route_open_for(&self, inbound_id: &str, subscription_id: u64) -> bool {
+        route_for_user(&self.routes, inbound_id, subscription_id)
+            .is_some_and(|route| self.route_open(route))
     }
 }
 
