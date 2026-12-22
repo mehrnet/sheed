@@ -92,9 +92,10 @@ pub(crate) async fn openvpn_profile(
         }) else {
             continue;
         };
-        let Some(outbound) = route_outbound(access, &inbound.id) else {
+        let outbound = route_outbound(access, &inbound.id);
+        if !route_outbound_allowed(access, outbound) {
             continue;
-        };
+        }
         let groups = state
             .store
             .listener_groups_for_node(node_id)
@@ -102,7 +103,9 @@ pub(crate) async fn openvpn_profile(
             .map_err(|error| ApiFailure::internal(format!("reading listener groups: {error}")))?;
         let port = groups
             .iter()
-            .find(|group| group.inbound_id == inbound.id && group.outbound_id == outbound)
+            .find(|group| {
+                group.inbound_id == inbound.id && Some(group.outbound_id.as_str()) == outbound
+            })
             .map(|group| u64::from(group.port))
             .unwrap_or(port);
         let proto = settings
@@ -227,11 +230,12 @@ pub(crate) async fn subscription_links(
             else {
                 continue;
             };
-            let Some(outbound) = route_outbound(access, &inbound.id) else {
+            let outbound = route_outbound(access, &inbound.id);
+            if !route_outbound_allowed(access, outbound) {
                 continue;
-            };
+            }
             let flags = crate::panel::subscription_names::country_flags(
-                crate::panel::subscription_names::outbound_country(&outbounds, Some(outbound)),
+                crate::panel::subscription_names::outbound_country(&outbounds, outbound),
                 node.country.as_deref(),
             );
             let remark = crate::panel::subscription_names::base_name(
@@ -248,7 +252,9 @@ pub(crate) async fn subscription_links(
                 })?;
             let endpoint = groups
                 .iter()
-                .find(|group| group.inbound_id == inbound.id && group.outbound_id == outbound)
+                .find(|group| {
+                    group.inbound_id == inbound.id && Some(group.outbound_id.as_str()) == outbound
+                })
                 .map(|group| crate::panel::links::GroupEndpoint {
                     port: group.port,
                     address: (!group.address.trim().is_empty()).then_some(group.address.as_str()),
@@ -357,11 +363,17 @@ pub(crate) fn route_outbound<'a>(
                 .iter()
                 .find(|route| route.inbound_id.is_none())
         })
-        .filter(|route| {
-            access
-                .outbound_ids
-                .iter()
-                .any(|id| id == &route.outbound_id)
-        })
         .map(|route| route.outbound_id.as_str())
+}
+
+/// Whether the effective outbound may be rendered.
+///
+/// Access-only subscriptions without a configured route retain the legacy
+/// direct profile behavior. A configured route must still point at an outbound
+/// the Access Group allows and that is enabled.
+pub(crate) fn route_outbound_allowed(
+    access: &crate::store::SubscriptionAccess,
+    outbound: Option<&str>,
+) -> bool {
+    outbound.is_none_or(|outbound| access.outbound_ids.iter().any(|id| id == outbound))
 }

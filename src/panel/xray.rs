@@ -83,7 +83,8 @@ pub async fn xray_required(
         if !custom && !shadowsocks_ws {
             continue;
         }
-        if crate::panel::subscription_links::route_outbound(access, &inbound.id).is_none() {
+        let route = crate::panel::subscription_links::route_outbound(access, &inbound.id);
+        if !crate::panel::subscription_links::route_outbound_allowed(access, route) {
             continue;
         }
         let has_user = inbound
@@ -168,12 +169,12 @@ pub async fn subscription_xray_configs(
             else {
                 continue;
             };
-            let Some(route) = crate::panel::subscription_links::route_outbound(access, &inbound.id)
-            else {
+            let route = crate::panel::subscription_links::route_outbound(access, &inbound.id);
+            if !crate::panel::subscription_links::route_outbound_allowed(access, route) {
                 continue;
-            };
+            }
             let flags = crate::panel::subscription_names::country_flags(
-                crate::panel::subscription_names::outbound_country(&outbounds, Some(route)),
+                crate::panel::subscription_names::outbound_country(&outbounds, route),
                 node.country.as_deref(),
             );
             let remark = crate::panel::subscription_names::base_name(
@@ -186,9 +187,9 @@ pub async fn subscription_xray_configs(
                 .listener_groups_for_node(node.id)
                 .await
                 .map_err(|error| format!("reading listener groups: {error}"))?;
-            let group = groups
-                .iter()
-                .find(|group| group.inbound_id == inbound.id && group.outbound_id == route);
+            let group = groups.iter().find(|group| {
+                group.inbound_id == inbound.id && Some(group.outbound_id.as_str()) == route
+            });
             let group_port = group.map(|group| group.port);
             let group_address = group.and_then(|group| {
                 (!group.address.trim().is_empty()).then_some(group.address.as_str())

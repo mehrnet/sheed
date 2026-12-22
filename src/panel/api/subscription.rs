@@ -883,17 +883,18 @@ async fn wireguard_config(
         }) else {
             continue;
         };
-        let Some(outbound) = route_outbound(access, &inbound.id) else {
+        let outbound = route_outbound(access, &inbound.id);
+        if !route_outbound_allowed(access, outbound) {
             continue;
-        };
+        }
         let groups = state
             .store
             .listener_groups_for_node(node_id)
             .await
             .map_err(|error| ApiFailure::internal(format!("reading listener groups: {error}")))?;
-        let group = groups
-            .iter()
-            .find(|group| group.inbound_id == inbound.id && group.outbound_id == outbound);
+        let group = groups.iter().find(|group| {
+            group.inbound_id == inbound.id && Some(group.outbound_id.as_str()) == outbound
+        });
         let port = group.map(|group| u64::from(group.port)).unwrap_or(port);
         let client_address = match group
             .and_then(|group| (!group.address.trim().is_empty()).then_some(group.address.as_str()))
@@ -973,7 +974,8 @@ async fn subscription_custom_outbound(
         if inbound_filter.is_some_and(|filter| filter != inbound.id.as_str()) {
             continue;
         }
-        if route_outbound(access, &inbound.id).is_none() {
+        let outbound = route_outbound(access, &inbound.id);
+        if !route_outbound_allowed(access, outbound) {
             continue;
         }
         for node_id in &inbound.nodes {
