@@ -2,12 +2,32 @@
 
 use super::*;
 
+pub(super) fn can_view_live_metrics(principal: &Principal) -> bool {
+    principal.can("nodes.read") || principal.can("system.read")
+}
+
 pub(super) async fn live_metrics(
     State(state): State<ApiState>,
     Extension(meta): Extension<RequestMeta>,
     headers: HeaderMap,
 ) -> Result<Json<LiveSnapshot>, ApiFailure> {
-    let _ = authenticate(&state, &headers, &meta).await?;
+    let principal = authenticate(&state, &headers, &meta).await?;
+    if !can_view_live_metrics(&principal) {
+        journal_security(
+            &state,
+            Some(&principal.username),
+            "Permission denied",
+            "denied",
+            Some("forbidden"),
+            Some("bearer"),
+            &meta,
+            json!({ "path": &meta.path, "required": ["nodes.read", "system.read"] }),
+        )
+        .await;
+        return Err(ApiFailure::forbidden(
+            "live metrics requires nodes.read or system.read",
+        ));
+    }
     Ok(Json(state.live.snapshot()))
 }
 
@@ -21,7 +41,7 @@ pub(super) async fn live_metrics_socket(
     Query(query): Query<LiveQuery>,
     ws: WebSocketUpgrade,
 ) -> Result<Response, ApiFailure> {
-    if !state.events.authorize(&query.ticket) {
+    if !state.events.authorize_live_metrics(&query.ticket) {
         return Err(ApiFailure::unauthorized());
     }
     Ok(ws.on_upgrade(move |socket| live_metrics_loop(state, socket)))

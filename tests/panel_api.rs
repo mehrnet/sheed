@@ -1350,6 +1350,100 @@ async fn own_scope_channels_do_not_leak_sibling_subscriptions(pool: sqlx::PgPool
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn live_metrics_requires_node_or_system_read(pool: sqlx::PgPool) {
+    let app = router(state(pool.clone()));
+    let owner_token = seed_owner(&pool).await;
+    let store = PgStore::from_pool(pool.clone());
+    let (status, scoped) = action(
+        &app,
+        &owner_token,
+        "panel.admins.create",
+        json!({
+            "username": "metrics-own-only",
+            "password": "metrics-own-password",
+            "permissions": [],
+            "own_permissions": ["subscriptions.read"]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{scoped}");
+    let scoped_id = scoped["admin"]["admin_id"].as_u64().unwrap();
+    let scoped_token = store
+        .create_api_key(
+            scoped_id,
+            "metrics-own-client",
+            "",
+            None,
+            None,
+            1_800_000_000,
+            None,
+        )
+        .await
+        .unwrap()
+        .0;
+    let response = app
+        .clone()
+        .oneshot(
+            request("GET", "/api/v1/live/metrics")
+                .header(header::AUTHORIZATION, format!("Bearer {scoped_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let response = app
+        .clone()
+        .oneshot(
+            request("POST", "/api/v1/events/ticket")
+                .header(header::AUTHORIZATION, format!("Bearer {scoped_token}"))
+                .body(Body::from("{}"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let (status, reader) = action(
+        &app,
+        &owner_token,
+        "panel.admins.create",
+        json!({
+            "username": "metrics-reader",
+            "password": "metrics-reader-password",
+            "permissions": ["nodes.read"],
+            "own_permissions": []
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reader}");
+    let reader_id = reader["admin"]["admin_id"].as_u64().unwrap();
+    let reader_token = store
+        .create_api_key(
+            reader_id,
+            "metrics-reader-client",
+            "",
+            None,
+            None,
+            1_800_000_000,
+            None,
+        )
+        .await
+        .unwrap()
+        .0;
+    let response = app
+        .oneshot(
+            request("GET", "/api/v1/live/metrics")
+                .header(header::AUTHORIZATION, format!("Bearer {reader_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn scoped_admins_cannot_manage_more_privileged_admins(pool: sqlx::PgPool) {
     let app = router(state(pool.clone()));
     let owner_token = seed_owner(&pool).await;

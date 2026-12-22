@@ -20,9 +20,10 @@ authentication failures, and protocol-specific request counts.
 - Master retains the latest `NodeMetrics` per node in memory.
 - Master keeps a ten-minute, one-second in-memory ring per node and derives
   throughput from consecutive cumulative counters.
-- `GET /api/v1/live/metrics` returns a fleet snapshot.
+- `GET /api/v1/live/metrics` returns a fleet snapshot (requires `nodes.read` or
+  `system.read`).
 - `GET /api/v1/live/metrics/ws?ticket=...` streams the snapshot once per second.
-  Tickets come from `POST /api/v1/events/ticket`.
+  Tickets come from `POST /api/v1/events/ticket` and carry the same access scope.
 - The `/fleet` page shows live node cards with throughput sparklines, health,
   core status, session counts, drops, and authentication failures.
 - Nodes upload completed minute rollups about every 30 seconds; the master

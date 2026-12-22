@@ -37,8 +37,13 @@ pub struct EventHub {
 struct Inner {
     sender: broadcast::Sender<ApiEvent>,
     history: Mutex<VecDeque<ApiEvent>>,
-    tickets: Mutex<HashMap<String, u64>>,
+    tickets: Mutex<HashMap<String, Ticket>>,
     next_id: AtomicU64,
+}
+
+struct Ticket {
+    expires_at: u64,
+    live_metrics: bool,
 }
 
 impl Default for EventHub {
@@ -118,8 +123,13 @@ impl EventHub {
         self.after(cursor)
     }
 
-    /// Create a short-lived ticket for the WebSocket/long-poll transports.
+    /// Create a short-lived full-access ticket for WebSocket/long-poll transports.
     pub fn ticket(&self) -> String {
+        self.ticket_for(true)
+    }
+
+    /// Create a short-lived ticket, optionally authorizing live fleet metrics.
+    pub fn ticket_for(&self, live_metrics: bool) -> String {
         let mut bytes = [0u8; 32];
         rand::rngs::OsRng.fill_bytes(&mut bytes);
         let ticket = hex::encode(bytes);
@@ -128,15 +138,30 @@ impl EventHub {
             .tickets
             .lock()
             .expect("event tickets poisoned")
-            .insert(ticket.clone(), expires_at);
+            .insert(
+                ticket.clone(),
+                Ticket {
+                    expires_at,
+                    live_metrics,
+                },
+            );
         ticket
     }
 
     pub fn authorize(&self, ticket: &str) -> bool {
         let now = now_secs();
         let mut tickets = self.inner.tickets.lock().expect("event tickets poisoned");
-        tickets.retain(|_, expires_at| *expires_at > now);
+        tickets.retain(|_, ticket| ticket.expires_at > now);
         tickets.contains_key(ticket)
+    }
+
+    pub fn authorize_live_metrics(&self, ticket: &str) -> bool {
+        let now = now_secs();
+        let mut tickets = self.inner.tickets.lock().expect("event tickets poisoned");
+        tickets.retain(|_, ticket| ticket.expires_at > now);
+        tickets
+            .get(ticket)
+            .is_some_and(|ticket| ticket.live_metrics)
     }
 }
 
@@ -183,6 +208,12 @@ mod tests {
         let hub = EventHub::new();
         let ticket = hub.ticket();
         assert!(hub.authorize(&ticket));
+        assert!(hub.authorize_live_metrics(&ticket));
         assert!(!hub.authorize("not-a-ticket"));
+        let events_only = hub.ticket_for(false);
+        assert!(hub.authorize(&events_only));
+        assert!(!hub.authorize_live_metrics(&events_only));
+        let live = hub.ticket_for(true);
+        assert!(hub.authorize_live_metrics(&live));
     }
 }
