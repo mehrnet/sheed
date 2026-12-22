@@ -41,6 +41,7 @@ pub mod telemetry;
 pub mod totp;
 pub mod xray;
 
+use sha2::Digest;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -76,6 +77,8 @@ struct Session {
     replica_ready: bool,
     replica_generation: u64,
     replica_stream: Option<ReplicaStream>,
+    auth_token_hash: [u8; 32],
+    auth_fingerprint: Option<[u8; 32]>,
 }
 
 #[derive(Debug, Clone)]
@@ -467,9 +470,32 @@ impl MasterService {
         &mut self,
         node_id: NodeId,
     ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
-        let Some(connection_id) = self.node_connections.remove(&node_id) else {
+        let Some((connection_id, token_hash, fingerprint)) = self
+            .node_connections
+            .get(&node_id)
+            .copied()
+            .and_then(|connection_id| {
+                self.sessions.get(&connection_id).map(|session| {
+                    (
+                        connection_id,
+                        session.auth_token_hash,
+                        session.auth_fingerprint,
+                    )
+                })
+            })
+        else {
             return Ok(Vec::new());
         };
+        if self
+            .store
+            .node_credentials_match(node_id, &token_hash, fingerprint.as_ref())
+            .await?
+        {
+            // A newer session may already have reconnected with the rotated
+            // credentials before this notification was processed.
+            return Ok(Vec::new());
+        }
+        self.node_connections.remove(&node_id);
         self.sessions.remove(&connection_id);
         self.acks
             .retain(|(connection, _), _| *connection != connection_id);
@@ -741,6 +767,12 @@ impl MasterService {
             .await?
             .into_iter()
             .collect();
+        let auth_token_hash: [u8; 32] = sha2::Sha256::digest(hello.auth_token.as_bytes()).into();
+        let auth_fingerprint = self
+            .peers
+            .get(&connection_id)
+            .copied()
+            .and_then(PeerIdentity::fingerprint);
 
         self.sessions.insert(
             connection_id,
@@ -752,6 +784,8 @@ impl MasterService {
                 replica_ready: hello.software_version.contains(REPLICA_FEATURE),
                 replica_generation: 0,
                 replica_stream: None,
+                auth_token_hash,
+                auth_fingerprint,
             },
         );
         self.node_connections.insert(hello.node_id, connection_id);
