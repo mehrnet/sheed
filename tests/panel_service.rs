@@ -1118,6 +1118,45 @@ async fn revoking_a_node_invalidates_its_active_session(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn stale_node_session_invalidation_keeps_a_reconnected_session(pool: sqlx::PgPool) {
+    let mut service = make_service(pool, key());
+    service
+        .store()
+        .upsert_node(node_a(), "old-secret", [5u8; 32], T0)
+        .await
+        .unwrap();
+    let old = service.connect();
+    service
+        .handle(old, hello_token(node_a(), EPOCH_A, "old-secret"), T0)
+        .await
+        .unwrap();
+    assert_eq!(service.connection_for(node_a()), Some(old));
+
+    service
+        .store()
+        .upsert_node(node_a(), "new-secret", [6u8; 32], T0 + 1)
+        .await
+        .unwrap();
+    let new = service.connect();
+    let out = service
+        .handle(new, hello_token(node_a(), EPOCH_B, "new-secret"), T0 + 2)
+        .await
+        .unwrap();
+    assert!(
+        out.iter()
+            .any(|(_, message)| matches!(message, Message::Welcome(_)))
+    );
+    assert_eq!(service.connection_for(node_a()), Some(new));
+
+    let out = service
+        .handle_event(ServiceEvent::NodeSessionInvalidated(node_a()), T0 + 3)
+        .await
+        .unwrap();
+    assert!(out.is_empty());
+    assert_eq!(service.connection_for(node_a()), Some(new));
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn node_authentication_binds_certificate_and_token(pool: sqlx::PgPool) {
     let key = key();
     let store = PgStore::from_pool(pool);

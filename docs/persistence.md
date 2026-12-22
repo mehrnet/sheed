@@ -309,7 +309,8 @@ Every master process runs a `PgListener` and feeds events into its actor:
 * `NodeSync` resends every current assignment and snapshot to one node and
   unassigns any stale entries from that session.
 * `NodeSessionInvalidated` removes that node's live control session and sends
-  an unauthorized error to force re-authentication.
+  an unauthorized error to force re-authentication. The event is ignored when
+  the live session already matches newer node credentials.
 
 The process that applied the change also builds local snapshots immediately;
 the notification may produce duplicates, which nodes ignore by version/ack.

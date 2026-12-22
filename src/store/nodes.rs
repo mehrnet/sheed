@@ -101,6 +101,38 @@ impl PgStore {
         tx.commit().await?;
         Ok(updated)
     }
+    /// Whether a live node session still matches the node's current
+    /// credentials and is not revoked.
+    pub async fn node_credentials_match(
+        &self,
+        node_id: Id,
+        token_hash: &[u8; 32],
+        cert_fingerprint: Option<&[u8; 32]>,
+    ) -> Result<bool, StoreError> {
+        use subtle::ConstantTimeEq;
+        let row =
+            sqlx::query("SELECT token_hash, cert_fingerprint, revoked FROM nodes WHERE id = $1")
+                .bind(node_id.to_string())
+                .fetch_optional(&self.pool)
+                .await?;
+        let Some(row) = row else {
+            return Ok(false);
+        };
+        let revoked: bool = row.try_get("revoked")?;
+        if revoked {
+            return Ok(false);
+        }
+        let stored_token: Vec<u8> = row.try_get("token_hash")?;
+        let stored_fingerprint: Vec<u8> = row.try_get("cert_fingerprint")?;
+        if stored_token.len() != 32 || stored_fingerprint.len() != 32 {
+            return Err(StoreError::Corrupt("node auth digest has the wrong length"));
+        }
+        let token_ok = bool::from(token_hash.as_slice().ct_eq(stored_token.as_slice()));
+        let fingerprint_ok = cert_fingerprint.is_none_or(|fingerprint| {
+            bool::from(fingerprint.as_slice().ct_eq(stored_fingerprint.as_slice()))
+        });
+        Ok(token_ok && fingerprint_ok)
+    }
     /// Verify a node token and client-certificate fingerprint.
     ///
     /// Returns `false` for a missing, revoked, or mismatched node. Comparisons
