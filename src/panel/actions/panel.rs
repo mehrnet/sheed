@@ -251,10 +251,14 @@ fn manageable(principal: &Principal, admin: &PanelAdminSummary) -> bool {
         return false;
     }
     principal.is_owner()
-        || admin
+        || (admin
             .permissions
             .iter()
-            .all(|permission| principal.can(permission))
+            .all(|permission| principal.can_all(permission))
+            && admin
+                .own_permissions
+                .iter()
+                .all(|permission| principal.can(permission)))
 }
 
 async fn target_admin(

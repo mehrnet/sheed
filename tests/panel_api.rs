@@ -1350,6 +1350,80 @@ async fn own_scope_channels_do_not_leak_sibling_subscriptions(pool: sqlx::PgPool
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn scoped_admins_cannot_manage_more_privileged_admins(pool: sqlx::PgPool) {
+    let app = router(state(pool.clone()));
+    let owner_token = seed_owner(&pool).await;
+    let store = PgStore::from_pool(pool.clone());
+
+    let create_admin =
+        |username: &'static str, permissions: Vec<&'static str>, own: Vec<&'static str>| {
+            let app = app.clone();
+            let owner_token = owner_token.clone();
+            async move {
+                let (status, value) = action(
+                    &app,
+                    &owner_token,
+                    "panel.admins.create",
+                    json!({
+                        "username": username,
+                        "password": "scoped-password",
+                        "permissions": permissions,
+                        "own_permissions": own
+                    }),
+                )
+                .await;
+                assert_eq!(status, StatusCode::OK, "{value}");
+                value["admin"]["admin_id"].as_u64().unwrap()
+            }
+        };
+
+    let caller = create_admin(
+        "admin-caller",
+        vec!["panel.admins.read", "panel.admins.write"],
+        vec!["subscriptions.write"],
+    )
+    .await;
+    let own_only = create_admin("admin-own-only", vec![], vec!["subscriptions.read"]).await;
+    let all_data = create_admin("admin-all-data", vec!["subscriptions.write"], vec![]).await;
+    let caller_token = store
+        .create_api_key(caller, "caller-client", "", None, None, 1_800_000_000, None)
+        .await
+        .unwrap()
+        .0;
+
+    let (status, listed) = action(&app, &caller_token, "panel.admins.list", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    let ids: Vec<u64> = listed["admins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|admin| admin["admin_id"].as_u64().unwrap())
+        .collect();
+    assert!(ids.contains(&caller), "{listed}");
+    assert!(!ids.contains(&own_only), "{listed}");
+    assert!(!ids.contains(&all_data), "{listed}");
+
+    for target in [own_only, all_data] {
+        let (status, denied) = action(
+            &app,
+            &caller_token,
+            "panel.admins.password.reset",
+            json!({ "admin_id": target, "new_password": "new-password-123" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{denied}");
+        let (status, denied) = action(
+            &app,
+            &caller_token,
+            "panel.admins.update",
+            json!({ "admin_id": target, "disabled": true }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{denied}");
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn api_keys_lifecycle_and_scope_limits(pool: sqlx::PgPool) {
     let app = router(state(pool.clone()));
     let owner_token = seed_owner(&pool).await;
@@ -1408,6 +1482,19 @@ async fn api_keys_lifecycle_and_scope_limits(pool: sqlx::PgPool) {
     assert_eq!(updated["key"]["permissions"], json!(["subscriptions.read"]));
     let (status, denied) = action(&app, &raw_key, "api_keys.list", json!({})).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{denied}");
+
+    let (status, inherited) = action(
+        &app,
+        &owner_token,
+        "api_keys.update",
+        json!({ "key_id": key_id, "permissions_mode": "inherit" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{inherited}");
+    assert!(inherited["key"]["permissions"].is_null());
+    assert_eq!(inherited["key"]["own_permissions"], json!([]));
+    let (status, listed) = action(&app, &raw_key, "api_keys.list", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
 
     let (status, manager_key) = action(
         &app,
