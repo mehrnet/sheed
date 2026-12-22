@@ -316,7 +316,18 @@ pub(super) fn plan_wireguard(projection: &Projection) -> Result<WireGuardPlan> {
         }
         return Ok(WireGuardPlan::Groups(groups));
     }
-    let config = render_wireguard_config(&projection.node_id, inbound, false)?;
+    let config = if projection.routes_authoritative {
+        let users: Vec<&crate::control::InboundUser> = inbound
+            .users
+            .iter()
+            .filter(|user| {
+                user.enabled && projection.route_open_for(&inbound.id, user.subscription_id)
+            })
+            .collect();
+        render_wireguard_config_for(&projection.node_id, inbound, false, None, &users)?
+    } else {
+        render_wireguard_config(&projection.node_id, inbound, false)?
+    };
     Ok(WireGuardPlan::Listener(PlannedWireGuard {
         path: projection.wireguard_config_path.clone(),
         config,
@@ -334,7 +345,18 @@ pub(super) fn plan_amneziawg(projection: &Projection) -> Result<AmneziaPlan> {
     else {
         return Ok(AmneziaPlan::Stop);
     };
-    let config = render_wireguard_config(&projection.node_id, inbound, true)?;
+    let config = if projection.routes_authoritative {
+        let users: Vec<&crate::control::InboundUser> = inbound
+            .users
+            .iter()
+            .filter(|user| {
+                user.enabled && projection.route_open_for(&inbound.id, user.subscription_id)
+            })
+            .collect();
+        render_wireguard_config_for(&projection.node_id, inbound, true, None, &users)?
+    } else {
+        render_wireguard_config(&projection.node_id, inbound, true)?
+    };
     Ok(AmneziaPlan::Config(PlannedWireGuard {
         path: projection.amneziawg_config_path.clone(),
         config,

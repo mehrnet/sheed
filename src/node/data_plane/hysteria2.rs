@@ -153,6 +153,11 @@ impl Projection {
                 .cloned()
                 .collect();
             if groups.is_empty() {
+                if self.routes_authoritative {
+                    // No open route/group means no eligible Hysteria 2 user.
+                    // Do not start an unmarked legacy fallback listener.
+                    continue;
+                }
                 groups.push(crate::control::ListenerGroup {
                     inbound_id: inbound.id.clone(),
                     outbound_id: String::new(),

@@ -166,6 +166,13 @@ impl Projection {
         {
             return self.refresh_shadowsocks_grouped(&inbound);
         }
+        if self.routes_authoritative {
+            // A policy-managed Shadowsocks inbound without a listener group has
+            // no open route. Never fall back to the legacy unmarked listener,
+            // which would bypass quota and outbound policy.
+            self.stop_shadowsocks()?;
+            return Ok(());
+        }
         let rendered = render_shadowsocks(
             set,
             &self.shadowsocks_users_path,
