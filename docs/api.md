@@ -860,6 +860,9 @@ GET  /api/v1/events?ticket=...&since=...       WebSocket
 GET  /api/v1/events/poll?ticket=...&since=...  HTTP long-poll (25s hold)
 ```
 
+`GET /api/v1/live/metrics` and `/api/v1/live/metrics/ws` require `nodes.read`
+or `system.read`; tickets carry that scope.
+
 WebSocket is the default transport. If it fails, the browser falls back to
 long-polling while probing WebSocket in the background with backoff. Three
 probes that stay open long enough switch the main transport back to WebSocket.

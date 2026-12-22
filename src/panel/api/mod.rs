@@ -47,7 +47,9 @@ mod login;
 mod subscription;
 
 use assets::*;
-use events::{events_poll, events_socket, live_metrics, live_metrics_socket};
+use events::{
+    can_view_live_metrics, events_poll, events_socket, live_metrics, live_metrics_socket,
+};
 use subscription::subscription_token;
 
 use audit::{journal_action, journal_authorization_change, journal_denied, journal_security};
@@ -1107,9 +1109,9 @@ async fn event_ticket(
     Extension(meta): Extension<RequestMeta>,
     headers: HeaderMap,
 ) -> Result<Json<EventTicket>, ApiFailure> {
-    let _ = authenticate(&state, &headers, &meta).await?;
+    let principal = authenticate(&state, &headers, &meta).await?;
     Ok(Json(EventTicket {
-        ticket: state.events.ticket(),
+        ticket: state.events.ticket_for(can_view_live_metrics(&principal)),
         expires_in: 60,
     }))
 }
