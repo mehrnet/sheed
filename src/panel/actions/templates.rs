@@ -134,12 +134,22 @@ pub(super) async fn import_provisioning_template(
     input: &Map<String, Value>,
     now: u64,
 ) -> Result<Value, ActionError> {
+    let access_group_id = input.get_str("access_group_id")?.to_owned();
+    if state
+        .store
+        .access_group_enabled(&access_group_id)
+        .await
+        .map_err(store_error)?
+        .is_none()
+    {
+        return Err(ActionError::not_found("access group not found"));
+    }
     let template = state
         .store
         .upsert_provisioning_template(
             crate::store::ProvisioningTemplateInput {
                 template_id: input.get_optional_string("template_id")?,
-                access_group_id: input.get_str("access_group_id")?.to_owned(),
+                access_group_id,
                 name: input.get_str("name")?.to_owned(),
                 description: input
                     .get_optional_string("description")?
