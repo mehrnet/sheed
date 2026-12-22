@@ -296,7 +296,9 @@ store emits `pg_notify` in the same transaction:
 * `sheed_subscription` — payload `<subscription_id>:<control_version>`;
 * `sheed_assignments` — payload `<node_id>`;
 * `sheed_node_sync` — payload `<node_id>`; used for inbound, provisioning template,
-  subscription access-group, and route changes that affect a node's rendered policy.
+  subscription access-group, and route changes that affect a node's rendered policy;
+* `sheed_node_session` — payload `<node_id>`; emitted when node credentials are
+  rotated or a node is revoked so connected masters drop its control session.
 
 Every master process runs a `PgListener` and feeds events into its actor:
 
@@ -306,6 +308,8 @@ Every master process runs a `PgListener` and feeds events into its actor:
   sending `Assign` + `Snapshot` for additions and `Unassign` for removals.
 * `NodeSync` resends every current assignment and snapshot to one node and
   unassigns any stale entries from that session.
+* `NodeSessionInvalidated` removes that node's live control session and sends
+  an unauthorized error to force re-authentication.
 
 The process that applied the change also builds local snapshots immediately;
 the notification may produce duplicates, which nodes ignore by version/ack.

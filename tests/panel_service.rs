@@ -1068,6 +1068,56 @@ async fn a_reconnected_node_replaces_its_old_session(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn revoking_a_node_invalidates_its_active_session(pool: sqlx::PgPool) {
+    let mut service = make_service(pool, key());
+    service
+        .store()
+        .upsert_node(node_a(), "token", [5u8; 32], T0)
+        .await
+        .unwrap();
+    let conn = service.connect();
+    let out = service
+        .handle(conn, hello(node_a(), EPOCH_A), T0)
+        .await
+        .unwrap();
+    assert!(
+        out.iter()
+            .any(|(_, message)| matches!(message, Message::Welcome(_)))
+    );
+    assert_eq!(service.connection_for(node_a()), Some(conn));
+
+    service
+        .store()
+        .set_node_revoked(node_a(), true)
+        .await
+        .unwrap();
+    let event =
+        ServiceEvent::from_notification(sheed::store::NODE_SESSION_CHANNEL, &node_a().to_string())
+            .expect("node session invalidation event");
+    let out = service.handle_event(event, T0 + 1).await.unwrap();
+    assert!(out.iter().any(|(target, message)| {
+        *target == conn
+            && matches!(
+                message,
+                Message::Error(error) if error.code == ErrorCode::Unauthorized
+            )
+    }));
+    assert_eq!(service.connection_for(node_a()), None);
+
+    // Revoked nodes cannot reconnect even when node authentication is off.
+    let next = service.connect();
+    let out = service
+        .handle(next, hello(node_a(), EPOCH_B), T0 + 2)
+        .await
+        .unwrap();
+    assert!(out.iter().any(|(_, message)| matches!(
+        message,
+        Message::Error(error) if error.code == ErrorCode::Unauthorized
+    )));
+    assert_eq!(service.connection_for(node_a()), None);
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn node_authentication_binds_certificate_and_token(pool: sqlx::PgPool) {
     let key = key();
     let store = PgStore::from_pool(pool);

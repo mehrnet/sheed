@@ -15,6 +15,11 @@ impl PgStore {
         now: u64,
     ) -> Result<(), StoreError> {
         let token_hash = sha256(token.as_bytes());
+        let mut tx = self.pool.begin().await?;
+        let existed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM nodes WHERE id = $1)")
+            .bind(node_id.to_string())
+            .fetch_one(&mut *tx)
+            .await?;
         sqlx::query(
             "INSERT INTO nodes (id, token_hash, cert_fingerprint, revoked, created_at, last_seen_at)
              VALUES ($1, $2, $3, FALSE, $4, NULL)
@@ -27,8 +32,12 @@ impl PgStore {
         .bind(&token_hash[..])
         .bind(&cert_fingerprint[..])
         .bind(now_i64(now)?)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        if existed {
+            notify(&mut tx, NODE_SESSION_CHANNEL, &node_id.to_string()).await?;
+        }
+        tx.commit().await?;
         Ok(())
     }
     /// Revoke or restore a node. Returns whether the node exists.
@@ -78,12 +87,19 @@ impl PgStore {
         Ok(updated)
     }
     pub async fn set_node_revoked(&self, node_id: Id, revoked: bool) -> Result<bool, StoreError> {
-        let result = sqlx::query("UPDATE nodes SET revoked = $2 WHERE id = $1")
+        let mut tx = self.pool.begin().await?;
+        let updated = sqlx::query("UPDATE nodes SET revoked = $2 WHERE id = $1")
             .bind(node_id.to_string())
             .bind(revoked)
-            .execute(&self.pool)
-            .await?;
-        Ok(result.rows_affected() > 0)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected()
+            > 0;
+        if updated && revoked {
+            notify(&mut tx, NODE_SESSION_CHANNEL, &node_id.to_string()).await?;
+        }
+        tx.commit().await?;
+        Ok(updated)
     }
     /// Verify a node token and client-certificate fingerprint.
     ///
