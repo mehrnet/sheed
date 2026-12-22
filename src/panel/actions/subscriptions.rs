@@ -650,6 +650,7 @@ pub(super) async fn list_subscriptions(
 }
 pub(super) async fn list_channels(
     state: &ApiState,
+    principal: &Principal,
     input: &Map<String, Value>,
 ) -> Result<Value, ActionError> {
     let id = input.get_u64("subscription_id")?;
@@ -664,9 +665,20 @@ pub(super) async fn list_channels(
         .channel_summaries_for_user(user_id)
         .await
         .map_err(store_error)?;
+    let all_data = principal.can_all("subscriptions.read");
     let mut entries = Vec::with_capacity(channels.len());
     let mut canonical_url = String::new();
     for channel in channels {
+        if !all_data
+            && state
+                .store
+                .subscription_manager(channel.id)
+                .await
+                .map_err(store_error)?
+                != Some(Some(principal.user_id))
+        {
+            continue;
+        }
         let access = state
             .store
             .subscription_access(channel.id)

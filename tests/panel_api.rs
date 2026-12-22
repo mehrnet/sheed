@@ -1085,6 +1085,271 @@ async fn own_subscription_scope_filters_users(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn own_scope_cannot_mutate_shared_access_configuration(pool: sqlx::PgPool) {
+    let app = router(state(pool.clone()));
+    let owner_token = seed_owner(&pool).await;
+    let store = PgStore::from_pool(pool.clone());
+    let (status, admin) = action(
+        &app,
+        &owner_token,
+        "panel.admins.create",
+        json!({
+            "username": "own-scope-config",
+            "password": "own-scope-password",
+            "permissions": [],
+            "own_permissions": ["subscriptions.read", "subscriptions.write"]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{admin}");
+    let admin_id = admin["admin"]["admin_id"].as_u64().unwrap();
+    let admin_token = store
+        .create_api_key(
+            admin_id,
+            "own-scope-config-client",
+            "",
+            None,
+            None,
+            1_800_000_000,
+            None,
+        )
+        .await
+        .unwrap()
+        .0;
+
+    let (status, group) = action(
+        &app,
+        &owner_token,
+        "access_groups.import",
+        json!({
+            "name": "owner group",
+            "description": "",
+            "inbound_ids": [],
+            "outbound_ids": [],
+            "enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{group}");
+    let group_id = group["access_group_id"].as_str().unwrap().to_owned();
+    let (status, template) = action(
+        &app,
+        &owner_token,
+        "provisioning_templates.import",
+        json!({
+            "access_group_id": group_id,
+            "name": "owner template",
+            "description": "",
+            "quota_gb": 0,
+            "duration_h": 0,
+            "device_limit": 0,
+            "burnable": false,
+            "enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{template}");
+    let template_id = template["template_id"].as_str().unwrap().to_owned();
+
+    let (status, _) = action(
+        &app,
+        &admin_token,
+        "access_groups.import",
+        json!({
+            "name": "admin group",
+            "inbound_ids": [],
+            "outbound_ids": [],
+            "enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = action(
+        &app,
+        &admin_token,
+        "access_groups.set_access",
+        json!({
+            "access_group_id": group_id,
+            "inbound_ids": [],
+            "outbound_ids": []
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = action(
+        &app,
+        &admin_token,
+        "access_groups.delete",
+        json!({ "access_group_id": group_id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = action(
+        &app,
+        &admin_token,
+        "provisioning_templates.import",
+        json!({
+            "access_group_id": group_id,
+            "name": "admin template",
+            "description": "",
+            "quota_gb": 0,
+            "duration_h": 0,
+            "device_limit": 0,
+            "burnable": false,
+            "enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = action(
+        &app,
+        &admin_token,
+        "provisioning_templates.delete",
+        json!({ "template_id": template_id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, group_after) = action(
+        &app,
+        &owner_token,
+        "access_groups.get",
+        json!({ "access_group_id": group_id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{group_after}");
+    assert_eq!(group_after["name"], "owner group");
+    assert_eq!(group_after["inbound_ids"], json!([]));
+    assert_eq!(group_after["outbound_ids"], json!([]));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn own_scope_channels_do_not_leak_sibling_subscriptions(pool: sqlx::PgPool) {
+    let app = router(state(pool.clone()));
+    let owner_token = seed_owner(&pool).await;
+    let store = PgStore::from_pool(pool.clone());
+    let (status, admin) = action(
+        &app,
+        &owner_token,
+        "panel.admins.create",
+        json!({
+            "username": "own-scope-channels",
+            "password": "own-scope-password",
+            "permissions": [],
+            "own_permissions": ["subscriptions.read", "subscriptions.write"]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{admin}");
+    let admin_id = admin["admin"]["admin_id"].as_u64().unwrap();
+    let admin_token = store
+        .create_api_key(
+            admin_id,
+            "own-scope-channels-client",
+            "",
+            None,
+            None,
+            1_800_000_000,
+            None,
+        )
+        .await
+        .unwrap()
+        .0;
+
+    let _ = create_empty_subscription(&app, &owner_token, 1).await;
+    let (status, group) = action(
+        &app,
+        &owner_token,
+        "access_groups.import",
+        json!({
+            "name": "Shared group",
+            "inbound_ids": [],
+            "outbound_ids": [],
+            "enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{group}");
+    let group_id = group["access_group_id"].as_str().unwrap().to_owned();
+    let (status, template) = action(
+        &app,
+        &owner_token,
+        "provisioning_templates.import",
+        json!({
+            "access_group_id": group_id,
+            "name": "Shared template",
+            "description": "",
+            "quota_gb": 0,
+            "duration_h": 0,
+            "device_limit": 0,
+            "burnable": false,
+            "enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{template}");
+    let template_id = template["template_id"].as_str().unwrap().to_owned();
+    let (status, owner_granted) = action(
+        &app,
+        &owner_token,
+        "subscriptions.apply_template",
+        json!({ "subscription_id": 1, "template_id": template_id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{owner_granted}");
+    let owner_url = owner_granted["subscription_url"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let (status, _) = action(
+        &app,
+        &admin_token,
+        "subscriptions.create_empty",
+        json!({ "subscription_id": 2, "name": "admin-channel" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, admin_granted) = action(
+        &app,
+        &admin_token,
+        "subscriptions.apply_template",
+        json!({ "subscription_id": 2, "template_id": template_id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{admin_granted}");
+    let admin_url = admin_granted["subscription_url"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_ne!(owner_url, admin_url);
+
+    // Put both channels under the same public user while keeping distinct managers.
+    let (status, moved) = action(
+        &app,
+        &owner_token,
+        "subscriptions.set_user",
+        json!({ "subscription_id": 2, "user_id": 1 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{moved}");
+
+    let (status, channels) = action(
+        &app,
+        &admin_token,
+        "subscriptions.channels",
+        json!({ "subscription_id": 2 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{channels}");
+    let entries = channels["channels"].as_array().unwrap();
+    assert_eq!(entries.len(), 1, "{channels}");
+    assert_eq!(entries[0]["subscription_id"], 2);
+    assert_eq!(entries[0]["subscription_url"], admin_url);
+    assert_eq!(channels["canonical_url"], admin_url);
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn api_keys_lifecycle_and_scope_limits(pool: sqlx::PgPool) {
     let app = router(state(pool.clone()));
     let owner_token = seed_owner(&pool).await;
@@ -1797,6 +2062,63 @@ async fn idempotency_key_replays_success_and_rejects_reuse(pool: sqlx::PgPool) {
                 .header("idempotency-key", "idem-quota-1")
                 .body(Body::from(
                     json!({ "subscription_id": subscription_id, "devices": 1 }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+
+    // A different admin cannot replay the first admin's response body.
+    let (status, other) = action(
+        &app,
+        &token,
+        "panel.admins.create",
+        json!({
+            "username": "idem-other",
+            "password": "idem-other-password",
+            "permissions": ["subscriptions.write"],
+            "own_permissions": []
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{other}");
+    let other_id = other["admin"]["admin_id"].as_u64().unwrap();
+    let other_token = PgStore::from_pool(pool.clone())
+        .create_api_key(
+            other_id,
+            "idem-other-client",
+            "",
+            None,
+            None,
+            1_800_000_000,
+            None,
+        )
+        .await
+        .unwrap()
+        .0;
+    let (status, created) = action(
+        &app,
+        &other_token,
+        "subscriptions.create_empty",
+        json!({ "subscription_id": 99, "name": "other-user" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let response = app
+        .clone()
+        .oneshot(
+            request("POST", "/api/v1/actions/subscriptions.activate_quota")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {other_token}"))
+                .header("idempotency-key", "idem-quota-1")
+                .body(Body::from(
+                    json!({
+                        "subscription_id": 99,
+                        "gb": 5,
+                        "duration_h": 24,
+                    })
+                    .to_string(),
                 ))
                 .unwrap(),
         )

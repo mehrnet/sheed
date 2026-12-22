@@ -526,7 +526,7 @@ pub async fn execute(
         "journal.get" => get_journal_entry(state, input).await,
         "subscriptions.list" => list_subscriptions(state, principal, input).await,
         "subscriptions.get" => get_subscription(state, input).await,
-        "subscriptions.channels" => list_channels(state, input).await,
+        "subscriptions.channels" => list_channels(state, principal, input).await,
         "subscriptions.access" => get_subscription_access(state, input).await,
         "subscriptions.devices" => list_subscription_devices(state, input).await,
         "subscriptions.set_access_group" => set_access_group(state, input, now).await,
