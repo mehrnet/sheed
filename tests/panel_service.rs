@@ -446,7 +446,10 @@ async fn node_policy_filters_inbound_users_outside_access_group(pool: sqlx::PgPo
     // inbound is projected into node policy.
     let stored = service.store().inbounds_for_node(node_a()).await.unwrap();
     assert_eq!(
-        stored.iter().map(|inbound| inbound.users.len()).sum::<usize>(),
+        stored
+            .iter()
+            .map(|inbound| inbound.users.len())
+            .sum::<usize>(),
         2
     );
 

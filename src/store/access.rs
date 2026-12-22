@@ -331,7 +331,10 @@ impl PgStore {
         for row in rows {
             let subscription_id = u64_from_i64(row.try_get("subscription_id")?)?;
             let inbound_id: String = row.try_get("inbound_id")?;
-            allowed.entry(subscription_id).or_default().insert(inbound_id);
+            allowed
+                .entry(subscription_id)
+                .or_default()
+                .insert(inbound_id);
         }
         Ok(allowed)
     }
