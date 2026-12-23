@@ -1,5 +1,6 @@
 //! Subscription access and route store methods.
 
+use super::templates::{load_template_for_apply_tx, template_access_lists_tx};
 use super::*;
 
 #[derive(Debug, Clone)]
@@ -72,32 +73,9 @@ impl PgStore {
         now: u64,
     ) -> Result<AppliedTemplate, StoreError> {
         let mut tx = self.pool.begin().await?;
-        let template = sqlx::query(
-            "SELECT pt.access_group_id, pt.quota_gb, pt.duration_h, pt.device_limit,
-                    pt.burnable, pt.enabled, ag.enabled AS access_group_enabled
-             FROM provisioning_templates pt
-             JOIN access_groups ag ON ag.access_group_id = pt.access_group_id
-             WHERE pt.template_id = $1",
-        )
-        .bind(template_id)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or(StoreError::Conflict("provisioning template not found"))?;
-        let enabled: bool = template.try_get("enabled")?;
-        if !enabled {
-            return Err(StoreError::Conflict("provisioning template is disabled"));
-        }
-        let access_group_enabled: bool = template.try_get("access_group_enabled")?;
-        if !access_group_enabled {
-            return Err(StoreError::Conflict("access group is disabled"));
-        }
-        let access_group_id: String = template.try_get("access_group_id")?;
-        let quota_gb = u64_from_i64(template.try_get("quota_gb")?)?;
-        let duration_h = u16::try_from(template.try_get::<i32, _>("duration_h")?)
-            .map_err(|_| StoreError::Corrupt("template duration out of range"))?;
-        let device_limit = u8::try_from(template.try_get::<i32, _>("device_limit")?)
-            .map_err(|_| StoreError::Corrupt("template device limit out of range"))?;
-        let burnable: bool = template.try_get("burnable")?;
+        let template = load_template_for_apply_tx(&mut tx, template_id).await?;
+        let access_group_id = template.access_group_id;
+        let quota_terms = template.quota_terms;
 
         let mut persisted = load_subscription_tx(&mut tx, subscription_id, true)
             .await?
@@ -130,17 +108,7 @@ impl PgStore {
         .fetch_one(&mut *tx)
         .await?;
 
-        let quota_id = if quota_gb > 0 {
-            let gb = u32::try_from(quota_gb)
-                .map_err(|_| StoreError::Corrupt("template quota is too large"))?;
-            let terms = crate::billing::Quota {
-                gb,
-                schedule: None,
-                duration_h: if duration_h == 0 { 720 } else { duration_h },
-                device_limit,
-                priority: 0,
-                burnable,
-            };
+        let quota_id = if let Some(terms) = quota_terms {
             let effective = now.max(persisted.subscription.last_event_at());
             let quota_id = persisted.subscription.activate(terms, effective)?;
             persisted.control_version = persisted.control_version.saturating_add(1);
@@ -152,23 +120,8 @@ impl PgStore {
         };
 
         sync_subscription_access_group_tx(&mut tx, subscription_id, &access_group_id, now).await?;
-        let inbound_ids: Vec<String> = sqlx::query_scalar(
-            "SELECT inbound_id FROM access_group_inbounds
-             WHERE access_group_id = $1 ORDER BY inbound_id",
-        )
-        .bind(&access_group_id)
-        .fetch_all(&mut *tx)
-        .await?;
-        let outbound_ids: Vec<String> = sqlx::query_scalar(
-            "SELECT ago.outbound_id
-             FROM access_group_outbounds ago
-             JOIN outbounds o ON o.id = ago.outbound_id AND o.enabled
-             WHERE ago.access_group_id = $1
-             ORDER BY ago.outbound_id",
-        )
-        .bind(&access_group_id)
-        .fetch_all(&mut *tx)
-        .await?;
+        let (inbound_ids, outbound_ids) =
+            template_access_lists_tx(&mut tx, &access_group_id).await?;
         tx.commit().await?;
         Ok(AppliedTemplate {
             subscription_id,

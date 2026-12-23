@@ -14,6 +14,7 @@ pub mod protocol;
 pub mod runtime;
 pub mod session_state;
 pub mod ws;
+pub(crate) mod ws_bridge;
 
 #[cfg(test)]
 mod e2e_tests;
