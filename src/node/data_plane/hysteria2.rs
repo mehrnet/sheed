@@ -12,7 +12,22 @@ pub(super) fn hysteria2_template_port(inbound: &InboundSpec) -> Result<u16> {
         .with_context(|| format!("Hysteria 2 inbound {} needs port", inbound.id))
 }
 pub(super) fn yaml_quote(value: &str) -> String {
-    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
+    let mut escaped = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '\\' => escaped.push_str("\\\\"),
+            '"' => escaped.push_str("\\\""),
+            '\n' => escaped.push_str("\\n"),
+            '\r' => escaped.push_str("\\r"),
+            '\t' => escaped.push_str("\\t"),
+            other if other.is_control() => {
+                use std::fmt::Write;
+                let _ = write!(escaped, "\\u{:04x}", other as u32);
+            }
+            other => escaped.push(other),
+        }
+    }
+    format!("\"{escaped}\"")
 }
 pub(super) fn hysteria2_tls_paths(
     settings: &serde_json::Value,
@@ -109,6 +124,8 @@ pub(super) fn render_hysteria2(
     if let Some(up) = settings.get("up").and_then(serde_json::Value::as_str)
         && let Some(down) = settings.get("down").and_then(serde_json::Value::as_str)
     {
+        validate_no_newlines("hysteria2 up", up)?;
+        validate_no_newlines("hysteria2 down", down)?;
         config.push_str(&format!("bandwidth:\n  up: {}\n  down: {}\n", up, down));
     }
     Ok(Hysteria2Rendered {
@@ -365,5 +382,49 @@ impl Projection {
         let _ = fs::remove_file(&self.hysteria2_config_path);
         self.hysteria2_auth.set_groups(BTreeMap::new());
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn yaml_quote_escapes_control_characters() {
+        assert_eq!(yaml_quote("a\nb\"c\\d"), "\"a\\nb\\\"c\\\\d\"");
+        assert!(yaml_quote("\u{1}").contains("\\u0001"));
+    }
+
+    #[test]
+    fn bandwidth_fields_reject_newlines() {
+        let dir = tempfile::tempdir().unwrap();
+        let inbound = InboundSpec {
+            id: "hy2-test".into(),
+            name: "HY2".into(),
+            protocol: "hysteria2".into(),
+            enabled: true,
+            settings: json!({
+                "port": 443,
+                "cert_pem": "CERT",
+                "key_pem": "KEY",
+                "up": "100 mbps\ninjected: true",
+                "down": "100 mbps"
+            })
+            .to_string(),
+            users: Vec::new(),
+        };
+        assert!(
+            render_hysteria2(
+                &inbound,
+                None,
+                &[],
+                &dir.path().join("hy2.yaml"),
+                "127.0.0.1:9000",
+                "secret",
+                "http://127.0.0.1/auth/token"
+            )
+            .is_err()
+        );
     }
 }

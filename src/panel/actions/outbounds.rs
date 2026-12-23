@@ -1,6 +1,7 @@
 //! Outbounds action specs and handlers.
 
 use super::*;
+use crate::control::{MAX_OUTBOUND_SETTINGS_BYTES, MAX_OUTBOUNDS_PER_SET, MAX_STRING_BYTES};
 
 pub(super) fn outbounds_specs() -> Vec<ActionSpec> {
     vec![
@@ -123,17 +124,12 @@ pub(super) async fn ensure_known_outbounds(
 }
 pub(super) fn validate_outbound(protocol: &str, settings: &Value) -> Result<(), ActionError> {
     if protocol != "direct" {
-        if settings
+        let device = settings
             .get("device")
             .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|device| !device.is_empty())
-            .is_none()
-        {
-            return Err(ActionError::bad_request(
-                "outbound settings need a kernel `device`",
-            ));
-        }
+            .filter(|device| !device.trim().is_empty())
+            .ok_or_else(|| ActionError::bad_request("outbound settings need a kernel `device`"))?;
+        validate_outbound_device(device)?;
         if settings
             .get("gateway")
             .is_some_and(|gateway| !gateway.is_string())
@@ -142,28 +138,165 @@ pub(super) fn validate_outbound(protocol: &str, settings: &Value) -> Result<(), 
                 "outbound `gateway` must be a string",
             ));
         }
+        if let Some(gateway) = settings.get("gateway").and_then(Value::as_str)
+            && gateway.chars().any(char::is_control)
+        {
+            return Err(ActionError::bad_request(
+                "outbound `gateway` must not contain control characters",
+            ));
+        }
     }
     match protocol {
         "direct" => {}
         "wireguard" | "amneziawg" => {
-            if settings
-                .get("interface")
-                .and_then(|interface| interface.get("private_key"))
+            let key = settings
+                .get("private_key")
                 .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|key| !key.is_empty())
-                .is_none()
-            {
+                .filter(|key| !key.trim().is_empty())
+                .or_else(|| {
+                    settings
+                        .get("interface")
+                        .and_then(|interface| interface.get("private_key"))
+                        .and_then(Value::as_str)
+                        .filter(|key| !key.trim().is_empty())
+                })
+                .ok_or_else(|| {
+                    ActionError::bad_request(format!(
+                        "{protocol} outbound settings need `private_key`"
+                    ))
+                })?;
+            if key.chars().any(char::is_control) {
                 return Err(ActionError::bad_request(format!(
-                    "{protocol} outbound settings need interface.private_key"
+                    "{protocol} outbound `private_key` must not contain control characters"
                 )));
             }
+            for field in ["address", "dns"] {
+                if let Some(text) = settings.get(field).and_then(Value::as_str)
+                    && text.chars().any(char::is_control)
+                {
+                    return Err(ActionError::bad_request(format!(
+                        "{protocol} outbound `{field}` must not contain control characters"
+                    )));
+                }
+            }
+            for field in ["listen_port", "mtu"] {
+                if let Some(value) = settings.get(field)
+                    && value
+                        .as_u64()
+                        .is_none_or(|value| !(1..=u64::from(u16::MAX)).contains(&value))
+                {
+                    return Err(ActionError::bad_request(format!(
+                        "{protocol} outbound `{field}` must be between 1 and {}",
+                        u16::MAX
+                    )));
+                }
+            }
+            if let Some(peers) = settings.get("peers") {
+                let peers = peers.as_array().ok_or_else(|| {
+                    ActionError::bad_request(format!(
+                        "{protocol} outbound `peers` must be an array"
+                    ))
+                })?;
+                for peer in peers {
+                    let peer = peer.as_object().ok_or_else(|| {
+                        ActionError::bad_request(format!(
+                            "{protocol} outbound `peers` entries must be objects"
+                        ))
+                    })?;
+                    for field in ["public_key", "endpoint", "allowed_ips", "preshared_key"] {
+                        if let Some(text) = peer.get(field).and_then(Value::as_str)
+                            && text.chars().any(char::is_control)
+                        {
+                            return Err(ActionError::bad_request(format!(
+                                "{protocol} outbound peer `{field}` must not contain control characters"
+                            )));
+                        }
+                    }
+                }
+            }
         }
-        "openvpn" | "l2tp" => {}
+        "openvpn" => {
+            for field in ["username", "password"] {
+                if let Some(value) = settings.get(field) {
+                    let text = value.as_str().ok_or_else(|| {
+                        ActionError::bad_request(format!(
+                            "openvpn outbound `{field}` must be a string"
+                        ))
+                    })?;
+                    if text.chars().any(char::is_control) {
+                        return Err(ActionError::bad_request(format!(
+                            "openvpn outbound `{field}` must not contain control characters"
+                        )));
+                    }
+                }
+            }
+        }
+        "l2tp" => {}
         _ => {
             return Err(ActionError::bad_request(
                 "`protocol` must be direct, wireguard, amneziawg, openvpn, or l2tp",
             ));
+        }
+    }
+    Ok(())
+}
+fn validate_outbound_name(name: &str) -> Result<(), ActionError> {
+    if name.trim().is_empty() || name.len() > MAX_STRING_BYTES {
+        return Err(ActionError::bad_request(format!(
+            "outbound name must be 1-{MAX_STRING_BYTES} bytes"
+        )));
+    }
+    if name.chars().any(char::is_control) {
+        return Err(ActionError::bad_request(
+            "outbound name must not contain control characters",
+        ));
+    }
+    Ok(())
+}
+fn validate_outbound_device(device: &str) -> Result<(), ActionError> {
+    if device.len() > 15
+        || !device
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+    {
+        return Err(ActionError::bad_request(
+            "outbound `device` must be a 1-15 character interface name",
+        ));
+    }
+    Ok(())
+}
+fn validate_outbound_settings_size(settings: &Value) -> Result<(), ActionError> {
+    let bytes = serde_json::to_vec(settings)
+        .map_err(|_| ActionError::bad_request("outbound settings are not serializable"))?
+        .len();
+    if bytes > MAX_OUTBOUND_SETTINGS_BYTES {
+        return Err(ActionError::bad_request(format!(
+            "outbound settings exceed {MAX_OUTBOUND_SETTINGS_BYTES} bytes"
+        )));
+    }
+    Ok(())
+}
+async fn ensure_node_outbound_capacity(
+    state: &ApiState,
+    nodes: &[String],
+    replacing: Option<&str>,
+) -> Result<(), ActionError> {
+    if nodes.is_empty() {
+        return Ok(());
+    }
+    let outbounds = state.store.list_outbounds().await.map_err(store_error)?;
+    for node_id in nodes {
+        let count = outbounds
+            .iter()
+            .filter(|outbound| {
+                Some(outbound.id.as_str()) != replacing
+                    && outbound.nodes.iter().any(|node| node == node_id)
+            })
+            .count();
+        if count >= MAX_OUTBOUNDS_PER_SET {
+            return Err(ActionError::bad_request(format!(
+                "node {node_id} already has {MAX_OUTBOUNDS_PER_SET} outbounds"
+            )));
         }
     }
     Ok(())
@@ -219,6 +352,8 @@ pub(super) async fn import_outbound(
     input: &Map<String, Value>,
     now: u64,
 ) -> Result<Value, ActionError> {
+    let name = input.get_str("name")?.trim().to_owned();
+    validate_outbound_name(&name)?;
     let settings = input
         .get("settings")
         .cloned()
@@ -226,6 +361,7 @@ pub(super) async fn import_outbound(
     if !settings.is_object() {
         return Err(ActionError::bad_request("`settings` must be a JSON object"));
     }
+    validate_outbound_settings_size(&settings)?;
     let protocol = input.get_str("protocol")?;
     validate_outbound(protocol, &settings)?;
     let nodes: Vec<String> = input
@@ -234,12 +370,14 @@ pub(super) async fn import_outbound(
         .map(|id| id.to_string())
         .collect();
     ensure_known_nodes(state, &nodes).await?;
+    let outbound_id = input.get_optional_string("outbound_id")?;
+    ensure_node_outbound_capacity(state, &nodes, outbound_id.as_deref()).await?;
     let outbound = state
         .store
         .upsert_outbound(
             OutboundInput {
-                id: input.get_optional_string("outbound_id")?,
-                name: input.get_str("name")?.to_owned(),
+                id: outbound_id,
+                name,
                 protocol: protocol.to_owned(),
                 settings,
                 enabled: input
@@ -266,6 +404,7 @@ pub(super) async fn assign_outbound(
         .map(|id| id.to_string())
         .collect();
     ensure_known_nodes(state, &nodes).await?;
+    ensure_node_outbound_capacity(state, &nodes, Some(&id)).await?;
     let outbound = state
         .store
         .set_outbound_nodes(&id, &nodes, now)

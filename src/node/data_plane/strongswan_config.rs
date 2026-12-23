@@ -251,6 +251,9 @@ pub(super) fn render_ikev2_swanctl(
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
+    for entry in &dns {
+        validate_no_newlines("ikev2 dns", entry)?;
+    }
 
     struct User {
         username: String,
@@ -277,6 +280,13 @@ pub(super) fn render_ikev2_swanctl(
             .map(str::trim)
             .filter(|name| !name.is_empty())
             .with_context(|| format!("IKEv2 user {} needs a username", user.subscription_id))?;
+        if username.len() > 64
+            || !username
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || "_-@.".contains(ch))
+        {
+            bail!("IKEv2 username {username} contains unsupported characters");
+        }
         if !usernames.insert(username.to_owned()) {
             bail!("IKEv2 repeats username {username}");
         }
@@ -419,10 +429,14 @@ pub(super) fn string_list(value: Option<&serde_json::Value>, default: &str) -> R
         .with_context(|| "proposal list must be an array")?
         .iter()
         .map(|value| {
-            value
+            let text = value
                 .as_str()
-                .map(str::to_owned)
-                .with_context(|| "proposal entries must be strings")
+                .with_context(|| "proposal entries must be strings")?;
+            validate_no_newlines("proposal", text)?;
+            if text.trim().is_empty() {
+                bail!("proposal entries must not be empty");
+            }
+            Ok(text.to_owned())
         })
         .collect::<Result<Vec<_>>>()?;
     if values.is_empty() {
@@ -641,5 +655,65 @@ impl Projection {
         let _ = fs::remove_file(&self.strongswan_config_path);
         self.last_swanctl = None;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn ikev2_inbound(settings: serde_json::Value, username: &str) -> InboundSpec {
+        InboundSpec {
+            id: "ikev2-test".into(),
+            name: "IKEv2".into(),
+            protocol: "ikev2".into(),
+            enabled: true,
+            settings: settings.to_string(),
+            users: vec![crate::control::InboundUser {
+                subscription_id: 1,
+                enabled: true,
+                credentials: json!({"username": username, "password": "secret"}).to_string(),
+            }],
+        }
+    }
+
+    #[test]
+    fn proposal_entries_reject_newlines_and_empty_values() {
+        assert!(string_list(Some(&json!(["aes256-sha256\nbad"])), "default").is_err());
+        assert!(string_list(Some(&json!([""])), "default").is_err());
+        assert_eq!(string_list(None, "default").unwrap(), vec!["default"]);
+    }
+
+    #[test]
+    fn ikev2_rejects_unsafe_usernames_and_dns_entries() {
+        let settings = json!({
+            "server_id": "vpn.test",
+            "pool": "10.20.0.0/24",
+            "cert": "server.crt",
+            "key": "server.key",
+            "ca": "ca.crt"
+        });
+        let routes = vec![PolicyRoute {
+            subscription_id: 1,
+            fwmark: 1,
+            inbound_id: None,
+            outbound_id: "direct".into(),
+            blackhole: false,
+        }];
+        assert!(
+            render_ikev2_swanctl(
+                &ikev2_inbound(settings.clone(), "alice\ninjected"),
+                &routes,
+                &BTreeSet::new()
+            )
+            .is_err()
+        );
+        let mut bad_dns = settings;
+        bad_dns["dns"] = json!(["1.1.1.1\ninjected"]);
+        assert!(
+            render_ikev2_swanctl(&ikev2_inbound(bad_dns, "alice"), &routes, &BTreeSet::new())
+                .is_err()
+        );
     }
 }

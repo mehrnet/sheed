@@ -935,7 +935,19 @@ pub(super) async fn send_notification(
         ));
     }
     let subscription_id = if scope == "subscription" {
-        Some(input.get_u64("subscription_id")?)
+        let subscription_id = input.get_u64("subscription_id")?;
+        if state
+            .store
+            .load_subscription(subscription_id)
+            .await
+            .map_err(store_error)?
+            .is_none()
+        {
+            return Err(ActionError::not_found(format!(
+                "user {subscription_id} does not exist"
+            )));
+        }
+        Some(subscription_id)
     } else {
         None
     };

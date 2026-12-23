@@ -209,9 +209,19 @@ impl PgStore {
              FROM notifications n
              WHERE r.notification_id = n.id
                AND n.id = $1
-               AND ((r.recipient_kind = 'user' AND r.recipient_id = $2)
-                    OR (r.recipient_kind = 'subscription'
-                        AND r.recipient_id = n.subscription_id::text))",
+               AND (
+                   (r.recipient_kind = 'user' AND r.recipient_id = $2)
+                   OR (
+                       r.recipient_kind = 'subscription'
+                       AND r.recipient_id = n.subscription_id::text
+                       AND NOT EXISTS (
+                           SELECT 1 FROM notification_recipients ur
+                           WHERE ur.notification_id = n.id
+                             AND ur.recipient_kind = 'user'
+                             AND ur.recipient_id = $2
+                       )
+                   )
+               )",
         )
         .bind(id_i64(notification_id)?)
         .bind(user_id.to_string())
@@ -234,9 +244,19 @@ impl PgStore {
              FROM notifications n
              WHERE r.notification_id = n.id
                AND n.id = $1
-               AND ((r.recipient_kind = 'user' AND r.recipient_id = $2)
-                    OR (r.recipient_kind = 'subscription'
-                        AND r.recipient_id = n.subscription_id::text))",
+               AND (
+                   (r.recipient_kind = 'user' AND r.recipient_id = $2)
+                   OR (
+                       r.recipient_kind = 'subscription'
+                       AND r.recipient_id = n.subscription_id::text
+                       AND NOT EXISTS (
+                           SELECT 1 FROM notification_recipients ur
+                           WHERE ur.notification_id = n.id
+                             AND ur.recipient_kind = 'user'
+                             AND ur.recipient_id = $2
+                       )
+                   )
+               )",
         )
         .bind(id_i64(notification_id)?)
         .bind(user_id.to_string())

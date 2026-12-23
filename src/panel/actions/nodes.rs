@@ -316,10 +316,11 @@ pub(super) async fn enroll_node(
     now: u64,
 ) -> Result<Value, ActionError> {
     let name = input.get_str("name")?.trim().to_owned();
-    if name.is_empty() {
-        return Err(ActionError::bad_request("`name` must not be empty"));
-    }
+    validate_node_label("name", &name, true)?;
     let address = input.get_optional_string("address")?;
+    if let Some(address) = &address {
+        validate_node_address(address)?;
+    }
     let dns_names = match input.get("dns_names") {
         None => Vec::new(),
         Some(value) => value
@@ -334,6 +335,14 @@ pub(super) async fn enroll_node(
             })
             .collect::<Result<Vec<_>, _>>()?,
     };
+    if dns_names.len() > 64 {
+        return Err(ActionError::bad_request(
+            "`dns_names` may contain at most 64 entries",
+        ));
+    }
+    for dns_name in &dns_names {
+        validate_node_address(dns_name)?;
+    }
     let node_id = crate::id::new();
     let token = format!("{}{}", crate::id::new(), crate::id::new());
     let ca_path = state.certs_dir.join("ca.crt");
@@ -438,7 +447,14 @@ pub(super) async fn set_node_address(
     input: &Map<String, Value>,
 ) -> Result<Value, ActionError> {
     let node_id = input.get_id("node_id")?;
-    let address = input.get("address").and_then(Value::as_str);
+    let address = input
+        .get("address")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if let Some(address) = address {
+        validate_node_address(address)?;
+    }
     if !state
         .store
         .set_node_address(node_id, address)
@@ -457,6 +473,15 @@ pub(super) async fn set_node_location(
     let display_name = input.get("display_name").and_then(Value::as_str);
     let country = input.get("country").and_then(Value::as_str);
     let country_name = input.get("country_name").and_then(Value::as_str);
+    if let Some(display_name) = display_name {
+        validate_node_label("display_name", display_name, false)?;
+    }
+    if let Some(country) = country {
+        validate_node_label("country", country, false)?;
+    }
+    if let Some(country_name) = country_name {
+        validate_node_label("country_name", country_name, false)?;
+    }
     if !state
         .store
         .set_node_location(node_id, display_name, country, country_name)
@@ -471,6 +496,49 @@ pub(super) async fn set_node_location(
         "country": country,
         "country_name": country_name,
     }))
+}
+fn validate_node_address(address: &str) -> Result<(), ActionError> {
+    let address = address.trim();
+    if address.is_empty() || address.len() > 253 {
+        return Err(ActionError::bad_request(
+            "node address must be between 1 and 253 characters",
+        ));
+    }
+    if address
+        .chars()
+        .any(|ch| ch.is_whitespace() || ch.is_control())
+    {
+        return Err(ActionError::bad_request(
+            "node address must not contain whitespace or control characters",
+        ));
+    }
+    Ok(())
+}
+fn validate_node_label(field: &str, value: &str, required: bool) -> Result<(), ActionError> {
+    let value = value.trim();
+    if required && value.is_empty() {
+        return Err(ActionError::bad_request(format!(
+            "`{field}` must not be empty"
+        )));
+    }
+    if value.len() > 256 {
+        return Err(ActionError::bad_request(format!(
+            "`{field}` must be at most 256 bytes"
+        )));
+    }
+    if value.chars().any(char::is_control) {
+        return Err(ActionError::bad_request(format!(
+            "`{field}` must not contain control characters"
+        )));
+    }
+    if field == "country" && !value.is_empty() {
+        if value.chars().count() != 2 || !value.chars().all(|ch| ch.is_ascii_alphabetic()) {
+            return Err(ActionError::bad_request(
+                "`country` must be a two-letter country code",
+            ));
+        }
+    }
+    Ok(())
 }
 pub(super) async fn revoke_node(
     state: &ApiState,

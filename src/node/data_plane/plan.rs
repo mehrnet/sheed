@@ -140,6 +140,7 @@ pub(super) fn plan_tunnel_outbounds(
             // do not create a tunnel without a deterministic name.
             continue;
         }
+        validate_outbound_device(&settings.device)?;
         let config = render_outbound_tunnel_config(&outbound.id, &settings, amnezia)?;
         let path = outbound_dir.join(format!("{}.conf", settings.device));
         desired.insert(
@@ -174,7 +175,7 @@ pub(super) fn plan_openvpn_outbounds(
         if settings.device.trim().is_empty() || settings.config.trim().is_empty() {
             continue;
         }
-        validate_no_newlines("outbound.device", &settings.device)?;
+        validate_outbound_device(&settings.device)?;
         let path = outbound_dir.join(format!("{}.ovpn", settings.device));
         let auth = match (&settings.username, &settings.password) {
             (Some(username), Some(password)) => {
@@ -197,6 +198,17 @@ pub(super) fn plan_openvpn_outbounds(
         );
     }
     Ok(desired)
+}
+
+fn validate_outbound_device(device: &str) -> Result<()> {
+    if device.len() > 15
+        || !device
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+    {
+        bail!("outbound device `{device}` must be a 1-15 character interface name");
+    }
+    Ok(())
 }
 
 pub(super) fn device_from_path(path: &Path) -> String {
@@ -566,6 +578,18 @@ mod tests {
             .to_string(),
         }];
         assert!(plan_openvpn_outbounds(&bad, dir).is_err());
+        let traversal = vec![OutboundSpec {
+            id: "traversal".into(),
+            name: "traversal".into(),
+            protocol: "openvpn".into(),
+            enabled: true,
+            settings: json!({
+                "device": "../outside",
+                "config": "client"
+            })
+            .to_string(),
+        }];
+        assert!(plan_openvpn_outbounds(&traversal, dir).is_err());
     }
 
     #[test]
