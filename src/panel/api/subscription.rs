@@ -31,9 +31,7 @@ pub(super) struct SubscriptionQuery {
 fn build_profiles(
     inbounds: &[Value],
     outbounds: &[Value],
-    routes: &[crate::store::SubscriptionRoute],
-    inbound_ids: &[String],
-    outbound_ids: &[String],
+    access: &crate::store::SubscriptionEntitlement,
     base_path: &str,
 ) -> Vec<Value> {
     let mut profile_map: std::collections::BTreeMap<String, serde_json::Map<String, Value>> =
@@ -42,7 +40,7 @@ fn build_profiles(
         let Some(inbound_id) = inbound.get("id").and_then(Value::as_str) else {
             continue;
         };
-        if !inbound_ids.iter().any(|id| id == inbound_id) {
+        if !access.allows_enabled_inbound(inbound_id) {
             continue;
         }
         if inbound.get("enabled").and_then(Value::as_bool) == Some(false) {
@@ -60,22 +58,13 @@ fn build_profiles(
             "shadowsocks" | "hysteria2" | "trojan" | "socks" | "http" | "mixed" => "link",
             _ => continue,
         };
-        let route = routes
-            .iter()
-            .find(|route| route.inbound_id.as_deref() == Some(inbound_id))
-            .or_else(|| routes.iter().find(|route| route.inbound_id.is_none()));
-        let Some(route) = route else {
+        let Some(route_outbound_id) = access.open_outbound(inbound_id) else {
             continue;
         };
-        // A subscription with its own outbounds must only show locations it
-        // can actually exit through. Subscriptions without outbounds inherit
-        // the subscription-wide route plan.
-        if !outbound_ids.is_empty() && !outbound_ids.iter().any(|id| id == &route.outbound_id) {
-            continue;
-        }
-        let Some(outbound) = outbounds.iter().find(|outbound| {
-            outbound.get("id").and_then(Value::as_str) == Some(route.outbound_id.as_str())
-        }) else {
+        let Some(outbound) = outbounds
+            .iter()
+            .find(|outbound| outbound.get("id").and_then(Value::as_str) == Some(route_outbound_id))
+        else {
             continue;
         };
         let direct = outbound.get("protocol").and_then(Value::as_str) == Some("direct");
@@ -96,7 +85,7 @@ fn build_profiles(
             // expose Germany on one node and Finland on another.
             let (profile_key, display_name, country, country_name) = if direct {
                 (
-                    format!("{}:{}", route.outbound_id, node_id),
+                    format!("{}:{}", route_outbound_id, node_id),
                     node.get("display_name")
                         .filter(|value| !value.is_null())
                         .cloned()
@@ -115,7 +104,7 @@ fn build_profiles(
                 )
             } else {
                 (
-                    route.outbound_id.clone(),
+                    route_outbound_id.to_owned(),
                     outbound.get("display_name").cloned().unwrap_or(Value::Null),
                     outbound.get("country").cloned().unwrap_or(Value::Null),
                     outbound.get("country_name").cloned().unwrap_or(Value::Null),
@@ -194,25 +183,31 @@ fn build_profiles(
         .collect()
 }
 
-fn filter_access_inbounds(all: &[Value], access: &crate::store::SubscriptionAccess) -> Vec<Value> {
+fn filter_access_inbounds(
+    all: &[Value],
+    access: &crate::store::SubscriptionEntitlement,
+) -> Vec<Value> {
     all.iter()
         .filter(|inbound| {
             inbound
                 .get("id")
                 .and_then(Value::as_str)
-                .is_some_and(|id| access.inbound_ids.iter().any(|candidate| candidate == id))
+                .is_some_and(|id| access.allows_enabled_inbound(id))
         })
         .cloned()
         .collect()
 }
 
-fn filter_access_outbounds(all: &[Value], access: &crate::store::SubscriptionAccess) -> Vec<Value> {
+fn filter_access_outbounds(
+    all: &[Value],
+    access: &crate::store::SubscriptionEntitlement,
+) -> Vec<Value> {
     all.iter()
         .filter(|outbound| {
             outbound
                 .get("id")
                 .and_then(Value::as_str)
-                .is_some_and(|id| access.outbound_ids.iter().any(|candidate| candidate == id))
+                .is_some_and(|id| access.allows_outbound(id))
         })
         .cloned()
         .collect()
@@ -313,9 +308,12 @@ pub(super) async fn subscription_token(
     let force_json = effective_format.as_deref() == Some("json");
     let current_access = state
         .store
-        .subscription_access(subscription_id)
+        .subscription_entitlement(subscription_id)
         .await
         .map_err(|error| ApiFailure::internal(format!("reading access: {error}")))?;
+    let has_quotas = !persisted.subscription.quotas().is_empty();
+    let serviceable = persisted.subscription.select(now).is_some()
+        || (!has_quotas && current_access.access_group_id.is_some());
     let nodes = state
         .store
         .list_nodes()
@@ -332,6 +330,9 @@ pub(super) async fn subscription_token(
                 .nodes
                 .iter()
                 .filter_map(|node_id| {
+                    if !current_access.assigned_to_node(node_id) {
+                        return None;
+                    }
                     let node = nodes
                         .iter()
                         .find(|node| !node.revoked && node.id.to_string() == *node_id)?;
@@ -348,10 +349,7 @@ pub(super) async fn subscription_token(
                     }))
                 })
                 .collect::<Vec<_>>();
-            let user_ready = inbound
-                .users
-                .iter()
-                .any(|user| user.subscription_id == subscription_id && user.enabled)
+            let user_ready = current_access.has_enabled_user(&inbound.id)
                 || (inbound.protocol == "openvpn"
                     && crate::panel::openvpn::AuthMode::from_settings(&inbound.settings)
                         == crate::panel::openvpn::AuthMode::None);
@@ -385,8 +383,9 @@ pub(super) async fn subscription_token(
         .collect::<Vec<_>>();
     let selected_access = current_access.clone();
     let accepts_html = wants_html(&headers);
-    let needs_xray = if effective_format.as_deref() == Some("hybrid")
-        || (effective_format.is_none() && !accepts_html)
+    let needs_xray = if serviceable
+        && (effective_format.as_deref() == Some("hybrid")
+            || (effective_format.is_none() && !accepts_html))
     {
         Some(
             crate::panel::xray::xray_required(
@@ -410,6 +409,11 @@ pub(super) async fn subscription_token(
         } else {
             "base64".to_owned()
         });
+    }
+    if !serviceable && !matches!(effective_format.as_deref(), None | Some("json" | "html")) {
+        return Err(ApiFailure::not_found(
+            "this subscription is not active or has no remaining quota",
+        ));
     }
     let subscription_url = crate::subscription_token::url(&state.public_url, &token);
     let subscription_headers = match effective_format.as_deref() {
@@ -670,7 +674,6 @@ pub(super) async fn subscription_token(
     let mut remaining_bytes = 0u64;
     let mut overage_bytes = 0u64;
     let mut expires_at: Option<u64> = None;
-    let mut any_active = false;
     for quota in quotas {
         let total = quota.terms().quota_bytes();
         let remaining = quota.remaining_bytes();
@@ -681,9 +684,6 @@ pub(super) async fn subscription_token(
         let expires = (!queued).then_some(quota.expires_at());
         let expired = expires.is_some_and(|expiry| expiry <= now);
         let active = Some(quota.id()) == active_quota_id;
-        if active {
-            any_active = true;
-        }
         if !quota.burned() {
             total_bytes = total_bytes.saturating_add(total);
             if !expired {
@@ -711,15 +711,12 @@ pub(super) async fn subscription_token(
         }));
     }
     let base_path = crate::subscription_token::path(&token);
-    let profiles = build_profiles(
-        &inbounds,
-        &outbounds,
-        &current_access.routes,
-        &current_access.inbound_ids,
-        &current_access.outbound_ids,
-        &base_path,
-    );
-    let active = any_active || (quota_views.is_empty() && current_access.access_group_id.is_some());
+    let profiles = if serviceable {
+        build_profiles(&inbounds, &outbounds, &current_access, &base_path)
+    } else {
+        Vec::new()
+    };
+    let active = serviceable;
     let page_template = resolved.template.as_ref().map(|template| {
         serde_json::json!({
             "id": template.template_id,
@@ -830,12 +827,14 @@ async fn wireguard_config(
         .map_err(|error| ApiFailure::internal(format!("reading nodes: {error}")))?;
     for inbound in inbounds.iter().filter(|inbound| {
         matches!(inbound.protocol.as_str(), "wireguard" | "amneziawg")
-            && inbound.enabled
-            && access.inbound_ids.contains(&inbound.id)
+            && access.allows_enabled_inbound(&inbound.id)
     }) {
         if inbound_filter.is_some_and(|filter| filter != inbound.id.as_str()) {
             continue;
         }
+        let Some(outbound) = access.render_outbound(&inbound.id) else {
+            continue;
+        };
         let interface = inbound.settings.get("interface");
         let Some(server_private) = interface
             .and_then(|interface| interface.get("private_key"))
@@ -871,6 +870,9 @@ async fn wireguard_config(
             if node_filter.is_some_and(|filter| filter != node_id.as_str()) {
                 return None;
             }
+            if !access.assigned_to_node(node_id) {
+                return None;
+            }
             nodes
                 .iter()
                 .find(|node| !node.revoked && node.id.to_string() == *node_id)
@@ -883,10 +885,6 @@ async fn wireguard_config(
         }) else {
             continue;
         };
-        let outbound = route_outbound(access, &inbound.id);
-        if !route_outbound_allowed(access, outbound) {
-            continue;
-        }
         let groups = state
             .store
             .listener_groups_for_node(node_id)
@@ -969,17 +967,19 @@ async fn subscription_custom_outbound(
         .map_err(|error| ApiFailure::internal(format!("reading nodes: {error}")))?;
     for inbound in inbounds
         .iter()
-        .filter(|inbound| inbound.enabled && access.inbound_ids.contains(&inbound.id))
+        .filter(|inbound| access.allows_enabled_inbound(&inbound.id))
     {
         if inbound_filter.is_some_and(|filter| filter != inbound.id.as_str()) {
             continue;
         }
-        let outbound = route_outbound(access, &inbound.id);
-        if !route_outbound_allowed(access, outbound) {
+        if access.render_outbound(&inbound.id).is_none() {
             continue;
         }
         for node_id in &inbound.nodes {
             if node_filter.is_some_and(|filter| filter != node_id.as_str()) {
+                continue;
+            }
+            if !access.assigned_to_node(node_id) {
                 continue;
             }
             let Some(node) = nodes

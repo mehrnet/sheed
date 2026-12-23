@@ -1518,8 +1518,7 @@ impl MasterService {
             .chain(outbound_records.iter().map(|outbound| outbound.generation))
             .max()
             .unwrap_or(0);
-        let allowed_inbounds = self.store.subscription_allowed_inbounds().await?;
-        let allowed_outbounds = self.store.subscription_allowed_outbounds().await?;
+        let entitlements = self.store.subscription_entitlements().await?;
         let inbounds: Vec<InboundSpec> = inbound_records
             .into_iter()
             .map(|inbound| {
@@ -1534,9 +1533,11 @@ impl MasterService {
                         .users
                         .into_iter()
                         .filter(|user| {
-                            allowed_inbounds
+                            entitlements
                                 .get(&user.subscription_id)
-                                .is_some_and(|ids| ids.contains(&inbound_id))
+                                .is_some_and(|entitlement| {
+                                    entitlement.allows_user_on(&inbound_id, user.subscription_id)
+                                })
                         })
                         .map(|user| InboundUser {
                             subscription_id: user.subscription_id,
@@ -1561,13 +1562,6 @@ impl MasterService {
                 settings: outbound.settings.to_string(),
             })
             .collect();
-        let mut by_subscription: BTreeMap<u64, Vec<crate::store::NodeRoute>> = BTreeMap::new();
-        for route in self.store.routes_for_node(node_id).await? {
-            by_subscription
-                .entry(route.subscription_id)
-                .or_default()
-                .push(route);
-        }
         let assigned_marks = self.store.assigned_marks_for_node(node_id).await?;
         let ids = assigned_marks
             .iter()
@@ -1582,15 +1576,19 @@ impl MasterService {
             .collect::<BTreeMap<_, _>>();
         let mut routes = Vec::new();
         for assigned in assigned_marks {
-            let entries = by_subscription
-                .remove(&assigned.subscription_id)
-                .unwrap_or_default();
+            let Some(entitlement) = entitlements.get(&assigned.subscription_id) else {
+                continue;
+            };
             let exhausted = remaining
                 .get(&assigned.subscription_id)
                 .copied()
                 .unwrap_or(0)
                 == 0;
-            if !entries.iter().any(|route| route.inbound_id.is_none()) {
+            if !entitlement
+                .routes
+                .iter()
+                .any(|route| route.inbound_id.is_none())
+            {
                 routes.push(PolicyRoute {
                     subscription_id: assigned.subscription_id,
                     fwmark: assigned.fwmark,
@@ -1599,20 +1597,14 @@ impl MasterService {
                     blackhole: true,
                 });
             }
-            routes.extend(entries.into_iter().map(|route| {
-                let outbound_allowed = allowed_outbounds
-                    .get(&route.subscription_id)
-                    .is_some_and(|allowed| allowed.contains(&route.outbound_id));
-                PolicyRoute {
-                    subscription_id: route.subscription_id,
-                    fwmark: route.fwmark,
-                    inbound_id: route.inbound_id,
-                    blackhole: exhausted
-                        || !route.outbound_enabled
-                        || !outbound_ids.contains(&route.outbound_id)
-                        || !outbound_allowed,
-                    outbound_id: route.outbound_id,
-                }
+            routes.extend(entitlement.routes.iter().map(|route| PolicyRoute {
+                subscription_id: assigned.subscription_id,
+                fwmark: route.fwmark,
+                inbound_id: route.inbound_id.clone(),
+                blackhole: exhausted
+                    || !entitlement.allows_outbound(&route.outbound_id)
+                    || !outbound_ids.contains(&route.outbound_id),
+                outbound_id: route.outbound_id.clone(),
             }));
         }
         // Expand subscription-wide routes per inbound so the node can pick the

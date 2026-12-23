@@ -55,6 +55,24 @@ check "subscriptions with suspiciously short public tokens" \
 check "routes whose outbound does not exist" \
   "SELECT count(*) FROM subscription_routes r LEFT JOIN outbounds o ON o.id = r.outbound_id WHERE o.id IS NULL"
 
+check "provisioned inbound users outside their access group" \
+  "SELECT count(*) FROM inbound_users iu JOIN subscriptions s ON s.id = iu.subscription_id WHERE iu.provisioned_by IS NOT NULL AND NOT EXISTS (SELECT 1 FROM access_group_inbounds agi WHERE agi.access_group_id = s.access_group_id AND agi.inbound_id = iu.inbound_id)"
+
+check "subscription routes whose inbound is outside their access group" \
+  "SELECT count(*) FROM subscription_routes r JOIN subscriptions s ON s.id = r.subscription_id WHERE s.access_group_id IS NOT NULL AND r.inbound_id <> '' AND NOT EXISTS (SELECT 1 FROM access_group_inbounds agi WHERE agi.access_group_id = s.access_group_id AND agi.inbound_id = r.inbound_id)"
+
+check "subscription routes whose outbound is outside their access group" \
+  "SELECT count(*) FROM subscription_routes r JOIN subscriptions s ON s.id = r.subscription_id WHERE s.access_group_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM access_group_outbounds ago WHERE ago.access_group_id = s.access_group_id AND ago.outbound_id = r.outbound_id)"
+
+check "inbound node links without an inbound or node" \
+  "SELECT count(*) FROM inbound_nodes i LEFT JOIN inbounds b ON b.id = i.inbound_id LEFT JOIN nodes n ON n.id = i.node_id WHERE b.id IS NULL OR n.id IS NULL"
+
+check "outbound node links without an outbound or node" \
+  "SELECT count(*) FROM outbound_nodes o LEFT JOIN outbounds b ON b.id = o.outbound_id LEFT JOIN nodes n ON n.id = o.node_id WHERE b.id IS NULL OR n.id IS NULL"
+
+check "listener groups whose inbound is not assigned to the node" \
+  "SELECT count(*) FROM inbound_listener_groups g LEFT JOIN inbound_nodes i ON i.node_id = g.node_id AND i.inbound_id = g.inbound_id WHERE i.inbound_id IS NULL"
+
 if [ "$FAIL" -ne 0 ]; then
   echo "database invariants failed" >&2
   exit 1

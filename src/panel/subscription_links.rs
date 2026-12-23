@@ -23,11 +23,14 @@ pub(crate) async fn openvpn_profile(
         .await
         .map_err(|error| ApiFailure::internal(format!("reading nodes: {error}")))?;
     for inbound in inbounds.iter().filter(|inbound| {
-        inbound.protocol == "openvpn" && inbound.enabled && access.inbound_ids.contains(&inbound.id)
+        inbound.protocol == "openvpn" && access.allows_enabled_inbound(&inbound.id)
     }) {
         if inbound_filter.is_some_and(|filter| filter != inbound.id.as_str()) {
             continue;
         }
+        let Some(render_outbound) = access.render_outbound(&inbound.id) else {
+            continue;
+        };
         let settings = &inbound.settings;
         let Some(port) = settings.get("port").and_then(Value::as_u64) else {
             continue;
@@ -47,6 +50,9 @@ pub(crate) async fn openvpn_profile(
         let (username, password, cert, key) = if mode == crate::panel::openvpn::AuthMode::None {
             (None, None, None, None)
         } else {
+            if !access.has_enabled_user(&inbound.id) {
+                continue;
+            }
             let Some(user) = inbound
                 .users
                 .iter()
@@ -80,6 +86,9 @@ pub(crate) async fn openvpn_profile(
             if node_filter.is_some_and(|filter| filter != node_id.as_str()) {
                 return None;
             }
+            if !access.assigned_to_node(node_id) {
+                return None;
+            }
             nodes
                 .iter()
                 .find(|node| !node.revoked && node.id.to_string() == *node_id)
@@ -92,10 +101,7 @@ pub(crate) async fn openvpn_profile(
         }) else {
             continue;
         };
-        let outbound = route_outbound(access, &inbound.id);
-        if !route_outbound_allowed(access, outbound) {
-            continue;
-        }
+        let outbound = render_outbound;
         let groups = state
             .store
             .listener_groups_for_node(node_id)
@@ -208,13 +214,19 @@ pub(crate) async fn subscription_links(
     let mut links = Vec::new();
     for inbound in inbounds
         .iter()
-        .filter(|inbound| inbound.enabled && access.inbound_ids.contains(&inbound.id))
+        .filter(|inbound| access.allows_enabled_inbound(&inbound.id))
     {
         if inbound_filter.is_some_and(|filter| filter != inbound.id.as_str()) {
             continue;
         }
+        let Some(outbound) = access.render_outbound(&inbound.id) else {
+            continue;
+        };
         for node_id in &inbound.nodes {
             if node_filter.is_some_and(|filter| filter != node_id.as_str()) {
+                continue;
+            }
+            if !access.assigned_to_node(node_id) {
                 continue;
             }
             let Some(node) = nodes
@@ -230,10 +242,6 @@ pub(crate) async fn subscription_links(
             else {
                 continue;
             };
-            let outbound = route_outbound(access, &inbound.id);
-            if !route_outbound_allowed(access, outbound) {
-                continue;
-            }
             let flags = crate::panel::subscription_names::country_flags(
                 crate::panel::subscription_names::outbound_country(&outbounds, outbound),
                 node.country.as_deref(),
@@ -346,34 +354,4 @@ pub(crate) async fn subscription_links(
         .zip(names)
         .map(|((_, link), name)| crate::panel::links::add_remark(&link, &name))
         .collect())
-}
-
-/// Effective outbound for a subscription on one inbound.
-pub(crate) fn route_outbound<'a>(
-    access: &'a crate::store::SubscriptionAccess,
-    inbound_id: &str,
-) -> Option<&'a str> {
-    access
-        .routes
-        .iter()
-        .find(|route| route.inbound_id.as_deref() == Some(inbound_id))
-        .or_else(|| {
-            access
-                .routes
-                .iter()
-                .find(|route| route.inbound_id.is_none())
-        })
-        .map(|route| route.outbound_id.as_str())
-}
-
-/// Whether the effective outbound may be rendered.
-///
-/// Access-only subscriptions without a configured route retain the legacy
-/// direct profile behavior. A configured route must still point at an outbound
-/// the Access Group allows and that is enabled.
-pub(crate) fn route_outbound_allowed(
-    access: &crate::store::SubscriptionAccess,
-    outbound: Option<&str>,
-) -> bool {
-    outbound.is_none_or(|outbound| access.outbound_ids.iter().any(|id| id == outbound))
 }

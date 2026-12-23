@@ -15,6 +15,296 @@ use crate::panel::api::ApiState;
 /// list to prove that every subscription action has a target the policy knows.
 pub const SUBSCRIPTION_TARGET_FIELDS: &[&str] = &["subscription_id", "subscriptions", "user_id"];
 
+/// Explicit authorization classification for every manifest action.
+///
+/// New actions must be added to one of the lists below. The authorization
+/// matrix test fails when an action is missing from policy classification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActionClass {
+    /// Actions allowed with no permission scope (account/notifications).
+    SelfService,
+    /// Shared configuration mutations that require all-data subscription scope.
+    SharedConfig,
+    /// Actions targeting subscription rows and subject to own-data scoping.
+    Subscription,
+    /// Other authenticated actions governed by their manifest permissions.
+    Global,
+}
+
+const SELF_SERVICE_ACTIONS: &[&str] = &[
+    "account.password.change",
+    "account.settings.get",
+    "notifications.ack",
+    "notifications.list",
+    "notifications.read",
+    "notifications.read_all",
+];
+
+const SHARED_CONFIG_MUTATIONS: &[&str] = &[
+    "access_groups.delete",
+    "access_groups.import",
+    "access_groups.set_access",
+    "provisioning_templates.delete",
+    "provisioning_templates.import",
+];
+
+const SUBSCRIPTION_ACTIONS: &[&str] = &[
+    "subscriptions.access",
+    "subscriptions.activate_quota",
+    "subscriptions.apply_template",
+    "subscriptions.assign",
+    "subscriptions.batch_activate_quota",
+    "subscriptions.batch_apply_template",
+    "subscriptions.batch_assign",
+    "subscriptions.batch_create",
+    "subscriptions.batch_delete",
+    "subscriptions.batch_set_devices",
+    "subscriptions.batch_unassign",
+    "subscriptions.burn_quota",
+    "subscriptions.channels",
+    "subscriptions.clear_route",
+    "subscriptions.create",
+    "subscriptions.create_empty",
+    "subscriptions.devices",
+    "subscriptions.get",
+    "subscriptions.list",
+    "subscriptions.rotate_token",
+    "subscriptions.set_access_group",
+    "subscriptions.set_assignments",
+    "subscriptions.set_devices",
+    "subscriptions.set_route",
+    "subscriptions.set_user",
+    "subscriptions.unassign",
+    "subscriptions.void_quota",
+];
+
+const GLOBAL_ACTIONS: &[&str] = &[
+    "access_groups.get",
+    "access_groups.list",
+    "account.mfa.disable",
+    "account.mfa.enable",
+    "account.mfa.enroll",
+    "alerts.ack",
+    "alerts.list",
+    "api_keys.create",
+    "api_keys.delete",
+    "api_keys.list",
+    "api_keys.update",
+    "inbounds.assign",
+    "inbounds.delete",
+    "inbounds.get",
+    "inbounds.import",
+    "inbounds.list",
+    "inbounds.set_enabled",
+    "jobs.get",
+    "jobs.list",
+    "jobs.replay",
+    "journal.archive",
+    "journal.checkpoint",
+    "journal.checkpoints",
+    "journal.export",
+    "journal.get",
+    "journal.list",
+    "journal.prune",
+    "journal.verify",
+    "nodes.drain",
+    "nodes.enroll",
+    "nodes.list",
+    "nodes.provision",
+    "nodes.revoke",
+    "nodes.set_address",
+    "nodes.set_location",
+    "nodes.sync",
+    "notifications.hook.create",
+    "notifications.hook.delete",
+    "notifications.hooks",
+    "notifications.send",
+    "outbounds.assign",
+    "outbounds.delete",
+    "outbounds.get",
+    "outbounds.import",
+    "outbounds.list",
+    "outbounds.set_enabled",
+    "panel.admins.create",
+    "panel.admins.delete",
+    "panel.admins.list",
+    "panel.admins.password.reset",
+    "panel.admins.update",
+    "provisioning_templates.get",
+    "provisioning_templates.list",
+    "routing.graph",
+    "server.status",
+    "subscription.overrides.delete",
+    "subscription.overrides.get",
+    "subscription.overrides.update",
+    "subscription.settings.get",
+    "subscription.settings.update",
+    "subscription.templates.create",
+    "subscription.templates.delete",
+    "subscription.templates.preview",
+    "subscription.templates.update",
+    "system.backup",
+    "vouchers.products.delete",
+    "vouchers.products.list",
+    "vouchers.products.set",
+    "vouchers.redeem",
+];
+
+pub fn classify_action(action_id: &str) -> Option<ActionClass> {
+    if SELF_SERVICE_ACTIONS.contains(&action_id) {
+        Some(ActionClass::SelfService)
+    } else if SHARED_CONFIG_MUTATIONS.contains(&action_id) {
+        Some(ActionClass::SharedConfig)
+    } else if SUBSCRIPTION_ACTIONS.contains(&action_id) {
+        Some(ActionClass::Subscription)
+    } else if GLOBAL_ACTIONS.contains(&action_id) {
+        Some(ActionClass::Global)
+    } else {
+        None
+    }
+}
+
+/// Explicit metadata for every non-action HTTP route.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RouteAuth {
+    Public,
+    PublicToken,
+    Bearer,
+    /// Any authenticated bearer principal may call the route; capability checks
+    /// apply to the issued artifact (for example a live-metrics ticket).
+    BearerAny,
+    /// Bearer principal must hold at least one of the listed permissions.
+    BearerAnyPermission(&'static [&'static str]),
+    /// One-time event ticket issued by `/api/v1/events/ticket`.
+    Ticket,
+    /// Event ticket that must carry the live-metrics capability.
+    LiveMetricsTicket,
+    /// Public endpoint optionally protected by `SHEED_METRICS_TOKEN`.
+    Metrics,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HttpRoutePolicy {
+    pub method: &'static str,
+    pub path: &'static str,
+    pub auth: RouteAuth,
+}
+
+pub const LIVE_METRICS_PERMISSIONS: &[&str] = &["nodes.read", "system.read"];
+
+pub const HTTP_ROUTES: &[HttpRoutePolicy] = &[
+    HttpRoutePolicy {
+        method: "GET",
+        path: "/healthz",
+        auth: RouteAuth::Public,
+    },
+    HttpRoutePolicy {
+        method: "GET",
+        path: "/readyz",
+        auth: RouteAuth::Public,
+    },
+    HttpRoutePolicy {
+        method: "GET",
+        path: "/metrics",
+        auth: RouteAuth::Metrics,
+    },
+    HttpRoutePolicy {
+        method: "GET",
+        path: "/docs",
+        auth: RouteAuth::Public,
+    },
+    HttpRoutePolicy {
+        method: "GET",
+        path: "/api/v1/docs",
+        auth: RouteAuth::Public,
+    },
+    HttpRoutePolicy {
+        method: "GET",
+        path: "/api/v1/setup",
+        auth: RouteAuth::Public,
+    },
+    HttpRoutePolicy {
+        method: "POST",
+        path: "/api/v1/auth/login",
+        auth: RouteAuth::Public,
+    },
+    HttpRoutePolicy {
+        method: "GET",
+        path: "/api/v1/me",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "GET",
+        path: "/api/v1/manifest",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "POST",
+        path: "/api/v1/actions/{id}",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "POST",
+        path: "/api/v1/actions/{id}/preview",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "POST",
+        path: "/api/v1/events/ticket",
+        auth: RouteAuth::BearerAny,
+    },
+    HttpRoutePolicy {
+        method: "GET",
+        path: "/api/v1/events",
+        auth: RouteAuth::Ticket,
+    },
+    HttpRoutePolicy {
+        method: "GET",
+        path: "/api/v1/events/poll",
+        auth: RouteAuth::Ticket,
+    },
+    HttpRoutePolicy {
+        method: "GET",
+        path: "/api/v1/live/metrics",
+        auth: RouteAuth::BearerAnyPermission(LIVE_METRICS_PERMISSIONS),
+    },
+    HttpRoutePolicy {
+        method: "GET",
+        path: "/api/v1/live/metrics/ws",
+        auth: RouteAuth::LiveMetricsTicket,
+    },
+    HttpRoutePolicy {
+        method: "GET",
+        path: "/sub/{token}",
+        auth: RouteAuth::PublicToken,
+    },
+];
+
+pub fn route_policy(method: &str, path: &str) -> Option<&'static HttpRoutePolicy> {
+    HTTP_ROUTES
+        .iter()
+        .find(|route| route.method == method && route.path == path)
+}
+
+impl RouteAuth {
+    /// Whether an authenticated principal satisfies the route's capability
+    /// check. Authentication itself is handled by the route extractor.
+    pub fn allows_principal(self, principal: &Principal) -> bool {
+        match self {
+            Self::BearerAnyPermission(permissions) => permissions
+                .iter()
+                .any(|permission| principal.can(permission)),
+            _ => true,
+        }
+    }
+}
+
+/// Live fleet metrics require infra or system read permission.
+pub fn can_view_live_metrics(principal: &Principal) -> bool {
+    route_policy("GET", "/api/v1/live/metrics")
+        .is_some_and(|route| route.auth.allows_principal(principal))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TargetField {
     SubscriptionId,
@@ -43,9 +333,28 @@ fn target_fields(action_id: &str) -> &'static [TargetField] {
         // Moving a channel touches both the subscription and the destination
         // public user, so both must belong to the caller.
         "subscriptions.set_user" => &[TargetField::SubscriptionId, TargetField::UserId],
-        _ if action_id.starts_with("subscriptions.") => {
-            &[TargetField::SubscriptionId, TargetField::Subscriptions]
-        }
+        "subscriptions.access"
+        | "subscriptions.activate_quota"
+        | "subscriptions.apply_template"
+        | "subscriptions.assign"
+        | "subscriptions.batch_activate_quota"
+        | "subscriptions.batch_apply_template"
+        | "subscriptions.batch_assign"
+        | "subscriptions.batch_delete"
+        | "subscriptions.batch_set_devices"
+        | "subscriptions.batch_unassign"
+        | "subscriptions.burn_quota"
+        | "subscriptions.channels"
+        | "subscriptions.clear_route"
+        | "subscriptions.devices"
+        | "subscriptions.get"
+        | "subscriptions.rotate_token"
+        | "subscriptions.set_access_group"
+        | "subscriptions.set_assignments"
+        | "subscriptions.set_devices"
+        | "subscriptions.set_route"
+        | "subscriptions.unassign"
+        | "subscriptions.void_quota" => &[TargetField::SubscriptionId, TargetField::Subscriptions],
         _ => &[],
     }
 }
@@ -82,14 +391,7 @@ pub async fn authorize(
 /// Shared global configuration uses subscription scopes for capability checks,
 /// but own-data subscription admins must not be able to mutate it.
 fn requires_all_data(action_id: &str) -> bool {
-    matches!(
-        action_id,
-        "access_groups.import"
-            | "access_groups.set_access"
-            | "access_groups.delete"
-            | "provisioning_templates.import"
-            | "provisioning_templates.delete"
-    )
+    matches!(classify_action(action_id), Some(ActionClass::SharedConfig))
 }
 
 /// Enforce own-vs-all ranges for actions that target existing subscription data.
