@@ -228,11 +228,12 @@ pub(super) async fn import_outbound(
     }
     let protocol = input.get_str("protocol")?;
     validate_outbound(protocol, &settings)?;
-    let nodes = input
+    let nodes: Vec<String> = input
         .get_node_ids()?
         .into_iter()
         .map(|id| id.to_string())
         .collect();
+    ensure_known_nodes(state, &nodes).await?;
     let outbound = state
         .store
         .upsert_outbound(
@@ -264,6 +265,7 @@ pub(super) async fn assign_outbound(
         .into_iter()
         .map(|id| id.to_string())
         .collect();
+    ensure_known_nodes(state, &nodes).await?;
     let outbound = state
         .store
         .set_outbound_nodes(&id, &nodes, now)

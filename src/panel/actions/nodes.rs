@@ -217,17 +217,7 @@ pub(super) async fn set_assignments(
         )));
     }
     for node_id in &node_ids {
-        if state
-            .store
-            .node_revoked(*node_id)
-            .await
-            .map_err(store_error)?
-            .is_none()
-        {
-            return Err(ActionError::not_found(format!(
-                "node {node_id} does not exist"
-            )));
-        }
+        ensure_assignable_node(state, *node_id).await?;
     }
 
     let previous_node_ids = state
