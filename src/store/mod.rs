@@ -276,7 +276,7 @@ async fn upsert_subscription(
     .execute(&mut **tx)
     .await?;
     if notify_change {
-        let context = current_request_context();
+        let context = types::current_request_context();
         let payload = match context.request_id.as_deref() {
             Some(request_id) if !request_id.is_empty() => {
                 format!("{}:{}:{}", item.id, item.control_version, request_id)

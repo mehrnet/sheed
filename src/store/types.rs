@@ -38,7 +38,7 @@ where
     REQUEST_CONTEXT.scope(context, future).await
 }
 
-fn current_request_context() -> RequestContext {
+pub(super) fn current_request_context() -> RequestContext {
     REQUEST_CONTEXT.try_with(Clone::clone).unwrap_or_default()
 }
 
