@@ -513,14 +513,104 @@ pub struct ListenerGroupInput {
 }
 
 #[derive(Debug, Clone)]
-pub struct SubscriptionAccess {
+pub struct SubscriptionEntitlement {
     pub subscription_id: u64,
     pub fwmark: u64,
     pub access_group_id: Option<String>,
     pub access_group_name: Option<String>,
+    pub access_enabled: bool,
+    /// Inbound IDs granted by the subscription's enabled Access Group.
     pub inbound_ids: Vec<String>,
+    /// Group-granted outbounds that are currently enabled.
     pub outbound_ids: Vec<String>,
+    /// Stored routes permitted by the current group state.
     pub routes: Vec<SubscriptionRoute>,
+    /// Group-granted inbounds that are themselves enabled.
+    pub enabled_inbound_ids: Vec<String>,
+    /// Stored inbound user rows covered by the group, keyed by inbound.
+    pub users_by_inbound: BTreeMap<String, Vec<EntitlementUser>>,
+    /// Effective route per enabled allowed inbound, only when the route
+    /// resolves to an enabled outbound the group grants.
+    pub open_routes: BTreeMap<String, String>,
+    /// Nodes currently assigned this subscription.
+    pub assigned_node_ids: BTreeSet<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct EntitlementUser {
+    pub subscription_id: u64,
+    pub enabled: bool,
+    pub inbound_enabled: bool,
+}
+
+/// Compatibility alias for callers that used the old access snapshot name.
+pub type SubscriptionAccess = SubscriptionEntitlement;
+
+impl SubscriptionEntitlement {
+    pub fn allows_inbound(&self, inbound_id: &str) -> bool {
+        self.inbound_ids.iter().any(|id| id == inbound_id)
+    }
+
+    pub fn allows_enabled_inbound(&self, inbound_id: &str) -> bool {
+        self.enabled_inbound_ids.iter().any(|id| id == inbound_id)
+    }
+
+    pub fn allows_outbound(&self, outbound_id: &str) -> bool {
+        self.outbound_ids.iter().any(|id| id == outbound_id)
+    }
+
+    pub fn assigned_to_node(&self, node_id: &str) -> bool {
+        self.assigned_node_ids.contains(node_id)
+    }
+
+    /// Stored route for one inbound, preferring an inbound-specific route over
+    /// the subscription-wide default.
+    pub fn route_outbound(&self, inbound_id: &str) -> Option<&str> {
+        self.routes
+            .iter()
+            .find(|route| route.inbound_id.as_deref() == Some(inbound_id))
+            .or_else(|| self.routes.iter().find(|route| route.inbound_id.is_none()))
+            .map(|route| route.outbound_id.as_str())
+    }
+
+    /// Outbound a renderer may use for this inbound.
+    ///
+    /// A configured route must point at an enabled outbound granted by the
+    /// group. A subscription without any stored route keeps the legacy
+    /// access-only rendering path (`Some(None)`).
+    pub fn render_outbound(&self, inbound_id: &str) -> Option<Option<&str>> {
+        match self.route_outbound(inbound_id) {
+            None => Some(None),
+            Some(outbound) if self.allows_outbound(outbound) => Some(Some(outbound)),
+            Some(_) => None,
+        }
+    }
+
+    /// Effective open outbound for this inbound, if one is routed and allowed.
+    pub fn open_outbound(&self, inbound_id: &str) -> Option<&str> {
+        self.open_routes.get(inbound_id).map(String::as_str)
+    }
+
+    /// Whether at least one enabled user for this subscription is eligible on
+    /// the enabled inbound.
+    pub fn has_enabled_user(&self, inbound_id: &str) -> bool {
+        self.users_by_inbound.get(inbound_id).is_some_and(|users| {
+            users.iter().any(|user| {
+                user.subscription_id == self.subscription_id && user.enabled && user.inbound_enabled
+            })
+        })
+    }
+
+    /// Whether a stored user row for this subscription is covered by the
+    /// group on this inbound. Disabled users remain covered so node policy can
+    /// fail them closed.
+    pub fn allows_user_on(&self, inbound_id: &str, subscription_id: u64) -> bool {
+        self.users_by_inbound.get(inbound_id).is_some_and(|users| {
+            users
+                .iter()
+                .any(|user| user.subscription_id == subscription_id)
+        })
+    }
 }
 
 #[derive(Debug, Clone)]

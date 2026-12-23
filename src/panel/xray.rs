@@ -72,7 +72,7 @@ pub async fn xray_required(
         .map_err(|error| format!("reading nodes: {error}"))?;
     for inbound in inbounds
         .iter()
-        .filter(|inbound| inbound.enabled && access.inbound_ids.contains(&inbound.id))
+        .filter(|inbound| access.allows_enabled_inbound(&inbound.id))
     {
         if inbound_filter.is_some_and(|filter| filter != inbound.id.as_str()) {
             continue;
@@ -83,19 +83,12 @@ pub async fn xray_required(
         if !custom && !shadowsocks_ws {
             continue;
         }
-        let route = crate::panel::subscription_links::route_outbound(access, &inbound.id);
-        if !crate::panel::subscription_links::route_outbound_allowed(access, route) {
-            continue;
-        }
-        let has_user = inbound
-            .users
-            .iter()
-            .any(|user| user.subscription_id == access.subscription_id && user.enabled);
-        if !has_user {
+        if access.render_outbound(&inbound.id).is_none() || !access.has_enabled_user(&inbound.id) {
             continue;
         }
         let has_node = inbound.nodes.iter().any(|node_id| {
             node_filter.is_none_or(|filter| filter == node_id)
+                && access.assigned_to_node(node_id)
                 && nodes.iter().any(|node| {
                     !node.revoked
                         && node.id.to_string() == *node_id
@@ -140,13 +133,22 @@ pub async fn subscription_xray_configs(
     let mut configs: Vec<(String, Value)> = Vec::new();
     for inbound in inbounds
         .iter()
-        .filter(|inbound| inbound.enabled && access.inbound_ids.contains(&inbound.id))
+        .filter(|inbound| access.allows_enabled_inbound(&inbound.id))
     {
         if inbound_filter.is_some_and(|filter| filter != inbound.id.as_str()) {
             continue;
         }
+        let Some(route) = access.render_outbound(&inbound.id) else {
+            continue;
+        };
+        if !access.has_enabled_user(&inbound.id) {
+            continue;
+        }
         for node_id in &inbound.nodes {
             if node_filter.is_some_and(|filter| filter != node_id.as_str()) {
+                continue;
+            }
+            if !access.assigned_to_node(node_id) {
                 continue;
             }
             let Some(node) = nodes
@@ -169,10 +171,6 @@ pub async fn subscription_xray_configs(
             else {
                 continue;
             };
-            let route = crate::panel::subscription_links::route_outbound(access, &inbound.id);
-            if !crate::panel::subscription_links::route_outbound_allowed(access, route) {
-                continue;
-            }
             let flags = crate::panel::subscription_names::country_flags(
                 crate::panel::subscription_names::outbound_country(&outbounds, route),
                 node.country.as_deref(),
