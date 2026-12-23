@@ -531,12 +531,13 @@ fn validate_node_label(field: &str, value: &str, required: bool) -> Result<(), A
             "`{field}` must not contain control characters"
         )));
     }
-    if field == "country" && !value.is_empty() {
-        if value.chars().count() != 2 || !value.chars().all(|ch| ch.is_ascii_alphabetic()) {
-            return Err(ActionError::bad_request(
-                "`country` must be a two-letter country code",
-            ));
-        }
+    if field == "country"
+        && !value.is_empty()
+        && (value.chars().count() != 2 || !value.chars().all(|ch| ch.is_ascii_alphabetic()))
+    {
+        return Err(ActionError::bad_request(
+            "`country` must be a two-letter country code",
+        ));
     }
     Ok(())
 }
