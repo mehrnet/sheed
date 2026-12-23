@@ -354,7 +354,7 @@ async fn one_access_group_per_subscription_and_stacked_quotas(pool: sqlx::PgPool
     assert_eq!(status, StatusCode::OK, "{stacked}");
     assert_eq!(stacked["subscription_url"], economy_url);
 
-    let base = subscription_path(economy_url);
+    let base = subscription_path(&economy_url);
     let response = app
         .clone()
         .oneshot(
@@ -705,7 +705,7 @@ async fn reapplying_template_stacks_quotas_without_changing_access(pool: sqlx::P
     assert_eq!(quotas[0]["active"], true);
     assert_eq!(quotas[1]["queued"], true);
     assert_eq!(view["total_bytes"].as_u64(), Some(10 * 1_073_741_824));
-    let expected_path = subscription_path(url);
+    let expected_path = subscription_path(&url);
     assert_eq!(view["subscription_url"], expected_path);
 }
 
