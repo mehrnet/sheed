@@ -6,7 +6,6 @@ use axum::http::StatusCode;
 use common::*;
 use serde_json::json;
 use sheed::billing::Subscription;
-use sheed::panel::api::router;
 use sheed::store::PgStore;
 
 async fn template_count(store: &PgStore) -> usize {
@@ -15,8 +14,7 @@ async fn template_count(store: &PgStore) -> usize {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn invalid_inputs_return_clean_errors_and_leave_no_partial_writes(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
     let store = PgStore::from_pool(pool.clone());
     let _ = create_empty_subscription(&app, &token, 1).await;
     let _ = provision_node(&app, &token, NODE_ID, "11".repeat(32)).await;

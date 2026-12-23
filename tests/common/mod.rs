@@ -2,6 +2,11 @@
 
 //! Shared helpers for master integration tests.
 
+mod billing;
+mod fixtures;
+pub use billing::*;
+pub use fixtures::*;
+
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use http_body_util::BodyExt;

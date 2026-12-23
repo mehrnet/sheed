@@ -7,7 +7,6 @@ use common::*;
 use serde_json::{Value, json};
 use sheed::billing::Quota;
 use sheed::muv::{MasterKey, VoucherPayload, created_ts_at, issue};
-use sheed::panel::api::router;
 
 fn voucher_token(
     key: &MasterKey,
@@ -82,8 +81,7 @@ async fn map_product(
 
 #[sqlx::test(migrations = "./migrations")]
 async fn voucher_products_map_groups_and_topups_use_the_subscription_token(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
     let key = key();
     let eco = create_group(&app, &token, "Eco").await;
     let pro = create_group(&app, &token, "Pro").await;
@@ -256,8 +254,7 @@ async fn voucher_products_map_groups_and_topups_use_the_subscription_token(pool:
 
 #[sqlx::test(migrations = "./migrations")]
 async fn disabled_access_groups_are_rejected_by_vouchers(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
     let key = key();
     let group = create_group(&app, &token, "Eco").await;
     map_product(&app, &token, 0, 1, &group).await;

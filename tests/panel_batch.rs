@@ -89,8 +89,7 @@ fn ids(value: &Value) -> Vec<u64> {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn batch_create_add_revoke_delete_and_atomicity(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
     let store = PgStore::from_pool(pool.clone());
     let fixture = fixture(&app, &token).await;
 
@@ -370,8 +369,7 @@ async fn batch_template_actions_enforce_own_scope_and_missing_template(pool: sql
 
 #[sqlx::test(migrations = "./migrations")]
 async fn batch_delete_refuses_voucher_redemption_history(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
 
     let (status, created) = action(
         &app,

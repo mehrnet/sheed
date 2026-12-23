@@ -9,7 +9,6 @@ use common::*;
 use serde_json::{Value, json};
 use sheed::billing::Subscription;
 use sheed::control::{Hello, MasterConfig, Message, PROTOCOL_VERSION};
-use sheed::panel::api::router;
 use sheed::panel::{MasterService, ServiceEvent};
 use sheed::store::PgStore;
 use tower::ServiceExt;
@@ -229,8 +228,7 @@ async fn assert_projection(
 
 #[sqlx::test(migrations = "./migrations")]
 async fn access_group_grant_revoke_regrant_reconciles_every_projection(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
     let store = PgStore::from_pool(pool.clone());
     let _ = create_empty_subscription(&app, &token, 1).await;
     let _ = provision_node(&app, &token, NODE_ID, "11".repeat(32)).await;
@@ -329,8 +327,7 @@ async fn access_group_grant_revoke_regrant_reconciles_every_projection(pool: sql
 
 #[sqlx::test(migrations = "./migrations")]
 async fn node_revocation_and_credential_rotation_refresh_sessions_and_policy(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
     let store = PgStore::from_pool(pool.clone());
     let _ = create_empty_subscription(&app, &token, 1).await;
     let _ = provision_node(&app, &token, NODE_ID, "11".repeat(32)).await;
@@ -483,8 +480,7 @@ async fn node_revocation_and_credential_rotation_refresh_sessions_and_policy(poo
 
 #[sqlx::test(migrations = "./migrations")]
 async fn create_subscription_template_failure_leaves_no_partial_rows(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
     let store = PgStore::from_pool(pool.clone());
     let (status, group) = action(
         &app,

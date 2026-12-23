@@ -4,12 +4,10 @@ mod common;
 
 use common::*;
 use serde_json::json;
-use sheed::panel::api::router;
 
 #[sqlx::test(migrations = "./migrations")]
 async fn login_requires_and_rejects_replayed_totp(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
 
     let (status, value) = action(&app, &token, "account.mfa.enroll", json!({})).await;
     assert_eq!(status, axum::http::StatusCode::OK, "{value}");
