@@ -1,0 +1,630 @@
+use super::*;
+
+impl MasterService {
+    pub(super) async fn snapshots_for(
+        &self,
+        subscription_id: SubscriptionId,
+        request_id: Option<&str>,
+    ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
+        let Some(item) = self.store.load_subscription(subscription_id).await? else {
+            return Ok(Vec::new());
+        };
+        self.snapshots_for_item(&item, request_id).await
+    }
+
+    pub(super) async fn snapshots_for_item(
+        &self,
+        item: &PersistedSubscription,
+        request_id: Option<&str>,
+    ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
+        let mut out = Vec::new();
+        for node_id in self.store.nodes_for(item.id).await? {
+            let Some(connection_id) = self.node_connections.get(&node_id).copied() else {
+                continue;
+            };
+            if self.sessions.contains_key(&connection_id) {
+                if let Some(request_id) = request_id {
+                    let attribution = self
+                        .store
+                        .request_context(request_id)
+                        .await?
+                        .unwrap_or_default();
+                    self.audit_attributed(
+                        "system",
+                        "info",
+                        "Snapshot dispatch",
+                        Some(node_id.to_string()),
+                        Some(request_id),
+                        "success",
+                        serde_json::json!({
+                            "kind": "snapshot",
+                            "node_id": node_id.to_string(),
+                            "subscription_id": item.id,
+                            "request_id": request_id,
+                            "control_version": item.control_version,
+                        }),
+                        &attribution,
+                        self.last_now,
+                    )
+                    .await;
+                }
+                out.push((
+                    connection_id,
+                    Message::Snapshot(self.snapshot_for(item, connection_id, request_id)),
+                ));
+                if self
+                    .sessions
+                    .get(&connection_id)
+                    .is_some_and(|session| session.lease_ready)
+                {
+                    out.push((
+                        connection_id,
+                        Message::Lease(self.lease_for(item, connection_id)),
+                    ));
+                }
+                let epoch = self
+                    .sessions
+                    .get(&connection_id)
+                    .map(|session| session.epoch)
+                    .unwrap_or_default();
+                out.push((connection_id, self.policy_message(node_id, epoch).await?));
+            }
+        }
+        Ok(out)
+    }
+
+    pub(super) fn snapshot_for(
+        &self,
+        item: &PersistedSubscription,
+        connection_id: ConnectionId,
+        request_id: Option<&str>,
+    ) -> Snapshot {
+        let session = self
+            .sessions
+            .get(&connection_id)
+            .expect("snapshot for a registered session");
+        let enabled = item.subscription.active().is_some();
+        Snapshot {
+            subscription_id: item.id,
+            epoch: session.epoch,
+            version: u64::try_from(item.control_version).unwrap_or(0),
+            remaining_bytes: if enabled {
+                item.subscription.estimated_remaining_bytes()
+            } else {
+                0
+            },
+            acked_report_seq: self
+                .acks
+                .get(&(connection_id, item.id))
+                .copied()
+                .unwrap_or(0),
+            enabled,
+            request_id: request_id.map(str::to_owned),
+        }
+    }
+
+    pub(super) fn lease_for(
+        &self,
+        item: &PersistedSubscription,
+        connection_id: ConnectionId,
+    ) -> Lease {
+        let session = self
+            .sessions
+            .get(&connection_id)
+            .expect("lease for a registered session");
+        let now = self.last_now;
+        let active_until = match item.subscription.active() {
+            Some(active) => {
+                let mut until = u64::MAX;
+                if !active.queued() {
+                    if active.expires_at() <= now {
+                        until = now;
+                    } else {
+                        until = until.min(active.expires_at());
+                    }
+                }
+                if let Some(schedule) = active.terms().schedule {
+                    if !schedule.is_open(now) {
+                        until = now;
+                    } else if let Some(next) = schedule.next_transition(now) {
+                        until = until.min(next);
+                    }
+                }
+                until
+            }
+            None => 0,
+        };
+        Lease {
+            node_id: session.node_id,
+            subscription_id: item.id,
+            version: u64::try_from(item.control_version).unwrap_or(0),
+            active_until,
+        }
+    }
+
+    fn assignment_messages(
+        &self,
+        connection_id: ConnectionId,
+        item: &PersistedSubscription,
+        request_id: Option<&str>,
+    ) -> Vec<(ConnectionId, Message)> {
+        let mut out = vec![
+            (
+                connection_id,
+                Message::Assign(Assign {
+                    subscription_id: item.id,
+                    request_id: request_id.map(str::to_owned),
+                }),
+            ),
+            (
+                connection_id,
+                Message::Snapshot(self.snapshot_for(item, connection_id, request_id)),
+            ),
+        ];
+        if self
+            .sessions
+            .get(&connection_id)
+            .is_some_and(|session| session.lease_ready)
+        {
+            out.push((
+                connection_id,
+                Message::Lease(self.lease_for(item, connection_id)),
+            ));
+        }
+        out
+    }
+
+    pub(super) async fn policy_message(
+        &self,
+        node_id: NodeId,
+        epoch: SessionEpoch,
+    ) -> Result<Message, ServiceError> {
+        let inbound_records = self.store.inbounds_for_node(node_id).await?;
+        let outbound_records = self.store.outbounds_for_node(node_id).await?;
+        let generation = inbound_records
+            .iter()
+            .map(|inbound| inbound.generation)
+            .chain(outbound_records.iter().map(|outbound| outbound.generation))
+            .max()
+            .unwrap_or(0);
+        let entitlements = self.store.subscription_entitlements().await?;
+        let inbounds: Vec<InboundSpec> = inbound_records
+            .into_iter()
+            .map(|inbound| {
+                let inbound_id = inbound.id.clone();
+                InboundSpec {
+                    id: inbound.id,
+                    name: inbound.name,
+                    protocol: inbound.protocol,
+                    enabled: inbound.enabled,
+                    settings: inbound.settings.to_string(),
+                    users: inbound
+                        .users
+                        .into_iter()
+                        .filter(|user| {
+                            entitlements
+                                .get(&user.subscription_id)
+                                .is_some_and(|entitlement| {
+                                    entitlement.allows_user_on(&inbound_id, user.subscription_id)
+                                })
+                        })
+                        .map(|user| InboundUser {
+                            subscription_id: user.subscription_id,
+                            enabled: user.enabled,
+                            credentials: user.credentials.to_string(),
+                        })
+                        .collect(),
+                }
+            })
+            .collect();
+        let outbound_ids: BTreeSet<String> = outbound_records
+            .iter()
+            .map(|outbound| outbound.id.clone())
+            .collect();
+        let outbounds = outbound_records
+            .into_iter()
+            .map(|outbound| OutboundSpec {
+                id: outbound.id,
+                name: outbound.name,
+                protocol: outbound.protocol,
+                enabled: outbound.enabled,
+                settings: outbound.settings.to_string(),
+            })
+            .collect();
+        let assigned_marks = self.store.assigned_marks_for_node(node_id).await?;
+        let ids = assigned_marks
+            .iter()
+            .map(|assigned| assigned.subscription_id)
+            .collect::<Vec<_>>();
+        // Billing is the source of truth for subscription-wide quota
+        // exhaustion.
+        let persisted = self.store.load_subscriptions(&ids).await?;
+        let remaining = persisted
+            .iter()
+            .map(|item| (item.id, item.subscription.estimated_remaining_bytes()))
+            .collect::<BTreeMap<_, _>>();
+        let mut routes = Vec::new();
+        for assigned in assigned_marks {
+            let Some(entitlement) = entitlements.get(&assigned.subscription_id) else {
+                continue;
+            };
+            let exhausted = remaining
+                .get(&assigned.subscription_id)
+                .copied()
+                .unwrap_or(0)
+                == 0;
+            if !entitlement
+                .routes
+                .iter()
+                .any(|route| route.inbound_id.is_none())
+            {
+                routes.push(PolicyRoute {
+                    subscription_id: assigned.subscription_id,
+                    fwmark: assigned.fwmark,
+                    inbound_id: None,
+                    outbound_id: "blackhole".into(),
+                    blackhole: true,
+                });
+            }
+            routes.extend(entitlement.routes.iter().map(|route| PolicyRoute {
+                subscription_id: assigned.subscription_id,
+                fwmark: route.fwmark,
+                inbound_id: route.inbound_id.clone(),
+                blackhole: exhausted
+                    || !entitlement.allows_outbound(&route.outbound_id)
+                    || !outbound_ids.contains(&route.outbound_id),
+                outbound_id: route.outbound_id.clone(),
+            }));
+        }
+        // Expand subscription-wide routes per inbound so the node can pick the
+        // egress group mark for each inbound without a default fallback.
+        let mut inbound_ids_by_sub: BTreeMap<u64, Vec<String>> = BTreeMap::new();
+        for inbound in &inbounds {
+            for user in inbound.users.iter().filter(|user| user.enabled) {
+                let entry = inbound_ids_by_sub.entry(user.subscription_id).or_default();
+                if !entry.contains(&inbound.id) {
+                    entry.push(inbound.id.clone());
+                }
+            }
+        }
+        let mut expanded = Vec::with_capacity(routes.len());
+        for route in routes.drain(..) {
+            if route.inbound_id.is_some() {
+                expanded.push(route);
+                continue;
+            }
+            let mut emitted = false;
+            if let Some(inbound_ids) = inbound_ids_by_sub.get(&route.subscription_id) {
+                for inbound_id in inbound_ids {
+                    let mut route = route.clone();
+                    route.inbound_id = Some(inbound_id.clone());
+                    expanded.push(route);
+                    emitted = true;
+                }
+            }
+            if !emitted {
+                expanded.push(route);
+            }
+        }
+        let routes = expanded;
+        // One shared listener per (inbound, outbound) egress group. The panel
+        // allocates stable ports and tunnel subnets so links and listeners
+        // agree across reconnects.
+        let mut group_inputs: BTreeMap<(String, String), ListenerGroupInput> = BTreeMap::new();
+        for inbound in &inbounds {
+            if !inbound.enabled {
+                continue;
+            }
+            let Some(base_port) = listener_base_port(inbound) else {
+                continue;
+            };
+            let base_address = listener_base_address(inbound);
+            for user in inbound.users.iter().filter(|user| user.enabled) {
+                let route = routes
+                    .iter()
+                    .find(|route| {
+                        route.subscription_id == user.subscription_id
+                            && route.inbound_id.as_deref() == Some(inbound.id.as_str())
+                    })
+                    .or_else(|| {
+                        routes.iter().find(|route| {
+                            route.subscription_id == user.subscription_id
+                                && route.inbound_id.is_none()
+                        })
+                    });
+                let Some(route) = route else {
+                    continue;
+                };
+                if route.blackhole {
+                    continue;
+                }
+                group_inputs
+                    .entry((inbound.id.clone(), route.outbound_id.clone()))
+                    .or_insert_with(|| ListenerGroupInput {
+                        inbound_id: inbound.id.clone(),
+                        outbound_id: route.outbound_id.clone(),
+                        base_port,
+                        base_address: base_address.clone(),
+                    });
+            }
+        }
+        let groups = self
+            .store
+            .ensure_listener_groups(
+                node_id,
+                &group_inputs.into_values().collect::<Vec<_>>(),
+                self.now(),
+            )
+            .await?
+            .into_iter()
+            .map(|group| {
+                let marked = inbounds.iter().any(|inbound| {
+                    inbound.id == group.inbound_id
+                        && matches!(
+                            inbound.protocol.as_str(),
+                            "wireguard"
+                                | "openvpn"
+                                | "shadowsocks"
+                                | "socks"
+                                | "http"
+                                | "mixed"
+                                | "trojan"
+                        )
+                });
+                ListenerGroup {
+                    fwmark: if marked { group_fwmark(group.port) } else { 0 },
+                    inbound_id: group.inbound_id,
+                    outbound_id: group.outbound_id,
+                    port: group.port,
+                    address: group.address,
+                }
+            })
+            .collect();
+        let policy = NodePolicy {
+            node_id,
+            epoch,
+            generation,
+            inbounds,
+            outbounds,
+            routes,
+            groups,
+        };
+        self.live.expect_policy(
+            node_id,
+            policy.generation,
+            crate::control::policy_checksum(&policy),
+        );
+        Ok(Message::Policy(Box::new(policy)))
+    }
+
+    pub(super) async fn on_assignments_changed(
+        &mut self,
+        node_id: NodeId,
+    ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
+        let Some(connection_id) = self.node_connections.get(&node_id).copied() else {
+            return Ok(Vec::new());
+        };
+        let Some(session) = self.sessions.get(&connection_id).cloned() else {
+            return Ok(Vec::new());
+        };
+
+        let latest: BTreeSet<SubscriptionId> = self
+            .store
+            .assignments_for(node_id)
+            .await?
+            .into_iter()
+            .collect();
+        let added: Vec<_> = latest.difference(&session.assignments).copied().collect();
+        let removed: Vec<_> = session.assignments.difference(&latest).copied().collect();
+
+        if added.is_empty() && removed.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut changed = added.clone();
+        changed.extend(removed.iter().copied());
+        let requests = self
+            .store
+            .latest_assignment_requests(node_id, &changed)
+            .await?;
+
+        self.audit(
+            "system",
+            "info",
+            "Node assignments changed",
+            Some(node_id.to_string()),
+            None,
+            None,
+            "success",
+            serde_json::json!({
+                "added": added,
+                "removed": removed,
+                "total": latest.len(),
+            }),
+            self.last_now,
+        )
+        .await;
+
+        let mut out = Vec::new();
+        if !added.is_empty() {
+            let subscriptions = self.store.load_subscriptions(&added).await?;
+            for item in subscriptions {
+                let request_id = requests.get(&item.id).cloned().flatten();
+                let attribution = match request_id.as_deref() {
+                    Some(id) => self.store.request_context(id).await?.unwrap_or_default(),
+                    None => RequestContext::default(),
+                };
+                self.audit_attributed(
+                    "system",
+                    "info",
+                    "Control dispatch",
+                    Some(node_id.to_string()),
+                    request_id.as_deref(),
+                    "success",
+                    serde_json::json!({
+                        "kind": "assign",
+                        "node_id": node_id.to_string(),
+                        "subscription_id": item.id,
+                        "request_id": request_id,
+                    }),
+                    &attribution,
+                    self.last_now,
+                )
+                .await;
+                out.extend(self.assignment_messages(connection_id, &item, request_id.as_deref()));
+            }
+        }
+        for subscription_id in removed {
+            let request_id = requests.get(&subscription_id).cloned().flatten();
+            let attribution = match request_id.as_deref() {
+                Some(id) => self.store.request_context(id).await?.unwrap_or_default(),
+                None => RequestContext::default(),
+            };
+            self.audit_attributed(
+                "system",
+                "info",
+                "Control dispatch",
+                Some(node_id.to_string()),
+                request_id.as_deref(),
+                "success",
+                serde_json::json!({
+                    "kind": "unassign",
+                    "node_id": node_id.to_string(),
+                    "subscription_id": subscription_id,
+                    "request_id": request_id,
+                }),
+                &attribution,
+                self.last_now,
+            )
+            .await;
+            self.acks.remove(&(connection_id, subscription_id));
+            out.push((
+                connection_id,
+                Message::Unassign(Unassign {
+                    subscription_id,
+                    reason: UnassignReason::Other,
+                    request_id,
+                }),
+            ));
+        }
+        if let Some(session) = self.sessions.get_mut(&connection_id) {
+            session.assignments = latest;
+        }
+        Ok(out)
+    }
+
+    /// Replay the full assignment and snapshot set to one connected node.
+    ///
+    /// Unlike [`on_assignments_changed`], this does not diff against the
+    /// session's known set for additions; it resends every current assignment
+    /// so a node that missed a notification can recover.
+    pub(super) async fn on_node_sync(
+        &mut self,
+        node_id: NodeId,
+    ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
+        let Some(connection_id) = self.node_connections.get(&node_id).copied() else {
+            return Ok(Vec::new());
+        };
+        let Some(session) = self.sessions.get(&connection_id).cloned() else {
+            return Ok(Vec::new());
+        };
+
+        let latest: BTreeSet<SubscriptionId> = self
+            .store
+            .assignments_for(node_id)
+            .await?
+            .into_iter()
+            .collect();
+        let ids: Vec<u64> = latest.iter().copied().collect();
+        let subscriptions = self.store.load_subscriptions(&ids).await?;
+        let request_id = self.store.latest_control_request(node_id, "sync").await?;
+        let attribution = match request_id.as_deref() {
+            Some(id) => self.store.request_context(id).await?.unwrap_or_default(),
+            None => RequestContext::default(),
+        };
+        self.audit_attributed(
+            "system",
+            "info",
+            "Node sync replayed",
+            Some(node_id.to_string()),
+            request_id.as_deref(),
+            "success",
+            serde_json::json!({
+                "assignments": latest.len(),
+                "node_id": node_id.to_string(),
+                "request_id": request_id,
+            }),
+            &attribution,
+            self.last_now,
+        )
+        .await;
+        let mut out = Vec::new();
+        for item in subscriptions {
+            out.extend(self.assignment_messages(connection_id, &item, request_id.as_deref()));
+        }
+        for subscription_id in session.assignments.difference(&latest).copied() {
+            self.acks.remove(&(connection_id, subscription_id));
+            out.push((
+                connection_id,
+                Message::Unassign(Unassign {
+                    subscription_id,
+                    reason: UnassignReason::Other,
+                    request_id: request_id.clone(),
+                }),
+            ));
+        }
+        if let Some(session) = self.sessions.get_mut(&connection_id) {
+            session.assignments = latest;
+        }
+        out.push((
+            connection_id,
+            self.policy_message(node_id, session.epoch).await?,
+        ));
+        Ok(out)
+    }
+}
+
+fn listener_base_port(inbound: &InboundSpec) -> Option<u16> {
+    let settings: serde_json::Value = serde_json::from_str(&inbound.settings).ok()?;
+    // Only protocols whose node renderer understands groups are enabled here.
+    let port = match inbound.protocol.as_str() {
+        "wireguard" => settings.get("interface")?.get("listen_port")?.as_u64()?,
+        "openvpn" => settings.get("port")?.as_u64()?,
+        "hysteria2" => settings.get("port")?.as_u64()?,
+        "shadowsocks" => settings.get("port")?.as_u64()?,
+        "trojan" => settings.get("port")?.as_u64()?,
+        "socks" | "http" | "mixed" => settings.get("port")?.as_u64()?,
+        _ => return None,
+    };
+    u16::try_from(port).ok()
+}
+
+/// Kernel mark for a process-global egress group (Shadowsocks).
+fn group_fwmark(port: u16) -> u64 {
+    10_000_000 + u64::from(port)
+}
+
+/// Tunnel subnet template for a shared listener group.
+fn listener_base_address(inbound: &InboundSpec) -> Option<String> {
+    let settings: serde_json::Value = serde_json::from_str(&inbound.settings).ok()?;
+    match inbound.protocol.as_str() {
+        "wireguard" => settings
+            .get("interface")?
+            .get("address")?
+            .as_str()
+            .map(str::to_owned),
+        "openvpn" => settings
+            .get("server")?
+            .as_str()
+            .and_then(openvpn_base_address),
+        _ => None,
+    }
+}
+
+/// Turn an OpenVPN `server` line (`10.8.0.0 255.255.255.0`) into a /24 base.
+fn openvpn_base_address(server: &str) -> Option<String> {
+    let network = server.split_whitespace().next()?;
+    let ip: std::net::Ipv4Addr = network.parse().ok()?;
+    let octets = ip.octets();
+    Some(format!("{}.{}.{}.0/24", octets[0], octets[1], octets[2]))
+}
