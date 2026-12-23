@@ -1,8 +1,73 @@
-//! Shared path and secret-file helpers for panel and node instances.
+//! Shared path, config-file, and secret-file helpers for panel and node instances.
 
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+/// Resolve an instance root and configuration path.
+///
+/// `directory` or `home_env` selects the root; `config_path` overrides the
+/// configuration file, with its parent used as the root when no directory was
+/// supplied.
+pub fn discover(
+    directory: Option<PathBuf>,
+    config_path: Option<PathBuf>,
+    default_file: &str,
+    home_env: &str,
+) -> Result<(PathBuf, PathBuf)> {
+    let (root, config_path) = match (directory, config_path) {
+        (Some(directory), Some(config)) => (directory, config),
+        (Some(directory), None) => (directory.clone(), directory.join(default_file)),
+        (None, Some(config)) => {
+            let root = config
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| PathBuf::from("."));
+            (root, config)
+        }
+        (None, None) => {
+            let root = std::env::var_os(home_env)
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("."));
+            let config = root.join(default_file);
+            (root, config)
+        }
+    };
+    Ok((absolute(&root)?, absolute(&config_path)?))
+}
+
+/// Load a TOML configuration file with consistent path context.
+pub fn load_toml<T: DeserializeOwned>(path: &Path) -> Result<T> {
+    let text =
+        std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))
+}
+
+/// Serialize a configuration as pretty TOML.
+pub fn to_toml<T: Serialize>(value: &T, label: &str) -> Result<String> {
+    toml::to_string_pretty(value).with_context(|| format!("serializing {label}"))
+}
+
+/// Create every directory in `directories` if missing.
+pub fn ensure_dirs(directories: &[PathBuf]) -> Result<()> {
+    for directory in directories {
+        std::fs::create_dir_all(directory)
+            .with_context(|| format!("creating {}", directory.display()))?;
+    }
+    Ok(())
+}
+
+/// Write a text file, creating its parent directory first.
+pub fn write_text(path: &Path, text: &str) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("creating {}", parent.display()))?;
+    }
+    std::fs::write(path, text).with_context(|| format!("writing {}", path.display()))
+}
 
 /// Resolve `value` against `root`, expanding a leading `~/`.
 pub fn resolve(root: &Path, value: &str) -> PathBuf {
@@ -91,6 +156,30 @@ mod tests {
             resolve(root, "/var/lib/sheed"),
             PathBuf::from("/var/lib/sheed")
         );
+    }
+
+    #[test]
+    fn discovery_and_text_files_create_layout() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("instance");
+        let config_path = root.join("custom.toml");
+        let (discovered_root, discovered_config) = discover(
+            None,
+            Some(config_path.clone()),
+            "default.toml",
+            "SHEED_TEST_UNUSED_HOME",
+        )
+        .unwrap();
+        assert_eq!(discovered_root, absolute(&root).unwrap());
+        assert_eq!(discovered_config, absolute(&config_path).unwrap());
+
+        let nested = discovered_root.join("a/b/config.toml");
+        write_text(&nested, "x = 1\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&nested).unwrap(), "x = 1\n");
+
+        let deep = discovered_root.join("state/deep");
+        ensure_dirs(std::slice::from_ref(&deep)).unwrap();
+        assert!(deep.is_dir());
     }
 
     #[test]

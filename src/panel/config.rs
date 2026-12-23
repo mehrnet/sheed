@@ -181,13 +181,11 @@ impl Default for PathsSection {
 
 impl Config {
     pub fn load(path: &Path) -> Result<Self> {
-        let text =
-            std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-        toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))
+        crate::config_fs::load_toml(path)
     }
 
     pub fn to_toml(&self) -> Result<String> {
-        toml::to_string_pretty(self).context("serializing configuration")
+        crate::config_fs::to_toml(self, "configuration")
     }
 }
 
@@ -207,28 +205,8 @@ impl Instance {
     ///   the root.
     /// * With neither, the root is `SHEED_HOME` or the current directory.
     pub fn discover(directory: Option<PathBuf>, config_path: Option<PathBuf>) -> Result<Self> {
-        let (root, config_path) = match (directory, config_path) {
-            (Some(directory), Some(config)) => (directory, config),
-            (Some(directory), None) => (directory.clone(), directory.join(DEFAULT_CONFIG_FILE)),
-            (None, Some(config)) => {
-                let root = config
-                    .parent()
-                    .filter(|parent| !parent.as_os_str().is_empty())
-                    .map(Path::to_path_buf)
-                    .unwrap_or_else(|| PathBuf::from("."));
-                (root, config)
-            }
-            (None, None) => {
-                let root = std::env::var_os("SHEED_HOME")
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|| PathBuf::from("."));
-                let config = root.join(DEFAULT_CONFIG_FILE);
-                (root, config)
-            }
-        };
-
-        let root = absolute(&root)?;
-        let config_path = absolute(&config_path)?;
+        let (root, config_path) =
+            crate::config_fs::discover(directory, config_path, DEFAULT_CONFIG_FILE, "SHEED_HOME")?;
         let config = if config_path.exists() {
             Config::load(&config_path)?
         } else {
@@ -338,28 +316,19 @@ impl Instance {
     }
 
     pub fn ensure_layout(&self) -> Result<()> {
-        for directory in [
+        crate::config_fs::ensure_dirs(&[
             self.data_dir(),
             self.run_dir(),
             self.log_dir(),
             self.certs_dir(),
             self.secrets_dir(),
             self.services_dir(),
-        ] {
-            std::fs::create_dir_all(&directory)
-                .with_context(|| format!("creating {}", directory.display()))?;
-        }
-        Ok(())
+        ])
     }
 
     pub fn write_config(&self) -> Result<()> {
-        if let Some(parent) = self.config_path.parent() {
-            std::fs::create_dir_all(parent)
-                .with_context(|| format!("creating {}", parent.display()))?;
-        }
         let text = self.config.to_toml()?;
-        std::fs::write(&self.config_path, text)
-            .with_context(|| format!("writing {}", self.config_path.display()))
+        crate::config_fs::write_text(&self.config_path, &text)
     }
 }
 
