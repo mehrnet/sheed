@@ -16,7 +16,10 @@ use sha2::{Digest, Sha224};
 use crate::node::process::{ProcessSpec, ProcessSupervisor};
 
 use super::plan::ProtocolPlan;
-use super::{Projection, inbound_ws_transport, stats_address, write_atomic};
+use super::{
+    Projection, ensure_group_process, inbound_ws_transport, reconcile_group_process, stats_address,
+    write_atomic,
+};
 
 pub(super) struct TrojanGroup {
     pub config_path: PathBuf,
@@ -142,7 +145,7 @@ pub(super) fn refresh(projection: &mut Projection) -> Result<()> {
                 process: None,
                 last_signature: None,
             });
-        if projection.apply && entry.process.is_none() {
+        ensure_group_process(projection.apply, &mut entry.process, || {
             let mut spec = ProcessSpec::new(
                 "trojan",
                 projection.trojan_binary.clone(),
@@ -151,15 +154,12 @@ pub(super) fn refresh(projection: &mut Projection) -> Result<()> {
             spec.args = projection.trojan_args.clone();
             spec.args.push(config_path.display().to_string());
             spec.workdir = config_path.parent().map(Path::to_path_buf);
-            entry.process = Some(ProcessSupervisor::new(spec));
-        }
-        if let Some(process) = &mut entry.process {
-            if !process.is_running() {
-                process.start()?;
-            } else if entry.last_signature.as_deref() != Some(signature.as_str()) {
-                process.restart()?;
-            }
-        }
+            spec
+        });
+        let _ = reconcile_group_process(
+            &mut entry.process,
+            entry.last_signature.as_deref() != Some(signature.as_str()),
+        )?;
         entry.config_path = config_path;
         entry.map_path = map_path;
         entry.api = api;

@@ -474,22 +474,12 @@ impl Projection {
             &rendered,
         )?;
         let previous_users = self.last_openvpn_users.clone();
-        let mut restarted = false;
-        let mut running = false;
-        if let Some(process) = &mut self.openvpn_process {
-            if !process.is_running() {
-                process.start()?;
-                restarted = true;
-                running = true;
-            } else if self.last_openvpn_signature.as_deref() != Some(rendered.signature.as_str()) {
-                process.restart()?;
-                restarted = true;
-                running = true;
-            } else {
-                running = true;
-            }
-        }
-        if running && !restarted {
+        let had_process = self.openvpn_process.is_some();
+        let restarted = reconcile_group_process(
+            &mut self.openvpn_process,
+            self.last_openvpn_signature.as_deref() != Some(rendered.signature.as_str()),
+        )?;
+        if had_process && !restarted {
             for username in changed_users(&previous_users, &rendered.users) {
                 crate::node::openvpn_management::spawn_kill(management.clone(), username);
             }
@@ -541,35 +531,11 @@ impl Projection {
             .collect();
         let mut next = BTreeMap::new();
         for (index, group) in groups.into_iter().enumerate() {
-            let users: Vec<&crate::control::InboundUser> = inbound
-                .users
-                .iter()
-                .filter(|user| {
-                    if !user.enabled {
-                        return false;
-                    }
-                    let route = self
-                        .routes
-                        .iter()
-                        .find(|route| {
-                            route.subscription_id == user.subscription_id
-                                && route.inbound_id.as_deref() == Some(inbound.id.as_str())
-                        })
-                        .or_else(|| {
-                            self.routes.iter().find(|route| {
-                                route.subscription_id == user.subscription_id
-                                    && route.inbound_id.is_none()
-                            })
-                        });
-                    route.is_some_and(|route| {
-                        self.route_open(route) && route.outbound_id == group.outbound_id
-                    })
-                })
-                .collect();
+            let users = self.group_users(&inbound, &group);
             if users.is_empty() {
                 continue;
             }
-            let key = format!("{}\u{0}{}", group.inbound_id, group.outbound_id);
+            let key = group_key(&group);
             let config_path = self
                 .openvpn_config_path
                 .with_file_name(format!("openvpn-{}.conf", group.port));
@@ -620,7 +586,7 @@ impl Projection {
                     users: BTreeMap::new(),
                 },
             };
-            if self.apply && entry.process.is_none() {
+            ensure_group_process(self.apply, &mut entry.process, || {
                 let mut spec = ProcessSpec::new(
                     "openvpn",
                     self.openvpn_binary.clone(),
@@ -629,25 +595,15 @@ impl Projection {
                 spec.args = self.openvpn_args.clone();
                 spec.args.push(config_path.display().to_string());
                 spec.workdir = config_path.parent().map(Path::to_path_buf);
-                entry.process = Some(ProcessSupervisor::new(spec));
-            }
+                spec
+            });
             let previous_users = entry.users.clone();
-            let mut restarted = false;
-            let mut running = false;
-            if let Some(process) = &mut entry.process {
-                if !process.is_running() {
-                    process.start()?;
-                    restarted = true;
-                    running = true;
-                } else if entry.last_signature.as_deref() != Some(rendered.signature.as_str()) {
-                    process.restart()?;
-                    restarted = true;
-                    running = true;
-                } else {
-                    running = true;
-                }
-            }
-            if running && !restarted {
+            let had_process = entry.process.is_some();
+            let restarted = reconcile_group_process(
+                &mut entry.process,
+                entry.last_signature.as_deref() != Some(rendered.signature.as_str()),
+            )?;
+            if had_process && !restarted {
                 for username in changed_users(&previous_users, &rendered.users) {
                     crate::node::openvpn_management::spawn_kill(management.clone(), username);
                 }

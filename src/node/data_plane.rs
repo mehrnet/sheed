@@ -415,6 +415,43 @@ struct ProjectionProcesses {
     shadowsocks_process: Option<ProcessSupervisor>,
 }
 
+fn group_key(group: &crate::control::ListenerGroup) -> String {
+    format!("{}\u{0}{}", group.inbound_id, group.outbound_id)
+}
+
+/// Install a process for a group entry when applying, without touching an
+/// existing supervisor.
+fn ensure_group_process(
+    apply: bool,
+    process: &mut Option<ProcessSupervisor>,
+    build: impl FnOnce() -> ProcessSpec,
+) {
+    if apply && process.is_none() {
+        *process = Some(ProcessSupervisor::new(build()));
+    }
+}
+
+/// Start a stopped group process or restart it when its rendered signature
+/// changed. Returns whether the process was started or restarted so callers
+/// can skip incremental reload/kick handling.
+fn reconcile_group_process(
+    process: &mut Option<ProcessSupervisor>,
+    signature_changed: bool,
+) -> Result<bool> {
+    let Some(process) = process else {
+        return Ok(false);
+    };
+    if !process.is_running() {
+        process.start()?;
+        return Ok(true);
+    }
+    if signature_changed {
+        process.restart()?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 fn normalize_kinds(kinds: Vec<DataPlaneKind>) -> Result<Option<Vec<DataPlaneKind>>> {
     let kinds: Vec<DataPlaneKind> = kinds
         .into_iter()
@@ -1362,6 +1399,39 @@ impl Projection {
     pub(super) fn route_open_for(&self, inbound_id: &str, subscription_id: u64) -> bool {
         route_for_user(&self.routes, inbound_id, subscription_id)
             .is_some_and(|route| self.route_open(route))
+    }
+
+    /// Users routed through one `(inbound, outbound)` egress group.
+    pub(super) fn group_users<'a>(
+        &self,
+        inbound: &'a InboundSpec,
+        group: &crate::control::ListenerGroup,
+    ) -> Vec<&'a crate::control::InboundUser> {
+        inbound
+            .users
+            .iter()
+            .filter(|user| {
+                if !user.enabled {
+                    return false;
+                }
+                let route = self
+                    .routes
+                    .iter()
+                    .find(|route| {
+                        route.subscription_id == user.subscription_id
+                            && route.inbound_id.as_deref() == Some(inbound.id.as_str())
+                    })
+                    .or_else(|| {
+                        self.routes.iter().find(|route| {
+                            route.subscription_id == user.subscription_id
+                                && route.inbound_id.is_none()
+                        })
+                    });
+                route.is_some_and(|route| {
+                    self.route_open(route) && route.outbound_id == group.outbound_id
+                })
+            })
+            .collect()
     }
 }
 

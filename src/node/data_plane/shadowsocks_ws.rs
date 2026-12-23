@@ -18,7 +18,8 @@ use crate::node::process::{ProcessSpec, ProcessSupervisor};
 
 use super::plan::ProtocolPlan;
 use super::{
-    Projection, inbound_ws_transport, render_shadowsocks_listener, stats_address, write_atomic,
+    Projection, ensure_group_process, inbound_ws_transport, reconcile_group_process,
+    render_shadowsocks_listener, stats_address, write_atomic,
 };
 
 pub(super) struct ShadowsocksWsGroup {
@@ -221,7 +222,7 @@ pub(super) fn refresh(projection: &mut Projection) -> Result<()> {
             .map(|(username, _)| username.clone())
             .collect();
 
-        if projection.apply && entry.process.is_none() {
+        ensure_group_process(projection.apply, &mut entry.process, || {
             let mut spec = ProcessSpec::new(
                 "shadowsocks-ws",
                 projection.shadowsocks_binary.clone(),
@@ -230,9 +231,9 @@ pub(super) fn refresh(projection: &mut Projection) -> Result<()> {
             spec.args = projection.shadowsocks_args.clone();
             spec.args.push(config_path.display().to_string());
             spec.workdir = config_path.parent().map(Path::to_path_buf);
-            entry.process = Some(ProcessSupervisor::new(spec));
-        }
-        if projection.apply && entry.transport_process.is_none() {
+            spec
+        });
+        ensure_group_process(projection.apply, &mut entry.transport_process, || {
             let mut spec = ProcessSpec::new(
                 "v2ray-plugin",
                 projection.v2ray_plugin_binary.clone(),
@@ -240,33 +241,29 @@ pub(super) fn refresh(projection: &mut Projection) -> Result<()> {
             );
             spec.args = plugin_args.clone();
             spec.workdir = config_path.parent().map(Path::to_path_buf);
-            entry.transport_process = Some(ProcessSupervisor::new(spec));
-        }
+            spec
+        });
 
-        if let Some(process) = &mut entry.process {
-            if !process.is_running() {
-                process.start()?;
-            } else if entry.last_signature.as_deref() != Some(signature.as_str()) {
-                process.restart()?;
-            } else if entry.last_users_signature.as_deref() != Some(users_signature.as_str()) {
-                process.signal("USR1")?;
-                if !revoked.is_empty() {
-                    kicks.push(crate::node::shadowsocks_stats::KickRequest {
-                        api: api.clone(),
-                        secret: projection.shadowsocks_api_secret.clone(),
-                        server: server.clone(),
-                        users: revoked,
-                    });
-                }
+        let signature_changed = entry.last_signature.as_deref() != Some(signature.as_str());
+        let users_changed = entry.last_users_signature.as_deref() != Some(users_signature.as_str());
+        let restarted = reconcile_group_process(&mut entry.process, signature_changed)?;
+        if !restarted
+            && users_changed
+            && let Some(process) = &mut entry.process
+        {
+            process.signal("USR1")?;
+            if !revoked.is_empty() {
+                kicks.push(crate::node::shadowsocks_stats::KickRequest {
+                    api: api.clone(),
+                    secret: projection.shadowsocks_api_secret.clone(),
+                    server: server.clone(),
+                    users: revoked,
+                });
             }
         }
-        if let Some(process) = &mut entry.transport_process {
-            if !process.is_running() {
-                process.start()?;
-            } else if entry.last_plugin_signature.as_deref() != Some(plugin_signature.as_str()) {
-                process.restart()?;
-            }
-        }
+        let plugin_changed =
+            entry.last_plugin_signature.as_deref() != Some(plugin_signature.as_str());
+        let _ = reconcile_group_process(&mut entry.transport_process, plugin_changed)?;
 
         entry.config_path = config_path;
         entry.users_path = users_path;
