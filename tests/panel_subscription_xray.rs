@@ -10,27 +10,13 @@ use common::*;
 use axum::body::Body;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
-use sheed::panel::api::router;
 use tower::ServiceExt;
 
 #[sqlx::test(migrations = "./migrations")]
 async fn xray_subscriptions_include_custom_configs_and_defaults(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = subscription_app(&pool, &"44".repeat(32), "vpn.test").await;
 
-    let _ = create_empty_subscription(&app, &token, 1).await;
-
-    let _ = provision_node(&app, &token, NODE_ID, "44".repeat(32)).await;
-    let (status, _) = action(
-        &app,
-        &token,
-        "nodes.set_address",
-        json!({ "node_id": NODE_ID, "address": "vpn.test" }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-
-    let inbound = import_inbound(
+    let ss_inbound_id = import_inbound_id(
         &app,
         &token,
         json!({
@@ -77,9 +63,8 @@ async fn xray_subscriptions_include_custom_configs_and_defaults(pool: sqlx::PgPo
         }),
     )
     .await;
-    let ss_inbound_id = inbound["inbound_id"].as_str().unwrap().to_owned();
 
-    let inbound = import_inbound(
+    let trojan_inbound_id = import_inbound_id(
         &app,
         &token,
         json!({
@@ -108,9 +93,8 @@ async fn xray_subscriptions_include_custom_configs_and_defaults(pool: sqlx::PgPo
         }),
     )
     .await;
-    let trojan_inbound_id = inbound["inbound_id"].as_str().unwrap().to_owned();
 
-    let outbound = import_outbound(
+    let outbound_id = import_outbound_id(
         &app,
         &token,
         json!({
@@ -126,9 +110,8 @@ async fn xray_subscriptions_include_custom_configs_and_defaults(pool: sqlx::PgPo
         }),
     )
     .await;
-    let outbound_id = outbound["outbound_id"].as_str().unwrap().to_owned();
 
-    let template = import_template_ok(
+    let (_, granted) = import_and_apply_template(
         &app,
         &token,
         json!({
@@ -142,33 +125,11 @@ async fn xray_subscriptions_include_custom_configs_and_defaults(pool: sqlx::PgPo
             "outbound_ids": [outbound_id.clone()],
             "enabled": true
         }),
+        1,
     )
     .await;
-    let template_id = template["template_id"].as_str().unwrap().to_owned();
-
-    let (status, granted) = action(
-        &app,
-        &token,
-        "subscriptions.apply_template",
-        json!({ "subscription_id": 1, "template_id": template_id }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{granted}");
-    let (status, _) = action(
-        &app,
-        &token,
-        "subscriptions.set_route",
-        json!({ "subscription_id": 1, "outbound_id": outbound_id }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    let url = granted["subscription_url"].as_str().unwrap();
-    let path = url
-        .splitn(4, '/')
-        .nth(3)
-        .unwrap_or_default()
-        .trim_start_matches('/');
-    let base = format!("/{path}");
+    set_default_route(&app, &token, 1, &outbound_id).await;
+    let base = subscription_path(granted["subscription_url"].as_str().unwrap());
 
     let response = app
         .clone()

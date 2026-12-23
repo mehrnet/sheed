@@ -12,8 +12,7 @@ use tower::ServiceExt;
 
 #[sqlx::test(migrations = "./migrations")]
 async fn inbounds_are_imported_assigned_and_deleted(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
 
     let _ = create_empty_subscription(&app, &token, 1).await;
 
@@ -104,8 +103,7 @@ async fn inbounds_are_imported_assigned_and_deleted(pool: sqlx::PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn outbounds_packages_and_routes_are_validated(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
 
     let _ = create_empty_subscription(&app, &token, 1).await;
 
@@ -297,8 +295,7 @@ async fn outbounds_packages_and_routes_are_validated(pool: sqlx::PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn openvpn_inbounds_are_validated(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
 
     let _ = create_empty_subscription(&app, &token, 1).await;
 
@@ -354,8 +351,7 @@ async fn openvpn_inbounds_are_validated(pool: sqlx::PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn l2tp_inbounds_are_validated(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
 
     let _ = create_empty_subscription(&app, &token, 1).await;
 
@@ -399,8 +395,7 @@ async fn l2tp_inbounds_are_validated(pool: sqlx::PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn l2tp_ipsec_and_ikev2_inbounds_are_validated(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
 
     let _ = create_empty_subscription(&app, &token, 1).await;
 
@@ -515,8 +510,7 @@ async fn live_metrics_endpoint_returns_node_snapshot(pool: sqlx::PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn inbound_and_outbound_imports_validate_nodes_and_users(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
     let _ = create_empty_subscription(&app, &token, 1).await;
     let _ = provision_node(&app, &token, NODE_ID, "11".repeat(32)).await;
 
@@ -602,8 +596,7 @@ async fn inbound_and_outbound_imports_validate_nodes_and_users(pool: sqlx::PgPoo
 
 #[sqlx::test(migrations = "./migrations")]
 async fn templates_issue_and_serve_a_subscription_url(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
 
     let (status, created) = action(
         &app,
@@ -707,8 +700,7 @@ async fn templates_issue_and_serve_a_subscription_url(pool: sqlx::PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn granting_a_template_provisions_inbound_credentials(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
 
     let _ = create_empty_subscription(&app, &token, 1).await;
 
@@ -743,7 +735,7 @@ async fn granting_a_template_provisions_inbound_credentials(pool: sqlx::PgPool) 
     .await;
     let inbound_id = inbound["inbound_id"].as_str().unwrap().to_owned();
 
-    let template = import_template_ok(
+    let (_, granted) = import_and_apply_template(
         &app,
         &token,
         json!({
@@ -757,18 +749,9 @@ async fn granting_a_template_provisions_inbound_credentials(pool: sqlx::PgPool) 
             "outbound_ids": [],
             "enabled": true
         }),
+        1,
     )
     .await;
-    let template_id = template["template_id"].as_str().unwrap().to_owned();
-
-    let (status, granted) = action(
-        &app,
-        &token,
-        "subscriptions.apply_template",
-        json!({ "subscription_id": 1, "template_id": template_id }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{granted}");
 
     let (status, detail) = action(
         &app,
@@ -785,8 +768,7 @@ async fn granting_a_template_provisions_inbound_credentials(pool: sqlx::PgPool) 
     assert!(users[0]["credentials"]["private_key"].as_str().is_some());
 
     let url = granted["subscription_url"].as_str().unwrap();
-    let path = url.splitn(4, '/').nth(3).unwrap_or_default();
-    let path = format!("/{}?format=wireguard", path.trim_start_matches('/'));
+    let path = subscription_format_path(url, "wireguard");
     let response = app
         .clone()
         .oneshot(request("GET", &path).body(Body::empty()).unwrap())
@@ -875,8 +857,7 @@ async fn granting_a_template_provisions_inbound_credentials(pool: sqlx::PgPool) 
 
 #[sqlx::test(migrations = "./migrations")]
 async fn assignment_actions_reject_revoked_and_missing_nodes(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
     let _ = create_empty_subscription(&app, &token, 1).await;
     let _ = provision_node(&app, &token, NODE_ID, "11".repeat(32)).await;
     let (status, _) = action(

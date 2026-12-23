@@ -6,13 +6,11 @@ use axum::http::StatusCode;
 use common::*;
 use serde_json::json;
 use sheed::billing::GB;
-use sheed::panel::api::router;
 use sheed::store::{PgStore, ReportUpdate};
 
 #[sqlx::test(migrations = "./migrations")]
 async fn subscriptions_get_reports_negative_quota(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
 
     let _ = create_empty_subscription(&app, &token, 1).await;
 

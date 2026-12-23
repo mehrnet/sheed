@@ -163,8 +163,7 @@ async fn wait_for_job(app: &axum::Router, token: &str, job_id: u64) -> Value {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn assignment_jobs_apply_and_remove_nodes(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
 
     let _ = create_empty_subscription(&app, &token, 1).await;
 
@@ -227,8 +226,7 @@ async fn assignment_jobs_apply_and_remove_nodes(pool: sqlx::PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn jobs_list_logs_and_replay(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
 
     let _ = create_empty_subscription(&app, &token, 1).await;
 
@@ -299,8 +297,7 @@ async fn jobs_list_logs_and_replay(pool: sqlx::PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn preview_is_dry_run_and_journal_lists_actions_and_jobs(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
 
     let _ = create_empty_subscription(&app, &token, 1).await;
 
@@ -480,8 +477,7 @@ async fn login_is_rate_limited_and_security_headers_are_sent(pool: sqlx::PgPool)
 
 #[sqlx::test(migrations = "./migrations")]
 async fn routing_graph_returns_assignment_topology(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
 
     let _ = create_empty_subscription(&app, &token, 1).await;
 
@@ -598,8 +594,7 @@ async fn login_bearer_and_auth_errors(pool: sqlx::PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn empty_body_invalid_json_and_missing_resources(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
 
     // A fieldless action accepts an entirely empty body.
     let response = app
@@ -650,8 +645,7 @@ async fn empty_body_invalid_json_and_missing_resources(pool: sqlx::PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn subscription_search_pagination_and_event_feed(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
 
     for id in 1..=3 {
         let _ =
@@ -731,8 +725,7 @@ async fn subscription_search_pagination_and_event_feed(pool: sqlx::PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn batch_quota_activation_and_errors(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
     for id in 1..=2 {
         let _ =
             create_empty_subscription_input(&app, &token, json!({ "subscription_id": id })).await;
@@ -780,8 +773,7 @@ async fn batch_quota_activation_and_errors(pool: sqlx::PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn create_subscription_allocates_machine_ids(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
 
     let (status, first) = action(&app, &token, "subscriptions.create", json!({})).await;
     assert_eq!(status, StatusCode::OK, "{first}");
@@ -800,8 +792,7 @@ async fn create_subscription_allocates_machine_ids(pool: sqlx::PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn create_subscription_accepts_name_and_starter_package(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
 
     let (status, created) = action(
         &app,
@@ -846,8 +837,7 @@ async fn create_subscription_accepts_name_and_starter_package(pool: sqlx::PgPool
 
 #[sqlx::test(migrations = "./migrations")]
 async fn create_subscription_can_issue_a_user_template(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
 
     let outbound = import_outbound(
         &app,
@@ -925,8 +915,7 @@ async fn create_subscription_can_issue_a_user_template(pool: sqlx::PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn change_password_requires_the_current_password(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
 
     let (status, value) = action(
         &app,
@@ -1351,8 +1340,7 @@ async fn own_scope_channels_do_not_leak_sibling_subscriptions(pool: sqlx::PgPool
 
 #[sqlx::test(migrations = "./migrations")]
 async fn creating_with_disabled_template_group_leaves_no_orphan(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
     let (status, group) = action(
         &app,
         &token,
@@ -1820,8 +1808,7 @@ async fn listing_subscriptions_includes_names(pool: sqlx::PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn acknowledging_an_alert_notification_silences_the_rule(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
     let store = PgStore::from_pool(pool.clone());
     let now = 1_800_000_000u64;
     assert!(
@@ -1872,8 +1859,7 @@ async fn acknowledging_an_alert_notification_silences_the_rule(pool: sqlx::PgPoo
 
 #[sqlx::test(migrations = "./migrations")]
 async fn journal_audit_attribution_chain_export_and_metrics(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
 
     // Failed login is audited with actor, status, and request attribution.
     let response = app
@@ -1992,8 +1978,7 @@ async fn journal_audit_attribution_chain_export_and_metrics(pool: sqlx::PgPool) 
 
 #[sqlx::test(migrations = "./migrations")]
 async fn jobs_get_returns_the_request_trace(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
     let store = PgStore::from_pool(pool.clone());
 
     let response = app
@@ -2056,8 +2041,7 @@ async fn jobs_get_returns_the_request_trace(pool: sqlx::PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn direct_assignment_records_the_action_request_id(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
     let store = PgStore::from_pool(pool.clone());
 
     let (status, value) = action(&app, &token, "subscriptions.create", json!({})).await;
@@ -2117,8 +2101,7 @@ async fn direct_assignment_records_the_action_request_id(pool: sqlx::PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn action_journal_records_client_ip_user_agent_and_type(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
     let store = PgStore::from_pool(pool.clone());
 
     let (status, value) = action(&app, &token, "subscriptions.create", json!({})).await;
@@ -2177,8 +2160,7 @@ async fn action_journal_records_client_ip_user_agent_and_type(pool: sqlx::PgPool
 
 #[sqlx::test(migrations = "./migrations")]
 async fn audit_reads_and_unknown_routes_are_journaled(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
 
     let response = app
         .clone()
@@ -2250,8 +2232,7 @@ async fn audit_reads_and_unknown_routes_are_journaled(pool: sqlx::PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn idempotency_key_replays_success_and_rejects_reuse(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
 
     let (status, value) = action(&app, &token, "subscriptions.create", json!({})).await;
     assert_eq!(status, StatusCode::OK);
@@ -2377,8 +2358,7 @@ async fn idempotency_key_replays_success_and_rejects_reuse(pool: sqlx::PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn notifications_are_read_acknowledged_and_can_open_logs(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
 
     let (status, sent) = action(
         &app,

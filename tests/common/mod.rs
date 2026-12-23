@@ -1,6 +1,11 @@
-#![allow(dead_code)]
+#![allow(dead_code, unused_imports)]
 
 //! Shared helpers for master integration tests.
+
+mod billing;
+mod fixtures;
+pub use billing::*;
+pub use fixtures::*;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};

@@ -12,8 +12,7 @@ use tower::ServiceExt;
 
 #[sqlx::test(migrations = "./migrations")]
 async fn shadowsocks_inbounds_are_validated_and_serve_links(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
 
     let _ = create_empty_subscription(&app, &token, 1).await;
 
@@ -87,7 +86,7 @@ async fn shadowsocks_inbounds_are_validated_and_serve_links(pool: sqlx::PgPool) 
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
 
-    let template = import_template_ok(
+    let (_, granted) = import_and_apply_template(
         &app,
         &token,
         json!({
@@ -101,18 +100,9 @@ async fn shadowsocks_inbounds_are_validated_and_serve_links(pool: sqlx::PgPool) 
             "outbound_ids": [],
             "enabled": true
         }),
+        1,
     )
     .await;
-    let template_id = template["template_id"].as_str().unwrap().to_owned();
-
-    let (status, granted) = action(
-        &app,
-        &token,
-        "subscriptions.apply_template",
-        json!({ "subscription_id": 1, "template_id": template_id }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{granted}");
 
     let (status, detail) = action(
         &app,
@@ -187,8 +177,7 @@ async fn shadowsocks_inbounds_are_validated_and_serve_links(pool: sqlx::PgPool) 
 
 #[sqlx::test(migrations = "./migrations")]
 async fn hysteria2_inbounds_are_validated_and_serve_links(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
 
     let _ = create_empty_subscription(&app, &token, 1).await;
 
@@ -239,7 +228,7 @@ async fn hysteria2_inbounds_are_validated_and_serve_links(pool: sqlx::PgPool) {
     .await;
     let inbound_id = inbound["inbound_id"].as_str().unwrap().to_owned();
 
-    let template = import_template_ok(
+    let (_, granted) = import_and_apply_template(
         &app,
         &token,
         json!({
@@ -253,18 +242,9 @@ async fn hysteria2_inbounds_are_validated_and_serve_links(pool: sqlx::PgPool) {
             "outbound_ids": [],
             "enabled": true
         }),
+        1,
     )
     .await;
-    let template_id = template["template_id"].as_str().unwrap().to_owned();
-
-    let (status, granted) = action(
-        &app,
-        &token,
-        "subscriptions.apply_template",
-        json!({ "subscription_id": 1, "template_id": template_id }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{granted}");
 
     let (status, detail) = action(
         &app,
@@ -383,8 +363,7 @@ async fn enrolling_a_node_issues_a_one_time_bundle(pool: sqlx::PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn openvpn_inbounds_get_panel_certificates_and_a_client_profile(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
 
     let _ = create_empty_subscription(&app, &token, 1).await;
 
@@ -450,7 +429,7 @@ async fn openvpn_inbounds_get_panel_certificates_and_a_client_profile(pool: sqlx
     );
     assert_eq!(detail["settings"]["client_cert"], false);
 
-    let template = import_template_ok(
+    let (_, granted) = import_and_apply_template(
         &app,
         &token,
         json!({
@@ -464,21 +443,11 @@ async fn openvpn_inbounds_get_panel_certificates_and_a_client_profile(pool: sqlx
             "outbound_ids": [],
             "enabled": true
         }),
+        1,
     )
     .await;
-    let template_id = template["template_id"].as_str().unwrap().to_owned();
-
-    let (status, granted) = action(
-        &app,
-        &token,
-        "subscriptions.apply_template",
-        json!({ "subscription_id": 1, "template_id": template_id }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{granted}");
     let url = granted["subscription_url"].as_str().unwrap();
-    let path = url.splitn(4, '/').nth(3).unwrap_or_default();
-    let path = format!("/{}?format=openvpn", path.trim_start_matches('/'));
+    let path = subscription_format_path(url, "openvpn");
 
     let response = app
         .oneshot(request("GET", &path).body(Body::empty()).unwrap())
@@ -526,8 +495,7 @@ async fn openvpn_inbounds_get_panel_certificates_and_a_client_profile(pool: sqlx
 
 #[sqlx::test(migrations = "./migrations")]
 async fn openvpn_cert_mode_profile_embeds_a_client_certificate(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
 
     let _ = create_empty_subscription(&app, &token, 1).await;
 
@@ -585,7 +553,7 @@ async fn openvpn_cert_mode_profile_embeds_a_client_certificate(pool: sqlx::PgPoo
         "{detail}"
     );
 
-    let template = import_template_ok(
+    let (_, granted) = import_and_apply_template(
         &app,
         &token,
         json!({
@@ -599,21 +567,11 @@ async fn openvpn_cert_mode_profile_embeds_a_client_certificate(pool: sqlx::PgPoo
             "outbound_ids": [],
             "enabled": true
         }),
+        1,
     )
     .await;
-    let template_id = template["template_id"].as_str().unwrap().to_owned();
-
-    let (status, granted) = action(
-        &app,
-        &token,
-        "subscriptions.apply_template",
-        json!({ "subscription_id": 1, "template_id": template_id }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{granted}");
     let url = granted["subscription_url"].as_str().unwrap();
-    let path = url.splitn(4, '/').nth(3).unwrap_or_default();
-    let path = format!("/{}?format=openvpn", path.trim_start_matches('/'));
+    let path = subscription_format_path(url, "openvpn");
 
     let response = app
         .oneshot(request("GET", &path).body(Body::empty()).unwrap())
@@ -657,8 +615,7 @@ async fn openvpn_cert_mode_profile_embeds_a_client_certificate(pool: sqlx::PgPoo
 
 #[sqlx::test(migrations = "./migrations")]
 async fn subscription_page_templates_and_overrides(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
 
     let _ = create_empty_subscription_input(
         &app,

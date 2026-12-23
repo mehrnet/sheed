@@ -7,7 +7,6 @@ use common::*;
 use axum::body::Body;
 use axum::http::StatusCode;
 use serde_json::json;
-use sheed::panel::api::router;
 use tower::ServiceExt;
 
 fn device_request(path: &str, hwid: &str) -> axum::http::Request<Body> {
@@ -23,50 +22,9 @@ fn device_request(path: &str, hwid: &str) -> axum::http::Request<Body> {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn subscription_requests_record_devices_and_enforce_the_limit(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
-
-    let _ = create_empty_subscription(&app, &token, 1).await;
-    let _ = provision_node(&app, &token, NODE_ID, "44".repeat(32)).await;
-    let (status, _) = action(
-        &app,
-        &token,
-        "nodes.set_address",
-        json!({ "node_id": NODE_ID, "address": "vpn.test" }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-
-    let inbound = import_inbound(
-        &app,
-        &token,
-        json!({
-            "name": "wg",
-            "protocol": "wireguard",
-            "settings": {
-                "interface": {
-                    "private_key": SERVER_KEY,
-                    "address": "10.66.0.1/24",
-                    "listen_port": 51820
-                }
-            },
-            "node_ids": [NODE_ID],
-            "users": [{
-                "subscription_id": 1,
-                "credentials": {
-                    "public_key": "client-public",
-                    "private_key": CLIENT_KEY,
-                    "allowed_ips": "10.66.0.2/32"
-                },
-                "enabled": true
-            }],
-            "enabled": true
-        }),
-    )
-    .await;
-    let inbound_id = inbound["inbound_id"].as_str().unwrap().to_owned();
-
-    let outbound = import_outbound(
+    let (app, token) = subscription_app(&pool, &"44".repeat(32), "vpn.test").await;
+    let inbound_id = import_inbound_id(&app, &token, standard_wireguard_inbound()).await;
+    let outbound_id = import_outbound_id(
         &app,
         &token,
         json!({
@@ -78,9 +36,7 @@ async fn subscription_requests_record_devices_and_enforce_the_limit(pool: sqlx::
         }),
     )
     .await;
-    let outbound_id = outbound["outbound_id"].as_str().unwrap().to_owned();
-
-    let template = import_template_ok(
+    let (_, granted) = import_and_apply_template(
         &app,
         &token,
         json!({
@@ -94,32 +50,11 @@ async fn subscription_requests_record_devices_and_enforce_the_limit(pool: sqlx::
             "outbound_ids": [outbound_id.clone()],
             "enabled": true
         }),
+        1,
     )
     .await;
-    let template_id = template["template_id"].as_str().unwrap().to_owned();
-    let (status, granted) = action(
-        &app,
-        &token,
-        "subscriptions.apply_template",
-        json!({ "subscription_id": 1, "template_id": template_id }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{granted}");
-    let (status, _) = action(
-        &app,
-        &token,
-        "subscriptions.set_route",
-        json!({ "subscription_id": 1, "outbound_id": outbound_id }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    let url = granted["subscription_url"].as_str().unwrap();
-    let path = url
-        .splitn(4, '/')
-        .nth(3)
-        .unwrap_or_default()
-        .trim_start_matches('/');
-    let base = format!("/{path}");
+    set_default_route(&app, &token, 1, &outbound_id).await;
+    let base = subscription_path(granted["subscription_url"].as_str().unwrap());
 
     let response = app
         .clone()

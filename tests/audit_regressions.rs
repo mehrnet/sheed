@@ -5,14 +5,12 @@ mod common;
 use axum::http::StatusCode;
 use common::*;
 use serde_json::json;
-use sheed::panel::api::router;
 use sheed::store::PgStore;
 use sqlx::Row;
 
 #[sqlx::test(migrations = "./migrations")]
 async fn notification_read_state_is_per_recipient_and_send_validates_targets(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
     let store = PgStore::from_pool(pool.clone());
     let owner = store.authenticate_api_token(&token).await.unwrap().unwrap();
     let _ = create_empty_subscription(&app, &token, 1).await;
@@ -125,8 +123,7 @@ async fn notification_read_state_is_per_recipient_and_send_validates_targets(poo
 
 #[sqlx::test(migrations = "./migrations")]
 async fn explicit_subscription_id_does_not_poison_generated_ids(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
     let _ = create_empty_subscription(&app, &token, 1).await;
 
     let (status, created) = action(
@@ -156,8 +153,7 @@ async fn explicit_subscription_id_does_not_poison_generated_ids(pool: sqlx::PgPo
 
 #[sqlx::test(migrations = "./migrations")]
 async fn template_terms_are_validated_before_apply(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
     let store = PgStore::from_pool(pool.clone());
     let _ = create_empty_subscription(&app, &token, 1).await;
     let _ = provision_node(&app, &token, NODE_ID, "11".repeat(32)).await;
@@ -215,8 +211,7 @@ async fn template_terms_are_validated_before_apply(pool: sqlx::PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn protocol_bounds_and_render_safety_are_enforced(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
     let store = PgStore::from_pool(pool.clone());
     let _ = create_empty_subscription(&app, &token, 1).await;
     let _ = provision_node(&app, &token, NODE_ID, "11".repeat(32)).await;
@@ -410,8 +405,7 @@ async fn protocol_bounds_and_render_safety_are_enforced(pool: sqlx::PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn render_safety_is_enforced_for_strongswan_hysteria2_and_outbounds(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
     let store = PgStore::from_pool(pool.clone());
     let _ = create_empty_subscription(&app, &token, 1).await;
     let _ = provision_node(&app, &token, NODE_ID, "11".repeat(32)).await;

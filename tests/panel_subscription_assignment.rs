@@ -6,7 +6,6 @@ use common::*;
 
 use axum::http::StatusCode;
 use serde_json::json;
-use sheed::panel::api::router;
 
 async fn import_wireguard(app: &axum::Router, token: &str, name: &str, node: &str) -> String {
     let inbound = import_inbound(
@@ -80,8 +79,7 @@ async fn assignments(app: &axum::Router, token: &str) -> Vec<String> {
 async fn template_application_auto_assigns_serving_nodes_and_enforces_one_group(
     pool: sqlx::PgPool,
 ) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
 
     let _ = create_empty_subscription(&app, &token, 1).await;
 

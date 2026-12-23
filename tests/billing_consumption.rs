@@ -1,8 +1,11 @@
 //! End-to-end accounting: nightly lifecycle, spill, preemption, burn and
 //! conservation.
 
+mod common;
+
 use chrono::{TimeZone, Utc};
-use sheed::billing::{GB, Quota, Schedule, Subscription};
+use common::{nightly, quota};
+use sheed::billing::{GB, Subscription};
 
 fn utc(y: i32, m: u32, d: u32, h: u32, min: u32, sec: u32) -> u64 {
     Utc.with_ymd_and_hms(y, m, d, h, min, sec)
@@ -11,39 +14,12 @@ fn utc(y: i32, m: u32, d: u32, h: u32, min: u32, sec: u32) -> u64 {
         .timestamp() as u64
 }
 
-fn quota(gb: u32, hours: u16, priority: u8) -> Quota {
-    Quota {
-        gb,
-        schedule: None,
-        duration_h: hours,
-        device_limit: 0,
-        priority,
-        burnable: true,
-    }
-}
-
-fn nightly(priority: u8) -> Quota {
-    Quota {
-        gb: 100,
-        schedule: Some(Schedule {
-            tz_offset_15m: 14,
-            days: 0x7f,
-            start_slot: 8,
-            end_slot: 28,
-        }),
-        duration_h: 720,
-        device_limit: 0,
-        priority,
-        burnable: true,
-    }
-}
-
 #[test]
 fn nightly_lifecycle_first_and_last_partial_windows() {
     let mut s = Subscription::new(1);
     // 2026-11-05 03:00 Iran = 2026-11-04 23:30 UTC.
     let activation = utc(2026, 11, 4, 23, 30, 0);
-    let id = s.activate(nightly(0), activation).unwrap();
+    let id = s.activate(nightly(100, 720), activation).unwrap();
     assert_eq!(s.active().unwrap().id(), id);
 
     // 06:00 Iran, still inside.
