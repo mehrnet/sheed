@@ -35,7 +35,6 @@ pub(crate) async fn batch_unassign(
         "subscription_ids": ids,
     }))
 }
-#[allow(clippy::too_many_arguments)]
 
 pub(crate) async fn assign(
     state: &ApiState,

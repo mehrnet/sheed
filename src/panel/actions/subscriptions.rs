@@ -16,6 +16,7 @@ pub(super) use self::quotas::*;
 pub(super) use self::specs::*;
 pub(super) use self::vouchers::*;
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn notify_subscription(
     state: &ApiState,
     subscription_id: u64,
