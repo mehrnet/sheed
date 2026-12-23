@@ -1,0 +1,437 @@
+use super::*;
+
+impl MasterService {
+    pub(super) fn on_node_metrics(
+        &mut self,
+        connection_id: ConnectionId,
+        metrics: NodeMetrics,
+        now: u64,
+    ) -> Result<(), ServiceError> {
+        if self.node_connections.get(&metrics.node_id) != Some(&connection_id) {
+            return Ok(());
+        }
+        self.live.publish(metrics.clone(), now);
+        self.node_metrics.insert(metrics.node_id, metrics);
+        Ok(())
+    }
+
+    pub(super) fn on_node_state(
+        &mut self,
+        connection_id: ConnectionId,
+        state: NodeStateReport,
+        now: u64,
+    ) {
+        if self.node_connections.get(&state.node_id) != Some(&connection_id) {
+            return;
+        }
+        self.live.publish_state(state.clone(), now);
+        self.node_state.insert(state.node_id, state);
+    }
+
+    pub(super) async fn on_metrics_batch(
+        &mut self,
+        connection_id: ConnectionId,
+        batch: MetricsBatch,
+        now: u64,
+    ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
+        if self.node_connections.get(&batch.node_id) != Some(&connection_id) {
+            return Ok(Vec::new());
+        }
+        let max_minute = batch
+            .samples
+            .iter()
+            .map(|sample| sample.minute)
+            .max()
+            .unwrap_or(0);
+        // A full batch may have been cut mid-minute. Only acknowledge whole
+        // minutes so the node re-sends the partial tail.
+        let through_minute = if batch.samples.len() >= MAX_METRICS_BATCH {
+            max_minute.saturating_sub(1)
+        } else {
+            max_minute
+        };
+        let payload = serde_json::to_vec(&batch)
+            .map_err(|_| ServiceError::Corrupt("encoding metrics batch"))?;
+        let input = NodeIngestInput {
+            node_id: batch.node_id.to_string(),
+            // An empty boot id disables sequence dedup; metric rolls are
+            // idempotently upserted and only acked after the durable insert.
+            boot_id: String::new(),
+            first_seq: 0,
+            last_seq: 0,
+            kind: "metrics".to_owned(),
+            payload,
+            records: batch.samples.len(),
+            received_at: now,
+        };
+        match self
+            .store
+            .enqueue_node_ingest(input, node_ingest_max_rows())
+            .await
+        {
+            Ok(_) => Ok(vec![(
+                connection_id,
+                Message::MetricsAck(MetricsAck {
+                    node_id: batch.node_id,
+                    through_minute,
+                }),
+            )]),
+            Err(StoreError::Backpressure(_)) => Ok(Vec::new()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    pub(super) async fn on_node_session_invalidated(
+        &mut self,
+        node_id: NodeId,
+    ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
+        let Some((connection_id, token_hash, fingerprint)) = self
+            .node_connections
+            .get(&node_id)
+            .copied()
+            .and_then(|connection_id| {
+                self.sessions.get(&connection_id).map(|session| {
+                    (
+                        connection_id,
+                        session.auth_token_hash,
+                        session.auth_fingerprint,
+                    )
+                })
+            })
+        else {
+            return Ok(Vec::new());
+        };
+        if self
+            .store
+            .node_credentials_match(node_id, &token_hash, fingerprint.as_ref())
+            .await?
+        {
+            // A newer session may already have reconnected with the rotated
+            // credentials before this notification was processed.
+            return Ok(Vec::new());
+        }
+        self.node_connections.remove(&node_id);
+        self.sessions.remove(&connection_id);
+        self.acks
+            .retain(|(connection, _), _| *connection != connection_id);
+        self.audit(
+            "security",
+            "warn",
+            "Node session invalidated",
+            Some(node_id.to_string()),
+            None,
+            None,
+            "success",
+            serde_json::json!({
+                "node_id": node_id.to_string(),
+                "connection_id": connection_id,
+            }),
+            self.last_now,
+        )
+        .await;
+        Ok(vec![(
+            connection_id,
+            Message::error(
+                ErrorCode::Unauthorized,
+                "node credentials changed or revoked",
+            ),
+        )])
+    }
+
+    pub(super) async fn on_report(
+        &mut self,
+        connection_id: ConnectionId,
+        report: Report,
+        now: u64,
+    ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
+        let Some(session) = self.sessions.get(&connection_id).cloned() else {
+            return Ok(vec![(
+                connection_id,
+                Message::error(ErrorCode::NotRegistered, "send Hello first"),
+            )]);
+        };
+        if report.epoch != session.epoch {
+            return Ok(vec![(
+                connection_id,
+                Message::error(ErrorCode::StaleEpoch, "report epoch does not match session"),
+            )]);
+        }
+        self.store.touch_node(session.node_id, now).await?;
+        if report.entries.len() > MAX_REPORTS_PER_MESSAGE {
+            return Ok(vec![(
+                connection_id,
+                Message::error(ErrorCode::InvalidMessage, "too many report entries"),
+            )]);
+        }
+
+        let mut pending: Vec<(ReportUpdate, u64)> = Vec::new();
+        let mut affected = BTreeSet::new();
+        let mut gapped = BTreeSet::new();
+        let mut out = Vec::new();
+
+        for entry in report.entries {
+            if gapped.contains(&entry.subscription_id) {
+                continue;
+            }
+            if !session.assignments.contains(&entry.subscription_id) {
+                out.push((
+                    connection_id,
+                    Message::error(
+                        ErrorCode::UnknownSubscription,
+                        format!("node is not assigned to {}", entry.subscription_id),
+                    ),
+                ));
+                continue;
+            }
+            let acked = self
+                .acks
+                .get(&(connection_id, entry.subscription_id))
+                .copied()
+                .unwrap_or(0);
+            if entry.seq <= acked {
+                affected.insert(entry.subscription_id);
+                continue;
+            }
+            if entry.seq != acked.saturating_add(1) {
+                gapped.insert(entry.subscription_id);
+                out.push((
+                    connection_id,
+                    Message::Resync(Resync {
+                        subscription_id: entry.subscription_id,
+                        epoch: session.epoch,
+                        acked_report_seq: acked,
+                    }),
+                ));
+                continue;
+            }
+            pending.push((
+                ReportUpdate {
+                    subscription_id: entry.subscription_id,
+                    bytes: entry.bytes,
+                },
+                entry.seq,
+            ));
+        }
+
+        if !pending.is_empty() {
+            let updates: Vec<ReportUpdate> = pending.iter().map(|(update, _)| *update).collect();
+            let results = self.store.apply_reports(&updates, now).await?;
+            for (result, (_, seq)) in results.into_iter().zip(pending) {
+                match result {
+                    ReportApply::Applied(applied) => {
+                        self.acks
+                            .insert((connection_id, applied.subscription_id), seq);
+                        affected.insert(applied.subscription_id);
+                    }
+                    ReportApply::UnknownSubscription(subscription_id) => {
+                        out.push((
+                            connection_id,
+                            Message::error(
+                                ErrorCode::UnknownSubscription,
+                                format!("unknown subscription {subscription_id}"),
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
+
+        for subscription_id in affected {
+            out.extend(self.snapshots_for(subscription_id, None).await?);
+        }
+        Ok(out)
+    }
+
+    pub(super) async fn on_node_log(
+        &mut self,
+        connection_id: ConnectionId,
+        batch: crate::control::NodeLogBatch,
+        now: u64,
+    ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
+        let Some(session) = self.sessions.get(&connection_id).cloned() else {
+            return Ok(vec![(
+                connection_id,
+                Message::error(ErrorCode::NotRegistered, "send Hello first"),
+            )]);
+        };
+        let entries = node_log_journal_entries(session.node_id, &batch.entries, now);
+        let payload = serde_json::to_vec(&entries)
+            .map_err(|_| ServiceError::Corrupt("encoding node log batch"))?;
+        let input = NodeIngestInput {
+            node_id: session.node_id.to_string(),
+            boot_id: String::new(),
+            first_seq: 0,
+            last_seq: 0,
+            kind: "log".to_owned(),
+            payload,
+            records: batch.entries.len(),
+            received_at: now,
+        };
+        let _ = self
+            .store
+            .enqueue_node_ingest(input, node_ingest_max_rows())
+            .await;
+        Ok(Vec::new())
+    }
+
+    pub(super) async fn on_node_ingest(
+        &mut self,
+        connection_id: ConnectionId,
+        batch: NodeIngestBatch,
+        now: u64,
+    ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
+        let Some(session) = self.sessions.get(&connection_id).cloned() else {
+            return Ok(vec![(
+                connection_id,
+                Message::error(ErrorCode::NotRegistered, "send Hello first"),
+            )]);
+        };
+        if session.node_id != batch.node_id {
+            return Ok(vec![(
+                connection_id,
+                Message::error(ErrorCode::Unauthorized, "node id does not match session"),
+            )]);
+        }
+        let entries = node_log_journal_entries(session.node_id, &batch.entries, now);
+        let payload = serde_json::to_vec(&entries)
+            .map_err(|_| ServiceError::Corrupt("encoding node ingest batch"))?;
+        let input = NodeIngestInput {
+            node_id: session.node_id.to_string(),
+            boot_id: batch.boot_id.clone(),
+            first_seq: batch.first_seq,
+            last_seq: batch.last_seq,
+            kind: "log".to_owned(),
+            payload,
+            records: batch.entries.len(),
+            received_at: now,
+        };
+        let ack = match self
+            .store
+            .enqueue_node_ingest(input, node_ingest_max_rows())
+            .await
+        {
+            Ok(_) => NodeLogAck {
+                node_id: session.node_id,
+                boot_id: batch.boot_id,
+                through_seq: batch.last_seq,
+                accepted: true,
+                retry_after_ms: 0,
+            },
+            Err(StoreError::Backpressure(_)) => NodeLogAck {
+                node_id: session.node_id,
+                boot_id: batch.boot_id,
+                through_seq: batch.first_seq.saturating_sub(1),
+                accepted: false,
+                retry_after_ms: 1_000,
+            },
+            Err(error) => return Err(error.into()),
+        };
+        Ok(vec![(connection_id, Message::NodeLogAck(ack))])
+    }
+
+    pub(super) async fn on_heartbeat(
+        &mut self,
+        connection_id: ConnectionId,
+        heartbeat: crate::control::Heartbeat,
+        now: u64,
+    ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
+        let Some(session) = self.sessions.get(&connection_id) else {
+            return Ok(vec![(
+                connection_id,
+                Message::error(ErrorCode::NotRegistered, "send Hello first"),
+            )]);
+        };
+        if heartbeat.epoch != session.epoch {
+            return Ok(vec![(
+                connection_id,
+                Message::error(
+                    ErrorCode::StaleEpoch,
+                    "heartbeat epoch does not match session",
+                ),
+            )]);
+        }
+        self.store.touch_node(session.node_id, now).await?;
+        Ok(vec![(
+            connection_id,
+            Message::HeartbeatAck(HeartbeatAck {
+                nonce: heartbeat.nonce,
+                master_time: now,
+            }),
+        )])
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn audit(
+        &self,
+        source: &str,
+        level: &str,
+        message: &str,
+        source_id: Option<String>,
+        auth_method: Option<&str>,
+        request_id: Option<&str>,
+        status: &str,
+        context: serde_json::Value,
+        now: u64,
+    ) {
+        let mut entry = JournalAppend::new(source, level, message, now);
+        entry.source_id = source_id;
+        entry.auth_method = auth_method.map(str::to_owned);
+        entry.request_id = request_id.map(str::to_owned);
+        entry.status = Some(status.to_owned());
+        entry.context = Some(context);
+        let _ = self.store.append_journal(entry).await;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn audit_attributed(
+        &self,
+        source: &str,
+        level: &str,
+        message: &str,
+        source_id: Option<String>,
+        request_id: Option<&str>,
+        status: &str,
+        context: serde_json::Value,
+        attribution: &RequestContext,
+        now: u64,
+    ) {
+        let mut entry = JournalAppend::new(source, level, message, now);
+        entry.source_id = source_id;
+        entry.actor = attribution.actor.clone();
+        entry.request_id = request_id
+            .map(str::to_owned)
+            .or_else(|| attribution.request_id.clone());
+        entry.actor_ip = attribution.actor_ip.clone();
+        entry.user_agent = attribution.user_agent.clone();
+        entry.client_type = attribution.client_type.clone();
+        entry.client_version = attribution.client_version.clone();
+        entry.status = Some(status.to_owned());
+        entry.context = Some(context);
+        let _ = self.store.append_journal(entry).await;
+    }
+}
+
+fn node_log_journal_entries(
+    node_id: NodeId,
+    entries: &[crate::control::NodeLogEntry],
+    now: u64,
+) -> Vec<JournalAppend> {
+    entries
+        .iter()
+        .map(|entry| {
+            let level = match entry.level.as_str() {
+                "debug" | "warn" | "error" => entry.level.clone(),
+                _ => "info".to_owned(),
+            };
+            let context = entry.context.as_ref().map(|raw| {
+                serde_json::from_str::<serde_json::Value>(raw)
+                    .unwrap_or_else(|_| serde_json::Value::String(raw.clone()))
+            });
+            let mut journal = JournalAppend::new("node", level, entry.message.clone(), now);
+            journal.source_id = Some(node_id.to_string());
+            journal.context = context;
+            journal.status = Some("info".into());
+            journal
+        })
+        .collect()
+}
