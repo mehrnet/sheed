@@ -283,7 +283,7 @@ impl Projection {
                 if !restarted
                     && entry
                         .process
-                        .as_ref()
+                        .as_mut()
                         .is_some_and(|process| process.is_running())
                 {
                     let revoked: Vec<String> = previous_users
