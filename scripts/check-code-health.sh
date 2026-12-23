@@ -12,15 +12,15 @@ cd "$ROOT"
 python3 scripts/check-file-lengths.py
 
 ALLOW_COUNT="$(
-  grep -R --include='*.rs' -F -o '#[allow(clippy::too_many_lines)]' src tests examples \
+  (grep -R --include='*.rs' -F -o '#[allow(clippy::too_many_lines)]' src tests examples || true) \
     | wc -l | tr -d ' '
 )"
-if [ "$ALLOW_COUNT" -gt 3 ]; then
-  echo "FAIL: $ALLOW_COUNT functions allow clippy::too_many_lines; the ceiling is 3" >&2
-  echo "Split a long function instead of adding another allow attribute." >&2
+if [ "$ALLOW_COUNT" -gt 0 ]; then
+  echo "FAIL: $ALLOW_COUNT functions allow clippy::too_many_lines; the ceiling is 0" >&2
+  echo "Split a long function instead of adding an allow attribute." >&2
   exit 1
 fi
-echo "long-function allows: $ALLOW_COUNT/3"
+echo "long-function allows: $ALLOW_COUNT/0"
 
 command -v npx >/dev/null 2>&1 || {
   echo "missing required tool: npx (install Node.js)" >&2

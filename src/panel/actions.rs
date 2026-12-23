@@ -36,6 +36,7 @@ mod subscription_pages;
 mod subscriptions;
 mod templates;
 mod trojan;
+mod validate;
 
 use self::access_groups::*;
 use self::inbounds::*;

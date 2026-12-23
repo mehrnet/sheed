@@ -1,5 +1,9 @@
 //! Inbounds action specs and handlers.
 
+use super::validate::{
+    validate_dns_list, validate_optional_text_fields, validate_password_field,
+    validate_password_text, validate_port, validate_string_list, validate_username_field,
+};
 use super::*;
 use crate::control::{
     MAX_INBOUND_CREDENTIALS_BYTES, MAX_INBOUND_SETTINGS_BYTES, MAX_INBOUNDS_PER_SET,
@@ -545,101 +549,6 @@ pub(super) fn validate_inbound(
     }?;
     crate::panel::xray::validate_settings(settings).map_err(ActionError::bad_request)
 }
-fn validate_control_free_text<'a>(value: &'a Value, label: &str) -> Result<&'a str, ActionError> {
-    let text = value
-        .as_str()
-        .ok_or_else(|| ActionError::bad_request(format!("{label} must be a string")))?;
-    if text.chars().any(char::is_control) {
-        return Err(ActionError::bad_request(format!(
-            "{label} must not contain control characters"
-        )));
-    }
-    Ok(text)
-}
-fn validate_optional_text_fields(
-    settings: &Value,
-    fields: &[&str],
-    label: &str,
-) -> Result<(), ActionError> {
-    for field in fields {
-        if let Some(value) = settings.get(field) {
-            validate_control_free_text(value, &format!("{label} `{field}`"))?;
-        }
-    }
-    Ok(())
-}
-fn validate_string_list(
-    value: Option<&Value>,
-    label: &str,
-    require_non_empty: bool,
-) -> Result<(), ActionError> {
-    let Some(value) = value else {
-        return Ok(());
-    };
-    let values = value
-        .as_array()
-        .ok_or_else(|| ActionError::bad_request(format!("{label} must be an array")))?;
-    for entry in values {
-        let text = validate_control_free_text(entry, &format!("{label} entry"))?;
-        if require_non_empty && text.trim().is_empty() {
-            return Err(ActionError::bad_request(format!(
-                "{label} entries must not be empty"
-            )));
-        }
-    }
-    Ok(())
-}
-fn validate_dns_list(settings: &Value, label: &str, require_ips: bool) -> Result<(), ActionError> {
-    let Some(dns) = settings.get("dns") else {
-        return Ok(());
-    };
-    let entries = dns
-        .as_array()
-        .ok_or_else(|| ActionError::bad_request(format!("{label} `dns` must be an array")))?;
-    for entry in entries {
-        let text = validate_control_free_text(entry, &format!("{label} `dns` entry"))?;
-        if text.trim().is_empty() {
-            return Err(ActionError::bad_request(format!(
-                "{label} `dns` entries must not be empty"
-            )));
-        }
-        if require_ips {
-            text.parse::<std::net::IpAddr>().map_err(|_| {
-                ActionError::bad_request(format!(
-                    "{label} `dns` entry `{text}` must be an IP address"
-                ))
-            })?;
-        }
-    }
-    Ok(())
-}
-fn validate_username_field(username: &str, label: &str) -> Result<(), ActionError> {
-    if username.len() > 64
-        || !username
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || "_-@.".contains(ch))
-    {
-        return Err(ActionError::bad_request(format!(
-            "{label} username {username} contains unsupported characters"
-        )));
-    }
-    Ok(())
-}
-fn validate_password_field(
-    password: Option<&Value>,
-    label: &str,
-    username: &str,
-) -> Result<(), ActionError> {
-    let password = password.and_then(Value::as_str).ok_or_else(|| {
-        ActionError::bad_request(format!("{label} user {username} needs a password"))
-    })?;
-    if password.len() > 128 || password.chars().any(char::is_control) {
-        return Err(ActionError::bad_request(format!(
-            "{label} password for {username} is invalid"
-        )));
-    }
-    Ok(())
-}
 pub(super) fn validate_wireguard(
     settings: &Value,
     users: &[InboundUserInput],
@@ -739,15 +648,7 @@ pub(super) fn validate_openvpn(
     settings: &Value,
     users: &[InboundUserInput],
 ) -> Result<(), ActionError> {
-    if settings
-        .get("port")
-        .and_then(Value::as_u64)
-        .is_none_or(|port| !(1..=u16::MAX as u64).contains(&port))
-    {
-        return Err(ActionError::bad_request(
-            "OpenVPN settings need `port` between 1 and 65535",
-        ));
-    }
+    validate_port(settings, "OpenVPN")?;
     if settings
         .get("server")
         .and_then(Value::as_str)
@@ -819,15 +720,7 @@ pub(super) fn validate_openvpn(
                     user.subscription_id
                 ))
             })?;
-        if username.len() > 64
-            || !username
-                .chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || "_-@.".contains(ch))
-        {
-            return Err(ActionError::bad_request(format!(
-                "OpenVPN username {username} contains unsupported characters"
-            )));
-        }
+        validate_username_field(username, "OpenVPN")?;
         if !usernames.insert(username.to_owned()) {
             return Err(ActionError::bad_request(format!(
                 "OpenVPN repeats username {username}"
@@ -857,7 +750,7 @@ pub(super) fn validate_openvpn(
                 .get("password")
                 .and_then(Value::as_str)
                 .is_some_and(|password| {
-                    password.len() <= 128 && !password.chars().any(char::is_control)
+                    validate_password_text(password, "OpenVPN", username).is_ok()
                 });
             if !has_hash && !has_password {
                 return Err(ActionError::bad_request(format!(
@@ -889,15 +782,7 @@ pub(super) fn validate_l2tp(
     settings: &Value,
     users: &[InboundUserInput],
 ) -> Result<(), ActionError> {
-    if settings
-        .get("port")
-        .and_then(Value::as_u64)
-        .is_none_or(|port| !(1..=u16::MAX as u64).contains(&port))
-    {
-        return Err(ActionError::bad_request(
-            "L2TP settings need `port` between 1 and 65535",
-        ));
-    }
+    validate_port(settings, "L2TP")?;
     for field in ["gateway", "pool"] {
         if settings
             .get(field)
@@ -1059,13 +944,7 @@ pub(super) fn validate_shadowsocks(
             "Shadowsocks `method` must be 2022-blake3-aes-128-gcm or 2022-blake3-aes-256-gcm",
         )
     })?;
-    let port = settings
-        .get("port")
-        .and_then(Value::as_u64)
-        .filter(|port| (1..=u16::MAX as u64).contains(port))
-        .ok_or_else(|| {
-            ActionError::bad_request("Shadowsocks settings need `port` between 1 and 65535")
-        })?;
+    let port = validate_port(settings, "Shadowsocks")?;
     if let Some(transport) = settings.get("transport") {
         let transport = transport
             .as_str()
@@ -1080,7 +959,7 @@ pub(super) fn validate_shadowsocks(
                 })?;
             ws.validate()
                 .map_err(|error| ActionError::bad_request(error.to_string()))?;
-            if ws.upstream_port == Some(u16::try_from(port).unwrap_or(0)) {
+            if ws.upstream_port == Some(port) {
                 return Err(ActionError::bad_request(
                     "Shadowsocks `ws.upstream_port` must differ from `port`",
                 ));
@@ -1136,15 +1015,7 @@ pub(super) fn validate_shadowsocks(
                     user.subscription_id
                 ))
             })?;
-        if username.len() > 64
-            || !username
-                .chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || "_-@.".contains(ch))
-        {
-            return Err(ActionError::bad_request(format!(
-                "Shadowsocks username {username} contains unsupported characters"
-            )));
-        }
+        validate_username_field(username, "Shadowsocks")?;
         if !usernames.insert(username.to_owned()) {
             return Err(ActionError::bad_request(format!(
                 "duplicate Shadowsocks username {username}"
@@ -1173,15 +1044,7 @@ pub(super) fn validate_proxy(
     settings: &Value,
     users: &[InboundUserInput],
 ) -> Result<(), ActionError> {
-    if settings
-        .get("port")
-        .and_then(Value::as_u64)
-        .is_none_or(|port| !(1..=u16::MAX as u64).contains(&port))
-    {
-        return Err(ActionError::bad_request(
-            "SOCKS/HTTP settings need `port` between 1 and 65535",
-        ));
-    }
+    validate_port(settings, "SOCKS/HTTP")?;
     if let Some(listen) = settings.get("listen") {
         let listen = listen
             .as_str()
@@ -1216,15 +1079,7 @@ pub(super) fn validate_proxy(
                         user.subscription_id
                     ))
                 })?;
-            if username.len() > 64
-                || !username
-                    .chars()
-                    .all(|ch| ch.is_ascii_alphanumeric() || "_-@.".contains(ch))
-            {
-                return Err(ActionError::bad_request(format!(
-                    "proxy username {username} contains unsupported characters"
-                )));
-            }
+            validate_username_field(username, "proxy")?;
             if !usernames.insert(username.to_owned()) {
                 return Err(ActionError::bad_request(format!(
                     "duplicate proxy username {username}"
@@ -1248,15 +1103,7 @@ pub(super) fn validate_hysteria2(
     settings: &Value,
     users: &[InboundUserInput],
 ) -> Result<(), ActionError> {
-    if settings
-        .get("port")
-        .and_then(Value::as_u64)
-        .is_none_or(|port| !(1..=u16::MAX as u64).contains(&port))
-    {
-        return Err(ActionError::bad_request(
-            "Hysteria 2 settings need `port` between 1 and 65535",
-        ));
-    }
+    validate_port(settings, "Hysteria 2")?;
     let present = |field: &str| {
         settings
             .get(field)
@@ -1310,15 +1157,7 @@ pub(super) fn validate_hysteria2(
                     user.subscription_id
                 ))
             })?;
-        if username.len() > 64
-            || !username
-                .chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || "_-@.".contains(ch))
-        {
-            return Err(ActionError::bad_request(format!(
-                "Hysteria 2 username {username} contains unsupported characters"
-            )));
-        }
+        validate_username_field(username, "Hysteria 2")?;
         if !usernames.insert(username.to_owned()) {
             return Err(ActionError::bad_request(format!(
                 "duplicate Hysteria 2 username {username}"
@@ -1335,11 +1174,7 @@ pub(super) fn validate_hysteria2(
                     "Hysteria 2 user {username} needs credentials.password"
                 ))
             })?;
-        if password.len() > 128 || password.chars().any(char::is_control) {
-            return Err(ActionError::bad_request(format!(
-                "Hysteria 2 password for {username} is invalid"
-            )));
-        }
+        validate_password_text(password, "Hysteria 2", username)?;
     }
     Ok(())
 }

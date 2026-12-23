@@ -537,8 +537,283 @@ async fn manifest(
     Ok(Json(actions::manifest(&principal, now_secs())))
 }
 
-// TODO(cleanup): extract audit/error completion helpers.
-#[allow(clippy::too_many_lines)]
+async fn authorized_action(
+    state: &ApiState,
+    principal: &Principal,
+    meta: &RequestMeta,
+    action_id: &str,
+) -> Result<ActionSpec, ApiFailure> {
+    let Some(spec) = actions::find(action_id) else {
+        journal_security(
+            state,
+            Some(&principal.username),
+            "Unknown action",
+            "denied",
+            Some("not_found"),
+            Some("bearer"),
+            meta,
+            json!({ "action": action_id }),
+        )
+        .await;
+        return Err(ApiFailure::not_found(format!(
+            "unknown action `{action_id}`"
+        )));
+    };
+    if !crate::panel::policy::can(&spec, principal) {
+        journal_security(
+            state,
+            Some(&principal.username),
+            "Permission denied",
+            "denied",
+            Some("forbidden"),
+            Some("bearer"),
+            meta,
+            json!({ "action": action_id, "role": principal.role }),
+        )
+        .await;
+        return Err(ApiFailure::forbidden(
+            "your role cannot execute this action",
+        ));
+    }
+    Ok(spec)
+}
+
+fn parse_action_body(body: &Bytes) -> Result<Value, ApiFailure> {
+    if body.is_empty() {
+        return Ok(Value::Object(serde_json::Map::new()));
+    }
+    serde_json::from_slice(body).map_err(|error| {
+        ApiFailure::bad_request(format!("request body is not valid JSON: {error}"))
+    })
+}
+
+fn action_idempotency_key(spec: &ActionSpec, headers: &HeaderMap) -> Option<String> {
+    if spec.safe {
+        return None;
+    }
+    headers
+        .get("idempotency-key")
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && value.len() <= 128)
+        .map(str::to_owned)
+}
+
+async fn begin_idempotent_action(
+    state: &ApiState,
+    principal: &Principal,
+    meta: &RequestMeta,
+    action_id: &str,
+    key: Option<&str>,
+) -> Result<Option<Json<Value>>, ApiFailure> {
+    let Some(key) = key else {
+        return Ok(None);
+    };
+    match state
+        .store
+        .begin_idempotent(
+            key,
+            action_id,
+            Some(&principal.username),
+            meta.request_id(),
+            now_secs(),
+        )
+        .await
+    {
+        Ok(IdempotencyState::Started) => Ok(None),
+        Ok(IdempotencyState::InProgress) => Err(ApiFailure::conflict(
+            "an identical request is already in progress",
+        )),
+        Ok(IdempotencyState::Conflict { action_id }) => Err(ApiFailure::conflict(format!(
+            "idempotency key was used for action `{action_id}`"
+        ))),
+        Ok(IdempotencyState::Completed {
+            response_status,
+            response_body,
+            error_code,
+            error_message,
+            ..
+        }) => {
+            if let Some(body) = response_body {
+                return Ok(Some(Json(body)));
+            }
+            Err(ApiFailure::stored(
+                u16::try_from(response_status).unwrap_or(500),
+                error_code.unwrap_or_else(|| "idempotent_replay".into()),
+                error_message.unwrap_or_else(|| "replayed failure".into()),
+            ))
+        }
+        Err(error) => {
+            tracing::warn!(%error, "idempotency lookup failed; proceeding");
+            Ok(None)
+        }
+    }
+}
+
+struct ActionRun<'a> {
+    state: &'a ApiState,
+    principal: &'a Principal,
+    meta: &'a RequestMeta,
+    spec: &'a ActionSpec,
+    action_id: &'a str,
+    normalized: &'a serde_json::Map<String, Value>,
+    idempotency_key: Option<&'a str>,
+    started: Instant,
+}
+
+impl ActionRun<'_> {
+    async fn complete_success(&self, value: &Value) {
+        let elapsed = elapsed_ms(self.started);
+        Metrics::inc(&self.state.metrics.actions_completed);
+        self.state.metrics.observe_action(self.action_id, elapsed);
+        crate::panel::otlp::export_action(
+            &self.meta.request_id,
+            self.action_id,
+            &self.principal.username,
+            &self.meta.client_type,
+            "success",
+            elapsed,
+            None,
+        );
+        tracing::info!(
+            request_id = %self.meta.request_id,
+            action = self.action_id,
+            duration_ms = elapsed,
+            "action completed"
+        );
+        if self.spec.safe && self.spec.audit_read {
+            journal_action(
+                self.state,
+                self.principal,
+                self.meta,
+                self.action_id,
+                "info",
+                "Action read",
+                Some("success"),
+                None,
+                Some(elapsed),
+                json!({"result": redacted_value(value)}),
+                false,
+            )
+            .await;
+        }
+        if !self.spec.safe {
+            journal_action(
+                self.state,
+                self.principal,
+                self.meta,
+                self.action_id,
+                "info",
+                "Action completed",
+                Some("success"),
+                None,
+                Some(elapsed),
+                json!({"result": redacted_value(value)}),
+                true,
+            )
+            .await;
+            journal_authorization_change(
+                self.state,
+                self.principal,
+                self.meta,
+                self.action_id,
+                self.normalized,
+                value,
+            )
+            .await;
+            self.state.events.publish("action", Some(self.action_id));
+        }
+        if let Some(key) = self.idempotency_key {
+            let _ = self
+                .state
+                .store
+                .complete_idempotent(key, "completed", 200, Some(value), None, None, now_secs())
+                .await;
+        }
+    }
+
+    async fn complete_failure(&self, error: ActionError) -> ApiFailure {
+        let elapsed = elapsed_ms(self.started);
+        Metrics::inc(&self.state.metrics.actions_failed);
+        self.state.metrics.observe_action(self.action_id, elapsed);
+        crate::panel::otlp::export_action(
+            &self.meta.request_id,
+            self.action_id,
+            &self.principal.username,
+            &self.meta.client_type,
+            "failure",
+            elapsed,
+            Some(error.code),
+        );
+        tracing::warn!(
+            request_id = %self.meta.request_id,
+            action = self.action_id,
+            code = %error.code,
+            "action failed"
+        );
+        if error.denied {
+            journal_denied(
+                self.state,
+                self.principal,
+                self.meta,
+                self.action_id,
+                &error,
+            )
+            .await;
+        }
+        if self.spec.safe && self.spec.audit_read {
+            journal_action(
+                self.state,
+                self.principal,
+                self.meta,
+                self.action_id,
+                "warn",
+                "Action read",
+                Some("failure"),
+                Some(error.code),
+                Some(elapsed),
+                json!({"code": error.code, "message": error.message}),
+                false,
+            )
+            .await;
+        }
+        if !self.spec.safe {
+            journal_action(
+                self.state,
+                self.principal,
+                self.meta,
+                self.action_id,
+                "error",
+                "Action failed",
+                Some("failure"),
+                Some(error.code),
+                Some(elapsed),
+                json!({"code": error.code, "message": error.message}),
+                true,
+            )
+            .await;
+        }
+        if let Some(key) = self.idempotency_key {
+            let code = error.code.to_owned();
+            let message = error.message.clone();
+            let _ = self
+                .state
+                .store
+                .complete_idempotent(
+                    key,
+                    "failed",
+                    i32::from(error.status),
+                    None,
+                    Some(&code),
+                    Some(&message),
+                    now_secs(),
+                )
+                .await;
+        }
+        ApiFailure::from(error)
+    }
+}
+
 async fn run_action(
     State(state): State<ApiState>,
     Path(action_id): Path<String>,
@@ -552,101 +827,22 @@ async fn run_action(
         .clone()
         .try_acquire_owned()
         .map_err(|_| ApiFailure::too_many_requests("too many concurrent actions"))?;
-    let Some(spec) = actions::find(&action_id) else {
-        journal_security(
-            &state,
-            Some(&principal.username),
-            "Unknown action",
-            "denied",
-            Some("not_found"),
-            Some("bearer"),
-            &meta,
-            json!({ "action": action_id }),
-        )
-        .await;
-        return Err(ApiFailure::not_found(format!(
-            "unknown action `{action_id}`"
-        )));
-    };
-    if !crate::panel::policy::can(&spec, &principal) {
-        journal_security(
-            &state,
-            Some(&principal.username),
-            "Permission denied",
-            "denied",
-            Some("forbidden"),
-            Some("bearer"),
-            &meta,
-            json!({ "action": action_id, "role": principal.role }),
-        )
-        .await;
-        return Err(ApiFailure::forbidden(
-            "your role cannot execute this action",
-        ));
-    }
-    let input = if body.is_empty() {
-        Value::Object(serde_json::Map::new())
-    } else {
-        serde_json::from_slice(&body).map_err(|error| {
-            ApiFailure::bad_request(format!("request body is not valid JSON: {error}"))
-        })?
-    };
+    let spec = authorized_action(&state, &principal, &meta, &action_id).await?;
+    let input = parse_action_body(&body)?;
     let normalized = spec
         .validate_input(&input)
         .map_err(ApiFailure::bad_request)?;
-    let idempotency_key = if spec.safe {
-        None
-    } else {
-        headers
-            .get("idempotency-key")
-            .and_then(|value| value.to_str().ok())
-            .map(str::trim)
-            .filter(|value| !value.is_empty() && value.len() <= 128)
-            .map(str::to_owned)
-    };
-    if let Some(key) = idempotency_key.as_deref() {
-        match state
-            .store
-            .begin_idempotent(
-                key,
-                &action_id,
-                Some(&principal.username),
-                meta.request_id(),
-                now_secs(),
-            )
-            .await
-        {
-            Ok(IdempotencyState::Started) => {}
-            Ok(IdempotencyState::InProgress) => {
-                return Err(ApiFailure::conflict(
-                    "an identical request is already in progress",
-                ));
-            }
-            Ok(IdempotencyState::Conflict { action_id }) => {
-                return Err(ApiFailure::conflict(format!(
-                    "idempotency key was used for action `{action_id}`"
-                )));
-            }
-            Ok(IdempotencyState::Completed {
-                response_status,
-                response_body,
-                error_code,
-                error_message,
-                ..
-            }) => {
-                if let Some(body) = response_body {
-                    return Ok(Json(body));
-                }
-                return Err(ApiFailure::stored(
-                    u16::try_from(response_status).unwrap_or(500),
-                    error_code.unwrap_or_else(|| "idempotent_replay".into()),
-                    error_message.unwrap_or_else(|| "replayed failure".into()),
-                ));
-            }
-            Err(error) => {
-                tracing::warn!(%error, "idempotency lookup failed; proceeding");
-            }
-        }
+    let idempotency_key = action_idempotency_key(&spec, &headers);
+    if let Some(replay) = begin_idempotent_action(
+        &state,
+        &principal,
+        &meta,
+        &action_id,
+        idempotency_key.as_deref(),
+    )
+    .await?
+    {
+        return Ok(replay);
     }
     let now = now_secs();
     let started = Instant::now();
@@ -684,6 +880,16 @@ async fn run_action(
     if !spec.safe {
         let _ = state.store.record_request_context(&context, now).await;
     }
+    let run = ActionRun {
+        state: &state,
+        principal: &principal,
+        meta: &meta,
+        spec: &spec,
+        action_id: &action_id,
+        normalized: &normalized,
+        idempotency_key: idempotency_key.as_deref(),
+        started,
+    };
     match crate::store::with_request_context(
         context,
         actions::execute(
@@ -698,157 +904,10 @@ async fn run_action(
     .await
     {
         Ok(value) => {
-            Metrics::inc(&state.metrics.actions_completed);
-            state
-                .metrics
-                .observe_action(&action_id, elapsed_ms(started));
-            crate::panel::otlp::export_action(
-                &meta.request_id,
-                &action_id,
-                &principal.username,
-                &meta.client_type,
-                "success",
-                elapsed_ms(started),
-                None,
-            );
-            tracing::info!(
-                request_id = %meta.request_id,
-                action = %action_id,
-                duration_ms = elapsed_ms(started),
-                "action completed"
-            );
-            if spec.safe && spec.audit_read {
-                journal_action(
-                    &state,
-                    &principal,
-                    &meta,
-                    &action_id,
-                    "info",
-                    "Action read",
-                    Some("success"),
-                    None,
-                    Some(elapsed_ms(started)),
-                    json!({"result": redacted_value(&value)}),
-                    false,
-                )
-                .await;
-            }
-            if !spec.safe {
-                let duration_ms = elapsed_ms(started);
-                journal_action(
-                    &state,
-                    &principal,
-                    &meta,
-                    &action_id,
-                    "info",
-                    "Action completed",
-                    Some("success"),
-                    None,
-                    Some(duration_ms),
-                    json!({"result": redacted_value(&value)}),
-                    true,
-                )
-                .await;
-                journal_authorization_change(
-                    &state,
-                    &principal,
-                    &meta,
-                    &action_id,
-                    &normalized,
-                    &value,
-                )
-                .await;
-                state.events.publish("action", Some(&action_id));
-            }
-            if let Some(key) = idempotency_key.as_deref() {
-                let _ = state
-                    .store
-                    .complete_idempotent(
-                        key,
-                        "completed",
-                        200,
-                        Some(&value),
-                        None,
-                        None,
-                        now_secs(),
-                    )
-                    .await;
-            }
+            run.complete_success(&value).await;
             Ok(Json(value))
         }
-        Err(error) => {
-            Metrics::inc(&state.metrics.actions_failed);
-            state
-                .metrics
-                .observe_action(&action_id, elapsed_ms(started));
-            crate::panel::otlp::export_action(
-                &meta.request_id,
-                &action_id,
-                &principal.username,
-                &meta.client_type,
-                "failure",
-                elapsed_ms(started),
-                Some(error.code),
-            );
-            tracing::warn!(
-                request_id = %meta.request_id,
-                action = %action_id,
-                code = %error.code,
-                "action failed"
-            );
-            if error.denied {
-                journal_denied(&state, &principal, &meta, &action_id, &error).await;
-            }
-            if spec.safe && spec.audit_read {
-                journal_action(
-                    &state,
-                    &principal,
-                    &meta,
-                    &action_id,
-                    "warn",
-                    "Action read",
-                    Some("failure"),
-                    Some(error.code),
-                    Some(elapsed_ms(started)),
-                    json!({"code": error.code, "message": error.message}),
-                    false,
-                )
-                .await;
-            }
-            if !spec.safe {
-                journal_action(
-                    &state,
-                    &principal,
-                    &meta,
-                    &action_id,
-                    "error",
-                    "Action failed",
-                    Some("failure"),
-                    Some(error.code),
-                    Some(elapsed_ms(started)),
-                    json!({"code": error.code, "message": error.message}),
-                    true,
-                )
-                .await;
-            }
-            if let Some(key) = idempotency_key.as_deref() {
-                let code = error.code.to_owned();
-                let message = error.message.clone();
-                let _ = state
-                    .store
-                    .complete_idempotent(
-                        key,
-                        "failed",
-                        i32::from(error.status),
-                        None,
-                        Some(&code),
-                        Some(&message),
-                        now_secs(),
-                    )
-                    .await;
-            }
-            Err(ApiFailure::from(error))
-        }
+        Err(error) => Err(run.complete_failure(error).await),
     }
 }
 
