@@ -2,9 +2,7 @@
 
 use super::*;
 
-pub(super) fn can_view_live_metrics(principal: &Principal) -> bool {
-    principal.can("nodes.read") || principal.can("system.read")
-}
+pub use crate::panel::policy::can_view_live_metrics;
 
 pub(super) async fn live_metrics(
     State(state): State<ApiState>,

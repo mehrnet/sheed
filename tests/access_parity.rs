@@ -198,7 +198,7 @@ impl Fixture {
             "auth": "SHA256"
         });
         let openvpn_credentials = json!({
-            "username": "ovpn-parity",
+            "username": "ovpn-user",
             "password": "ovpn-secret",
             "ip": "10.8.0.2"
         });
@@ -331,7 +331,7 @@ impl Fixture {
             "dns": ["1.1.1.1"]
         });
         let l2tp_credentials = json!({
-            "username": "l2tp-parity",
+            "username": "l2tp-user",
             "password": "l2tp-secret",
             "ip": "10.10.0.2"
         });
@@ -354,7 +354,7 @@ impl Fixture {
             "ca": "certs/ikev2/ca.crt"
         });
         let ikev2_credentials = json!({
-            "username": "ikev2-parity",
+            "username": "ikev2-user",
             "password": "ikev2-secret"
         });
         self.add_inbound(
