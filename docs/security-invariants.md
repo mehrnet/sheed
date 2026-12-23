@@ -17,7 +17,7 @@ guardrail so future refactors do not drop the matching coverage.
 | Live fleet metrics require `nodes.read` or `system.read`; event-only tickets cannot open live metrics. | `tests/panel_authorization_matrix.rs`, `tests/panel_api.rs` |
 | Negative inputs (unknown IDs, duplicate users, revoked nodes, disabled groups, wrong owner, missing templates) return clean 4xx responses and leave no partial rows. | `tests/negative_inputs.rs`, `tests/panel_api_inbounds.rs`, `tests/panel_batch.rs` |
 | Multi-step template/batch writes are transactional or compensated on failure. | `tests/lifecycle_transitions.rs`, `tests/panel_batch.rs` |
-| Database ownership and eligibility consistency invariants hold before and after upgrades/restores. | `scripts/check-db-invariants.sh`, `tests/test-migration-upgrade.sh`, `tests/test-db-restore.sh` |
+| Database ownership and eligibility consistency invariants hold before and after upgrades/restores. | `scripts/check-db-invariants.sh`, `scripts/test-migration-upgrade.sh`, `scripts/test-db-restore.sh` |
 | File-size, function-size, duplicate-code, migration immutability, browser, kernel, and protocol-config checks remain active. | `.github/workflows/ci.yml`, `scripts/check-code-health.sh`, `scripts/check-migration-immutability.sh` |
 
 ## Periodic mutation verification
