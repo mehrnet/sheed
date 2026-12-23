@@ -248,8 +248,7 @@ async fn access_group_grant_revoke_regrant_reconciles_every_projection(pool: sql
     let inbound_one = import_wireguard(&app, &token, "wg-one", "10.66.0.1/24", 51820).await;
     let inbound_two = import_wireguard(&app, &token, "wg-two", "10.77.0.1/24", 51821).await;
     let (template_one, _) = create_template(&app, &token, "One", &inbound_one, &outbound_one).await;
-    let (template_two, group_two) =
-        create_template(&app, &token, "Two", &inbound_two, &outbound_two).await;
+    let (_, group_two) = create_template(&app, &token, "Two", &inbound_two, &outbound_two).await;
 
     let (status, granted) = action(
         &app,

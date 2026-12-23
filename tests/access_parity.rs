@@ -127,7 +127,7 @@ impl Fixture {
         markers: Vec<String>,
         now: u64,
     ) {
-        let input = InboundInput {
+        let mut input = InboundInput {
             id: None,
             name: name.to_owned(),
             protocol: protocol.to_owned(),
@@ -141,6 +141,7 @@ impl Fixture {
             }],
         };
         let record = self.store.upsert_inbound(input.clone(), now).await.unwrap();
+        input.id = Some(record.id.clone());
         self.inbound_inputs.insert(record.id.clone(), input);
         self.inbound_ids.insert(key, record.id);
         self.markers_by_key.insert(key, markers);
