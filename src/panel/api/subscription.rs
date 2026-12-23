@@ -213,7 +213,6 @@ fn filter_access_outbounds(
         .collect()
 }
 
-#[allow(clippy::too_many_lines)]
 pub(super) async fn subscription_token(
     State(state): State<ApiState>,
     Path(token): Path<String>,
@@ -247,65 +246,15 @@ pub(super) async fn subscription_token(
         .await
         .map_err(|error| ApiFailure::internal(format!("reading subscription page: {error}")))?;
     let now = now_secs();
-    let device_limit = persisted
-        .subscription
-        .active()
-        .map(|quota| quota.terms().device_limit)
-        .or_else(|| {
-            persisted
-                .subscription
-                .quotas()
-                .iter()
-                .find(|quota| !quota.burned())
-                .map(|quota| quota.terms().device_limit)
-        })
-        .unwrap_or(0);
-    let telemetry = crate::panel::subscription_devices::ClientTelemetry::from_headers(&headers);
-    if let Some(device) = telemetry.device_input() {
-        let enforce = resolved
-            .settings
-            .get("enforce_device_limit")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        if enforce && device_limit > 0 {
-            let count = state
-                .store
-                .count_recent_subscription_devices(
-                    subscription_id,
-                    now.saturating_sub(DEVICE_ACTIVE_WINDOW_SECS),
-                    Some(&device.hwid),
-                )
-                .await
-                .map_err(|error| {
-                    ApiFailure::internal(format!("reading subscription devices: {error}"))
-                })?;
-            if count >= u64::from(device_limit) {
-                return Err(ApiFailure::forbidden(
-                    "device limit reached for this subscription",
-                ));
-            }
-        }
-        if let Err(error) = state
-            .store
-            .upsert_subscription_device(subscription_id, device, now)
-            .await
-        {
-            tracing::warn!(%error, "failed to record subscription device");
-        }
-    }
-    let user_agent = headers
-        .get(header::USER_AGENT)
-        .and_then(|value| value.to_str().ok());
-    let mut effective_format = query
-        .format
-        .as_deref()
-        .map(crate::panel::subscription_page::canonical_format);
-    if effective_format.is_none() {
-        effective_format =
-            crate::panel::subscription_page::user_agent_format(&resolved.settings, user_agent);
-    }
-    let force_html = effective_format.as_deref() == Some("html");
-    let force_json = effective_format.as_deref() == Some("json");
+    enforce_subscription_devices(
+        &state,
+        subscription_id,
+        &persisted.subscription,
+        &resolved.settings,
+        &headers,
+        now,
+    )
+    .await?;
     let current_access = state
         .store
         .subscription_entitlement(subscription_id)
@@ -314,107 +263,20 @@ pub(super) async fn subscription_token(
     let has_quotas = !persisted.subscription.quotas().is_empty();
     let serviceable = persisted.subscription.select(now).is_some()
         || (!has_quotas && current_access.access_group_id.is_some());
-    let nodes = state
-        .store
-        .list_nodes()
-        .await
-        .map_err(|error| ApiFailure::internal(format!("reading nodes: {error}")))?;
-    let all_inbounds = state
-        .store
-        .list_inbounds()
-        .await
-        .map_err(|error| ApiFailure::internal(format!("reading inbounds: {error}")))?
-        .into_iter()
-        .map(|inbound| {
-            let endpoints = inbound
-                .nodes
-                .iter()
-                .filter_map(|node_id| {
-                    if !current_access.assigned_to_node(node_id) {
-                        return None;
-                    }
-                    let node = nodes
-                        .iter()
-                        .find(|node| !node.revoked && node.id.to_string() == *node_id)?;
-                    let address = node
-                        .address
-                        .clone()
-                        .filter(|address| !address.trim().is_empty())?;
-                    Some(serde_json::json!({
-                        "id": node_id,
-                        "address": address,
-                        "display_name": node.display_name,
-                        "country": node.country,
-                        "country_name": node.country_name,
-                    }))
-                })
-                .collect::<Vec<_>>();
-            let user_ready = current_access.has_enabled_user(&inbound.id)
-                || (inbound.protocol == "openvpn"
-                    && crate::panel::openvpn::AuthMode::from_settings(&inbound.settings)
-                        == crate::panel::openvpn::AuthMode::None);
-            serde_json::json!({
-                "id": inbound.id,
-                "name": inbound.name,
-                "protocol": inbound.protocol,
-                "enabled": inbound.enabled,
-                "user_ready": user_ready,
-                "websocket": crate::control::ws_transport(&inbound.settings).is_some(),
-                "nodes": endpoints,
-            })
-        })
-        .collect::<Vec<_>>();
-    let all_outbounds = state
-        .store
-        .list_outbounds()
-        .await
-        .map_err(|error| ApiFailure::internal(format!("reading outbounds: {error}")))?
-        .into_iter()
-        .map(|outbound| {
-            serde_json::json!({
-                "id": outbound.id,
-                "name": outbound.name,
-                "protocol": outbound.protocol,
-                "display_name": outbound.settings.get("display_name"),
-                "country": outbound.settings.get("country"),
-                "country_name": outbound.settings.get("country_name"),
-            })
-        })
-        .collect::<Vec<_>>();
+    let (nodes, all_inbounds, all_outbounds) =
+        load_subscription_catalog(&state, &current_access).await?;
     let selected_access = current_access.clone();
-    let accepts_html = wants_html(&headers);
-    let needs_xray = if serviceable
-        && (effective_format.as_deref() == Some("hybrid")
-            || (effective_format.is_none() && !accepts_html))
-    {
-        Some(
-            crate::panel::xray::xray_required(
-                &state,
-                &selected_access,
-                query.inbound.as_deref(),
-                query.node.as_deref(),
-            )
-            .await
-            .map_err(ApiFailure::internal)?,
-        )
-    } else {
-        None
-    };
-    if effective_format.as_deref() == Some("hybrid") && needs_xray == Some(false) {
-        effective_format = Some("base64".to_owned());
-    }
-    if effective_format.is_none() && !accepts_html {
-        effective_format = Some(if needs_xray == Some(true) {
-            "xray".to_owned()
-        } else {
-            "base64".to_owned()
-        });
-    }
-    if !serviceable && !matches!(effective_format.as_deref(), None | Some("json" | "html")) {
-        return Err(ApiFailure::not_found(
-            "this subscription is not active or has no remaining quota",
-        ));
-    }
+    let effective_format = resolve_subscription_format(
+        &state,
+        &selected_access,
+        &query,
+        &resolved.settings,
+        &headers,
+        serviceable,
+    )
+    .await?;
+    let force_html = effective_format.as_deref() == Some("html");
+    let force_json = effective_format.as_deref() == Some("json");
     let subscription_url = crate::subscription_token::url(&state.public_url, &token);
     let subscription_headers = match effective_format.as_deref() {
         None | Some("json" | "html") => {
@@ -434,230 +296,21 @@ pub(super) async fn subscription_token(
         .as_deref()
         .filter(|value| !value.trim().is_empty())
         .unwrap_or("subscription");
-    match effective_format.as_deref() {
-        Some("wireguard") => {
-            let config = wireguard_config(
-                &state,
-                &selected_access,
-                query.inbound.as_deref(),
-                query.node.as_deref(),
-            )
-            .await?;
-            let filename = crate::panel::subscription_files::subscription_filename(
-                subscription_name.as_deref(),
-                user_id,
-                file_label,
-                &token,
-                "wireguard",
-                query.node.as_deref(),
-                &nodes,
-                "conf",
-            );
-            return Ok(apply_subscription_headers(
-                (
-                    [
-                        (
-                            header::CONTENT_TYPE,
-                            "application/x-wireguard-profile".to_owned(),
-                        ),
-                        (
-                            header::CONTENT_DISPOSITION,
-                            format!("attachment; filename=\"{filename}\""),
-                        ),
-                    ],
-                    config,
-                )
-                    .into_response(),
-                &subscription_headers.headers,
-            ));
-        }
-        Some("link") => {
-            let links = subscription_links(
-                &state,
-                &selected_access,
-                query.inbound.as_deref(),
-                query.node.as_deref(),
-            )
-            .await?;
-            let link = match query.scheme.as_deref() {
-                Some("socks") => links.into_iter().find(|link| link.starts_with("socks5://")),
-                Some("http") => links.into_iter().find(|link| link.starts_with("http://")),
-                _ => links.into_iter().next(),
-            };
-            let Some(link) = link else {
-                return Err(ApiFailure::not_found("no share link for this inbound"));
-            };
-            return Ok(apply_subscription_headers(
-                (
-                    [
-                        (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
-                        (header::CACHE_CONTROL, "no-store"),
-                    ],
-                    link,
-                )
-                    .into_response(),
-                &subscription_headers.headers,
-            ));
-        }
-        Some("base64") => {
-            let links = subscription_links(
-                &state,
-                &selected_access,
-                query.inbound.as_deref(),
-                query.node.as_deref(),
-            )
-            .await?;
-            if links.is_empty() {
-                return Err(ApiFailure::not_found(
-                    "this subscription has no shareable inbound",
-                ));
-            }
-            return Ok(apply_subscription_headers(
-                (
-                    [
-                        (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
-                        (header::CACHE_CONTROL, "no-store"),
-                    ],
-                    {
-                        let mut entries = subscription_headers.comments.clone();
-                        entries.extend(links.iter().cloned());
-                        crate::panel::links::encode_subscription(&entries)
-                    },
-                )
-                    .into_response(),
-                &subscription_headers.headers,
-            ));
-        }
-        Some("openvpn") => {
-            let profile = openvpn_profile(
-                &state,
-                &selected_access,
-                query.inbound.as_deref(),
-                query.node.as_deref(),
-            )
-            .await?;
-            let filename = crate::panel::subscription_files::subscription_filename(
-                subscription_name.as_deref(),
-                user_id,
-                file_label,
-                &token,
-                "openvpn",
-                query.node.as_deref(),
-                &nodes,
-                "ovpn",
-            );
-            return Ok(apply_subscription_headers(
-                (
-                    [
-                        (
-                            header::CONTENT_TYPE,
-                            "application/x-openvpn-profile".to_owned(),
-                        ),
-                        (
-                            header::CONTENT_DISPOSITION,
-                            format!("attachment; filename=\"{filename}\""),
-                        ),
-                    ],
-                    profile,
-                )
-                    .into_response(),
-                &subscription_headers.headers,
-            ));
-        }
-        Some("xray") => {
-            let configs = crate::panel::xray::subscription_xray_configs(
-                &state,
-                &selected_access,
-                query.inbound.as_deref(),
-                query.node.as_deref(),
-            )
-            .await
-            .map_err(ApiFailure::internal)?;
-            if configs.is_empty() {
-                return Err(ApiFailure::not_found(
-                    "this subscription has no Xray-compatible inbound",
-                ));
-            }
-            return Ok(apply_subscription_headers(
-                ([(header::CACHE_CONTROL, "no-store")], Json(configs)).into_response(),
-                &subscription_headers.headers,
-            ));
-        }
-        Some("hybrid") => {
-            let configs = crate::panel::xray::subscription_xray_configs(
-                &state,
-                &selected_access,
-                query.inbound.as_deref(),
-                query.node.as_deref(),
-            )
-            .await
-            .map_err(ApiFailure::internal)?;
-            let links = subscription_links(
-                &state,
-                &selected_access,
-                query.inbound.as_deref(),
-                query.node.as_deref(),
-            )
-            .await?
-            .into_iter()
-            .filter(|link| link.starts_with("awg://") || link.starts_with("ovpn://"))
-            .collect::<Vec<_>>();
-            if configs.is_empty() && links.is_empty() {
-                return Err(ApiFailure::not_found(
-                    "this subscription has no Xray, AmneziaWG, or OpenVPN config",
-                ));
-            }
-            return Ok(apply_subscription_headers(
-                (
-                    [(header::CACHE_CONTROL, "no-store")],
-                    Json(serde_json::json!({
-                        "xray": configs,
-                        "links": links,
-                    })),
-                )
-                    .into_response(),
-                &subscription_headers.headers,
-            ));
-        }
-        Some("custom-outbound") => {
-            let outbound = subscription_custom_outbound(
-                &state,
-                &selected_access,
-                query.inbound.as_deref(),
-                query.node.as_deref(),
-            )
-            .await?;
-            return Ok(apply_subscription_headers(
-                ([(header::CACHE_CONTROL, "no-store")], Json(outbound)).into_response(),
-                &subscription_headers.headers,
-            ));
-        }
-        Some("auto") => {
-            if let Ok(config) = wireguard_config(&state, &selected_access, None, None).await {
-                return Ok(apply_subscription_headers(
-                    (
-                        [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
-                        config,
-                    )
-                        .into_response(),
-                    &subscription_headers.headers,
-                ));
-            }
-            if let Ok(profile) = openvpn_profile(&state, &selected_access, None, None).await {
-                return Ok(apply_subscription_headers(
-                    (
-                        [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
-                        profile,
-                    )
-                        .into_response(),
-                    &subscription_headers.headers,
-                ));
-            }
-            return Err(ApiFailure::not_found(
-                "this subscription has no renderable inbound",
-            ));
-        }
-        _ => {}
+    if let Some(response) = render_subscription_format(SubscriptionRenderContext {
+        state: &state,
+        access: &selected_access,
+        query: &query,
+        token: &token,
+        subscription_name: subscription_name.as_deref(),
+        file_label,
+        user_id,
+        nodes: &nodes,
+        subscription_headers: &subscription_headers,
+        format: effective_format.as_deref(),
+    })
+    .await?
+    {
+        return Ok(response);
     }
 
     let inbounds = filter_access_inbounds(&all_inbounds, &current_access);
@@ -781,6 +434,446 @@ pub(super) async fn subscription_token(
             .into_response());
     }
     Ok(Json(view).into_response())
+}
+
+async fn enforce_subscription_devices(
+    state: &ApiState,
+    subscription_id: u64,
+    subscription: &crate::billing::Subscription,
+    page_settings: &Value,
+    headers: &HeaderMap,
+    now: u64,
+) -> Result<(), ApiFailure> {
+    let device_limit = subscription
+        .active()
+        .map(|quota| quota.terms().device_limit)
+        .or_else(|| {
+            subscription
+                .quotas()
+                .iter()
+                .find(|quota| !quota.burned())
+                .map(|quota| quota.terms().device_limit)
+        })
+        .unwrap_or(0);
+    let telemetry = crate::panel::subscription_devices::ClientTelemetry::from_headers(headers);
+    let Some(device) = telemetry.device_input() else {
+        return Ok(());
+    };
+    let enforce = page_settings
+        .get("enforce_device_limit")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if enforce && device_limit > 0 {
+        let count = state
+            .store
+            .count_recent_subscription_devices(
+                subscription_id,
+                now.saturating_sub(DEVICE_ACTIVE_WINDOW_SECS),
+                Some(&device.hwid),
+            )
+            .await
+            .map_err(|error| {
+                ApiFailure::internal(format!("reading subscription devices: {error}"))
+            })?;
+        if count >= u64::from(device_limit) {
+            return Err(ApiFailure::forbidden(
+                "device limit reached for this subscription",
+            ));
+        }
+    }
+    if let Err(error) = state
+        .store
+        .upsert_subscription_device(subscription_id, device, now)
+        .await
+    {
+        tracing::warn!(%error, "failed to record subscription device");
+    }
+    Ok(())
+}
+
+async fn load_subscription_catalog(
+    state: &ApiState,
+    access: &crate::store::SubscriptionAccess,
+) -> Result<(Vec<crate::store::NodeSummary>, Vec<Value>, Vec<Value>), ApiFailure> {
+    let nodes = state
+        .store
+        .list_nodes()
+        .await
+        .map_err(|error| ApiFailure::internal(format!("reading nodes: {error}")))?;
+    let all_inbounds = state
+        .store
+        .list_inbounds()
+        .await
+        .map_err(|error| ApiFailure::internal(format!("reading inbounds: {error}")))?
+        .into_iter()
+        .map(|inbound| {
+            let endpoints = inbound
+                .nodes
+                .iter()
+                .filter_map(|node_id| {
+                    if !access.assigned_to_node(node_id) {
+                        return None;
+                    }
+                    let node = nodes
+                        .iter()
+                        .find(|node| !node.revoked && node.id.to_string() == *node_id)?;
+                    let address = node
+                        .address
+                        .clone()
+                        .filter(|address| !address.trim().is_empty())?;
+                    Some(serde_json::json!({
+                        "id": node_id,
+                        "address": address,
+                        "display_name": node.display_name,
+                        "country": node.country,
+                        "country_name": node.country_name,
+                    }))
+                })
+                .collect::<Vec<_>>();
+            let user_ready = access.has_enabled_user(&inbound.id)
+                || (inbound.protocol == "openvpn"
+                    && crate::panel::openvpn::AuthMode::from_settings(&inbound.settings)
+                        == crate::panel::openvpn::AuthMode::None);
+            serde_json::json!({
+                "id": inbound.id,
+                "name": inbound.name,
+                "protocol": inbound.protocol,
+                "enabled": inbound.enabled,
+                "user_ready": user_ready,
+                "websocket": crate::control::ws_transport(&inbound.settings).is_some(),
+                "nodes": endpoints,
+            })
+        })
+        .collect::<Vec<_>>();
+    let all_outbounds = state
+        .store
+        .list_outbounds()
+        .await
+        .map_err(|error| ApiFailure::internal(format!("reading outbounds: {error}")))?
+        .into_iter()
+        .map(|outbound| {
+            serde_json::json!({
+                "id": outbound.id,
+                "name": outbound.name,
+                "protocol": outbound.protocol,
+                "display_name": outbound.settings.get("display_name"),
+                "country": outbound.settings.get("country"),
+                "country_name": outbound.settings.get("country_name"),
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok((nodes, all_inbounds, all_outbounds))
+}
+
+async fn resolve_subscription_format(
+    state: &ApiState,
+    access: &crate::store::SubscriptionAccess,
+    query: &SubscriptionQuery,
+    page_settings: &Value,
+    headers: &HeaderMap,
+    serviceable: bool,
+) -> Result<Option<String>, ApiFailure> {
+    let user_agent = headers
+        .get(header::USER_AGENT)
+        .and_then(|value| value.to_str().ok());
+    let mut effective_format = query
+        .format
+        .as_deref()
+        .map(crate::panel::subscription_page::canonical_format);
+    if effective_format.is_none() {
+        effective_format =
+            crate::panel::subscription_page::user_agent_format(page_settings, user_agent);
+    }
+    let accepts_html = wants_html(headers);
+    let needs_xray = if serviceable
+        && (effective_format.as_deref() == Some("hybrid")
+            || (effective_format.is_none() && !accepts_html))
+    {
+        Some(
+            crate::panel::xray::xray_required(
+                state,
+                access,
+                query.inbound.as_deref(),
+                query.node.as_deref(),
+            )
+            .await
+            .map_err(ApiFailure::internal)?,
+        )
+    } else {
+        None
+    };
+    if effective_format.as_deref() == Some("hybrid") && needs_xray == Some(false) {
+        effective_format = Some("base64".to_owned());
+    }
+    if effective_format.is_none() && !accepts_html {
+        effective_format = Some(if needs_xray == Some(true) {
+            "xray".to_owned()
+        } else {
+            "base64".to_owned()
+        });
+    }
+    if !serviceable && !matches!(effective_format.as_deref(), None | Some("json" | "html")) {
+        return Err(ApiFailure::not_found(
+            "this subscription is not active or has no remaining quota",
+        ));
+    }
+    Ok(effective_format)
+}
+
+#[derive(Clone, Copy)]
+struct SubscriptionRenderContext<'a> {
+    state: &'a ApiState,
+    access: &'a crate::store::SubscriptionAccess,
+    query: &'a SubscriptionQuery,
+    token: &'a str,
+    subscription_name: Option<&'a str>,
+    file_label: &'a str,
+    user_id: u64,
+    nodes: &'a [crate::store::NodeSummary],
+    subscription_headers: &'a crate::panel::subscription_headers::SubscriptionHeaders,
+    format: Option<&'a str>,
+}
+
+async fn render_subscription_format(
+    ctx: SubscriptionRenderContext<'_>,
+) -> Result<Option<Response>, ApiFailure> {
+    let SubscriptionRenderContext {
+        state,
+        access,
+        query,
+        token,
+        subscription_name,
+        file_label,
+        user_id,
+        nodes,
+        subscription_headers,
+        format: format_name,
+    } = ctx;
+    match format_name {
+        Some("wireguard") => {
+            let config = wireguard_config(
+                state,
+                access,
+                query.inbound.as_deref(),
+                query.node.as_deref(),
+            )
+            .await?;
+            let filename = crate::panel::subscription_files::subscription_filename(
+                subscription_name,
+                user_id,
+                file_label,
+                token,
+                "wireguard",
+                query.node.as_deref(),
+                nodes,
+                "conf",
+            );
+            Ok(Some(apply_subscription_headers(
+                (
+                    [
+                        (
+                            header::CONTENT_TYPE,
+                            "application/x-wireguard-profile".to_owned(),
+                        ),
+                        (
+                            header::CONTENT_DISPOSITION,
+                            format!("attachment; filename=\"{filename}\""),
+                        ),
+                    ],
+                    config,
+                )
+                    .into_response(),
+                &subscription_headers.headers,
+            )))
+        }
+        Some("link") => {
+            let links = subscription_links(
+                state,
+                access,
+                query.inbound.as_deref(),
+                query.node.as_deref(),
+            )
+            .await?;
+            let link = match query.scheme.as_deref() {
+                Some("socks") => links.into_iter().find(|link| link.starts_with("socks5://")),
+                Some("http") => links.into_iter().find(|link| link.starts_with("http://")),
+                _ => links.into_iter().next(),
+            };
+            let Some(link) = link else {
+                return Err(ApiFailure::not_found("no share link for this inbound"));
+            };
+            Ok(Some(apply_subscription_headers(
+                (
+                    [
+                        (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+                        (header::CACHE_CONTROL, "no-store"),
+                    ],
+                    link,
+                )
+                    .into_response(),
+                &subscription_headers.headers,
+            )))
+        }
+        Some("base64") => {
+            let links = subscription_links(
+                state,
+                access,
+                query.inbound.as_deref(),
+                query.node.as_deref(),
+            )
+            .await?;
+            if links.is_empty() {
+                return Err(ApiFailure::not_found(
+                    "this subscription has no shareable inbound",
+                ));
+            }
+            Ok(Some(apply_subscription_headers(
+                (
+                    [
+                        (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+                        (header::CACHE_CONTROL, "no-store"),
+                    ],
+                    {
+                        let mut entries = subscription_headers.comments.clone();
+                        entries.extend(links.iter().cloned());
+                        crate::panel::links::encode_subscription(&entries)
+                    },
+                )
+                    .into_response(),
+                &subscription_headers.headers,
+            )))
+        }
+        Some("openvpn") => {
+            let profile = openvpn_profile(
+                state,
+                access,
+                query.inbound.as_deref(),
+                query.node.as_deref(),
+            )
+            .await?;
+            let filename = crate::panel::subscription_files::subscription_filename(
+                subscription_name,
+                user_id,
+                file_label,
+                token,
+                "openvpn",
+                query.node.as_deref(),
+                nodes,
+                "ovpn",
+            );
+            Ok(Some(apply_subscription_headers(
+                (
+                    [
+                        (
+                            header::CONTENT_TYPE,
+                            "application/x-openvpn-profile".to_owned(),
+                        ),
+                        (
+                            header::CONTENT_DISPOSITION,
+                            format!("attachment; filename=\"{filename}\""),
+                        ),
+                    ],
+                    profile,
+                )
+                    .into_response(),
+                &subscription_headers.headers,
+            )))
+        }
+        Some("xray") => {
+            let configs = crate::panel::xray::subscription_xray_configs(
+                state,
+                access,
+                query.inbound.as_deref(),
+                query.node.as_deref(),
+            )
+            .await
+            .map_err(ApiFailure::internal)?;
+            if configs.is_empty() {
+                return Err(ApiFailure::not_found(
+                    "this subscription has no Xray-compatible inbound",
+                ));
+            }
+            Ok(Some(apply_subscription_headers(
+                ([(header::CACHE_CONTROL, "no-store")], Json(configs)).into_response(),
+                &subscription_headers.headers,
+            )))
+        }
+        Some("hybrid") => {
+            let configs = crate::panel::xray::subscription_xray_configs(
+                state,
+                access,
+                query.inbound.as_deref(),
+                query.node.as_deref(),
+            )
+            .await
+            .map_err(ApiFailure::internal)?;
+            let links = subscription_links(
+                state,
+                access,
+                query.inbound.as_deref(),
+                query.node.as_deref(),
+            )
+            .await?
+            .into_iter()
+            .filter(|link| link.starts_with("awg://") || link.starts_with("ovpn://"))
+            .collect::<Vec<_>>();
+            if configs.is_empty() && links.is_empty() {
+                return Err(ApiFailure::not_found(
+                    "this subscription has no Xray, AmneziaWG, or OpenVPN config",
+                ));
+            }
+            Ok(Some(apply_subscription_headers(
+                (
+                    [(header::CACHE_CONTROL, "no-store")],
+                    Json(serde_json::json!({
+                        "xray": configs,
+                        "links": links,
+                    })),
+                )
+                    .into_response(),
+                &subscription_headers.headers,
+            )))
+        }
+        Some("custom-outbound") => {
+            let outbound = subscription_custom_outbound(
+                state,
+                access,
+                query.inbound.as_deref(),
+                query.node.as_deref(),
+            )
+            .await?;
+            Ok(Some(apply_subscription_headers(
+                ([(header::CACHE_CONTROL, "no-store")], Json(outbound)).into_response(),
+                &subscription_headers.headers,
+            )))
+        }
+        Some("auto") => {
+            if let Ok(config) = wireguard_config(state, access, None, None).await {
+                return Ok(Some(apply_subscription_headers(
+                    (
+                        [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+                        config,
+                    )
+                        .into_response(),
+                    &subscription_headers.headers,
+                )));
+            }
+            if let Ok(profile) = openvpn_profile(state, access, None, None).await {
+                return Ok(Some(apply_subscription_headers(
+                    (
+                        [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+                        profile,
+                    )
+                        .into_response(),
+                    &subscription_headers.headers,
+                )));
+            }
+            Err(ApiFailure::not_found(
+                "this subscription has no renderable inbound",
+            ))
+        }
+        _ => Ok(None),
+    }
 }
 
 fn apply_subscription_headers(

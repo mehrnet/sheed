@@ -1,6 +1,14 @@
 //! Inbounds action specs and handlers.
 
+use super::validate::{
+    validate_dns_list, validate_optional_text_fields, validate_password_field,
+    validate_password_text, validate_port, validate_string_list, validate_username_field,
+};
 use super::*;
+use crate::control::{
+    MAX_INBOUND_CREDENTIALS_BYTES, MAX_INBOUND_SETTINGS_BYTES, MAX_INBOUNDS_PER_SET,
+    MAX_STRING_BYTES, MAX_USERS_PER_INBOUND,
+};
 
 pub(super) fn inbounds_specs() -> Vec<ActionSpec> {
     vec![
@@ -173,6 +181,8 @@ pub(super) async fn import_inbound(
     input: &Map<String, Value>,
     now: u64,
 ) -> Result<Value, ActionError> {
+    let name = input.get_str("name")?.trim().to_owned();
+    validate_inbound_name(&name)?;
     let settings = input
         .get("settings")
         .cloned()
@@ -180,13 +190,22 @@ pub(super) async fn import_inbound(
     if !settings.is_object() {
         return Err(ActionError::bad_request("`settings` must be a JSON object"));
     }
+    validate_inbound_settings_size(&settings)?;
     let nodes: Vec<String> = input
         .get_node_ids()?
         .into_iter()
         .map(|id| id.to_string())
         .collect();
     ensure_known_nodes(state, &nodes).await?;
+    let inbound_id = input.get_optional_string("inbound_id")?;
+    ensure_node_inbound_capacity(state, &nodes, inbound_id.as_deref()).await?;
     let users = parse_inbound_users(input)?;
+    if users.len() > MAX_USERS_PER_INBOUND {
+        return Err(ActionError::bad_request(format!(
+            "an inbound may contain at most {MAX_USERS_PER_INBOUND} users"
+        )));
+    }
+    validate_inbound_users_size(&users)?;
     let mut seen_subscriptions = std::collections::BTreeSet::new();
     for user in &users {
         if !seen_subscriptions.insert(user.subscription_id) {
@@ -212,7 +231,7 @@ pub(super) async fn import_inbound(
     // The panel owns the OpenVPN trust domain: create the CA on first use,
     // issue the server certificate, and issue any missing client certificates.
     let (settings, users) = if protocol == "openvpn" {
-        let settings = ensure_openvpn_certificates(state, settings, input.get_str("name")?)?;
+        let settings = ensure_openvpn_certificates(state, settings, &name)?;
         let users = ensure_openvpn_user_certificates(state, &settings, users)?;
         (settings, users)
     } else if protocol == "shadowsocks" {
@@ -220,13 +239,15 @@ pub(super) async fn import_inbound(
     } else {
         (settings, users)
     };
+    validate_inbound_settings_size(&settings)?;
+    validate_inbound_users_size(&users)?;
     validate_inbound(protocol, &settings, &users)?;
     let inbound = state
         .store
         .upsert_inbound(
             InboundInput {
-                id: input.get_optional_string("inbound_id")?,
-                name: input.get_str("name")?.to_owned(),
+                id: inbound_id,
+                name,
                 protocol: protocol.to_owned(),
                 settings,
                 enabled: input
@@ -242,6 +263,69 @@ pub(super) async fn import_inbound(
         .map_err(store_error)?;
     Ok(inbound_json(inbound))
 }
+fn validate_inbound_name(name: &str) -> Result<(), ActionError> {
+    if name.trim().is_empty() || name.len() > MAX_STRING_BYTES {
+        return Err(ActionError::bad_request(format!(
+            "inbound name must be 1-{MAX_STRING_BYTES} bytes"
+        )));
+    }
+    if name.chars().any(char::is_control) {
+        return Err(ActionError::bad_request(
+            "inbound name must not contain control characters",
+        ));
+    }
+    Ok(())
+}
+fn validate_inbound_settings_size(settings: &Value) -> Result<(), ActionError> {
+    let bytes = serde_json::to_vec(settings)
+        .map_err(|_| ActionError::bad_request("inbound settings are not serializable"))?
+        .len();
+    if bytes > MAX_INBOUND_SETTINGS_BYTES {
+        return Err(ActionError::bad_request(format!(
+            "inbound settings exceed {MAX_INBOUND_SETTINGS_BYTES} bytes"
+        )));
+    }
+    Ok(())
+}
+fn validate_inbound_users_size(users: &[InboundUserInput]) -> Result<(), ActionError> {
+    for user in users {
+        let credentials_len = serde_json::to_vec(&user.credentials)
+            .map_err(|_| ActionError::bad_request("user credentials are not serializable"))?
+            .len();
+        if credentials_len > MAX_INBOUND_CREDENTIALS_BYTES {
+            return Err(ActionError::bad_request(format!(
+                "inbound user {} credentials exceed {MAX_INBOUND_CREDENTIALS_BYTES} bytes",
+                user.subscription_id
+            )));
+        }
+    }
+    Ok(())
+}
+async fn ensure_node_inbound_capacity(
+    state: &ApiState,
+    nodes: &[String],
+    replacing: Option<&str>,
+) -> Result<(), ActionError> {
+    if nodes.is_empty() {
+        return Ok(());
+    }
+    let inbounds = state.store.list_inbounds().await.map_err(store_error)?;
+    for node_id in nodes {
+        let count = inbounds
+            .iter()
+            .filter(|inbound| {
+                Some(inbound.id.as_str()) != replacing
+                    && inbound.nodes.iter().any(|node| node == node_id)
+            })
+            .count();
+        if count >= MAX_INBOUNDS_PER_SET {
+            return Err(ActionError::bad_request(format!(
+                "node {node_id} already has {MAX_INBOUNDS_PER_SET} inbounds"
+            )));
+        }
+    }
+    Ok(())
+}
 pub(super) async fn assign_inbound(
     state: &ApiState,
     input: &Map<String, Value>,
@@ -254,6 +338,7 @@ pub(super) async fn assign_inbound(
         .map(|id| id.to_string())
         .collect();
     ensure_known_nodes(state, &nodes).await?;
+    ensure_node_inbound_capacity(state, &nodes, Some(&id)).await?;
     let inbound = state
         .store
         .set_inbound_nodes(&id, &nodes, now)
@@ -473,19 +558,74 @@ pub(super) fn validate_wireguard(
         .and_then(Value::as_object)
         .ok_or_else(|| ActionError::bad_request("WireGuard settings need an `interface` object"))?;
     for field in ["private_key", "address"] {
-        if interface
+        let value = interface
             .get(field)
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|value| !value.is_empty())
-            .is_none()
+            .ok_or_else(|| {
+                ActionError::bad_request(format!("WireGuard settings need interface.{field}"))
+            })?;
+        if value.chars().any(char::is_control) {
+            return Err(ActionError::bad_request(format!(
+                "WireGuard interface.{field} must not contain control characters"
+            )));
+        }
+    }
+    if let Some(port) = interface.get("listen_port") {
+        port.as_u64()
+            .filter(|port| (1..=u64::from(u16::MAX)).contains(port))
+            .ok_or_else(|| {
+                ActionError::bad_request(format!(
+                    "WireGuard interface.listen_port must be between 1 and {}",
+                    u16::MAX
+                ))
+            })?;
+    }
+    if let Some(mtu) = interface.get("mtu") {
+        mtu.as_u64()
+            .filter(|mtu| (1..=u64::from(u16::MAX)).contains(mtu))
+            .ok_or_else(|| {
+                ActionError::bad_request(format!(
+                    "WireGuard interface.mtu must be between 1 and {}",
+                    u16::MAX
+                ))
+            })?;
+    }
+    for field in ["post_up", "post_down", "dns"] {
+        if let Some(value) = interface.get(field)
+            && value
+                .as_str()
+                .is_none_or(|value| value.chars().any(char::is_control))
         {
             return Err(ActionError::bad_request(format!(
-                "WireGuard settings need interface.{field}"
+                "WireGuard interface.{field} must not contain control characters"
             )));
         }
     }
     for user in users {
+        for field in ["public_key", "allowed_ips", "preshared_key"] {
+            let Some(value) = user.credentials.get(field) else {
+                continue;
+            };
+            if value.is_null() && field == "preshared_key" {
+                continue;
+            }
+            let value = value.as_str().ok_or_else(|| {
+                ActionError::bad_request(format!(
+                    "WireGuard user {} credentials.{field} must be a string",
+                    user.subscription_id
+                ))
+            })?;
+            if value.chars().any(char::is_control)
+                || (field != "preshared_key" && value.trim().is_empty())
+            {
+                return Err(ActionError::bad_request(format!(
+                    "WireGuard user {} credentials.{field} is invalid",
+                    user.subscription_id
+                )));
+            }
+        }
         for field in ["public_key", "allowed_ips"] {
             if user
                 .credentials
@@ -508,15 +648,7 @@ pub(super) fn validate_openvpn(
     settings: &Value,
     users: &[InboundUserInput],
 ) -> Result<(), ActionError> {
-    if settings
-        .get("port")
-        .and_then(Value::as_u64)
-        .is_none_or(|port| !(1..=u16::MAX as u64).contains(&port))
-    {
-        return Err(ActionError::bad_request(
-            "OpenVPN settings need `port` between 1 and 65535",
-        ));
-    }
+    validate_port(settings, "OpenVPN")?;
     if settings
         .get("server")
         .and_then(Value::as_str)
@@ -526,6 +658,21 @@ pub(super) fn validate_openvpn(
     {
         return Err(ActionError::bad_request("OpenVPN settings need `server`"));
     }
+    validate_optional_text_fields(
+        settings,
+        &[
+            "server",
+            "proto",
+            "dev",
+            "client_dev",
+            "cipher",
+            "auth",
+            "ccd_netmask",
+            "verify_x509_name",
+        ],
+        "OpenVPN",
+    )?;
+    validate_string_list(settings.get("extra"), "OpenVPN `extra`", false)?;
     // Material can be a path on the node (`ca`) or PEM issued by the panel
     // (`ca_pem`); at least one is required for each.
     for field in ["ca", "cert", "key"] {
@@ -573,6 +720,7 @@ pub(super) fn validate_openvpn(
                     user.subscription_id
                 ))
             })?;
+        validate_username_field(username, "OpenVPN")?;
         if !usernames.insert(username.to_owned()) {
             return Err(ActionError::bad_request(format!(
                 "OpenVPN repeats username {username}"
@@ -601,7 +749,9 @@ pub(super) fn validate_openvpn(
                 .credentials
                 .get("password")
                 .and_then(Value::as_str)
-                .is_some();
+                .is_some_and(|password| {
+                    validate_password_text(password, "OpenVPN", username).is_ok()
+                });
             if !has_hash && !has_password {
                 return Err(ActionError::bad_request(format!(
                     "OpenVPN user {username} needs password or password_sha256"
@@ -632,15 +782,7 @@ pub(super) fn validate_l2tp(
     settings: &Value,
     users: &[InboundUserInput],
 ) -> Result<(), ActionError> {
-    if settings
-        .get("port")
-        .and_then(Value::as_u64)
-        .is_none_or(|port| !(1..=u16::MAX as u64).contains(&port))
-    {
-        return Err(ActionError::bad_request(
-            "L2TP settings need `port` between 1 and 65535",
-        ));
-    }
+    validate_port(settings, "L2TP")?;
     for field in ["gateway", "pool"] {
         if settings
             .get(field)
@@ -664,6 +806,9 @@ pub(super) fn validate_l2tp(
             "L2TP settings need a valid IPv4 `gateway`",
         ));
     }
+    validate_optional_text_fields(settings, &["pool", "bind", "ifname"], "L2TP")?;
+    validate_dns_list(settings, "L2TP", true)?;
+    validate_string_list(settings.get("extra"), "L2TP `extra`", false)?;
     let mut usernames = std::collections::BTreeSet::new();
     let mut ips = std::collections::BTreeSet::new();
     for user in users {
@@ -679,21 +824,13 @@ pub(super) fn validate_l2tp(
                     user.subscription_id
                 ))
             })?;
+        validate_username_field(username, "L2TP")?;
         if !usernames.insert(username.to_owned()) {
             return Err(ActionError::bad_request(format!(
                 "L2TP repeats username {username}"
             )));
         }
-        if user
-            .credentials
-            .get("password")
-            .and_then(Value::as_str)
-            .is_none()
-        {
-            return Err(ActionError::bad_request(format!(
-                "L2TP user {username} needs a password"
-            )));
-        }
+        validate_password_field(user.credentials.get("password"), "L2TP", username)?;
         let ip = user
             .credentials
             .get("ip")
@@ -717,8 +854,12 @@ pub(super) fn validate_l2tp_ipsec(
     validate_l2tp(settings, users)?;
     let ipsec = settings
         .get("ipsec")
-        .and_then(Value::as_object)
         .ok_or_else(|| ActionError::bad_request("L2TP/IPsec settings need an `ipsec` object"))?;
+    if !ipsec.is_object() {
+        return Err(ActionError::bad_request(
+            "L2TP/IPsec settings need an `ipsec` object",
+        ));
+    }
     for field in ["server_id", "psk"] {
         if ipsec
             .get(field)
@@ -732,6 +873,13 @@ pub(super) fn validate_l2tp_ipsec(
             )));
         }
     }
+    validate_optional_text_fields(ipsec, &["server_id", "psk"], "L2TP/IPsec `ipsec`")?;
+    validate_string_list(ipsec.get("proposals"), "L2TP/IPsec `ipsec.proposals`", true)?;
+    validate_string_list(
+        ipsec.get("esp_proposals"),
+        "L2TP/IPsec `ipsec.esp_proposals`",
+        true,
+    )?;
     Ok(())
 }
 pub(super) fn validate_ikev2(
@@ -751,6 +899,14 @@ pub(super) fn validate_ikev2(
             )));
         }
     }
+    validate_optional_text_fields(
+        settings,
+        &["server_id", "pool", "cert", "key", "ca", "local_addrs"],
+        "IKEv2",
+    )?;
+    validate_dns_list(settings, "IKEv2", false)?;
+    validate_string_list(settings.get("proposals"), "IKEv2 `proposals`", true)?;
+    validate_string_list(settings.get("esp_proposals"), "IKEv2 `esp_proposals`", true)?;
     let mut usernames = std::collections::BTreeSet::new();
     for user in users {
         let username = user
@@ -765,21 +921,13 @@ pub(super) fn validate_ikev2(
                     user.subscription_id
                 ))
             })?;
+        validate_username_field(username, "IKEv2")?;
         if !usernames.insert(username.to_owned()) {
             return Err(ActionError::bad_request(format!(
                 "IKEv2 repeats username {username}"
             )));
         }
-        if user
-            .credentials
-            .get("password")
-            .and_then(Value::as_str)
-            .is_none()
-        {
-            return Err(ActionError::bad_request(format!(
-                "IKEv2 user {username} needs a password"
-            )));
-        }
+        validate_password_field(user.credentials.get("password"), "IKEv2", username)?;
     }
     Ok(())
 }
@@ -796,13 +944,7 @@ pub(super) fn validate_shadowsocks(
             "Shadowsocks `method` must be 2022-blake3-aes-128-gcm or 2022-blake3-aes-256-gcm",
         )
     })?;
-    let port = settings
-        .get("port")
-        .and_then(Value::as_u64)
-        .filter(|port| (1..=u16::MAX as u64).contains(port))
-        .ok_or_else(|| {
-            ActionError::bad_request("Shadowsocks settings need `port` between 1 and 65535")
-        })?;
+    let port = validate_port(settings, "Shadowsocks")?;
     if let Some(transport) = settings.get("transport") {
         let transport = transport
             .as_str()
@@ -817,7 +959,7 @@ pub(super) fn validate_shadowsocks(
                 })?;
             ws.validate()
                 .map_err(|error| ActionError::bad_request(error.to_string()))?;
-            if ws.upstream_port == Some(u16::try_from(port).unwrap_or(0)) {
+            if ws.upstream_port == Some(port) {
                 return Err(ActionError::bad_request(
                     "Shadowsocks `ws.upstream_port` must differ from `port`",
                 ));
@@ -873,15 +1015,7 @@ pub(super) fn validate_shadowsocks(
                     user.subscription_id
                 ))
             })?;
-        if username.len() > 64
-            || !username
-                .chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || "_-@.".contains(ch))
-        {
-            return Err(ActionError::bad_request(format!(
-                "Shadowsocks username {username} contains unsupported characters"
-            )));
-        }
+        validate_username_field(username, "Shadowsocks")?;
         if !usernames.insert(username.to_owned()) {
             return Err(ActionError::bad_request(format!(
                 "duplicate Shadowsocks username {username}"
@@ -910,15 +1044,7 @@ pub(super) fn validate_proxy(
     settings: &Value,
     users: &[InboundUserInput],
 ) -> Result<(), ActionError> {
-    if settings
-        .get("port")
-        .and_then(Value::as_u64)
-        .is_none_or(|port| !(1..=u16::MAX as u64).contains(&port))
-    {
-        return Err(ActionError::bad_request(
-            "SOCKS/HTTP settings need `port` between 1 and 65535",
-        ));
-    }
+    validate_port(settings, "SOCKS/HTTP")?;
     if let Some(listen) = settings.get("listen") {
         let listen = listen
             .as_str()
@@ -953,15 +1079,7 @@ pub(super) fn validate_proxy(
                         user.subscription_id
                     ))
                 })?;
-            if username.len() > 64
-                || !username
-                    .chars()
-                    .all(|ch| ch.is_ascii_alphanumeric() || "_-@.".contains(ch))
-            {
-                return Err(ActionError::bad_request(format!(
-                    "proxy username {username} contains unsupported characters"
-                )));
-            }
+            validate_username_field(username, "proxy")?;
             if !usernames.insert(username.to_owned()) {
                 return Err(ActionError::bad_request(format!(
                     "duplicate proxy username {username}"
@@ -985,15 +1103,7 @@ pub(super) fn validate_hysteria2(
     settings: &Value,
     users: &[InboundUserInput],
 ) -> Result<(), ActionError> {
-    if settings
-        .get("port")
-        .and_then(Value::as_u64)
-        .is_none_or(|port| !(1..=u16::MAX as u64).contains(&port))
-    {
-        return Err(ActionError::bad_request(
-            "Hysteria 2 settings need `port` between 1 and 65535",
-        ));
-    }
+    validate_port(settings, "Hysteria 2")?;
     let present = |field: &str| {
         settings
             .get(field)
@@ -1008,6 +1118,11 @@ pub(super) fn validate_hysteria2(
             "Hysteria 2 settings need cert_pem/key_pem or cert/key",
         ));
     }
+    validate_optional_text_fields(
+        settings,
+        &["cert", "key", "sni", "obfs_password", "up", "down"],
+        "Hysteria 2",
+    )?;
     if let Some(obfs) = settings.get("obfs") {
         let obfs = obfs
             .as_str()
@@ -1042,15 +1157,7 @@ pub(super) fn validate_hysteria2(
                     user.subscription_id
                 ))
             })?;
-        if username.len() > 64
-            || !username
-                .chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || "_-@.".contains(ch))
-        {
-            return Err(ActionError::bad_request(format!(
-                "Hysteria 2 username {username} contains unsupported characters"
-            )));
-        }
+        validate_username_field(username, "Hysteria 2")?;
         if !usernames.insert(username.to_owned()) {
             return Err(ActionError::bad_request(format!(
                 "duplicate Hysteria 2 username {username}"
@@ -1067,11 +1174,7 @@ pub(super) fn validate_hysteria2(
                     "Hysteria 2 user {username} needs credentials.password"
                 ))
             })?;
-        if password.len() > 128 {
-            return Err(ActionError::bad_request(format!(
-                "Hysteria 2 password for {username} is too long"
-            )));
-        }
+        validate_password_text(password, "Hysteria 2", username)?;
     }
     Ok(())
 }

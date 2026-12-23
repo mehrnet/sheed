@@ -10,109 +10,105 @@ use common::*;
 use axum::body::Body;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
-use sheed::panel::api::router;
 use tower::ServiceExt;
 
 #[sqlx::test(migrations = "./migrations")]
 async fn tunnel_uris_are_served_in_base64_xray_and_hybrid(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = subscription_app(&pool, &"44".repeat(32), "vpn.test").await;
 
-    let _ = create_empty_subscription(&app, &token, 1).await;
-    let _ = provision_node(&app, &token, NODE_ID, "44".repeat(32)).await;
-    let (status, _) = action(
+    let wg_id = import_inbound_id(
         &app,
         &token,
-        "nodes.set_address",
-        json!({ "node_id": NODE_ID, "address": "vpn.test" }),
+        json!({
+            "name": "WG",
+            "protocol": "wireguard",
+            "settings": {
+                "interface": {
+                    "private_key": SERVER_KEY,
+                    "address": "10.66.0.1/24",
+                    "listen_port": 51820,
+                    "mtu": 1380
+                }
+            },
+            "node_ids": [NODE_ID],
+            "users": [{
+                "subscription_id": 1,
+                "credentials": {
+                    "public_key": "client-public",
+                    "private_key": CLIENT_KEY,
+                    "allowed_ips": "10.66.0.2/32",
+                    "preshared_key": "psk-value",
+                    "persistent_keepalive": 25
+                },
+                "enabled": true
+            }],
+            "enabled": true
+        }),
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
 
-    let wg = json!({
-        "name": "WG",
-        "protocol": "wireguard",
-        "settings": {
-            "interface": {
-                "private_key": SERVER_KEY,
-                "address": "10.66.0.1/24",
-                "listen_port": 51820,
-                "mtu": 1380
-            }
-        },
-        "node_ids": [NODE_ID],
-        "users": [{
-            "subscription_id": 1,
-            "credentials": {
-                "public_key": "client-public",
-                "private_key": CLIENT_KEY,
-                "allowed_ips": "10.66.0.2/32",
-                "preshared_key": "psk-value",
-                "persistent_keepalive": 25
+    let awg_id = import_inbound_id(
+        &app,
+        &token,
+        json!({
+            "name": "AWG",
+            "protocol": "amneziawg",
+            "settings": {
+                "interface": {
+                    "private_key": SERVER_KEY,
+                    "address": "10.67.0.1/24",
+                    "listen_port": 51821,
+                    "mtu": 1280,
+                    "jc": 4,
+                    "jmin": 40,
+                    "jmax": 70,
+                    "s1": 15,
+                    "s2": 20,
+                    "h1": "100-200",
+                    "h2": 300,
+                    "h3": 400,
+                    "h4": 500
+                }
             },
+            "node_ids": [NODE_ID],
+            "users": [{
+                "subscription_id": 1,
+                "credentials": {
+                    "public_key": "client-public-awg",
+                    "private_key": CLIENT_KEY,
+                    "allowed_ips": "10.67.0.2/32"
+                },
+                "enabled": true
+            }],
             "enabled": true
-        }],
-        "enabled": true
-    });
-    let wg = import_inbound(&app, &token, wg).await;
-    let wg_id = wg["inbound_id"].as_str().unwrap().to_owned();
+        }),
+    )
+    .await;
 
-    let awg = json!({
-        "name": "AWG",
-        "protocol": "amneziawg",
-        "settings": {
-            "interface": {
-                "private_key": SERVER_KEY,
-                "address": "10.67.0.1/24",
-                "listen_port": 51821,
-                "mtu": 1280,
-                "jc": 4,
-                "jmin": 40,
-                "jmax": 70,
-                "s1": 15,
-                "s2": 20,
-                "h1": "100-200",
-                "h2": 300,
-                "h3": 400,
-                "h4": 500
-            }
-        },
-        "node_ids": [NODE_ID],
-        "users": [{
-            "subscription_id": 1,
-            "credentials": {
-                "public_key": "client-public-awg",
-                "private_key": CLIENT_KEY,
-                "allowed_ips": "10.67.0.2/32"
+    let ovpn_id = import_inbound_id(
+        &app,
+        &token,
+        json!({
+            "name": "OVPN",
+            "protocol": "openvpn",
+            "settings": {
+                "port": 1194,
+                "proto": "udp",
+                "dev": "tun0",
+                "server": "10.8.0.0 255.255.255.0",
+                "cipher": "AES-256-GCM",
+                "auth": "SHA256",
+                "auth_mode": "none",
+                "client_cert": false
             },
+            "node_ids": [NODE_ID],
+            "users": [],
             "enabled": true
-        }],
-        "enabled": true
-    });
-    let awg = import_inbound(&app, &token, awg).await;
-    let awg_id = awg["inbound_id"].as_str().unwrap().to_owned();
+        }),
+    )
+    .await;
 
-    let ovpn = json!({
-        "name": "OVPN",
-        "protocol": "openvpn",
-        "settings": {
-            "port": 1194,
-            "proto": "udp",
-            "dev": "tun0",
-            "server": "10.8.0.0 255.255.255.0",
-            "cipher": "AES-256-GCM",
-            "auth": "SHA256",
-            "auth_mode": "none",
-            "client_cert": false
-        },
-        "node_ids": [NODE_ID],
-        "users": [],
-        "enabled": true
-    });
-    let ovpn = import_inbound(&app, &token, ovpn).await;
-    let ovpn_id = ovpn["inbound_id"].as_str().unwrap().to_owned();
-
-    let outbound = import_outbound(
+    let outbound_id = import_outbound_id(
         &app,
         &token,
         json!({
@@ -124,9 +120,8 @@ async fn tunnel_uris_are_served_in_base64_xray_and_hybrid(pool: sqlx::PgPool) {
         }),
     )
     .await;
-    let outbound_id = outbound["outbound_id"].as_str().unwrap().to_owned();
 
-    let template = import_template_ok(
+    let (_, granted) = import_and_apply_template(
         &app,
         &token,
         json!({
@@ -140,32 +135,11 @@ async fn tunnel_uris_are_served_in_base64_xray_and_hybrid(pool: sqlx::PgPool) {
             "outbound_ids": [outbound_id.clone()],
             "enabled": true
         }),
+        1,
     )
     .await;
-    let template_id = template["template_id"].as_str().unwrap().to_owned();
-    let (status, granted) = action(
-        &app,
-        &token,
-        "subscriptions.apply_template",
-        json!({ "subscription_id": 1, "template_id": template_id }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{granted}");
-    let (status, _) = action(
-        &app,
-        &token,
-        "subscriptions.set_route",
-        json!({ "subscription_id": 1, "outbound_id": outbound_id }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    let url = granted["subscription_url"].as_str().unwrap();
-    let path = url
-        .splitn(4, '/')
-        .nth(3)
-        .unwrap_or_default()
-        .trim_start_matches('/');
-    let base = format!("/{path}");
+    set_default_route(&app, &token, 1, &outbound_id).await;
+    let base = subscription_path(granted["subscription_url"].as_str().unwrap());
 
     let response = app
         .clone()

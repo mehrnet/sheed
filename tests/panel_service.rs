@@ -1,8 +1,11 @@
 //! Durable master service tests against Postgres.
 
+mod common;
+
+use common::{nightly, quota, voucher_token as token};
 use std::time::Duration;
 
-use sheed::billing::{GB, Quota, Schedule};
+use sheed::billing::{GB, Quota};
 use sheed::control::{
     Assign, ConnectionId, ErrorCode, Heartbeat, Hello, LEASE_FEATURE, LOG_INGEST_FEATURE,
     MasterConfig, Message, MetricRollup, MetricsAck, MetricsBatch, NodeCapabilities, NodeHealth,
@@ -91,53 +94,6 @@ async fn provisioning_template(
 
 fn make_service(pool: sqlx::PgPool, key: MasterKey) -> MasterService {
     MasterService::with_store(PgStore::from_pool(pool), key, config())
-}
-
-fn quota(gb: u32, hours: u16, priority: u8) -> Quota {
-    Quota {
-        gb,
-        schedule: None,
-        duration_h: hours,
-        device_limit: 0,
-        priority,
-        burnable: true,
-    }
-}
-
-fn nightly(gb: u32, hours: u16) -> Quota {
-    Quota {
-        gb,
-        schedule: Some(Schedule {
-            tz_offset_15m: 14,
-            days: 0x7f,
-            start_slot: 8,
-            end_slot: 28,
-        }),
-        duration_h: hours,
-        device_limit: 0,
-        priority: 0,
-        burnable: true,
-    }
-}
-
-fn token(
-    key: &MasterKey,
-    created_at: u64,
-    provider_id: u16,
-    order_id: u32,
-    quota: &Quota,
-    expiry_hr: u16,
-) -> String {
-    let payload = sheed::muv::VoucherPayload {
-        contract_id: sheed::billing::CONTRACT_ID,
-        created_ts: sheed::muv::created_ts_at(created_at).unwrap(),
-        expiry_hr,
-        provider_id,
-        product_id: 1,
-        order_id,
-        order_opts: quota.encode().unwrap(),
-    };
-    sheed::muv::issue(key, &payload).unwrap()
 }
 
 fn hello_token(node_id: NodeId, epoch: u64, token: &str) -> Message {

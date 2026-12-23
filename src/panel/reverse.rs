@@ -5,26 +5,20 @@
 //! of the control protocol over the WebSocket stream.
 
 use std::path::PathBuf;
-use std::pin::Pin;
 use std::sync::Arc;
-use std::task::Poll;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use tokio::io::ReadBuf;
-use tokio::sync::mpsc;
-
+use crate::control::ws_bridge::websocket_bridge;
 use crate::panel::PeerIdentity;
 use crate::panel::server::{ServerHandle, serve_connection_with_peer};
 use crate::transport::{client_config, sha256};
 use anyhow::{Context, Result, bail};
-use futures_util::{SinkExt, StreamExt};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::client_async;
-use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 use crate::panel::config::ReverseControl;
@@ -254,154 +248,16 @@ async fn socks5h_connect(proxy: &str, host: &str, port: u16) -> Result<TcpStream
     Ok(stream)
 }
 
-/// Byte stream backed by two channels.
-///
-/// Unlike `tokio::io::duplex`, dropping one direction closes it immediately:
-/// the reader observes end-of-file as soon as the writer is gone, which is what
-/// lets the control session notice a closed peer.
-struct ChannelStream {
-    inbound: mpsc::Receiver<Vec<u8>>,
-    outbound: mpsc::UnboundedSender<Vec<u8>>,
-    buffer: Vec<u8>,
-    offset: usize,
-    closed: bool,
-}
-
-impl AsyncRead for ChannelStream {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<std::io::Result<()>> {
-        if buf.remaining() == 0 {
-            return Poll::Ready(Ok(()));
-        }
-        loop {
-            if self.offset < self.buffer.len() {
-                let remaining = &self.buffer[self.offset..];
-                let take = remaining.len().min(buf.remaining());
-                buf.put_slice(&remaining[..take]);
-                self.offset += take;
-                if self.offset == self.buffer.len() {
-                    self.buffer.clear();
-                    self.offset = 0;
-                }
-                return Poll::Ready(Ok(()));
-            }
-            if self.closed {
-                return Poll::Ready(Ok(()));
-            }
-            match self.inbound.poll_recv(cx) {
-                Poll::Ready(Some(data)) => {
-                    self.buffer = data;
-                    self.offset = 0;
-                }
-                Poll::Ready(None) => {
-                    self.closed = true;
-                    return Poll::Ready(Ok(()));
-                }
-                Poll::Pending => return Poll::Pending,
-            }
-        }
-    }
-}
-
-impl AsyncWrite for ChannelStream {
-    fn poll_write(
-        self: Pin<&mut Self>,
-        _cx: &mut std::task::Context<'_>,
-        buf: &[u8],
-    ) -> Poll<std::io::Result<usize>> {
-        if buf.is_empty() {
-            return Poll::Ready(Ok(0));
-        }
-        match self.outbound.send(buf.to_vec()) {
-            Ok(()) => Poll::Ready(Ok(buf.len())),
-            Err(_) => Poll::Ready(Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))),
-        }
-    }
-
-    fn poll_flush(
-        self: Pin<&mut Self>,
-        _cx: &mut std::task::Context<'_>,
-    ) -> Poll<std::io::Result<()>> {
-        Poll::Ready(Ok(()))
-    }
-
-    fn poll_shutdown(
-        self: Pin<&mut Self>,
-        _cx: &mut std::task::Context<'_>,
-    ) -> Poll<std::io::Result<()>> {
-        Poll::Ready(Ok(()))
-    }
-}
-
-/// Bridge a WebSocket to a byte stream for the control protocol.
-///
-/// The socket is owned by a single task. Splitting it with
-/// `futures_util::StreamExt::split` would share a lock between the read and
-/// write halves, so a half blocked on a full pipe would starve the other and a
-/// closed peer could never be observed.
-fn websocket_bridge<S>(ws: WebSocketStream<S>) -> ChannelStream
-where
-    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
-{
-    let (inbound_tx, inbound) = mpsc::channel::<Vec<u8>>(32);
-    let (outbound, mut outbound_rx) = mpsc::unbounded_channel::<Vec<u8>>();
-
-    tokio::spawn(async move {
-        let mut ws = ws;
-        // The node reports metrics about once a second. If nothing arrives for
-        // this long the peer is gone even if the socket was never closed (a
-        // proxy can keep a half-open connection alive forever).
-        let mut last_rx = Instant::now();
-        let mut idle = tokio::time::interval(Duration::from_secs(15));
-        idle.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            tokio::select! {
-                message = ws.next() => match message {
-                    Some(Ok(Message::Binary(data))) => {
-                        last_rx = Instant::now();
-                        if inbound_tx.send(data.to_vec()).await.is_err() {
-                            break;
-                        }
-                    }
-                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
-                    _ => {}
-                },
-                _ = idle.tick() => {
-                    if last_rx.elapsed() > Duration::from_secs(90) {
-                        break;
-                    }
-                },
-                data = outbound_rx.recv() => match data {
-                    Some(data) => {
-                        if ws.send(Message::Binary(data.into())).await.is_err() {
-                            break;
-                        }
-                    }
-                    None => break,
-                },
-            }
-        }
-    });
-
-    ChannelStream {
-        inbound,
-        outbound,
-        buffer: Vec::new(),
-        offset: 0,
-        closed: false,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::transport::TlsAcceptor;
     use crate::transport::certs::GeneratedCa;
+    use futures_util::{SinkExt, StreamExt};
     use tokio::net::TcpListener;
+    use tokio::sync::mpsc;
     use tokio_tungstenite::accept_hdr_async;
+    use tokio_tungstenite::tungstenite::Message;
     use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 
     fn entry(url: &str, socks5: Option<String>, server_name: &str, token: &str) -> ReverseControl {
@@ -432,35 +288,6 @@ mod tests {
         ] {
             assert!(parse_target(url).is_err(), "{url} should be rejected");
         }
-    }
-
-    #[tokio::test]
-    async fn channel_stream_roundtrips_and_signals_eof() {
-        let (in_tx, in_rx) = mpsc::channel::<Vec<u8>>(4);
-        let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Vec<u8>>();
-        let mut stream = ChannelStream {
-            inbound: in_rx,
-            outbound: out_tx,
-            buffer: Vec::new(),
-            offset: 0,
-            closed: false,
-        };
-
-        stream.write_all(b"hello").await.unwrap();
-        assert_eq!(out_rx.recv().await.unwrap(), b"hello".to_vec());
-
-        in_tx.send(b"world".to_vec()).await.unwrap();
-        let mut read = [0u8; 5];
-        stream.read_exact(&mut read).await.unwrap();
-        assert_eq!(&read, b"world");
-
-        drop(in_tx);
-        let mut eof = [0u8; 1];
-        assert_eq!(stream.read(&mut eof).await.unwrap(), 0);
-
-        drop(out_rx);
-        let error = stream.write_all(b"late").await.unwrap_err();
-        assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
     }
 
     /// Minimal SOCKS5 server that records the CONNECT target and forwards to

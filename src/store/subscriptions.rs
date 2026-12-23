@@ -2,6 +2,33 @@
 
 use super::*;
 
+async fn insert_subscription_row(
+    tx: &mut Transaction<'_, Postgres>,
+    subscription: &Subscription,
+    name: Option<&str>,
+    user_id: u64,
+    control_version: i64,
+    now: u64,
+) -> Result<(), StoreError> {
+    let blob = postcard::to_stdvec(&subscription.snapshot())?;
+    sqlx::query(
+        "INSERT INTO subscriptions
+            (id, user_id, name, control_version, state, next_event_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+    )
+    .bind(id_i64(subscription.id())?)
+    .bind(id_i64(user_id)?)
+    .bind(name)
+    .bind(control_version)
+    .bind(blob)
+    .bind(next_event_at(subscription)?)
+    .bind(now_i64(now)?)
+    .execute(&mut **tx)
+    .await
+    .map_err(map_conflict("subscription already exists"))?;
+    Ok(())
+}
+
 impl PgStore {
     pub async fn count_subscriptions(&self) -> Result<u64, StoreError> {
         let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM subscriptions")
@@ -118,6 +145,39 @@ impl PgStore {
             .await?;
         u64_from_i64(id)
     }
+    /// Insert a subscription using an explicitly supplied id.
+    ///
+    /// The generated-id sequence is advanced in the same transaction so later
+    /// machine-allocated ids cannot collide with the imported row.
+    pub async fn insert_imported_subscription(
+        &self,
+        subscription: &Subscription,
+        name: Option<&str>,
+        user_id: u64,
+        manager_id: u64,
+        control_version: i64,
+        now: u64,
+    ) -> Result<(), StoreError> {
+        let mut tx = self.pool.begin().await?;
+        insert_subscription_row(&mut tx, subscription, name, user_id, control_version, now).await?;
+        sqlx::query(
+            "SELECT setval(
+                 'subscription_id_seq',
+                 GREATEST($1::bigint, COALESCE((SELECT last_value FROM subscription_id_seq), 0)),
+                 TRUE
+             )",
+        )
+        .bind(id_i64(subscription.id())?)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("UPDATE subscriptions SET managed_by = $2 WHERE id = $1")
+            .bind(id_i64(subscription.id())?)
+            .bind(id_i64(manager_id)?)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
     /// Insert a new subscription without overwriting an existing row.
     pub async fn insert_subscription(
         &self,
@@ -165,22 +225,9 @@ impl PgStore {
         control_version: i64,
         now: u64,
     ) -> Result<(), StoreError> {
-        let blob = postcard::to_stdvec(&subscription.snapshot())?;
-        sqlx::query(
-            "INSERT INTO subscriptions
-                (id, user_id, name, control_version, state, next_event_at, updated_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7)",
-        )
-        .bind(id_i64(subscription.id())?)
-        .bind(id_i64(user_id)?)
-        .bind(name)
-        .bind(control_version)
-        .bind(blob)
-        .bind(next_event_at(subscription)?)
-        .bind(now_i64(now)?)
-        .execute(&self.pool)
-        .await
-        .map_err(map_conflict("subscription already exists"))?;
+        let mut tx = self.pool.begin().await?;
+        insert_subscription_row(&mut tx, subscription, name, user_id, control_version, now).await?;
+        tx.commit().await?;
         Ok(())
     }
     /// Managing panel admin for a subscription. `None` means the subscription

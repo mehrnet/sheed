@@ -262,38 +262,6 @@ impl Projection {
         }
         Ok(())
     }
-    /// Users routed through one SS egress group.
-    pub(super) fn group_users<'a>(
-        &self,
-        inbound: &'a InboundSpec,
-        group: &crate::control::ListenerGroup,
-    ) -> Vec<&'a crate::control::InboundUser> {
-        inbound
-            .users
-            .iter()
-            .filter(|user| {
-                if !user.enabled {
-                    return false;
-                }
-                let route = self
-                    .routes
-                    .iter()
-                    .find(|route| {
-                        route.subscription_id == user.subscription_id
-                            && route.inbound_id.as_deref() == Some(inbound.id.as_str())
-                    })
-                    .or_else(|| {
-                        self.routes.iter().find(|route| {
-                            route.subscription_id == user.subscription_id
-                                && route.inbound_id.is_none()
-                        })
-                    });
-                route.is_some_and(|route| {
-                    self.route_open(route) && route.outbound_id == group.outbound_id
-                })
-            })
-            .collect()
-    }
     /// One shadowsocks-go process per `(inbound, outbound)` egress group.
     pub(super) fn refresh_shadowsocks_grouped(&mut self, inbound: &InboundSpec) -> Result<()> {
         if let Some(process) = &mut self.shadowsocks_process {
@@ -313,35 +281,11 @@ impl Projection {
         let mut next = BTreeMap::new();
         let mut kicks = Vec::new();
         for (index, group) in groups.into_iter().enumerate() {
-            let users: Vec<&crate::control::InboundUser> = inbound
-                .users
-                .iter()
-                .filter(|user| {
-                    if !user.enabled {
-                        return false;
-                    }
-                    let route = self
-                        .routes
-                        .iter()
-                        .find(|route| {
-                            route.subscription_id == user.subscription_id
-                                && route.inbound_id.as_deref() == Some(inbound.id.as_str())
-                        })
-                        .or_else(|| {
-                            self.routes.iter().find(|route| {
-                                route.subscription_id == user.subscription_id
-                                    && route.inbound_id.is_none()
-                            })
-                        });
-                    route.is_some_and(|route| {
-                        self.route_open(route) && route.outbound_id == group.outbound_id
-                    })
-                })
-                .collect();
+            let users = self.group_users(inbound, &group);
             if users.is_empty() {
                 continue;
             }
-            let key = format!("{}\u{0}{}", group.inbound_id, group.outbound_id);
+            let key = group_key(&group);
             let config_path = self
                 .shadowsocks_config_path
                 .with_file_name(format!("shadowsocks-{}.json", group.port));
@@ -402,7 +346,7 @@ impl Projection {
                 .filter(|(username, psk)| current_users.get(*username) != Some(*psk))
                 .map(|(username, _)| username.clone())
                 .collect();
-            if self.apply && entry.process.is_none() {
+            ensure_group_process(self.apply, &mut entry.process, || {
                 let mut spec = ProcessSpec::new(
                     "shadowsocks",
                     self.shadowsocks_binary.clone(),
@@ -411,28 +355,28 @@ impl Projection {
                 spec.args = self.shadowsocks_args.clone();
                 spec.args.push(config_path.display().to_string());
                 spec.workdir = config_path.parent().map(Path::to_path_buf);
-                entry.process = Some(ProcessSupervisor::new(spec));
-            }
-            if let Some(process) = &mut entry.process {
-                if !process.is_running() {
-                    process.start()?;
-                } else if entry.last_signature.as_deref() != Some(rendered.signature.as_str()) {
-                    process.restart()?;
-                } else if entry.last_users_signature.as_deref()
-                    != Some(rendered.users_signature.as_str())
-                {
-                    // Reload credentials, then kick only the users whose
-                    // credentials were removed or changed. Other users on the
-                    // shared process keep their TCP and UDP sessions.
-                    process.signal("USR1")?;
-                    if !revoked.is_empty() {
-                        kicks.push(crate::node::shadowsocks_stats::KickRequest {
-                            api: api.clone(),
-                            secret: self.shadowsocks_api_secret.clone(),
-                            server: inbound.id.clone(),
-                            users: revoked.clone(),
-                        });
-                    }
+                spec
+            });
+            let signature_changed =
+                entry.last_signature.as_deref() != Some(rendered.signature.as_str());
+            let users_changed =
+                entry.last_users_signature.as_deref() != Some(rendered.users_signature.as_str());
+            let restarted = reconcile_group_process(&mut entry.process, signature_changed)?;
+            if !restarted
+                && users_changed
+                && let Some(process) = &mut entry.process
+            {
+                // Reload credentials, then kick only the users whose
+                // credentials were removed or changed. Other users on the
+                // shared process keep their TCP and UDP sessions.
+                process.signal("USR1")?;
+                if !revoked.is_empty() {
+                    kicks.push(crate::node::shadowsocks_stats::KickRequest {
+                        api: api.clone(),
+                        secret: self.shadowsocks_api_secret.clone(),
+                        server: inbound.id.clone(),
+                        users: revoked.clone(),
+                    });
                 }
             }
             entry.api = api;

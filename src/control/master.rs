@@ -1,80 +1,22 @@
-//! Master-side control hub.
+//! Test-only in-memory master reference implementation.
 //!
-//! The hub owns the authoritative [`Subscription`] ledgers. A transport server
-//! maps sockets to [`ConnectionId`]s, calls [`MasterHub::handle`] for decoded
-//! messages, and writes the returned `(connection, message)` pairs. A timer
-//! calls [`MasterHub::tick`] at [`MasterHub::next_deadline`] (and periodically)
-//! so window/validity transitions are broadcast as fresh snapshots.
-//!
-//! This milestone deliberately keeps the registry in memory. Persistence is a
-//! separate layer; the protocol and snapshot/ack rules are already shaped for
-//! it.
+//! Production runs the Postgres-authoritative `MasterService`; this hub is a
+//! deterministic oracle for protocol and billing end-to-end tests. A transport
+//! server maps sockets to [`ConnectionId`]s, calls [`MasterHub::handle`] for
+//! decoded messages, and writes the returned `(connection, message)` pairs.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::billing::{BillingError, ChargeReport, Quota, Subscription};
 
-use crate::control::node::{
-    DEFAULT_HEARTBEAT_INTERVAL_MS, DEFAULT_REPORT_INTERVAL_MS, MAX_HEARTBEAT_INTERVAL_MS,
-    MAX_REPORT_INTERVAL_MS, MIN_HEARTBEAT_INTERVAL_MS, MIN_REPORT_INTERVAL_MS,
-};
+use super::MasterConfig;
+use super::config::validate_master_config;
+
 use crate::control::protocol::{
     Assign, ConnectionId, ErrorCode, Heartbeat, HeartbeatAck, Hello, MAX_REPORTS_PER_MESSAGE,
     MAX_STRING_BYTES, Message, NodeId, PROTOCOL_VERSION, Report, Resync, SessionEpoch, Snapshot,
     SubscriptionId, Unassign, UnassignReason, Welcome,
 };
-
-#[derive(Debug, Clone)]
-pub struct MasterConfig {
-    pub protocol_version: u16,
-    pub report_interval_ms: u32,
-    pub heartbeat_interval_ms: u32,
-    pub max_subscriptions_per_node: usize,
-    /// Reject `Hello` unless the TLS peer certificate and per-node token
-    /// match the Postgres node record. Tests may disable this explicitly.
-    pub require_node_auth: bool,
-    /// Public panel URL replicated nodes use for config links.
-    pub public_url: String,
-}
-
-impl Default for MasterConfig {
-    fn default() -> Self {
-        Self {
-            protocol_version: PROTOCOL_VERSION,
-            report_interval_ms: DEFAULT_REPORT_INTERVAL_MS,
-            heartbeat_interval_ms: DEFAULT_HEARTBEAT_INTERVAL_MS,
-            max_subscriptions_per_node: 100_000,
-            require_node_auth: true,
-            public_url: String::new(),
-        }
-    }
-}
-
-impl MasterConfig {
-    fn validate(&self) -> Result<(), MasterError> {
-        if self.protocol_version != PROTOCOL_VERSION {
-            return Err(MasterError::InvalidConfig(
-                "protocol_version must match PROTOCOL_VERSION",
-            ));
-        }
-        if !(MIN_REPORT_INTERVAL_MS..=MAX_REPORT_INTERVAL_MS).contains(&self.report_interval_ms) {
-            return Err(MasterError::InvalidConfig("report interval out of range"));
-        }
-        if !(MIN_HEARTBEAT_INTERVAL_MS..=MAX_HEARTBEAT_INTERVAL_MS)
-            .contains(&self.heartbeat_interval_ms)
-        {
-            return Err(MasterError::InvalidConfig(
-                "heartbeat interval out of range",
-            ));
-        }
-        if self.max_subscriptions_per_node == 0 {
-            return Err(MasterError::InvalidConfig(
-                "max_subscriptions_per_node must be positive",
-            ));
-        }
-        Ok(())
-    }
-}
 
 /// Result of applying one usage report to the ledger.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -113,28 +55,6 @@ impl Registry {
         }
         self.subscriptions.insert(subscription_id, subscription);
         self.versions.insert(subscription_id, 1);
-        Ok(())
-    }
-
-    /// Replace or insert a subscription with a known control version. Used by
-    /// the persistence layer when loading the master.
-    pub fn insert_with_version(
-        &mut self,
-        subscription_id: SubscriptionId,
-        subscription: Subscription,
-        version: u64,
-    ) -> Result<(), MasterError> {
-        if subscription.id() != subscription_id {
-            return Err(MasterError::SubscriptionIdMismatch {
-                expected: subscription_id,
-                got: subscription.id(),
-            });
-        }
-        if version == 0 {
-            return Err(MasterError::InvalidSnapshotVersion(version));
-        }
-        self.subscriptions.insert(subscription_id, subscription);
-        self.versions.insert(subscription_id, version);
         Ok(())
     }
 
@@ -217,42 +137,6 @@ impl Registry {
             subscription.activate(quota, now)?;
         }
         Ok(self.bump_version(subscription_id))
-    }
-
-    pub fn burn(
-        &mut self,
-        subscription_id: SubscriptionId,
-        quota_id: u64,
-        now: u64,
-    ) -> Result<bool, MasterError> {
-        let burned = {
-            let subscription = self
-                .subscriptions
-                .get_mut(&subscription_id)
-                .ok_or(MasterError::UnknownSubscription(subscription_id))?;
-            subscription.burn(quota_id, now)?
-        };
-        if burned {
-            self.bump_version(subscription_id);
-        }
-        Ok(burned)
-    }
-
-    pub fn set_active_devices(
-        &mut self,
-        subscription_id: SubscriptionId,
-        devices: u32,
-        now: u64,
-    ) -> Result<(), MasterError> {
-        {
-            let subscription = self
-                .subscriptions
-                .get_mut(&subscription_id)
-                .ok_or(MasterError::UnknownSubscription(subscription_id))?;
-            subscription.set_active_devices(devices, now)?;
-        }
-        self.bump_version(subscription_id);
-        Ok(())
     }
 
     /// Advance one subscription to `now` without charging bytes. Returns
@@ -403,12 +287,11 @@ pub struct MasterHub {
     node_connections: BTreeMap<NodeId, ConnectionId>,
     next_connection_id: ConnectionId,
     last_now: u64,
-    dirty: BTreeSet<SubscriptionId>,
 }
 
 impl MasterHub {
     pub fn new(config: MasterConfig) -> Result<Self, MasterError> {
-        config.validate()?;
+        validate_master_config(&config)?;
         Ok(Self {
             config,
             registry: Registry::new(),
@@ -416,12 +299,7 @@ impl MasterHub {
             node_connections: BTreeMap::new(),
             next_connection_id: 1,
             last_now: 0,
-            dirty: BTreeSet::new(),
         })
-    }
-
-    pub fn config(&self) -> &MasterConfig {
-        &self.config
     }
 
     /// Last accepted master time. All mutating entry points clamp to it, so a
@@ -433,46 +311,6 @@ impl MasterHub {
     fn clamp_now(&mut self, now: u64) -> u64 {
         self.last_now = self.last_now.max(now);
         self.last_now
-    }
-
-    /// Raise the master clock to at least `now`. Used after loading persisted
-    /// state or after a store transaction applied a later timestamp.
-    pub fn observe_time(&mut self, now: u64) -> u64 {
-        self.clamp_now(now)
-    }
-
-    fn mark_dirty(&mut self, subscription_id: SubscriptionId) {
-        self.dirty.insert(subscription_id);
-    }
-
-    /// Take the set of subscriptions whose durable state changed since the
-    /// last drain. A persistence layer saves these and then clears the set.
-    pub fn take_dirty(&mut self) -> BTreeSet<SubscriptionId> {
-        std::mem::take(&mut self.dirty)
-    }
-
-    /// Restore dirty markers after a failed persistence attempt.
-    pub fn restore_dirty(&mut self, dirty: BTreeSet<SubscriptionId>) {
-        self.dirty.extend(dirty);
-    }
-
-    /// Load a subscription with its persisted control version. Removes it from
-    /// the dirty set because the caller has just read it from durable state.
-    pub fn load_subscription(
-        &mut self,
-        subscription_id: SubscriptionId,
-        subscription: Subscription,
-        control_version: u64,
-    ) -> Result<(), MasterError> {
-        self.registry
-            .insert_with_version(subscription_id, subscription, control_version)?;
-        self.dirty.remove(&subscription_id);
-        Ok(())
-    }
-
-    /// Load an assignment without generating control messages.
-    pub fn load_assignment(&mut self, node_id: NodeId, subscription_id: SubscriptionId) {
-        self.registry.assign(node_id, subscription_id);
     }
 
     pub fn registry(&self) -> &Registry {
@@ -499,10 +337,6 @@ impl MasterHub {
         self.sessions.len()
     }
 
-    pub fn connected_node_count(&self) -> usize {
-        self.node_connections.len()
-    }
-
     pub fn connection_for(&self, node_id: NodeId) -> Option<ConnectionId> {
         self.node_connections.get(&node_id).copied()
     }
@@ -513,7 +347,6 @@ impl MasterHub {
         subscription: Subscription,
     ) -> Result<(), MasterError> {
         self.registry.insert(subscription_id, subscription)?;
-        self.mark_dirty(subscription_id);
         Ok(())
     }
 
@@ -540,9 +373,7 @@ impl MasterHub {
             return Err(MasterError::TooManySubscriptions { node: node_id });
         }
         self.registry.assign(node_id, subscription_id);
-        if self.registry.refresh(subscription_id, now).unwrap_or(false) {
-            self.mark_dirty(subscription_id);
-        }
+        let _ = self.registry.refresh(subscription_id, now).unwrap_or(false);
         Ok(self.push_assignment(node_id, subscription_id))
     }
 
@@ -576,33 +407,6 @@ impl MasterHub {
     ) -> Result<Vec<(ConnectionId, Message)>, MasterError> {
         let now = self.clamp_now(now);
         self.registry.activate(subscription_id, quota, now)?;
-        self.mark_dirty(subscription_id);
-        Ok(self.broadcast(subscription_id, now))
-    }
-
-    pub fn burn(
-        &mut self,
-        subscription_id: SubscriptionId,
-        quota_id: u64,
-        now: u64,
-    ) -> Result<Vec<(ConnectionId, Message)>, MasterError> {
-        let now = self.clamp_now(now);
-        if self.registry.burn(subscription_id, quota_id, now)? {
-            self.mark_dirty(subscription_id);
-        }
-        Ok(self.broadcast(subscription_id, now))
-    }
-
-    pub fn set_active_devices(
-        &mut self,
-        subscription_id: SubscriptionId,
-        devices: u32,
-        now: u64,
-    ) -> Result<Vec<(ConnectionId, Message)>, MasterError> {
-        let now = self.clamp_now(now);
-        self.registry
-            .set_active_devices(subscription_id, devices, now)?;
-        self.mark_dirty(subscription_id);
         Ok(self.broadcast(subscription_id, now))
     }
 
@@ -614,9 +418,7 @@ impl MasterHub {
         now: u64,
     ) -> Vec<(ConnectionId, Message)> {
         let now = self.clamp_now(now);
-        if self.registry.refresh(subscription_id, now).unwrap_or(false) {
-            self.mark_dirty(subscription_id);
-        }
+        let _ = self.registry.refresh(subscription_id, now).unwrap_or(false);
         self.snapshots_for([subscription_id])
     }
 
@@ -652,9 +454,6 @@ impl MasterHub {
     pub fn tick(&mut self, now: u64) -> Vec<(ConnectionId, Message)> {
         let now = self.clamp_now(now);
         let changed = self.registry.tick(now);
-        for subscription_id in &changed {
-            self.mark_dirty(*subscription_id);
-        }
         self.snapshots_for(changed)
     }
 
@@ -800,7 +599,6 @@ impl MasterHub {
             ) {
                 Ok(ReportOutcome::Applied { .. }) => {
                     affected.insert(entry.subscription_id);
-                    self.mark_dirty(entry.subscription_id);
                 }
                 Ok(ReportOutcome::Duplicate { .. }) => {
                     affected.insert(entry.subscription_id);
@@ -930,8 +728,6 @@ pub enum MasterError {
     UnknownSubscription(SubscriptionId),
     #[error("subscription {0} already exists")]
     DuplicateSubscription(SubscriptionId),
-    #[error("invalid persisted snapshot version {0}")]
-    InvalidSnapshotVersion(u64),
     #[error("subscription id mismatch: expected {expected}, got {got}")]
     SubscriptionIdMismatch {
         expected: SubscriptionId,

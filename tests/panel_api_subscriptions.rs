@@ -12,8 +12,7 @@ use tower::ServiceExt;
 
 #[sqlx::test(migrations = "./migrations")]
 async fn amneziawg_package_profiles_and_download_are_served(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
 
     let _ = create_empty_subscription(&app, &token, 1).await;
 
@@ -75,7 +74,7 @@ async fn amneziawg_package_profiles_and_download_are_served(pool: sqlx::PgPool) 
     .await;
     let outbound_id = outbound["outbound_id"].as_str().unwrap().to_owned();
 
-    let template = import_template_ok(
+    let (_, granted) = import_and_apply_template(
         &app,
         &token,
         json!({
@@ -89,18 +88,9 @@ async fn amneziawg_package_profiles_and_download_are_served(pool: sqlx::PgPool) 
             "outbound_ids": [outbound_id.clone()],
             "enabled": true
         }),
+        1,
     )
     .await;
-    let template_id = template["template_id"].as_str().unwrap().to_owned();
-
-    let (status, granted) = action(
-        &app,
-        &token,
-        "subscriptions.apply_template",
-        json!({ "subscription_id": 1, "template_id": template_id }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{granted}");
     let (status, detail) = action(
         &app,
         &token,
@@ -132,12 +122,7 @@ async fn amneziawg_package_profiles_and_download_are_served(pool: sqlx::PgPool) 
     assert_eq!(routes[0]["outbound_id"], outbound_id);
 
     let url = granted["subscription_url"].as_str().unwrap();
-    let path = url
-        .splitn(4, '/')
-        .nth(3)
-        .unwrap_or_default()
-        .trim_start_matches('/');
-    let base = format!("/{path}");
+    let base = subscription_path(url);
 
     let response = app
         .clone()
@@ -195,8 +180,7 @@ async fn amneziawg_package_profiles_and_download_are_served(pool: sqlx::PgPool) 
 
 #[sqlx::test(migrations = "./migrations")]
 async fn one_access_group_per_subscription_and_stacked_quotas(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
 
     let _ = create_empty_subscription(&app, &token, 1).await;
 
@@ -370,12 +354,7 @@ async fn one_access_group_per_subscription_and_stacked_quotas(pool: sqlx::PgPool
     assert_eq!(status, StatusCode::OK, "{stacked}");
     assert_eq!(stacked["subscription_url"], economy_url);
 
-    let path = economy_url
-        .splitn(4, '/')
-        .nth(3)
-        .unwrap_or_default()
-        .trim_start_matches('/');
-    let base = format!("/{path}");
+    let base = subscription_path(&economy_url);
     let response = app
         .clone()
         .oneshot(
@@ -459,8 +438,7 @@ async fn one_access_group_per_subscription_and_stacked_quotas(pool: sqlx::PgPool
 
 #[sqlx::test(migrations = "./migrations")]
 async fn direct_outbound_profiles_use_each_nodes_location(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
 
     let _ = create_empty_subscription(&app, &token, 1).await;
 
@@ -547,7 +525,7 @@ async fn direct_outbound_profiles_use_each_nodes_location(pool: sqlx::PgPool) {
     .await;
     let outbound_id = outbound["outbound_id"].as_str().unwrap().to_owned();
 
-    let template = import_template_ok(
+    let (_, granted) = import_and_apply_template(
         &app,
         &token,
         json!({
@@ -561,18 +539,9 @@ async fn direct_outbound_profiles_use_each_nodes_location(pool: sqlx::PgPool) {
             "outbound_ids": [outbound_id.clone()],
             "enabled": true
         }),
+        1,
     )
     .await;
-    let template_id = template["template_id"].as_str().unwrap().to_owned();
-
-    let (status, granted) = action(
-        &app,
-        &token,
-        "subscriptions.apply_template",
-        json!({ "subscription_id": 1, "template_id": template_id }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{granted}");
     let (status, _) = action(
         &app,
         &token,
@@ -583,12 +552,7 @@ async fn direct_outbound_profiles_use_each_nodes_location(pool: sqlx::PgPool) {
     assert_eq!(status, StatusCode::OK);
 
     let url = granted["subscription_url"].as_str().unwrap();
-    let path = url
-        .splitn(4, '/')
-        .nth(3)
-        .unwrap_or_default()
-        .trim_start_matches('/');
-    let base = format!("/{path}");
+    let base = subscription_path(url);
     let response = app
         .oneshot(
             request("GET", &format!("{base}?format=json"))
@@ -629,8 +593,7 @@ async fn direct_outbound_profiles_use_each_nodes_location(pool: sqlx::PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn reapplying_template_stacks_quotas_without_changing_access(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
 
     let _ = create_empty_subscription(&app, &token, 1).await;
 
@@ -742,14 +705,13 @@ async fn reapplying_template_stacks_quotas_without_changing_access(pool: sqlx::P
     assert_eq!(quotas[0]["active"], true);
     assert_eq!(quotas[1]["queued"], true);
     assert_eq!(view["total_bytes"].as_u64(), Some(10 * 1_073_741_824));
-    let expected_path = format!("/{}", url.splitn(4, '/').nth(3).unwrap_or_default());
+    let expected_path = subscription_path(&url);
     assert_eq!(view["subscription_url"], expected_path);
 }
 
 #[sqlx::test(migrations = "./migrations")]
 async fn multi_channel_user_exposes_each_subscription_independently(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
 
     let _ = create_empty_subscription_input(
         &app,
@@ -1090,8 +1052,7 @@ async fn panel_admin_management_actions_and_public_docs(pool: sqlx::PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn scoped_panel_admins_cannot_escalate_permissions(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
 
     let manager_scopes = json!([
         "panel.admins.read",

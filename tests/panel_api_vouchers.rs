@@ -7,7 +7,6 @@ use common::*;
 use serde_json::{Value, json};
 use sheed::billing::Quota;
 use sheed::muv::{MasterKey, VoucherPayload, created_ts_at, issue};
-use sheed::panel::api::router;
 
 fn voucher_token(
     key: &MasterKey,
@@ -82,8 +81,7 @@ async fn map_product(
 
 #[sqlx::test(migrations = "./migrations")]
 async fn voucher_products_map_groups_and_topups_use_the_subscription_token(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
     let key = key();
     let eco = create_group(&app, &token, "Eco").await;
     let pro = create_group(&app, &token, "Pro").await;
@@ -138,6 +136,10 @@ async fn voucher_products_map_groups_and_topups_use_the_subscription_token(pool:
             .contains("/sub/")
     );
     let bootstrapped_id = redeemed["subscription_id"].as_u64().unwrap();
+    assert_ne!(
+        bootstrapped_id, 1,
+        "bootstrap must allocate a new id, not collide with an imported subscription"
+    );
 
     let top_up = voucher_token(&key, 0, 1, 2, 5);
     let (status, preview) = preview(
@@ -161,7 +163,7 @@ async fn voucher_products_map_groups_and_topups_use_the_subscription_token(pool:
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{before}");
-    assert_eq!(before["summary"]["quotas"], 1);
+    assert_eq!(before["summary"]["quotas"], 0);
 
     let (status, topped) = action(
         &app,
@@ -179,7 +181,7 @@ async fn voucher_products_map_groups_and_topups_use_the_subscription_token(pool:
             .unwrap()
             .ends_with(&format!("/sub/{legacy_token}"))
     );
-    assert_eq!(topped["summary"]["quotas"], 2);
+    assert_eq!(topped["summary"]["quotas"], 1);
     let (status, bootstrapped) = action(
         &app,
         &token,
@@ -189,6 +191,7 @@ async fn voucher_products_map_groups_and_topups_use_the_subscription_token(pool:
     .await;
     assert_eq!(status, StatusCode::OK, "{bootstrapped}");
     assert_eq!(bootstrapped["access_group_id"], eco);
+    assert_eq!(bootstrapped["summary"]["quotas"], 1);
 
     let mismatched = voucher_token(&key, 0, 2, 3, 100);
     let (status, preview_error) = common::preview(
@@ -214,7 +217,7 @@ async fn voucher_products_map_groups_and_topups_use_the_subscription_token(pool:
         json!({ "subscription_id": 1 }),
     )
     .await;
-    assert_eq!(unchanged["summary"]["quotas"], 2);
+    assert_eq!(unchanged["summary"]["quotas"], 1);
 
     // A Pro voucher can bootstrap its own Pro subscription instead.
     let pro_voucher = voucher_token(&key, 0, 2, 4, 25);
@@ -251,8 +254,7 @@ async fn voucher_products_map_groups_and_topups_use_the_subscription_token(pool:
 
 #[sqlx::test(migrations = "./migrations")]
 async fn disabled_access_groups_are_rejected_by_vouchers(pool: sqlx::PgPool) {
-    let app = router(state(pool.clone()));
-    let token = seed_owner(&pool).await;
+    let (app, token) = owner_app(&pool).await;
     let key = key();
     let group = create_group(&app, &token, "Eco").await;
     map_product(&app, &token, 0, 1, &group).await;

@@ -5,31 +5,23 @@
 //! usage. The actual data-plane meter and throttle sink will be replaced by
 //! WireGuard/OpenVPN adapters; the transport and session logic are already real.
 
-use std::pin::Pin;
-use std::task::Poll;
-
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tokio::io::ReadBuf;
-use tokio::sync::mpsc;
 use tokio::time::MissedTickBehavior;
 
 use crate::control::node::NodeToken;
+use crate::control::ws_bridge::{ChannelStream, websocket_bridge};
 use crate::control::{
     InboundSet, Meter, NodeConfig, NodeError, NodeMetrics, NodePolicy, NodeSession, ThrottleSink,
     run_node_connection_with_state, run_node_forever_with_state, unix_time_ms,
 };
 use crate::transport::{TlsAcceptor, client_config, connect_tls, server_config_no_client};
 use anyhow::{Context, Result};
-use futures_util::{SinkExt, StreamExt};
 use serde_json::json;
-use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpListener;
 use tokio::time::{Duration, timeout};
-use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::accept_hdr_async;
-use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 
 use crate::node::config::{DataPlaneKind, NodeInstance, control_address};
@@ -454,135 +446,6 @@ fn http_error(status: u16, message: &str) -> ErrorResponse {
         )
         .body(Some(body))
         .expect("static HTTP error response")
-}
-
-/// Byte stream backed by two channels.
-///
-/// Unlike `tokio::io::duplex`, dropping one direction closes it immediately:
-/// the reader observes end-of-file as soon as the writer is gone, which is what
-/// lets the control session notice a closed peer.
-struct ChannelStream {
-    inbound: mpsc::Receiver<Vec<u8>>,
-    outbound: mpsc::UnboundedSender<Vec<u8>>,
-    buffer: Vec<u8>,
-    offset: usize,
-    closed: bool,
-}
-
-impl AsyncRead for ChannelStream {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<std::io::Result<()>> {
-        if buf.remaining() == 0 {
-            return Poll::Ready(Ok(()));
-        }
-        loop {
-            if self.offset < self.buffer.len() {
-                let remaining = &self.buffer[self.offset..];
-                let take = remaining.len().min(buf.remaining());
-                buf.put_slice(&remaining[..take]);
-                self.offset += take;
-                if self.offset == self.buffer.len() {
-                    self.buffer.clear();
-                    self.offset = 0;
-                }
-                return Poll::Ready(Ok(()));
-            }
-            if self.closed {
-                return Poll::Ready(Ok(()));
-            }
-            match self.inbound.poll_recv(cx) {
-                Poll::Ready(Some(data)) => {
-                    self.buffer = data;
-                    self.offset = 0;
-                }
-                Poll::Ready(None) => {
-                    self.closed = true;
-                    return Poll::Ready(Ok(()));
-                }
-                Poll::Pending => return Poll::Pending,
-            }
-        }
-    }
-}
-
-impl AsyncWrite for ChannelStream {
-    fn poll_write(
-        self: Pin<&mut Self>,
-        _cx: &mut std::task::Context<'_>,
-        buf: &[u8],
-    ) -> Poll<std::io::Result<usize>> {
-        if buf.is_empty() {
-            return Poll::Ready(Ok(0));
-        }
-        match self.outbound.send(buf.to_vec()) {
-            Ok(()) => Poll::Ready(Ok(buf.len())),
-            Err(_) => Poll::Ready(Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))),
-        }
-    }
-
-    fn poll_flush(
-        self: Pin<&mut Self>,
-        _cx: &mut std::task::Context<'_>,
-    ) -> Poll<std::io::Result<()>> {
-        Poll::Ready(Ok(()))
-    }
-
-    fn poll_shutdown(
-        self: Pin<&mut Self>,
-        _cx: &mut std::task::Context<'_>,
-    ) -> Poll<std::io::Result<()>> {
-        Poll::Ready(Ok(()))
-    }
-}
-
-/// Bridge a WebSocket to a byte stream for the control protocol.
-///
-/// The socket is owned by a single task. Splitting it with
-/// `futures_util::StreamExt::split` would share a lock between the read and
-/// write halves, so a half blocked on a full pipe would starve the other and a
-/// closed peer could never be observed.
-fn websocket_bridge<S>(ws: WebSocketStream<S>) -> ChannelStream
-where
-    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
-{
-    let (inbound_tx, inbound) = mpsc::channel::<Vec<u8>>(32);
-    let (outbound, mut outbound_rx) = mpsc::unbounded_channel::<Vec<u8>>();
-
-    tokio::spawn(async move {
-        let mut ws = ws;
-        loop {
-            tokio::select! {
-                message = ws.next() => match message {
-                    Some(Ok(Message::Binary(data))) => {
-                        if inbound_tx.send(data.to_vec()).await.is_err() {
-                            break;
-                        }
-                    }
-                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
-                    _ => {}
-                },
-                data = outbound_rx.recv() => match data {
-                    Some(data) => {
-                        if ws.send(Message::Binary(data.into())).await.is_err() {
-                            break;
-                        }
-                    }
-                    None => break,
-                },
-            }
-        }
-    });
-
-    ChannelStream {
-        inbound,
-        outbound,
-        buffer: Vec::new(),
-        offset: 0,
-        closed: false,
-    }
 }
 
 struct LoggingSink {

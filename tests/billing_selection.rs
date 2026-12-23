@@ -1,37 +1,13 @@
 //! Selection order: explicit priority, earliest expiry, windows, validity,
 //! burn, and device limits.
 
-use sheed::billing::{Quota, Schedule, Subscription};
+mod common;
+
+use common::{nightly, quota};
+use sheed::billing::Subscription;
 
 const H: u64 = 3600;
 const T0: u64 = 1_800_000_000; // 2027-01-15 08:00 UTC, 11:30 Iran
-
-fn quota(gb: u32, hours: u16, priority: u8) -> Quota {
-    Quota {
-        gb,
-        schedule: None,
-        duration_h: hours,
-        device_limit: 0,
-        priority,
-        burnable: true,
-    }
-}
-
-fn nightly(priority: u8) -> Quota {
-    Quota {
-        gb: 100,
-        schedule: Some(Schedule {
-            tz_offset_15m: 14,
-            days: 0x7f,
-            start_slot: 8,
-            end_slot: 28,
-        }),
-        duration_h: 720,
-        device_limit: 0,
-        priority,
-        burnable: true,
-    }
-}
 
 #[test]
 fn priority_zero_preempts_and_restores() {
@@ -79,7 +55,7 @@ fn equal_expiry_uses_activation_sequence() {
 #[test]
 fn windowed_quota_pauses_and_preempts_an_all_day_quota() {
     let mut s = Subscription::new(1);
-    let windowed = s.activate(nightly(0), T0).unwrap(); // closed at 11:30 Iran
+    let windowed = s.activate(nightly(100, 720), T0).unwrap(); // closed at 11:30 Iran
     let all_day = s.activate(quota(100, 720, 1), T0).unwrap();
     assert_eq!(s.active().unwrap().id(), all_day);
 

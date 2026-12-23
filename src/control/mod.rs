@@ -2,18 +2,25 @@
 //!
 //! The protocol layer is pure and transport-agnostic; [`frame`] provides the
 //! tokio adapter. The node state machine ([`node::NodeSession`]) and the
-//! master hub ([`master::MasterHub`]) can be driven directly from tests.
+//! production master service can be driven directly from tests; the in-memory
+//! reference master lives under `cfg(test)` as an independent oracle.
 
+mod config;
 pub mod frame;
-pub mod master;
+#[cfg(test)]
+mod master;
 pub mod node;
 pub mod protocol;
 pub mod runtime;
 pub mod session_state;
 pub mod ws;
+pub(crate) mod ws_bridge;
 
+#[cfg(test)]
+mod e2e_tests;
+
+pub use config::MasterConfig;
 pub use frame::{read_frame, read_message, write_frame, write_message};
-pub use master::{MasterConfig, MasterError, MasterHub, Registry, ReportOutcome};
 pub use node::{
     LogSink, Meter, NodeConfig, NodeError, NodeSession, NoopLogSink, NoopMeter, NoopSink,
     SessionStateSink, ThrottleSink,
