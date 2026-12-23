@@ -144,32 +144,55 @@ pub(super) async fn import_provisioning_template(
     {
         return Err(ActionError::not_found("access group not found"));
     }
+    let name = input.get_str("name")?.trim();
+    if name.is_empty() || name.chars().count() > 128 {
+        return Err(ActionError::bad_request(
+            "template name must be between 1 and 128 characters",
+        ));
+    }
+    let description = input
+        .get_optional_string("description")?
+        .unwrap_or_default();
+    if description.chars().count() > 1024 {
+        return Err(ActionError::bad_request(
+            "template description must be at most 1024 characters",
+        ));
+    }
+    let quota_gb = input.get("quota_gb").and_then(Value::as_u64).unwrap_or(0);
+    if quota_gb > u64::from(u32::MAX) {
+        return Err(ActionError::bad_request(
+            "`quota_gb` must be at most 4294967295",
+        ));
+    }
+    let duration_h = u16::try_from(input.get("duration_h").and_then(Value::as_u64).unwrap_or(0))
+        .map_err(|_| ActionError::bad_request("duration_h is out of range"))?;
+    if duration_h > crate::billing::MAX_DURATION_HOURS {
+        return Err(ActionError::bad_request(
+            "`duration_h` must be 0 or at most 8760",
+        ));
+    }
+    let device_limit = u8::try_from(
+        input
+            .get("device_limit")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+    )
+    .map_err(|_| ActionError::bad_request("device_limit is out of range"))?;
     let template = state
         .store
         .upsert_provisioning_template(
             crate::store::ProvisioningTemplateInput {
                 template_id: input.get_optional_string("template_id")?,
                 access_group_id,
-                name: input.get_str("name")?.to_owned(),
-                description: input
-                    .get_optional_string("description")?
-                    .unwrap_or_default(),
+                name: name.to_owned(),
+                description,
                 enabled: input
                     .get("enabled")
                     .and_then(Value::as_bool)
                     .unwrap_or(true),
-                quota_gb: input.get("quota_gb").and_then(Value::as_u64).unwrap_or(0),
-                duration_h: u16::try_from(
-                    input.get("duration_h").and_then(Value::as_u64).unwrap_or(0),
-                )
-                .map_err(|_| ActionError::bad_request("duration_h is out of range"))?,
-                device_limit: u8::try_from(
-                    input
-                        .get("device_limit")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0),
-                )
-                .map_err(|_| ActionError::bad_request("device_limit is out of range"))?,
+                quota_gb,
+                duration_h,
+                device_limit,
                 burnable: input
                     .get("burnable")
                     .and_then(Value::as_bool)

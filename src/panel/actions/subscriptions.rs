@@ -896,22 +896,29 @@ pub(super) async fn create_empty(
     now: u64,
 ) -> Result<Value, ActionError> {
     let id = input.get_u64("subscription_id")?;
+    if id == 0 {
+        return Err(ActionError::bad_request(
+            "`subscription_id` must be positive",
+        ));
+    }
     let user_id = input.get("user_id").and_then(Value::as_u64).unwrap_or(id);
     let name = input.get_optional_string("name")?;
     let subscription = Subscription::new(id);
     state
         .store
-        .insert_subscription_named_for_user(&subscription, name.as_deref(), user_id, 1, now)
+        .insert_imported_subscription(
+            &subscription,
+            name.as_deref(),
+            user_id,
+            principal.user_id,
+            1,
+            now,
+        )
         .await
         .map_err(|error| match error {
             StoreError::Conflict(_) => ActionError::conflict(format!("user {id} already exists")),
             other => store_error(other),
         })?;
-    state
-        .store
-        .set_subscription_manager(id, principal.user_id)
-        .await
-        .map_err(store_error)?;
     notify_subscription(
         state,
         id,
