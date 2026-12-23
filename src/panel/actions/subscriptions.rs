@@ -1015,6 +1015,7 @@ pub(super) async fn batch_assign(
 ) -> Result<Value, ActionError> {
     let ids = subscription_ids(input)?;
     let node_id = input.get_id("node_id")?;
+    ensure_assignable_node(state, node_id).await?;
     let applied = state
         .store
         .save_assignments(node_id, &ids)
@@ -1156,6 +1157,7 @@ pub(super) async fn assign(
 ) -> Result<Value, ActionError> {
     let node_id = input.get_id("node_id")?;
     let subscription_id = input.get_u64("subscription_id")?;
+    ensure_assignable_node(state, node_id).await?;
     if state
         .store
         .load_subscription(subscription_id)

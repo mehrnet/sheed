@@ -180,12 +180,34 @@ pub(super) async fn import_inbound(
     if !settings.is_object() {
         return Err(ActionError::bad_request("`settings` must be a JSON object"));
     }
-    let nodes = input
+    let nodes: Vec<String> = input
         .get_node_ids()?
         .into_iter()
         .map(|id| id.to_string())
         .collect();
+    ensure_known_nodes(state, &nodes).await?;
     let users = parse_inbound_users(input)?;
+    let mut seen_subscriptions = std::collections::BTreeSet::new();
+    for user in &users {
+        if !seen_subscriptions.insert(user.subscription_id) {
+            return Err(ActionError::bad_request(format!(
+                "duplicate inbound user for subscription {}",
+                user.subscription_id
+            )));
+        }
+        if state
+            .store
+            .load_subscription(user.subscription_id)
+            .await
+            .map_err(store_error)?
+            .is_none()
+        {
+            return Err(ActionError::bad_request(format!(
+                "inbound user subscription {} does not exist",
+                user.subscription_id
+            )));
+        }
+    }
     let protocol = input.get_str("protocol")?;
     // The panel owns the OpenVPN trust domain: create the CA on first use,
     // issue the server certificate, and issue any missing client certificates.
@@ -231,6 +253,7 @@ pub(super) async fn assign_inbound(
         .into_iter()
         .map(|id| id.to_string())
         .collect();
+    ensure_known_nodes(state, &nodes).await?;
     let inbound = state
         .store
         .set_inbound_nodes(&id, &nodes, now)

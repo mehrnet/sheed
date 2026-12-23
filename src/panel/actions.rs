@@ -897,7 +897,9 @@ async fn preview_assign(
     let node_id = input.get_id("node_id")?;
     let subscription_id = input.get_u64("subscription_id")?;
     let _ = load_preview_subscription(state, subscription_id).await?;
-    if state
+    if assign {
+        ensure_assignable_node(state, node_id).await?;
+    } else if state
         .store
         .node_revoked(node_id)
         .await
@@ -966,17 +968,7 @@ async fn preview_set_assignments(
     let desired = input.get_node_ids()?;
     let _ = load_preview_subscription(state, subscription_id).await?;
     for node_id in &desired {
-        if state
-            .store
-            .node_revoked(*node_id)
-            .await
-            .map_err(store_error)?
-            .is_none()
-        {
-            return Err(ActionError::not_found(format!(
-                "node {node_id} does not exist"
-            )));
-        }
+        ensure_assignable_node(state, *node_id).await?;
     }
     let current = state
         .store
@@ -1224,6 +1216,41 @@ async fn ensure_subscription(state: &ApiState, id: u64) -> Result<(), ActionErro
         return Err(ActionError::not_found(format!("user {id} does not exist")));
     }
     Ok(())
+}
+
+pub(super) async fn ensure_known_nodes(
+    state: &ApiState,
+    ids: &[String],
+) -> Result<(), ActionError> {
+    let known: std::collections::BTreeSet<String> = state
+        .store
+        .list_nodes()
+        .await
+        .map_err(store_error)?
+        .into_iter()
+        .map(|node| node.id.to_string())
+        .collect();
+    ensure_known(ids, &known, "node")
+}
+
+async fn ensure_assignable_node(
+    state: &ApiState,
+    node_id: crate::id::Id,
+) -> Result<(), ActionError> {
+    match state
+        .store
+        .node_revoked(node_id)
+        .await
+        .map_err(store_error)?
+    {
+        None => Err(ActionError::not_found(format!(
+            "node {node_id} does not exist"
+        ))),
+        Some(true) => Err(ActionError::bad_request(format!(
+            "node {node_id} is revoked"
+        ))),
+        Some(false) => Ok(()),
+    }
 }
 
 /// Credentials for a subscription's OpenVPN user. The panel issues the client

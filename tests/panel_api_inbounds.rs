@@ -514,6 +514,93 @@ async fn live_metrics_endpoint_returns_node_snapshot(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn inbound_and_outbound_imports_validate_nodes_and_users(pool: sqlx::PgPool) {
+    let app = router(state(pool.clone()));
+    let token = seed_owner(&pool).await;
+    let _ = create_empty_subscription(&app, &token, 1).await;
+    let _ = provision_node(&app, &token, NODE_ID, "11".repeat(32)).await;
+
+    let settings = json!({
+        "interface": {
+            "private_key": "key",
+            "address": "10.66.0.1/24"
+        }
+    });
+    let (status, missing_node) = action(
+        &app,
+        &token,
+        "inbounds.import",
+        json!({
+            "name": "wg-missing-node",
+            "protocol": "wireguard",
+            "settings": &settings,
+            "node_ids": [MISSING_NODE_ID],
+            "users": []
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{missing_node}");
+
+    let user = json!({
+        "subscription_id": 1,
+        "credentials": {
+            "public_key": "peer-one",
+            "allowed_ips": "10.66.0.2/32"
+        },
+        "enabled": true
+    });
+    let (status, duplicate) = action(
+        &app,
+        &token,
+        "inbounds.import",
+        json!({
+            "name": "wg-duplicate-user",
+            "protocol": "wireguard",
+            "settings": &settings,
+            "node_ids": [NODE_ID],
+            "users": [user.clone(), user]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{duplicate}");
+
+    let (status, unknown_user) = action(
+        &app,
+        &token,
+        "inbounds.import",
+        json!({
+            "name": "wg-unknown-user",
+            "protocol": "wireguard",
+            "settings": &settings,
+            "node_ids": [NODE_ID],
+            "users": [{
+                "subscription_id": 999,
+                "credentials": {
+                    "public_key": "peer-unknown",
+                    "allowed_ips": "10.66.0.3/32"
+                }
+            }]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{unknown_user}");
+
+    let (status, missing_outbound_node) = action(
+        &app,
+        &token,
+        "outbounds.import",
+        json!({
+            "name": "direct-missing-node",
+            "protocol": "direct",
+            "settings": {},
+            "node_ids": [MISSING_NODE_ID]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{missing_outbound_node}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn templates_issue_and_serve_a_subscription_url(pool: sqlx::PgPool) {
     let app = router(state(pool.clone()));
     let token = seed_owner(&pool).await;
@@ -784,4 +871,70 @@ async fn granting_a_template_provisions_inbound_credentials(pool: sqlx::PgPool) 
     .await;
     assert_eq!(status, StatusCode::OK, "{detail}");
     assert!(detail["users"].as_array().unwrap().is_empty(), "{detail}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn assignment_actions_reject_revoked_and_missing_nodes(pool: sqlx::PgPool) {
+    let app = router(state(pool.clone()));
+    let token = seed_owner(&pool).await;
+    let _ = create_empty_subscription(&app, &token, 1).await;
+    let _ = provision_node(&app, &token, NODE_ID, "11".repeat(32)).await;
+    let (status, _) = action(
+        &app,
+        &token,
+        "nodes.revoke",
+        json!({ "node_id": NODE_ID, "revoked": true }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "subscriptions.assign",
+        json!({ "subscription_id": 1, "node_id": NODE_ID }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
+    let (status, value) = action(
+        &app,
+        &token,
+        "subscriptions.batch_assign",
+        json!({ "subscriptions": [1], "node_id": NODE_ID }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
+    let (status, value) = action(
+        &app,
+        &token,
+        "subscriptions.set_assignments",
+        json!({ "subscription_id": 1, "node_ids": [NODE_ID] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
+
+    let (status, value) = action(
+        &app,
+        &token,
+        "subscriptions.assign",
+        json!({ "subscription_id": 1, "node_id": MISSING_NODE_ID }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
+    let (status, value) = action(
+        &app,
+        &token,
+        "subscriptions.batch_assign",
+        json!({ "subscriptions": [1], "node_id": MISSING_NODE_ID }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
+    let (status, value) = action(
+        &app,
+        &token,
+        "subscriptions.set_assignments",
+        json!({ "subscription_id": 1, "node_ids": [MISSING_NODE_ID] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
 }
