@@ -1,0 +1,352 @@
+use super::*;
+
+pub(crate) async fn list_subscriptions(
+    state: &ApiState,
+    principal: &Principal,
+    input: &Map<String, Value>,
+) -> Result<Value, ActionError> {
+    let limit = input.get("limit").and_then(Value::as_u64).unwrap_or(25) as usize;
+    let query = input
+        .get("query")
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty());
+    let cursor = input
+        .get("cursor")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .map(|value| {
+            value
+                .parse::<u64>()
+                .map_err(|_| ActionError::bad_request("`cursor` is not a valid user cursor"))
+        })
+        .transpose()?;
+    let managed_by = if principal.can_all("subscriptions.read") {
+        None
+    } else {
+        Some(principal.user_id)
+    };
+    let page = state
+        .store
+        .list_subscriptions_page_scoped(query, cursor, limit, managed_by)
+        .await
+        .map_err(store_error)?;
+    Ok(json!({
+        "subscriptions": page.items.into_iter().map(|item| json!({
+            "subscription_id": item.id,
+            "user_id": item.user_id,
+            "name": item.name,
+            "control_version": item.control_version,
+            "access_group_id": item.access_group_id,
+            "active_quota_id": item.active_quota_id,
+            "remaining_bytes": item.remaining_bytes,
+            "overage_bytes": item.overage_bytes,
+            "net_remaining_bytes": item.net_remaining_bytes,
+            "quotas": item.quotas,
+            "last_event_at": item.last_event_at,
+            "last_usage_at": item.last_usage_at,
+        })).collect::<Vec<_>>(),
+        "next_cursor": page.next_cursor.map(|cursor| cursor.to_string()),
+        "total": page.total,
+        "query": query,
+    }))
+}
+pub(crate) async fn list_channels(
+    state: &ApiState,
+    principal: &Principal,
+    input: &Map<String, Value>,
+) -> Result<Value, ActionError> {
+    let id = input.get_u64("subscription_id")?;
+    let user_id = state
+        .store
+        .user_id_for_subscription(id)
+        .await
+        .map_err(store_error)?
+        .ok_or_else(|| ActionError::not_found(format!("user {id} does not exist")))?;
+    let channels = state
+        .store
+        .channel_summaries_for_user(user_id)
+        .await
+        .map_err(store_error)?;
+    let all_data = principal.can_all("subscriptions.read");
+    let mut entries = Vec::with_capacity(channels.len());
+    let mut canonical_url = String::new();
+    for channel in channels {
+        if !all_data
+            && state
+                .store
+                .subscription_manager(channel.id)
+                .await
+                .map_err(store_error)?
+                != Some(Some(principal.user_id))
+        {
+            continue;
+        }
+        let access = state
+            .store
+            .subscription_access(channel.id)
+            .await
+            .map_err(store_error)?;
+        let token = state
+            .store
+            .subscription_token(channel.id)
+            .await
+            .map_err(store_error)?;
+        let channel_url = token
+            .as_deref()
+            .map(|token| subscription_url(state, token))
+            .unwrap_or_default();
+        if canonical_url.is_empty() && !channel_url.is_empty() {
+            canonical_url = channel_url.clone();
+        }
+        entries.push(json!({
+            "subscription_id": channel.id,
+            "name": channel.name,
+            "access_group_id": channel.access_group_id,
+            "inbound_ids": access.inbound_ids,
+            "outbound_ids": access.outbound_ids,
+            "quotas": channel.quotas,
+            "active_quota_id": channel.active_quota_id,
+            "remaining_bytes": channel.remaining_bytes,
+            "overage_bytes": channel.overage_bytes,
+            "net_remaining_bytes": channel.net_remaining_bytes,
+            "subscription_url": channel_url,
+        }));
+    }
+    Ok(json!({
+        "user_id": user_id,
+        "subscription_id": id,
+        "canonical_url": canonical_url,
+        "channels": entries,
+    }))
+}
+pub(crate) async fn get_subscription(
+    state: &ApiState,
+    input: &Map<String, Value>,
+) -> Result<Value, ActionError> {
+    let id = input.get_u64("subscription_id")?;
+    let persisted = state
+        .store
+        .load_subscription(id)
+        .await
+        .map_err(store_error)?
+        .ok_or_else(|| ActionError::not_found(format!("user {id} does not exist")))?;
+    let assignments = state.store.nodes_for(id).await.map_err(store_error)?;
+    let name = state
+        .store
+        .subscription_name(id)
+        .await
+        .map_err(store_error)?;
+    let user_id = state
+        .store
+        .user_id_for_subscription(id)
+        .await
+        .map_err(store_error)?
+        .unwrap_or(id);
+    let access = state
+        .store
+        .subscription_access(id)
+        .await
+        .map_err(store_error)?;
+    let token = state
+        .store
+        .subscription_token(id)
+        .await
+        .map_err(store_error)?;
+    let (snapshot, overage_bytes) =
+        overage::snapshot(state, id, persisted.subscription.snapshot()).await?;
+    let mut summary = subscription_json(&persisted.subscription, persisted.control_version);
+    summary["access_group_id"] = json!(access.access_group_id);
+    summary["overage_bytes"] = json!(overage_bytes);
+    summary["net_remaining_bytes"] = json!(
+        i128::from(summary["remaining_bytes"].as_u64().unwrap_or(0)) - i128::from(overage_bytes)
+    );
+    Ok(json!({
+        "subscription_id": id,
+        "user_id": user_id,
+        "name": name,
+        "control_version": persisted.control_version,
+        "snapshot": snapshot,
+        "summary": summary,
+        "access_group_id": access.access_group_id,
+        "subscription_url": token.as_deref().map(|token| subscription_url(state, token)).unwrap_or_default(),
+        "inbound_ids": access.inbound_ids,
+        "outbound_ids": access.outbound_ids,
+        "assignments": assignments.iter().map(|node| node.to_string()).collect::<Vec<_>>(),
+    }))
+}
+pub(crate) async fn create(
+    state: &ApiState,
+    principal: &Principal,
+    input: &Map<String, Value>,
+    now: u64,
+) -> Result<Value, ActionError> {
+    let name = input.get_optional_string("name")?;
+    let template_id = input.get_optional_string("template_id")?;
+    if let Some(template_id) = &template_id {
+        let template = state
+            .store
+            .list_provisioning_templates()
+            .await
+            .map_err(store_error)?
+            .into_iter()
+            .find(|template| &template.template_id == template_id)
+            .ok_or_else(|| ActionError::not_found("provisioning template not found"))?;
+        if !template.enabled {
+            return Err(ActionError::bad_request(
+                "provisioning template is disabled",
+            ));
+        }
+        match state
+            .store
+            .access_group_enabled(&template.access_group_id)
+            .await
+            .map_err(store_error)?
+        {
+            None => return Err(ActionError::not_found("access group not found")),
+            Some(false) => return Err(ActionError::bad_request("access group is disabled")),
+            Some(true) => {}
+        }
+    }
+    let starter_gb = match input.get("gb") {
+        None | Some(Value::Null) => None,
+        Some(_) => Some(input.get_u64("gb")?),
+    };
+    let starter_gb = starter_gb.filter(|gb| *gb > 0 && template_id.is_none());
+
+    let mut quota_input = input.clone();
+    quota_input
+        .entry("duration_h".to_owned())
+        .or_insert_with(|| json!(720));
+    quota_input
+        .entry("priority".to_owned())
+        .or_insert_with(|| json!(10));
+    quota_input
+        .entry("device_limit".to_owned())
+        .or_insert_with(|| json!(0));
+
+    let id = state
+        .store
+        .next_subscription_id()
+        .await
+        .map_err(store_error)?;
+    let mut subscription = Subscription::new(id);
+    let quota_id = match starter_gb {
+        Some(_) => Some(
+            subscription
+                .activate(data_quota(&quota_input)?, now)
+                .map_err(billing_action_error)?,
+        ),
+        None => None,
+    };
+
+    state
+        .store
+        .insert_subscription_named(&subscription, name.as_deref(), 1, now)
+        .await
+        .map_err(store_error)?;
+    state
+        .store
+        .set_subscription_manager(id, principal.user_id)
+        .await
+        .map_err(store_error)?;
+    let mut access_group_id = None;
+    let mut subscription_url_value = None;
+    let mut quota_id = quota_id;
+    if let Some(template_id) = &template_id {
+        let applied = match apply_template_for_subscription(state, id, template_id, now).await {
+            Ok(applied) => applied,
+            Err(error) => {
+                let _ = state.store.batch_delete_subscriptions(&[id], now).await;
+                return Err(error);
+            }
+        };
+        access_group_id = applied["access_group_id"].as_str().map(str::to_owned);
+        quota_id = applied["quota_id"].as_u64().or(quota_id);
+        subscription_url_value = applied["subscription_url"].as_str().map(str::to_owned);
+    }
+    notify_subscription(
+        state,
+        id,
+        "subscription.created",
+        "info",
+        format!("User #{id} created"),
+        None,
+        json!({
+            "subscription_id": id,
+            "name": name,
+            "template_id": template_id,
+            "access_group_id": access_group_id,
+            "quota_id": quota_id,
+        }),
+        now,
+    )
+    .await;
+    Ok(json!({
+        "subscription_id": id,
+        "name": name,
+        "template_id": template_id,
+        "access_group_id": access_group_id,
+        "subscription_url": subscription_url_value,
+        "quota_id": quota_id,
+        "created": true,
+    }))
+}
+pub(crate) async fn create_empty(
+    state: &ApiState,
+    principal: &Principal,
+    input: &Map<String, Value>,
+    now: u64,
+) -> Result<Value, ActionError> {
+    let id = input.get_u64("subscription_id")?;
+    if id == 0 {
+        return Err(ActionError::bad_request(
+            "`subscription_id` must be positive",
+        ));
+    }
+    let user_id = input.get("user_id").and_then(Value::as_u64).unwrap_or(id);
+    let name = input.get_optional_string("name")?;
+    let subscription = Subscription::new(id);
+    state
+        .store
+        .insert_imported_subscription(
+            &subscription,
+            name.as_deref(),
+            user_id,
+            principal.user_id,
+            1,
+            now,
+        )
+        .await
+        .map_err(|error| match error {
+            StoreError::Conflict(_) => ActionError::conflict(format!("user {id} already exists")),
+            other => store_error(other),
+        })?;
+    notify_subscription(
+        state,
+        id,
+        "subscription.created",
+        "info",
+        format!("User #{id} created"),
+        None,
+        json!({ "subscription_id": id, "user_id": user_id, "name": name }),
+        now,
+    )
+    .await;
+    Ok(json!({ "subscription_id": id, "user_id": user_id, "name": name, "created": true }))
+}
+pub(crate) async fn set_subscription_user(
+    state: &ApiState,
+    input: &Map<String, Value>,
+) -> Result<Value, ActionError> {
+    let id = input.get_u64("subscription_id")?;
+    let user_id = input.get_u64("user_id")?;
+    if !state
+        .store
+        .set_subscription_user(id, user_id)
+        .await
+        .map_err(store_error)?
+    {
+        return Err(ActionError::not_found(format!("user {id} does not exist")));
+    }
+    Ok(json!({ "subscription_id": id, "user_id": user_id }))
+}
