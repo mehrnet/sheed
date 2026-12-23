@@ -4,20 +4,13 @@ use crate::store::InboundUserInput;
 use serde_json::Value;
 
 use super::ActionError;
+use super::validate::{validate_password_text, validate_port, validate_username_field};
 
 pub(super) fn validate_trojan(
     settings: &Value,
     users: &[InboundUserInput],
 ) -> Result<(), ActionError> {
-    if settings
-        .get("port")
-        .and_then(Value::as_u64)
-        .is_none_or(|port| !(1..=u16::MAX as u64).contains(&port))
-    {
-        return Err(ActionError::bad_request(
-            "Trojan settings need `port` between 1 and 65535",
-        ));
-    }
+    validate_port(settings, "Trojan")?;
     if settings.get("transport").and_then(Value::as_str) != Some("websocket") {
         return Err(ActionError::bad_request(
             "Trojan settings need `transport` = `websocket`",
@@ -105,15 +98,7 @@ pub(super) fn validate_trojan(
                     user.subscription_id
                 ))
             })?;
-        if username.len() > 64
-            || !username
-                .chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || "_-@.".contains(ch))
-        {
-            return Err(ActionError::bad_request(format!(
-                "Trojan username {username} contains unsupported characters"
-            )));
-        }
+        validate_username_field(username, "Trojan")?;
         if !usernames.insert(username.to_owned()) {
             return Err(ActionError::bad_request(format!(
                 "duplicate Trojan username {username}"
@@ -130,11 +115,7 @@ pub(super) fn validate_trojan(
                     "Trojan user {username} needs credentials.password"
                 ))
             })?;
-        if password.len() > 128 || password.contains(['\n', '\r']) {
-            return Err(ActionError::bad_request(format!(
-                "Trojan password for {username} is invalid"
-            )));
-        }
+        validate_password_text(password, "Trojan", username)?;
         if !passwords.insert(password.to_owned()) {
             return Err(ActionError::bad_request(
                 "duplicate Trojan password; each user needs a unique password",

@@ -1,12 +1,13 @@
-//! End-to-end simulation: the real node session and the real master hub,
-//! exchanging the same messages the transport would carry.
+//! End-to-end simulation: the real node session and the test-only in-memory
+//! master reference hub, exchanging the same messages the transport would carry.
 
 use std::collections::{BTreeMap, VecDeque};
 
-use sheed::billing::{GB, Quota, Schedule, ThrottlePolicy, ThrottleTier};
-use sheed::control::{
-    ConnectionId, MasterConfig, MasterHub, Message, Meter, NodeConfig, NodeId, NodeSession,
-    Snapshot, ThrottleSink,
+use super::master::MasterHub;
+use crate::billing::{GB, Quota, Schedule, ThrottlePolicy, ThrottleTier};
+use crate::control::{
+    ConnectionId, MasterConfig, Message, Meter, NodeConfig, NodeId, NodeSession, Snapshot,
+    ThrottleSink,
 };
 
 const T0: u64 = 1_800_000_000;

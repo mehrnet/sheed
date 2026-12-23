@@ -405,6 +405,201 @@ struct DesiredOpenVpn {
     auth: Option<(PathBuf, String)>,
 }
 
+struct ProjectionProcesses {
+    applier: Option<WireGuardApplier>,
+    amneziawg_applier: Option<WireGuardApplier>,
+    openvpn_process: Option<ProcessSupervisor>,
+    l2tp_process: Option<ProcessSupervisor>,
+    strongswan_process: Option<ProcessSupervisor>,
+    swanctl_loader: Option<strongswan::Swanctl>,
+    shadowsocks_process: Option<ProcessSupervisor>,
+}
+
+fn normalize_kinds(kinds: Vec<DataPlaneKind>) -> Result<Option<Vec<DataPlaneKind>>> {
+    let kinds: Vec<DataPlaneKind> = kinds
+        .into_iter()
+        .filter(|kind| *kind != DataPlaneKind::None)
+        .collect();
+    if kinds.is_empty() {
+        return Ok(None);
+    }
+    if kinds.contains(&DataPlaneKind::L2tp) && kinds.contains(&DataPlaneKind::Ikev2) {
+        bail!("data_plane.kinds cannot enable l2tp and ikev2 together; both use strongSwan");
+    }
+    Ok(Some(kinds))
+}
+
+fn load_last_good_state(node_id: crate::id::Id, desired_state_path: &Path) -> Option<DesiredState> {
+    match read_last_good(desired_state_path) {
+        Ok(Some(state)) if state.node_id == node_id.to_string() => Some(state),
+        Ok(Some(state)) => {
+            eprintln!(
+                "ignoring last-good data-plane state for node {}; this node is {}",
+                state.node_id, node_id
+            );
+            None
+        }
+        Ok(None) => None,
+        Err(error) => {
+            eprintln!(
+                "ignoring unreadable last-good data-plane state {}: {error}",
+                desired_state_path.display()
+            );
+            None
+        }
+    }
+}
+
+fn build_projection_processes(
+    kinds: &[DataPlaneKind],
+    paths: &ProjectionPaths,
+    commands: &CoreCommands,
+    apply: bool,
+) -> Result<ProjectionProcesses> {
+    let applier = if apply && kinds.contains(&DataPlaneKind::Wireguard) {
+        Some(WireGuardApplier::for_config(&paths.wireguard_config)?)
+    } else {
+        None
+    };
+    let amneziawg_applier = if apply && kinds.contains(&DataPlaneKind::Amneziawg) {
+        Some(WireGuardApplier::for_config_with_tools(
+            &paths.amneziawg_config,
+            WireGuardTools::AmneziaWg,
+        )?)
+    } else {
+        None
+    };
+    let openvpn_process = if apply && kinds.contains(&DataPlaneKind::Openvpn) {
+        let mut spec = ProcessSpec::new(
+            "openvpn",
+            commands.openvpn_binary.clone(),
+            paths.openvpn_config.with_file_name("openvpn.log"),
+        );
+        spec.args = commands.openvpn_args.clone();
+        spec.args.push(paths.openvpn_config.display().to_string());
+        spec.workdir = Some(paths.workdir.clone());
+        Some(ProcessSupervisor::new(spec))
+    } else {
+        None
+    };
+    let l2tp_process = if apply && kinds.contains(&DataPlaneKind::L2tp) {
+        let mut spec = ProcessSpec::new(
+            "l2tp",
+            commands.l2tp_binary.clone(),
+            paths.l2tp_config.with_file_name("l2tp.log"),
+        );
+        spec.args = commands.l2tp_args.clone();
+        spec.args.push(paths.l2tp_config.display().to_string());
+        spec.workdir = Some(paths.workdir.clone());
+        Some(ProcessSupervisor::new(spec))
+    } else {
+        None
+    };
+    let uses_strongswan =
+        kinds.contains(&DataPlaneKind::L2tp) || kinds.contains(&DataPlaneKind::Ikev2);
+    let strongswan_process = if apply && uses_strongswan {
+        let spec = ProcessSpec::new(
+            "strongswan",
+            commands.strongswan_binary.clone(),
+            paths.strongswan_conf.with_file_name("strongswan.log"),
+        )
+        .env(
+            "STRONGSWAN_CONF",
+            paths.strongswan_conf.display().to_string(),
+        )
+        .workdir(paths.workdir.clone());
+        Some(ProcessSupervisor::new(spec))
+    } else {
+        None
+    };
+    let swanctl_loader = if apply && uses_strongswan {
+        Some(
+            strongswan::Swanctl::new(commands.swanctl_binary.clone())
+                .with_conf(&paths.swanctl_config),
+        )
+    } else {
+        None
+    };
+    let shadowsocks_process = if apply && kinds.contains(&DataPlaneKind::Shadowsocks) {
+        let mut spec = ProcessSpec::new(
+            "shadowsocks",
+            commands.shadowsocks_binary.clone(),
+            paths.shadowsocks_config.with_file_name("shadowsocks.log"),
+        );
+        spec.args = commands.shadowsocks_args.clone();
+        spec.args
+            .push(paths.shadowsocks_config.display().to_string());
+        spec.workdir = Some(paths.workdir.clone());
+        Some(ProcessSupervisor::new(spec))
+    } else {
+        None
+    };
+    Ok(ProjectionProcesses {
+        applier,
+        amneziawg_applier,
+        openvpn_process,
+        l2tp_process,
+        strongswan_process,
+        swanctl_loader,
+        shadowsocks_process,
+    })
+}
+
+fn initial_core_logs(
+    kinds: &[DataPlaneKind],
+    paths: &ProjectionPaths,
+    apply: bool,
+) -> BTreeMap<DataPlaneKind, Vec<LogTail>> {
+    let mut core_logs = BTreeMap::new();
+    if !apply {
+        return core_logs;
+    }
+    let openvpn_log = paths.openvpn_config.with_file_name("openvpn.log");
+    let l2tp_log = paths.l2tp_config.with_file_name("l2tp.log");
+    let strongswan_log = paths.strongswan_conf.with_file_name("strongswan.log");
+    let shadowsocks_log = paths.shadowsocks_config.with_file_name("shadowsocks.log");
+    for kind in kinds {
+        let logs = match kind {
+            DataPlaneKind::Openvpn => vec![LogTail::new(
+                openvpn_log.clone(),
+                vec!["auth_failed", "tls error", "verify error"],
+            )],
+            DataPlaneKind::L2tp => vec![
+                LogTail::new(
+                    l2tp_log.clone(),
+                    vec!["auth failed", "authentication failed", "login failed"],
+                ),
+                LogTail::new(
+                    strongswan_log.clone(),
+                    vec!["authentication failed", "no matching peer"],
+                ),
+            ],
+            DataPlaneKind::Ikev2 => vec![LogTail::new(
+                strongswan_log.clone(),
+                vec!["authentication failed", "no matching peer"],
+            )],
+            DataPlaneKind::Shadowsocks => vec![LogTail::new(
+                shadowsocks_log.clone(),
+                vec![
+                    "authentication failed",
+                    "failed to authenticate",
+                    "invalid user",
+                ],
+            )],
+            DataPlaneKind::Wireguard
+            | DataPlaneKind::Amneziawg
+            | DataPlaneKind::Hysteria2
+            | DataPlaneKind::Trojan
+            | DataPlaneKind::Proxy
+            | DataPlaneKind::None => Vec::new(),
+        };
+        if !logs.is_empty() {
+            core_logs.insert(*kind, logs);
+        }
+    }
+    core_logs
+}
+
 impl Projection {
     /// Create a projection when the node is configured for a data plane.
     /// `None` means the node stays control-only.
@@ -459,8 +654,6 @@ impl Projection {
         )
     }
 
-    // TODO(cleanup): split path/command normalization out of this constructor.
-    #[allow(clippy::too_many_lines)]
     fn with_paths(
         node_id: crate::id::Id,
         kinds: Vec<DataPlaneKind>,
@@ -468,16 +661,13 @@ impl Projection {
         commands: CoreCommands,
         apply: bool,
     ) -> Result<Option<Self>> {
-        let kinds: Vec<DataPlaneKind> = kinds
-            .into_iter()
-            .filter(|kind| *kind != DataPlaneKind::None)
-            .collect();
-        if kinds.is_empty() {
+        let Some(kinds) = normalize_kinds(kinds)? else {
             return Ok(None);
-        }
-        if kinds.contains(&DataPlaneKind::L2tp) && kinds.contains(&DataPlaneKind::Ikev2) {
-            bail!("data_plane.kinds cannot enable l2tp and ikev2 together; both use strongSwan");
-        }
+        };
+        let last_good = load_last_good_state(node_id, &paths.desired_state);
+        let generation = last_good.as_ref().map_or(0, |state| state.generation);
+        let processes = build_projection_processes(&kinds, &paths, &commands, apply)?;
+        let core_logs = initial_core_logs(&kinds, &paths, apply);
         let ProjectionPaths {
             desired_state: desired_state_path,
             wireguard_config: wireguard_config_path,
@@ -521,150 +711,15 @@ impl Projection {
             trojan_api,
             trojan_api_token,
         } = commands;
-        let last_good = match read_last_good(&desired_state_path) {
-            Ok(Some(state)) if state.node_id == node_id.to_string() => Some(state),
-            Ok(Some(state)) => {
-                eprintln!(
-                    "ignoring last-good data-plane state for node {}; this node is {}",
-                    state.node_id, node_id
-                );
-                None
-            }
-            Ok(None) => None,
-            Err(error) => {
-                eprintln!(
-                    "ignoring unreadable last-good data-plane state {}: {error}",
-                    desired_state_path.display()
-                );
-                None
-            }
-        };
-        let generation = last_good.as_ref().map_or(0, |state| state.generation);
-        let applier = if apply && kinds.contains(&DataPlaneKind::Wireguard) {
-            Some(WireGuardApplier::for_config(&wireguard_config_path)?)
-        } else {
-            None
-        };
-        let amneziawg_applier = if apply && kinds.contains(&DataPlaneKind::Amneziawg) {
-            Some(WireGuardApplier::for_config_with_tools(
-                &amneziawg_config_path,
-                WireGuardTools::AmneziaWg,
-            )?)
-        } else {
-            None
-        };
-        let openvpn_process = if apply && kinds.contains(&DataPlaneKind::Openvpn) {
-            let mut spec = ProcessSpec::new(
-                "openvpn",
-                openvpn_binary.clone(),
-                openvpn_config_path.with_file_name("openvpn.log"),
-            );
-            spec.args = openvpn_args.clone();
-            spec.args.push(openvpn_config_path.display().to_string());
-            spec.workdir = Some(workdir.clone());
-            Some(ProcessSupervisor::new(spec))
-        } else {
-            None
-        };
-        let l2tp_process = if apply && kinds.contains(&DataPlaneKind::L2tp) {
-            let mut spec = ProcessSpec::new(
-                "l2tp",
-                l2tp_binary.clone(),
-                l2tp_config_path.with_file_name("l2tp.log"),
-            );
-            spec.args = l2tp_args.clone();
-            spec.args.push(l2tp_config_path.display().to_string());
-            spec.workdir = Some(workdir.clone());
-            Some(ProcessSupervisor::new(spec))
-        } else {
-            None
-        };
-        let strongswan_process = if apply
-            && (kinds.contains(&DataPlaneKind::L2tp) || kinds.contains(&DataPlaneKind::Ikev2))
-        {
-            let spec = ProcessSpec::new(
-                "strongswan",
-                strongswan_binary.clone(),
-                strongswan_config_path.with_file_name("strongswan.log"),
-            )
-            .env(
-                "STRONGSWAN_CONF",
-                strongswan_config_path.display().to_string(),
-            )
-            .workdir(workdir.clone());
-            Some(ProcessSupervisor::new(spec))
-        } else {
-            None
-        };
-        let swanctl_loader = if apply
-            && (kinds.contains(&DataPlaneKind::L2tp) || kinds.contains(&DataPlaneKind::Ikev2))
-        {
-            Some(
-                strongswan::Swanctl::new(swanctl_binary.clone()).with_conf(&strongswan_config_path),
-            )
-        } else {
-            None
-        };
-        let shadowsocks_process = if apply && kinds.contains(&DataPlaneKind::Shadowsocks) {
-            let mut spec = ProcessSpec::new(
-                "shadowsocks",
-                shadowsocks_binary.clone(),
-                shadowsocks_config_path.with_file_name("shadowsocks.log"),
-            );
-            spec.args = shadowsocks_args.clone();
-            spec.args
-                .push(shadowsocks_config_path.display().to_string());
-            spec.workdir = Some(workdir.clone());
-            Some(ProcessSupervisor::new(spec))
-        } else {
-            None
-        };
-        let mut core_logs: BTreeMap<DataPlaneKind, Vec<LogTail>> = BTreeMap::new();
-        if apply {
-            let openvpn_log = openvpn_config_path.with_file_name("openvpn.log");
-            let l2tp_log = l2tp_config_path.with_file_name("l2tp.log");
-            let strongswan_log = strongswan_config_path.with_file_name("strongswan.log");
-            let shadowsocks_log = shadowsocks_config_path.with_file_name("shadowsocks.log");
-            for kind in &kinds {
-                let logs = match kind {
-                    DataPlaneKind::Openvpn => vec![LogTail::new(
-                        openvpn_log.clone(),
-                        vec!["auth_failed", "tls error", "verify error"],
-                    )],
-                    DataPlaneKind::L2tp => vec![
-                        LogTail::new(
-                            l2tp_log.clone(),
-                            vec!["auth failed", "authentication failed", "login failed"],
-                        ),
-                        LogTail::new(
-                            strongswan_log.clone(),
-                            vec!["authentication failed", "no matching peer"],
-                        ),
-                    ],
-                    DataPlaneKind::Ikev2 => vec![LogTail::new(
-                        strongswan_log.clone(),
-                        vec!["authentication failed", "no matching peer"],
-                    )],
-                    DataPlaneKind::Shadowsocks => vec![LogTail::new(
-                        shadowsocks_log.clone(),
-                        vec![
-                            "authentication failed",
-                            "failed to authenticate",
-                            "invalid user",
-                        ],
-                    )],
-                    DataPlaneKind::Wireguard
-                    | DataPlaneKind::Amneziawg
-                    | DataPlaneKind::Hysteria2
-                    | DataPlaneKind::Trojan
-                    | DataPlaneKind::Proxy
-                    | DataPlaneKind::None => Vec::new(),
-                };
-                if !logs.is_empty() {
-                    core_logs.insert(*kind, logs);
-                }
-            }
-        }
+        let ProjectionProcesses {
+            applier,
+            amneziawg_applier,
+            openvpn_process,
+            l2tp_process,
+            strongswan_process,
+            swanctl_loader,
+            shadowsocks_process,
+        } = processes;
         let mut projection = Self {
             node_id: node_id.to_string(),
             kinds: kinds.clone(),
@@ -751,13 +806,18 @@ impl Projection {
             openvpn_args,
             apply,
         };
-        if let Some(state) = projection.last_good.clone()
-            && projection.applier.is_some()
+        projection.restore_last_good(apply)?;
+        Ok(Some(projection))
+    }
+
+    fn restore_last_good(&mut self, apply: bool) -> Result<()> {
+        if let Some(state) = self.last_good.clone()
+            && self.applier.is_some()
         {
             if state.inbounds_received && state.inbounds.is_empty() {
-                if projection.wireguard_config_path.exists() {
-                    let path = projection.wireguard_config_path.clone();
-                    if let Some(applier) = projection.applier.as_mut() {
+                if self.wireguard_config_path.exists() {
+                    let path = self.wireguard_config_path.clone();
+                    if let Some(applier) = self.applier.as_mut() {
                         match applier.down(&path) {
                             Ok(()) => eprintln!("removed last-good WireGuard interface"),
                             Err(error) => eprintln!(
@@ -766,14 +826,14 @@ impl Projection {
                             ),
                         }
                     }
-                    let _ = fs::remove_file(&projection.wireguard_config_path);
+                    let _ = fs::remove_file(&self.wireguard_config_path);
                 }
-            } else if projection.wireguard_config_path.exists() {
-                let path = projection.wireguard_config_path.clone();
-                if let Some(applier) = projection.applier.as_mut() {
+            } else if self.wireguard_config_path.exists() {
+                let path = self.wireguard_config_path.clone();
+                if let Some(applier) = self.applier.as_mut() {
                     match applier.apply(&path) {
                         Ok(outcome) => {
-                            projection.last_wireguard_config = fs::read_to_string(&path).ok();
+                            self.last_wireguard_config = fs::read_to_string(&path).ok();
                             eprintln!(
                                 "applied last-good WireGuard config {} ({outcome:?})",
                                 path.display()
@@ -787,13 +847,13 @@ impl Projection {
                 }
             }
         }
-        if let Some(state) = projection.last_good.clone()
-            && projection.amneziawg_applier.is_some()
+        if let Some(state) = self.last_good.clone()
+            && self.amneziawg_applier.is_some()
         {
             if state.inbounds_received && state.inbounds.is_empty() {
-                if projection.amneziawg_config_path.exists() {
-                    let path = projection.amneziawg_config_path.clone();
-                    if let Some(applier) = projection.amneziawg_applier.as_mut() {
+                if self.amneziawg_config_path.exists() {
+                    let path = self.amneziawg_config_path.clone();
+                    if let Some(applier) = self.amneziawg_applier.as_mut() {
                         match applier.down(&path) {
                             Ok(()) => eprintln!("removed last-good AmneziaWG interface"),
                             Err(error) => eprintln!(
@@ -802,14 +862,14 @@ impl Projection {
                             ),
                         }
                     }
-                    let _ = fs::remove_file(&projection.amneziawg_config_path);
+                    let _ = fs::remove_file(&self.amneziawg_config_path);
                 }
-            } else if projection.amneziawg_config_path.exists() {
-                let path = projection.amneziawg_config_path.clone();
-                if let Some(applier) = projection.amneziawg_applier.as_mut() {
+            } else if self.amneziawg_config_path.exists() {
+                let path = self.amneziawg_config_path.clone();
+                if let Some(applier) = self.amneziawg_applier.as_mut() {
                     match applier.apply(&path) {
                         Ok(outcome) => {
-                            projection.last_amneziawg_config = fs::read_to_string(&path).ok();
+                            self.last_amneziawg_config = fs::read_to_string(&path).ok();
                             eprintln!(
                                 "applied last-good AmneziaWG config {} ({outcome:?})",
                                 path.display()
@@ -823,9 +883,9 @@ impl Projection {
                 }
             }
         }
-        if let Some(state) = projection.last_good.clone()
-            && kinds.contains(&DataPlaneKind::Openvpn)
-            && projection.openvpn_process.is_some()
+        if let Some(state) = self.last_good.clone()
+            && self.kinds.contains(&DataPlaneKind::Openvpn)
+            && self.openvpn_process.is_some()
         {
             if state.inbounds_received
                 && !state
@@ -833,21 +893,21 @@ impl Projection {
                     .iter()
                     .any(|inbound| inbound.protocol == "openvpn")
             {
-                if let Some(process) = &mut projection.openvpn_process {
+                if let Some(process) = &mut self.openvpn_process {
                     process.stop()?;
                 }
-                let _ = fs::remove_file(&projection.openvpn_config_path);
-                let _ = fs::remove_file(&projection.openvpn_auth_path);
-                let _ = fs::remove_dir_all(&projection.openvpn_ccd_path);
-            } else if projection.openvpn_config_path.exists()
-                && let Some(process) = &mut projection.openvpn_process
+                let _ = fs::remove_file(&self.openvpn_config_path);
+                let _ = fs::remove_file(&self.openvpn_auth_path);
+                let _ = fs::remove_dir_all(&self.openvpn_ccd_path);
+            } else if self.openvpn_config_path.exists()
+                && let Some(process) = &mut self.openvpn_process
             {
                 process.start()?;
             }
         }
-        if let Some(state) = projection.last_good.clone()
-            && kinds.contains(&DataPlaneKind::Shadowsocks)
-            && projection.shadowsocks_process.is_some()
+        if let Some(state) = self.last_good.clone()
+            && self.kinds.contains(&DataPlaneKind::Shadowsocks)
+            && self.shadowsocks_process.is_some()
         {
             if state.inbounds_received
                 && !state
@@ -855,19 +915,19 @@ impl Projection {
                     .iter()
                     .any(|inbound| inbound.protocol == "shadowsocks")
             {
-                if let Some(process) = &mut projection.shadowsocks_process {
+                if let Some(process) = &mut self.shadowsocks_process {
                     process.stop()?;
                 }
-                let _ = fs::remove_file(&projection.shadowsocks_config_path);
-            } else if projection.shadowsocks_config_path.exists()
-                && let Some(process) = &mut projection.shadowsocks_process
+                let _ = fs::remove_file(&self.shadowsocks_config_path);
+            } else if self.shadowsocks_config_path.exists()
+                && let Some(process) = &mut self.shadowsocks_process
             {
                 process.start()?;
             }
         }
-        if let Some(state) = projection.last_good.clone()
-            && kinds.contains(&DataPlaneKind::L2tp)
-            && projection.l2tp_process.is_some()
+        if let Some(state) = self.last_good.clone()
+            && self.kinds.contains(&DataPlaneKind::L2tp)
+            && self.l2tp_process.is_some()
         {
             if state.inbounds_received
                 && !state
@@ -875,35 +935,35 @@ impl Projection {
                     .iter()
                     .any(|inbound| inbound.protocol == "l2tp")
             {
-                if let Some(process) = &mut projection.l2tp_process {
+                if let Some(process) = &mut self.l2tp_process {
                     process.stop()?;
                 }
-                let _ = fs::remove_file(&projection.l2tp_config_path);
-                let _ = fs::remove_file(&projection.l2tp_secrets_path);
-            } else if projection.l2tp_config_path.exists()
-                && let Some(process) = &mut projection.l2tp_process
+                let _ = fs::remove_file(&self.l2tp_config_path);
+                let _ = fs::remove_file(&self.l2tp_secrets_path);
+            } else if self.l2tp_config_path.exists()
+                && let Some(process) = &mut self.l2tp_process
             {
                 process.start()?;
             }
         }
-        if (kinds.contains(&DataPlaneKind::L2tp) || kinds.contains(&DataPlaneKind::Ikev2))
+        if (self.kinds.contains(&DataPlaneKind::L2tp) || self.kinds.contains(&DataPlaneKind::Ikev2))
             && apply
-            && let Some(state) = &projection.last_good
+            && let Some(state) = &self.last_good
             && state.inbounds_received
             && state
                 .inbounds
                 .iter()
                 .any(|inbound| inbound.protocol == "l2tp-ipsec" || inbound.protocol == "ikev2")
-            && projection.swanctl_config_path.exists()
+            && self.swanctl_config_path.exists()
         {
-            if let Some(process) = &mut projection.strongswan_process {
+            if let Some(process) = &mut self.strongswan_process {
                 process.start()?;
             }
-            if let Some(loader) = &mut projection.swanctl_loader {
-                loader.load(&projection.swanctl_config_path)?;
+            if let Some(loader) = &mut self.swanctl_loader {
+                loader.load(&self.swanctl_config_path)?;
             }
         }
-        Ok(Some(projection))
+        Ok(())
     }
 
     pub fn last_good(&self) -> Option<&DesiredState> {

@@ -233,9 +233,9 @@ seconds have passed.
 ## 8. Master registry and time
 
 * The master owns the authoritative `Subscription` ledger in Postgres. The
-  in-memory hub is a test/reference implementation; the production
-  `MasterService` is stateless and applies every operation in a database
-  transaction. See [`persistence.md`](persistence.md).
+  in-memory hub is a test-only reference implementation compiled only into unit
+  tests; the production `MasterService` is stateless and applies every operation
+  in a database transaction. See [`persistence.md`](persistence.md).
 * `Registry::apply_report` calls `Subscription::advance(now, bytes)`. The
   ledger never charges more than the quota allows; excess is reported
   as `unconsumed` and the report is still acknowledged.

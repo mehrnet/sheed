@@ -1,80 +1,22 @@
-//! Master-side control hub.
+//! Test-only in-memory master reference implementation.
 //!
-//! The hub owns the authoritative [`Subscription`] ledgers. A transport server
-//! maps sockets to [`ConnectionId`]s, calls [`MasterHub::handle`] for decoded
-//! messages, and writes the returned `(connection, message)` pairs. A timer
-//! calls [`MasterHub::tick`] at [`MasterHub::next_deadline`] (and periodically)
-//! so window/validity transitions are broadcast as fresh snapshots.
-//!
-//! This milestone deliberately keeps the registry in memory. Persistence is a
-//! separate layer; the protocol and snapshot/ack rules are already shaped for
-//! it.
+//! Production runs the Postgres-authoritative `MasterService`; this hub is a
+//! deterministic oracle for protocol and billing end-to-end tests. A transport
+//! server maps sockets to [`ConnectionId`]s, calls [`MasterHub::handle`] for
+//! decoded messages, and writes the returned `(connection, message)` pairs.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::billing::{BillingError, ChargeReport, Quota, Subscription};
 
-use crate::control::node::{
-    DEFAULT_HEARTBEAT_INTERVAL_MS, DEFAULT_REPORT_INTERVAL_MS, MAX_HEARTBEAT_INTERVAL_MS,
-    MAX_REPORT_INTERVAL_MS, MIN_HEARTBEAT_INTERVAL_MS, MIN_REPORT_INTERVAL_MS,
-};
+use super::MasterConfig;
+use super::config::validate_master_config;
+
 use crate::control::protocol::{
     Assign, ConnectionId, ErrorCode, Heartbeat, HeartbeatAck, Hello, MAX_REPORTS_PER_MESSAGE,
     MAX_STRING_BYTES, Message, NodeId, PROTOCOL_VERSION, Report, Resync, SessionEpoch, Snapshot,
     SubscriptionId, Unassign, UnassignReason, Welcome,
 };
-
-#[derive(Debug, Clone)]
-pub struct MasterConfig {
-    pub protocol_version: u16,
-    pub report_interval_ms: u32,
-    pub heartbeat_interval_ms: u32,
-    pub max_subscriptions_per_node: usize,
-    /// Reject `Hello` unless the TLS peer certificate and per-node token
-    /// match the Postgres node record. Tests may disable this explicitly.
-    pub require_node_auth: bool,
-    /// Public panel URL replicated nodes use for config links.
-    pub public_url: String,
-}
-
-impl Default for MasterConfig {
-    fn default() -> Self {
-        Self {
-            protocol_version: PROTOCOL_VERSION,
-            report_interval_ms: DEFAULT_REPORT_INTERVAL_MS,
-            heartbeat_interval_ms: DEFAULT_HEARTBEAT_INTERVAL_MS,
-            max_subscriptions_per_node: 100_000,
-            require_node_auth: true,
-            public_url: String::new(),
-        }
-    }
-}
-
-impl MasterConfig {
-    fn validate(&self) -> Result<(), MasterError> {
-        if self.protocol_version != PROTOCOL_VERSION {
-            return Err(MasterError::InvalidConfig(
-                "protocol_version must match PROTOCOL_VERSION",
-            ));
-        }
-        if !(MIN_REPORT_INTERVAL_MS..=MAX_REPORT_INTERVAL_MS).contains(&self.report_interval_ms) {
-            return Err(MasterError::InvalidConfig("report interval out of range"));
-        }
-        if !(MIN_HEARTBEAT_INTERVAL_MS..=MAX_HEARTBEAT_INTERVAL_MS)
-            .contains(&self.heartbeat_interval_ms)
-        {
-            return Err(MasterError::InvalidConfig(
-                "heartbeat interval out of range",
-            ));
-        }
-        if self.max_subscriptions_per_node == 0 {
-            return Err(MasterError::InvalidConfig(
-                "max_subscriptions_per_node must be positive",
-            ));
-        }
-        Ok(())
-    }
-}
 
 /// Result of applying one usage report to the ledger.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -408,7 +350,7 @@ pub struct MasterHub {
 
 impl MasterHub {
     pub fn new(config: MasterConfig) -> Result<Self, MasterError> {
-        config.validate()?;
+        validate_master_config(&config)?;
         Ok(Self {
             config,
             registry: Registry::new(),

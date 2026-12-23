@@ -7,17 +7,12 @@ single-file or copy-paste bloat.
 
 - Maximum function length: **300 lines** (`clippy.toml`).
 - CI runs `cargo clippy --all-targets -- -D warnings -D clippy::too_many_lines`.
-- Three existing functions explicitly carry `#[allow(clippy::too_many_lines)]`
-  and a `TODO(cleanup)` comment. The count is capped at **3** by
-  `scripts/check-code-health.sh`; new long functions must be split.
+- No functions may carry `#[allow(clippy::too_many_lines)]`.
+  `scripts/check-code-health.sh` enforces a ceiling of **0**; long functions
+  must be split into focused helpers instead.
 
-Current exceptions:
-
-- `Projection::with_paths` in `src/node/data_plane.rs`
-- `run_action` in `src/panel/api/mod.rs`
-- `subscription_token` in `src/panel/api/mod.rs`
-
-Split one of these before adding another exception.
+The previous three exceptions (`Projection::with_paths`, `run_action`, and
+`subscription_token`) have been split and the ratchet tightened.
 
 ## File-size ceilings
 
@@ -73,4 +68,4 @@ and runs the duplicate-code check. `scripts/ci-local.sh` includes it, and the
 - Keep test files split by feature; large integration files are baseline-only.
 - If a function needs more than 300 lines, look for a data/CLI definition that
   can become a table or a reusable builder first.
-- A new `#[allow(clippy::too_many_lines)]` is a review smell: split instead.
+- Any new `#[allow(clippy::too_many_lines)]` fails CI; split instead.
