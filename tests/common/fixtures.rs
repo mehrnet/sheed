@@ -19,8 +19,9 @@ pub async fn owner_app(pool: &sqlx::PgPool) -> (axum::Router, String) {
 }
 
 /// Public path (starting at `/`) for a subscription URL returned by the API.
-pub fn subscription_path(url: &str) -> String {
+pub fn subscription_path(url: impl AsRef<str>) -> String {
     let path = url
+        .as_ref()
         .splitn(4, '/')
         .nth(3)
         .unwrap_or_default()
@@ -29,7 +30,7 @@ pub fn subscription_path(url: &str) -> String {
 }
 
 /// API path for a subscription format request.
-pub fn subscription_format_path(url: &str, format: &str) -> String {
+pub fn subscription_format_path(url: impl AsRef<str>, format: &str) -> String {
     format!("{}?format={format}", subscription_path(url))
 }
 
