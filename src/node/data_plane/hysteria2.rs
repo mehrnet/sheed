@@ -184,38 +184,15 @@ impl Projection {
                 });
             }
             for group in groups {
-                let users: Vec<&crate::control::InboundUser> = inbound
-                    .users
-                    .iter()
-                    .filter(|user| {
-                        if !user.enabled {
-                            return false;
-                        }
-                        if group.outbound_id.is_empty() {
-                            return true;
-                        }
-                        let route = self
-                            .routes
-                            .iter()
-                            .find(|route| {
-                                route.subscription_id == user.subscription_id
-                                    && route.inbound_id.as_deref() == Some(inbound.id.as_str())
-                            })
-                            .or_else(|| {
-                                self.routes.iter().find(|route| {
-                                    route.subscription_id == user.subscription_id
-                                        && route.inbound_id.is_none()
-                                })
-                            });
-                        route.is_some_and(|route| {
-                            self.route_open(route) && route.outbound_id == group.outbound_id
-                        })
-                    })
-                    .collect();
+                let users: Vec<&crate::control::InboundUser> = if group.outbound_id.is_empty() {
+                    inbound.users.iter().filter(|user| user.enabled).collect()
+                } else {
+                    self.group_users(&inbound, &group)
+                };
                 if users.is_empty() {
                     continue;
                 }
-                let key = format!("{}\u{0}{}", group.inbound_id, group.outbound_id);
+                let key = group_key(&group);
                 let config_path = if group.outbound_id.is_empty() {
                     self.hysteria2_config_path
                         .with_file_name(format!("hysteria2-{}-{}.yaml", inbound.id, group.port))
@@ -281,7 +258,7 @@ impl Projection {
                         users: BTreeMap::new(),
                     },
                 };
-                if self.apply && entry.process.is_none() {
+                ensure_group_process(self.apply, &mut entry.process, || {
                     let mut spec = ProcessSpec::new(
                         "hysteria2",
                         self.hysteria2_binary.clone(),
@@ -290,21 +267,11 @@ impl Projection {
                     spec.args = self.hysteria2_args.clone();
                     spec.args.push(config_path.display().to_string());
                     spec.workdir = config_path.parent().map(Path::to_path_buf);
-                    entry.process = Some(ProcessSupervisor::new(spec));
-                }
-                let mut restarted = false;
-                if let Some(process) = &mut entry.process {
-                    if !process.is_running() {
-                        process.start()?;
-                        restarted = true;
-                    } else if entry.last_signature.as_deref() != Some(rendered.signature.as_str()) {
-                        // TLS/listener settings changed. The auth user map is
-                        // served out of process, so user changes do not
-                        // restart Hysteria and cannot disturb other users.
-                        process.restart()?;
-                        restarted = true;
-                    }
-                }
+                    spec
+                });
+                let signature_changed =
+                    entry.last_signature.as_deref() != Some(rendered.signature.as_str());
+                let restarted = reconcile_group_process(&mut entry.process, signature_changed)?;
                 auth_groups.insert(
                     token,
                     rendered
@@ -316,7 +283,7 @@ impl Projection {
                 if !restarted
                     && entry
                         .process
-                        .as_mut()
+                        .as_ref()
                         .is_some_and(|process| process.is_running())
                 {
                     let revoked: Vec<String> = previous_users
