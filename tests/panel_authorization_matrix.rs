@@ -12,6 +12,7 @@ use common::*;
 use serde_json::{Map, Value, json};
 use sheed::api::Principal;
 use sheed::billing::Subscription;
+use sheed::panel::api::router;
 use sheed::panel::policy::{
     self, ActionClass, HttpRoutePolicy, LIVE_METRICS_PERMISSIONS, RouteAuth,
 };
