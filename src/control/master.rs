@@ -58,28 +58,6 @@ impl Registry {
         Ok(())
     }
 
-    /// Replace or insert a subscription with a known control version. Used by
-    /// the persistence layer when loading the master.
-    pub fn insert_with_version(
-        &mut self,
-        subscription_id: SubscriptionId,
-        subscription: Subscription,
-        version: u64,
-    ) -> Result<(), MasterError> {
-        if subscription.id() != subscription_id {
-            return Err(MasterError::SubscriptionIdMismatch {
-                expected: subscription_id,
-                got: subscription.id(),
-            });
-        }
-        if version == 0 {
-            return Err(MasterError::InvalidSnapshotVersion(version));
-        }
-        self.subscriptions.insert(subscription_id, subscription);
-        self.versions.insert(subscription_id, version);
-        Ok(())
-    }
-
     pub fn contains(&self, subscription_id: SubscriptionId) -> bool {
         self.subscriptions.contains_key(&subscription_id)
     }
@@ -159,42 +137,6 @@ impl Registry {
             subscription.activate(quota, now)?;
         }
         Ok(self.bump_version(subscription_id))
-    }
-
-    pub fn burn(
-        &mut self,
-        subscription_id: SubscriptionId,
-        quota_id: u64,
-        now: u64,
-    ) -> Result<bool, MasterError> {
-        let burned = {
-            let subscription = self
-                .subscriptions
-                .get_mut(&subscription_id)
-                .ok_or(MasterError::UnknownSubscription(subscription_id))?;
-            subscription.burn(quota_id, now)?
-        };
-        if burned {
-            self.bump_version(subscription_id);
-        }
-        Ok(burned)
-    }
-
-    pub fn set_active_devices(
-        &mut self,
-        subscription_id: SubscriptionId,
-        devices: u32,
-        now: u64,
-    ) -> Result<(), MasterError> {
-        {
-            let subscription = self
-                .subscriptions
-                .get_mut(&subscription_id)
-                .ok_or(MasterError::UnknownSubscription(subscription_id))?;
-            subscription.set_active_devices(devices, now)?;
-        }
-        self.bump_version(subscription_id);
-        Ok(())
     }
 
     /// Advance one subscription to `now` without charging bytes. Returns
@@ -345,7 +287,6 @@ pub struct MasterHub {
     node_connections: BTreeMap<NodeId, ConnectionId>,
     next_connection_id: ConnectionId,
     last_now: u64,
-    dirty: BTreeSet<SubscriptionId>,
 }
 
 impl MasterHub {
@@ -358,12 +299,7 @@ impl MasterHub {
             node_connections: BTreeMap::new(),
             next_connection_id: 1,
             last_now: 0,
-            dirty: BTreeSet::new(),
         })
-    }
-
-    pub fn config(&self) -> &MasterConfig {
-        &self.config
     }
 
     /// Last accepted master time. All mutating entry points clamp to it, so a
@@ -375,46 +311,6 @@ impl MasterHub {
     fn clamp_now(&mut self, now: u64) -> u64 {
         self.last_now = self.last_now.max(now);
         self.last_now
-    }
-
-    /// Raise the master clock to at least `now`. Used after loading persisted
-    /// state or after a store transaction applied a later timestamp.
-    pub fn observe_time(&mut self, now: u64) -> u64 {
-        self.clamp_now(now)
-    }
-
-    fn mark_dirty(&mut self, subscription_id: SubscriptionId) {
-        self.dirty.insert(subscription_id);
-    }
-
-    /// Take the set of subscriptions whose durable state changed since the
-    /// last drain. A persistence layer saves these and then clears the set.
-    pub fn take_dirty(&mut self) -> BTreeSet<SubscriptionId> {
-        std::mem::take(&mut self.dirty)
-    }
-
-    /// Restore dirty markers after a failed persistence attempt.
-    pub fn restore_dirty(&mut self, dirty: BTreeSet<SubscriptionId>) {
-        self.dirty.extend(dirty);
-    }
-
-    /// Load a subscription with its persisted control version. Removes it from
-    /// the dirty set because the caller has just read it from durable state.
-    pub fn load_subscription(
-        &mut self,
-        subscription_id: SubscriptionId,
-        subscription: Subscription,
-        control_version: u64,
-    ) -> Result<(), MasterError> {
-        self.registry
-            .insert_with_version(subscription_id, subscription, control_version)?;
-        self.dirty.remove(&subscription_id);
-        Ok(())
-    }
-
-    /// Load an assignment without generating control messages.
-    pub fn load_assignment(&mut self, node_id: NodeId, subscription_id: SubscriptionId) {
-        self.registry.assign(node_id, subscription_id);
     }
 
     pub fn registry(&self) -> &Registry {
@@ -441,10 +337,6 @@ impl MasterHub {
         self.sessions.len()
     }
 
-    pub fn connected_node_count(&self) -> usize {
-        self.node_connections.len()
-    }
-
     pub fn connection_for(&self, node_id: NodeId) -> Option<ConnectionId> {
         self.node_connections.get(&node_id).copied()
     }
@@ -455,7 +347,6 @@ impl MasterHub {
         subscription: Subscription,
     ) -> Result<(), MasterError> {
         self.registry.insert(subscription_id, subscription)?;
-        self.mark_dirty(subscription_id);
         Ok(())
     }
 
@@ -482,9 +373,7 @@ impl MasterHub {
             return Err(MasterError::TooManySubscriptions { node: node_id });
         }
         self.registry.assign(node_id, subscription_id);
-        if self.registry.refresh(subscription_id, now).unwrap_or(false) {
-            self.mark_dirty(subscription_id);
-        }
+        let _ = self.registry.refresh(subscription_id, now).unwrap_or(false);
         Ok(self.push_assignment(node_id, subscription_id))
     }
 
@@ -518,33 +407,6 @@ impl MasterHub {
     ) -> Result<Vec<(ConnectionId, Message)>, MasterError> {
         let now = self.clamp_now(now);
         self.registry.activate(subscription_id, quota, now)?;
-        self.mark_dirty(subscription_id);
-        Ok(self.broadcast(subscription_id, now))
-    }
-
-    pub fn burn(
-        &mut self,
-        subscription_id: SubscriptionId,
-        quota_id: u64,
-        now: u64,
-    ) -> Result<Vec<(ConnectionId, Message)>, MasterError> {
-        let now = self.clamp_now(now);
-        if self.registry.burn(subscription_id, quota_id, now)? {
-            self.mark_dirty(subscription_id);
-        }
-        Ok(self.broadcast(subscription_id, now))
-    }
-
-    pub fn set_active_devices(
-        &mut self,
-        subscription_id: SubscriptionId,
-        devices: u32,
-        now: u64,
-    ) -> Result<Vec<(ConnectionId, Message)>, MasterError> {
-        let now = self.clamp_now(now);
-        self.registry
-            .set_active_devices(subscription_id, devices, now)?;
-        self.mark_dirty(subscription_id);
         Ok(self.broadcast(subscription_id, now))
     }
 
@@ -556,9 +418,7 @@ impl MasterHub {
         now: u64,
     ) -> Vec<(ConnectionId, Message)> {
         let now = self.clamp_now(now);
-        if self.registry.refresh(subscription_id, now).unwrap_or(false) {
-            self.mark_dirty(subscription_id);
-        }
+        let _ = self.registry.refresh(subscription_id, now).unwrap_or(false);
         self.snapshots_for([subscription_id])
     }
 
@@ -594,9 +454,6 @@ impl MasterHub {
     pub fn tick(&mut self, now: u64) -> Vec<(ConnectionId, Message)> {
         let now = self.clamp_now(now);
         let changed = self.registry.tick(now);
-        for subscription_id in &changed {
-            self.mark_dirty(*subscription_id);
-        }
         self.snapshots_for(changed)
     }
 
@@ -742,7 +599,6 @@ impl MasterHub {
             ) {
                 Ok(ReportOutcome::Applied { .. }) => {
                     affected.insert(entry.subscription_id);
-                    self.mark_dirty(entry.subscription_id);
                 }
                 Ok(ReportOutcome::Duplicate { .. }) => {
                     affected.insert(entry.subscription_id);
@@ -872,8 +728,6 @@ pub enum MasterError {
     UnknownSubscription(SubscriptionId),
     #[error("subscription {0} already exists")]
     DuplicateSubscription(SubscriptionId),
-    #[error("invalid persisted snapshot version {0}")]
-    InvalidSnapshotVersion(u64),
     #[error("subscription id mismatch: expected {expected}, got {got}")]
     SubscriptionIdMismatch {
         expected: SubscriptionId,

@@ -689,14 +689,10 @@ impl Projection {
             openvpn_binary,
             openvpn_args,
             openvpn_management,
-            l2tp_binary,
-            l2tp_args,
             l2tp_dictionary,
             l2tp_cmd_binary,
             l2tp_cli,
             l2tp_cli_password,
-            strongswan_binary,
-            swanctl_binary,
             shadowsocks_binary,
             shadowsocks_args,
             v2ray_plugin_binary,
@@ -710,6 +706,7 @@ impl Projection {
             trojan_args,
             trojan_api,
             trojan_api_token,
+            ..
         } = commands;
         let ProjectionProcesses {
             applier,
