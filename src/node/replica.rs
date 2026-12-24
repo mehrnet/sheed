@@ -8,12 +8,12 @@ use std::time::Duration;
 
 use crate::replica::{
     MAX_CHUNK_BYTES, MAX_DELTA_DELETES, MAX_DELTA_PAGES, MAX_DELTA_SUBSCRIPTIONS,
-    MAX_DELTA_TEMPLATES, MAX_SNAPSHOT_BYTES, ReplicaChunk, ReplicaDelta, ReplicaError,
-    ReplicaLease, ReplicaManifest, ReplicaPage, ReplicaSubscription, ReplicaTemplate,
+    MAX_DELTA_TEMPLATES, MAX_SNAPSHOT_BYTES, ReplicaChunk, ReplicaChunkOutcome, ReplicaDelta,
+    ReplicaError, ReplicaLease, ReplicaManifest, ReplicaPage, ReplicaSubscription, ReplicaTemplate,
     decode_snapshot, token_hash, valid_sha256_hex,
 };
 use crate::subscription_render::{
-    PageTemplateRef, SubscriptionPageContext, escape_html, render_template,
+    PAGE_CSP, PageTemplateRef, SubscriptionPageContext, escape_html, render_template,
 };
 use crate::sync::lock_or_recover;
 use anyhow::{Context, Result};
@@ -70,15 +70,16 @@ impl ReplicaHandle {
         self.lock().begin(manifest).is_ok()
     }
 
-    pub(crate) fn chunk(&self, chunk: &ReplicaChunk) -> bool {
+    pub(crate) fn chunk(&self, chunk: &ReplicaChunk) -> ReplicaChunkOutcome {
         let mut store = self.lock();
         match store.chunk(chunk) {
-            Ok(complete) => complete,
+            Ok(true) => ReplicaChunkOutcome::Complete,
+            Ok(false) => ReplicaChunkOutcome::Partial,
             Err(_) => {
                 if let Some(pending) = store.pending.take() {
                     let _ = fs::remove_file(pending.path);
                 }
-                false
+                ReplicaChunkOutcome::Rejected
             }
         }
     }
@@ -550,9 +551,14 @@ async fn handle_connection(
     };
     let wants_file = !redirect_query.is_empty();
     if wants_file && !upstream.is_empty() {
+        let Some(upstream) = crate::url_util::validate_public_url(&upstream).ok() else {
+            return write_response(stream, 503, "text/plain", "replica upstream invalid\n").await;
+        };
         let mut target = crate::subscription_token::url(&upstream, &token);
-        target.push('?');
-        target.push_str(&redirect_query);
+        if !redirect_query.is_empty() {
+            target.push('?');
+            target.push_str(&redirect_query);
+        }
         if !target
             .bytes()
             .all(|byte| byte.is_ascii_graphic() && byte != b'\r' && byte != b'\n')
@@ -581,53 +587,40 @@ fn canonical_redirect_query(query: &str) -> Result<String, ()> {
     if query.len() > 4096 {
         return Err(());
     }
+    let mut seen = std::collections::BTreeSet::new();
     let mut kept = Vec::new();
     for part in query.split('&') {
         if part.is_empty() {
             continue;
         }
-        let (key, value) = part.split_once('=').unwrap_or((part, ""));
-        if !matches!(key, "format" | "inbound" | "node" | "scheme") {
+        let (raw_key, raw_value) = part.split_once('=').unwrap_or((part, ""));
+        let Some(key) = crate::url_util::percent_decode(raw_key) else {
+            return Err(());
+        };
+        if !matches!(key.as_str(), "format" | "inbound" | "node" | "scheme") {
             continue;
         }
-        if value.len() > 512 || !valid_query_component(value) {
+        if !seen.insert(key.clone()) {
             return Err(());
         }
-        kept.push(part.to_owned());
+        let Some(value) = crate::url_util::percent_decode(raw_value) else {
+            return Err(());
+        };
+        if value.is_empty()
+            || value.len() > 256
+            || value
+                .chars()
+                .any(|ch| ch.is_control() || ch.is_whitespace())
+        {
+            return Err(());
+        }
+        kept.push(format!(
+            "{}={}",
+            crate::url_util::percent_encode(&key),
+            crate::url_util::percent_encode(&value)
+        ));
     }
     Ok(kept.join("&"))
-}
-
-fn valid_query_component(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    let mut index = 0;
-    while index < bytes.len() {
-        let byte = bytes[index];
-        if byte == b'%' {
-            let Some(high) = bytes.get(index + 1).and_then(|byte| hex_digit(*byte)) else {
-                return false;
-            };
-            let Some(low) = bytes.get(index + 2).and_then(|byte| hex_digit(*byte)) else {
-                return false;
-            };
-            let _ = (high, low);
-            index += 3;
-        } else if byte.is_ascii_graphic() && !matches!(byte, b'&' | b'#' | b'?') {
-            index += 1;
-        } else {
-            return false;
-        }
-    }
-    true
-}
-
-fn hex_digit(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
-    }
 }
 
 async fn write_response(
@@ -636,8 +629,13 @@ async fn write_response(
     content_type: &str,
     body: &str,
 ) -> Result<()> {
+    let content_security_policy = if content_type.starts_with("text/html") {
+        format!("Content-Security-Policy: {PAGE_CSP}\r\n")
+    } else {
+        String::new()
+    };
     let response = format!(
-        "HTTP/1.1 {status} {}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nVary: Accept, User-Agent\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status} {}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nVary: Accept, User-Agent\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nPermissions-Policy: camera=(), microphone=(), geolocation=()\r\n{content_security_policy}Connection: close\r\n\r\n{body}",
         status_text(status),
         body.len()
     );
@@ -648,7 +646,7 @@ async fn write_response(
 
 async fn write_redirect(stream: &mut tokio::net::TcpStream, target: &str) -> Result<()> {
     let response = format!(
-        "HTTP/1.1 302 Found\r\nLocation: {target}\r\nContent-Length: 0\r\nCache-Control: no-store\r\nVary: Accept, User-Agent\r\nConnection: close\r\n\r\n"
+        "HTTP/1.1 302 Found\r\nLocation: {target}\r\nContent-Length: 0\r\nCache-Control: no-store\r\nVary: Accept, User-Agent\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n"
     );
     stream.write_all(response.as_bytes()).await?;
     stream.shutdown().await?;

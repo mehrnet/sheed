@@ -656,3 +656,133 @@ async fn assignment_changes_emit_fresh_policy(pool: sqlx::PgPool) {
             .all(|group| group.inbound_id != inbound.id)
     );
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn node_policy_only_sends_users_for_subscriptions_assigned_to_that_node(pool: sqlx::PgPool) {
+    let mut service = make_service(pool, key());
+    for subscription in [SUB, 43] {
+        service
+            .insert_empty_subscription(subscription, T0)
+            .await
+            .unwrap();
+        service
+            .activate(subscription, quota(1, 1, 0), T0)
+            .await
+            .unwrap();
+    }
+    for node in [node_a(), node_b()] {
+        service
+            .store()
+            .upsert_node(node, "token", [5u8; 32], T0)
+            .await
+            .unwrap();
+    }
+    let inbound = service
+        .store()
+        .upsert_inbound(
+            InboundInput {
+                id: None,
+                name: "shared".into(),
+                protocol: "wireguard".into(),
+                settings: serde_json::json!({"interface": {"private_key": "key", "listen_port": 51820}}),
+                enabled: true,
+                nodes: vec![node_a().to_string(), node_b().to_string()],
+                users: vec![
+                    InboundUserInput {
+                        subscription_id: SUB,
+                        credentials: serde_json::json!({"public_key": "peer-a"}),
+                        enabled: true,
+                    },
+                    InboundUserInput {
+                        subscription_id: 43,
+                        credentials: serde_json::json!({"public_key": "peer-b"}),
+                        enabled: true,
+                    },
+                ],
+            },
+            T0,
+        )
+        .await
+        .unwrap();
+    let outbound = service
+        .store()
+        .upsert_outbound(
+            OutboundInput {
+                id: None,
+                name: "direct".into(),
+                protocol: "direct".into(),
+                settings: serde_json::json!({}),
+                enabled: true,
+                nodes: vec![node_a().to_string(), node_b().to_string()],
+            },
+            T0,
+        )
+        .await
+        .unwrap();
+    let group = service
+        .store()
+        .upsert_access_group(
+            AccessGroupInput {
+                access_group_id: None,
+                name: "shared".into(),
+                description: String::new(),
+                enabled: true,
+                inbound_ids: vec![inbound.id.clone()],
+                outbound_ids: vec![outbound.id.clone()],
+            },
+            T0,
+        )
+        .await
+        .unwrap();
+    for subscription in [SUB, 43] {
+        service
+            .store()
+            .set_subscription_access_group(
+                subscription,
+                &group.access_group_id,
+                Some(&format!("token-{subscription}")),
+                T0,
+            )
+            .await
+            .unwrap();
+        service
+            .store()
+            .set_subscription_route(subscription, None, &outbound.id, T0)
+            .await
+            .unwrap();
+    }
+    // Access-group syncing auto-assigned both subscriptions to both nodes.
+    service
+        .store()
+        .remove_assignment(node_b(), SUB)
+        .await
+        .unwrap();
+    service
+        .store()
+        .remove_assignment(node_a(), 43)
+        .await
+        .unwrap();
+
+    let conn = service.connect();
+    let out = service
+        .handle(conn, hello(node_a(), EPOCH_A), T0)
+        .await
+        .unwrap();
+    let policy = out
+        .iter()
+        .find_map(|(_, message)| match message {
+            Message::Policy(policy) => Some(policy.as_ref()),
+            _ => None,
+        })
+        .expect("policy");
+    let users = &policy
+        .inbounds
+        .iter()
+        .find(|item| item.id == inbound.id)
+        .expect("shared inbound")
+        .users;
+    assert_eq!(users.len(), 1, "{users:?}");
+    assert_eq!(users[0].subscription_id, SUB);
+    assert!(users[0].credentials.contains("peer-a"));
+    assert!(!users[0].credentials.contains("peer-b"));
+}

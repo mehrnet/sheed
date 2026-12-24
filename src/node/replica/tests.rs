@@ -35,13 +35,15 @@ fn install(handle: &ReplicaHandle, projection: &crate::replica::ReplicaProjectio
     assert!(handle.begin(&manifest));
     for (index, chunk) in payload.chunks(crate::replica::MAX_CHUNK_BYTES).enumerate() {
         let offset = index * crate::replica::MAX_CHUNK_BYTES;
-        let complete = handle.chunk(&ReplicaChunk {
+        let outcome = handle.chunk(&ReplicaChunk {
             generation: projection.generation,
             offset: offset as u64,
             data: chunk.to_vec(),
         });
         if offset + chunk.len() == payload.len() {
-            assert!(complete);
+            assert_eq!(outcome, crate::replica::ReplicaChunkOutcome::Complete);
+        } else {
+            assert_eq!(outcome, crate::replica::ReplicaChunkOutcome::Partial);
         }
     }
 }
@@ -251,22 +253,28 @@ fn partial_snapshot_resumes_after_reconnect() {
     };
     assert!(handle.begin(&manifest));
     let split = payload.len() / 2;
-    assert!(!handle.chunk(&ReplicaChunk {
-        generation: 11,
-        offset: 0,
-        data: payload[..split].to_vec(),
-    }));
+    assert_eq!(
+        handle.chunk(&ReplicaChunk {
+            generation: 11,
+            offset: 0,
+            data: payload[..split].to_vec(),
+        }),
+        crate::replica::ReplicaChunkOutcome::Partial
+    );
     assert_eq!(handle.resume(), Some((11, split as u64)));
     let resumed = ReplicaManifest {
         resume_offset: split as u64,
         ..manifest
     };
     assert!(handle.begin(&resumed));
-    assert!(handle.chunk(&ReplicaChunk {
-        generation: 11,
-        offset: split as u64,
-        data: payload[split..].to_vec(),
-    }));
+    assert_eq!(
+        handle.chunk(&ReplicaChunk {
+            generation: 11,
+            offset: split as u64,
+            data: payload[split..].to_vec(),
+        }),
+        crate::replica::ReplicaChunkOutcome::Complete
+    );
     assert!(matches!(
         handle.resolve("token-one", 500).unwrap(),
         ReplicaResponse::Html(_)
@@ -339,11 +347,14 @@ fn invalid_snapshot_manifests_and_chunks_are_rejected() {
         ..base.clone()
     }));
     assert!(handle.begin(&base));
-    assert!(!handle.chunk(&ReplicaChunk {
-        generation: 1,
-        offset: 0,
-        data: vec![0; MAX_CHUNK_BYTES + 1],
-    }));
+    assert_eq!(
+        handle.chunk(&ReplicaChunk {
+            generation: 1,
+            offset: 0,
+            data: vec![0; MAX_CHUNK_BYTES + 1],
+        }),
+        crate::replica::ReplicaChunkOutcome::Rejected
+    );
     assert_eq!(
         handle.resume(),
         None,
@@ -366,11 +377,14 @@ fn failed_snapshot_apply_keeps_previous_replica_state_atomic() {
         resume_offset: 0,
     };
     assert!(handle.begin(&manifest));
-    assert!(!handle.chunk(&ReplicaChunk {
-        generation: 6,
-        offset: 0,
-        data: payload.to_vec(),
-    }));
+    assert_eq!(
+        handle.chunk(&ReplicaChunk {
+            generation: 6,
+            offset: 0,
+            data: payload.to_vec(),
+        }),
+        crate::replica::ReplicaChunkOutcome::Rejected
+    );
     assert_eq!(handle.generation(), 5);
     assert!(matches!(
         handle.resolve("token-one", 500).unwrap(),
@@ -407,9 +421,20 @@ async fn http_listener_uses_shared_context_and_rejects_malformed_input() {
         "{page}"
     );
     assert!(page.contains("Vary: Accept, User-Agent"), "{page}");
+    assert!(
+        page.contains(&format!("Content-Security-Policy: {}", PAGE_CSP)),
+        "{page}"
+    );
+    assert!(page.contains("X-Frame-Options: DENY"), "{page}");
+    assert!(page.contains("Referrer-Policy: no-referrer"), "{page}");
 
     let bad_query = http_get(address, "/sub/token-one?format=%ZZ").await;
     assert!(bad_query.starts_with("HTTP/1.1 400"), "{bad_query}");
+    let duplicate_query = http_get(address, "/sub/token-one?format=wireguard&format=base64").await;
+    assert!(
+        duplicate_query.starts_with("HTTP/1.1 400"),
+        "{duplicate_query}"
+    );
     let bad_token = http_get(address, "/sub/bad%ZZ").await;
     assert!(bad_token.starts_with("HTTP/1.1 400"), "{bad_token}");
     let unknown_query = http_get(address, "/sub/token-one?unknown=1").await;

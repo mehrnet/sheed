@@ -19,7 +19,7 @@ use crate::node::process::{ProcessSpec, ProcessSupervisor};
 use super::plan::ProtocolPlan;
 use super::{
     Projection, ensure_group_process, inbound_ws_transport, reconcile_group_process,
-    render_shadowsocks_listener, stats_address, write_atomic,
+    render_shadowsocks_listener, safe_state_stem, stats_address, write_atomic,
 };
 
 pub(super) struct ShadowsocksWsGroup {
@@ -116,9 +116,10 @@ pub(super) fn plan(
             let config_path = projection
                 .shadowsocks_config_path
                 .with_file_name(format!("shadowsocks-ws-{public_port}.json"));
-            let users_path = projection
-                .shadowsocks_users_path
-                .join(format!("{}-ws-{public_port}.json", inbound.id));
+            let users_path = projection.shadowsocks_users_path.join(format!(
+                "{}-ws-{public_port}.json",
+                safe_state_stem(&inbound.id)
+            ));
             let map_path = users_path.with_extension("map.json");
             let api = stats_address(
                 &projection.shadowsocks_api,

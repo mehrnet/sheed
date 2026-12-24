@@ -104,7 +104,7 @@ pub(crate) fn openvpn_profile(
         if inbound_filter.is_some_and(|filter| filter != inbound.id.as_str()) {
             continue;
         }
-        let Some(render_outbound) = access.render_outbound(&inbound.id) else {
+        let Some(render_outbound) = access.open_outbound(&inbound.id) else {
             continue;
         };
         let settings = &inbound.settings;
@@ -170,9 +170,7 @@ pub(crate) fn openvpn_profile(
         let groups = catalog.groups_for_node(&node_id.to_string());
         let port = groups
             .iter()
-            .find(|group| {
-                group.inbound_id == inbound.id && Some(group.outbound_id.as_str()) == outbound
-            })
+            .find(|group| group.inbound_id == inbound.id && group.outbound_id == outbound)
             .map(|group| u64::from(group.port))
             .unwrap_or(port);
         let proto = settings
@@ -266,7 +264,7 @@ pub(crate) fn subscription_links(
         if inbound_filter.is_some_and(|filter| filter != inbound.id.as_str()) {
             continue;
         }
-        let Some(outbound) = access.render_outbound(&inbound.id) else {
+        let Some(outbound) = access.open_outbound(&inbound.id) else {
             continue;
         };
         for node_id in &inbound.nodes {
@@ -291,7 +289,10 @@ pub(crate) fn subscription_links(
                 continue;
             };
             let flags = crate::panel::subscription_names::country_flags(
-                crate::panel::subscription_names::outbound_country(&catalog.outbounds, outbound),
+                crate::panel::subscription_names::outbound_country(
+                    &catalog.outbounds,
+                    Some(outbound),
+                ),
                 node.country.as_deref(),
             );
             let remark = crate::panel::subscription_names::base_name(
@@ -302,9 +303,7 @@ pub(crate) fn subscription_links(
             let groups = catalog.groups_for_node(&node.id.to_string());
             let endpoint = groups
                 .iter()
-                .find(|group| {
-                    group.inbound_id == inbound.id && Some(group.outbound_id.as_str()) == outbound
-                })
+                .find(|group| group.inbound_id == inbound.id && group.outbound_id == outbound)
                 .map(|group| crate::panel::links::GroupEndpoint {
                     port: group.port,
                     address: (!group.address.trim().is_empty()).then_some(group.address.as_str()),

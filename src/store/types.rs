@@ -511,22 +511,21 @@ impl SubscriptionEntitlement {
             .map(|route| route.outbound_id.as_str())
     }
 
-    /// Outbound a renderer may use for this inbound.
-    ///
-    /// A configured route must point at an enabled outbound granted by the
-    /// group. A subscription without any stored route keeps the legacy
-    /// access-only rendering path (`Some(None)`).
-    pub fn render_outbound(&self, inbound_id: &str) -> Option<Option<&str>> {
-        match self.route_outbound(inbound_id) {
-            None => Some(None),
-            Some(outbound) if self.allows_outbound(outbound) => Some(Some(outbound)),
-            Some(_) => None,
-        }
-    }
-
     /// Effective open outbound for this inbound, if one is routed and allowed.
+    ///
+    /// Rendering requires the same effective route the node policy uses; a
+    /// subscription without a stored route is blocked, not implicitly rendered.
     pub fn open_outbound(&self, inbound_id: &str) -> Option<&str> {
         self.open_routes.get(inbound_id).map(String::as_str)
+    }
+
+    /// Compatibility alias for [`Self::open_outbound`].
+    ///
+    /// Older callers used an outer `Option` to distinguish a legacy
+    /// access-only subscription from a routed one. That legacy path is removed
+    /// because node policy fails closed without a route.
+    pub fn render_outbound(&self, inbound_id: &str) -> Option<Option<&str>> {
+        self.open_outbound(inbound_id).map(Some)
     }
 
     /// Whether at least one enabled user for this subscription is eligible on

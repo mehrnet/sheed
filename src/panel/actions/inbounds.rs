@@ -270,17 +270,8 @@ pub(super) async fn import_inbound(
     Ok(inbound_json(inbound))
 }
 fn validate_inbound_id(id: &str) -> Result<(), ActionError> {
-    if id.is_empty()
-        || id.len() > 128
-        || !id
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_'))
-    {
-        return Err(ActionError::bad_request(
-            "inbound_id must be a 1-128 character ASCII identifier using letters, digits, '-' or '_'",
-        ));
-    }
-    Ok(())
+    crate::id::validate_storage_ident(id)
+        .map_err(|reason| ActionError::bad_request(format!("inbound_id is invalid: {reason}")))
 }
 
 fn validate_inbound_name(name: &str) -> Result<(), ActionError> {

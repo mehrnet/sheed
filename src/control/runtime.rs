@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
-use tokio::time::MissedTickBehavior;
+use tokio::time::{MissedTickBehavior, timeout};
 
 use crate::control::frame::{read_message, write_message};
 use crate::control::node::{
@@ -19,6 +19,9 @@ use crate::control::node::{
 use crate::control::protocol::{
     MAX_LOG_ENTRIES_PER_MESSAGE, Message, NodeLogBatch, NodeLogEntry, ProtocolError,
 };
+
+const CONNECT_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(30);
+const CONTROL_READ_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Current Unix time in milliseconds.
 pub fn unix_time_ms() -> u64 {
@@ -97,17 +100,23 @@ where
     let (incoming_tx, mut incoming_rx) = mpsc::channel::<Result<Message, ProtocolError>>(64);
     let reader_task = tokio::spawn(async move {
         loop {
-            match read_message(&mut reader, max_frame_bytes).await {
-                Ok(Some(message)) => {
+            match timeout(
+                CONTROL_READ_TIMEOUT,
+                read_message(&mut reader, max_frame_bytes),
+            )
+            .await
+            {
+                Ok(Ok(Some(message))) => {
                     if incoming_tx.send(Ok(message)).await.is_err() {
                         break;
                     }
                 }
-                Ok(None) => break,
-                Err(error) => {
+                Ok(Ok(None)) => break,
+                Ok(Err(error)) => {
                     let _ = incoming_tx.send(Err(error)).await;
                     break;
                 }
+                Err(_) => break,
             }
         }
     });
@@ -408,12 +417,16 @@ where
 {
     let attempt = connect();
     tokio::pin!(attempt);
+    let deadline = tokio::time::Instant::now() + CONNECT_ATTEMPT_TIMEOUT;
     let step = Duration::from_millis(u64::from(session.tick_interval_ms()).max(50));
     let mut ticker = tokio::time::interval(step);
     ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         tokio::select! {
             result = &mut attempt => return result,
+            _ = tokio::time::sleep_until(deadline) => {
+                return Err(NodeError::Transport("connection attempt timed out".into()));
+            }
             _ = ticker.tick() => {
                 let now = unix_time_ms();
                 let _ = session.on_tick(now, meter, sink);

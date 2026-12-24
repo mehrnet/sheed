@@ -19,7 +19,8 @@ use crate::control::session_state::{
     NodeSessionState, PersistedLease, PersistedSubscription, SESSION_STATE_VERSION,
 };
 use crate::replica::{
-    ReplicaAck, ReplicaChunk, ReplicaDelta, ReplicaHello, ReplicaLease, ReplicaManifest,
+    MAX_CHUNK_BYTES, ReplicaAck, ReplicaChunk, ReplicaChunkOutcome, ReplicaDelta, ReplicaHello,
+    ReplicaLease, ReplicaManifest,
 };
 
 pub const MIN_REPORT_INTERVAL_MS: u32 = 100;
@@ -104,15 +105,19 @@ pub trait ThrottleSink {
         false
     }
 
-    /// Append one snapshot chunk. Returns true when the stream is complete and
-    /// applied.
-    fn replica_chunk(&mut self, _chunk: &ReplicaChunk) -> bool {
+    /// Apply one snapshot chunk and report whether it was partial, complete, or
+    /// rejected by the local replica store.
+    fn replica_chunk(&mut self, _chunk: &ReplicaChunk) -> ReplicaChunkOutcome {
+        ReplicaChunkOutcome::Rejected
+    }
+
+    fn replica_delta(&mut self, _delta: &ReplicaDelta) -> bool {
         false
     }
 
-    fn replica_delta(&mut self, _delta: &ReplicaDelta) {}
-
-    fn replica_lease(&mut self, _lease: &ReplicaLease) {}
+    fn replica_lease(&mut self, _lease: &ReplicaLease) -> bool {
+        false
+    }
 
     /// A partially received snapshot that can continue after reconnect.
     fn replica_resume(&self) -> Option<(u64, u64)> {
@@ -293,6 +298,7 @@ pub struct NodeSession {
     replica_ready: bool,
     replica_next_request_ms: u64,
     replica_receiving: bool,
+    replica_stream_generation: u64,
     replica_expected_bytes: u64,
     replica_received_bytes: u64,
     replica_last_chunk_ms: u64,
@@ -327,6 +333,7 @@ impl NodeSession {
             replica_ready: false,
             replica_next_request_ms: 0,
             replica_receiving: false,
+            replica_stream_generation: 0,
             replica_expected_bytes: 0,
             replica_received_bytes: 0,
             replica_last_chunk_ms: 0,
@@ -346,6 +353,10 @@ impl NodeSession {
         self.ingest_ready = false;
         self.replica_ready = false;
         self.replica_receiving = false;
+        self.replica_stream_generation = 0;
+        self.replica_expected_bytes = 0;
+        self.replica_received_bytes = 0;
+        self.replica_last_chunk_ms = 0;
         self.inbound_seen = false;
         self.policy_seen = false;
         for runtime in self.subscriptions.values_mut() {
@@ -558,37 +569,114 @@ impl NodeSession {
                 Ok(Vec::new())
             }
             Message::ReplicaManifest(manifest) => {
+                if manifest.generation < sink.replica_generation()
+                    || manifest.resume_offset > manifest.total_bytes
+                {
+                    self.replica_receiving = false;
+                    self.replica_next_request_ms = now_ms;
+                    return Ok(Vec::new());
+                }
+                if !sink.replica_begin(&manifest) {
+                    self.replica_receiving = false;
+                    self.replica_next_request_ms = now_ms.saturating_add(REPLICA_SYNC_INTERVAL_MS);
+                    return Ok(Vec::new());
+                }
                 self.replica_receiving = true;
+                self.replica_stream_generation = manifest.generation;
                 self.replica_expected_bytes = manifest.total_bytes;
                 self.replica_received_bytes = manifest.resume_offset;
                 self.replica_last_chunk_ms = now_ms;
-                sink.replica_begin(&manifest);
                 Ok(Vec::new())
             }
             Message::ReplicaChunk(chunk) => {
-                let next_offset = chunk.offset.saturating_add(chunk.data.len() as u64);
-                self.replica_received_bytes = next_offset;
-                self.replica_last_chunk_ms = now_ms;
-                if next_offset >= self.replica_expected_bytes {
-                    self.replica_receiving = false;
-                    self.replica_next_request_ms = now_ms.saturating_add(REPLICA_SYNC_INTERVAL_MS);
+                if !self.replica_receiving
+                    || chunk.generation != self.replica_stream_generation
+                    || chunk.offset != self.replica_received_bytes
+                    || chunk.data.is_empty()
+                    || chunk.data.len() > MAX_CHUNK_BYTES
+                {
+                    return Err(NodeError::Unexpected("ReplicaChunk"));
                 }
-                sink.replica_chunk(&chunk);
-                Ok(vec![Message::ReplicaAck(ReplicaAck {
-                    generation: chunk.generation,
-                    next_offset,
-                })])
+                let next_offset = chunk
+                    .offset
+                    .checked_add(chunk.data.len() as u64)
+                    .ok_or(NodeError::Unexpected("ReplicaChunk"))?;
+                if next_offset > self.replica_expected_bytes {
+                    return Err(NodeError::Unexpected("ReplicaChunk"));
+                }
+                match sink.replica_chunk(&chunk) {
+                    ReplicaChunkOutcome::Rejected => {
+                        self.replica_receiving = false;
+                        self.replica_received_bytes = 0;
+                        self.replica_expected_bytes = 0;
+                        self.replica_next_request_ms = now_ms;
+                        Ok(Vec::new())
+                    }
+                    ReplicaChunkOutcome::Partial => {
+                        if next_offset >= self.replica_expected_bytes {
+                            return Err(NodeError::Unexpected("ReplicaChunk"));
+                        }
+                        self.replica_received_bytes = next_offset;
+                        self.replica_last_chunk_ms = now_ms;
+                        Ok(vec![Message::ReplicaAck(ReplicaAck {
+                            generation: chunk.generation,
+                            next_offset,
+                        })])
+                    }
+                    ReplicaChunkOutcome::Complete => {
+                        if next_offset != self.replica_expected_bytes {
+                            return Err(NodeError::Unexpected("ReplicaChunk"));
+                        }
+                        self.replica_received_bytes = next_offset;
+                        self.replica_last_chunk_ms = now_ms;
+                        self.replica_receiving = false;
+                        self.replica_next_request_ms =
+                            now_ms.saturating_add(REPLICA_SYNC_INTERVAL_MS);
+                        Ok(vec![Message::ReplicaAck(ReplicaAck {
+                            generation: chunk.generation,
+                            next_offset,
+                        })])
+                    }
+                }
             }
             Message::ReplicaDelta(delta) => {
-                sink.replica_delta(&delta);
+                let current = sink.replica_generation();
+                if delta.from_generation != current || delta.generation < current {
+                    self.replica_next_request_ms = now_ms;
+                    return Ok(Vec::new());
+                }
+                let applied = sink.replica_delta(&delta);
                 self.replica_receiving = false;
-                self.replica_next_request_ms = now_ms.saturating_add(REPLICA_SYNC_INTERVAL_MS);
+                self.replica_stream_generation = if applied {
+                    delta.generation
+                } else {
+                    self.replica_stream_generation
+                };
+                self.replica_received_bytes = 0;
+                self.replica_expected_bytes = 0;
+                self.replica_next_request_ms = if applied {
+                    now_ms.saturating_add(REPLICA_SYNC_INTERVAL_MS)
+                } else {
+                    now_ms
+                };
                 Ok(Vec::new())
             }
             Message::ReplicaLease(lease) => {
-                sink.replica_lease(&lease);
+                if lease.generation != sink.replica_generation()
+                    || lease.min_generation > lease.generation
+                {
+                    self.replica_next_request_ms = now_ms;
+                    return Ok(Vec::new());
+                }
+                let applied = sink.replica_lease(&lease);
                 self.replica_receiving = false;
-                self.replica_next_request_ms = now_ms.saturating_add(REPLICA_SYNC_INTERVAL_MS);
+                self.replica_received_bytes = 0;
+                self.replica_expected_bytes = 0;
+                self.replica_next_request_ms = if applied {
+                    now_ms.saturating_add(REPLICA_SYNC_INTERVAL_MS)
+                } else {
+                    now_ms
+                };
                 Ok(Vec::new())
             }
             Message::Assign(assign) => {
@@ -729,6 +817,15 @@ impl NodeSession {
             out.push(Message::MetricsBatch(Box::new(batch)));
             self.next_metrics_upload_ms =
                 now_ms.saturating_add(u64::from(METRICS_UPLOAD_INTERVAL_MS));
+        }
+
+        if self.replica_receiving
+            && now_ms.saturating_sub(self.replica_last_chunk_ms) >= REPLICA_STALL_TIMEOUT_MS
+        {
+            self.replica_receiving = false;
+            self.replica_received_bytes = 0;
+            self.replica_expected_bytes = 0;
+            self.replica_next_request_ms = now_ms;
         }
 
         if self.replica_ready && sink.replica_enabled() && now_ms >= self.replica_next_request_ms {

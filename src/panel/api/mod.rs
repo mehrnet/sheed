@@ -38,6 +38,7 @@ use crate::panel::live::{LiveMetrics, LiveSnapshot};
 use crate::panel::metrics::Metrics;
 use crate::panel::ratelimit::LoginLimiter;
 use crate::panel::server::{LifecycleState, ServerHandle};
+use crate::url_util::PublicUrl;
 
 mod assets;
 mod audit;
@@ -53,9 +54,7 @@ use subscription::subscription_token;
 
 use audit::{journal_action, journal_authorization_change, journal_denied, journal_security};
 
-pub(super) const CUSTOM_PAGE_CSP: &str = "sandbox allow-scripts allow-forms allow-popups allow-modals; \
-                               default-src * data: blob: 'unsafe-inline' 'unsafe-eval'; \
-                               base-uri 'none'";
+pub(super) const CUSTOM_PAGE_CSP: &str = crate::subscription_render::PAGE_CSP;
 pub(super) const DEVICE_ACTIVE_WINDOW_SECS: u64 = 30 * 24 * 60 * 60;
 
 #[derive(Clone)]
@@ -68,8 +67,8 @@ pub struct ApiState {
     pub events: EventHub,
     pub live: LiveMetrics,
     pub metrics: Arc<Metrics>,
-    /// Base URL used to build public subscription links.
-    pub public_url: String,
+    /// Validated base URL used to build public subscription links.
+    pub public_url: PublicUrl,
     /// Instance certificate directory, used for panel-owned CAs.
     pub certs_dir: std::path::PathBuf,
     /// Per-process login and password-spray limiter.
@@ -99,7 +98,8 @@ impl ApiState {
             events: EventHub::new(),
             live,
             metrics: Arc::new(Metrics::new()),
-            public_url: "http://127.0.0.1:54330".to_owned(),
+            public_url: PublicUrl::parse("http://127.0.0.1:54330")
+                .expect("default public URL is valid"),
             certs_dir: std::path::PathBuf::from("certs"),
             login_limiter: Arc::new(Mutex::new(LoginLimiter::from_env())),
             action_slots: Arc::new(Semaphore::new(
@@ -122,9 +122,9 @@ impl ApiState {
         self
     }
 
-    pub fn with_public_url(mut self, url: Option<String>) -> Self {
-        if let Some(url) = url.filter(|url| !url.trim().is_empty()) {
-            self.public_url = url.trim_end_matches('/').to_owned();
+    pub fn with_public_url(mut self, url: Option<PublicUrl>) -> Self {
+        if let Some(url) = url {
+            self.public_url = url;
         }
         self
     }

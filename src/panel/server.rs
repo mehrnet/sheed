@@ -40,6 +40,7 @@ const READER_QUEUE: usize = 64;
 const EVENT_QUEUE: usize = 256;
 const TICK_INTERVAL: Duration = Duration::from_secs(1);
 const MAX_PENDING_HANDSHAKES: usize = 64;
+const MAX_ACTIVE_CONTROL_CONNECTIONS: usize = 256;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const CONTROL_IDLE_TIMEOUT: Duration = Duration::from_secs(600);
 
@@ -507,6 +508,7 @@ where
 {
     let acceptor = TlsAcceptor::from(tls_config);
     let handshake_limit = Arc::new(Semaphore::new(MAX_PENDING_HANDSHAKES));
+    let connection_limit = Arc::new(Semaphore::new(MAX_ACTIVE_CONTROL_CONNECTIONS));
     tokio::pin!(shutdown);
 
     loop {
@@ -524,10 +526,14 @@ where
                 let Ok(permit) = handshake_limit.clone().try_acquire_owned() else {
                     continue;
                 };
+                let Ok(connection_permit) = connection_limit.clone().try_acquire_owned() else {
+                    continue;
+                };
                 let acceptor = acceptor.clone();
                 let handle = handle.clone();
                 tokio::spawn(async move {
                     let _permit = permit;
+                    let _connection_permit = connection_permit;
                     if let Ok(Ok((stream, fingerprint))) = timeout(
                         HANDSHAKE_TIMEOUT,
                         crate::transport::accept_tls(&acceptor, stream),

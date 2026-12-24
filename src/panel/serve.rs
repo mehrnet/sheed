@@ -60,12 +60,12 @@ pub async fn serve(instance: Instance, options: ServeOptions) -> Result<()> {
     if config.control.is_partial_tls() && tls_paths.is_none() {
         bail!("control.tls_cert, control.tls_key, and control.client_ca must be set together");
     }
-    let public_url = crate::url_util::validate_public_url(&instance.api_url())
+    let public_url = crate::url_util::PublicUrl::parse(&instance.api_url())
         .map_err(|reason| anyhow::anyhow!("invalid api.public_url or api.listen URL: {reason}"))?;
 
     let mut master_config = MasterConfig {
         require_node_auth: config.control.require_node_auth,
-        public_url: public_url.clone(),
+        public_url: public_url.as_str().to_owned(),
         ..MasterConfig::default()
     };
     if tls_paths.is_none() && master_config.require_node_auth {
@@ -143,12 +143,12 @@ pub async fn serve(instance: Instance, options: ServeOptions) -> Result<()> {
         }
     }
     let api_state = ApiState::new(store, key, handle.state(), Some(handle.clone()))
-        .with_public_url(Some(public_url))
+        .with_public_url(Some(public_url.clone()))
         .with_certs_dir(instance.certs_dir());
     let _pid = PidGuard::create(&instance)?;
 
     let api_display = if config.api.public_url.is_some() {
-        instance.api_url()
+        public_url.as_str().to_owned()
     } else {
         let local = api_listener
             .local_addr()

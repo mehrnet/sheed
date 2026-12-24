@@ -12,6 +12,20 @@ use serde::{Deserialize, Serialize};
 /// A machine-appointed identifier.
 pub type Id = ulid::Ulid;
 
+/// Validate an identifier used in filesystem paths and query keys.
+pub fn validate_storage_ident(value: &str) -> Result<(), &'static str> {
+    if value.is_empty() || value.len() > 128 {
+        return Err("identifier must be between 1 and 128 characters");
+    }
+    if !value
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_'))
+    {
+        return Err("identifier may contain only ASCII letters, digits, '-' or '_'");
+    }
+    Ok(())
+}
+
 /// Generate a new identifier.
 pub fn new() -> Id {
     ulid::Ulid::new()

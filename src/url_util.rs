@@ -32,6 +32,64 @@ pub fn with_query(base: &str, params: &[(&str, &str)]) -> String {
     out
 }
 
+/// Strictly decode percent escapes in one URL component.
+pub fn percent_decode(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let high = hex_digit(*bytes.get(index + 1)?)?;
+            let low = hex_digit(*bytes.get(index + 2)?)?;
+            out.push((high << 4) | low);
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn hex_digit(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// A validated public panel base URL without a trailing slash.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublicUrl(String);
+
+impl PublicUrl {
+    pub fn parse(value: &str) -> Result<Self, &'static str> {
+        validate_public_url(value).map(Self)
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Host portion suitable for `host:port` control endpoints.
+    pub fn host_for_control(&self) -> String {
+        let rest = self
+            .0
+            .split_once("://")
+            .map(|(_, rest)| rest)
+            .unwrap_or(&self.0);
+        let authority = rest.split('/').next().unwrap_or(rest);
+        if let Some(host) = authority.strip_prefix('[')
+            && let Some(end) = host.find(']')
+        {
+            return format!("[{}]", &host[..end]);
+        }
+        authority.split(':').next().unwrap_or(authority).to_owned()
+    }
+}
+
 /// Validate a hostname, IPv4 address, or bracketed/bare IPv6 address.
 pub fn validate_host(host: &str) -> Result<(), &'static str> {
     let host = host.trim();
@@ -212,5 +270,11 @@ mod tests {
         assert!(validate_public_url("https://user@panel.example").is_err());
         assert!(validate_public_url("https://panel.example/?x=1").is_err());
         assert!(validate_public_url("https://panel.example/../evil").is_err());
+
+        assert_eq!(percent_decode("a%26b").as_deref(), Some("a&b"));
+        assert_eq!(percent_decode("bad%ZZ"), None);
+        let public = PublicUrl::parse("https://[2001:db8::1]:54330/base/").unwrap();
+        assert_eq!(public.as_str(), "https://[2001:db8::1]:54330/base");
+        assert_eq!(public.host_for_control(), "[2001:db8::1]");
     }
 }

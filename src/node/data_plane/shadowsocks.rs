@@ -51,8 +51,9 @@ pub(super) fn render_shadowsocks(
             format!("{listen}:{port}")
         };
 
-        let store_path = users_dir.join(format!("{}.json", inbound.id));
-        let map_path = users_dir.join(format!("{}.map.json", inbound.id));
+        let stem = safe_state_stem(&inbound.id);
+        let store_path = users_dir.join(format!("{stem}.json"));
+        let map_path = users_dir.join(format!("{stem}.map.json"));
         let mut users = serde_json::Map::new();
         let mut user_map = serde_json::Map::new();
         for user in inbound.users.iter().filter(|user| user.enabled) {
@@ -289,9 +290,11 @@ impl Projection {
             let config_path = self
                 .shadowsocks_config_path
                 .with_file_name(format!("shadowsocks-{}.json", group.port));
-            let users_path = self
-                .shadowsocks_users_path
-                .join(format!("{}-{}.json", inbound.id, group.port));
+            let users_path = self.shadowsocks_users_path.join(format!(
+                "{}-{}.json",
+                safe_state_stem(&inbound.id),
+                group.port
+            ));
             let map_path = users_path.with_extension("map.json");
             let api = stats_address(&self.shadowsocks_api, index);
             let rendered = render_shadowsocks_group(

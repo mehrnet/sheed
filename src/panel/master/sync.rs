@@ -194,6 +194,7 @@ impl MasterService {
             .max()
             .unwrap_or(0);
         let entitlements = self.store.subscription_entitlements().await?;
+        let node_id_key = node_id.to_string();
         let inbounds: Vec<InboundSpec> = inbound_records
             .into_iter()
             .map(|inbound| {
@@ -211,7 +212,9 @@ impl MasterService {
                             entitlements
                                 .get(&user.subscription_id)
                                 .is_some_and(|entitlement| {
-                                    entitlement.allows_user_on(&inbound_id, user.subscription_id)
+                                    entitlement.assigned_to_node(&node_id_key)
+                                        && entitlement
+                                            .allows_user_on(&inbound_id, user.subscription_id)
                                 })
                         })
                         .map(|user| InboundUser {

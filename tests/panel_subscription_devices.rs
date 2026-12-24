@@ -111,6 +111,12 @@ async fn subscription_requests_record_devices_and_enforce_the_limit(pool: sqlx::
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let response = app
+        .clone()
+        .oneshot(request("GET", &base).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
     let (status, value) = action(
         &app,
         &token,

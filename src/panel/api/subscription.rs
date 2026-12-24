@@ -304,7 +304,7 @@ pub(super) async fn subscription_token(
     )?;
     let force_html = effective_format.as_deref() == Some("html");
     let force_json = effective_format.as_deref() == Some("json");
-    let subscription_url = crate::subscription_token::url(&state.public_url, &token);
+    let subscription_url = crate::subscription_token::url(state.public_url.as_str(), &token);
     let subscription_headers = match effective_format.as_deref() {
         None | Some("json" | "html") => {
             crate::panel::subscription_headers::SubscriptionHeaders::default()
@@ -493,13 +493,18 @@ async fn enforce_subscription_devices(
         })
         .unwrap_or(0);
     let telemetry = crate::panel::subscription_devices::ClientTelemetry::from_headers(headers);
-    let Some(device) = telemetry.device_input() else {
-        return Ok(());
-    };
     let enforce = page_settings
         .get("enforce_device_limit")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let Some(device) = telemetry.device_input() else {
+        if enforce && device_limit > 0 {
+            return Err(ApiFailure::forbidden(
+                "device limit requires an x-hwid header",
+            ));
+        }
+        return Ok(());
+    };
     if enforce && device_limit > 0 {
         let admitted = state
             .store
@@ -923,7 +928,7 @@ fn wireguard_config(
         if inbound_filter.is_some_and(|filter| filter != inbound.id.as_str()) {
             continue;
         }
-        let Some(outbound) = access.render_outbound(&inbound.id) else {
+        let Some(outbound) = access.open_outbound(&inbound.id) else {
             continue;
         };
         let interface = inbound.settings.get("interface");
@@ -966,9 +971,9 @@ fn wireguard_config(
             continue;
         };
         let groups = catalog.groups_for_node(&node_id.to_string());
-        let group = groups.iter().find(|group| {
-            group.inbound_id == inbound.id && Some(group.outbound_id.as_str()) == outbound
-        });
+        let group = groups
+            .iter()
+            .find(|group| group.inbound_id == inbound.id && group.outbound_id == outbound);
         let port = group.map(|group| u64::from(group.port)).unwrap_or(port);
         let client_address = match group
             .and_then(|group| (!group.address.trim().is_empty()).then_some(group.address.as_str()))
@@ -1039,7 +1044,7 @@ fn subscription_custom_outbound(
         if inbound_filter.is_some_and(|filter| filter != inbound.id.as_str()) {
             continue;
         }
-        if access.render_outbound(&inbound.id).is_none() {
+        if access.open_outbound(&inbound.id).is_none() {
             continue;
         }
         for node_id in &inbound.nodes {

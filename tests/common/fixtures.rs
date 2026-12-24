@@ -148,6 +148,49 @@ pub fn free_access_template(name: &str, inbound_id: &str) -> Value {
     })
 }
 
+/// Import a direct outbound on the standard test node.
+pub async fn import_direct_outbound(app: &axum::Router, token: &str) -> String {
+    import_outbound_id(
+        app,
+        token,
+        json!({
+            "name": "direct",
+            "protocol": "direct",
+            "settings": {},
+            "node_ids": [NODE_ID],
+            "enabled": true
+        }),
+    )
+    .await
+}
+
+/// Access-only quota template with one allowed direct outbound.
+pub fn routed_access_template(name: &str, inbound_id: &str, outbound_id: &str) -> Value {
+    let mut template = free_access_template(name, inbound_id);
+    template["outbound_ids"] = json!([outbound_id]);
+    template
+}
+
+/// Apply a routed access-only template to one subscription and return the
+/// granted response.
+pub async fn import_and_apply_free_access(
+    app: &axum::Router,
+    token: &str,
+    name: &str,
+    inbound_id: &str,
+    subscription_id: u64,
+) -> Value {
+    let outbound_id = import_direct_outbound(app, token).await;
+    let (_, granted) = import_and_apply_template(
+        app,
+        token,
+        routed_access_template(name, inbound_id, &outbound_id),
+        subscription_id,
+    )
+    .await;
+    granted
+}
+
 /// Read an inbound detail after asserting the action succeeds.
 pub async fn inbound_detail(app: &axum::Router, token: &str, inbound_id: &str) -> Value {
     let (status, detail) = action(

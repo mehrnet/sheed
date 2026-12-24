@@ -79,13 +79,7 @@ async fn shadowsocks_inbounds_are_validated_and_serve_links(pool: sqlx::PgPool) 
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
 
-    let (_, granted) = import_and_apply_template(
-        &app,
-        &token,
-        free_access_template("SS access", &inbound_id),
-        1,
-    )
-    .await;
+    let granted = import_and_apply_free_access(&app, &token, "SS access", &inbound_id, 1).await;
     let detail = inbound_detail(&app, &token, &inbound_id).await;
     let users = detail["users"].as_array().unwrap();
     assert_eq!(users.len(), 1, "{detail}");
@@ -186,13 +180,7 @@ async fn hysteria2_inbounds_are_validated_and_serve_links(pool: sqlx::PgPool) {
     .await;
     let inbound_id = inbound["inbound_id"].as_str().unwrap().to_owned();
 
-    let (_, granted) = import_and_apply_template(
-        &app,
-        &token,
-        free_access_template("HY2 access", &inbound_id),
-        1,
-    )
-    .await;
+    let granted = import_and_apply_free_access(&app, &token, "HY2 access", &inbound_id, 1).await;
     let detail = inbound_detail(&app, &token, &inbound_id).await;
     let users = detail["users"].as_array().unwrap();
     assert_eq!(users.len(), 1, "{detail}");
@@ -345,13 +333,7 @@ async fn openvpn_inbounds_get_panel_certificates_and_a_client_profile(pool: sqlx
     );
     assert_eq!(detail["settings"]["client_cert"], false);
 
-    let (_, granted) = import_and_apply_template(
-        &app,
-        &token,
-        free_access_template("OVPN access", &inbound_id),
-        1,
-    )
-    .await;
+    let granted = import_and_apply_free_access(&app, &token, "OVPN access", &inbound_id, 1).await;
     let profile = fetch_profile_body(
         &app,
         granted["subscription_url"].as_str().unwrap(),
@@ -435,13 +417,8 @@ async fn openvpn_cert_mode_profile_embeds_a_client_certificate(pool: sqlx::PgPoo
         "{detail}"
     );
 
-    let (_, granted) = import_and_apply_template(
-        &app,
-        &token,
-        free_access_template("OVPN cert access", &inbound_id),
-        1,
-    )
-    .await;
+    let granted =
+        import_and_apply_free_access(&app, &token, "OVPN cert access", &inbound_id, 1).await;
     let profile = fetch_profile_body(
         &app,
         granted["subscription_url"].as_str().unwrap(),
@@ -685,4 +662,37 @@ async fn subscription_page_templates_and_overrides(pool: sqlx::PgPool) {
     assert_eq!(response.status(), StatusCode::OK);
     let html = body_text(response).await;
     assert!(html.contains("<div id=\"root\">"), "{html}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn unrouted_subscriptions_render_no_profiles_or_configs(pool: sqlx::PgPool) {
+    let (app, token) = subscription_app(&pool, &"44".repeat(32), "vpn.test").await;
+    let inbound_id = import_inbound_id(&app, &token, standard_wireguard_inbound()).await;
+    let (_, granted) = import_and_apply_template(
+        &app,
+        &token,
+        free_access_template("unrouted", &inbound_id),
+        1,
+    )
+    .await;
+    let view = subscription_json_view(&app, granted["subscription_url"].as_str().unwrap()).await;
+    assert_eq!(view["profiles"], json!([]));
+    for format in ["wireguard", "base64", "link", "xray", "auto"] {
+        let response = app
+            .clone()
+            .oneshot(
+                request(
+                    "GET",
+                    &subscription_format_path(
+                        granted["subscription_url"].as_str().unwrap(),
+                        format,
+                    ),
+                )
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{format}");
+    }
 }

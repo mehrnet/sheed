@@ -74,7 +74,7 @@ pub(crate) fn xray_required(
         if !custom && !shadowsocks_ws {
             continue;
         }
-        if access.render_outbound(&inbound.id).is_none() || !access.has_enabled_user(&inbound.id) {
+        if access.open_outbound(&inbound.id).is_none() || !access.has_enabled_user(&inbound.id) {
             continue;
         }
         let has_node = inbound.nodes.iter().any(|node_id| {
@@ -115,7 +115,7 @@ pub(crate) fn subscription_xray_configs(
         if inbound_filter.is_some_and(|filter| filter != inbound.id.as_str()) {
             continue;
         }
-        let Some(route) = access.render_outbound(&inbound.id) else {
+        let Some(route) = access.open_outbound(&inbound.id) else {
             continue;
         };
         if !access.has_enabled_user(&inbound.id) {
@@ -152,7 +152,7 @@ pub(crate) fn subscription_xray_configs(
                 continue;
             };
             let flags = crate::panel::subscription_names::country_flags(
-                crate::panel::subscription_names::outbound_country(&catalog.outbounds, route),
+                crate::panel::subscription_names::outbound_country(&catalog.outbounds, Some(route)),
                 node.country.as_deref(),
             );
             let remark = crate::panel::subscription_names::base_name(
@@ -161,9 +161,9 @@ pub(crate) fn subscription_xray_configs(
                 &crate::panel::subscription_names::city_name(node),
             );
             let groups = catalog.groups_for_node(&node.id.to_string());
-            let group = groups.iter().find(|group| {
-                group.inbound_id == inbound.id && Some(group.outbound_id.as_str()) == route
-            });
+            let group = groups
+                .iter()
+                .find(|group| group.inbound_id == inbound.id && group.outbound_id == route);
             let group_port = group.map(|group| group.port);
             let group_address = group.and_then(|group| {
                 (!group.address.trim().is_empty()).then_some(group.address.as_str())

@@ -664,12 +664,15 @@ impl ThrottleSink for LoggingSink {
             .is_some_and(|replica| replica.begin(manifest))
     }
 
-    fn replica_chunk(&mut self, chunk: &crate::replica::ReplicaChunk) -> bool {
+    fn replica_chunk(
+        &mut self,
+        chunk: &crate::replica::ReplicaChunk,
+    ) -> crate::replica::ReplicaChunkOutcome {
         let Some(replica) = &self.replica else {
-            return false;
+            return crate::replica::ReplicaChunkOutcome::Rejected;
         };
-        let complete = replica.chunk(chunk);
-        if complete {
+        let outcome = replica.chunk(chunk);
+        if outcome == crate::replica::ReplicaChunkOutcome::Complete {
             self.logs.log(
                 "info",
                 "replica snapshot applied",
@@ -678,31 +681,44 @@ impl ThrottleSink for LoggingSink {
                     "bytes": chunk.offset + chunk.data.len() as u64,
                 }),
             );
-        }
-        complete
-    }
-
-    fn replica_delta(&mut self, delta: &crate::replica::ReplicaDelta) {
-        if let Some(replica) = &self.replica {
-            let applied = replica.delta(delta);
+        } else if outcome == crate::replica::ReplicaChunkOutcome::Rejected {
             self.logs.log(
-                if applied { "info" } else { "warn" },
-                "replica delta received",
+                "warn",
+                "replica snapshot chunk rejected",
                 json!({
-                    "generation": delta.generation,
-                    "subscriptions": delta.subscriptions.len(),
-                    "pages": delta.pages.len(),
-                    "deletes": delta.deletes.len(),
-                    "applied": applied,
+                    "generation": chunk.generation,
+                    "offset": chunk.offset,
+                    "bytes": chunk.data.len(),
                 }),
             );
         }
+        outcome
     }
 
-    fn replica_lease(&mut self, lease: &crate::replica::ReplicaLease) {
-        if let Some(replica) = &self.replica {
-            let _ = replica.lease(lease);
-        }
+    fn replica_delta(&mut self, delta: &crate::replica::ReplicaDelta) -> bool {
+        let Some(replica) = &self.replica else {
+            return false;
+        };
+        let applied = replica.delta(delta);
+        self.logs.log(
+            if applied { "info" } else { "warn" },
+            "replica delta received",
+            json!({
+                "generation": delta.generation,
+                "subscriptions": delta.subscriptions.len(),
+                "pages": delta.pages.len(),
+                "deletes": delta.deletes.len(),
+                "applied": applied,
+            }),
+        );
+        applied
+    }
+
+    fn replica_lease(&mut self, lease: &crate::replica::ReplicaLease) -> bool {
+        let Some(replica) = &self.replica else {
+            return false;
+        };
+        replica.lease(lease)
     }
 
     fn replica_resume(&self) -> Option<(u64, u64)> {

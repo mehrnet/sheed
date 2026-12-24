@@ -51,7 +51,7 @@ pub(super) fn batch_json(changed: &[PersistedSubscription]) -> Value {
 }
 
 pub(super) fn subscription_url(state: &ApiState, token: &str) -> String {
-    crate::subscription_token::url(&state.public_url, token)
+    crate::subscription_token::url(state.public_url.as_str(), token)
 }
 pub(super) fn subscription_access_json(
     state: &ApiState,

@@ -257,3 +257,122 @@ fn replica_ready_drives_hello_chunk_acks_and_leases() {
         .unwrap();
     assert_eq!(sink.replica_lease_generation, Some(8));
 }
+
+#[test]
+fn replica_stream_rejects_stale_manifests_and_acknowledges_only_valid_chunks() {
+    let mut session = test_session();
+    let mut meter = FakeMeter::default();
+    let mut sink = FakeSink {
+        replica_enabled: true,
+        replica_generation: 7,
+        ..FakeSink::default()
+    };
+    register(&mut session, &mut meter, &mut sink);
+    session
+        .on_message(Message::ReplicaReady, 1_000, &mut meter, &mut sink)
+        .unwrap();
+
+    session
+        .on_message(
+            Message::ReplicaManifest(ReplicaManifest {
+                generation: 6,
+                total_bytes: 3,
+                sha256: "ab".repeat(32),
+                lease_until: 100,
+                upstream_url: "https://panel.example".into(),
+                min_generation: 6,
+                resume_offset: 0,
+            }),
+            2_000,
+            &mut meter,
+            &mut sink,
+        )
+        .unwrap();
+    assert!(sink.replica_manifest.is_none(), "stale manifest ignored");
+
+    session
+        .on_message(
+            Message::ReplicaManifest(ReplicaManifest {
+                generation: 8,
+                total_bytes: 6,
+                sha256: "ab".repeat(32),
+                lease_until: 100,
+                upstream_url: "https://panel.example".into(),
+                min_generation: 8,
+                resume_offset: 0,
+            }),
+            2_000,
+            &mut meter,
+            &mut sink,
+        )
+        .unwrap();
+    assert!(sink.replica_manifest.is_some());
+
+    let out_of_order = session.on_message(
+        Message::ReplicaChunk(ReplicaChunk {
+            generation: 8,
+            offset: 3,
+            data: b"abc".to_vec(),
+        }),
+        2_100,
+        &mut meter,
+        &mut sink,
+    );
+    assert!(out_of_order.is_err());
+    assert_eq!(sink.replica_chunks, 0);
+
+    sink.replica_chunk_outcome = Some(crate::replica::ReplicaChunkOutcome::Partial);
+    let out = session
+        .on_message(
+            Message::ReplicaChunk(ReplicaChunk {
+                generation: 8,
+                offset: 0,
+                data: b"abc".to_vec(),
+            }),
+            2_200,
+            &mut meter,
+            &mut sink,
+        )
+        .unwrap();
+    assert!(matches!(
+        out.as_slice(),
+        [Message::ReplicaAck(ack)] if ack.next_offset == 3
+    ));
+
+    sink.replica_chunk_outcome = Some(crate::replica::ReplicaChunkOutcome::Rejected);
+    let out = session
+        .on_message(
+            Message::ReplicaChunk(ReplicaChunk {
+                generation: 8,
+                offset: 3,
+                data: b"def".to_vec(),
+            }),
+            2_300,
+            &mut meter,
+            &mut sink,
+        )
+        .unwrap();
+    assert!(out.is_empty(), "rejected chunk must not be acknowledged");
+    assert_eq!(sink.replica_chunks, 2);
+    let out = session.on_tick(2_300, &mut meter, &mut sink);
+    assert!(
+        out.iter()
+            .any(|message| matches!(message, Message::ReplicaHello(_)))
+    );
+
+    // A chunk without an active manifest is rejected rather than acknowledged.
+    assert!(
+        session
+            .on_message(
+                Message::ReplicaChunk(ReplicaChunk {
+                    generation: 8,
+                    offset: 0,
+                    data: b"abc".to_vec(),
+                }),
+                2_400,
+                &mut meter,
+                &mut sink,
+            )
+            .is_err()
+    );
+}

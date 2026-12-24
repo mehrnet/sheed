@@ -2,6 +2,11 @@ use super::*;
 use sha2::Digest;
 
 impl MasterService {
+    fn replica_upstream_url(&self) -> Result<String, ServiceError> {
+        crate::url_util::validate_public_url(&self.config.public_url)
+            .map_err(|_| ServiceError::Corrupt("invalid master public URL"))
+    }
+
     pub(super) async fn on_hello(
         &mut self,
         connection_id: ConnectionId,
@@ -272,7 +277,7 @@ impl MasterService {
         }
         let update = self.store.replica_update(hello.have_generation).await?;
         let lease_until = now.saturating_add(REPLICA_LEASE_SECS);
-        let upstream_url = self.config.public_url.clone();
+        let upstream_url = self.replica_upstream_url()?;
         match update {
             ReplicaUpdate::Unchanged { generation } => {
                 if let Some(session) = self.sessions.get_mut(&connection_id) {
@@ -341,7 +346,7 @@ impl MasterService {
             0
         };
         let lease_until = now.saturating_add(REPLICA_LEASE_SECS);
-        let upstream_url = self.config.public_url.clone();
+        let upstream_url = self.replica_upstream_url()?;
         let Some(session) = self.sessions.get_mut(&connection_id) else {
             return Ok(Vec::new());
         };
