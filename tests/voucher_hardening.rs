@@ -1176,7 +1176,7 @@ async fn redemption_history_hashes_voucher_tokens_and_migrates_legacy_rows(pool:
 async fn shared_voucher_rate_limit_blocks_other_panel_processes(pool: sqlx::PgPool) {
     let (app, token) = owner_app(&pool).await;
     let store = PgStore::from_pool(pool.clone());
-    let owner_id: i64 = sqlx::query_scalar("SELECT id FROM panel_users WHERE username = 'owner'")
+    let owner_id: i64 = sqlx::query_scalar("SELECT id FROM panel_users ORDER BY id LIMIT 1")
         .fetch_one(&pool)
         .await
         .unwrap();
