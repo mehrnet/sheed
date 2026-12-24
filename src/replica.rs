@@ -201,7 +201,7 @@ fn read_length<R: Read>(reader: &mut R) -> Result<Option<usize>, ReplicaError> {
     match reader.read(&mut first) {
         Ok(0) => return Ok(None),
         Ok(1) => {}
-        Ok(_) => unreachable!(),
+        Ok(_) => return Err(ReplicaError::Invalid("read returned more than one byte")),
         Err(error) => return Err(error.into()),
     }
     let mut rest = [0u8; 3];

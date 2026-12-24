@@ -137,7 +137,10 @@ fn build_profiles(
                         "address": address,
                         "options": [],
                     }));
-                    endpoints.last_mut().expect("endpoint was just pushed")
+                    let Some(endpoint) = endpoints.last_mut() else {
+                        continue;
+                    };
+                    endpoint
                 }
             };
             let Some(options) = endpoint.get_mut("options").and_then(Value::as_array_mut) else {

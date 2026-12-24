@@ -1,0 +1,284 @@
+use super::*;
+
+fn hello() -> Message {
+    Message::Hello(Hello {
+        protocol_version: PROTOCOL_VERSION,
+        node_id: crate::id::Id::from(7u128),
+        epoch: 11,
+        software_version: "sheed-node/0.1".into(),
+        auth_token: "test-token".into(),
+    })
+}
+
+fn snapshot() -> Message {
+    Message::Snapshot(Snapshot {
+        subscription_id: 42,
+        epoch: 11,
+        version: 3,
+        remaining_bytes: 1 << 30,
+        acked_report_seq: 9,
+        enabled: true,
+        request_id: None,
+    })
+}
+
+#[test]
+fn node_state_rejects_oversized_capabilities() {
+    let mut state = NodeStateReport {
+        node_id: crate::id::Id::from(7u128),
+        epoch: 11,
+        sampled_at: 0,
+        applied_policy_generation: 0,
+        applied_inbound_generation: 0,
+        policy_checksum: 0,
+        last_error: None,
+        apply_ms: 0,
+        blackholed_routes: 0,
+        capabilities: NodeCapabilities {
+            protocol_version: PROTOCOL_VERSION,
+            os: "linux".into(),
+            arch: "x86_64".into(),
+            kernel_release: "6.8.0".into(),
+            features: vec!["x".into(); MAX_NODE_FEATURES + 1],
+            cores: vec![],
+        },
+    };
+    assert!(
+        Message::NodeState(Box::new(state.clone()))
+            .validate()
+            .is_err()
+    );
+    state.capabilities.features.clear();
+    assert!(
+        Message::NodeState(Box::new(state.clone()))
+            .validate()
+            .is_ok()
+    );
+    state.last_error = Some("e".repeat(MAX_STRING_BYTES + 1));
+    assert!(Message::NodeState(Box::new(state)).validate().is_err());
+}
+
+#[test]
+fn policy_checksum_is_deterministic() {
+    let policy = NodePolicy {
+        node_id: crate::id::Id::from(7u128),
+        epoch: 11,
+        generation: 4,
+        inbounds: vec![],
+        outbounds: vec![],
+        routes: vec![],
+
+        groups: Vec::new(),
+    };
+    assert_eq!(policy_checksum(&policy), policy_checksum(&policy.clone()));
+    let mut changed = policy.clone();
+    changed.generation = 5;
+    assert_ne!(policy_checksum(&policy), policy_checksum(&changed));
+}
+
+#[test]
+fn messages_roundtrip() {
+    for message in [
+        hello(),
+        snapshot(),
+        Message::Lease(Lease {
+            node_id: crate::id::Id::from(7u128),
+            subscription_id: 42,
+            version: 3,
+            active_until: 1_800_003_600,
+        }),
+        Message::Welcome(Welcome {
+            protocol_version: PROTOCOL_VERSION,
+            node_id: crate::id::Id::from(7u128),
+            epoch: 11,
+            master_time: 1_800_000_000,
+            report_interval_ms: 10_000,
+            heartbeat_interval_ms: 30_000,
+        }),
+        Message::Assign(Assign {
+            subscription_id: 42,
+            request_id: None,
+        }),
+        Message::AssignmentsComplete,
+        Message::Unassign(Unassign {
+            subscription_id: 42,
+            reason: UnassignReason::Expired,
+            request_id: None,
+        }),
+        Message::Report(Report {
+            epoch: 11,
+            entries: vec![
+                ReportEntry {
+                    subscription_id: 42,
+                    seq: 1,
+                    bytes: 123,
+                },
+                ReportEntry {
+                    subscription_id: 43,
+                    seq: 1,
+                    bytes: 456,
+                },
+            ],
+        }),
+        Message::Heartbeat(Heartbeat {
+            epoch: 11,
+            nonce: 5,
+        }),
+        Message::HeartbeatAck(HeartbeatAck {
+            nonce: 5,
+            master_time: 1_800_000_001,
+        }),
+        Message::Resync(Resync {
+            subscription_id: 42,
+            epoch: 11,
+            acked_report_seq: 8,
+        }),
+        Message::Drain(Drain {
+            epoch: 11,
+            deadline: 1_800_000_030,
+            jitter_ms: 2_500,
+            reason: DrainReason::Upgrade,
+        }),
+        Message::Error(ErrorMessage {
+            code: ErrorCode::StaleEpoch,
+            detail: "old epoch".into(),
+        }),
+        Message::Inbounds(InboundSet {
+            node_id: crate::id::Id::from(7u128),
+            epoch: 11,
+            generation: 3,
+            inbounds: vec![InboundSpec {
+                id: "inbound-1".into(),
+                name: "wg-main".into(),
+                protocol: "wireguard".into(),
+                enabled: true,
+                settings: "{}".into(),
+                users: vec![InboundUser {
+                    subscription_id: 42,
+                    enabled: true,
+                    credentials: "{}".into(),
+                }],
+            }],
+        }),
+        Message::Policy(Box::new(NodePolicy {
+            node_id: crate::id::Id::from(7u128),
+            epoch: 11,
+            generation: 4,
+            inbounds: vec![InboundSpec {
+                id: "inbound-1".into(),
+                name: "wg-main".into(),
+                protocol: "wireguard".into(),
+                enabled: true,
+                settings: "{}".into(),
+                users: vec![],
+            }],
+            outbounds: vec![OutboundSpec {
+                id: "outbound-1".into(),
+                name: "direct".into(),
+                protocol: "direct".into(),
+                enabled: true,
+                settings: "{}".into(),
+            }],
+            routes: vec![PolicyRoute {
+                subscription_id: 42,
+                fwmark: 1000,
+                inbound_id: None,
+                outbound_id: "outbound-1".into(),
+                blackhole: false,
+            }],
+
+            groups: Vec::new(),
+        })),
+        Message::NodeMetrics(Box::new(NodeMetrics {
+            node_id: crate::id::Id::from(7u128),
+            epoch: 11,
+            boot_id: "boot-1".into(),
+            seq: 1,
+            sampled_at: 1_800_000_000,
+            health: NodeHealth {
+                load1_centi: 10,
+                mem_used_bytes: 20,
+                mem_total_bytes: 30,
+                process_rss_bytes: 40,
+                uptime_secs: 50,
+            },
+            cores: vec![CoreMetrics {
+                core: "wireguard".into(),
+                running: true,
+                sessions: 1,
+                rx_bytes: 2,
+                tx_bytes: 3,
+                drops: 0,
+                requests: 0,
+                auth_failures: 0,
+            }],
+            routes: vec![RouteMetrics {
+                subscription_id: 42,
+                fwmark: 1000,
+                rx_bytes: 10,
+                tx_bytes: 20,
+                rx_packets: 1,
+                tx_packets: 2,
+                drops: 0,
+            }],
+        })),
+        Message::NodeState(Box::new(NodeStateReport {
+            node_id: crate::id::Id::from(7u128),
+            epoch: 11,
+            sampled_at: 1_800_000_000,
+            applied_policy_generation: 4,
+            applied_inbound_generation: 3,
+            policy_checksum: 0x1234_5678_9abc_def0,
+            last_error: None,
+            apply_ms: 0,
+            blackholed_routes: 0,
+            capabilities: NodeCapabilities {
+                protocol_version: PROTOCOL_VERSION,
+                os: "linux".into(),
+                arch: "x86_64".into(),
+                kernel_release: "6.8.0".into(),
+                features: vec!["nftables".into(), "wireguard".into()],
+                cores: vec![CoreCapability {
+                    core: "wireguard".into(),
+                    available: true,
+                    version: Some("wireguard-tools v1.0.20210914".into()),
+                }],
+            },
+        })),
+    ] {
+        let bytes = encode(&message).unwrap();
+        let decoded = decode(&bytes).unwrap();
+        assert_eq!(decoded, message);
+    }
+}
+
+#[test]
+fn oversized_report_is_rejected() {
+    let message = Message::Report(Report {
+        epoch: 1,
+        entries: vec![
+            ReportEntry {
+                subscription_id: 1,
+                seq: 1,
+                bytes: 0,
+            };
+            MAX_REPORTS_PER_MESSAGE + 1
+        ],
+    });
+    assert!(matches!(
+        message.validate(),
+        Err(ProtocolError::TooManyReports(_))
+    ));
+}
+
+#[test]
+fn garbage_does_not_panic() {
+    for bytes in [
+        &[][..],
+        &[0xff][..],
+        &[0xff; 1024][..],
+        &[0x00, 0x01, 0x02][..],
+    ] {
+        let _ = decode(bytes);
+    }
+}

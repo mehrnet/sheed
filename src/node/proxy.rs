@@ -395,7 +395,7 @@ async fn handle_client(
     match protocol {
         ProxyProtocol::Socks => socks5(stream, peer, settings, listener_shutdown).await,
         ProxyProtocol::Http => http(stream, peer, settings, listener_shutdown).await,
-        ProxyProtocol::Mixed => unreachable!(),
+        ProxyProtocol::Mixed => bail!("mixed proxy protocol was not resolved"),
     }
 }
 

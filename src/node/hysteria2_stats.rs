@@ -125,7 +125,10 @@ async fn kick(address: &str, secret: &str, users: &[String]) -> Result<()> {
             }
         }
     }
-    Err(last.expect("kick retry error"))
+    match last {
+        Some(error) => Err(error),
+        None => Err(anyhow::anyhow!("kick request was not attempted")),
+    }
 }
 
 async fn http_request(

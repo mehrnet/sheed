@@ -202,9 +202,9 @@ pub(super) async fn apply_template(
             let Some(inbound) = by_id.get(inbound_id) else {
                 continue;
             };
-            let used = used
-                .get_mut(inbound_id)
-                .expect("inbound credential list was initialized");
+            let Some(used) = used.get_mut(inbound_id) else {
+                continue;
+            };
             let generated = if inbound.protocol == "openvpn" {
                 openvpn_credentials(state, *subscription_id, &inbound.settings, used)
             } else {

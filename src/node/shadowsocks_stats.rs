@@ -77,7 +77,10 @@ async fn reload_and_kick(request: &KickRequest) -> Result<()> {
             }
         }
     }
-    Err(last.expect("kick retry error"))
+    match last {
+        Some(error) => Err(error),
+        None => Err(anyhow::anyhow!("kick request was not attempted")),
+    }
 }
 
 fn api_path(secret: &str, server: &str, suffix: &str) -> String {
