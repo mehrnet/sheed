@@ -108,7 +108,7 @@ impl JournalTable {
     }
 }
 
-struct JournalFilter<'a> {
+struct JournalRowFilter<'a> {
     source: Option<&'a str>,
     level: Option<&'a str>,
     query: Option<&'a str>,
@@ -121,7 +121,7 @@ struct JournalFilter<'a> {
 async fn query_journal_rows(
     pool: &PgPool,
     table: JournalTable,
-    filter: &JournalFilter<'_>,
+    filter: &JournalRowFilter<'_>,
     limit: usize,
     cursor: Option<u64>,
 ) -> Result<Vec<JournalEntry>, StoreError> {
@@ -143,7 +143,7 @@ async fn query_journal_rows(
          ORDER BY id DESC LIMIT $9",
         table.name()
     );
-    let rows = sqlx::query(&sql)
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(filter.source)
         .bind(filter.level)
         .bind(filter.query)
@@ -276,7 +276,7 @@ impl PgStore {
         cursor: Option<u64>,
     ) -> Result<(Vec<JournalEntry>, Option<u64>), StoreError> {
         let limit = limit.clamp(1, 500);
-        let filter = JournalFilter {
+        let filter = JournalRowFilter {
             source,
             level,
             query,
@@ -424,7 +424,7 @@ impl PgStore {
         limit: usize,
     ) -> Result<Vec<JournalEntry>, StoreError> {
         let limit = limit.clamp(1, 10_000);
-        let filter = JournalFilter {
+        let filter = JournalRowFilter {
             source,
             level,
             query,
