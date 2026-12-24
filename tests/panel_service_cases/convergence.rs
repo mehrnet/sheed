@@ -1,0 +1,443 @@
+use super::*;
+
+#[sqlx::test(migrations = "./migrations")]
+async fn two_blue_green_services_converge_via_notifications(pool: sqlx::PgPool) {
+    let key = key();
+    let mut blue = make_service(pool.clone(), key.clone());
+    let mut green = make_service(pool.clone(), key.clone());
+
+    blue.insert_empty_subscription(SUB, T0).await.unwrap();
+    blue.activate(SUB, quota(10, 720, 0), T0).await.unwrap();
+    blue.assign(node_a(), SUB, T0).await.unwrap();
+    blue.assign(node_b(), SUB, T0).await.unwrap();
+
+    let mut listener = blue.store().listener().await.unwrap();
+    let blue_conn = blue.connect();
+    let green_conn = green.connect();
+    let _ = blue
+        .handle(blue_conn, hello(node_a(), EPOCH_A), T0)
+        .await
+        .unwrap();
+    let green_initial = green
+        .handle(green_conn, hello(node_b(), EPOCH_B), T0)
+        .await
+        .unwrap();
+    assert_eq!(
+        snapshot_for(&green_initial, green_conn)
+            .unwrap()
+            .remaining_bytes,
+        10 * GB
+    );
+
+    let _ = blue
+        .handle(blue_conn, report(EPOCH_A, 1, 100), T0 + 1)
+        .await
+        .unwrap();
+
+    let notification = tokio::time::timeout(Duration::from_secs(2), listener.recv())
+        .await
+        .expect("notification timed out")
+        .unwrap();
+    let event = ServiceEvent::from_notification(notification.channel(), notification.payload())
+        .expect("known event");
+    let out = green.handle_event(event, T0 + 1).await.unwrap();
+    let snapshot = snapshot_for(&out, green_conn).unwrap();
+    assert_eq!(snapshot.remaining_bytes, 10 * GB - 100);
+    assert_eq!(snapshot.acked_report_seq, 0);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn assignments_survive_restart_and_unassign_persists(pool: sqlx::PgPool) {
+    let key = key();
+    {
+        let mut service = make_service(pool.clone(), key.clone());
+        bootstrap(&mut service, quota(10, 720, 0)).await;
+        service
+            .unassign(node_a(), SUB, sheed::control::UnassignReason::Revoked)
+            .await
+            .unwrap();
+    }
+
+    let mut service = make_service(pool.clone(), key.clone());
+    assert!(
+        service
+            .store()
+            .assignments_for(node_a())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    service.assign(node_a(), SUB, T0 + 1).await.unwrap();
+    drop(service);
+    let service = make_service(pool, key);
+    assert_eq!(
+        service.store().assignments_for(node_a()).await.unwrap(),
+        vec![SUB]
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn inserting_and_activating_persist(pool: sqlx::PgPool) {
+    let key = key();
+    {
+        let mut service = make_service(pool.clone(), key.clone());
+        service.insert_empty_subscription(9, T0).await.unwrap();
+        service
+            .activate(
+                9,
+                Quota {
+                    gb: 10,
+                    schedule: None,
+                    duration_h: 720,
+                    device_limit: 0,
+                    priority: 0,
+                    burnable: false,
+                },
+                T0,
+            )
+            .await
+            .unwrap();
+    }
+
+    let service = make_service(pool, key);
+    let persisted = service.store().load_subscription(9).await.unwrap().unwrap();
+    assert_eq!(persisted.subscription.quotas().len(), 1);
+    assert!(persisted.subscription.active().is_some());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_reconnected_node_replaces_its_old_session(pool: sqlx::PgPool) {
+    let mut service = make_service(pool, key());
+    bootstrap(&mut service, quota(10, 720, 0)).await;
+    let first = service.connect();
+    let _ = service
+        .handle(first, hello(node_a(), EPOCH_A), T0)
+        .await
+        .unwrap();
+    let second = service.connect();
+    let out = service
+        .handle(second, hello(node_a(), EPOCH_B), T0 + 1)
+        .await
+        .unwrap();
+    assert!(
+        out.iter()
+            .any(|(target, message)| *target == first && matches!(message, Message::Error(_)))
+    );
+    assert_eq!(service.connection_for(node_a()), Some(second));
+    service.disconnect(first);
+    assert_eq!(service.connection_for(node_a()), Some(second));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn revoking_a_node_invalidates_its_active_session(pool: sqlx::PgPool) {
+    let mut service = make_service(pool, key());
+    service
+        .store()
+        .upsert_node(node_a(), "token", [5u8; 32], T0)
+        .await
+        .unwrap();
+    let conn = service.connect();
+    let out = service
+        .handle(conn, hello(node_a(), EPOCH_A), T0)
+        .await
+        .unwrap();
+    assert!(
+        out.iter()
+            .any(|(_, message)| matches!(message, Message::Welcome(_)))
+    );
+    assert_eq!(service.connection_for(node_a()), Some(conn));
+
+    service
+        .store()
+        .set_node_revoked(node_a(), true)
+        .await
+        .unwrap();
+    let event =
+        ServiceEvent::from_notification(sheed::store::NODE_SESSION_CHANNEL, &node_a().to_string())
+            .expect("node session invalidation event");
+    let out = service.handle_event(event, T0 + 1).await.unwrap();
+    assert!(out.iter().any(|(target, message)| {
+        *target == conn
+            && matches!(
+                message,
+                Message::Error(error) if error.code == ErrorCode::Unauthorized
+            )
+    }));
+    assert_eq!(service.connection_for(node_a()), None);
+
+    // Revoked nodes cannot reconnect even when node authentication is off.
+    let next = service.connect();
+    let out = service
+        .handle(next, hello(node_a(), EPOCH_B), T0 + 2)
+        .await
+        .unwrap();
+    assert!(out.iter().any(|(_, message)| matches!(
+        message,
+        Message::Error(error) if error.code == ErrorCode::Unauthorized
+    )));
+    assert_eq!(service.connection_for(node_a()), None);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn stale_node_session_invalidation_keeps_a_reconnected_session(pool: sqlx::PgPool) {
+    let mut service = make_service(pool, key());
+    service
+        .store()
+        .upsert_node(node_a(), "old-secret", [5u8; 32], T0)
+        .await
+        .unwrap();
+    let old = service.connect();
+    service
+        .handle(old, hello_token(node_a(), EPOCH_A, "old-secret"), T0)
+        .await
+        .unwrap();
+    assert_eq!(service.connection_for(node_a()), Some(old));
+
+    service
+        .store()
+        .upsert_node(node_a(), "new-secret", [6u8; 32], T0 + 1)
+        .await
+        .unwrap();
+    let new = service.connect();
+    let out = service
+        .handle(new, hello_token(node_a(), EPOCH_B, "new-secret"), T0 + 2)
+        .await
+        .unwrap();
+    assert!(
+        out.iter()
+            .any(|(_, message)| matches!(message, Message::Welcome(_)))
+    );
+    assert_eq!(service.connection_for(node_a()), Some(new));
+
+    let out = service
+        .handle_event(ServiceEvent::NodeSessionInvalidated(node_a()), T0 + 3)
+        .await
+        .unwrap();
+    assert!(out.is_empty());
+    assert_eq!(service.connection_for(node_a()), Some(new));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn node_authentication_binds_certificate_and_token(pool: sqlx::PgPool) {
+    let key = key();
+    let store = PgStore::from_pool(pool);
+    let fingerprint = [7u8; 32];
+    store
+        .upsert_node(node_c(), "secret", fingerprint, T0)
+        .await
+        .unwrap();
+    let mut service = MasterService::with_store(store.clone(), key, auth_config());
+
+    let conn = service.connect_peer(PeerIdentity::Certificate(fingerprint));
+    let out = service
+        .handle(conn, hello_token(node_c(), EPOCH_A, "secret"), T0)
+        .await
+        .unwrap();
+    assert!(
+        out.iter()
+            .any(|(_, message)| matches!(message, Message::Welcome(_)))
+    );
+
+    let conn = service.connect_peer(PeerIdentity::Certificate(fingerprint));
+    let out = service
+        .handle(conn, hello_token(node_c(), EPOCH_B, "wrong"), T0 + 1)
+        .await
+        .unwrap();
+    assert!(out.iter().any(|(_, message)| matches!(
+        message,
+        Message::Error(error) if error.code == ErrorCode::Unauthorized
+    )));
+
+    let conn = service.connect();
+    let out = service
+        .handle(conn, hello_token(node_c(), EPOCH_B, "secret"), T0 + 2)
+        .await
+        .unwrap();
+    assert!(out.iter().any(|(_, message)| matches!(
+        message,
+        Message::Error(error) if error.code == ErrorCode::Unauthorized
+    )));
+
+    store.set_node_revoked(node_c(), true).await.unwrap();
+    let conn = service.connect_peer(PeerIdentity::Certificate(fingerprint));
+    let out = service
+        .handle(conn, hello_token(node_c(), EPOCH_B, "secret"), T0 + 3)
+        .await
+        .unwrap();
+    assert!(out.iter().any(|(_, message)| matches!(
+        message,
+        Message::Error(error) if error.code == ErrorCode::Unauthorized
+    )));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn assignments_carry_request_ids_to_control_messages_and_journal(pool: sqlx::PgPool) {
+    let mut service = make_service(pool.clone(), key());
+    service.insert_empty_subscription(SUB, T0).await.unwrap();
+
+    let conn = service.connect();
+    let out = service
+        .handle(conn, hello(node_a(), EPOCH_A), T0)
+        .await
+        .unwrap();
+    assert!(
+        out.iter()
+            .any(|(_, message)| matches!(message, Message::Welcome(_)))
+    );
+
+    let store = service.store().clone();
+    store
+        .enqueue_job(
+            "assignment.set",
+            serde_json::json!({
+                "subscription_id": SUB,
+                "node_ids": [node_a().to_string()],
+            }),
+            Some("root"),
+            Some("req-trace-1"),
+            T0 + 1,
+        )
+        .await
+        .unwrap();
+    assert_eq!(store.process_jobs(T0 + 2).await.unwrap(), 1);
+
+    let out = service
+        .handle_event(ServiceEvent::AssignmentsChanged(node_a()), T0 + 3)
+        .await
+        .unwrap();
+    let assign = out
+        .iter()
+        .find_map(|(_, message)| match message {
+            Message::Assign(assign) => Some(assign),
+            _ => None,
+        })
+        .expect("assign message");
+    assert_eq!(assign.request_id.as_deref(), Some("req-trace-1"));
+    let snapshot = out
+        .iter()
+        .find_map(|(_, message)| match message {
+            Message::Snapshot(snapshot) => Some(snapshot),
+            _ => None,
+        })
+        .expect("snapshot message");
+    assert_eq!(snapshot.request_id.as_deref(), Some("req-trace-1"));
+
+    let (entries, _) = store
+        .list_journal(
+            Some("system"),
+            None,
+            Some("Control dispatch"),
+            None,
+            Some("req-trace-1"),
+            None,
+            None,
+            20,
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(entries.iter().any(|entry| {
+        entry.message == "Control dispatch"
+            && entry.request_id.as_deref() == Some("req-trace-1")
+            && entry.source_id.as_deref() == Some(&node_a().to_string())
+    }));
+}
+
+#[test]
+fn subscription_notification_carries_request_id() {
+    assert_eq!(
+        ServiceEvent::from_notification("sheed_subscription", "42:5:req-credit-1"),
+        Some(ServiceEvent::SubscriptionChanged {
+            subscription_id: 42,
+            request_id: Some("req-credit-1".into()),
+        })
+    );
+    assert_eq!(
+        ServiceEvent::from_notification("sheed_subscription", "42:5"),
+        Some(ServiceEvent::SubscriptionChanged {
+            subscription_id: 42,
+            request_id: None,
+        })
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn subscription_change_carries_request_id_to_snapshot_and_journal(pool: sqlx::PgPool) {
+    let mut service = make_service(pool, key());
+    service.insert_empty_subscription(SUB, T0).await.unwrap();
+    let conn = service.connect();
+    service
+        .handle(conn, hello(node_a(), EPOCH_A), T0)
+        .await
+        .unwrap();
+    service
+        .store()
+        .save_assignment(node_a(), SUB)
+        .await
+        .unwrap();
+    service
+        .store()
+        .record_request_context(
+            &RequestContext {
+                request_id: Some("req-credit-1".into()),
+                actor: Some("root".into()),
+                actor_ip: Some("203.0.113.9".into()),
+                user_agent: Some("sheed-cli/0.1".into()),
+                client_type: Some("cli".into()),
+                client_version: Some("0.1.0".into()),
+            },
+            T0,
+        )
+        .await
+        .unwrap();
+
+    let out = service
+        .handle_event(
+            ServiceEvent::SubscriptionChanged {
+                subscription_id: SUB,
+                request_id: Some("req-credit-1".into()),
+            },
+            T0 + 1,
+        )
+        .await
+        .unwrap();
+    let snapshot = out
+        .iter()
+        .find_map(|(_, message)| match message {
+            Message::Snapshot(snapshot) => Some(snapshot),
+            _ => None,
+        })
+        .expect("snapshot message");
+    assert_eq!(snapshot.request_id.as_deref(), Some("req-credit-1"));
+    assert!(
+        out.iter()
+            .any(|(_, message)| matches!(message, Message::Policy(_))),
+        "subscription changes must refresh the node policy"
+    );
+
+    let (entries, _) = service
+        .store()
+        .list_journal(
+            Some("system"),
+            None,
+            Some("Snapshot dispatch"),
+            None,
+            Some("req-credit-1"),
+            None,
+            None,
+            20,
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(entries.iter().any(|entry| {
+        entry.message == "Snapshot dispatch"
+            && entry.request_id.as_deref() == Some("req-credit-1")
+            && entry
+                .context
+                .as_ref()
+                .and_then(|value| value.get("subscription_id"))
+                == Some(&serde_json::json!(SUB))
+    }));
+}
