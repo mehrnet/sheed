@@ -409,6 +409,28 @@ fn authenticate(settings: &ProxySettings, username: &str, password: &str) -> Opt
         .cloned()
 }
 
+/// Register the session before checking for a concurrent credential update so
+/// removed or rotated users cannot race past authentication.
+fn start_session(
+    settings: &ProxySettings,
+    user: Option<&ProxyUser>,
+    listener_shutdown: watch::Receiver<bool>,
+) -> Result<(Option<u64>, u32, Kill, Option<SessionGuard>)> {
+    let session_guard = user.map(|user| settings.sessions.register(user.subscription_id));
+    if let Some(user) = user
+        && !settings.user_current(user)
+    {
+        bail!("proxy credentials changed during authentication");
+    }
+    let subscription = user.map(|user| user.subscription_id);
+    let mark = session_mark(settings, user);
+    let kill = match &session_guard {
+        Some(guard) => Kill::new(guard.receiver.clone()),
+        None => Kill::new(listener_shutdown),
+    };
+    Ok((subscription, mark, kill, session_guard))
+}
+
 /// Per-user mark when the session is authenticated, otherwise the group mark
 /// used by anonymous listeners.
 fn session_mark(settings: &ProxySettings, user: Option<&ProxyUser>) -> u32 {
@@ -568,20 +590,8 @@ async fn socks5(
     } else {
         None
     };
-    let session_guard = user
-        .as_ref()
-        .map(|user| settings.sessions.register(user.subscription_id));
-    if let Some(user) = &user
-        && !settings.user_current(user)
-    {
-        bail!("proxy credentials changed during authentication");
-    }
-    let subscription = user.as_ref().map(|user| user.subscription_id);
-    let mark = session_mark(&settings, user.as_ref());
-    let mut kill = match &session_guard {
-        Some(guard) => Kill::new(guard.receiver.clone()),
-        None => Kill::new(listener_shutdown),
-    };
+    let (subscription, mark, mut kill, _session_guard) =
+        start_session(&settings, user.as_ref(), listener_shutdown)?;
 
     let mut request = [0u8; 4];
     stream.read_exact(&mut request).await?;
@@ -802,20 +812,8 @@ async fn http(
             }
         },
     };
-    let session_guard = user
-        .as_ref()
-        .map(|user| settings.sessions.register(user.subscription_id));
-    if let Some(user) = &user
-        && !settings.user_current(user)
-    {
-        bail!("proxy credentials changed during authentication");
-    }
-    let subscription = user.as_ref().map(|user| user.subscription_id);
-    let mark = session_mark(&settings, user.as_ref());
-    let mut kill = match &session_guard {
-        Some(guard) => Kill::new(guard.receiver.clone()),
-        None => Kill::new(listener_shutdown),
-    };
+    let (subscription, mark, mut kill, _session_guard) =
+        start_session(&settings, user.as_ref(), listener_shutdown)?;
 
     if method.eq_ignore_ascii_case("CONNECT") {
         let target = parse_authority(&path, 443)?;

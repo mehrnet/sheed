@@ -9,6 +9,7 @@ import type {
   NotificationPage,
 } from "../types";
 import { Icon } from "./Icon";
+import { createMenu } from "../menu";
 import { JsonView } from "./JsonView";
 import { LogModal } from "./LogModal";
 import { ErrorPanel, relative } from "./ui";
@@ -38,7 +39,6 @@ function severityLabel(severity: string): string {
 }
 
 export function NotificationBell(props: { manifest: Manifest; refresh: number }) {
-  const [open, setOpen] = createSignal(false);
   const [items, setItems] = createSignal<Notification[]>([]);
   const [unread, setUnread] = createSignal(0);
   const [loading, setLoading] = createSignal(true);
@@ -46,59 +46,17 @@ export function NotificationBell(props: { manifest: Manifest; refresh: number })
   const [detail, setDetail] = createSignal<Notification | null>(null);
   const [showAll, setShowAll] = createSignal(false);
   const [showHooks, setShowHooks] = createSignal(false);
-  let root: HTMLDivElement | undefined;
-  let trigger: HTMLButtonElement | undefined;
-  let dropdown: HTMLDivElement | undefined;
   let inFlight = false;
-
-  function rows(): HTMLElement[] {
+  const menu = createMenu((dropdown) => {
     if (!dropdown) return [];
     return [...dropdown.querySelectorAll<HTMLElement>(".notification-row")].filter(
       (element) => element.getClientRects().length > 0,
     );
-  }
-
-  function openBell(last = false) {
-    setOpen(true);
-    window.requestAnimationFrame(() => {
-      const list = rows();
-      (last ? list[list.length - 1] : list[0])?.focus();
-    });
-  }
-
-  function closeBell(restore = true) {
-    setOpen(false);
-    if (restore) trigger?.focus();
-  }
-
-  function onBellKeyDown(event: KeyboardEvent) {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      closeBell();
-      return;
-    }
-    if (event.key === "Tab") {
-      setOpen(false);
-      return;
-    }
-    const list = rows();
-    if (list.length === 0) return;
-    const active = document.activeElement as HTMLElement | null;
-    const index = active ? list.indexOf(active) : -1;
-    if (event.key === "ArrowDown") {
-      event.preventDefault();
-      list[(index + 1 + list.length) % list.length].focus();
-    } else if (event.key === "ArrowUp") {
-      event.preventDefault();
-      list[(index - 1 + list.length) % list.length].focus();
-    } else if (event.key === "Home") {
-      event.preventDefault();
-      list[0].focus();
-    } else if (event.key === "End") {
-      event.preventDefault();
-      list[list.length - 1].focus();
-    }
-  }
+  });
+  const { open, setOpen, bindRoot, bindTrigger, bindDropdown } = menu;
+  const openBell = menu.openMenu;
+  const closeBell = menu.closeMenu;
+  const onBellKeyDown = menu.onMenuKeyDown;
 
   async function load() {
     if (inFlight) return;
@@ -142,23 +100,12 @@ export function NotificationBell(props: { manifest: Manifest; refresh: number })
     setDetail(notification);
   }
 
-  function onDocumentClick(event: MouseEvent) {
-    if (open() && root && !root.contains(event.target as Node)) setOpen(false);
-  }
-  function onKeyDown(event: KeyboardEvent) {
-    if (event.key === "Escape") setOpen(false);
-  }
-
   onMount(() => {
-    document.addEventListener("click", onDocumentClick);
-    document.addEventListener("keydown", onKeyDown);
     void load();
     const timer = window.setInterval(() => {
       if (!document.hidden) void load();
     }, 30_000);
     onCleanup(() => {
-      document.removeEventListener("click", onDocumentClick);
-      document.removeEventListener("keydown", onKeyDown);
       window.clearInterval(timer);
     });
   });
@@ -188,9 +135,9 @@ export function NotificationBell(props: { manifest: Manifest; refresh: number })
   }
 
   return (
-    <div class="notification-bell" ref={root}>
+    <div class="notification-bell" ref={bindRoot}>
       <button
-        ref={trigger}
+        ref={bindTrigger}
         class={`icon-button bell-trigger ${open() ? "active" : ""}`}
         onClick={() => (open() ? closeBell(false) : openBell())}
         onKeyDown={(event) => {
@@ -211,7 +158,7 @@ export function NotificationBell(props: { manifest: Manifest; refresh: number })
       </button>
 
       <Show when={open()}>
-        <div class="notification-dropdown" role="menu" ref={dropdown} onKeyDown={onBellKeyDown}>
+        <div class="notification-dropdown" role="menu" ref={bindDropdown} onKeyDown={onBellKeyDown}>
           <header class="notification-dropdown-head">
             <div>
               <strong>{t("notifications.title")}</strong>

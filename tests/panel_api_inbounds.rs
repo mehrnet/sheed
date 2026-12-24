@@ -5,7 +5,6 @@ use common::*;
 
 use axum::body::Body;
 use axum::http::{StatusCode, header};
-use base64::Engine;
 use serde_json::json;
 use sheed::panel::api::router;
 use tower::ServiceExt;
@@ -608,7 +607,7 @@ async fn templates_issue_and_serve_a_subscription_url(pool: sqlx::PgPool) {
     assert_eq!(status, StatusCode::OK, "{created}");
     let subscription_id = created["subscription_id"].as_u64().unwrap();
 
-    let template = import_template_ok(
+    let (template, granted) = import_and_apply_template(
         &app,
         &token,
         json!({
@@ -622,25 +621,15 @@ async fn templates_issue_and_serve_a_subscription_url(pool: sqlx::PgPool) {
             "outbound_ids": [],
             "enabled": true,
         }),
+        subscription_id,
     )
     .await;
-    let template_id = template["template_id"].as_str().unwrap().to_owned();
-
-    let (status, granted) = action(
-        &app,
-        &token,
-        "subscriptions.apply_template",
-        json!({ "subscription_id": subscription_id, "template_id": template_id }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{granted}");
     assert_eq!(granted["access_group_id"], template["access_group_id"]);
     assert!(granted["quota_id"].is_u64());
     let url = granted["subscription_url"].as_str().unwrap().to_owned();
     assert!(url.contains("/sub/"), "{url}");
 
-    let path = url.splitn(4, '/').nth(3).unwrap_or_default();
-    let path = format!("/{}", path.trim_start_matches('/'));
+    let path = subscription_path(&url);
     let response = app
         .clone()
         .oneshot(
@@ -738,29 +727,11 @@ async fn granting_a_template_provisions_inbound_credentials(pool: sqlx::PgPool) 
     let (_, granted) = import_and_apply_template(
         &app,
         &token,
-        json!({
-            "name": "WG access",
-            "description": "",
-            "quota_gb": 0,
-            "duration_h": 0,
-            "device_limit": 0,
-            "burnable": false,
-            "inbound_ids": [inbound_id],
-            "outbound_ids": [],
-            "enabled": true
-        }),
+        free_access_template("WG access", &inbound_id),
         1,
     )
     .await;
-
-    let (status, detail) = action(
-        &app,
-        &token,
-        "inbounds.get",
-        json!({ "inbound_id": inbound_id }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{detail}");
+    let detail = inbound_detail(&app, &token, &inbound_id).await;
     let users = detail["users"].as_array().unwrap();
     assert_eq!(users.len(), 1, "{detail}");
     assert_eq!(users[0]["subscription_id"], 1);
@@ -768,52 +739,19 @@ async fn granting_a_template_provisions_inbound_credentials(pool: sqlx::PgPool) 
     assert!(users[0]["credentials"]["private_key"].as_str().is_some());
 
     let url = granted["subscription_url"].as_str().unwrap();
-    let path = subscription_format_path(url, "wireguard");
-    let response = app
-        .clone()
-        .oneshot(request("GET", &path).body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(
-        response.headers().get(header::CONTENT_TYPE).unwrap(),
-        "application/x-wireguard-profile"
-    );
-    let disposition = response
-        .headers()
-        .get(header::CONTENT_DISPOSITION)
-        .unwrap()
-        .to_str()
-        .unwrap();
-    assert!(
-        disposition.starts_with("attachment; filename=\"user-1-"),
-        "{disposition}"
-    );
-    assert!(disposition.contains("wireguard"), "{disposition}");
-    assert!(disposition.ends_with(".conf\""), "{disposition}");
-    let config = body_text(response).await;
+    let config = fetch_profile_body(
+        &app,
+        url,
+        "wireguard",
+        "application/x-wireguard-profile",
+        ".conf",
+    )
+    .await;
     assert!(config.contains("Address = 10.77.0.2/32"), "{config}");
     assert!(config.contains("Endpoint = vpn.test:51820"), "{config}");
     assert!(config.contains("PrivateKey = "), "{config}");
 
-    let links_path = format!(
-        "/{}?format=base64",
-        url.splitn(4, '/')
-            .nth(3)
-            .unwrap_or_default()
-            .trim_start_matches('/')
-    );
-    let response = app
-        .clone()
-        .oneshot(request("GET", &links_path).body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let payload = body_text(response).await;
-    let decoded = base64::engine::general_purpose::STANDARD
-        .decode(payload.trim())
-        .expect("base64 subscription");
-    let decoded = String::from_utf8(decoded).expect("utf-8 subscription");
+    let decoded = decode_base64_subscription(&app, url).await;
     assert!(decoded.starts_with("wireguard://"), "{decoded}");
     assert!(decoded.contains("@vpn.test:51820?"), "{decoded}");
     assert!(decoded.contains("address=10.77.0.2%2F32"), "{decoded}");

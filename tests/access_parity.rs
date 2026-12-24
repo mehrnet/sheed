@@ -745,14 +745,7 @@ impl Fixture {
     }
 
     fn assert_node_configs_visible(&self, policy: &NodePolicy) {
-        let dir = tempdir().unwrap();
-        render_policy(policy, dir.path());
-        let files = read_all_files(dir.path());
-        let all_text = files
-            .iter()
-            .flat_map(|(path, text)| [path.as_str(), text.as_str()])
-            .collect::<Vec<_>>()
-            .join("\n");
+        let (files, all_text) = policy_config_files(policy);
         for marker in self.all_markers() {
             assert!(
                 all_text.contains(marker),
@@ -788,14 +781,7 @@ impl Fixture {
     }
 
     fn assert_node_configs_hidden(&self, policy: &NodePolicy) {
-        let dir = tempdir().unwrap();
-        render_policy(policy, dir.path());
-        let files = read_all_files(dir.path());
-        let all_text = files
-            .iter()
-            .flat_map(|(path, text)| [path.as_str(), text.as_str()])
-            .collect::<Vec<_>>()
-            .join("\n");
+        let (files, all_text) = policy_config_files(policy);
         for marker in self.all_markers() {
             assert!(
                 !all_text.contains(marker),
@@ -822,6 +808,29 @@ impl Fixture {
             assert!(
                 !(path.contains("shadowsocks-") && path.ends_with(".json")),
                 "Shadowsocks group config leaked: {path}"
+            );
+        }
+    }
+
+    async fn assert_wireguard_inbound_hidden(&self, wireguard_id: &str) {
+        let profiles = self.json_profiles().await;
+        assert!(
+            Fixture::profile_options(&profiles)
+                .iter()
+                .all(|(_, url)| !url.contains(&format!("inbound={wireguard_id}")))
+        );
+        let (status, _) = self
+            .fetch(&format!("?format=wireguard&inbound={wireguard_id}"))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    fn assert_markers_hidden(&self, policy: &NodePolicy, markers: &[String]) {
+        let (files, _) = policy_config_files(policy);
+        for marker in markers {
+            assert!(
+                files.values().all(|text| !text.contains(marker)),
+                "{marker}"
             );
         }
     }
@@ -908,6 +917,18 @@ fn read_all_files(root: &Path) -> BTreeMap<String, String> {
     files
 }
 
+fn policy_config_files(policy: &NodePolicy) -> (BTreeMap<String, String>, String) {
+    let dir = tempdir().unwrap();
+    render_policy(policy, dir.path());
+    let files = read_all_files(dir.path());
+    let text = files
+        .iter()
+        .flat_map(|(path, text)| [path.as_str(), text.as_str()])
+        .collect::<Vec<_>>()
+        .join("\n");
+    (files, text)
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn eligibility_rows_agree_across_public_policy_node_and_kernel(pool: sqlx::PgPool) {
     let fixture = Fixture::new(pool).await;
@@ -955,16 +976,7 @@ async fn eligibility_rows_agree_across_public_policy_node_and_kernel(pool: sqlx:
         .set_inbound_enabled(&wireguard_id, false, base_now + 7)
         .await
         .unwrap();
-    let profiles = fixture.json_profiles().await;
-    assert!(
-        Fixture::profile_options(&profiles)
-            .iter()
-            .all(|(_, url)| !url.contains(&format!("inbound={wireguard_id}")))
-    );
-    let (status, _) = fixture
-        .fetch(&format!("?format=wireguard&inbound={wireguard_id}"))
-        .await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    fixture.assert_wireguard_inbound_hidden(&wireguard_id).await;
     let policy = fixture.policy().await.expect("policy");
     assert!(
         !policy
@@ -974,15 +986,7 @@ async fn eligibility_rows_agree_across_public_policy_node_and_kernel(pool: sqlx:
             .unwrap()
             .enabled
     );
-    let dir = tempdir().unwrap();
-    render_policy(&policy, dir.path());
-    let files = read_all_files(dir.path());
-    for marker in &fixture.markers_by_key["wireguard"] {
-        assert!(
-            files.values().all(|text| !text.contains(marker)),
-            "{marker}"
-        );
-    }
+    fixture.assert_markers_hidden(&policy, &fixture.markers_by_key["wireguard"]);
     fixture
         .store
         .set_inbound_enabled(&wireguard_id, true, base_now + 8)
@@ -994,16 +998,7 @@ async fn eligibility_rows_agree_across_public_policy_node_and_kernel(pool: sqlx:
     fixture
         .set_user_enabled("wireguard", false, base_now + 9)
         .await;
-    let profiles = fixture.json_profiles().await;
-    assert!(
-        Fixture::profile_options(&profiles)
-            .iter()
-            .all(|(_, url)| !url.contains(&format!("inbound={wireguard_id}")))
-    );
-    let (status, _) = fixture
-        .fetch(&format!("?format=wireguard&inbound={wireguard_id}"))
-        .await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    fixture.assert_wireguard_inbound_hidden(&wireguard_id).await;
     let policy = fixture.policy().await.expect("policy");
     let inbound = policy
         .inbounds
@@ -1011,15 +1006,7 @@ async fn eligibility_rows_agree_across_public_policy_node_and_kernel(pool: sqlx:
         .find(|inbound| inbound.id == wireguard_id)
         .unwrap();
     assert!(inbound.users.is_empty() || !inbound.users[0].enabled);
-    let dir = tempdir().unwrap();
-    render_policy(&policy, dir.path());
-    let files = read_all_files(dir.path());
-    for marker in &fixture.markers_by_key["wireguard"] {
-        assert!(
-            files.values().all(|text| !text.contains(marker)),
-            "{marker}"
-        );
-    }
+    fixture.assert_markers_hidden(&policy, &fixture.markers_by_key["wireguard"]);
     let desired = kernel_desired(&policy).unwrap();
     assert!(desired.sources.iter().any(|source| {
         source.address.to_string() == "10.66.0.2" && source.fwmark == DISABLED_MARK
