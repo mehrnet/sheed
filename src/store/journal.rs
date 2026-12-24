@@ -88,6 +88,131 @@ async fn insert_entry_with_prev(
     decode_journal_entry(&row)
 }
 
+const JOURNAL_COLUMNS: &str = "id, source, source_id, level, message, context, actor,
+                    request_id, actor_ip, user_agent, auth_method, client_type,
+                    client_version, status, duration_ms, error_code, prev_hash,
+                    entry_hash, hash_version, created_at";
+
+#[derive(Clone, Copy)]
+enum JournalTable {
+    Hot,
+    Archive,
+}
+
+impl JournalTable {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Hot => "journal",
+            Self::Archive => "journal_archive",
+        }
+    }
+}
+
+struct JournalFilter<'a> {
+    source: Option<&'a str>,
+    level: Option<&'a str>,
+    query: Option<&'a str>,
+    actor: Option<&'a str>,
+    request_id: Option<&'a str>,
+    since: Option<u64>,
+    until: Option<u64>,
+}
+
+async fn query_journal_rows(
+    pool: &PgPool,
+    table: JournalTable,
+    filter: &JournalFilter<'_>,
+    limit: usize,
+    cursor: Option<u64>,
+) -> Result<Vec<JournalEntry>, StoreError> {
+    let cursor = cursor.map(id_i64).transpose()?;
+    let since = filter.since.map(now_i64).transpose()?;
+    let until = filter.until.map(now_i64).transpose()?;
+    let sql = format!(
+        "SELECT {JOURNAL_COLUMNS}
+         FROM {}
+         WHERE ($1::text IS NULL OR source = $1)
+           AND ($2::text IS NULL OR level = $2)
+           AND ($3::text IS NULL OR message ILIKE '%' || $3 || '%'
+                OR context::text ILIKE '%' || $3 || '%')
+           AND ($4::text IS NULL OR actor = $4)
+           AND ($5::text IS NULL OR request_id = $5)
+           AND ($6::bigint IS NULL OR created_at >= $6)
+           AND ($7::bigint IS NULL OR created_at <= $7)
+           AND ($8::bigint IS NULL OR id < $8)
+         ORDER BY id DESC LIMIT $9",
+        table.name()
+    );
+    let rows = sqlx::query(&sql)
+        .bind(filter.source)
+        .bind(filter.level)
+        .bind(filter.query)
+        .bind(filter.actor)
+        .bind(filter.request_id)
+        .bind(since)
+        .bind(until)
+        .bind(cursor)
+        .bind(limit as i64)
+        .fetch_all(pool)
+        .await?;
+    rows.iter().map(decode_journal_entry).collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn query_filtered_journal_rows(
+    pool: &PgPool,
+    table: JournalTable,
+    filter: &JournalFilter,
+    limit: usize,
+    cursor: Option<u64>,
+) -> Result<Vec<JournalEntry>, StoreError> {
+    let order = if filter.sort_asc { "ASC" } else { "DESC" };
+    let cursor_op = if filter.sort_asc { ">" } else { "<" };
+    let cursor = cursor.map(id_i64).transpose()?;
+    let since = filter.since.map(now_i64).transpose()?;
+    let until = filter.until.map(now_i64).transpose()?;
+    let sql = format!(
+        "SELECT {JOURNAL_COLUMNS}
+         FROM {}
+         WHERE (cardinality($1::text[]) = 0 OR source = ANY($1))
+           AND (cardinality($2::text[]) = 0 OR level = ANY($2))
+           AND ($3::text IS NULL OR (
+                ($4::bool AND to_tsvector('simple'::regconfig,
+                    message || ' ' || coalesce(context::text, ''))
+                    @@ plainto_tsquery('simple'::regconfig, $3))
+                OR (NOT $4 AND (message ILIKE '%' || $3 || '%'
+                    OR context::text ILIKE '%' || $3 || '%'))
+           ))
+           AND ($5::text IS NULL OR actor = $5)
+           AND ($6::text IS NULL OR actor_ip = $6)
+           AND ($7::text IS NULL OR source_id = $7)
+           AND ($8::text IS NULL OR request_id = $8)
+           AND ($9::jsonb IS NULL OR context @> $9)
+           AND ($10::bigint IS NULL OR created_at >= $10)
+           AND ($11::bigint IS NULL OR created_at <= $11)
+           AND ($12::bigint IS NULL OR id {cursor_op} $12)
+         ORDER BY id {order} LIMIT $13",
+        table.name()
+    );
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(&filter.sources)
+        .bind(&filter.levels)
+        .bind(&filter.query)
+        .bind(filter.full_text)
+        .bind(&filter.actor)
+        .bind(&filter.actor_ip)
+        .bind(&filter.source_id)
+        .bind(&filter.request_id)
+        .bind(&filter.context)
+        .bind(since)
+        .bind(until)
+        .bind(cursor)
+        .bind(limit as i64)
+        .fetch_all(pool)
+        .await?;
+    rows.iter().map(decode_journal_entry).collect()
+}
+
 impl PgStore {
     pub async fn append_journal(&self, entry: JournalAppend) -> Result<JournalEntry, StoreError> {
         let mut tx = self.pool.begin().await?;
@@ -121,42 +246,46 @@ impl PgStore {
         limit: usize,
         cursor: Option<u64>,
     ) -> Result<(Vec<JournalEntry>, Option<u64>), StoreError> {
-        let limit = limit.clamp(1, 500);
-        let cursor = cursor.map(id_i64).transpose()?;
-        let since = since.map(now_i64).transpose()?;
-        let until = until.map(now_i64).transpose()?;
-        let rows = sqlx::query(
-            "SELECT id, source, source_id, level, message, context, actor,
-                    request_id, actor_ip, user_agent, auth_method, client_type,
-                    client_version, status, duration_ms, error_code, prev_hash,
-                    entry_hash, hash_version, created_at
-             FROM journal
-             WHERE ($1::text IS NULL OR source = $1)
-               AND ($2::text IS NULL OR level = $2)
-               AND ($3::text IS NULL OR message ILIKE '%' || $3 || '%'
-                    OR context::text ILIKE '%' || $3 || '%')
-               AND ($4::text IS NULL OR actor = $4)
-               AND ($5::text IS NULL OR request_id = $5)
-               AND ($6::bigint IS NULL OR created_at >= $6)
-               AND ($7::bigint IS NULL OR created_at <= $7)
-               AND ($8::bigint IS NULL OR id < $8)
-             ORDER BY id DESC LIMIT $9",
+        self.list_journal_table(
+            JournalTable::Hot,
+            source,
+            level,
+            query,
+            actor,
+            request_id,
+            since,
+            until,
+            limit,
+            cursor,
         )
-        .bind(source)
-        .bind(level)
-        .bind(query)
-        .bind(actor)
-        .bind(request_id)
-        .bind(since)
-        .bind(until)
-        .bind(cursor)
-        .bind((limit + 1) as i64)
-        .fetch_all(&self.pool)
-        .await?;
-        let mut entries = rows
-            .iter()
-            .map(decode_journal_entry)
-            .collect::<Result<Vec<_>, _>>()?;
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn list_journal_table(
+        &self,
+        table: JournalTable,
+        source: Option<&str>,
+        level: Option<&str>,
+        query: Option<&str>,
+        actor: Option<&str>,
+        request_id: Option<&str>,
+        since: Option<u64>,
+        until: Option<u64>,
+        limit: usize,
+        cursor: Option<u64>,
+    ) -> Result<(Vec<JournalEntry>, Option<u64>), StoreError> {
+        let limit = limit.clamp(1, 500);
+        let filter = JournalFilter {
+            source,
+            level,
+            query,
+            actor,
+            request_id,
+            since,
+            until,
+        };
+        let mut entries = query_journal_rows(&self.pool, table, &filter, limit + 1, cursor).await?;
         let next_cursor = if entries.len() > limit {
             entries.truncate(limit);
             entries.last().map(|entry| entry.id)
@@ -213,37 +342,20 @@ impl PgStore {
         until: Option<u64>,
         limit: usize,
     ) -> Result<Vec<JournalEntry>, StoreError> {
-        let limit = limit.clamp(1, 10_000);
-        let since = since.map(now_i64).transpose()?;
-        let until = until.map(now_i64).transpose()?;
-        let rows = sqlx::query(
-            "SELECT id, source, source_id, level, message, context, actor,
-                    request_id, actor_ip, user_agent, auth_method, client_type,
-                    client_version, status, duration_ms, error_code, prev_hash,
-                    entry_hash, hash_version, created_at
-             FROM journal
-             WHERE ($1::text IS NULL OR source = $1)
-               AND ($2::text IS NULL OR level = $2)
-               AND ($3::text IS NULL OR message ILIKE '%' || $3 || '%'
-                    OR context::text ILIKE '%' || $3 || '%')
-               AND ($4::text IS NULL OR actor = $4)
-               AND ($5::text IS NULL OR request_id = $5)
-               AND ($6::bigint IS NULL OR created_at >= $6)
-               AND ($7::bigint IS NULL OR created_at <= $7)
-             ORDER BY id DESC LIMIT $8",
+        self.export_journal_table(
+            JournalTable::Hot,
+            source,
+            level,
+            query,
+            actor,
+            request_id,
+            since,
+            until,
+            limit,
         )
-        .bind(source)
-        .bind(level)
-        .bind(query)
-        .bind(actor)
-        .bind(request_id)
-        .bind(since)
-        .bind(until)
-        .bind(limit as i64)
-        .fetch_all(&self.pool)
-        .await?;
-        rows.iter().map(decode_journal_entry).collect()
+        .await
     }
+
     #[allow(clippy::too_many_arguments)]
     pub async fn list_journal_archive(
         &self,
@@ -257,50 +369,21 @@ impl PgStore {
         limit: usize,
         cursor: Option<u64>,
     ) -> Result<(Vec<JournalEntry>, Option<u64>), StoreError> {
-        let limit = limit.clamp(1, 500);
-        let cursor = cursor.map(id_i64).transpose()?;
-        let since = since.map(now_i64).transpose()?;
-        let until = until.map(now_i64).transpose()?;
-        let rows = sqlx::query(
-            "SELECT id, source, source_id, level, message, context, actor,
-                    request_id, actor_ip, user_agent, auth_method, client_type,
-                    client_version, status, duration_ms, error_code, prev_hash,
-                    entry_hash, hash_version, created_at
-             FROM journal_archive
-             WHERE ($1::text IS NULL OR source = $1)
-               AND ($2::text IS NULL OR level = $2)
-               AND ($3::text IS NULL OR message ILIKE '%' || $3 || '%'
-                    OR context::text ILIKE '%' || $3 || '%')
-               AND ($4::text IS NULL OR actor = $4)
-               AND ($5::text IS NULL OR request_id = $5)
-               AND ($6::bigint IS NULL OR created_at >= $6)
-               AND ($7::bigint IS NULL OR created_at <= $7)
-               AND ($8::bigint IS NULL OR id < $8)
-             ORDER BY id DESC LIMIT $9",
+        self.list_journal_table(
+            JournalTable::Archive,
+            source,
+            level,
+            query,
+            actor,
+            request_id,
+            since,
+            until,
+            limit,
+            cursor,
         )
-        .bind(source)
-        .bind(level)
-        .bind(query)
-        .bind(actor)
-        .bind(request_id)
-        .bind(since)
-        .bind(until)
-        .bind(cursor)
-        .bind((limit + 1) as i64)
-        .fetch_all(&self.pool)
-        .await?;
-        let mut entries = rows
-            .iter()
-            .map(decode_journal_entry)
-            .collect::<Result<Vec<_>, _>>()?;
-        let next_cursor = if entries.len() > limit {
-            entries.truncate(limit);
-            entries.last().map(|entry| entry.id)
-        } else {
-            None
-        };
-        Ok((entries, next_cursor))
+        .await
     }
+
     #[allow(clippy::too_many_arguments)]
     pub async fn export_journal_archive(
         &self,
@@ -313,36 +396,44 @@ impl PgStore {
         until: Option<u64>,
         limit: usize,
     ) -> Result<Vec<JournalEntry>, StoreError> {
-        let limit = limit.clamp(1, 10_000);
-        let since = since.map(now_i64).transpose()?;
-        let until = until.map(now_i64).transpose()?;
-        let rows = sqlx::query(
-            "SELECT id, source, source_id, level, message, context, actor,
-                    request_id, actor_ip, user_agent, auth_method, client_type,
-                    client_version, status, duration_ms, error_code, prev_hash,
-                    entry_hash, hash_version, created_at
-             FROM journal_archive
-             WHERE ($1::text IS NULL OR source = $1)
-               AND ($2::text IS NULL OR level = $2)
-               AND ($3::text IS NULL OR message ILIKE '%' || $3 || '%'
-                    OR context::text ILIKE '%' || $3 || '%')
-               AND ($4::text IS NULL OR actor = $4)
-               AND ($5::text IS NULL OR request_id = $5)
-               AND ($6::bigint IS NULL OR created_at >= $6)
-               AND ($7::bigint IS NULL OR created_at <= $7)
-             ORDER BY id DESC LIMIT $8",
+        self.export_journal_table(
+            JournalTable::Archive,
+            source,
+            level,
+            query,
+            actor,
+            request_id,
+            since,
+            until,
+            limit,
         )
-        .bind(source)
-        .bind(level)
-        .bind(query)
-        .bind(actor)
-        .bind(request_id)
-        .bind(since)
-        .bind(until)
-        .bind(limit as i64)
-        .fetch_all(&self.pool)
-        .await?;
-        rows.iter().map(decode_journal_entry).collect()
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn export_journal_table(
+        &self,
+        table: JournalTable,
+        source: Option<&str>,
+        level: Option<&str>,
+        query: Option<&str>,
+        actor: Option<&str>,
+        request_id: Option<&str>,
+        since: Option<u64>,
+        until: Option<u64>,
+        limit: usize,
+    ) -> Result<Vec<JournalEntry>, StoreError> {
+        let limit = limit.clamp(1, 10_000);
+        let filter = JournalFilter {
+            source,
+            level,
+            query,
+            actor,
+            request_id,
+            since,
+            until,
+        };
+        query_journal_rows(&self.pool, table, &filter, limit, None).await
     }
     pub async fn latest_journal_id(&self) -> Result<u64, StoreError> {
         let id: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(id), 0) FROM journal")
@@ -607,61 +698,14 @@ impl PgStore {
         archive: bool,
     ) -> Result<(Vec<JournalEntry>, Option<u64>), StoreError> {
         let table = if archive {
-            "journal_archive"
+            JournalTable::Archive
         } else {
-            "journal"
+            JournalTable::Hot
         };
-        let order = if filter.sort_asc { "ASC" } else { "DESC" };
-        let cursor_op = if filter.sort_asc { ">" } else { "<" };
         let limit = filter.limit.clamp(1, 500);
-        let cursor = filter.cursor.map(id_i64).transpose()?;
-        let since = filter.since.map(now_i64).transpose()?;
-        let until = filter.until.map(now_i64).transpose()?;
-        let sql = format!(
-            "SELECT id, source, source_id, level, message, context, actor,
-                    request_id, actor_ip, user_agent, auth_method, client_type,
-                    client_version, status, duration_ms, error_code, prev_hash,
-                    entry_hash, hash_version, created_at
-             FROM {table}
-             WHERE (cardinality($1::text[]) = 0 OR source = ANY($1))
-               AND (cardinality($2::text[]) = 0 OR level = ANY($2))
-               AND ($3::text IS NULL OR (
-                    ($4::bool AND to_tsvector('simple'::regconfig,
-                        message || ' ' || coalesce(context::text, ''))
-                        @@ plainto_tsquery('simple'::regconfig, $3))
-                    OR (NOT $4 AND (message ILIKE '%' || $3 || '%'
-                        OR context::text ILIKE '%' || $3 || '%'))
-               ))
-               AND ($5::text IS NULL OR actor = $5)
-               AND ($6::text IS NULL OR actor_ip = $6)
-               AND ($7::text IS NULL OR source_id = $7)
-               AND ($8::text IS NULL OR request_id = $8)
-               AND ($9::jsonb IS NULL OR context @> $9)
-               AND ($10::bigint IS NULL OR created_at >= $10)
-               AND ($11::bigint IS NULL OR created_at <= $11)
-               AND ($12::bigint IS NULL OR id {cursor_op} $12)
-             ORDER BY id {order} LIMIT $13"
-        );
-        let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
-            .bind(&filter.sources)
-            .bind(&filter.levels)
-            .bind(&filter.query)
-            .bind(filter.full_text)
-            .bind(&filter.actor)
-            .bind(&filter.actor_ip)
-            .bind(&filter.source_id)
-            .bind(&filter.request_id)
-            .bind(&filter.context)
-            .bind(since)
-            .bind(until)
-            .bind(cursor)
-            .bind((limit + 1) as i64)
-            .fetch_all(&self.pool)
-            .await?;
-        let mut entries = rows
-            .iter()
-            .map(decode_journal_entry)
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut entries =
+            query_filtered_journal_rows(&self.pool, table, filter, limit + 1, filter.cursor)
+                .await?;
         let next_cursor = if entries.len() > limit {
             entries.truncate(limit);
             entries.last().map(|entry| entry.id)
@@ -676,54 +720,12 @@ impl PgStore {
         archive: bool,
     ) -> Result<Vec<JournalEntry>, StoreError> {
         let table = if archive {
-            "journal_archive"
+            JournalTable::Archive
         } else {
-            "journal"
+            JournalTable::Hot
         };
-        let order = if filter.sort_asc { "ASC" } else { "DESC" };
         let limit = filter.limit.clamp(1, 10_000);
-        let since = filter.since.map(now_i64).transpose()?;
-        let until = filter.until.map(now_i64).transpose()?;
-        let sql = format!(
-            "SELECT id, source, source_id, level, message, context, actor,
-                    request_id, actor_ip, user_agent, auth_method, client_type,
-                    client_version, status, duration_ms, error_code, prev_hash,
-                    entry_hash, hash_version, created_at
-             FROM {table}
-             WHERE (cardinality($1::text[]) = 0 OR source = ANY($1))
-               AND (cardinality($2::text[]) = 0 OR level = ANY($2))
-               AND ($3::text IS NULL OR (
-                    ($4::bool AND to_tsvector('simple'::regconfig,
-                        message || ' ' || coalesce(context::text, ''))
-                        @@ plainto_tsquery('simple'::regconfig, $3))
-                    OR (NOT $4 AND (message ILIKE '%' || $3 || '%'
-                        OR context::text ILIKE '%' || $3 || '%'))
-               ))
-               AND ($5::text IS NULL OR actor = $5)
-               AND ($6::text IS NULL OR actor_ip = $6)
-               AND ($7::text IS NULL OR source_id = $7)
-               AND ($8::text IS NULL OR request_id = $8)
-               AND ($9::jsonb IS NULL OR context @> $9)
-               AND ($10::bigint IS NULL OR created_at >= $10)
-               AND ($11::bigint IS NULL OR created_at <= $11)
-             ORDER BY id {order} LIMIT $12"
-        );
-        let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
-            .bind(&filter.sources)
-            .bind(&filter.levels)
-            .bind(&filter.query)
-            .bind(filter.full_text)
-            .bind(&filter.actor)
-            .bind(&filter.actor_ip)
-            .bind(&filter.source_id)
-            .bind(&filter.request_id)
-            .bind(&filter.context)
-            .bind(since)
-            .bind(until)
-            .bind(limit as i64)
-            .fetch_all(&self.pool)
-            .await?;
-        rows.iter().map(decode_journal_entry).collect()
+        query_filtered_journal_rows(&self.pool, table, filter, limit, None).await
     }
     pub async fn journal_archive_counts(
         &self,

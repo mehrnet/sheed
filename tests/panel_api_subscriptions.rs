@@ -121,20 +121,7 @@ async fn amneziawg_package_profiles_and_download_are_served(pool: sqlx::PgPool) 
     assert!(routes[0]["inbound_id"].is_null(), "{access}");
     assert_eq!(routes[0]["outbound_id"], outbound_id);
 
-    let url = granted["subscription_url"].as_str().unwrap();
-    let base = subscription_path(url);
-
-    let response = app
-        .clone()
-        .oneshot(
-            request("GET", &format!("{base}?format=json"))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let view: serde_json::Value = serde_json::from_str(&body_text(response).await).unwrap();
+    let view = subscription_json_view(&app, granted["subscription_url"].as_str().unwrap()).await;
     let profiles = view["profiles"].as_array().unwrap();
     assert_eq!(profiles.len(), 1, "{view}");
     let options = profiles[0]["endpoints"][0]["options"].as_array().unwrap();
@@ -542,27 +529,9 @@ async fn direct_outbound_profiles_use_each_nodes_location(pool: sqlx::PgPool) {
         1,
     )
     .await;
-    let (status, _) = action(
-        &app,
-        &token,
-        "subscriptions.set_route",
-        json!({ "subscription_id": 1, "outbound_id": outbound_id }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
+    set_default_route(&app, &token, 1, &outbound_id).await;
 
-    let url = granted["subscription_url"].as_str().unwrap();
-    let base = subscription_path(url);
-    let response = app
-        .oneshot(
-            request("GET", &format!("{base}?format=json"))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let view: serde_json::Value = serde_json::from_str(&body_text(response).await).unwrap();
+    let view = subscription_json_view(&app, granted["subscription_url"].as_str().unwrap()).await;
     let profiles = view["profiles"].as_array().unwrap();
     assert_eq!(profiles.len(), 2, "{view}");
     let germany = profiles
@@ -607,40 +576,7 @@ async fn reapplying_template_stacks_quotas_without_changing_access(pool: sqlx::P
     .await;
     assert_eq!(status, StatusCode::OK);
 
-    let inbound = import_inbound(
-        &app,
-        &token,
-        json!({
-            "name": "eco-wg",
-            "protocol": "wireguard",
-            "settings": {
-                "interface": {
-                    "private_key": "server-private",
-                    "address": "10.66.0.1/24",
-                    "listen_port": 51820
-                }
-            },
-            "node_ids": [NODE_ID],
-            "users": [],
-            "enabled": true
-        }),
-    )
-    .await;
-    let inbound_id = inbound["inbound_id"].as_str().unwrap().to_owned();
-
-    let outbound = import_outbound(
-        &app,
-        &token,
-        json!({
-            "name": "lab-direct",
-            "protocol": "direct",
-            "settings": { "display_name": "Direct" },
-            "node_ids": [NODE_ID],
-            "enabled": true
-        }),
-    )
-    .await;
-    let outbound_id = outbound["outbound_id"].as_str().unwrap().to_owned();
+    let (inbound_id, outbound_id) = shared_wireguard_pair(&app, &token, "eco-wg").await;
 
     let template = import_template_ok(
         &app,
@@ -736,40 +672,7 @@ async fn multi_channel_user_exposes_each_subscription_independently(pool: sqlx::
     .await;
     assert_eq!(status, StatusCode::OK);
 
-    let inbound = import_inbound(
-        &app,
-        &token,
-        json!({
-            "name": "shared-wg",
-            "protocol": "wireguard",
-            "settings": {
-                "interface": {
-                    "private_key": "server-private",
-                    "address": "10.66.0.1/24",
-                    "listen_port": 51820
-                }
-            },
-            "node_ids": [NODE_ID],
-            "users": [],
-            "enabled": true
-        }),
-    )
-    .await;
-    let inbound_id = inbound["inbound_id"].as_str().unwrap().to_owned();
-
-    let outbound = import_outbound(
-        &app,
-        &token,
-        json!({
-            "name": "lab-direct",
-            "protocol": "direct",
-            "settings": { "display_name": "Direct" },
-            "node_ids": [NODE_ID],
-            "enabled": true
-        }),
-    )
-    .await;
-    let outbound_id = outbound["outbound_id"].as_str().unwrap().to_owned();
+    let (inbound_id, outbound_id) = shared_wireguard_pair(&app, &token, "shared-wg").await;
 
     let eco_template = import_template_ok(
         &app,

@@ -1,4 +1,4 @@
-import { For, Show, createSignal, onCleanup, onMount } from "solid-js";
+import { For, Show } from "solid-js";
 import { Portal } from "solid-js/web";
 import {
   LOCALES,
@@ -12,6 +12,7 @@ import {
 } from "../i18n";
 import type { Manifest, Principal } from "../types";
 import { Icon } from "./Icon";
+import { createMenu } from "../menu";
 import { AccountSettings } from "./AccountSettings";
 
 function themeIcon(value: string): string {
@@ -26,13 +27,7 @@ export function AccountMenu(props: {
   manifest: Manifest;
   onLogout: () => void;
 }) {
-  const [open, setOpen] = createSignal(false);
-  const [settingsOpen, setSettingsOpen] = createSignal(false);
-  let root: HTMLDivElement | undefined;
-  let trigger: HTMLButtonElement | undefined;
-  let dropdown: HTMLDivElement | undefined;
-
-  function menuItems(): HTMLElement[] {
+  const menu = createMenu((dropdown) => {
     if (!dropdown) return [];
     const roleItems = [
       ...dropdown.querySelectorAll<HTMLElement>(
@@ -40,73 +35,16 @@ export function AccountMenu(props: {
       ),
     ].filter((element) => element.getClientRects().length > 0);
     if (roleItems.length > 0) return roleItems;
-    return [
-      ...dropdown.querySelectorAll<HTMLElement>("button:not([disabled])"),
-    ].filter((element) => element.getClientRects().length > 0);
-  }
-
-  function openMenu(last = false) {
-    setOpen(true);
-    window.requestAnimationFrame(() => {
-      const list = menuItems();
-      (last ? list[list.length - 1] : list[0])?.focus();
-    });
-  }
-
-  function closeMenu(restore = true) {
-    setOpen(false);
-    if (restore) trigger?.focus();
-  }
-
-  function onMenuKeyDown(event: KeyboardEvent) {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      closeMenu();
-      return;
-    }
-    if (event.key === "Tab") {
-      setOpen(false);
-      return;
-    }
-    const list = menuItems();
-    if (list.length === 0) return;
-    const active = document.activeElement as HTMLElement | null;
-    const index = active ? list.indexOf(active) : -1;
-    if (event.key === "ArrowDown") {
-      event.preventDefault();
-      list[(index + 1 + list.length) % list.length].focus();
-    } else if (event.key === "ArrowUp") {
-      event.preventDefault();
-      list[(index - 1 + list.length) % list.length].focus();
-    } else if (event.key === "Home") {
-      event.preventDefault();
-      list[0].focus();
-    } else if (event.key === "End") {
-      event.preventDefault();
-      list[list.length - 1].focus();
-    }
-  }
-
-  const onDocumentClick = (event: MouseEvent) => {
-    if (open() && root && !root.contains(event.target as Node)) setOpen(false);
-  };
-  const onKeyDown = (event: KeyboardEvent) => {
-    if (event.key === "Escape") setOpen(false);
-  };
-
-  onMount(() => {
-    document.addEventListener("click", onDocumentClick);
-    document.addEventListener("keydown", onKeyDown);
+    return [...dropdown.querySelectorAll<HTMLElement>("button:not([disabled])")].filter(
+      (element) => element.getClientRects().length > 0,
+    );
   });
-  onCleanup(() => {
-    document.removeEventListener("click", onDocumentClick);
-    document.removeEventListener("keydown", onKeyDown);
-  });
+  const { open, setOpen, openMenu, closeMenu, onMenuKeyDown } = menu;
 
   return (
-    <div class="account-menu" ref={root}>
+    <div class="account-menu" ref={menu.bindRoot}>
       <button
-        ref={trigger}
+        ref={menu.bindTrigger}
         class="account-trigger"
         onClick={() => (open() ? closeMenu(false) : openMenu())}
         onKeyDown={(event) => {
@@ -127,7 +65,7 @@ export function AccountMenu(props: {
       </button>
 
       <Show when={open()}>
-        <div class="account-dropdown" role="menu" ref={dropdown} onKeyDown={onMenuKeyDown}>
+        <div class="account-dropdown" role="menu" ref={menu.bindDropdown} onKeyDown={onMenuKeyDown}>
           <div class="account-head">
             <span class="avatar large">{props.principal.username.slice(0, 1).toUpperCase()}</span>
             <div class="account-head-copy">

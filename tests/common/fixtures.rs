@@ -2,13 +2,17 @@
 
 //! Shared fixtures for API integration tests.
 
-use axum::http::StatusCode;
+use axum::body::Body;
+use axum::http::{StatusCode, header};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use serde_json::{Value, json};
 use sheed::panel::api::router;
+use tower::ServiceExt;
 
 use super::{
-    CLIENT_KEY, NODE_ID, SERVER_KEY, action, create_empty_subscription, import_template_ok,
-    provision_node, seed_owner, state,
+    CLIENT_KEY, NODE_ID, SERVER_KEY, action, body_text, create_empty_subscription,
+    import_template_ok, provision_node, request, seed_owner, state,
 };
 
 /// Build the API router and seed an owner token for one test database.
@@ -127,4 +131,140 @@ pub async fn import_inbound_id(app: &axum::Router, token: &str, input: Value) ->
 pub async fn import_outbound_id(app: &axum::Router, token: &str, input: Value) -> String {
     let outbound = super::import_outbound(app, token, input).await;
     outbound["outbound_id"].as_str().unwrap().to_owned()
+}
+
+/// Access-only provisioning template for one inbound, with zero quota.
+pub fn free_access_template(name: &str, inbound_id: &str) -> Value {
+    json!({
+        "name": name,
+        "description": "",
+        "quota_gb": 0,
+        "duration_h": 0,
+        "device_limit": 0,
+        "burnable": false,
+        "inbound_ids": [inbound_id],
+        "outbound_ids": [],
+        "enabled": true
+    })
+}
+
+/// Read an inbound detail after asserting the action succeeds.
+pub async fn inbound_detail(app: &axum::Router, token: &str, inbound_id: &str) -> Value {
+    let (status, detail) = action(
+        app,
+        token,
+        "inbounds.get",
+        json!({ "inbound_id": inbound_id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    detail
+}
+
+/// Fetch the JSON subscription view for a granted subscription URL.
+pub async fn subscription_json_view(app: &axum::Router, url: &str) -> Value {
+    let base = subscription_path(url);
+    let response = app
+        .clone()
+        .oneshot(
+            request("GET", &format!("{base}?format=json"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    serde_json::from_str(&body_text(response).await).unwrap()
+}
+
+/// Fetch and decode the base64 link payload for a subscription URL.
+pub async fn decode_base64_subscription(app: &axum::Router, url: &str) -> String {
+    let path = subscription_format_path(url, "base64");
+    let response = app
+        .clone()
+        .oneshot(request("GET", &path).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let payload = body_text(response).await;
+    let decoded = BASE64.decode(payload.trim()).expect("base64 subscription");
+    String::from_utf8(decoded).expect("utf-8 subscription")
+}
+
+/// Fetch a downloadable client profile and check its download headers.
+pub async fn fetch_profile_body(
+    app: &axum::Router,
+    url: &str,
+    format: &str,
+    content_type: &str,
+    extension: &str,
+) -> String {
+    let path = subscription_format_path(url, format);
+    let response = app
+        .clone()
+        .oneshot(request("GET", &path).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers().get(header::CONTENT_TYPE).unwrap(),
+        content_type
+    );
+    let disposition = response
+        .headers()
+        .get(header::CONTENT_DISPOSITION)
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(
+        disposition.starts_with("attachment; filename=\"user-1-"),
+        "{disposition}"
+    );
+    assert!(disposition.contains(format), "{disposition}");
+    assert!(
+        disposition.ends_with(&format!("{extension}\"")),
+        "{disposition}"
+    );
+    body_text(response).await
+}
+
+/// Import the shared wireguard inbound and direct outbound pair used by
+/// quota/route tests.
+pub async fn shared_wireguard_pair(
+    app: &axum::Router,
+    token: &str,
+    inbound_name: &str,
+) -> (String, String) {
+    let inbound_id = import_inbound_id(
+        app,
+        token,
+        json!({
+            "name": inbound_name,
+            "protocol": "wireguard",
+            "settings": {
+                "interface": {
+                    "private_key": "server-private",
+                    "address": "10.66.0.1/24",
+                    "listen_port": 51820
+                }
+            },
+            "node_ids": [NODE_ID],
+            "users": [],
+            "enabled": true
+        }),
+    )
+    .await;
+    let outbound_id = import_outbound_id(
+        app,
+        token,
+        json!({
+            "name": "lab-direct",
+            "protocol": "direct",
+            "settings": { "display_name": "Direct" },
+            "node_ids": [NODE_ID],
+            "enabled": true
+        }),
+    )
+    .await;
+    (inbound_id, outbound_id)
 }

@@ -45,14 +45,7 @@ async fn shadowsocks_inbounds_are_validated_and_serve_links(pool: sqlx::PgPool) 
     )
     .await;
     let inbound_id = inbound["inbound_id"].as_str().unwrap().to_owned();
-    let (status, detail) = action(
-        &app,
-        &token,
-        "inbounds.get",
-        json!({ "inbound_id": inbound_id }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{detail}");
+    let detail = inbound_detail(&app, &token, &inbound_id).await;
     let server_psk = detail["settings"]["server_psk"]
         .as_str()
         .unwrap()
@@ -89,29 +82,11 @@ async fn shadowsocks_inbounds_are_validated_and_serve_links(pool: sqlx::PgPool) 
     let (_, granted) = import_and_apply_template(
         &app,
         &token,
-        json!({
-            "name": "SS access",
-            "description": "",
-            "quota_gb": 0,
-            "duration_h": 0,
-            "device_limit": 0,
-            "burnable": false,
-            "inbound_ids": [inbound_id],
-            "outbound_ids": [],
-            "enabled": true
-        }),
+        free_access_template("SS access", &inbound_id),
         1,
     )
     .await;
-
-    let (status, detail) = action(
-        &app,
-        &token,
-        "inbounds.get",
-        json!({ "inbound_id": inbound_id }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{detail}");
+    let detail = inbound_detail(&app, &token, &inbound_id).await;
     let users = detail["users"].as_array().unwrap();
     assert_eq!(users.len(), 1, "{detail}");
     assert_eq!(users[0]["subscription_id"], 1);
@@ -125,25 +100,8 @@ async fn shadowsocks_inbounds_are_validated_and_serve_links(pool: sqlx::PgPool) 
         16
     );
 
-    let url = granted["subscription_url"].as_str().unwrap();
-    let links_path = format!(
-        "/{}?format=base64",
-        url.splitn(4, '/')
-            .nth(3)
-            .unwrap_or_default()
-            .trim_start_matches('/')
-    );
-    let response = app
-        .clone()
-        .oneshot(request("GET", &links_path).body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let payload = body_text(response).await;
-    let decoded = base64::engine::general_purpose::STANDARD
-        .decode(payload.trim())
-        .expect("base64 subscription");
-    let decoded = String::from_utf8(decoded).expect("utf-8 subscription");
+    let decoded =
+        decode_base64_subscription(&app, granted["subscription_url"].as_str().unwrap()).await;
     assert!(
         decoded.starts_with("ss://2022-blake3-aes-128-gcm:"),
         "{decoded}"
@@ -231,29 +189,11 @@ async fn hysteria2_inbounds_are_validated_and_serve_links(pool: sqlx::PgPool) {
     let (_, granted) = import_and_apply_template(
         &app,
         &token,
-        json!({
-            "name": "HY2 access",
-            "description": "",
-            "quota_gb": 0,
-            "duration_h": 0,
-            "device_limit": 0,
-            "burnable": false,
-            "inbound_ids": [inbound_id],
-            "outbound_ids": [],
-            "enabled": true
-        }),
+        free_access_template("HY2 access", &inbound_id),
         1,
     )
     .await;
-
-    let (status, detail) = action(
-        &app,
-        &token,
-        "inbounds.get",
-        json!({ "inbound_id": inbound_id }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{detail}");
+    let detail = inbound_detail(&app, &token, &inbound_id).await;
     let users = detail["users"].as_array().unwrap();
     assert_eq!(users.len(), 1, "{detail}");
     assert_eq!(users[0]["subscription_id"], 1);
@@ -267,24 +207,7 @@ async fn hysteria2_inbounds_are_validated_and_serve_links(pool: sqlx::PgPool) {
     );
 
     let url = granted["subscription_url"].as_str().unwrap();
-    let links_path = format!(
-        "/{}?format=base64",
-        url.splitn(4, '/')
-            .nth(3)
-            .unwrap_or_default()
-            .trim_start_matches('/')
-    );
-    let response = app
-        .clone()
-        .oneshot(request("GET", &links_path).body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let payload = body_text(response).await;
-    let decoded = base64::engine::general_purpose::STANDARD
-        .decode(payload.trim())
-        .expect("base64 subscription");
-    let decoded = String::from_utf8(decoded).expect("utf-8 subscription");
+    let decoded = decode_base64_subscription(&app, url).await;
     assert!(decoded.starts_with("hysteria2://"), "{decoded}");
     assert!(decoded.contains("@hy.test:443/"), "{decoded}");
     assert!(decoded.contains("sni=hy.test"), "{decoded}");
@@ -401,14 +324,7 @@ async fn openvpn_inbounds_get_panel_certificates_and_a_client_profile(pool: sqlx
     .await;
     let inbound_id = inbound["inbound_id"].as_str().unwrap().to_owned();
 
-    let (status, detail) = action(
-        &app,
-        &token,
-        "inbounds.get",
-        json!({ "inbound_id": inbound_id }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{detail}");
+    let detail = inbound_detail(&app, &token, &inbound_id).await;
     assert!(
         detail["settings"]["ca_pem"]
             .as_str()
@@ -432,45 +348,18 @@ async fn openvpn_inbounds_get_panel_certificates_and_a_client_profile(pool: sqlx
     let (_, granted) = import_and_apply_template(
         &app,
         &token,
-        json!({
-            "name": "OVPN access",
-            "description": "",
-            "quota_gb": 0,
-            "duration_h": 0,
-            "device_limit": 0,
-            "burnable": false,
-            "inbound_ids": [inbound_id],
-            "outbound_ids": [],
-            "enabled": true
-        }),
+        free_access_template("OVPN access", &inbound_id),
         1,
     )
     .await;
-    let url = granted["subscription_url"].as_str().unwrap();
-    let path = subscription_format_path(url, "openvpn");
-
-    let response = app
-        .oneshot(request("GET", &path).body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(
-        response.headers().get(header::CONTENT_TYPE).unwrap(),
-        "application/x-openvpn-profile"
-    );
-    let disposition = response
-        .headers()
-        .get(header::CONTENT_DISPOSITION)
-        .unwrap()
-        .to_str()
-        .unwrap();
-    assert!(
-        disposition.starts_with("attachment; filename=\"user-1-"),
-        "{disposition}"
-    );
-    assert!(disposition.contains("openvpn"), "{disposition}");
-    assert!(disposition.ends_with(".ovpn\""), "{disposition}");
-    let profile = body_text(response).await;
+    let profile = fetch_profile_body(
+        &app,
+        granted["subscription_url"].as_str().unwrap(),
+        "openvpn",
+        "application/x-openvpn-profile",
+        ".ovpn",
+    )
+    .await;
     assert!(profile.contains("remote vpn.test 1194"), "{profile}");
     assert!(profile.contains("auth-user-pass"), "{profile}");
     assert!(profile.contains("data-ciphers AES-256-GCM"), "{profile}");
@@ -538,14 +427,7 @@ async fn openvpn_cert_mode_profile_embeds_a_client_certificate(pool: sqlx::PgPoo
     .await;
     let inbound_id = inbound["inbound_id"].as_str().unwrap().to_owned();
 
-    let (status, detail) = action(
-        &app,
-        &token,
-        "inbounds.get",
-        json!({ "inbound_id": inbound_id }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{detail}");
+    let detail = inbound_detail(&app, &token, &inbound_id).await;
     assert!(
         detail["users"][0]["credentials"]["client_cert_pem"]
             .as_str()
@@ -556,45 +438,18 @@ async fn openvpn_cert_mode_profile_embeds_a_client_certificate(pool: sqlx::PgPoo
     let (_, granted) = import_and_apply_template(
         &app,
         &token,
-        json!({
-            "name": "OVPN cert access",
-            "description": "",
-            "quota_gb": 0,
-            "duration_h": 0,
-            "device_limit": 0,
-            "burnable": false,
-            "inbound_ids": [inbound_id],
-            "outbound_ids": [],
-            "enabled": true
-        }),
+        free_access_template("OVPN cert access", &inbound_id),
         1,
     )
     .await;
-    let url = granted["subscription_url"].as_str().unwrap();
-    let path = subscription_format_path(url, "openvpn");
-
-    let response = app
-        .oneshot(request("GET", &path).body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(
-        response.headers().get(header::CONTENT_TYPE).unwrap(),
-        "application/x-openvpn-profile"
-    );
-    let disposition = response
-        .headers()
-        .get(header::CONTENT_DISPOSITION)
-        .unwrap()
-        .to_str()
-        .unwrap();
-    assert!(
-        disposition.starts_with("attachment; filename=\"user-1-"),
-        "{disposition}"
-    );
-    assert!(disposition.contains("openvpn"), "{disposition}");
-    assert!(disposition.ends_with(".ovpn\""), "{disposition}");
-    let profile = body_text(response).await;
+    let profile = fetch_profile_body(
+        &app,
+        granted["subscription_url"].as_str().unwrap(),
+        "openvpn",
+        "application/x-openvpn-profile",
+        ".ovpn",
+    )
+    .await;
     assert!(profile.contains("remote vpn.test 1194"), "{profile}");
     assert!(profile.contains("<cert>"), "{profile}");
     assert!(profile.contains("<key>"), "{profile}");
@@ -624,7 +479,7 @@ async fn subscription_page_templates_and_overrides(pool: sqlx::PgPool) {
     )
     .await;
 
-    let template = import_template_ok(
+    let (_, granted) = import_and_apply_template(
         &app,
         &token,
         json!({
@@ -638,26 +493,10 @@ async fn subscription_page_templates_and_overrides(pool: sqlx::PgPool) {
             "outbound_ids": [],
             "enabled": true,
         }),
+        1,
     )
     .await;
-    let template_id = template["template_id"].as_str().unwrap().to_owned();
-
-    let (status, granted) = action(
-        &app,
-        &token,
-        "subscriptions.apply_template",
-        json!({ "subscription_id": 1, "template_id": template_id }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{granted}");
-    let url = granted["subscription_url"].as_str().unwrap().to_owned();
-    let path = format!(
-        "/{}",
-        url.splitn(4, '/')
-            .nth(3)
-            .unwrap_or_default()
-            .trim_start_matches('/')
-    );
+    let path = subscription_path(granted["subscription_url"].as_str().unwrap());
 
     let (status, invalid) = action(
         &app,

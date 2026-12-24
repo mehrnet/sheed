@@ -1,6 +1,7 @@
-import { createSignal, onCleanup, onMount, Show, type JSX } from "solid-js";
+import { Show, type JSX } from "solid-js";
 import { Icon } from "./Icon";
 import { t } from "../i18n";
+import { createMenu } from "../menu";
 
 export function Menu(props: {
   title?: string;
@@ -9,82 +10,20 @@ export function Menu(props: {
   active?: boolean;
   children: JSX.Element;
 }) {
-  const [open, setOpen] = createSignal(false);
-  let root: HTMLDivElement | undefined;
-  let trigger: HTMLButtonElement | undefined;
-  let dropdown: HTMLDivElement | undefined;
-
-  function items(): HTMLElement[] {
+  const menu = createMenu((dropdown) => {
     if (!dropdown) return [];
     return [
       ...dropdown.querySelectorAll<HTMLElement>(
         'button:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])',
       ),
     ].filter((element) => element.getClientRects().length > 0);
-  }
-
-  function openMenu(last = false) {
-    setOpen(true);
-    window.requestAnimationFrame(() => {
-      const list = items();
-      (last ? list[list.length - 1] : list[0])?.focus();
-    });
-  }
-
-  function closeMenu(restore = true) {
-    setOpen(false);
-    if (restore) trigger?.focus();
-  }
-
-  function onMenuKeyDown(event: KeyboardEvent) {
-    const list = items();
-    if (event.key === "Escape") {
-      event.preventDefault();
-      closeMenu();
-      return;
-    }
-    if (event.key === "Tab") {
-      setOpen(false);
-      return;
-    }
-    if (list.length === 0) return;
-    const active = document.activeElement as HTMLElement | null;
-    const index = active ? list.indexOf(active) : -1;
-    if (event.key === "ArrowDown") {
-      event.preventDefault();
-      list[(index + 1 + list.length) % list.length].focus();
-    } else if (event.key === "ArrowUp") {
-      event.preventDefault();
-      list[(index - 1 + list.length) % list.length].focus();
-    } else if (event.key === "Home") {
-      event.preventDefault();
-      list[0].focus();
-    } else if (event.key === "End") {
-      event.preventDefault();
-      list[list.length - 1].focus();
-    }
-  }
-
-  const onDocumentClick = (event: MouseEvent) => {
-    if (open() && root && !root.contains(event.target as Node)) setOpen(false);
-  };
-  const onKeyDown = (event: KeyboardEvent) => {
-    if (event.key === "Escape") setOpen(false);
-  };
-
-  onMount(() => {
-    document.addEventListener("click", onDocumentClick);
-    document.addEventListener("keydown", onKeyDown);
   });
-  onCleanup(() => {
-    document.removeEventListener("click", onDocumentClick);
-    document.removeEventListener("keydown", onKeyDown);
-  });
+  const { open, setOpen, openMenu, closeMenu, onMenuKeyDown } = menu;
 
   return (
-    <div class="menu-root" ref={root}>
+    <div class="menu-root" ref={menu.bindRoot}>
       <button
-        ref={trigger}
+        ref={menu.bindTrigger}
         class={`icon-button menu-trigger ${props.label ? "with-label" : ""} ${props.active ? "active" : ""}`}
         onClick={() => (open() ? closeMenu(false) : openMenu())}
         onKeyDown={(event) => {
@@ -110,7 +49,7 @@ export function Menu(props: {
       <Show when={open()}>
         <div
           class="menu-dropdown"
-          ref={dropdown}
+          ref={menu.bindDropdown}
           role="menu"
           onKeyDown={onMenuKeyDown}
           onClick={(event) => {
