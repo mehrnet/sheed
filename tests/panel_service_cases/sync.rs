@@ -260,13 +260,25 @@ async fn replica_projection_syncs_snapshot_and_deltas(pool: sqlx::PgPool) {
         )
         .await
         .unwrap();
-    let manifest = out
-        .iter()
-        .find_map(|(_, message)| match message {
-            Message::ReplicaManifest(manifest) => Some(manifest.clone()),
-            _ => None,
-        })
-        .expect("replica manifest");
+    assert!(
+        !out.iter()
+            .any(|(_, message)| matches!(message, Message::ReplicaManifest(_))),
+        "snapshot encoding must not block the actor"
+    );
+    let (manifest, out) = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let out = service.tick(T0 + 2).await.unwrap();
+            if let Some(manifest) = out.iter().find_map(|(_, message)| match message {
+                Message::ReplicaManifest(manifest) => Some(manifest.clone()),
+                _ => None,
+            }) {
+                break (manifest, out);
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("replica manifest");
     let mut payload = Vec::new();
     for (_, message) in &out {
         if let Message::ReplicaChunk(chunk) = message {
@@ -785,4 +797,161 @@ async fn node_policy_only_sends_users_for_subscriptions_assigned_to_that_node(po
     assert_eq!(users[0].subscription_id, SUB);
     assert!(users[0].credentials.contains("peer-a"));
     assert!(!users[0].credentials.contains("peer-b"));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn replica_snapshot_encoding_keeps_heartbeats_and_policy_responsive(pool: sqlx::PgPool) {
+    let mut config = config();
+    config.public_url = "https://panel.example".into();
+    let mut service = MasterService::with_store(PgStore::from_pool(pool.clone()), key(), config);
+    service
+        .store()
+        .upsert_node(node_a(), "token-a", [5u8; 32], T0)
+        .await
+        .unwrap();
+    service.insert_empty_subscription(SUB, T0).await.unwrap();
+    service.activate(SUB, quota(10, 720, 0), T0).await.unwrap();
+    sqlx::query(
+        "INSERT INTO subscription_templates
+            (template_id, name, description, content, enabled, created_at, updated_at)
+         VALUES ('big', 'Big', '', $1, TRUE, 1, 1)",
+    )
+    .bind("x".repeat(256 * 1024))
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO subscriptions
+            (id, user_id, control_version, state, next_event_at, updated_at,
+             name, subscription_token, access_group_id, fwmark)
+         SELECT 1000 + g, 1000 + g, 1, '\\x03'::bytea, NULL, 1,
+                'bulk-' || g, 'bulk-token-' || g, NULL,
+                nextval('subscription_fwmark_seq')
+         FROM generate_series(1, 2000) g",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let conn = service.connect();
+    let out = service
+        .handle(
+            conn,
+            Message::Hello(Hello {
+                protocol_version: PROTOCOL_VERSION,
+                node_id: node_a(),
+                epoch: EPOCH_A,
+                software_version: "test+replica1".into(),
+                auth_token: "test-token".into(),
+            }),
+            T0,
+        )
+        .await
+        .unwrap();
+    assert!(
+        out.iter()
+            .any(|(_, message)| matches!(message, Message::ReplicaReady))
+    );
+
+    let out = service
+        .handle(
+            conn,
+            Message::ReplicaHello(sheed::replica::ReplicaHello {
+                have_generation: 0,
+                resume_generation: 0,
+                resume_offset: 0,
+            }),
+            T0 + 1,
+        )
+        .await
+        .unwrap();
+    assert!(
+        out.is_empty(),
+        "ReplicaHello must queue the encoding job and return immediately"
+    );
+
+    // The actor remains responsive while the snapshot builds/encodes.
+    let heartbeat = service
+        .handle(
+            conn,
+            Message::Heartbeat(Heartbeat {
+                epoch: EPOCH_A,
+                nonce: 9,
+            }),
+            T0 + 2,
+        )
+        .await
+        .unwrap();
+    assert!(
+        heartbeat
+            .iter()
+            .any(|(_, message)| matches!(message, Message::HeartbeatAck(ack) if ack.nonce == 9)),
+        "{heartbeat:?}"
+    );
+    let policy = service.assign(node_a(), SUB, T0 + 3).await.unwrap();
+    assert!(
+        policy
+            .iter()
+            .any(|(_, message)| matches!(message, Message::Policy(_))),
+        "policy dispatch was blocked by snapshot encoding"
+    );
+
+    let mut transcript = heartbeat;
+    transcript.extend(policy);
+    let manifest = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(manifest) = transcript.iter().find_map(|(_, message)| match message {
+                Message::ReplicaManifest(manifest) => Some(manifest.clone()),
+                _ => None,
+            }) {
+                break manifest;
+            }
+            transcript.extend(service.tick(T0 + 4).await.unwrap());
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("replica manifest never arrived");
+    assert!(manifest.total_bytes > 0);
+    let mut payload: Vec<u8> = transcript
+        .iter()
+        .filter_map(|(_, message)| match message {
+            Message::ReplicaChunk(chunk) => Some(chunk.data.clone()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    while (payload.len() as u64) < manifest.total_bytes {
+        let out = service
+            .handle(
+                conn,
+                Message::ReplicaAck(sheed::replica::ReplicaAck {
+                    generation: manifest.generation,
+                    next_offset: payload.len() as u64,
+                }),
+                T0 + 5,
+            )
+            .await
+            .unwrap();
+        let mut progressed = false;
+        for (_, message) in out {
+            if let Message::ReplicaChunk(chunk) = message {
+                payload.extend_from_slice(&chunk.data);
+                progressed = true;
+            }
+        }
+        assert!(progressed, "replica snapshot stalled");
+    }
+    let mut subscriptions = 0usize;
+    sheed::replica::decode_snapshot(payload.as_slice(), |record| {
+        if matches!(record, sheed::replica::SnapshotRecord::Subscription(_)) {
+            subscriptions += 1;
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert!(
+        subscriptions >= 2000,
+        "decoded {subscriptions} subscriptions"
+    );
 }

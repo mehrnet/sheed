@@ -4,39 +4,10 @@ use super::*;
 
 impl PgStore {
     pub async fn list_outbounds(&self) -> Result<Vec<OutboundRecord>, StoreError> {
-        let rows = sqlx::query(
-            "SELECT id, name, protocol, settings, enabled, generation, created_at, updated_at
-             FROM outbounds ORDER BY created_at, id",
-        )
-        .fetch_all(&self.pool)
-        .await?;
-        let node_rows = sqlx::query(
-            "SELECT outbound_id, node_id FROM outbound_nodes ORDER BY outbound_id, node_id",
-        )
-        .fetch_all(&self.pool)
-        .await?;
-        let mut nodes: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for row in node_rows {
-            let outbound_id: String = row.try_get("outbound_id")?;
-            let node_id: String = row.try_get("node_id")?;
-            nodes.entry(outbound_id).or_default().push(node_id);
-        }
-        rows.iter()
-            .map(|row| {
-                let id: String = row.try_get("id")?;
-                Ok(OutboundRecord {
-                    nodes: nodes.remove(&id).unwrap_or_default(),
-                    id,
-                    name: row.try_get("name")?,
-                    protocol: row.try_get("protocol")?,
-                    settings: row.try_get("settings")?,
-                    enabled: row.try_get("enabled")?,
-                    generation: u64_from_i64(row.try_get("generation")?)?,
-                    created_at: u64_from_i64(row.try_get("created_at")?)?,
-                    updated_at: u64_from_i64(row.try_get("updated_at")?)?,
-                })
-            })
-            .collect()
+        let mut snapshot = self.read_snapshot().await?;
+        let outbounds = snapshot.list_outbounds().await?;
+        snapshot.finish().await?;
+        Ok(outbounds)
     }
     pub async fn outbounds_for_node(&self, node_id: Id) -> Result<Vec<OutboundRecord>, StoreError> {
         let target = node_id.to_string();
@@ -194,4 +165,42 @@ impl PgStore {
         tx.commit().await?;
         Ok(())
     }
+}
+
+pub(super) async fn list_outbounds_tx(
+    tx: &mut Transaction<'_, Postgres>,
+) -> Result<Vec<OutboundRecord>, StoreError> {
+    let rows = sqlx::query(
+        "SELECT id, name, protocol, settings, enabled, generation, created_at, updated_at
+             FROM outbounds ORDER BY created_at, id",
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    let node_rows = sqlx::query(
+        "SELECT outbound_id, node_id FROM outbound_nodes ORDER BY outbound_id, node_id",
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    let mut nodes: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for row in node_rows {
+        let outbound_id: String = row.try_get("outbound_id")?;
+        let node_id: String = row.try_get("node_id")?;
+        nodes.entry(outbound_id).or_default().push(node_id);
+    }
+    rows.iter()
+        .map(|row| {
+            let id: String = row.try_get("id")?;
+            Ok(OutboundRecord {
+                nodes: nodes.remove(&id).unwrap_or_default(),
+                id,
+                name: row.try_get("name")?,
+                protocol: row.try_get("protocol")?,
+                settings: row.try_get("settings")?,
+                enabled: row.try_get("enabled")?,
+                generation: u64_from_i64(row.try_get("generation")?)?,
+                created_at: u64_from_i64(row.try_get("created_at")?)?,
+                updated_at: u64_from_i64(row.try_get("updated_at")?)?,
+            })
+        })
+        .collect()
 }

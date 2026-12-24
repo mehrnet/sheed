@@ -10,19 +10,9 @@ impl PgStore {
         &self,
         subscription_id: u64,
     ) -> Result<BTreeMap<u64, u64>, StoreError> {
-        let rows = sqlx::query(
-            "SELECT quota_id, bytes FROM subscription_quota_overage
-             WHERE subscription_id = $1",
-        )
-        .bind(id_i64(subscription_id)?)
-        .fetch_all(&self.pool)
-        .await?;
-        let mut overage = BTreeMap::new();
-        for row in rows {
-            let quota_id = u64_from_i64(row.try_get("quota_id")?)?;
-            let bytes = u64_from_i64(row.try_get("bytes")?)?;
-            overage.insert(quota_id, bytes);
-        }
+        let mut snapshot = self.read_snapshot().await?;
+        let overage = snapshot.quota_overage(subscription_id).await?;
+        snapshot.finish().await?;
         Ok(overage)
     }
 }
@@ -66,4 +56,24 @@ pub(crate) async fn record(
     .execute(&mut **tx)
     .await?;
     Ok(())
+}
+
+pub(super) async fn quota_overage_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    subscription_id: u64,
+) -> Result<BTreeMap<u64, u64>, StoreError> {
+    let rows = sqlx::query(
+        "SELECT quota_id, bytes FROM subscription_quota_overage
+         WHERE subscription_id = $1",
+    )
+    .bind(id_i64(subscription_id)?)
+    .fetch_all(&mut **tx)
+    .await?;
+    let mut overage = BTreeMap::new();
+    for row in rows {
+        let quota_id = u64_from_i64(row.try_get("quota_id")?)?;
+        let bytes = u64_from_i64(row.try_get("bytes")?)?;
+        overage.insert(quota_id, bytes);
+    }
+    Ok(overage)
 }

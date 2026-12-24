@@ -21,8 +21,6 @@ use std::collections::BTreeMap;
 
 use axum::http::{HeaderName, HeaderValue};
 
-use crate::panel::api::ApiState;
-
 const SETTINGS_KEY: &str = "response_headers";
 const MAX_TITLE_CHARS: usize = 256;
 const MAX_UPDATE_INTERVAL_HOURS: u64 = 168;
@@ -82,32 +80,31 @@ impl Config {
     }
 }
 
-/// Build the configured headers and optional body comments for one response.
-pub async fn build(
-    state: &ApiState,
-    subscription_id: u64,
+/// Build headers from subscription state already loaded in a read snapshot.
+pub fn build_from_snapshot(
+    persisted: Option<&PersistedSubscription>,
+    overage: &BTreeMap<u64, u64>,
     settings: &Value,
     now: u64,
     subscription_url: &str,
-) -> Result<SubscriptionHeaders, String> {
+) -> SubscriptionHeaders {
     let config = Config::from_settings(settings);
     if config.is_empty() {
-        return Ok(SubscriptionHeaders::default());
+        return SubscriptionHeaders::default();
     }
+    build_with_config(config, persisted, overage, now, subscription_url)
+}
+
+fn build_with_config(
+    config: Config,
+    persisted: Option<&PersistedSubscription>,
+    overage: &BTreeMap<u64, u64>,
+    now: u64,
+    subscription_url: &str,
+) -> SubscriptionHeaders {
     let mut values: Vec<(&'static str, String)> = Vec::new();
     if config.subscription_userinfo {
-        let persisted = state
-            .store
-            .load_subscription(subscription_id)
-            .await
-            .map_err(|error| format!("reading subscription usage: {error}"))?;
-        let overage = state
-            .store
-            .quota_overage(subscription_id)
-            .await
-            .map_err(|error| format!("reading quota overage: {error}"))?;
-        let value = userinfo(persisted.as_ref(), &overage, now);
-        values.push(("subscription-userinfo", value));
+        values.push(("subscription-userinfo", userinfo(persisted, overage, now)));
     }
     if let Some(title) = config.profile_title {
         values.push(("profile-title", profile_title_value(&title)));
@@ -130,7 +127,7 @@ pub async fn build(
     for (name, value) in values {
         push(&mut headers, name, &value);
     }
-    Ok(SubscriptionHeaders { headers, comments })
+    SubscriptionHeaders { headers, comments }
 }
 
 /// Validate the optional `response_headers` settings object.

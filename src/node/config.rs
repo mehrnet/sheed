@@ -84,9 +84,17 @@ impl Default for PanelSection {
 pub struct ReplicaSection {
     /// Serve the compact subscription-page projection from this node.
     pub enabled: bool,
-    /// HTTP listen address. Keep loopback unless a TLS proxy fronts it. Do not
+    /// HTTP/TLS listen address. Keep plain HTTP loopback unless a TLS proxy
+    /// fronts it or `tls_cert`/`tls_key` configure native TLS here. Do not
     /// reuse a port owned by an inbound (for example the Shadowsocks WS port).
     pub listen: String,
+    /// PEM server certificate for native TLS on the replica listener.
+    pub tls_cert: String,
+    /// PEM server private key for native TLS on the replica listener.
+    pub tls_key: String,
+    /// Optional PEM CA; when set, replica clients must present a certificate
+    /// signed by this CA (mTLS).
+    pub tls_client_ca: String,
 }
 
 impl Default for ReplicaSection {
@@ -94,7 +102,34 @@ impl Default for ReplicaSection {
         Self {
             enabled: false,
             listen: "127.0.0.1:8090".to_owned(),
+            tls_cert: String::new(),
+            tls_key: String::new(),
+            tls_client_ca: String::new(),
         }
+    }
+}
+
+impl ReplicaSection {
+    pub fn validate(&self) -> Result<()> {
+        let cert = !self.tls_cert.trim().is_empty();
+        let key = !self.tls_key.trim().is_empty();
+        let client_ca = !self.tls_client_ca.trim().is_empty();
+        if cert != key {
+            bail!(
+                "subscription_replica.tls_cert and subscription_replica.tls_key must be set together"
+            );
+        }
+        if client_ca && !cert {
+            bail!("subscription_replica.tls_client_ca requires tls_cert and tls_key");
+        }
+        if self.enabled && self.listen.trim().is_empty() {
+            bail!("subscription_replica.listen is empty");
+        }
+        Ok(())
+    }
+
+    pub fn has_tls(&self) -> bool {
+        !self.tls_cert.trim().is_empty() && !self.tls_key.trim().is_empty()
     }
 }
 
@@ -477,6 +512,21 @@ impl NodeInstance {
 
     pub fn replica_db_path(&self) -> PathBuf {
         self.state_dir().join("replica.db")
+    }
+
+    /// Resolve and validate the optional native TLS files for the replica
+    /// listener.
+    pub fn replica_tls_paths(&self) -> Result<Option<(PathBuf, PathBuf, Option<PathBuf>)>> {
+        self.config.subscription_replica.validate()?;
+        let replica = &self.config.subscription_replica;
+        if !replica.has_tls() {
+            return Ok(None);
+        }
+        let cert = self.path(replica.tls_cert.trim());
+        let key = self.path(replica.tls_key.trim());
+        let client_ca = (!replica.tls_client_ca.trim().is_empty())
+            .then(|| self.path(replica.tls_client_ca.trim()));
+        Ok(Some((cert, key, client_ca)))
     }
 
     /// SHA-256 fingerprint of the node's client certificate, if present.

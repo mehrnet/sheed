@@ -4,63 +4,10 @@ use super::*;
 
 impl PgStore {
     pub async fn list_inbounds(&self) -> Result<Vec<InboundRecord>, StoreError> {
-        let rows = sqlx::query(
-            "SELECT id, name, protocol, settings, enabled, generation, created_at, updated_at
-             FROM inbounds ORDER BY created_at, id",
-        )
-        .fetch_all(&self.pool)
-        .await?;
-        let node_rows = sqlx::query(
-            "SELECT inbound_id, node_id FROM inbound_nodes ORDER BY inbound_id, node_id",
-        )
-        .fetch_all(&self.pool)
-        .await?;
-        let user_rows = sqlx::query(
-            "SELECT inbound_id, subscription_id, credentials, enabled
-             FROM inbound_users ORDER BY inbound_id, subscription_id",
-        )
-        .fetch_all(&self.pool)
-        .await?;
-
-        let mut nodes: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for row in node_rows {
-            let inbound_id: String = row.try_get("inbound_id")?;
-            let node_id: String = row.try_get("node_id")?;
-            nodes.entry(inbound_id).or_default().push(node_id);
-        }
-        let mut users: BTreeMap<String, Vec<InboundUserRecord>> = BTreeMap::new();
-        for row in user_rows {
-            let inbound_id: String = row.try_get("inbound_id")?;
-            let subscription_id = u64_from_i64(row.try_get("subscription_id")?)?;
-            let credentials: serde_json::Value = row.try_get("credentials")?;
-            let enabled: bool = row.try_get("enabled")?;
-            users
-                .entry(inbound_id)
-                .or_default()
-                .push(InboundUserRecord {
-                    subscription_id,
-                    credentials,
-                    enabled,
-                });
-        }
-
-        rows.iter()
-            .map(|row| {
-                let id: String = row.try_get("id")?;
-                Ok(InboundRecord {
-                    nodes: nodes.remove(&id).unwrap_or_default(),
-                    users: users.remove(&id).unwrap_or_default(),
-                    id,
-                    name: row.try_get("name")?,
-                    protocol: row.try_get("protocol")?,
-                    settings: row.try_get("settings")?,
-                    enabled: row.try_get("enabled")?,
-                    generation: u64_from_i64(row.try_get("generation")?)?,
-                    created_at: u64_from_i64(row.try_get("created_at")?)?,
-                    updated_at: u64_from_i64(row.try_get("updated_at")?)?,
-                })
-            })
-            .collect()
+        let mut snapshot = self.read_snapshot().await?;
+        let inbounds = snapshot.list_inbounds().await?;
+        snapshot.finish().await?;
+        Ok(inbounds)
     }
     pub async fn inbounds_for_node(&self, node_id: Id) -> Result<Vec<InboundRecord>, StoreError> {
         let target = node_id.to_string();
@@ -357,25 +304,10 @@ impl PgStore {
     }
     /// All shared listener groups, ordered by node and inbound/outbound.
     pub async fn list_listener_groups(&self) -> Result<Vec<ListenerGroupRecord>, StoreError> {
-        let rows = sqlx::query(
-            "SELECT node_id, inbound_id, outbound_id, port, address
-             FROM inbound_listener_groups
-             ORDER BY node_id, inbound_id, outbound_id",
-        )
-        .fetch_all(&self.pool)
-        .await?;
-        rows.iter()
-            .map(|row| {
-                Ok(ListenerGroupRecord {
-                    node_id: row.try_get("node_id")?,
-                    inbound_id: row.try_get("inbound_id")?,
-                    outbound_id: row.try_get("outbound_id")?,
-                    port: u16::try_from(row.try_get::<i32, _>("port")?)
-                        .map_err(|_| StoreError::Corrupt("listener group port out of range"))?,
-                    address: row.try_get("address")?,
-                })
-            })
-            .collect()
+        let mut snapshot = self.read_snapshot().await?;
+        let groups = snapshot.list_listener_groups().await?;
+        snapshot.finish().await?;
+        Ok(groups)
     }
 
     /// Shared listener groups for a node.
@@ -542,4 +474,89 @@ impl PgStore {
         }
         Err(StoreError::Conflict("no free listener subnet"))
     }
+}
+
+pub(super) async fn list_inbounds_tx(
+    tx: &mut Transaction<'_, Postgres>,
+) -> Result<Vec<InboundRecord>, StoreError> {
+    let rows = sqlx::query(
+        "SELECT id, name, protocol, settings, enabled, generation, created_at, updated_at
+             FROM inbounds ORDER BY created_at, id",
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    let node_rows =
+        sqlx::query("SELECT inbound_id, node_id FROM inbound_nodes ORDER BY inbound_id, node_id")
+            .fetch_all(&mut **tx)
+            .await?;
+    let user_rows = sqlx::query(
+        "SELECT inbound_id, subscription_id, credentials, enabled
+             FROM inbound_users ORDER BY inbound_id, subscription_id",
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+
+    let mut nodes: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for row in node_rows {
+        let inbound_id: String = row.try_get("inbound_id")?;
+        let node_id: String = row.try_get("node_id")?;
+        nodes.entry(inbound_id).or_default().push(node_id);
+    }
+    let mut users: BTreeMap<String, Vec<InboundUserRecord>> = BTreeMap::new();
+    for row in user_rows {
+        let inbound_id: String = row.try_get("inbound_id")?;
+        let subscription_id = u64_from_i64(row.try_get("subscription_id")?)?;
+        let credentials: serde_json::Value = row.try_get("credentials")?;
+        let enabled: bool = row.try_get("enabled")?;
+        users
+            .entry(inbound_id)
+            .or_default()
+            .push(InboundUserRecord {
+                subscription_id,
+                credentials,
+                enabled,
+            });
+    }
+
+    rows.iter()
+        .map(|row| {
+            let id: String = row.try_get("id")?;
+            Ok(InboundRecord {
+                nodes: nodes.remove(&id).unwrap_or_default(),
+                users: users.remove(&id).unwrap_or_default(),
+                id,
+                name: row.try_get("name")?,
+                protocol: row.try_get("protocol")?,
+                settings: row.try_get("settings")?,
+                enabled: row.try_get("enabled")?,
+                generation: u64_from_i64(row.try_get("generation")?)?,
+                created_at: u64_from_i64(row.try_get("created_at")?)?,
+                updated_at: u64_from_i64(row.try_get("updated_at")?)?,
+            })
+        })
+        .collect()
+}
+
+pub(super) async fn list_listener_groups_tx(
+    tx: &mut Transaction<'_, Postgres>,
+) -> Result<Vec<ListenerGroupRecord>, StoreError> {
+    let rows = sqlx::query(
+        "SELECT node_id, inbound_id, outbound_id, port, address
+             FROM inbound_listener_groups
+             ORDER BY node_id, inbound_id, outbound_id",
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    rows.iter()
+        .map(|row| {
+            Ok(ListenerGroupRecord {
+                node_id: row.try_get("node_id")?,
+                inbound_id: row.try_get("inbound_id")?,
+                outbound_id: row.try_get("outbound_id")?,
+                port: u16::try_from(row.try_get::<i32, _>("port")?)
+                    .map_err(|_| StoreError::Corrupt("listener group port out of range"))?,
+                address: row.try_get("address")?,
+            })
+        })
+        .collect()
 }

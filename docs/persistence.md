@@ -420,6 +420,24 @@ stale or partitioned replica. The listener serves only `/sub/{token}` (which
 also covers legacy slash-containing tokens) and `/healthz`; requests for
 profile files redirect to the panel public URL.
 
+The listener is plain HTTP only on loopback unless
+`SHEED_ALLOW_PUBLIC_REPLICA=1` explicitly opts into an off-host plaintext bind.
+For native HTTPS configure `subscription_replica.tls_cert` and `tls_key`;
+`tls_client_ca` enables optional client-certificate authentication (mTLS). The
+TLS handshake, request parsing, and idle request reads have timeouts, connections
+are capped, and responses are `Cache-Control: no-store` with `Vary: Accept,
+User-Agent`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
+`Referrer-Policy: no-referrer`, a restrictive `Permissions-Policy`, and the
+shared page CSP on HTML. If an external reverse proxy fronts a loopback
+listener instead, it must preserve those response headers, cap request headers
+at 16 KiB and bodyless GETs, set connect/read timeouts, and pass the public
+port/address through unchanged.
+
+Reverse (panel-to-node) WebSocket control also uses TLS in both directions: the
+node requires a client certificate signed by the configured panel CA in
+addition to the per-node reverse bearer token, matching the forward control
+channel's mTLS plus token model.
+
 Assignment and sync jobs write `control_requests` rows in the same transaction
 as the assignment change. Direct assignment actions do the same through the
 store request context. Billing mutations run inside the same scoped context;

@@ -210,3 +210,289 @@ proptest! {
         let _ = message.validate();
     }
 }
+
+mod semantic_validation {
+    use super::*;
+    use sheed::control::{
+        InboundSet, InboundSpec, InboundUser, ListenerGroup, NodePolicy, OutboundSpec, PolicyRoute,
+    };
+    use sheed::replica::{
+        ReplicaChunk, ReplicaDelta, ReplicaPage, ReplicaSubscription, ReplicaTemplate, token_hash,
+    };
+
+    fn inbound() -> InboundSpec {
+        InboundSpec {
+            id: "in-1".into(),
+            name: "wg".into(),
+            protocol: "wireguard".into(),
+            enabled: true,
+            settings: "{}".into(),
+            users: vec![InboundUser {
+                subscription_id: 42,
+                enabled: true,
+                credentials: "{}".into(),
+            }],
+        }
+    }
+
+    fn outbound() -> OutboundSpec {
+        OutboundSpec {
+            id: "out-1".into(),
+            name: "direct".into(),
+            protocol: "direct".into(),
+            enabled: true,
+            settings: "{}".into(),
+        }
+    }
+
+    fn policy() -> NodePolicy {
+        NodePolicy {
+            node_id: NodeId::from(7u128),
+            epoch: 1,
+            generation: 1,
+            inbounds: vec![inbound()],
+            outbounds: vec![outbound()],
+            routes: vec![PolicyRoute {
+                subscription_id: 42,
+                fwmark: 1_000,
+                inbound_id: Some("in-1".into()),
+                outbound_id: "out-1".into(),
+                blackhole: false,
+            }],
+            groups: vec![ListenerGroup {
+                inbound_id: "in-1".into(),
+                outbound_id: "out-1".into(),
+                port: 51_820,
+                address: "10.66.0.1/24".into(),
+                fwmark: 1,
+            }],
+        }
+    }
+
+    #[test]
+    fn policy_validation_rejects_duplicate_and_dangling_references() {
+        assert!(Message::Policy(Box::new(policy())).validate().is_ok());
+
+        let mut duplicate_inbound = policy();
+        duplicate_inbound.inbounds.push(inbound());
+        assert!(
+            Message::Policy(Box::new(duplicate_inbound))
+                .validate()
+                .is_err()
+        );
+
+        let mut duplicate_user = policy();
+        duplicate_user.inbounds[0].users.push(InboundUser {
+            subscription_id: 42,
+            enabled: false,
+            credentials: "{}".into(),
+        });
+        assert!(
+            Message::Policy(Box::new(duplicate_user))
+                .validate()
+                .is_err()
+        );
+
+        let mut duplicate_outbound = policy();
+        duplicate_outbound.outbounds.push(outbound());
+        assert!(
+            Message::Policy(Box::new(duplicate_outbound))
+                .validate()
+                .is_err()
+        );
+
+        let mut duplicate_route = policy();
+        duplicate_route.routes.push(PolicyRoute {
+            outbound_id: "out-2".into(),
+            ..duplicate_route.routes[0].clone()
+        });
+        assert!(
+            Message::Policy(Box::new(duplicate_route))
+                .validate()
+                .is_err()
+        );
+
+        let mut unknown_inbound = policy();
+        unknown_inbound.routes[0].inbound_id = Some("missing-in".into());
+        assert!(
+            Message::Policy(Box::new(unknown_inbound))
+                .validate()
+                .is_err()
+        );
+
+        let mut unknown_outbound = policy();
+        unknown_outbound.routes[0].outbound_id = "missing-out".into();
+        assert!(
+            Message::Policy(Box::new(unknown_outbound))
+                .validate()
+                .is_err()
+        );
+
+        let mut blackhole = policy();
+        blackhole.routes[0].outbound_id = "missing-out".into();
+        blackhole.routes[0].blackhole = true;
+        assert!(Message::Policy(Box::new(blackhole)).validate().is_ok());
+
+        let mut duplicate_group = policy();
+        duplicate_group.groups.push(ListenerGroup {
+            port: 51_821,
+            ..duplicate_group.groups[0].clone()
+        });
+        assert!(
+            Message::Policy(Box::new(duplicate_group))
+                .validate()
+                .is_err()
+        );
+
+        let mut duplicate_port = policy();
+        duplicate_port.groups.push(ListenerGroup {
+            outbound_id: "out-2".into(),
+            inbound_id: "in-2".into(),
+            address: "10.67.0.1/24".into(),
+            ..duplicate_port.groups[0].clone()
+        });
+        assert!(
+            Message::Policy(Box::new(duplicate_port))
+                .validate()
+                .is_err()
+        );
+
+        let mut unknown_group_inbound = policy();
+        unknown_group_inbound.groups[0].inbound_id = "missing-in".into();
+        assert!(
+            Message::Policy(Box::new(unknown_group_inbound))
+                .validate()
+                .is_err()
+        );
+
+        let mut unknown_group_outbound = policy();
+        unknown_group_outbound.groups[0].outbound_id = "missing-out".into();
+        assert!(
+            Message::Policy(Box::new(unknown_group_outbound))
+                .validate()
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn inbound_set_validation_rejects_duplicate_ids_and_users() {
+        let set = InboundSet {
+            node_id: NodeId::from(7u128),
+            epoch: 1,
+            generation: 1,
+            inbounds: vec![inbound()],
+        };
+        assert!(Message::Inbounds(set.clone()).validate().is_ok());
+
+        let mut duplicate_id = set.clone();
+        duplicate_id.inbounds.push(inbound());
+        assert!(Message::Inbounds(duplicate_id).validate().is_err());
+
+        let mut duplicate_user = set;
+        duplicate_user.inbounds[0].users.push(InboundUser {
+            subscription_id: 42,
+            enabled: true,
+            credentials: "{}".into(),
+        });
+        assert!(Message::Inbounds(duplicate_user).validate().is_err());
+    }
+
+    fn delta() -> ReplicaDelta {
+        ReplicaDelta {
+            from_generation: 1,
+            generation: 2,
+            templates: vec![ReplicaTemplate {
+                template_id: "t1".into(),
+                name: "Default".into(),
+                content: "<p>{{ name }}</p>".into(),
+                enabled: true,
+            }],
+            pages: vec![ReplicaPage {
+                user_id: 7,
+                template_id: Some("t1".into()),
+                settings: "{}".into(),
+            }],
+            subscriptions: vec![ReplicaSubscription {
+                subscription_id: 42,
+                token_hash: token_hash("token"),
+                user_id: 7,
+                name: Some("Main".into()),
+                access_group_id: Some("ag".into()),
+                access_group_name: "Eco".into(),
+                access_group_description: String::new(),
+                created_at: 1,
+            }],
+            deletes: vec![99],
+            lease_until: 100,
+            upstream_url: "https://panel.example".into(),
+            min_generation: 2,
+        }
+    }
+
+    #[test]
+    fn replica_validation_rejects_generation_and_duplicate_conflicts() {
+        assert!(Message::ReplicaDelta(Box::new(delta())).validate().is_ok());
+
+        let mut equal_generation = delta();
+        equal_generation.from_generation = equal_generation.generation;
+        assert!(
+            Message::ReplicaDelta(Box::new(equal_generation))
+                .validate()
+                .is_err()
+        );
+
+        let mut duplicate_template = delta();
+        duplicate_template
+            .templates
+            .push(delta().templates[0].clone());
+        assert!(
+            Message::ReplicaDelta(Box::new(duplicate_template))
+                .validate()
+                .is_err()
+        );
+
+        let mut duplicate_page = delta();
+        duplicate_page.pages.push(delta().pages[0].clone());
+        assert!(
+            Message::ReplicaDelta(Box::new(duplicate_page))
+                .validate()
+                .is_err()
+        );
+
+        let mut duplicate_subscription = delta();
+        duplicate_subscription
+            .subscriptions
+            .push(delta().subscriptions[0].clone());
+        assert!(
+            Message::ReplicaDelta(Box::new(duplicate_subscription))
+                .validate()
+                .is_err()
+        );
+
+        let mut duplicate_delete = delta();
+        duplicate_delete.deletes.push(99);
+        assert!(
+            Message::ReplicaDelta(Box::new(duplicate_delete))
+                .validate()
+                .is_err()
+        );
+
+        let mut overlapping_delete = delta();
+        overlapping_delete.deletes.push(42);
+        assert!(
+            Message::ReplicaDelta(Box::new(overlapping_delete))
+                .validate()
+                .is_err()
+        );
+
+        assert!(
+            Message::ReplicaChunk(ReplicaChunk {
+                generation: 2,
+                offset: u64::MAX - 1,
+                data: vec![0; 4],
+            })
+            .validate()
+            .is_err()
+        );
+    }
+}
