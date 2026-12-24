@@ -369,16 +369,22 @@ async fn replacing_a_session_closes_the_old_connection_promptly(pool: sqlx::PgPo
     let snapshot = read_until_snapshot(&mut second, |_| true).await;
     assert_eq!(snapshot.epoch, 8);
 
-    // The replaced connection receives its final Error and is then closed
-    // without waiting for the peer to disconnect or the idle timeout.
-    let replaced = timeout(
-        Duration::from_secs(2),
-        read_message(&mut first, MAX_FRAME_BYTES),
-    )
+    // The replaced connection drains any already queued frames, receives its
+    // final replacement Error, and is then closed without waiting for the peer
+    // to disconnect or the idle timeout.
+    let replaced = timeout(Duration::from_secs(2), async {
+        loop {
+            let message = read_message(&mut first, MAX_FRAME_BYTES)
+                .await
+                .expect("frame error")
+                .expect("clean EOF before replacement error");
+            if matches!(&message, Message::Error(error) if error.detail.contains("replaced")) {
+                break message;
+            }
+        }
+    })
     .await
-    .expect("timed out waiting for replacement error")
-    .expect("frame error")
-    .expect("replacement error frame");
+    .expect("timed out waiting for replacement error");
     assert!(
         matches!(&replaced, Message::Error(error) if error.detail.contains("replaced")),
         "unexpected message: {replaced:?}"
