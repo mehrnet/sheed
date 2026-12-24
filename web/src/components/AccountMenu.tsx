@@ -1,4 +1,4 @@
-import { For, Show } from "solid-js";
+import { For, Show, createSignal } from "solid-js";
 import { Portal } from "solid-js/web";
 import {
   LOCALES,
@@ -40,6 +40,7 @@ export function AccountMenu(props: {
     );
   });
   const { open, setOpen, openMenu, closeMenu, onMenuKeyDown } = menu;
+  const [settingsOpen, setSettingsOpen] = createSignal(false);
 
   return (
     <div class="account-menu" ref={menu.bindRoot}>
