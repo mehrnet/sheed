@@ -79,15 +79,7 @@ export function NotificationBell(props: { manifest: Manifest; refresh: number })
 
   function applyRead(notification: Notification) {
     if (notification.read_at) return;
-    setItems((current) =>
-      sortNotifications(
-        current.map((item) =>
-          item.notification_id === notification.notification_id
-            ? { ...item, read_at: Math.floor(Date.now() / 1000) }
-            : item,
-        ),
-      ),
-    );
+    setItems((current) => markReadIn(current, notification));
     setUnread((value) => Math.max(0, value - 1));
     void runAction("notifications.read", {
       notification_id: notification.notification_id,
@@ -121,13 +113,7 @@ export function NotificationBell(props: { manifest: Manifest; refresh: number })
   async function markAllRead() {
     try {
       await runAction("notifications.read_all", {});
-      setItems((current) =>
-        sortNotifications(
-          current.map((item) =>
-            item.read_at ? item : { ...item, read_at: Math.floor(Date.now() / 1000) },
-          ),
-        ),
-      );
+      setItems((current) => markAllReadIn(current));
       setUnread(0);
     } catch (cause) {
       setError(errorMessage(cause));
@@ -231,6 +217,23 @@ export function NotificationBell(props: { manifest: Manifest; refresh: number })
         />
       </Show>
     </div>
+  );
+}
+
+function markReadIn(items: Notification[], notification: Notification): Notification[] {
+  return sortNotifications(
+    items.map((item) =>
+      item.notification_id === notification.notification_id && !item.read_at
+        ? { ...item, read_at: Math.floor(Date.now() / 1000) }
+        : item,
+    ),
+  );
+}
+
+function markAllReadIn(items: Notification[]): Notification[] {
+  const now = Math.floor(Date.now() / 1000);
+  return sortNotifications(
+    items.map((item) => (item.read_at ? item : { ...item, read_at: now })),
   );
 }
 
@@ -524,15 +527,7 @@ function NotificationsModal(props: {
 
   function applyRead(notification: Notification) {
     if (notification.read_at) return;
-    setItems((current) =>
-      sortNotifications(
-        current.map((item) =>
-          item.notification_id === notification.notification_id
-            ? { ...item, read_at: Math.floor(Date.now() / 1000) }
-            : item,
-        ),
-      ),
-    );
+    setItems((current) => markReadIn(current, notification));
     setUnread((value) => Math.max(0, value - 1));
     void runAction("notifications.read", {
       notification_id: notification.notification_id,
