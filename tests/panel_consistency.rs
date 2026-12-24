@@ -315,7 +315,7 @@ async fn subscription_get_cannot_mix_name_and_access_group_revisions(pool: sqlx:
         .await
         .unwrap()
         .access_group_id;
-    sqlx::query("UPDATE subscriptions SET name = 'One', access_group_id = $2 WHERE id = 1")
+    sqlx::query("UPDATE subscriptions SET name = 'One', access_group_id = $1 WHERE id = 1")
         .bind(&group_one)
         .execute(&pool)
         .await
