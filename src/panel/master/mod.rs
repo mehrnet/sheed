@@ -314,17 +314,19 @@ impl MasterService {
             }
         }
         let changed = self.store.tick_due(now, TICK_BATCH).await?;
-        for item in changed {
-            let mut entry =
-                JournalAppend::new("schedule", "info", "Subscription event applied", now);
-            entry.source_id = Some(item.id.to_string());
-            entry.context = Some(serde_json::json!({
-                "subscription_id": item.id,
-                "control_version": item.control_version,
-                "next_event_at": item.next_event_at,
-            }));
-            let _ = self.store.append_journal(entry).await;
-            out.extend(self.snapshots_for_item(&item, None).await?);
+        if !changed.is_empty() {
+            for item in &changed {
+                let mut entry =
+                    JournalAppend::new("schedule", "info", "Subscription event applied", now);
+                entry.source_id = Some(item.id.to_string());
+                entry.context = Some(serde_json::json!({
+                    "subscription_id": item.id,
+                    "control_version": item.control_version,
+                    "next_event_at": item.next_event_at,
+                }));
+                let _ = self.store.append_journal(entry).await;
+            }
+            out.extend(self.snapshots_for_many(&changed, None).await?);
         }
         Ok(out)
     }

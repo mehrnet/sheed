@@ -165,8 +165,10 @@ impl MasterService {
         }
 
         let mut pending: Vec<(ReportUpdate, u64)> = Vec::new();
+        let mut expected = BTreeMap::new();
         let mut affected = BTreeSet::new();
         let mut gapped = BTreeSet::new();
+        let mut resync_after_apply = Vec::new();
         let mut out = Vec::new();
 
         for entry in report.entries {
@@ -183,25 +185,19 @@ impl MasterService {
                 ));
                 continue;
             }
-            let acked = self
-                .acks
-                .get(&(connection_id, entry.subscription_id))
-                .copied()
-                .unwrap_or(0);
+            let acked = *expected.entry(entry.subscription_id).or_insert_with(|| {
+                self.acks
+                    .get(&(connection_id, entry.subscription_id))
+                    .copied()
+                    .unwrap_or(0)
+            });
             if entry.seq <= acked {
                 affected.insert(entry.subscription_id);
                 continue;
             }
             if entry.seq != acked.saturating_add(1) {
                 gapped.insert(entry.subscription_id);
-                out.push((
-                    connection_id,
-                    Message::Resync(Resync {
-                        subscription_id: entry.subscription_id,
-                        epoch: session.epoch,
-                        acked_report_seq: acked,
-                    }),
-                ));
+                resync_after_apply.push(entry.subscription_id);
                 continue;
             }
             pending.push((
@@ -211,6 +207,7 @@ impl MasterService {
                 },
                 entry.seq,
             ));
+            expected.insert(entry.subscription_id, entry.seq);
         }
 
         if !pending.is_empty() {
@@ -236,8 +233,26 @@ impl MasterService {
             }
         }
 
-        for subscription_id in affected {
-            out.extend(self.snapshots_for(subscription_id, None).await?);
+        for subscription_id in resync_after_apply {
+            let acked = self
+                .acks
+                .get(&(connection_id, subscription_id))
+                .copied()
+                .unwrap_or(0);
+            out.push((
+                connection_id,
+                Message::Resync(Resync {
+                    subscription_id,
+                    epoch: session.epoch,
+                    acked_report_seq: acked,
+                }),
+            ));
+        }
+
+        if !affected.is_empty() {
+            let ids: Vec<u64> = affected.into_iter().collect();
+            let items = self.store.load_subscriptions(&ids).await?;
+            out.extend(self.snapshots_for_many(&items, None).await?);
         }
         Ok(out)
     }

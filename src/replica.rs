@@ -12,9 +12,11 @@ use sha2::{Digest, Sha256};
 pub const REPLICA_FEATURE: &str = "+replica1";
 pub const REPLICA_PROTOCOL_VERSION: u32 = 1;
 pub const MAX_CHUNK_BYTES: usize = 256 * 1024;
+pub const MAX_SNAPSHOT_BYTES: u64 = 512 * 1024 * 1024;
 pub const MAX_DELTA_SUBSCRIPTIONS: usize = 512;
 pub const MAX_DELTA_PAGES: usize = 256;
 pub const MAX_DELTA_TEMPLATES: usize = 64;
+pub const MAX_DELTA_DELETES: usize = 1024;
 pub const MAX_RECORD_BYTES: usize = 2 * 1024 * 1024;
 pub const SNAPSHOT_MAGIC: &[u8; 5] = b"SHRP2";
 
@@ -138,6 +140,11 @@ pub fn token_hash(token: &str) -> String {
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
+}
+
+/// Whether a value is a lower- or upper-case 64-character SHA-256 digest.
+pub fn valid_sha256_hex(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 /// Encode a projection as a zstd-compressed stream of bounded records.

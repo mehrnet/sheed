@@ -282,7 +282,9 @@ pub struct NodeSession {
     last_master_time: Option<u64>,
     sync_pending: bool,
     inbound_generation: u64,
+    inbound_seen: bool,
     policy_generation: u64,
+    policy_seen: bool,
     next_metrics_ms: u64,
     next_state_ms: u64,
     next_metrics_upload_ms: u64,
@@ -314,7 +316,9 @@ impl NodeSession {
             last_master_time: None,
             sync_pending: false,
             inbound_generation: 0,
+            inbound_seen: false,
             policy_generation: 0,
+            policy_seen: false,
             next_metrics_ms: 0,
             next_state_ms: 0,
             next_metrics_upload_ms: 0,
@@ -342,6 +346,8 @@ impl NodeSession {
         self.ingest_ready = false;
         self.replica_ready = false;
         self.replica_receiving = false;
+        self.inbound_seen = false;
+        self.policy_seen = false;
         for runtime in self.subscriptions.values_mut() {
             runtime.estimate.begin_session();
         }
@@ -1047,7 +1053,11 @@ impl NodeSession {
                 got: set.epoch,
             });
         }
+        if self.inbound_seen && set.generation <= self.inbound_generation {
+            return Ok(());
+        }
         self.inbound_generation = set.generation;
+        self.inbound_seen = true;
         sink.inbounds(&set);
         Ok(())
     }
@@ -1069,7 +1079,11 @@ impl NodeSession {
                 got: policy.epoch,
             });
         }
+        if self.policy_seen && policy.generation <= self.policy_generation {
+            return Ok(());
+        }
         self.policy_generation = policy.generation;
+        self.policy_seen = true;
         sink.policy(&policy);
         Ok(())
     }

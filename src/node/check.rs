@@ -86,6 +86,21 @@ pub fn check(instance: &NodeInstance) -> Result<CheckReport> {
     if instance.config.panel.server_name.trim().is_empty() {
         report.warn("panel.server_name is empty; TLS verification may fail");
     }
+    let reverse_listen = instance.config.panel.listen.trim();
+    if !reverse_listen.is_empty() {
+        let token = &instance.config.panel.reverse_token;
+        if token.is_empty() {
+            report.error("panel.reverse_token is required when panel.listen is set");
+        } else if token.len() > 512
+            || token
+                .chars()
+                .any(|ch| ch.is_control() || ch.is_whitespace())
+        {
+            report.error(
+                "panel.reverse_token must be at most 512 visible characters without whitespace",
+            );
+        }
+    }
 
     check_secret(&mut report, "node token", &instance.token_path(), true);
     check_secret(&mut report, "node private key", &instance.key_path(), true);

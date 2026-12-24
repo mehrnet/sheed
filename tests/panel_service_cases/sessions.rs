@@ -752,3 +752,99 @@ async fn redemption_updates_store_and_broadcasts(pool: sqlx::PgPool) {
         .unwrap()
     );
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn multi_entry_reports_apply_in_order_and_batch_policy(pool: sqlx::PgPool) {
+    let mut service = make_service(pool, key());
+    bootstrap(&mut service, quota(10, 720, 0)).await;
+    service.insert_empty_subscription(43, T0).await.unwrap();
+    service.activate(43, quota(5, 720, 0), T0).await.unwrap();
+    service.assign(node_a(), 43, T0).await.unwrap();
+    let conn = service.connect();
+    service
+        .handle(conn, hello(node_a(), EPOCH_A), T0)
+        .await
+        .unwrap();
+
+    let out = service
+        .handle(
+            conn,
+            Message::Report(Report {
+                epoch: EPOCH_A,
+                entries: vec![
+                    ReportEntry {
+                        subscription_id: SUB,
+                        seq: 1,
+                        bytes: 100,
+                    },
+                    ReportEntry {
+                        subscription_id: SUB,
+                        seq: 2,
+                        bytes: 200,
+                    },
+                    ReportEntry {
+                        subscription_id: 43,
+                        seq: 1,
+                        bytes: 300,
+                    },
+                ],
+            }),
+            T0 + 1,
+        )
+        .await
+        .unwrap();
+    assert!(
+        out.iter()
+            .all(|(_, message)| !matches!(message, Message::Resync(_) | Message::Error(_))),
+        "{out:?}"
+    );
+    let first = out
+        .iter()
+        .find_map(|(_, message)| match message {
+            Message::Snapshot(snapshot) if snapshot.subscription_id == SUB => Some(snapshot),
+            _ => None,
+        })
+        .expect("snapshot for first subscription");
+    assert_eq!(first.acked_report_seq, 2);
+    assert_eq!(first.remaining_bytes, 10 * GB - 300);
+    let second = out
+        .iter()
+        .find_map(|(_, message)| match message {
+            Message::Snapshot(snapshot) if snapshot.subscription_id == 43 => Some(snapshot),
+            _ => None,
+        })
+        .expect("snapshot for second subscription");
+    assert_eq!(second.acked_report_seq, 1);
+    assert_eq!(second.remaining_bytes, 5 * GB - 300);
+    assert_eq!(
+        out.iter()
+            .filter(|(_, message)| matches!(message, Message::Policy(_)))
+            .count(),
+        1,
+        "one policy per affected node"
+    );
+
+    let out = service
+        .handle(
+            conn,
+            Message::Report(Report {
+                epoch: EPOCH_A,
+                entries: vec![ReportEntry {
+                    subscription_id: SUB,
+                    seq: 4,
+                    bytes: 50,
+                }],
+            }),
+            T0 + 2,
+        )
+        .await
+        .unwrap();
+    let resync = out
+        .iter()
+        .find_map(|(_, message)| match message {
+            Message::Resync(resync) if resync.subscription_id == SUB => Some(resync),
+            _ => None,
+        })
+        .expect("sequence gap resync");
+    assert_eq!(resync.acked_report_seq, 2);
+}
