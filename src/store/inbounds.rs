@@ -315,28 +315,17 @@ impl PgStore {
         &self,
         node_id: Id,
     ) -> Result<Vec<ListenerGroupRecord>, StoreError> {
-        let rows = sqlx::query(
-            "SELECT node_id, inbound_id, outbound_id, port, address
-             FROM inbound_listener_groups
-             WHERE node_id = $1
-             ORDER BY inbound_id, outbound_id",
-        )
-        .bind(node_id.to_string())
-        .fetch_all(&self.pool)
-        .await?;
-        rows.iter()
-            .map(|row| {
-                Ok(ListenerGroupRecord {
-                    node_id: row.try_get("node_id")?,
-                    inbound_id: row.try_get("inbound_id")?,
-                    outbound_id: row.try_get("outbound_id")?,
-                    port: u16::try_from(row.try_get::<i32, _>("port")?)
-                        .map_err(|_| StoreError::Corrupt("listener group port out of range"))?,
-                    address: row.try_get("address")?,
-                })
-            })
-            .collect()
+        let mut snapshot = self.read_snapshot().await?;
+        let groups = snapshot
+            .list_listener_groups()
+            .await?
+            .into_iter()
+            .filter(|group| group.node_id == node_id.to_string())
+            .collect();
+        snapshot.finish().await?;
+        Ok(groups)
     }
+
     /// Allocate any missing listener groups, then return the node's groups.
     ///
     /// The first group for an inbound keeps the inbound template's port so
@@ -351,15 +340,28 @@ impl PgStore {
         now: u64,
     ) -> Result<Vec<ListenerGroupRecord>, StoreError> {
         let node = node_id.to_string();
+        let mut tx = self.pool.begin().await?;
+        let locked: Option<i32> =
+            sqlx::query_scalar("SELECT 1 FROM nodes WHERE id = $1 FOR UPDATE")
+                .bind(&node)
+                .fetch_optional(&mut *tx)
+                .await?;
+        if locked.is_none() {
+            if groups.is_empty() {
+                tx.commit().await?;
+                return Ok(Vec::new());
+            }
+            return Err(StoreError::Conflict("node not found"));
+        }
         for group in groups {
-            let existing: Option<(i32,)> = sqlx::query_as(
+            let existing: Option<i32> = sqlx::query_scalar(
                 "SELECT port FROM inbound_listener_groups
                  WHERE node_id = $1 AND inbound_id = $2 AND outbound_id = $3",
             )
             .bind(&node)
             .bind(&group.inbound_id)
             .bind(&group.outbound_id)
-            .fetch_optional(&self.pool)
+            .fetch_optional(&mut *tx)
             .await?;
             if existing.is_some() {
                 continue;
@@ -372,21 +374,21 @@ impl PgStore {
             )
             .bind(&node)
             .bind(&group.inbound_id)
-            .fetch_one(&self.pool)
+            .fetch_one(&mut *tx)
             .await?;
             let base = if has_inbound_group || group.base_port == 0 {
                 group.base_port.max(1024)
             } else {
                 group.base_port
             };
-            let port = self.allocate_listener_port(&node, base).await?;
+            let port = allocate_listener_port_tx(&mut tx, &node, base).await?;
             let address = match group.base_address.as_deref() {
-                Some(base) => self.allocate_listener_address(&node, base).await?,
+                Some(base) => allocate_listener_address_tx(&mut tx, &node, base).await?,
                 None => String::new(),
             };
             sqlx::query(
                 "INSERT INTO inbound_listener_groups
-                 (node_id, inbound_id, outbound_id, port, address, created_at)
+                    (node_id, inbound_id, outbound_id, port, address, created_at)
                  VALUES ($1, $2, $3, $4, $5, $6)
                  ON CONFLICT (node_id, inbound_id, outbound_id) DO NOTHING",
             )
@@ -396,11 +398,9 @@ impl PgStore {
             .bind(i32::from(port))
             .bind(&address)
             .bind(i64::try_from(now).unwrap_or(i64::MAX))
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
         }
-        // Remove groups that no longer have a route on this node. The
-        // port/subnet rows are stable while the group exists.
         let inbound_ids: Vec<String> = groups
             .iter()
             .map(|group| group.inbound_id.clone())
@@ -422,58 +422,93 @@ impl PgStore {
         .bind(&node)
         .bind(&inbound_ids)
         .bind(&outbound_ids)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
-        self.listener_groups_for_node(node_id).await
+        let rows = list_listener_groups_for_node_tx(&mut tx, &node).await?;
+        tx.commit().await?;
+        Ok(rows)
     }
-    async fn allocate_listener_port(&self, node: &str, base: u16) -> Result<u16, StoreError> {
-        let start = if base == 0 { 1024 } else { base };
-        for port in start..=u16::MAX {
-            let taken: Option<(i32,)> = sqlx::query_as(
-                "SELECT 1 FROM inbound_listener_groups WHERE node_id = $1 AND port = $2",
-            )
-            .bind(node)
-            .bind(i32::from(port))
-            .fetch_optional(&self.pool)
-            .await?;
-            if taken.is_none() {
-                return Ok(port);
-            }
+}
+
+async fn allocate_listener_port_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    node: &str,
+    base: u16,
+) -> Result<u16, StoreError> {
+    let start = if base == 0 { 1024 } else { base };
+    for port in start..=u16::MAX {
+        let taken: Option<(i32,)> = sqlx::query_as(
+            "SELECT 1 FROM inbound_listener_groups WHERE node_id = $1 AND port = $2",
+        )
+        .bind(node)
+        .bind(i32::from(port))
+        .fetch_optional(&mut **tx)
+        .await?;
+        if taken.is_none() {
+            return Ok(port);
         }
-        Err(StoreError::Conflict("no free listener port"))
     }
-    async fn allocate_listener_address(
-        &self,
-        node: &str,
-        base: &str,
-    ) -> Result<String, StoreError> {
-        let (address, prefix) = base.split_once('/').unwrap_or((base, "24"));
-        let address: std::net::Ipv4Addr = address
-            .parse()
-            .map_err(|_| StoreError::Corrupt("listener group base address is not IPv4"))?;
-        let octets = address.octets();
-        for offset in 0..=255u16 {
-            let third = u16::from(octets[2]) + offset;
-            if third > 255 {
-                break;
-            }
-            let candidate = format!(
-                "{}.{}.{}.{}/{}",
-                octets[0], octets[1], third, octets[3], prefix
-            );
-            let taken: Option<(i32,)> = sqlx::query_as(
-                "SELECT 1 FROM inbound_listener_groups WHERE node_id = $1 AND address = $2",
-            )
-            .bind(node)
-            .bind(&candidate)
-            .fetch_optional(&self.pool)
-            .await?;
-            if taken.is_none() {
-                return Ok(candidate);
-            }
+    Err(StoreError::Conflict("no free listener port"))
+}
+
+async fn allocate_listener_address_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    node: &str,
+    base: &str,
+) -> Result<String, StoreError> {
+    let (address, prefix) = base.split_once('/').unwrap_or((base, "24"));
+    let address: std::net::Ipv4Addr = address
+        .parse()
+        .map_err(|_| StoreError::Corrupt("listener group base address is not IPv4"))?;
+    let octets = address.octets();
+    for offset in 0..=255u16 {
+        let third = u16::from(octets[2]) + offset;
+        if third > 255 {
+            break;
         }
-        Err(StoreError::Conflict("no free listener subnet"))
+        let candidate = format!(
+            "{}.{}.{}.{}/{}",
+            octets[0], octets[1], third, octets[3], prefix
+        );
+        let taken: Option<(i32,)> = sqlx::query_as(
+            "SELECT 1 FROM inbound_listener_groups WHERE node_id = $1 AND address = $2",
+        )
+        .bind(node)
+        .bind(&candidate)
+        .fetch_optional(&mut **tx)
+        .await?;
+        if taken.is_none() {
+            return Ok(candidate);
+        }
     }
+    Err(StoreError::Conflict("no free listener subnet"))
+}
+
+async fn list_listener_groups_for_node_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    node: &str,
+) -> Result<Vec<ListenerGroupRecord>, StoreError> {
+    let rows = sqlx::query(
+        "SELECT node_id, inbound_id, outbound_id, port, address
+         FROM inbound_listener_groups
+         WHERE node_id = $1
+         ORDER BY inbound_id, outbound_id",
+    )
+    .bind(node)
+    .fetch_all(&mut **tx)
+    .await?;
+    rows.iter()
+        .map(|row| {
+            Ok(ListenerGroupRecord {
+                node_id: row.try_get("node_id")?,
+                inbound_id: row.try_get("inbound_id")?,
+                outbound_id: row.try_get("outbound_id")?,
+                port: u16::try_from(row.try_get::<i32, _>("port")?)
+                    .map_err(|_| StoreError::Corrupt("listener group port out of range"))?,
+                address: row.try_get("address")?,
+            })
+        })
+        .collect()
 }
 
 pub(super) async fn list_inbounds_tx(

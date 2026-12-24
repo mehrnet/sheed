@@ -299,7 +299,7 @@ Infrastructure identifiers (`node_id`) are machine-appointed ULIDs: 26-character
 | `subscriptions.rotate_token` | `subscriptions.write` | `subscription_id` | Rotates the subscription bearer token and returns the new public URL. The old URL is invalid immediately. |
 | `subscriptions.set_route` | `subscriptions.write` | `subscription_id`, `outbound_id`, `inbound_id` (advanced) | Selects the route; omitted `inbound_id` is the subscription-wide default. The outbound and optional inbound must already be allowed. |
 | `vouchers.products.list` | `subscriptions.read` | — | List voucher `(provider_id, product_id)` to Access Group mappings. Safe. |
-| `vouchers.redemptions.list` | `subscriptions.read` | optional `provider_id`, `subscription_id`, `limit` (1–200), `cursor` | List redeemed voucher orders newest first without returning voucher tokens. Safe. |
+| `vouchers.redemptions.list` | `subscriptions.read` | optional `provider_id`, `subscription_id`, `limit` (1–200), `cursor` | List redeemed voucher orders newest first without returning voucher tokens. Own-data admins see only redemptions for subscriptions they manage. Safe. |
 | `vouchers.products.set` | `vouchers.write` | `provider_id`, `product_id`, `access_group_id` | Map a voucher product to the Access Group it may bootstrap or top up. |
 | `vouchers.products.delete` | `vouchers.write` | `provider_id`, `product_id` | Remove a voucher product mapping. |
 | `vouchers.redeem` | `vouchers.write` | `token` (secret), optional `subscription_token` (secret) | Admin-only and previewable. Omit `subscription_token` to bootstrap; provide it to top up that subscription. Atomic and single-use; rejects mismatched Access Groups. Failed attempts are rate limited per admin and actor IP. |
@@ -624,7 +624,8 @@ input for top-ups.
 
 Redemption notifications are journaled by the action audit trail, and the
 authoritative order history is exposed through `vouchers.redemptions.list`
-without voucher tokens. Failed redemption and preview attempts are rate limited
+without voucher tokens; own-data admins only see redemptions whose target
+subscription they manage. Failed redemption and preview attempts are rate limited
 per admin account and actor IP; defaults are 20 failures per 300 seconds with a
 300-second block, configurable with `SHEED_VOUCHER_MAX_ATTEMPTS`,
 `SHEED_VOUCHER_WINDOW_SECS`, and `SHEED_VOUCHER_BLOCK_SECS`. The `redemptions`
@@ -727,7 +728,9 @@ explicitly carries `live_data: false`, `profiles: false`, and
 `voucher_state: false`: replicas cache only public page metadata, settings, and
 templates. Live quota/usage state, entitlement-derived profiles/credentials, and
 voucher state remain panel-only. Older `+replica1` nodes keep receiving the
-legacy v1 projection format.
+legacy v1 projection format. Snapshot encoding aborts as soon as compressed
+output would exceed the snapshot ceiling instead of materializing an oversized
+payload first.
 
 Rendering, template validation, and previews share bounded blocking workers,
 truthful fuel limits, and a wall-clock timeout; previews run through the same
@@ -971,8 +974,10 @@ library for embedding the same API and control actor.
 the bearer secret. Tokens are opaque strings and may contain URL path
 characters such as `/` or query-like characters such as `?`; generated URLs
 percent-encode characters that would otherwise be parsed as query or fragment
-delimiters. Old `/sub/{package_id}/{token}` paths work as data-only aliases
-when stored in `subscriptions.subscription_token`.
+delimiters. Empty path segments and `.`/`..` segments are rejected so clients
+and reverse proxies cannot normalize a token URL outside `/sub/`. Old
+`/sub/{package_id}/{token}` paths work as data-only aliases when stored in
+`subscriptions.subscription_token`.
 
 * A valid token returns the subscription's Access Group access, stacked quotas,
   profiles, and canonical subscription URL.

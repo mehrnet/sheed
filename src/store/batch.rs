@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
+use super::redemption;
 use super::templates::{load_template_for_apply_tx, template_access_lists_tx};
 use super::*;
 
@@ -147,13 +148,26 @@ impl PgStore {
     }
 
     /// Apply one provisioning template to many subscriptions in one
-    /// transaction. Every subscription may own only one Access Group, and the
-    /// caller supplies generated credentials for the group's inbounds.
+    /// transaction with caller-supplied precomputed credentials (legacy path).
     pub async fn batch_apply_provisioning_template(
         &self,
         template_id: &str,
         entries: &[BatchTemplateEntry],
         now: u64,
+    ) -> Result<Vec<BatchTemplateResult>, StoreError> {
+        self.batch_apply_provisioning_template_with_generator(template_id, entries, now, None)
+            .await
+    }
+
+    /// Apply one provisioning template to many subscriptions in one
+    /// transaction, generating missing credentials inside that transaction
+    /// under the Access Group and inbound row locks.
+    pub async fn batch_apply_provisioning_template_with_generator(
+        &self,
+        template_id: &str,
+        entries: &[BatchTemplateEntry],
+        now: u64,
+        generator: Option<&redemption::CredentialGenerator<'_>>,
     ) -> Result<Vec<BatchTemplateResult>, StoreError> {
         if entries.is_empty() {
             return Ok(Vec::new());
@@ -178,6 +192,10 @@ impl PgStore {
         let template = load_template_for_apply_tx(&mut tx, template_id).await?;
         let access_group_id = template.access_group_id;
         let quota_terms = template.quota_terms;
+        match super::access_groups::lock_access_group_tx(&mut tx, &access_group_id).await? {
+            Some(true) => {}
+            _ => return Err(StoreError::Conflict("access group is disabled")),
+        }
         let (inbound_ids, outbound_ids) =
             template_access_lists_tx(&mut tx, &access_group_id).await?;
 
@@ -250,47 +268,58 @@ impl PgStore {
             )
             .await?;
 
-            for (inbound_id, credentials) in &entry.credentials {
-                let inserted = sqlx::query(
-                    "INSERT INTO inbound_users
-                        (inbound_id, subscription_id, credentials, enabled, provisioned_by)
-                     VALUES ($1, $2, $3, TRUE, $4)
-                     ON CONFLICT (inbound_id, subscription_id) DO NOTHING",
+            if let Some(generator) = generator {
+                redemption::provision_access_group_tx(
+                    &mut tx,
+                    entry.subscription_id,
+                    &access_group_id,
+                    now,
+                    Some(generator),
                 )
-                .bind(inbound_id)
-                .bind(id_i64(entry.subscription_id)?)
-                .bind(credentials)
-                .bind(&access_group_id)
-                .execute(&mut *tx)
-                .await?
-                .rows_affected()
-                    > 0;
-                if inserted {
-                    inserted_inbounds.insert(inbound_id.clone());
-                }
-            }
-
-            if let Some(outbound_id) = outbound_ids.first() {
-                let has_route: bool = sqlx::query_scalar(
-                    "SELECT EXISTS(
-                        SELECT 1 FROM subscription_routes WHERE subscription_id = $1
-                     )",
-                )
-                .bind(id_i64(entry.subscription_id)?)
-                .fetch_one(&mut *tx)
                 .await?;
-                if !has_route {
-                    sqlx::query(
-                        "INSERT INTO subscription_routes
-                            (subscription_id, inbound_id, outbound_id, updated_at)
-                         VALUES ($1, '', $2, $3)
-                         ON CONFLICT DO NOTHING",
+            } else {
+                for (inbound_id, credentials) in &entry.credentials {
+                    let inserted = sqlx::query(
+                        "INSERT INTO inbound_users
+                            (inbound_id, subscription_id, credentials, enabled, provisioned_by)
+                         VALUES ($1, $2, $3, TRUE, $4)
+                         ON CONFLICT (inbound_id, subscription_id) DO NOTHING",
+                    )
+                    .bind(inbound_id)
+                    .bind(id_i64(entry.subscription_id)?)
+                    .bind(credentials)
+                    .bind(&access_group_id)
+                    .execute(&mut *tx)
+                    .await?
+                    .rows_affected()
+                        > 0;
+                    if inserted {
+                        inserted_inbounds.insert(inbound_id.clone());
+                    }
+                }
+
+                if let Some(outbound_id) = outbound_ids.first() {
+                    let has_route: bool = sqlx::query_scalar(
+                        "SELECT EXISTS(
+                            SELECT 1 FROM subscription_routes WHERE subscription_id = $1
+                         )",
                     )
                     .bind(id_i64(entry.subscription_id)?)
-                    .bind(outbound_id)
-                    .bind(now_i64(now)?)
-                    .execute(&mut *tx)
+                    .fetch_one(&mut *tx)
                     .await?;
+                    if !has_route {
+                        sqlx::query(
+                            "INSERT INTO subscription_routes
+                                (subscription_id, inbound_id, outbound_id, updated_at)
+                             VALUES ($1, '', $2, $3)
+                             ON CONFLICT DO NOTHING",
+                        )
+                        .bind(id_i64(entry.subscription_id)?)
+                        .bind(outbound_id)
+                        .bind(now_i64(now)?)
+                        .execute(&mut *tx)
+                        .await?;
+                    }
                 }
             }
             notify_subscription_nodes(&mut tx, entry.subscription_id).await?;

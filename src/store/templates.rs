@@ -87,6 +87,38 @@ pub(super) async fn template_access_lists_tx(
     Ok((inbound_ids, outbound_ids))
 }
 
+pub(super) async fn provisioning_template_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    template_id: &str,
+) -> Result<Option<ProvisioningTemplateRecord>, StoreError> {
+    let row = sqlx::query(
+        "SELECT template_id, access_group_id, name, description, enabled, quota_gb,
+                duration_h, device_limit, burnable, created_at, updated_at
+         FROM provisioning_templates WHERE template_id = $1",
+    )
+    .bind(template_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    Ok(Some(ProvisioningTemplateRecord {
+        template_id: row.try_get("template_id")?,
+        access_group_id: row.try_get("access_group_id")?,
+        name: row.try_get("name")?,
+        description: row.try_get("description")?,
+        enabled: row.try_get("enabled")?,
+        quota_gb: u64_from_i64(row.try_get("quota_gb")?)?,
+        duration_h: u16::try_from(row.try_get::<i32, _>("duration_h")?)
+            .map_err(|_| StoreError::Corrupt("template duration out of range"))?,
+        device_limit: u8::try_from(row.try_get::<i32, _>("device_limit")?)
+            .map_err(|_| StoreError::Corrupt("template device limit out of range"))?,
+        burnable: row.try_get("burnable")?,
+        created_at: u64_from_i64(row.try_get("created_at")?)?,
+        updated_at: u64_from_i64(row.try_get("updated_at")?)?,
+    }))
+}
+
 impl PgStore {
     pub async fn list_provisioning_templates(
         &self,

@@ -81,30 +81,27 @@ pub(super) async fn apply_template_for_subscription(
 ) -> Result<Value, ActionError> {
     crate::id::validate_storage_ident(template_id)
         .map_err(|reason| ActionError::bad_request(format!("invalid template_id: {reason}")))?;
-    let template = state
-        .store
-        .list_provisioning_templates()
+    let mut snapshot = state.store.read_snapshot().await.map_err(store_error)?;
+    let template = snapshot
+        .provisioning_template(template_id)
         .await
         .map_err(store_error)?
-        .into_iter()
-        .find(|template| template.template_id == template_id)
         .ok_or_else(|| ActionError::not_found("provisioning template not found"))?;
     if !template.enabled {
         return Err(ActionError::bad_request(
             "provisioning template is disabled",
         ));
     }
-    let group = state
-        .store
-        .list_access_groups()
+    match snapshot
+        .access_group_enabled(&template.access_group_id)
         .await
         .map_err(store_error)?
-        .into_iter()
-        .find(|group| group.access_group_id == template.access_group_id)
-        .ok_or_else(|| ActionError::not_found("access group not found"))?;
-    if !group.enabled {
-        return Err(ActionError::bad_request("access group is disabled"));
+    {
+        None => return Err(ActionError::not_found("access group not found")),
+        Some(false) => return Err(ActionError::bad_request("access group is disabled")),
+        Some(true) => {}
     }
+    snapshot.finish().await.map_err(store_error)?;
     // Two ULIDs give roughly 260 bits of entropy for a first-issued URL token.
     let token = format!("{}{}", crate::id::new(), crate::id::new());
     let generator = |subscription_id: u64,

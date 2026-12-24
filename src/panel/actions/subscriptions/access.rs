@@ -156,19 +156,28 @@ pub(crate) async fn set_access_group(
     now: u64,
 ) -> Result<Value, ActionError> {
     let subscription_id = input.get_u64("subscription_id")?;
-    ensure_subscription(state, subscription_id).await?;
     let access_group_id = input.get_str("access_group_id")?.to_owned();
-    let group = state
-        .store
-        .list_access_groups()
+    let mut snapshot = state.store.read_snapshot().await.map_err(store_error)?;
+    if snapshot
+        .load_subscription(subscription_id)
         .await
         .map_err(store_error)?
-        .into_iter()
-        .find(|group| group.access_group_id == access_group_id)
-        .ok_or_else(|| ActionError::not_found("access group not found"))?;
-    if !group.enabled {
-        return Err(ActionError::bad_request("access group is disabled"));
+        .is_none()
+    {
+        return Err(ActionError::not_found(format!(
+            "user {subscription_id} does not exist"
+        )));
     }
+    match snapshot
+        .access_group_enabled(&access_group_id)
+        .await
+        .map_err(store_error)?
+    {
+        None => return Err(ActionError::not_found("access group not found")),
+        Some(false) => return Err(ActionError::bad_request("access group is disabled")),
+        Some(true) => {}
+    }
+    snapshot.finish().await.map_err(store_error)?;
     let token = format!("{}{}", crate::id::new(), crate::id::new());
     let generator = |subscription_id: u64,
                      protocol: &str,

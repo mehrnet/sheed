@@ -146,12 +146,15 @@ impl MasterService {
         self.acks
             .retain(|(connection, _), _| *connection != connection_id);
 
-        let assignments: BTreeSet<SubscriptionId> = self
-            .store
-            .assignments_for(hello.node_id)
-            .await?
-            .into_iter()
+        // Read assignments, subscriptions, and the policy source data from one
+        // repeatable-read snapshot so the initial replay cannot mix revisions.
+        let data = self.load_node_snapshot(hello.node_id).await?;
+        let assignments: BTreeSet<SubscriptionId> = data
+            .assigned_marks
+            .iter()
+            .map(|assigned| assigned.subscription_id)
             .collect();
+        let subscriptions = data.persisted.clone();
         let auth_token_hash: [u8; 32] = sha2::Sha256::digest(hello.auth_token.as_bytes()).into();
         let auth_fingerprint = self
             .peers
@@ -189,6 +192,39 @@ impl MasterService {
             },
         );
         self.node_connections.insert(hello.node_id, connection_id);
+        // Re-check credentials after registration so a concurrent rotation or
+        // revocation cannot leave a stale session behind if the invalidation
+        // notification races the handshake.
+        let still_authenticated = if self.config.require_node_auth {
+            self.store
+                .node_credentials_match(hello.node_id, &auth_token_hash, auth_fingerprint.as_ref())
+                .await?
+        } else {
+            self.store.node_revoked(hello.node_id).await? != Some(true)
+        };
+        if !still_authenticated {
+            self.sessions.remove(&connection_id);
+            self.node_connections.remove(&hello.node_id);
+            self.acks
+                .retain(|(connection, _), _| *connection != connection_id);
+            self.close_requests.insert(connection_id);
+            self.audit(
+                "security",
+                "warn",
+                "Node session rejected",
+                Some(hello.node_id.to_string()),
+                Some("node-token"),
+                None,
+                "denied",
+                serde_json::json!({ "reason": "credentials changed during handshake" }),
+                now,
+            )
+            .await;
+            return Ok(vec![(
+                connection_id,
+                Message::error(ErrorCode::Unauthorized, "node credentials changed"),
+            )]);
+        }
         self.audit(
             "system",
             "info",
@@ -231,9 +267,7 @@ impl MasterService {
             }),
         ));
 
-        let ids: Vec<_> = assignments.into_iter().collect();
-        let subscriptions = self.store.load_subscriptions(&ids).await?;
-        for item in subscriptions {
+        for item in &subscriptions {
             out.push((
                 connection_id,
                 Message::Assign(Assign {
@@ -243,19 +277,20 @@ impl MasterService {
             ));
             out.push((
                 connection_id,
-                Message::Snapshot(self.snapshot_for(&item, connection_id, hello.epoch, None)),
+                Message::Snapshot(self.snapshot_for(item, connection_id, hello.epoch, None)),
             ));
             if lease_ready {
                 out.push((
                     connection_id,
-                    Message::Lease(self.lease_for(&item, hello.node_id)),
+                    Message::Lease(self.lease_for(item, hello.node_id)),
                 ));
             }
         }
         out.push((connection_id, Message::AssignmentsComplete));
         out.push((
             connection_id,
-            self.policy_message(hello.node_id, hello.epoch).await?,
+            self.policy_message_from_data(hello.node_id, hello.epoch, data)
+                .await?,
         ));
         Ok(out)
     }

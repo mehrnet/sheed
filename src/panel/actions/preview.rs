@@ -264,25 +264,30 @@ async fn preview_assign(
 ) -> Result<Value, ActionError> {
     let node_id = input.get_id("node_id")?;
     let subscription_id = input.get_u64("subscription_id")?;
-    let _ = load_preview_subscription(state, subscription_id).await?;
-    if assign {
-        ensure_assignable_node(state, node_id).await?;
-    } else if state
-        .store
-        .node_revoked(node_id)
+    let mut snapshot = state.store.read_snapshot().await.map_err(store_error)?;
+    if snapshot
+        .load_subscription(subscription_id)
         .await
         .map_err(store_error)?
         .is_none()
     {
         return Err(ActionError::not_found(format!(
+            "user {subscription_id} does not exist"
+        )));
+    }
+    let revoked = snapshot.node_revoked(node_id).await.map_err(store_error)?;
+    if assign {
+        validate_assignable_node(revoked, node_id)?;
+    } else if revoked.is_none() {
+        return Err(ActionError::not_found(format!(
             "node {node_id} does not exist"
         )));
     }
-    let current = state
-        .store
+    let current = snapshot
         .nodes_for(subscription_id)
         .await
         .map_err(store_error)?;
+    snapshot.finish().await.map_err(store_error)?;
     let is_assigned = current.contains(&node_id);
     let mut warnings = Vec::new();
     if assign && is_assigned {
@@ -334,15 +339,26 @@ async fn preview_set_assignments(
 ) -> Result<Value, ActionError> {
     let subscription_id = input.get_u64("subscription_id")?;
     let desired = input.get_node_ids()?;
-    let _ = load_preview_subscription(state, subscription_id).await?;
-    for node_id in &desired {
-        ensure_assignable_node(state, *node_id).await?;
+    let mut snapshot = state.store.read_snapshot().await.map_err(store_error)?;
+    if snapshot
+        .load_subscription(subscription_id)
+        .await
+        .map_err(store_error)?
+        .is_none()
+    {
+        return Err(ActionError::not_found(format!(
+            "user {subscription_id} does not exist"
+        )));
     }
-    let current = state
-        .store
+    for node_id in &desired {
+        let revoked = snapshot.node_revoked(*node_id).await.map_err(store_error)?;
+        validate_assignable_node(revoked, *node_id)?;
+    }
+    let current = snapshot
         .nodes_for(subscription_id)
         .await
         .map_err(store_error)?;
+    snapshot.finish().await.map_err(store_error)?;
     let current_set: std::collections::BTreeSet<_> = current.iter().copied().collect();
     let desired_set: std::collections::BTreeSet<_> = desired.iter().copied().collect();
     let added: Vec<String> = desired_set
@@ -437,8 +453,8 @@ async fn preview_node_sync(
     input: &Map<String, Value>,
 ) -> Result<Value, ActionError> {
     let node_id = input.get_id("node_id")?;
-    if state
-        .store
+    let mut snapshot = state.store.read_snapshot().await.map_err(store_error)?;
+    if snapshot
         .node_revoked(node_id)
         .await
         .map_err(store_error)?
@@ -448,11 +464,11 @@ async fn preview_node_sync(
             "node {node_id} does not exist"
         )));
     }
-    let assignments = state
-        .store
-        .assignments_for(node_id)
+    let assignments = snapshot
+        .assigned_marks_for_node(node_id)
         .await
         .map_err(store_error)?;
+    snapshot.finish().await.map_err(store_error)?;
     Ok(preview_json(
         "nodes.sync",
         &format!(

@@ -138,13 +138,10 @@ impl PgStore {
         now: u64,
     ) -> Result<AccessGroupRecord, StoreError> {
         let mut tx = self.pool.begin().await?;
-        let exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM access_groups WHERE access_group_id = $1)",
-        )
-        .bind(access_group_id)
-        .fetch_one(&mut *tx)
-        .await?;
-        if !exists {
+        if lock_access_group_tx(&mut tx, access_group_id)
+            .await?
+            .is_none()
+        {
             return Err(StoreError::Conflict("access group not found"));
         }
         replace_access_group_links_tx(&mut tx, access_group_id, inbound_ids, outbound_ids).await?;
@@ -229,5 +226,20 @@ pub(super) async fn access_group_enabled_tx(
             .bind(access_group_id)
             .fetch_optional(&mut **tx)
             .await?;
+    Ok(enabled)
+}
+
+/// Lock an Access Group row so membership reads and dependent subscription
+/// provisioning observe one stable revision.
+pub(super) async fn lock_access_group_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    access_group_id: &str,
+) -> Result<Option<bool>, StoreError> {
+    let enabled: Option<bool> = sqlx::query_scalar(
+        "SELECT enabled FROM access_groups WHERE access_group_id = $1 FOR UPDATE",
+    )
+    .bind(access_group_id)
+    .fetch_optional(&mut **tx)
+    .await?;
     Ok(enabled)
 }

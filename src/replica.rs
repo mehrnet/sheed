@@ -219,6 +219,8 @@ pub enum ReplicaError {
     Invalid(&'static str),
     #[error("snapshot record is too large")]
     RecordTooLarge,
+    #[error("replica snapshot exceeds maximum size")]
+    SnapshotTooLarge,
     #[error("replica apply error: {0}")]
     Apply(String),
 }
@@ -246,7 +248,7 @@ pub fn validate_snapshot_size(total_bytes: u64) -> Result<(), ReplicaError> {
 
 /// Encode a legacy v1 projection as a zstd-compressed stream of bounded records.
 pub fn encode_snapshot(projection: &ReplicaProjection) -> Result<Vec<u8>, ReplicaError> {
-    encode_snapshot_with(projection, None)
+    encode_snapshot_with_limit(projection, None, MAX_SNAPSHOT_BYTES)
 }
 
 /// Encode a v2 projection carrying the explicit panel-only contract.
@@ -260,16 +262,18 @@ pub fn encode_snapshot_v2(
             "replica v2 snapshot requires a v2 contract",
         ));
     }
-    encode_snapshot_with(projection, Some(contract))
+    encode_snapshot_with_limit(projection, Some(contract), MAX_SNAPSHOT_BYTES)
 }
 
-fn encode_snapshot_with(
+fn encode_snapshot_with_limit(
     projection: &ReplicaProjection,
     contract: Option<ReplicaContract>,
+    max_bytes: u64,
 ) -> Result<Vec<u8>, ReplicaError> {
-    let mut output = Vec::new();
-    {
-        let mut encoder = zstd::Encoder::new(&mut output, 3)?;
+    let max_bytes = usize::try_from(max_bytes).unwrap_or(usize::MAX);
+    let mut writer = BoundedVecWriter::new(max_bytes);
+    let encode_result = (|| -> Result<(), ReplicaError> {
+        let mut encoder = zstd::Encoder::new(&mut writer, 3)?;
         encoder.write_all(if contract.is_some() {
             SNAPSHOT_MAGIC_V2
         } else {
@@ -291,9 +295,52 @@ fn encode_snapshot_with(
             )?;
         }
         encoder.finish()?;
+        Ok(())
+    })();
+    if writer.exceeded {
+        return Err(ReplicaError::SnapshotTooLarge);
     }
+    encode_result?;
+    let output = writer.into_inner();
     validate_snapshot_size(output.len() as u64)?;
     Ok(output)
+}
+
+struct BoundedVecWriter {
+    inner: Vec<u8>,
+    max_bytes: usize,
+    exceeded: bool,
+}
+
+impl BoundedVecWriter {
+    fn new(max_bytes: usize) -> Self {
+        Self {
+            inner: Vec::new(),
+            max_bytes,
+            exceeded: false,
+        }
+    }
+
+    fn into_inner(self) -> Vec<u8> {
+        self.inner
+    }
+}
+
+impl Write for BoundedVecWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.inner.len().saturating_add(buf.len()) > self.max_bytes {
+            self.exceeded = true;
+            return Err(std::io::Error::other(
+                "replica snapshot exceeds maximum size",
+            ));
+        }
+        self.inner.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Decode one record at a time so replica apply memory stays O(record).
@@ -490,6 +537,35 @@ mod tests {
         assert!(validate_snapshot_size(MAX_SNAPSHOT_BYTES).is_ok());
         assert!(validate_snapshot_size(0).is_err());
         assert!(validate_snapshot_size(MAX_SNAPSHOT_BYTES + 1).is_err());
+    }
+
+    #[test]
+    fn snapshot_encoder_aborts_before_exceeding_the_bound() {
+        let projection = ReplicaProjection {
+            generation: 1,
+            templates: vec![ReplicaTemplate {
+                template_id: "t1".into(),
+                name: "Default".into(),
+                content: "<p>{{ name }}</p>".into(),
+                enabled: true,
+            }],
+            pages: Vec::new(),
+            subscriptions: vec![ReplicaSubscription {
+                subscription_id: 1,
+                token_hash: token_hash("token"),
+                user_id: 1,
+                name: Some("Name".into()),
+                access_group_id: Some("ag".into()),
+                access_group_name: "Plan".into(),
+                access_group_description: "Desc".into(),
+                created_at: 1,
+            }],
+        };
+        assert!(encode_snapshot_with_limit(&projection, None, 256 * 1024).is_ok());
+        assert!(matches!(
+            encode_snapshot_with_limit(&projection, None, 16),
+            Err(ReplicaError::SnapshotTooLarge)
+        ));
     }
 
     #[test]

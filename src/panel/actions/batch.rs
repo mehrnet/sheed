@@ -1,13 +1,11 @@
 //! Atomic subscription batch actions.
 
-use std::collections::BTreeMap;
-
 use crate::api::{ActionSpec, Confirm, DangerLevel, Field, FieldKind, Principal};
 use crate::store::{BatchTemplateEntry, NewSubscriptionInput};
 use serde_json::{Map, Value, json};
 
 use super::{
-    ActionError, ActionInput, ApiState, multi_sub_id, openvpn_credentials, store_error,
+    ActionError, ActionInput, ApiState, generate_group_credentials, multi_sub_id, store_error,
     subscription_ids, subscription_url,
 };
 
@@ -129,122 +127,57 @@ pub(super) async fn apply_template(
     let template_id = input.get_str("template_id")?.to_owned();
     crate::id::validate_storage_ident(&template_id)
         .map_err(|reason| ActionError::bad_request(format!("invalid template_id: {reason}")))?;
-    let template = state
-        .store
-        .list_provisioning_templates()
+    let mut snapshot = state.store.read_snapshot().await.map_err(store_error)?;
+    let template = snapshot
+        .provisioning_template(&template_id)
         .await
         .map_err(store_error)?
-        .into_iter()
-        .find(|template| template.template_id == template_id)
         .ok_or_else(|| ActionError::not_found("provisioning template not found"))?;
     if !template.enabled {
         return Err(ActionError::bad_request(
             "provisioning template is disabled",
         ));
     }
-    let group = state
-        .store
-        .list_access_groups()
+    match snapshot
+        .access_group_enabled(&template.access_group_id)
         .await
         .map_err(store_error)?
-        .into_iter()
-        .find(|group| group.access_group_id == template.access_group_id)
-        .ok_or_else(|| ActionError::not_found("access group not found"))?;
-    if !group.enabled {
-        return Err(ActionError::bad_request("access group is disabled"));
+    {
+        None => return Err(ActionError::not_found("access group not found")),
+        Some(false) => return Err(ActionError::bad_request("access group is disabled")),
+        Some(true) => {}
     }
-    let inbound_ids = group.inbound_ids;
-
-    let inbounds = state.store.list_inbounds().await.map_err(store_error)?;
-    let mut by_id = BTreeMap::new();
-    for inbound_id in &inbound_ids {
-        let inbound = inbounds
-            .iter()
-            .find(|inbound| &inbound.id == inbound_id)
-            .ok_or_else(|| ActionError::not_found(format!("inbound {inbound_id} not found")))?;
-        by_id.insert(inbound_id.clone(), inbound);
-    }
-
-    let mut used = BTreeMap::new();
-    let mut existing = BTreeMap::new();
-    for inbound_id in &inbound_ids {
-        used.insert(
-            inbound_id.clone(),
-            state
-                .store
-                .inbound_user_credentials(inbound_id)
-                .await
-                .map_err(store_error)?,
-        );
-        existing.insert(
-            inbound_id.clone(),
-            state
-                .store
-                .inbound_user_subscription_ids(inbound_id)
-                .await
-                .map_err(store_error)?,
-        );
-    }
-    let mut private_keys = state
-        .store
-        .subscription_wireguard_privates(&ids)
-        .await
-        .map_err(store_error)?;
-
-    let mut entries = Vec::with_capacity(ids.len());
-    for subscription_id in &ids {
-        let mut credentials = Vec::new();
-        for inbound_id in &inbound_ids {
-            if existing
-                .get(inbound_id)
-                .is_some_and(|set| set.contains(subscription_id))
-            {
-                continue;
-            }
-            let Some(inbound) = by_id.get(inbound_id) else {
-                continue;
-            };
-            let Some(used) = used.get_mut(inbound_id) else {
-                continue;
-            };
-            let generated = if inbound.protocol == "openvpn" {
-                openvpn_credentials(state, *subscription_id, &inbound.settings, used)
-            } else {
-                crate::panel::provision::generate_outcome(
-                    &inbound.protocol,
-                    &inbound.settings,
-                    used,
-                    private_keys.get(subscription_id).map(String::as_str),
-                )
-            };
-            match generated {
-                crate::store::CredentialOutcome::Generated(credentials_value) => {
-                    if let Some(private) =
-                        credentials_value.get("private_key").and_then(Value::as_str)
-                    {
-                        private_keys.insert(*subscription_id, private.to_owned());
-                    }
-                    used.push(credentials_value.clone());
-                    credentials.push((inbound_id.clone(), credentials_value));
-                }
-                crate::store::CredentialOutcome::NotNeeded => {}
-                crate::store::CredentialOutcome::Failed(reason) => {
-                    return Err(ActionError::conflict(format!(
-                        "provisioning failed: {reason}"
-                    )));
-                }
-            }
-        }
-        entries.push(BatchTemplateEntry {
+    snapshot.finish().await.map_err(store_error)?;
+    let entries = ids
+        .iter()
+        .map(|subscription_id| BatchTemplateEntry {
             subscription_id: *subscription_id,
             token: format!("{}{}", crate::id::new(), crate::id::new()),
-            credentials,
-        });
-    }
-
+            credentials: Vec::new(),
+        })
+        .collect::<Vec<_>>();
+    let generator = |subscription_id: u64,
+                     protocol: &str,
+                     settings: &Value,
+                     used: &[Value],
+                     existing_private: Option<&str>| {
+        generate_group_credentials(
+            state,
+            subscription_id,
+            protocol,
+            settings,
+            used,
+            existing_private,
+        )
+    };
     let results = state
         .store
-        .batch_apply_provisioning_template(&template_id, &entries, now)
+        .batch_apply_provisioning_template_with_generator(
+            &template_id,
+            &entries,
+            now,
+            Some(&generator),
+        )
         .await
         .map_err(store_error)?;
     let subscriptions = results

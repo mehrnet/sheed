@@ -171,22 +171,17 @@ async fn finish_existing(
         ),
         None => (None, None),
     };
-    if let Some(access_group_id) = &access_group_id {
-        let enabled: Option<bool> =
-            sqlx::query_scalar("SELECT enabled FROM access_groups WHERE access_group_id = $1")
-                .bind(access_group_id)
-                .fetch_optional(&mut *tx)
-                .await?;
-        if enabled == Some(true) {
-            redemption::provision_access_group_tx(
-                &mut tx,
-                existing.subscription_id,
-                access_group_id,
-                now,
-                generator,
-            )
-            .await?;
-        }
+    if let Some(access_group_id) = &access_group_id
+        && access_groups::lock_access_group_tx(&mut tx, access_group_id).await? == Some(true)
+    {
+        redemption::provision_access_group_tx(
+            &mut tx,
+            existing.subscription_id,
+            access_group_id,
+            now,
+            generator,
+        )
+        .await?;
     }
     let persisted = load_subscription_tx(&mut tx, existing.subscription_id, false)
         .await?
