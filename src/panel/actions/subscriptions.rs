@@ -107,33 +107,31 @@ pub(super) async fn apply_template_for_subscription(
     }
     // Two ULIDs give roughly 260 bits of entropy for a first-issued URL token.
     let token = format!("{}{}", crate::id::new(), crate::id::new());
+    let generator = |subscription_id: u64,
+                     protocol: &str,
+                     settings: &Value,
+                     used: &[Value],
+                     existing_private: Option<&str>| {
+        generate_group_credentials(
+            state,
+            subscription_id,
+            protocol,
+            settings,
+            used,
+            existing_private,
+        )
+    };
     let applied = state
         .store
-        .apply_provisioning_template(subscription_id, template_id, &token, now)
+        .apply_provisioning_template_with_generator(
+            subscription_id,
+            template_id,
+            &token,
+            now,
+            Some(&generator),
+        )
         .await
         .map_err(store_error)?;
-    provision_group_credentials(
-        state,
-        subscription_id,
-        &applied.access_group_id,
-        &applied.inbound_ids,
-        now,
-    )
-    .await?;
-    let access = state
-        .store
-        .subscription_access(subscription_id)
-        .await
-        .map_err(store_error)?;
-    if access.routes.is_empty()
-        && let Some(outbound_id) = applied.outbound_ids.first()
-    {
-        state
-            .store
-            .set_subscription_route(subscription_id, None, outbound_id, now)
-            .await
-            .map_err(store_error)?;
-    }
     notify_subscription(
         state,
         subscription_id,
@@ -169,71 +167,12 @@ pub(super) fn generate_group_credentials(
     settings: &Value,
     used: &[Value],
     existing_private: Option<&str>,
-) -> Option<Value> {
+) -> crate::store::CredentialOutcome {
     if protocol == "openvpn" {
         openvpn_credentials(state, subscription_id, settings, used)
     } else {
-        crate::panel::provision::generate(protocol, settings, used, existing_private)
+        crate::panel::provision::generate_outcome(protocol, settings, used, existing_private)
     }
-}
-
-async fn provision_group_credentials(
-    state: &ApiState,
-    subscription_id: u64,
-    access_group_id: &str,
-    inbound_ids: &[String],
-    now: u64,
-) -> Result<(), ActionError> {
-    let inbounds = state.store.list_inbounds().await.map_err(store_error)?;
-    let mut wireguard_private = state
-        .store
-        .subscription_wireguard_private(subscription_id)
-        .await
-        .map_err(store_error)?;
-    for inbound_id in inbound_ids {
-        let Some(inbound) = inbounds.iter().find(|inbound| &inbound.id == inbound_id) else {
-            continue;
-        };
-        if inbound
-            .users
-            .iter()
-            .any(|user| user.subscription_id == subscription_id)
-        {
-            continue;
-        }
-        let used = state
-            .store
-            .inbound_user_credentials(inbound_id)
-            .await
-            .map_err(store_error)?;
-        let generated = if inbound.protocol == "openvpn" {
-            openvpn_credentials(state, subscription_id, &inbound.settings, &used)
-        } else {
-            crate::panel::provision::generate(
-                &inbound.protocol,
-                &inbound.settings,
-                &used,
-                wireguard_private.as_deref(),
-            )
-        };
-        if let Some(credentials) = generated {
-            if let Some(private) = credentials.get("private_key").and_then(Value::as_str) {
-                wireguard_private = Some(private.to_owned());
-            }
-            state
-                .store
-                .ensure_inbound_user(
-                    inbound_id,
-                    subscription_id,
-                    &credentials,
-                    access_group_id,
-                    now,
-                )
-                .await
-                .map_err(store_error)?;
-        }
-    }
-    Ok(())
 }
 
 pub(super) fn subscription_json(subscription: &Subscription, control_version: i64) -> Value {

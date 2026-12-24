@@ -454,34 +454,68 @@ pub(super) async fn delete_override(
     Ok(json!({ "user_id": user_id, "deleted": deleted }))
 }
 
+async fn render_preview_template(
+    state: &ApiState,
+    content: String,
+    context: Value,
+) -> Result<String, ActionError> {
+    let permit = state
+        .subscription_render_slots
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| ActionError::unavailable("too many concurrent template renders"))?;
+    let timeout = state.subscription_render_timeout;
+    let rendered = tokio::time::timeout(
+        timeout,
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            subscription_page::render_template(&content, &context)
+        }),
+    )
+    .await;
+    match rendered {
+        Ok(Ok(result)) => result
+            .map_err(|error| ActionError::bad_request(format!("template render failed: {error}"))),
+        Ok(Err(error)) => Err(ActionError::internal(format!(
+            "template render task failed: {error}"
+        ))),
+        Err(_) => Err(ActionError::internal("template render timed out")),
+    }
+}
+
 pub(super) async fn preview_template(
     state: &ApiState,
     input: &Map<String, Value>,
 ) -> Result<Value, ActionError> {
     let content = optional_raw_string(input, "content")?;
     let template_id = optional_raw_string(input, "template_id")?;
+    let override_settings = optional_object(input, "settings")?;
+    let mut snapshot = state.store.read_snapshot().await.map_err(store_error)?;
     let content = match content {
         Some(content) => content,
         None => {
             let template_id = template_id.as_deref().ok_or_else(|| {
                 ActionError::bad_request("provide `content` or `template_id` to preview")
             })?;
-            require_template(state, template_id).await?.content
+            validate_template_id(template_id)?;
+            snapshot
+                .subscription_template(template_id)
+                .await
+                .map_err(store_error)?
+                .ok_or_else(|| ActionError::not_found("subscription template not found"))?
+                .content
         }
     };
-    let mut settings = state
-        .store
+    let mut settings = snapshot
         .subscription_page_settings()
         .await
         .map_err(store_error)?
         .settings;
-    if let Some(override_settings) = optional_object(input, "settings")? {
+    snapshot.finish().await.map_err(store_error)?;
+    if let Some(override_settings) = override_settings {
         settings = subscription_page::merge_settings(&settings, &override_settings);
     }
-    let html =
-        subscription_page::render_template(&content, &subscription_page::sample_context(&settings))
-            .map_err(|error| {
-                ActionError::bad_request(format!("template render failed: {error}"))
-            })?;
+    let context = subscription_page::sample_context(&settings);
+    let html = render_preview_template(state, content, context).await?;
     Ok(json!({ "html": html }))
 }

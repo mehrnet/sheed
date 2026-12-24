@@ -472,10 +472,11 @@ fn openvpn_credentials(
     subscription_id: u64,
     settings: &Value,
     used: &[Value],
-) -> Option<Value> {
+) -> crate::store::CredentialOutcome {
+    use crate::store::CredentialOutcome;
     let mode = crate::panel::openvpn::AuthMode::from_settings(settings);
     if mode == crate::panel::openvpn::AuthMode::None {
-        return None;
+        return CredentialOutcome::NotNeeded;
     }
     let username = format!("u{subscription_id}");
     let mut credentials = json!({ "username": username });
@@ -483,15 +484,30 @@ fn openvpn_credentials(
         credentials["password"] = json!(format!("{}{}", crate::id::new(), crate::id::new()));
     }
     if mode.needs_client_cert() {
-        let ca = crate::panel::openvpn::OpenVpnCa::load_or_generate(&state.certs_dir).ok()?;
-        let cert = ca.issue_client(&username).ok()?;
+        let ca = match crate::panel::openvpn::OpenVpnCa::load_or_generate(&state.certs_dir) {
+            Ok(ca) => ca,
+            Err(error) => {
+                return CredentialOutcome::Failed(format!("loading OpenVPN CA: {error}"));
+            }
+        };
+        let cert = match ca.issue_client(&username) {
+            Ok(cert) => cert,
+            Err(error) => {
+                return CredentialOutcome::Failed(format!(
+                    "issuing OpenVPN client certificate: {error}"
+                ));
+            }
+        };
         if let Some(object) = credentials.as_object_mut() {
             object.insert("client_cert_pem".into(), json!(cert.cert_pem));
             object.insert("client_key_pem".into(), json!(cert.key_pem));
         }
     }
-    credentials["ip"] = json!(openvpn_next_ip(settings, used)?);
-    Some(credentials)
+    let Some(ip) = openvpn_next_ip(settings, used) else {
+        return CredentialOutcome::Failed("OpenVPN address pool is exhausted or invalid".into());
+    };
+    credentials["ip"] = json!(ip);
+    CredentialOutcome::Generated(credentials)
 }
 
 /// Allocate the next free host in the OpenVPN server's /24 pool.
@@ -579,6 +595,9 @@ pub(crate) fn store_error(error: StoreError) -> ActionError {
             ))
         }
         StoreError::Billing(error) => billing_action_error(error),
+        StoreError::Provisioning(message) => {
+            ActionError::conflict(format!("provisioning failed: {message}"))
+        }
         other => {
             eprintln!("sheed-api store error: {other}");
             ActionError::internal("internal storage error")

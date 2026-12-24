@@ -96,6 +96,9 @@ pub async fn run(instance: NodeInstance) -> Result<()> {
     if instance.config.subscription_replica.enabled {
         config
             .software_version
+            .push_str(crate::replica::REPLICA_LEGACY_FEATURE);
+        config
+            .software_version
             .push_str(crate::replica::REPLICA_FEATURE);
     }
     let mut session = NodeSession::new(config, 0)?;
@@ -691,6 +694,12 @@ impl ThrottleSink for LoggingSink {
             .is_some_and(|replica| replica.begin(manifest))
     }
 
+    fn replica_begin_v2(&mut self, manifest: &crate::replica::ReplicaManifestV2) -> bool {
+        self.replica
+            .as_ref()
+            .is_some_and(|replica| replica.begin_v2(manifest))
+    }
+
     fn replica_chunk(
         &mut self,
         chunk: &crate::replica::ReplicaChunk,
@@ -736,6 +745,26 @@ impl ThrottleSink for LoggingSink {
                 "pages": delta.pages.len(),
                 "deletes": delta.deletes.len(),
                 "applied": applied,
+            }),
+        );
+        applied
+    }
+
+    fn replica_delta_v2(&mut self, delta: &crate::replica::ReplicaDeltaV2) -> bool {
+        let Some(replica) = &self.replica else {
+            return false;
+        };
+        let applied = replica.delta_v2(delta);
+        self.logs.log(
+            if applied { "info" } else { "warn" },
+            "replica delta received",
+            json!({
+                "generation": delta.generation,
+                "subscriptions": delta.subscriptions.len(),
+                "pages": delta.pages.len(),
+                "deletes": delta.deletes.len(),
+                "applied": applied,
+                "projection_version": delta.contract.protocol_version,
             }),
         );
         applied

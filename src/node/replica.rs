@@ -8,9 +8,10 @@ use std::time::Duration;
 
 use crate::replica::{
     MAX_CHUNK_BYTES, MAX_DELTA_DELETES, MAX_DELTA_PAGES, MAX_DELTA_SUBSCRIPTIONS,
-    MAX_DELTA_TEMPLATES, MAX_SNAPSHOT_BYTES, ReplicaChunk, ReplicaChunkOutcome, ReplicaDelta,
-    ReplicaError, ReplicaLease, ReplicaManifest, ReplicaPage, ReplicaSubscription, ReplicaTemplate,
-    decode_snapshot, token_hash, valid_sha256_hex,
+    MAX_DELTA_TEMPLATES, MAX_SNAPSHOT_BYTES, REPLICA_PROTOCOL_VERSION, ReplicaChunk,
+    ReplicaChunkOutcome, ReplicaContract, ReplicaDelta, ReplicaDeltaV2, ReplicaError, ReplicaLease,
+    ReplicaManifest, ReplicaManifestV2, ReplicaPage, ReplicaSubscription, ReplicaTemplate,
+    decode_snapshot_versioned, token_hash, valid_sha256_hex,
 };
 use crate::subscription_render::{
     MAX_RENDERED_BYTES, PAGE_CSP, PageTemplateRef, SubscriptionPageContext, escape_html,
@@ -50,12 +51,15 @@ struct PendingSnapshot {
     lease_until: u64,
     upstream_url: String,
     min_generation: u64,
+    version: u32,
+    contract: ReplicaContract,
 }
 
 pub(crate) struct ReplicaStore {
     conn: Connection,
     pending: Option<PendingSnapshot>,
     temp_dir: PathBuf,
+    contract: ReplicaContract,
 }
 
 #[derive(Debug, Clone)]
@@ -75,6 +79,7 @@ struct ReplicaRenderData {
     subscription: ReplicaSubscription,
     page: Option<ReplicaPage>,
     template: Option<ReplicaTemplate>,
+    contract: ReplicaContract,
 }
 
 impl ReplicaHandle {
@@ -92,7 +97,11 @@ impl ReplicaHandle {
     }
 
     pub(crate) fn begin(&self, manifest: &ReplicaManifest) -> bool {
-        self.lock().begin(manifest).is_ok()
+        self.lock().begin_v1(manifest).is_ok()
+    }
+
+    pub(crate) fn begin_v2(&self, manifest: &ReplicaManifestV2) -> bool {
+        self.lock().begin_v2(manifest).is_ok()
     }
 
     pub(crate) fn chunk(&self, chunk: &ReplicaChunk) -> ReplicaChunkOutcome {
@@ -110,7 +119,11 @@ impl ReplicaHandle {
     }
 
     pub(crate) fn delta(&self, delta: &ReplicaDelta) -> bool {
-        self.lock().apply_delta(delta).is_ok()
+        self.lock().apply_delta_v1(delta).is_ok()
+    }
+
+    pub(crate) fn delta_v2(&self, delta: &ReplicaDeltaV2) -> bool {
+        self.lock().apply_delta_v2(delta).is_ok()
     }
 
     pub(crate) fn lease(&self, lease: &ReplicaLease) -> bool {
@@ -148,6 +161,7 @@ impl ReplicaHandle {
             data.page.as_ref(),
             data.template.as_ref(),
             token,
+            data.contract,
         )?;
         if html.len() > MAX_RENDERED_BYTES {
             anyhow::bail!("rendered replica page exceeds {MAX_RENDERED_BYTES} bytes");
@@ -207,10 +221,19 @@ impl ReplicaStore {
             use std::os::unix::fs::PermissionsExt;
             let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
         }
+        let contract = conn
+            .query_row("SELECT value FROM meta WHERE key = 'contract'", [], |row| {
+                row.get::<_, String>(0)
+            })
+            .ok()
+            .and_then(|value| serde_json::from_str::<ReplicaContract>(&value).ok())
+            .filter(|contract| contract.validate().is_ok())
+            .unwrap_or_else(ReplicaContract::legacy_v1);
         Ok(Self {
             conn,
             pending: None,
             temp_dir,
+            contract,
         })
     }
 
@@ -236,31 +259,76 @@ impl ReplicaStore {
             .map(|pending| (pending.generation, pending.received))
     }
 
-    fn begin(&mut self, manifest: &ReplicaManifest) -> Result<()> {
-        if manifest.total_bytes == 0 || manifest.total_bytes > MAX_SNAPSHOT_BYTES {
+    fn begin_v1(&mut self, manifest: &ReplicaManifest) -> Result<()> {
+        self.begin_snapshot(
+            1,
+            ReplicaContract::legacy_v1(),
+            manifest.generation,
+            manifest.total_bytes,
+            &manifest.sha256,
+            manifest.resume_offset,
+            manifest.lease_until,
+            &manifest.upstream_url,
+            manifest.min_generation,
+        )
+    }
+
+    fn begin_v2(&mut self, manifest: &ReplicaManifestV2) -> Result<()> {
+        if manifest.contract.validate().is_err()
+            || manifest.contract.protocol_version != REPLICA_PROTOCOL_VERSION
+        {
+            anyhow::bail!("replica contract is invalid");
+        }
+        self.begin_snapshot(
+            2,
+            manifest.contract,
+            manifest.generation,
+            manifest.total_bytes,
+            &manifest.sha256,
+            manifest.resume_offset,
+            manifest.lease_until,
+            &manifest.upstream_url,
+            manifest.min_generation,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn begin_snapshot(
+        &mut self,
+        version: u32,
+        contract: ReplicaContract,
+        generation: u64,
+        total_bytes: u64,
+        sha256: &str,
+        resume_offset: u64,
+        lease_until: u64,
+        upstream_url: &str,
+        min_generation: u64,
+    ) -> Result<()> {
+        if total_bytes == 0 || total_bytes > MAX_SNAPSHOT_BYTES {
             anyhow::bail!("replica snapshot size is out of range");
         }
-        if !valid_sha256_hex(&manifest.sha256) {
+        if !valid_sha256_hex(sha256) {
             anyhow::bail!("replica snapshot digest is invalid");
         }
-        if manifest.resume_offset > manifest.total_bytes {
+        if resume_offset > total_bytes {
             anyhow::bail!("replica snapshot resume offset is out of range");
         }
-        if manifest.min_generation > manifest.generation
-            || manifest.generation < self.generation()?
-        {
+        if min_generation > generation || generation < self.generation()? {
             anyhow::bail!("replica snapshot generation is stale");
         }
         if let Some(pending) = &self.pending
-            && pending.generation == manifest.generation
-            && pending.total_bytes == manifest.total_bytes
-            && pending.sha256 == manifest.sha256
-            && pending.received == manifest.resume_offset
+            && pending.generation == generation
+            && pending.total_bytes == total_bytes
+            && pending.sha256 == sha256
+            && pending.received == resume_offset
+            && pending.version == version
+            && pending.contract == contract
         {
             // Keep the partial file: the panel is resuming this stream.
             return Ok(());
         }
-        if manifest.resume_offset != 0 {
+        if resume_offset != 0 {
             anyhow::bail!("replica snapshot resume state does not match");
         }
         if let Some(previous) = self.pending.take() {
@@ -276,14 +344,16 @@ impl ReplicaStore {
             .open(&path)?;
         file.sync_all()?;
         self.pending = Some(PendingSnapshot {
-            generation: manifest.generation,
-            total_bytes: manifest.total_bytes,
-            sha256: manifest.sha256.clone(),
+            generation,
+            total_bytes,
+            sha256: sha256.to_owned(),
             received: 0,
             path,
-            lease_until: manifest.lease_until,
-            upstream_url: manifest.upstream_url.clone(),
-            min_generation: manifest.min_generation,
+            lease_until,
+            upstream_url: upstream_url.to_owned(),
+            min_generation,
+            version,
+            contract,
         });
         Ok(())
     }
@@ -338,8 +408,10 @@ impl ReplicaStore {
         tx.execute("DELETE FROM templates", [])?;
         tx.execute("DELETE FROM pages", [])?;
         tx.execute("DELETE FROM subscriptions", [])?;
-        decode_snapshot(file, |record| {
-            let result = match record {
+        let contract = pending.contract;
+        let version = pending.version;
+        let apply_record = |record: crate::replica::SnapshotRecord| {
+            let sql_result = match record {
                 crate::replica::SnapshotRecord::Template(template) => tx.execute(
                     "INSERT OR REPLACE INTO templates (template_id, payload) VALUES (?1, ?2)",
                     params![
@@ -371,49 +443,117 @@ impl ReplicaStore {
                             .map_err(|error| ReplicaError::Apply(error.to_string()))?
                     ],
                 ),
+                crate::replica::SnapshotRecord::Contract(_) => {
+                    return Err(ReplicaError::Invalid("unexpected replica contract record"));
+                }
             };
-            result
+            sql_result
                 .map(|_| ())
                 .map_err(|error| ReplicaError::Apply(error.to_string()))
-        })
-        .map_err(|error| anyhow::anyhow!("{error}"))?;
+        };
+        if version >= 2 {
+            decode_snapshot_versioned(
+                file,
+                |decoded| {
+                    if decoded != contract {
+                        return Err(ReplicaError::Invalid("replica contract changed mid-stream"));
+                    }
+                    Ok(())
+                },
+                apply_record,
+            )
+            .map_err(|error| anyhow::anyhow!("{error}"))?;
+        } else {
+            decode_snapshot_versioned(file, |_| Ok(()), apply_record)
+                .map_err(|error| anyhow::anyhow!("{error}"))?;
+        }
         set_meta_tx(&tx, "generation", &pending.generation.to_string())?;
         set_meta_tx(&tx, "lease_until", &pending.lease_until.to_string())?;
         set_meta_tx(&tx, "min_generation", &pending.min_generation.to_string())?;
         set_meta_tx(&tx, "upstream_url", &pending.upstream_url)?;
+        set_meta_tx(&tx, "contract", &serde_json::to_string(&contract)?)?;
         tx.commit()?;
+        self.contract = contract;
         Ok(())
     }
 
-    fn apply_delta(&mut self, delta: &ReplicaDelta) -> Result<()> {
+    fn apply_delta_v1(&mut self, delta: &ReplicaDelta) -> Result<()> {
+        self.apply_delta_parts(
+            delta.from_generation,
+            delta.generation,
+            delta.min_generation,
+            delta.lease_until,
+            &delta.upstream_url,
+            &delta.templates,
+            &delta.pages,
+            &delta.subscriptions,
+            &delta.deletes,
+            None,
+        )
+    }
+
+    fn apply_delta_v2(&mut self, delta: &ReplicaDeltaV2) -> Result<()> {
+        if delta.contract.validate().is_err()
+            || delta.contract.protocol_version != REPLICA_PROTOCOL_VERSION
+        {
+            anyhow::bail!("replica delta contract is invalid");
+        }
+        self.apply_delta_parts(
+            delta.from_generation,
+            delta.generation,
+            delta.min_generation,
+            delta.lease_until,
+            &delta.upstream_url,
+            &delta.templates,
+            &delta.pages,
+            &delta.subscriptions,
+            &delta.deletes,
+            Some(delta.contract),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_delta_parts(
+        &mut self,
+        from_generation: u64,
+        generation: u64,
+        min_generation: u64,
+        lease_until: u64,
+        upstream_url: &str,
+        templates: &[ReplicaTemplate],
+        pages: &[ReplicaPage],
+        subscriptions: &[ReplicaSubscription],
+        deletes: &[u64],
+        contract: Option<ReplicaContract>,
+    ) -> Result<()> {
         let current_generation = self.generation()?;
-        if delta.from_generation != current_generation
-            || delta.generation < current_generation
-            || delta.min_generation > delta.generation
+        if from_generation != current_generation
+            || generation < current_generation
+            || min_generation > generation
         {
             anyhow::bail!("replica delta does not follow the current generation");
         }
-        if delta.templates.len() > MAX_DELTA_TEMPLATES
-            || delta.pages.len() > MAX_DELTA_PAGES
-            || delta.subscriptions.len() > MAX_DELTA_SUBSCRIPTIONS
-            || delta.deletes.len() > MAX_DELTA_DELETES
+        if templates.len() > MAX_DELTA_TEMPLATES
+            || pages.len() > MAX_DELTA_PAGES
+            || subscriptions.len() > MAX_DELTA_SUBSCRIPTIONS
+            || deletes.len() > MAX_DELTA_DELETES
         {
             anyhow::bail!("replica delta exceeds manifest limits");
         }
         let tx = self.conn.transaction()?;
-        for template in &delta.templates {
+        for template in templates {
             tx.execute(
                 "INSERT OR REPLACE INTO templates (template_id, payload) VALUES (?1, ?2)",
                 params![template.template_id, postcard::to_stdvec(template)?],
             )?;
         }
-        for page in &delta.pages {
+        for page in pages {
             tx.execute(
                 "INSERT OR REPLACE INTO pages (user_id, payload) VALUES (?1, ?2)",
                 params![i64::try_from(page.user_id)?, postcard::to_stdvec(page)?],
             )?;
         }
-        for subscription in &delta.subscriptions {
+        for subscription in subscriptions {
             let subscription_id = i64::try_from(subscription.subscription_id)?;
             // A token rotation updates the unique hash under the stable id.
             tx.execute(
@@ -432,17 +572,23 @@ impl ReplicaStore {
                 ],
             )?;
         }
-        for subscription_id in &delta.deletes {
+        for subscription_id in deletes {
             tx.execute(
                 "DELETE FROM subscriptions WHERE subscription_id = ?1",
                 [i64::try_from(*subscription_id)?],
             )?;
         }
-        set_meta_tx(&tx, "generation", &delta.generation.to_string())?;
-        set_meta_tx(&tx, "lease_until", &delta.lease_until.to_string())?;
-        set_meta_tx(&tx, "min_generation", &delta.min_generation.to_string())?;
-        set_meta_tx(&tx, "upstream_url", &delta.upstream_url)?;
+        set_meta_tx(&tx, "generation", &generation.to_string())?;
+        set_meta_tx(&tx, "lease_until", &lease_until.to_string())?;
+        set_meta_tx(&tx, "min_generation", &min_generation.to_string())?;
+        set_meta_tx(&tx, "upstream_url", upstream_url)?;
+        if let Some(contract) = contract {
+            set_meta_tx(&tx, "contract", &serde_json::to_string(&contract)?)?;
+        }
         tx.commit()?;
+        if let Some(contract) = contract {
+            self.contract = contract;
+        }
         Ok(())
     }
 
@@ -522,6 +668,7 @@ impl ReplicaStore {
             subscription,
             page,
             template,
+            contract: self.contract,
         })))
     }
 }
@@ -825,6 +972,7 @@ fn render_page(
     page: Option<&ReplicaPage>,
     template: Option<&ReplicaTemplate>,
     token_path: &str,
+    contract: ReplicaContract,
 ) -> Result<String> {
     let settings = page
         .and_then(|page| serde_json::from_str::<Value>(&page.settings).ok())
@@ -857,6 +1005,8 @@ fn render_page(
         page_template,
         live: None,
         replica: true,
+        projection_version: contract.protocol_version,
+        voucher_state: contract.voucher_state,
     }
     .to_value();
     if let Some(template) = template

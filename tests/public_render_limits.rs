@@ -62,3 +62,64 @@ async fn public_subscription_render_slots_are_bounded(pool: sqlx::PgPool) {
     assert!(body.contains("\"profiles\""), "{body}");
     assert!(!body.is_empty());
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn template_preview_rendering_is_bounded_and_off_worker(pool: sqlx::PgPool) {
+    let mut bounded = state(pool.clone());
+    bounded.subscription_render_slots = Arc::new(Semaphore::new(1));
+    bounded.subscription_render_timeout = Duration::from_secs(5);
+    let app = sheed::panel::api::router(bounded.clone());
+    let token = seed_owner(&pool).await;
+
+    let (status, rendered) = action(
+        &app,
+        &token,
+        "subscription.templates.preview",
+        json!({ "content": "<p>{{ name }}</p>" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{rendered}");
+    assert!(
+        rendered["html"]
+            .as_str()
+            .unwrap()
+            .contains("Sample subscription")
+    );
+
+    let held = bounded
+        .subscription_render_slots
+        .clone()
+        .acquire_owned()
+        .await
+        .unwrap();
+    let (status, busy) = action(
+        &app,
+        &token,
+        "subscription.templates.preview",
+        json!({ "content": "<p>{{ name }}</p>" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{busy}");
+    drop(held);
+
+    let mut timed = state(pool.clone());
+    timed.subscription_render_timeout = Duration::from_millis(1);
+    let timed_app = sheed::panel::api::router(timed);
+    let (status, timed_out) = action(
+        &timed_app,
+        &token,
+        "subscription.templates.preview",
+        json!({
+            "content": "{% for i in range(0, 10000) %}{% for j in range(0, 10000) %}{% endfor %}{% endfor %}"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{timed_out}");
+    assert!(
+        timed_out["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("timed out"),
+        "{timed_out}"
+    );
+}

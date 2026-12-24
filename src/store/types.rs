@@ -73,6 +73,8 @@ pub enum StoreError {
     InvalidId(String),
     #[error("subscription {0} does not exist")]
     UnknownSubscription(u64),
+    #[error("provisioning failed: {0}")]
+    Provisioning(String),
 }
 
 #[derive(Debug, Clone)]
@@ -220,6 +222,29 @@ pub enum RedeemTarget {
     TopUp(u64),
 }
 
+/// Result of generating credentials for one inbound.
+///
+/// `NotNeeded` covers intentionally panel-managed or admin-entered credentials
+/// (for example OpenVPN user/password mode or protocols the panel cannot
+/// derive). `Failed` is a real configuration or resource error that must abort
+/// the surrounding provisioning transaction instead of silently skipping the
+/// inbound.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CredentialOutcome {
+    Generated(serde_json::Value),
+    NotNeeded,
+    Failed(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RedemptionSummary {
+    pub id: u64,
+    pub provider_id: u16,
+    pub order_id: u32,
+    pub subscription_id: u64,
+    pub redeemed_at: u64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RedeemOutcome {
     Bootstrapped,
@@ -233,6 +258,8 @@ pub struct RedeemResult {
     pub subscription_id: u64,
     pub subscription: Subscription,
     pub control_version: i64,
+    pub access_group_id: Option<String>,
+    pub subscription_token: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

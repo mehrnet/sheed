@@ -69,6 +69,13 @@ cancel a partially-read frame.
 
 `ConnectionId` is a server-local routing handle; it never appears on the wire.
 
+Replica subscription-page nodes negotiate the versioned `ReplicaReady` /
+`ReplicaHello` flow. Nodes advertising `+replica2` receive
+`ReplicaManifestV2`/`ReplicaDeltaV2` and v2 snapshot headers carrying an explicit
+`ReplicaContract` (`live_data`, `profiles`, and `voucher_state` are false so
+panel-only data never enters the replica projection). Legacy `+replica1` nodes
+continue to receive the v1 messages and snapshot format.
+
 ---
 
 ## 4. Session lifecycle

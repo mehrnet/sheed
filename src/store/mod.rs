@@ -159,23 +159,29 @@ async fn finish_existing(
     }
     // Replays also repair credentials/routes missing from legacy or partially
     // provisioned redemptions without consuming another voucher.
-    let access_group_id: Option<String> =
-        sqlx::query_scalar("SELECT access_group_id FROM subscriptions WHERE id = $1")
+    let row =
+        sqlx::query("SELECT access_group_id, subscription_token FROM subscriptions WHERE id = $1")
             .bind(id_i64(existing.subscription_id)?)
             .fetch_optional(&mut *tx)
-            .await?
-            .flatten();
-    if let Some(access_group_id) = access_group_id {
+            .await?;
+    let (access_group_id, subscription_token): (Option<String>, Option<String>) = match row {
+        Some(row) => (
+            row.try_get("access_group_id")?,
+            row.try_get("subscription_token")?,
+        ),
+        None => (None, None),
+    };
+    if let Some(access_group_id) = &access_group_id {
         let enabled: Option<bool> =
             sqlx::query_scalar("SELECT enabled FROM access_groups WHERE access_group_id = $1")
-                .bind(&access_group_id)
+                .bind(access_group_id)
                 .fetch_optional(&mut *tx)
                 .await?;
         if enabled == Some(true) {
             redemption::provision_access_group_tx(
                 &mut tx,
                 existing.subscription_id,
-                &access_group_id,
+                access_group_id,
                 now,
                 generator,
             )
@@ -193,6 +199,8 @@ async fn finish_existing(
         subscription_id: existing.subscription_id,
         subscription: persisted.subscription,
         control_version: persisted.control_version,
+        access_group_id,
+        subscription_token,
     })
 }
 
@@ -213,7 +221,7 @@ async fn load_subscription_tx(
     row.as_ref().map(decode_subscription).transpose()
 }
 
-async fn get_redemption_tx(
+pub(super) async fn get_redemption_tx(
     tx: &mut Transaction<'_, Postgres>,
     order: ProviderOrder,
 ) -> Result<Option<RedemptionRecord>, StoreError> {

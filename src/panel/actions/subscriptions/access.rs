@@ -53,21 +53,12 @@ pub(crate) async fn redeem(
         RedeemOutcome::ToppedUp => "topped_up",
         RedeemOutcome::AlreadyRedeemed => "already_redeemed",
     };
-    let access_group_id = state
-        .store
-        .subscription_access_group(result.subscription_id)
-        .await
-        .map_err(store_error)?;
-    let subscription_token = state
-        .store
-        .subscription_token(result.subscription_id)
-        .await
-        .map_err(store_error)?;
     Ok(json!({
         "outcome": outcome,
         "subscription_id": result.subscription_id,
-        "access_group_id": access_group_id,
-        "subscription_url": subscription_token
+        "access_group_id": result.access_group_id,
+        "subscription_url": result
+            .subscription_token
             .as_deref()
             .map(|token| subscription_url(state, token))
             .unwrap_or_default(),
@@ -179,31 +170,29 @@ pub(crate) async fn set_access_group(
         return Err(ActionError::bad_request("access group is disabled"));
     }
     let token = format!("{}{}", crate::id::new(), crate::id::new());
+    let generator = |subscription_id: u64,
+                     protocol: &str,
+                     settings: &Value,
+                     used: &[Value],
+                     existing_private: Option<&str>| {
+        generate_group_credentials(
+            state,
+            subscription_id,
+            protocol,
+            settings,
+            used,
+            existing_private,
+        )
+    };
     let access = state
         .store
-        .set_subscription_access_group(subscription_id, &access_group_id, Some(&token), now)
-        .await
-        .map_err(store_error)?;
-    provision_group_credentials(
-        state,
-        subscription_id,
-        &access_group_id,
-        &access.inbound_ids,
-        now,
-    )
-    .await?;
-    if access.routes.is_empty()
-        && let Some(outbound_id) = access.outbound_ids.first()
-    {
-        state
-            .store
-            .set_subscription_route(subscription_id, None, outbound_id, now)
-            .await
-            .map_err(store_error)?;
-    }
-    let access = state
-        .store
-        .subscription_access(subscription_id)
+        .set_subscription_access_group_with_generator(
+            subscription_id,
+            &access_group_id,
+            Some(&token),
+            now,
+            Some(&generator),
+        )
         .await
         .map_err(store_error)?;
     Ok(subscription_access_json(state, access))

@@ -48,6 +48,39 @@ fn install(handle: &ReplicaHandle, projection: &crate::replica::ReplicaProjectio
     }
 }
 
+fn install_v2(
+    handle: &ReplicaHandle,
+    projection: &crate::replica::ReplicaProjection,
+    contract: crate::replica::ReplicaContract,
+    lease: u64,
+) {
+    let payload = crate::replica::encode_snapshot_v2(projection, contract).unwrap();
+    let manifest = crate::replica::ReplicaManifestV2 {
+        generation: projection.generation,
+        total_bytes: payload.len() as u64,
+        sha256: crate::replica::sha256_hex(&payload),
+        lease_until: lease,
+        upstream_url: "https://panel.example".into(),
+        min_generation: projection.generation,
+        resume_offset: 0,
+        contract,
+    };
+    assert!(handle.begin_v2(&manifest));
+    for (index, chunk) in payload.chunks(crate::replica::MAX_CHUNK_BYTES).enumerate() {
+        let offset = index * crate::replica::MAX_CHUNK_BYTES;
+        let outcome = handle.chunk(&ReplicaChunk {
+            generation: projection.generation,
+            offset: offset as u64,
+            data: chunk.to_vec(),
+        });
+        if offset + chunk.len() == payload.len() {
+            assert_eq!(outcome, crate::replica::ReplicaChunkOutcome::Complete);
+        } else {
+            assert_eq!(outcome, crate::replica::ReplicaChunkOutcome::Partial);
+        }
+    }
+}
+
 fn projection(generation: u64) -> crate::replica::ReplicaProjection {
     crate::replica::ReplicaProjection {
         generation,
@@ -627,4 +660,76 @@ async fn tls_listener_serves_pages_and_supports_client_certificate_auth() {
         String::from_utf8_lossy(&response)
     );
     task.abort();
+}
+
+#[test]
+fn v2_snapshot_and_delta_render_the_panel_only_contract() {
+    let (_dir, handle) = handle("v2");
+    let mut projection = projection(5);
+    projection.templates[0].content =
+        "<p>{{ projection_version }}|{{ voucher_state }}|{{ live_data }}|{{ replica }}</p>".into();
+    projected_contract_render(&handle, &projection);
+    let rotated = subscription(1, "token-two", 7);
+    assert!(handle.delta_v2(&crate::replica::ReplicaDeltaV2 {
+        from_generation: 5,
+        generation: 6,
+        templates: Vec::new(),
+        pages: Vec::new(),
+        subscriptions: vec![rotated],
+        deletes: Vec::new(),
+        lease_until: 1_000,
+        upstream_url: "https://panel.example".into(),
+        min_generation: 6,
+        contract: crate::replica::ReplicaContract::panel_only(),
+    }));
+    assert!(matches!(
+        handle.resolve("token-one", 500).unwrap(),
+        ReplicaResponse::NotFound
+    ));
+    match handle.resolve("token-two", 500).unwrap() {
+        ReplicaResponse::Html(html) => assert!(html.contains("2|False|False|True"), "{html}"),
+        other => panic!("unexpected response: {other:?}"),
+    }
+
+    let mut exposed = crate::replica::ReplicaContract::panel_only();
+    exposed.voucher_state = true;
+    let manifest = crate::replica::ReplicaManifestV2 {
+        generation: 7,
+        total_bytes: 1,
+        sha256: crate::replica::sha256_hex(b"x"),
+        lease_until: 1_000,
+        upstream_url: "https://panel.example".into(),
+        min_generation: 7,
+        resume_offset: 0,
+        contract: exposed,
+    };
+    assert!(!handle.begin_v2(&manifest));
+    assert!(!handle.delta_v2(&crate::replica::ReplicaDeltaV2 {
+        from_generation: 6,
+        generation: 7,
+        templates: Vec::new(),
+        pages: Vec::new(),
+        subscriptions: Vec::new(),
+        deletes: Vec::new(),
+        lease_until: 1_000,
+        upstream_url: "https://panel.example".into(),
+        min_generation: 7,
+        contract: exposed,
+    }));
+}
+
+fn projected_contract_render(
+    handle: &ReplicaHandle,
+    projection: &crate::replica::ReplicaProjection,
+) {
+    install_v2(
+        handle,
+        projection,
+        crate::replica::ReplicaContract::panel_only(),
+        1_000,
+    );
+    match handle.resolve("token-one", 500).unwrap() {
+        ReplicaResponse::Html(html) => assert!(html.contains("2|False|False|True"), "{html}"),
+        other => panic!("unexpected response: {other:?}"),
+    }
 }

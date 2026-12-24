@@ -197,6 +197,14 @@ export interface VoucherProductSummary {
   updated_at: number;
 }
 
+export interface VoucherRedemptionSummary {
+  redemption_id: number;
+  provider_id: number;
+  order_id: number;
+  subscription_id: number;
+  redeemed_at: number;
+}
+
 export interface ProvisioningTemplateSummary {
   template_id: string;
   access_group_id: string;

@@ -19,8 +19,8 @@ use crate::control::session_state::{
     NodeSessionState, PersistedLease, PersistedSubscription, SESSION_STATE_VERSION,
 };
 use crate::replica::{
-    MAX_CHUNK_BYTES, ReplicaAck, ReplicaChunk, ReplicaChunkOutcome, ReplicaDelta, ReplicaHello,
-    ReplicaLease, ReplicaManifest,
+    MAX_CHUNK_BYTES, ReplicaAck, ReplicaChunk, ReplicaChunkOutcome, ReplicaDelta, ReplicaDeltaV2,
+    ReplicaHello, ReplicaLease, ReplicaManifest, ReplicaManifestV2,
 };
 
 pub const MIN_REPORT_INTERVAL_MS: u32 = 100;
@@ -105,6 +105,11 @@ pub trait ThrottleSink {
         false
     }
 
+    /// Begin receiving a v2 compressed snapshot stream with a contract header.
+    fn replica_begin_v2(&mut self, _manifest: &ReplicaManifestV2) -> bool {
+        false
+    }
+
     /// Apply one snapshot chunk and report whether it was partial, complete, or
     /// rejected by the local replica store.
     fn replica_chunk(&mut self, _chunk: &ReplicaChunk) -> ReplicaChunkOutcome {
@@ -112,6 +117,10 @@ pub trait ThrottleSink {
     }
 
     fn replica_delta(&mut self, _delta: &ReplicaDelta) -> bool {
+        false
+    }
+
+    fn replica_delta_v2(&mut self, _delta: &ReplicaDeltaV2) -> bool {
         false
     }
 
@@ -529,6 +538,61 @@ impl NodeSession {
         }
     }
 
+    fn accept_replica_manifest<S: ThrottleSink>(
+        &mut self,
+        sink: &mut S,
+        generation: u64,
+        total_bytes: u64,
+        resume_offset: u64,
+        now_ms: u64,
+        begin: impl FnOnce(&mut S) -> bool,
+    ) {
+        if generation < sink.replica_generation() || resume_offset > total_bytes {
+            self.replica_receiving = false;
+            self.replica_next_request_ms = now_ms;
+            return;
+        }
+        if !begin(sink) {
+            self.replica_receiving = false;
+            self.replica_next_request_ms = now_ms.saturating_add(REPLICA_SYNC_INTERVAL_MS);
+            return;
+        }
+        self.replica_receiving = true;
+        self.replica_stream_generation = generation;
+        self.replica_expected_bytes = total_bytes;
+        self.replica_received_bytes = resume_offset;
+        self.replica_last_chunk_ms = now_ms;
+    }
+
+    fn apply_replica_delta<S: ThrottleSink>(
+        &mut self,
+        sink: &mut S,
+        from_generation: u64,
+        generation: u64,
+        now_ms: u64,
+        apply: impl FnOnce(&mut S) -> bool,
+    ) {
+        let current = sink.replica_generation();
+        if from_generation != current || generation < current {
+            self.replica_next_request_ms = now_ms;
+            return;
+        }
+        let applied = apply(sink);
+        self.replica_receiving = false;
+        self.replica_stream_generation = if applied {
+            generation
+        } else {
+            self.replica_stream_generation
+        };
+        self.replica_received_bytes = 0;
+        self.replica_expected_bytes = 0;
+        self.replica_next_request_ms = if applied {
+            now_ms.saturating_add(REPLICA_SYNC_INTERVAL_MS)
+        } else {
+            now_ms
+        };
+    }
+
     /// Handle one decoded master message. Returns messages to send back.
     pub fn on_message<M: Meter, S: ThrottleSink>(
         &mut self,
@@ -569,23 +633,28 @@ impl NodeSession {
                 Ok(Vec::new())
             }
             Message::ReplicaManifest(manifest) => {
-                if manifest.generation < sink.replica_generation()
-                    || manifest.resume_offset > manifest.total_bytes
-                {
-                    self.replica_receiving = false;
-                    self.replica_next_request_ms = now_ms;
-                    return Ok(Vec::new());
+                self.accept_replica_manifest(
+                    sink,
+                    manifest.generation,
+                    manifest.total_bytes,
+                    manifest.resume_offset,
+                    now_ms,
+                    |sink| sink.replica_begin(&manifest),
+                );
+                Ok(Vec::new())
+            }
+            Message::ReplicaManifestV2(manifest) => {
+                if manifest.contract.validate().is_err() {
+                    return Err(NodeError::Unexpected("ReplicaManifestV2"));
                 }
-                if !sink.replica_begin(&manifest) {
-                    self.replica_receiving = false;
-                    self.replica_next_request_ms = now_ms.saturating_add(REPLICA_SYNC_INTERVAL_MS);
-                    return Ok(Vec::new());
-                }
-                self.replica_receiving = true;
-                self.replica_stream_generation = manifest.generation;
-                self.replica_expected_bytes = manifest.total_bytes;
-                self.replica_received_bytes = manifest.resume_offset;
-                self.replica_last_chunk_ms = now_ms;
+                self.accept_replica_manifest(
+                    sink,
+                    manifest.generation,
+                    manifest.total_bytes,
+                    manifest.resume_offset,
+                    now_ms,
+                    |sink| sink.replica_begin_v2(&manifest),
+                );
                 Ok(Vec::new())
             }
             Message::ReplicaChunk(chunk) => {
@@ -640,25 +709,26 @@ impl NodeSession {
                 }
             }
             Message::ReplicaDelta(delta) => {
-                let current = sink.replica_generation();
-                if delta.from_generation != current || delta.generation < current {
-                    self.replica_next_request_ms = now_ms;
-                    return Ok(Vec::new());
+                self.apply_replica_delta(
+                    sink,
+                    delta.from_generation,
+                    delta.generation,
+                    now_ms,
+                    |sink| sink.replica_delta(&delta),
+                );
+                Ok(Vec::new())
+            }
+            Message::ReplicaDeltaV2(delta) => {
+                if delta.contract.validate().is_err() {
+                    return Err(NodeError::Unexpected("ReplicaDeltaV2"));
                 }
-                let applied = sink.replica_delta(&delta);
-                self.replica_receiving = false;
-                self.replica_stream_generation = if applied {
-                    delta.generation
-                } else {
-                    self.replica_stream_generation
-                };
-                self.replica_received_bytes = 0;
-                self.replica_expected_bytes = 0;
-                self.replica_next_request_ms = if applied {
-                    now_ms.saturating_add(REPLICA_SYNC_INTERVAL_MS)
-                } else {
-                    now_ms
-                };
+                self.apply_replica_delta(
+                    sink,
+                    delta.from_generation,
+                    delta.generation,
+                    now_ms,
+                    |sink| sink.replica_delta_v2(&delta),
+                );
                 Ok(Vec::new())
             }
             Message::ReplicaLease(lease) => {

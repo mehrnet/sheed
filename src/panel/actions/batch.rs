@@ -210,20 +210,29 @@ pub(super) async fn apply_template(
             let generated = if inbound.protocol == "openvpn" {
                 openvpn_credentials(state, *subscription_id, &inbound.settings, used)
             } else {
-                crate::panel::provision::generate(
+                crate::panel::provision::generate_outcome(
                     &inbound.protocol,
                     &inbound.settings,
                     used,
                     private_keys.get(subscription_id).map(String::as_str),
                 )
             };
-            if let Some(credentials_value) = generated {
-                if let Some(private) = credentials_value.get("private_key").and_then(Value::as_str)
-                {
-                    private_keys.insert(*subscription_id, private.to_owned());
+            match generated {
+                crate::store::CredentialOutcome::Generated(credentials_value) => {
+                    if let Some(private) =
+                        credentials_value.get("private_key").and_then(Value::as_str)
+                    {
+                        private_keys.insert(*subscription_id, private.to_owned());
+                    }
+                    used.push(credentials_value.clone());
+                    credentials.push((inbound_id.clone(), credentials_value));
                 }
-                used.push(credentials_value.clone());
-                credentials.push((inbound_id.clone(), credentials_value));
+                crate::store::CredentialOutcome::NotNeeded => {}
+                crate::store::CredentialOutcome::Failed(reason) => {
+                    return Err(ActionError::conflict(format!(
+                        "provisioning failed: {reason}"
+                    )));
+                }
             }
         }
         entries.push(BatchTemplateEntry {

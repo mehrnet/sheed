@@ -84,23 +84,34 @@ impl PgStore {
         provider_id: u16,
         product_id: u16,
     ) -> Result<Option<VoucherProductRecord>, StoreError> {
-        let row = sqlx::query(
-            "SELECT provider_id, product_id, access_group_id, created_at, updated_at
-             FROM voucher_products WHERE provider_id = $1 AND product_id = $2",
-        )
-        .bind(i32::from(provider_id))
-        .bind(i32::from(product_id))
-        .fetch_optional(&self.pool)
-        .await?;
-        let Some(row) = row else {
-            return Ok(None);
-        };
-        Ok(Some(VoucherProductRecord {
-            provider_id,
-            product_id,
-            access_group_id: row.try_get("access_group_id")?,
-            created_at: u64_from_i64(row.try_get("created_at")?)?,
-            updated_at: u64_from_i64(row.try_get("updated_at")?)?,
-        }))
+        let mut snapshot = self.read_snapshot().await?;
+        let product = snapshot.voucher_product(provider_id, product_id).await?;
+        snapshot.finish().await?;
+        Ok(product)
     }
+}
+
+pub(super) async fn voucher_product_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    provider_id: u16,
+    product_id: u16,
+) -> Result<Option<VoucherProductRecord>, StoreError> {
+    let row = sqlx::query(
+        "SELECT provider_id, product_id, access_group_id, created_at, updated_at
+         FROM voucher_products WHERE provider_id = $1 AND product_id = $2",
+    )
+    .bind(i32::from(provider_id))
+    .bind(i32::from(product_id))
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    Ok(Some(VoucherProductRecord {
+        provider_id,
+        product_id,
+        access_group_id: row.try_get("access_group_id")?,
+        created_at: u64_from_i64(row.try_get("created_at")?)?,
+        updated_at: u64_from_i64(row.try_get("updated_at")?)?,
+    }))
 }

@@ -1,6 +1,13 @@
 use super::*;
 use sha2::Digest;
 
+fn session_version(sessions: &BTreeMap<ConnectionId, Session>, connection_id: ConnectionId) -> u32 {
+    sessions
+        .get(&connection_id)
+        .map(|session| session.replica_version)
+        .unwrap_or(0)
+}
+
 impl MasterService {
     fn replica_upstream_url(&self) -> Result<String, ServiceError> {
         crate::url_util::validate_public_url(&self.config.public_url)
@@ -152,7 +159,17 @@ impl MasterService {
             .copied()
             .and_then(PeerIdentity::fingerprint);
         let lease_ready = hello.software_version.contains(LEASE_FEATURE);
-        let replica_ready = hello.software_version.contains(REPLICA_FEATURE);
+        let replica_version = if hello.software_version.contains(REPLICA_FEATURE) {
+            2
+        } else if hello
+            .software_version
+            .contains(crate::replica::REPLICA_LEGACY_FEATURE)
+        {
+            1
+        } else {
+            0
+        };
+        let replica_ready = replica_version > 0;
         let ingest_ready = hello.software_version.contains(LOG_INGEST_FEATURE);
 
         self.sessions.insert(
@@ -163,6 +180,7 @@ impl MasterService {
                 assignments: assignments.clone(),
                 lease_ready,
                 replica_ready,
+                replica_version,
                 replica_generation: 0,
                 replica_stream: None,
                 replica_job: None,
@@ -291,11 +309,24 @@ impl MasterService {
             }
             ReplicaRefresh::Snapshot => Ok(self.start_replica_snapshot_job(connection_id, 0, 0)),
             ReplicaRefresh::Delta(delta) => {
+                let version = session_version(&self.sessions, connection_id);
                 if let Some(session) = self.sessions.get_mut(&connection_id) {
                     session.replica_generation = delta.generation;
                 }
-                Ok(vec![(
-                    connection_id,
+                let message = if version >= 2 {
+                    Message::ReplicaDeltaV2(Box::new(crate::replica::ReplicaDeltaV2 {
+                        from_generation: delta.from_generation,
+                        generation: delta.generation,
+                        templates: Vec::new(),
+                        pages: delta.pages,
+                        subscriptions: delta.subscriptions,
+                        deletes: delta.deletes,
+                        lease_until,
+                        upstream_url,
+                        min_generation: delta.generation,
+                        contract: crate::replica::ReplicaContract::panel_only(),
+                    }))
+                } else {
                     Message::ReplicaDelta(Box::new(crate::replica::ReplicaDelta {
                         from_generation: delta.from_generation,
                         generation: delta.generation,
@@ -306,8 +337,9 @@ impl MasterService {
                         lease_until,
                         upstream_url,
                         min_generation: delta.generation,
-                    })),
-                )])
+                    }))
+                };
+                Ok(vec![(connection_id, message)])
             }
         }
     }
@@ -325,6 +357,7 @@ impl MasterService {
         self.next_replica_snapshot_job = self.next_replica_snapshot_job.saturating_add(1);
         session.replica_job = Some(job_id);
         session.replica_stream = None;
+        let version = session.replica_version;
         let store = self.store.clone();
         let limit = self.replica_snapshot_limit.clone();
         let sender = self.replica_snapshot_tx.clone();
@@ -340,6 +373,7 @@ impl MasterService {
                                     job_id,
                                     resume_generation,
                                     resume_offset,
+                                    version,
                                     encoded: Err(error.to_string()),
                                 })
                                 .await;
@@ -347,9 +381,15 @@ impl MasterService {
                         }
                     };
                     let generation = projection.generation;
+                    let contract = (version >= 2).then(crate::replica::ReplicaContract::panel_only);
                     let payload = tokio::task::spawn_blocking(move || {
-                        crate::replica::encode_snapshot(&projection)
-                            .map_err(|error| error.to_string())
+                        match contract {
+                            Some(contract) => {
+                                crate::replica::encode_snapshot_v2(&projection, contract)
+                            }
+                            None => crate::replica::encode_snapshot(&projection),
+                        }
+                        .map_err(|error| error.to_string())
                     })
                     .await;
                     match payload {
@@ -361,6 +401,7 @@ impl MasterService {
                                         generation,
                                         payload: Arc::new(payload),
                                         sha256,
+                                        contract,
                                     })
                                 }
                                 Err(error) => Err(error.to_string()),
@@ -378,6 +419,7 @@ impl MasterService {
                     job_id,
                     resume_generation,
                     resume_offset,
+                    version,
                     encoded,
                 })
                 .await;
@@ -446,14 +488,36 @@ impl MasterService {
                 0
             };
         let lease_until = now.saturating_add(REPLICA_LEASE_SECS);
-        let manifest = crate::replica::ReplicaManifest {
-            generation,
-            total_bytes,
-            sha256: encoded.sha256,
-            lease_until,
-            upstream_url: upstream_url.clone(),
-            min_generation: generation,
-            resume_offset,
+        let manifest_message = if job.version >= 2 {
+            let contract = match encoded.contract {
+                Some(contract) => contract,
+                None => {
+                    return vec![(
+                        job.connection_id,
+                        Message::error(ErrorCode::Internal, "replica contract missing"),
+                    )];
+                }
+            };
+            Message::ReplicaManifestV2(crate::replica::ReplicaManifestV2 {
+                generation,
+                total_bytes,
+                sha256: encoded.sha256,
+                lease_until,
+                upstream_url: upstream_url.clone(),
+                min_generation: generation,
+                resume_offset,
+                contract,
+            })
+        } else {
+            Message::ReplicaManifest(crate::replica::ReplicaManifest {
+                generation,
+                total_bytes,
+                sha256: encoded.sha256,
+                lease_until,
+                upstream_url: upstream_url.clone(),
+                min_generation: generation,
+                resume_offset,
+            })
         };
         session.replica_stream = Some(ReplicaStream {
             generation,
@@ -462,7 +526,7 @@ impl MasterService {
             lease_until,
             next_offset: resume_offset as usize,
         });
-        let mut out = vec![(job.connection_id, Message::ReplicaManifest(manifest))];
+        let mut out = vec![(job.connection_id, manifest_message)];
         out.extend(self.replica_next_chunk(job.connection_id));
         out
     }

@@ -15,7 +15,11 @@ use rand::RngCore;
 use rand::rngs::OsRng;
 use serde_json::{Value, json};
 
-/// Generate credentials for `protocol`, or `None` when the panel cannot own it.
+use crate::store::CredentialOutcome;
+
+/// Generate credentials for `protocol`, or `None` when the panel cannot own it
+/// or generation failed. Callers that need to distinguish intentional manual
+/// credentials from failures must use [`generate_outcome`].
 ///
 /// `used` is the credentials of the inbound's existing users, used to avoid
 /// handing out an address that is already taken.
@@ -25,12 +29,30 @@ pub fn generate(
     used: &[Value],
     existing_private: Option<&str>,
 ) -> Option<Value> {
+    match generate_outcome(protocol, settings, used, existing_private) {
+        CredentialOutcome::Generated(value) => Some(value),
+        CredentialOutcome::NotNeeded | CredentialOutcome::Failed(_) => None,
+    }
+}
+
+/// Generate credentials with an explicit outcome.
+///
+/// Protocols the panel does not derive are `NotNeeded` because an admin may
+/// enter/manage their users separately. Known protocols with invalid settings
+/// or exhausted address pools are `Failed` so provisioning can abort instead
+/// of committing a subscription with missing credentials.
+pub fn generate_outcome(
+    protocol: &str,
+    settings: &Value,
+    used: &[Value],
+    existing_private: Option<&str>,
+) -> CredentialOutcome {
     match protocol {
-        "wireguard" | "amneziawg" => wireguard(settings, used, existing_private),
-        "shadowsocks" => shadowsocks(settings, used),
-        "hysteria2" | "socks" | "http" | "mixed" => hysteria2(used),
-        "trojan" => trojan(used),
-        _ => None,
+        "wireguard" | "amneziawg" => wireguard_outcome(settings, used, existing_private),
+        "shadowsocks" => shadowsocks_outcome(settings, used),
+        "hysteria2" | "socks" | "http" | "mixed" => hysteria2_outcome(used),
+        "trojan" => trojan_outcome(used),
+        _ => CredentialOutcome::NotNeeded,
     }
 }
 
@@ -58,92 +80,91 @@ pub fn random_key(len: usize) -> String {
     BASE64.encode(bytes)
 }
 
-fn hysteria2(used: &[Value]) -> Option<Value> {
+fn allocate_username(prefix: &str, used: &[Value]) -> Option<String> {
     let taken: BTreeSet<&str> = used
         .iter()
         .filter_map(|credentials| credentials.get("username")?.as_str())
         .collect();
-    let mut username = String::new();
     for _ in 0..8 {
         let mut bytes = [0u8; 8];
         OsRng.fill_bytes(&mut bytes);
-        let candidate = format!("h{}", hex::encode(bytes));
+        let candidate = format!("{prefix}{}", hex::encode(bytes));
         if !taken.contains(candidate.as_str()) {
-            username = candidate;
-            break;
+            return Some(candidate);
         }
     }
-    if username.is_empty() {
-        return None;
-    }
+    None
+}
+
+fn hysteria2_outcome(used: &[Value]) -> CredentialOutcome {
+    let Some(username) = allocate_username("h", used) else {
+        return CredentialOutcome::Failed("could not allocate a unique hysteria2 username".into());
+    };
     let mut password = [0u8; 16];
     OsRng.fill_bytes(&mut password);
-    Some(json!({
+    CredentialOutcome::Generated(json!({
         "username": username,
         "password": BASE64.encode(password),
     }))
 }
 
-fn trojan(used: &[Value]) -> Option<Value> {
-    let taken: BTreeSet<&str> = used
-        .iter()
-        .filter_map(|credentials| credentials.get("username")?.as_str())
-        .collect();
-    let mut username = String::new();
-    for _ in 0..8 {
-        let mut bytes = [0u8; 8];
-        OsRng.fill_bytes(&mut bytes);
-        let candidate = format!("t{}", hex::encode(bytes));
-        if !taken.contains(candidate.as_str()) {
-            username = candidate;
-            break;
-        }
-    }
-    if username.is_empty() {
-        return None;
-    }
+fn trojan_outcome(used: &[Value]) -> CredentialOutcome {
+    let Some(username) = allocate_username("t", used) else {
+        return CredentialOutcome::Failed("could not allocate a unique trojan username".into());
+    };
     let mut password = [0u8; 32];
     OsRng.fill_bytes(&mut password);
-    Some(json!({
+    CredentialOutcome::Generated(json!({
         "username": username,
         "password": BASE64.encode(password),
     }))
 }
 
-fn shadowsocks(settings: &Value, used: &[Value]) -> Option<Value> {
-    let method = settings.get("method")?.as_str()?;
-    let key_len = shadowsocks_key_len(method)?;
-    let taken: BTreeSet<&str> = used
-        .iter()
-        .filter_map(|credentials| credentials.get("username")?.as_str())
-        .collect();
-    let mut username = String::new();
-    for _ in 0..8 {
-        let mut bytes = [0u8; 8];
-        OsRng.fill_bytes(&mut bytes);
-        let candidate = format!("u{}", hex::encode(bytes));
-        if !taken.contains(candidate.as_str()) {
-            username = candidate;
-            break;
-        }
-    }
-    if username.is_empty() {
-        return None;
-    }
-    Some(json!({
+fn shadowsocks_outcome(settings: &Value, used: &[Value]) -> CredentialOutcome {
+    let Some(method) = settings.get("method").and_then(Value::as_str) else {
+        return CredentialOutcome::Failed("shadowsocks method is missing".into());
+    };
+    let Some(key_len) = shadowsocks_key_len(method) else {
+        return CredentialOutcome::Failed(format!("unsupported shadowsocks method `{method}`"));
+    };
+    let Some(username) = allocate_username("u", used) else {
+        return CredentialOutcome::Failed(
+            "could not allocate a unique shadowsocks username".into(),
+        );
+    };
+    CredentialOutcome::Generated(json!({
         "username": username,
         "u_psk": random_key(key_len),
     }))
 }
 
-fn wireguard(settings: &Value, used: &[Value], existing_private: Option<&str>) -> Option<Value> {
-    let address = settings.get("interface")?.get("address")?.as_str()?;
-    let (network, prefix) = address.split_once('/')?;
+fn wireguard_outcome(
+    settings: &Value,
+    used: &[Value],
+    existing_private: Option<&str>,
+) -> CredentialOutcome {
+    let Some(address) = settings
+        .get("interface")
+        .and_then(|interface| interface.get("address"))
+        .and_then(Value::as_str)
+    else {
+        return CredentialOutcome::Failed("wireguard interface address is missing".into());
+    };
+    let Some((network, prefix)) = address.split_once('/') else {
+        return CredentialOutcome::Failed(
+            "wireguard interface address must include a /prefix".into(),
+        );
+    };
+    let Ok(prefix) = prefix.parse::<u8>() else {
+        return CredentialOutcome::Failed("wireguard interface prefix is invalid".into());
+    };
     // Only /24 pools are allocated automatically; other layouts stay manual.
-    if prefix.parse::<u8>().ok()? != 24 {
-        return None;
+    if prefix != 24 {
+        return CredentialOutcome::Failed("wireguard address pool must use a /24 prefix".into());
     }
-    let base: std::net::Ipv4Addr = network.parse().ok()?;
+    let Ok(base) = network.parse::<std::net::Ipv4Addr>() else {
+        return CredentialOutcome::Failed("wireguard interface network is invalid".into());
+    };
     let octets = base.octets();
     let taken: BTreeSet<u8> = used
         .iter()
@@ -152,7 +173,9 @@ fn wireguard(settings: &Value, used: &[Value], existing_private: Option<&str>) -
             allowed.split('/').next()?.split('.').nth(3)?.parse().ok()
         })
         .collect();
-    let host = (2..=254u8).find(|host| !taken.contains(host))?;
+    let Some(host) = (2..=254u8).find(|host| !taken.contains(host)) else {
+        return CredentialOutcome::Failed("wireguard address pool is exhausted".into());
+    };
 
     // One client keypair is reused across all of a subscription's WireGuard
     // inbounds so a single config can hold every peer.
@@ -164,11 +187,13 @@ fn wireguard(settings: &Value, used: &[Value], existing_private: Option<&str>) -
             BASE64.encode(secret)
         }
     };
-    let public_key = wireguard_public_key(&private_key)?;
-    Some(json!({
+    let Some(public_key) = wireguard_public_key(&private_key) else {
+        return CredentialOutcome::Failed("wireguard private key is invalid".into());
+    };
+    CredentialOutcome::Generated(json!({
         "public_key": public_key,
         "private_key": private_key,
-        "allowed_ips": format!("{}.{}.{}.{}/32", octets[0], octets[1], octets[2], host),
+        "allowed_ips": format!("{}.{}.{}.{}", octets[0], octets[1], octets[2], host).to_string() + "/32",
         "persistent_keepalive": 25,
     }))
 }

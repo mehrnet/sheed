@@ -67,8 +67,15 @@ async fn preview_redeem(
     let token = input.get_str("token")?;
     let verified = crate::billing::verify_claim(&state.key, token).map_err(action_billing_error)?;
     verified.verify_time(now).map_err(action_billing_error)?;
-    let product = state
-        .store
+    let subscription_token = input
+        .get_optional_string("subscription_token")?
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    if let Some(token) = subscription_token.as_deref() {
+        crate::subscription_token::validate(token).map_err(ActionError::bad_request)?;
+    }
+    let mut snapshot = state.store.read_snapshot().await.map_err(store_error)?;
+    let product = snapshot
         .voucher_product(verified.provider_id, verified.product_id)
         .await
         .map_err(store_error)?
@@ -78,8 +85,7 @@ async fn preview_redeem(
                 verified.provider_id, verified.product_id
             ))
         })?;
-    match state
-        .store
+    match snapshot
         .access_group_enabled(&product.access_group_id)
         .await
         .map_err(store_error)?
@@ -88,17 +94,9 @@ async fn preview_redeem(
         Some(false) => return Err(ActionError::bad_request("access group is disabled")),
         Some(true) => {}
     }
-    let subscription_token = input
-        .get_optional_string("subscription_token")?
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty());
-    if let Some(token) = subscription_token.as_deref() {
-        crate::subscription_token::validate(token).map_err(ActionError::bad_request)?;
-    }
     let existing_id = match &subscription_token {
         Some(subscription_token) => Some(
-            state
-                .store
+            snapshot
                 .subscription_id_for_token(subscription_token)
                 .await
                 .map_err(store_error)?
@@ -109,8 +107,7 @@ async fn preview_redeem(
     let mut before_quotas = 0usize;
     let mut before_group = None;
     if let Some(id) = existing_id {
-        let group = state
-            .store
+        let group = snapshot
             .subscription_access_group(id)
             .await
             .map_err(store_error)?;
@@ -122,8 +119,7 @@ async fn preview_redeem(
                 product.access_group_id
             )));
         }
-        let persisted = state
-            .store
+        let persisted = snapshot
             .load_subscription(id)
             .await
             .map_err(store_error)?
@@ -131,17 +127,17 @@ async fn preview_redeem(
         before_quotas = persisted.subscription.quotas().len();
         before_group = group;
     }
+    let redemption = snapshot
+        .redemption(verified.provider_id, verified.order_id)
+        .await
+        .map_err(store_error)?;
+    snapshot.finish().await.map_err(store_error)?;
     let target = existing_id
         .map(|id| format!("subscription #{id}"))
         .unwrap_or_else(|| format!("a new subscription in {}", product.access_group_id));
     let summary = format!("Voucher will add a quota to {target}.");
     let mut warnings = Vec::new();
-    if let Some(existing) = state
-        .store
-        .get_redemption(verified.provider_id, verified.order_id)
-        .await
-        .map_err(store_error)?
-    {
+    if let Some(existing) = redemption {
         warnings.push(format!(
             "Voucher was already redeemed for subscription #{}; apply is idempotent.",
             existing.subscription_id

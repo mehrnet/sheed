@@ -108,6 +108,10 @@ pub struct SubscriptionPageContext {
     pub page_template: Option<PageTemplateRef>,
     pub live: Option<SubscriptionLivePage>,
     pub replica: bool,
+    /// Replica projection contract version (`0` for a live panel render).
+    pub projection_version: u32,
+    /// Whether voucher state is projected onto this render (`false`: panel-only).
+    pub voucher_state: bool,
 }
 
 impl SubscriptionPageContext {
@@ -141,6 +145,8 @@ impl SubscriptionPageContext {
             "quotas": live.map(|live| live.quotas.clone()).unwrap_or_default(),
             "profiles": live.map(|live| live.profiles.clone()).unwrap_or_default(),
             "replica": self.replica,
+            "projection_version": self.projection_version,
+            "voucher_state": self.voucher_state,
             "live_data": live.is_some(),
         })
     }
@@ -167,6 +173,8 @@ mod tests {
             }),
             live: None,
             replica: false,
+            projection_version: 0,
+            voucher_state: false,
         }
         .to_value();
         let html =
@@ -210,6 +218,8 @@ mod tests {
             page_template: None,
             live: None,
             replica: true,
+            projection_version: 2,
+            voucher_state: false,
         };
         let replica = base.to_value();
         let live = SubscriptionPageContext {
@@ -232,6 +242,8 @@ mod tests {
         let live_keys: Vec<_> = live.as_object().unwrap().keys().cloned().collect();
         assert_eq!(replica_keys, live_keys);
         assert_eq!(replica["live_data"], false);
+        assert_eq!(replica["projection_version"], 2);
+        assert_eq!(replica["voucher_state"], false);
         assert_eq!(live["live_data"], true);
         assert_eq!(replica["profiles"], json!([]));
         assert_eq!(replica["page_template"], json!({"id": null, "name": null}));
