@@ -153,13 +153,12 @@ pub fn validate_public_url(value: &str) -> Result<String, &'static str> {
         (authority, None)
     };
     validate_host(host)?;
-    if let Some(port) = port {
-        if port.is_empty()
+    if let Some(port) = port
+        && (port.is_empty()
             || !port.chars().all(|ch| ch.is_ascii_digit())
-            || port.parse::<u16>().ok().filter(|port| *port > 0).is_none()
-        {
-            return Err("public URL has an invalid port");
-        }
+            || port.parse::<u16>().ok().filter(|port| *port > 0).is_none())
+    {
+        return Err("public URL has an invalid port");
     }
     let path = &rest[authority_end..];
     if !path.is_empty()
