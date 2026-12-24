@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, on, onMount, Show } from "solid-js";
 import { errorMessage, getSubscription, runAction } from "../api";
 import type {
   ActionSpec,
@@ -25,7 +25,7 @@ import { createActionState } from "../actionPage";
 import { dateTime, num, t, tOr } from "../i18n";
 import { showToast } from "../toast";
 import { copyText } from "../clipboard";
-import { isTopModal, modalDepth, newModalId, registerModal } from "../modalStack";
+import { useModal } from "../modalStack";
 
 interface Detail {
   subscription_id: number;
@@ -304,22 +304,13 @@ export function SubscriptionModal(props: {
     open(current, { subscription_id: channelId(), ...extra });
   }
 
-  const modalId = newModalId("subscription");
+  const modal = useModal("subscription", () => props.onClose());
 
   onMount(() => {
     void load(true);
     void loadNodes();
     void loadAccess();
     void loadChannels();
-    const unregister = registerModal(modalId);
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && isTopModal(modalId)) props.onClose();
-    };
-    document.addEventListener("keydown", onKey);
-    onCleanup(() => {
-      document.removeEventListener("keydown", onKey);
-      unregister();
-    });
   });
 
   createEffect(
@@ -336,10 +327,8 @@ export function SubscriptionModal(props: {
   return (
     <>
     <div
-      class={`modal-backdrop action-backdrop modal-depth-${Math.min(modalDepth(modalId), 8)}`}
-      onClick={(event) => {
-        if (event.target === event.currentTarget) props.onClose();
-      }}
+      class={modal.backdropClass()}
+      onClick={modal.onBackdropClick}
     >
       <div class="modal detail-modal" role="dialog" aria-modal="true">
         <header class="modal-bar">

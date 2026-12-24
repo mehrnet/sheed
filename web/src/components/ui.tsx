@@ -1,8 +1,8 @@
-import { Show, onCleanup, onMount } from "solid-js";
+import { Show } from "solid-js";
 import type { Confirm } from "../types";
 import { Icon } from "./Icon";
 import { num, t } from "../i18n";
-import { isTopModal, modalDepth, newModalId, registerModal } from "../modalStack";
+import { useModal } from "../modalStack";
 
 export function Loading(props: { label?: string; rows?: number }) {
   return (
@@ -64,27 +64,13 @@ export function ConfirmDialog(props: {
   onConfirm: () => void;
   onCancel: () => void;
 }) {
-  const id = newModalId("confirm");
+  const modal = useModal("confirm", () => props.onCancel());
   const danger = () => props.confirm.danger === "danger";
-
-  onMount(() => {
-    const unregister = registerModal(id);
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && isTopModal(id)) props.onCancel();
-    };
-    document.addEventListener("keydown", onKey);
-    onCleanup(() => {
-      document.removeEventListener("keydown", onKey);
-      unregister();
-    });
-  });
 
   return (
     <div
-      class={`modal-backdrop action-backdrop modal-depth-${Math.min(modalDepth(id), 8)}`}
-      onClick={(event) => {
-        if (event.target === event.currentTarget) props.onCancel();
-      }}
+      class={modal.backdropClass()}
+      onClick={modal.onBackdropClick}
     >
       <div
         class={`modal confirm-modal ${danger() ? "danger" : "warning"}`}

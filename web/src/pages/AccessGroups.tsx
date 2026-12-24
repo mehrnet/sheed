@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createSignal, For, onMount, Show } from "solid-js";
 import { errorMessage, runAction } from "../api";
 import { navigate } from "../router";
 import type {
@@ -16,7 +16,7 @@ import { createActionList, createActionState } from "../actionPage";
 import { catalogHintDetails } from "../hints";
 import { dateTime, num, t, tOr } from "../i18n";
 import { showToast } from "../toast";
-import { isTopModal, modalDepth, newModalId, registerModal } from "../modalStack";
+import { useModal } from "../modalStack";
 
 export function AccessGroups(props: { manifest: Manifest; refresh: number; focus?: string }) {
   const [editing, setEditing] = createSignal<string | null>(null);
@@ -214,7 +214,7 @@ function AccessModal(props: {
   onClose: () => void;
   onSaved: () => void;
 }) {
-  const id = newModalId("access");
+  const modal = useModal("access", () => props.onClose());
   const [inbounds, setInbounds] = createSignal<InboundSummary[]>([]);
   const [outbounds, setOutbounds] = createSignal<OutboundSummary[]>([]);
   const [selectedInbounds, setSelectedInbounds] = createSignal<string[]>([
@@ -228,15 +228,6 @@ function AccessModal(props: {
   const [error, setError] = createSignal<string | null>(null);
 
   onMount(() => {
-    const unregister = registerModal(id);
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && isTopModal(id)) props.onClose();
-    };
-    document.addEventListener("keydown", onKey);
-    onCleanup(() => {
-      document.removeEventListener("keydown", onKey);
-      unregister();
-    });
     void (async () => {
       try {
         const [inboundList, outboundList] = await Promise.all([
@@ -278,10 +269,8 @@ function AccessModal(props: {
 
   return (
     <div
-      class={`modal-backdrop action-backdrop modal-depth-${Math.min(modalDepth(id), 8)}`}
-      onClick={(event) => {
-        if (event.target === event.currentTarget) props.onClose();
-      }}
+      class={modal.backdropClass()}
+      onClick={modal.onBackdropClick}
     >
       <div class="modal action-modal" role="dialog" aria-modal="true">
         <header class="modal-bar">

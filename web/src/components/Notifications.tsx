@@ -14,7 +14,7 @@ import { JsonView } from "./JsonView";
 import { LogModal } from "./LogModal";
 import { ErrorPanel, relative } from "./ui";
 import { dateTime, num, t, tOr } from "../i18n";
-import { isTopModal, modalDepth, newModalId, registerModal } from "../modalStack";
+import { useModal } from "../modalStack";
 import { showToast } from "../toast";
 
 const BELL_LIMIT = 100;
@@ -313,23 +313,11 @@ function NotificationDetail(props: {
   onClose: () => void;
   onChanged: () => void;
 }) {
-  const id = newModalId("notification");
   const [current, setCurrent] = createSignal(props.notification);
   const [logEntry, setLogEntry] = createSignal<JournalEntry | null>(null);
   const [error, setError] = createSignal<string | null>(null);
   const [busy, setBusy] = createSignal(false);
-
-  onMount(() => {
-    const unregister = registerModal(id);
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && isTopModal(id) && !logEntry()) props.onClose();
-    };
-    document.addEventListener("keydown", onKey);
-    onCleanup(() => {
-      document.removeEventListener("keydown", onKey);
-      unregister();
-    });
-  });
+  const modal = useModal("notification", () => props.onClose(), () => !logEntry());
 
   async function acknowledge() {
     setBusy(true);
@@ -373,10 +361,8 @@ function NotificationDetail(props: {
     <Portal>
     <>
       <div
-        class={`modal-backdrop action-backdrop modal-depth-${Math.min(modalDepth(id), 8)}`}
-        onClick={(event) => {
-          if (event.target === event.currentTarget) props.onClose();
-        }}
+        class={modal.backdropClass()}
+        onClick={modal.onBackdropClick}
       >
         <div
           class="modal detail-modal notification-modal"
@@ -472,7 +458,6 @@ function NotificationsModal(props: {
   onChanged: () => void;
   onHooks: () => void;
 }) {
-  const id = newModalId("notifications");
   const [items, setItems] = createSignal<Notification[]>([]);
   const [unread, setUnread] = createSignal(0);
   const [scope, setScope] = createSignal("all");
@@ -485,6 +470,7 @@ function NotificationsModal(props: {
   const [page, setPage] = createSignal(0);
   const [hasMore, setHasMore] = createSignal(false);
   const [detail, setDetail] = createSignal<Notification | null>(null);
+  const modal = useModal("notifications", () => props.onClose(), () => !detail());
   let inFlight = false;
 
   async function load() {
@@ -521,15 +507,6 @@ function NotificationsModal(props: {
   }
 
   onMount(() => {
-    const unregister = registerModal(id);
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && isTopModal(id) && !detail()) props.onClose();
-    };
-    document.addEventListener("keydown", onKey);
-    onCleanup(() => {
-      document.removeEventListener("keydown", onKey);
-      unregister();
-    });
     void load();
   });
 
@@ -607,10 +584,8 @@ function NotificationsModal(props: {
     <Portal>
     <>
       <div
-        class={`modal-backdrop action-backdrop modal-depth-${Math.min(modalDepth(id), 8)}`}
-        onClick={(event) => {
-          if (event.target === event.currentTarget) props.onClose();
-        }}
+        class={modal.backdropClass()}
+        onClick={modal.onBackdropClick}
       >
         <div
           class="modal detail-modal notifications-modal"
@@ -810,7 +785,7 @@ function NotificationsModal(props: {
 }
 
 function NotificationHooksModal(props: { manifest: Manifest; onClose: () => void }) {
-  const id = newModalId("notification-hooks");
+  const modal = useModal("notification-hooks", () => props.onClose());
   const [hooks, setHooks] = createSignal<NotificationHook[]>([]);
   const [scope, setScope] = createSignal("all");
   const [kind, setKind] = createSignal("");
@@ -832,15 +807,6 @@ function NotificationHooksModal(props: { manifest: Manifest; onClose: () => void
   }
 
   onMount(() => {
-    const unregister = registerModal(id);
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && isTopModal(id)) props.onClose();
-    };
-    document.addEventListener("keydown", onKey);
-    onCleanup(() => {
-      document.removeEventListener("keydown", onKey);
-      unregister();
-    });
     void load();
   });
 
@@ -878,10 +844,8 @@ function NotificationHooksModal(props: { manifest: Manifest; onClose: () => void
   return (
     <Portal>
     <div
-      class={`modal-backdrop action-backdrop modal-depth-${Math.min(modalDepth(id), 8)}`}
-      onClick={(event) => {
-        if (event.target === event.currentTarget) props.onClose();
-      }}
+      class={modal.backdropClass()}
+      onClick={modal.onBackdropClick}
     >
       <div class="modal detail-modal notifications-modal" role="dialog" aria-modal="true">
         <header class="modal-bar">
