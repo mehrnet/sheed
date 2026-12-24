@@ -998,6 +998,7 @@ fn wireguard_config(
     inbound_filter: Option<&str>,
     node_filter: Option<&str>,
 ) -> Result<String, ApiFailure> {
+    let safe_line = |value: &str| !value.chars().any(char::is_control);
     for inbound in catalog.inbounds.iter().filter(|inbound| {
         matches!(inbound.protocol.as_str(), "wireguard" | "amneziawg")
             && access.allows_enabled_inbound(&inbound.id)
@@ -1009,9 +1010,21 @@ fn wireguard_config(
             continue;
         };
         let interface = inbound.settings.get("interface");
+        let Some(interface_object) = interface.and_then(Value::as_object) else {
+            continue;
+        };
+        if crate::panel::actions::validate::validate_amneziawg_fields(
+            interface_object,
+            "WireGuard interface",
+        )
+        .is_err()
+        {
+            continue;
+        }
         let Some(server_private) = interface
             .and_then(|interface| interface.get("private_key"))
             .and_then(Value::as_str)
+            .filter(|value| safe_line(value))
         else {
             continue;
         };
@@ -1032,11 +1045,20 @@ fn wireguard_config(
         else {
             continue;
         };
-        let Some(client_private) = user.credentials.get("private_key").and_then(Value::as_str)
+        let Some(client_private) = user
+            .credentials
+            .get("private_key")
+            .and_then(Value::as_str)
+            .filter(|value| safe_line(value))
         else {
             continue;
         };
-        let Some(allowed) = user.credentials.get("allowed_ips").and_then(Value::as_str) else {
+        let Some(allowed) = user
+            .credentials
+            .get("allowed_ips")
+            .and_then(Value::as_str)
+            .filter(|value| safe_line(value))
+        else {
             continue;
         };
         let Some((node_id, address)) =
@@ -1055,22 +1077,25 @@ fn wireguard_config(
         let client_address = match group
             .and_then(|group| (!group.address.trim().is_empty()).then_some(group.address.as_str()))
         {
-            Some(group_address) => crate::panel::links::remap_allowed_ips(
-                allowed,
-                interface
+            Some(group_address) => {
+                if !safe_line(group_address) {
+                    continue;
+                }
+                let Some(interface_address) = interface
                     .and_then(|interface| interface.get("address"))
                     .and_then(Value::as_str)
-                    .unwrap_or_default(),
-                group_address,
-            ),
+                    .filter(|value| safe_line(value))
+                else {
+                    continue;
+                };
+                crate::panel::links::remap_allowed_ips(allowed, interface_address, group_address)
+            }
             None => allowed.to_owned(),
         };
         let endpoint = format!("{address}:{port}");
         // AmneziaWG clients need the same obfuscation parameters as the server.
         let mut extra = String::new();
-        if inbound.protocol == "amneziawg"
-            && let Some(interface) = interface.and_then(Value::as_object)
-        {
+        if inbound.protocol == "amneziawg" {
             for (key, label) in [
                 ("jc", "Jc"),
                 ("jmin", "Jmin"),
@@ -1082,10 +1107,14 @@ fn wireguard_config(
                 ("h3", "H3"),
                 ("h4", "H4"),
             ] {
-                if let Some(value) = interface.get(key) {
+                if let Some(value) = interface_object.get(key) {
                     match value {
                         Value::Number(number) => extra.push_str(&format!("{label} = {number}\n")),
-                        Value::String(text) => extra.push_str(&format!("{label} = {text}\n")),
+                        Value::String(text)
+                            if safe_line(text) && !text.chars().any(char::is_whitespace) =>
+                        {
+                            extra.push_str(&format!("{label} = {text}\n"))
+                        }
                         _ => {}
                     }
                 }

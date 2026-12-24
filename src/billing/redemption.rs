@@ -28,9 +28,10 @@ pub struct ProviderOrder {
 pub struct RedemptionRecord {
     pub key: ProviderOrder,
     pub subscription_id: u64,
-    /// The exact 64-character token, stored to detect two different tokens
-    /// claiming the same provider/order.
-    pub token: [u8; crate::muv::TOKEN_LEN],
+    /// SHA-256 digest of the exact 64-character token, stored to detect two
+    /// different tokens claiming the same provider/order without retaining the
+    /// bearer token itself.
+    pub token_hash: [u8; 32],
     pub redeemed_at: u64,
 }
 
@@ -101,7 +102,7 @@ pub struct VerifiedVoucher {
     pub provider_id: u16,
     pub product_id: u16,
     pub order_id: u32,
-    pub token: [u8; crate::muv::TOKEN_LEN],
+    pub token_hash: [u8; 32],
     payload: VoucherPayload,
 }
 
@@ -127,13 +128,13 @@ pub fn verify_claim(
     let payload: VoucherPayload = crate::muv::verify(key, token)?;
     validate_payload(&payload)?;
     let quota = Quota::decode(payload.contract_id, &payload.order_opts)?;
-    let token = token_bytes(token)?;
+    token_bytes(token)?;
     Ok(VerifiedVoucher {
         quota,
         provider_id: payload.provider_id,
         product_id: payload.product_id,
         order_id: payload.order_id,
-        token,
+        token_hash: voucher_token_hash(token),
         payload,
     })
 }
@@ -181,7 +182,7 @@ pub fn claim<S: RedemptionStore + ?Sized>(
     let record = RedemptionRecord {
         key: order,
         subscription_id,
-        token: verified.token,
+        token_hash: verified.token_hash,
         redeemed_at: now,
     };
 
@@ -203,7 +204,7 @@ fn reconcile(
     verified: &VerifiedVoucher,
     subscription_id: u64,
 ) -> Result<ClaimedQuota, BillingError> {
-    if existing.token != verified.token {
+    if existing.token_hash != verified.token_hash {
         return Err(BillingError::TokenMismatch);
     }
     if existing.subscription_id != subscription_id {
@@ -231,6 +232,12 @@ fn validate_payload(payload: &VoucherPayload) -> Result<(), BillingError> {
         return Err(BillingError::InvalidOrderOpts("wrong order_opts length"));
     }
     Ok(())
+}
+
+/// SHA-256 digest of a voucher token for at-rest/order comparison.
+pub fn voucher_token_hash(token: &str) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(token.as_bytes()).into()
 }
 
 fn token_bytes(token: &str) -> Result<[u8; crate::muv::TOKEN_LEN], BillingError> {

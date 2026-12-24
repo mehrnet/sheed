@@ -143,15 +143,16 @@ pub(super) async fn ensure_known_inbounds(
     ensure_known(ids, &known, "inbound")
 }
 pub(super) async fn list_inbounds(state: &ApiState) -> Result<Value, ActionError> {
-    let inbounds = state.store.list_inbounds().await.map_err(store_error)?;
-    let mut outbounds: std::collections::BTreeMap<String, Vec<(String, bool)>> =
-        std::collections::BTreeMap::new();
-    for (inbound_id, outbound_id, enabled) in state
-        .store
+    let mut snapshot = state.store.read_snapshot().await.map_err(store_error)?;
+    let inbounds = snapshot.list_inbounds().await.map_err(store_error)?;
+    let routes = snapshot
         .inbound_route_outbounds()
         .await
-        .map_err(store_error)?
-    {
+        .map_err(store_error)?;
+    snapshot.finish().await.map_err(store_error)?;
+    let mut outbounds: std::collections::BTreeMap<String, Vec<(String, bool)>> =
+        std::collections::BTreeMap::new();
+    for (inbound_id, outbound_id, enabled) in routes {
         outbounds
             .entry(inbound_id)
             .or_default()
@@ -169,14 +170,15 @@ pub(super) async fn get_inbound(
     input: &Map<String, Value>,
 ) -> Result<Value, ActionError> {
     let id = input.get_str("inbound_id")?;
-    let inbound = state
-        .store
+    let mut snapshot = state.store.read_snapshot().await.map_err(store_error)?;
+    let inbound = snapshot
         .list_inbounds()
         .await
         .map_err(store_error)?
         .into_iter()
         .find(|inbound| inbound.id == id)
         .ok_or_else(|| ActionError::not_found("inbound not found"))?;
+    snapshot.finish().await.map_err(store_error)?;
     Ok(inbound_detail_json(inbound))
 }
 pub(super) async fn import_inbound(

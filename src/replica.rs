@@ -19,6 +19,14 @@ pub const MAX_DELTA_PAGES: usize = 256;
 pub const MAX_DELTA_TEMPLATES: usize = 64;
 pub const MAX_DELTA_DELETES: usize = 1024;
 pub const MAX_RECORD_BYTES: usize = 2 * 1024 * 1024;
+/// Whole-projection ceilings so a full snapshot cannot materialize or decode
+/// an unbounded number of records or decompressed bytes.
+pub const MAX_SNAPSHOT_TEMPLATES: usize = 4_096;
+pub const MAX_SNAPSHOT_PAGES: usize = 200_000;
+pub const MAX_SNAPSHOT_SUBSCRIPTIONS: usize = 1_000_000;
+pub const MAX_SNAPSHOT_RECORDS: usize =
+    MAX_SNAPSHOT_TEMPLATES + MAX_SNAPSHOT_PAGES + MAX_SNAPSHOT_SUBSCRIPTIONS + 1;
+pub const MAX_DECODED_SNAPSHOT_BYTES: u64 = MAX_SNAPSHOT_BYTES;
 pub const SNAPSHOT_MAGIC: &[u8; 5] = b"SHRP2";
 pub const SNAPSHOT_MAGIC_V2: &[u8; 5] = b"SHRP3";
 
@@ -248,7 +256,13 @@ pub fn validate_snapshot_size(total_bytes: u64) -> Result<(), ReplicaError> {
 
 /// Encode a legacy v1 projection as a zstd-compressed stream of bounded records.
 pub fn encode_snapshot(projection: &ReplicaProjection) -> Result<Vec<u8>, ReplicaError> {
-    encode_snapshot_with_limit(projection, None, MAX_SNAPSHOT_BYTES)
+    encode_snapshot_with_limits(
+        projection,
+        None,
+        MAX_SNAPSHOT_BYTES,
+        MAX_DECODED_SNAPSHOT_BYTES,
+        MAX_SNAPSHOT_RECORDS,
+    )
 }
 
 /// Encode a v2 projection carrying the explicit panel-only contract.
@@ -262,36 +276,83 @@ pub fn encode_snapshot_v2(
             "replica v2 snapshot requires a v2 contract",
         ));
     }
-    encode_snapshot_with_limit(projection, Some(contract), MAX_SNAPSHOT_BYTES)
+    encode_snapshot_with_limits(
+        projection,
+        Some(contract),
+        MAX_SNAPSHOT_BYTES,
+        MAX_DECODED_SNAPSHOT_BYTES,
+        MAX_SNAPSHOT_RECORDS,
+    )
 }
 
-fn encode_snapshot_with_limit(
+fn validate_projection_limits(projection: &ReplicaProjection) -> Result<(), ReplicaError> {
+    if projection.templates.len() > MAX_SNAPSHOT_TEMPLATES
+        || projection.pages.len() > MAX_SNAPSHOT_PAGES
+        || projection.subscriptions.len() > MAX_SNAPSHOT_SUBSCRIPTIONS
+    {
+        return Err(ReplicaError::SnapshotTooLarge);
+    }
+    Ok(())
+}
+
+fn encode_snapshot_with_limits(
     projection: &ReplicaProjection,
     contract: Option<ReplicaContract>,
-    max_bytes: u64,
+    max_compressed_bytes: u64,
+    max_decoded_bytes: u64,
+    max_records: usize,
 ) -> Result<Vec<u8>, ReplicaError> {
-    let max_bytes = usize::try_from(max_bytes).unwrap_or(usize::MAX);
-    let mut writer = BoundedVecWriter::new(max_bytes);
+    validate_projection_limits(projection)?;
+    let max_compressed_bytes = usize::try_from(max_compressed_bytes).unwrap_or(usize::MAX);
+    let mut writer = BoundedVecWriter::new(max_compressed_bytes);
     let encode_result = (|| -> Result<(), ReplicaError> {
         let mut encoder = zstd::Encoder::new(&mut writer, 3)?;
-        encoder.write_all(if contract.is_some() {
+        let magic = if contract.is_some() {
             SNAPSHOT_MAGIC_V2
         } else {
             SNAPSHOT_MAGIC
-        })?;
+        };
+        encoder.write_all(magic)?;
+        let mut decoded = magic.len() as u64;
+        let mut records = 0usize;
         if let Some(contract) = contract {
-            write_record(&mut encoder, &SnapshotRecord::Contract(contract))?;
+            write_record_budget(
+                &mut encoder,
+                &SnapshotRecord::Contract(contract),
+                &mut decoded,
+                max_decoded_bytes,
+                &mut records,
+                max_records,
+            )?;
         }
         for template in &projection.templates {
-            write_record(&mut encoder, &SnapshotRecord::Template(template.clone()))?;
+            write_record_budget(
+                &mut encoder,
+                &SnapshotRecord::Template(template.clone()),
+                &mut decoded,
+                max_decoded_bytes,
+                &mut records,
+                max_records,
+            )?;
         }
         for page in &projection.pages {
-            write_record(&mut encoder, &SnapshotRecord::Page(page.clone()))?;
+            write_record_budget(
+                &mut encoder,
+                &SnapshotRecord::Page(page.clone()),
+                &mut decoded,
+                max_decoded_bytes,
+                &mut records,
+                max_records,
+            )?;
         }
         for subscription in &projection.subscriptions {
-            write_record(
+            write_record_budget(
                 &mut encoder,
                 &SnapshotRecord::Subscription(subscription.clone()),
+                &mut decoded,
+                max_decoded_bytes,
+                &mut records,
+                max_records,
             )?;
         }
         encoder.finish()?;
@@ -354,6 +415,22 @@ pub fn decode_snapshot<R: Read>(
 /// Decode v1 or v2 snapshot records, surfacing the v2 contract before records.
 pub fn decode_snapshot_versioned<R: Read>(
     reader: R,
+    on_contract: impl FnMut(ReplicaContract) -> Result<(), ReplicaError>,
+    apply: impl FnMut(SnapshotRecord) -> Result<(), ReplicaError>,
+) -> Result<(), ReplicaError> {
+    decode_snapshot_versioned_with_limits(
+        reader,
+        MAX_DECODED_SNAPSHOT_BYTES,
+        MAX_SNAPSHOT_RECORDS,
+        on_contract,
+        apply,
+    )
+}
+
+fn decode_snapshot_versioned_with_limits<R: Read>(
+    reader: R,
+    max_decoded_bytes: u64,
+    max_records: usize,
     mut on_contract: impl FnMut(ReplicaContract) -> Result<(), ReplicaError>,
     mut apply: impl FnMut(SnapshotRecord) -> Result<(), ReplicaError>,
 ) -> Result<(), ReplicaError> {
@@ -365,11 +442,22 @@ pub fn decode_snapshot_versioned<R: Read>(
         m if m == SNAPSHOT_MAGIC_V2 => 2,
         _ => return Err(ReplicaError::Invalid("bad snapshot magic")),
     };
+    let mut total_decoded = magic.len() as u64;
+    let mut records = 0usize;
     let mut saw_contract = false;
     while let Some(length) = read_length(&mut decoder)? {
         if length > MAX_RECORD_BYTES {
             return Err(ReplicaError::RecordTooLarge);
         }
+        records = records
+            .checked_add(1)
+            .filter(|count| *count <= max_records)
+            .ok_or(ReplicaError::SnapshotTooLarge)?;
+        total_decoded = total_decoded
+            .checked_add(4)
+            .and_then(|total| total.checked_add(length as u64))
+            .filter(|total| *total <= max_decoded_bytes)
+            .ok_or(ReplicaError::SnapshotTooLarge)?;
         let mut bytes = vec![0u8; length];
         decoder.read_exact(&mut bytes)?;
         let record: SnapshotRecord = postcard::from_bytes(&bytes)?;
@@ -405,11 +493,27 @@ pub fn decode_snapshot_versioned<R: Read>(
     Ok(())
 }
 
-fn write_record<W: Write>(writer: &mut W, record: &SnapshotRecord) -> Result<(), ReplicaError> {
+fn write_record_budget<W: Write>(
+    writer: &mut W,
+    record: &SnapshotRecord,
+    decoded: &mut u64,
+    max_decoded_bytes: u64,
+    records: &mut usize,
+    max_records: usize,
+) -> Result<(), ReplicaError> {
+    *records = records
+        .checked_add(1)
+        .filter(|count| *count <= max_records)
+        .ok_or(ReplicaError::SnapshotTooLarge)?;
     let bytes = postcard::to_stdvec(record)?;
     if bytes.len() > MAX_RECORD_BYTES {
         return Err(ReplicaError::RecordTooLarge);
     }
+    *decoded = decoded
+        .checked_add(4)
+        .and_then(|total| total.checked_add(bytes.len() as u64))
+        .filter(|total| *total <= max_decoded_bytes)
+        .ok_or(ReplicaError::SnapshotTooLarge)?;
     writer.write_all(&(bytes.len() as u32).to_le_bytes())?;
     writer.write_all(&bytes)?;
     Ok(())
@@ -561,9 +665,114 @@ mod tests {
                 created_at: 1,
             }],
         };
-        assert!(encode_snapshot_with_limit(&projection, None, 256 * 1024).is_ok());
+        assert!(
+            encode_snapshot_with_limits(
+                &projection,
+                None,
+                256 * 1024,
+                MAX_DECODED_SNAPSHOT_BYTES,
+                MAX_SNAPSHOT_RECORDS
+            )
+            .is_ok()
+        );
         assert!(matches!(
-            encode_snapshot_with_limit(&projection, None, 16),
+            encode_snapshot_with_limits(
+                &projection,
+                None,
+                16,
+                MAX_DECODED_SNAPSHOT_BYTES,
+                MAX_SNAPSHOT_RECORDS
+            ),
+            Err(ReplicaError::SnapshotTooLarge)
+        ));
+    }
+
+    #[test]
+    fn snapshot_decoder_enforces_decoded_byte_and_record_budgets() {
+        let projection = ReplicaProjection {
+            generation: 1,
+            templates: vec![ReplicaTemplate {
+                template_id: "t1".into(),
+                name: "Default".into(),
+                content: "<p>{{ name }}</p>".into(),
+                enabled: true,
+            }],
+            pages: Vec::new(),
+            subscriptions: Vec::new(),
+        };
+        let bytes = encode_snapshot(&projection).unwrap();
+        let over_bytes = decode_snapshot_versioned_with_limits(
+            bytes.as_slice(),
+            8,
+            MAX_SNAPSHOT_RECORDS,
+            |_| Ok(()),
+            |_| Ok(()),
+        );
+        assert!(matches!(over_bytes, Err(ReplicaError::SnapshotTooLarge)));
+        let over_records = decode_snapshot_versioned_with_limits(
+            bytes.as_slice(),
+            MAX_DECODED_SNAPSHOT_BYTES,
+            0,
+            |_| Ok(()),
+            |_| Ok(()),
+        );
+        assert!(matches!(over_records, Err(ReplicaError::SnapshotTooLarge)));
+        assert!(
+            decode_snapshot_versioned_with_limits(
+                bytes.as_slice(),
+                MAX_DECODED_SNAPSHOT_BYTES,
+                1,
+                |_| Ok(()),
+                |_| Ok(()),
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn snapshot_encoder_enforces_projection_and_decoded_budgets() {
+        let projection = ReplicaProjection {
+            generation: 1,
+            templates: vec![ReplicaTemplate {
+                template_id: "t1".into(),
+                name: "Default".into(),
+                content: "<p>{{ name }}</p>".into(),
+                enabled: true,
+            }],
+            pages: Vec::new(),
+            subscriptions: Vec::new(),
+        };
+        assert!(matches!(
+            encode_snapshot_with_limits(
+                &projection,
+                None,
+                MAX_SNAPSHOT_BYTES,
+                8,
+                MAX_SNAPSHOT_RECORDS
+            ),
+            Err(ReplicaError::SnapshotTooLarge)
+        ));
+        assert!(matches!(
+            encode_snapshot_with_limits(
+                &projection,
+                None,
+                MAX_SNAPSHOT_BYTES,
+                MAX_DECODED_SNAPSHOT_BYTES,
+                0
+            ),
+            Err(ReplicaError::SnapshotTooLarge)
+        ));
+        let mut too_many = projection.clone();
+        too_many.templates = (0..=MAX_SNAPSHOT_TEMPLATES)
+            .map(|index| ReplicaTemplate {
+                template_id: index.to_string(),
+                name: String::new(),
+                content: String::new(),
+                enabled: true,
+            })
+            .collect();
+        assert!(matches!(
+            encode_snapshot(&too_many),
             Err(ReplicaError::SnapshotTooLarge)
         ));
     }

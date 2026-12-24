@@ -87,26 +87,50 @@ rollback copy. The node binary name remains `sheed-node`.
 
 ### Upgrade compatibility notes
 
-- Migrations `0048`–`0053` are applied by `sheed-panel` startup. They add Access
+- Migrations `0048`–`0054` are applied by `sheed-panel` startup. They add Access
   Groups/Provisioning Templates, move subscriptions to one Access Group and
   one public token, preserve old `/sub/{package_id}/{token}` paths as
   data-only aliases in `subscriptions.subscription_token`, drop package tables,
-  add `voucher_products`, add a stable `redemptions.id` history cursor, and
-  enforce unique non-empty listener subnets per node.
+  add `voucher_products`, add a stable `redemptions.id` history cursor,
+  enforce unique non-empty listener subnets per node, add the shared
+  `voucher_rate_limits` table, and move `redemptions` to a SHA-256 `token_hash`
+  with legacy raw-token compatibility.
 - Because `0050_remove_packages.sql` is destructive, rolling back to a pre-`v0.1.0`
   binary after migration requires restoring the pre-upgrade backup.
 - Voucher redemption requires `(provider_id, product_id)` mappings to Access
   Groups via `vouchers.products.set`; unmapped or mismatched voucher products
   are rejected.
-- Voucher actions are admin-only (`vouchers.write`) with failure rate limiting
-  and token-free redemption history via `vouchers.redemptions.list` (scoped to
-  managed subscriptions for own-data admins). Live subscription state and
-  voucher state remain panel-only; replica nodes use the versioned `+replica2`
-  panel-only contract (`live_data`, `profiles`, and `voucher_state` all false).
+- Voucher actions are admin-only (`vouchers.write`) with shared DB-backed
+  failure rate limiting, SHA-256 token digests at rest (legacy raw rows are
+  backfilled and cleared at startup; replays clean them opportunistically),
+  idempotency-key replay, and token-free redemption history via
+  `vouchers.redemptions.list` (scoped to managed subscriptions for own-data
+  admins). Diagnostics remain deliberately distinct for admins; a future
+  end-user endpoint must add a uniform failure envelope and anti-enumeration.
+  Live subscription state and voucher state remain panel-only; replica nodes
+  use the versioned `+replica2` panel-only contract (`live_data`, `profiles`,
+  and `voucher_state` all false).
 - Provisioning locks Access Group/inbound rows before generating credentials;
-  listener-group allocation is transactional under a node lock with a unique
-  per-node non-empty subnet index; node handshake/replay uses one snapshot and
-  rechecks credentials after registration.
+  listener-group allocation and node policy generation share one node-locked
+  repeatable-read transaction with a unique per-node non-empty subnet index;
+  node handshake/replay uses one snapshot, rechecks credentials after
+  registration, and revalidates report/heartbeat sessions against durable node
+  credentials or revocation without relying on `LISTEN/NOTIFY`.
+- Replica snapshot encoding and decoding enforce compressed, decompressed,
+  record-count, and projection-count budgets; clone/direct-send snapshot data
+  reads subscription and assignment targets from one repeatable-read snapshot.
+- Remaining multi-query admin reads (`subscriptions.get`,
+  `subscriptions.channels`, `subscriptions.list`, `inbounds.list/get`,
+  `access_groups.list`, `routing.graph`, and assignment/route validation) use
+  repeatable-read snapshots or transactional validation.
+- WireGuard/AmneziaWG/OpenVPN generated-profile fields and response header
+  titles reject control characters and config/PEM injection; public URL paths
+  reject decoded control/query/fragment separators and traversal segments.
+- Device-limit enforcement remains best-effort `x-hwid` telemetry and is
+  documented as not an authorization boundary; a server-issued device token is
+  required for a hard device limit.
+- Uniform voucher failures are deferred while vouchers stay admin-only; raw
+  diagnostics are intentionally limited to `vouchers.write` holders.
 - Non-empty deployments should verify a preserved legacy subscription URL after
   upgrade. Empty installations still apply the schema changes normally.
 
@@ -114,10 +138,11 @@ rollback copy. The node binary name remains `sheed-node`.
 
 - Both `systemctl is-active sheed-panel sheed-node` report `active`.
 - `GET /readyz` returns `ready`.
-- `_sqlx_migrations` has successful rows through `0053`; `packages` and
+- `_sqlx_migrations` has successful rows through `0054`; `packages` and
   `subscription_inbounds` are gone; `access_groups`, `provisioning_templates`,
-  `voucher_products`, `redemptions.id`, and
-  `inbound_listener_groups_address` exist.
+  `voucher_products`, `redemptions.id`, `redemptions.token_hash`,
+  `voucher_rate_limits`, and `inbound_listener_groups_address` exist, and
+  legacy `redemptions.token` rows are `NULL`.
 - `scripts/check-db-invariants.sh` passes against the upgraded database.
 - The panel manifest contains `access_groups.*`, `provisioning_templates.*`,
   `subscriptions.apply_template`, `subscriptions.rotate_token`,

@@ -75,6 +75,12 @@ impl LoginLimiter {
         Self::new(window, max, block)
     }
 
+    /// Configured `(window, max_attempts, block)` policy, used to mirror the
+    /// same limits into the shared database voucher limiter.
+    pub fn policy(&self) -> (Duration, u32, Duration) {
+        (self.window, self.max_attempts, self.block_for)
+    }
+
     /// Check all keys. If any key is blocked, return the longest remaining
     /// block. Expired windows are pruned first.
     pub fn check(&mut self, keys: &[String]) -> Option<Duration> {

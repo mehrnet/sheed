@@ -1,11 +1,16 @@
 use super::*;
 
-pub(super) struct NodeSnapshotData {
-    pub inbound_records: Vec<crate::store::InboundRecord>,
-    pub outbound_records: Vec<crate::store::OutboundRecord>,
-    pub entitlements: std::collections::BTreeMap<u64, crate::store::SubscriptionEntitlement>,
+pub(super) struct PolicyDispatchData {
     pub assigned_marks: Vec<crate::store::AssignedMark>,
     pub persisted: Vec<crate::store::PersistedSubscription>,
+}
+
+struct PolicyDraft {
+    generation: u64,
+    inbounds: Vec<InboundSpec>,
+    outbounds: Vec<OutboundSpec>,
+    routes: Vec<PolicyRoute>,
+    group_inputs: Vec<ListenerGroupInput>,
 }
 
 impl MasterService {
@@ -14,10 +19,7 @@ impl MasterService {
         subscription_id: SubscriptionId,
         request_id: Option<&str>,
     ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
-        let Some(item) = self.store.load_subscription(subscription_id).await? else {
-            return Ok(Vec::new());
-        };
-        self.snapshots_for_item(&item, request_id).await
+        self.snapshots_for_ids(&[subscription_id], request_id).await
     }
 
     pub(super) async fn snapshots_for_item(
@@ -25,8 +27,27 @@ impl MasterService {
         item: &PersistedSubscription,
         request_id: Option<&str>,
     ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
-        self.snapshots_for_many(std::slice::from_ref(item), request_id)
-            .await
+        self.snapshots_for_ids(&[item.id], request_id).await
+    }
+
+    /// Load subscription state and assignment targets from one repeatable-read
+    /// snapshot so dispatch cannot mix revisions.
+    pub(super) async fn snapshots_for_ids(
+        &self,
+        subscription_ids: &[SubscriptionId],
+        request_id: Option<&str>,
+    ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
+        if subscription_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut snapshot = self.store.read_snapshot().await?;
+        let items = snapshot.load_subscriptions(subscription_ids).await?;
+        let mut targets = BTreeMap::new();
+        for item in &items {
+            targets.insert(item.id, snapshot.nodes_for(item.id).await?);
+        }
+        snapshot.finish().await?;
+        self.dispatch_snapshots(&items, &targets, request_id).await
     }
 
     /// Dispatch snapshots for several subscriptions, sending one policy per
@@ -36,10 +57,20 @@ impl MasterService {
         items: &[PersistedSubscription],
         request_id: Option<&str>,
     ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
+        let ids: Vec<u64> = items.iter().map(|item| item.id).collect();
+        self.snapshots_for_ids(&ids, request_id).await
+    }
+
+    async fn dispatch_snapshots(
+        &self,
+        items: &[PersistedSubscription],
+        targets: &BTreeMap<u64, Vec<NodeId>>,
+        request_id: Option<&str>,
+    ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
         let mut out = Vec::new();
         let mut policy_nodes: BTreeMap<NodeId, (ConnectionId, SessionEpoch)> = BTreeMap::new();
         for item in items {
-            for node_id in self.store.nodes_for(item.id).await? {
+            for node_id in targets.get(&item.id).into_iter().flatten().copied() {
                 let Some(connection_id) = self.node_connections.get(&node_id).copied() else {
                     continue;
                 };
@@ -188,51 +219,51 @@ impl MasterService {
         out
     }
 
-    /// Reads assignments, subscriptions, inbounds, outbounds, and entitlements
-    /// from one repeatable-read snapshot so initial replay and assignment
-    /// updates cannot mix database revisions.
-    pub(super) async fn load_node_snapshot(
-        &self,
-        node_id: NodeId,
-    ) -> Result<NodeSnapshotData, ServiceError> {
-        let mut snapshot = self.store.read_snapshot().await?;
-        let inbounds = snapshot.inbounds_for_node(node_id).await?;
-        let outbounds = snapshot.outbounds_for_node(node_id).await?;
-        let entitlements = snapshot.subscription_entitlements().await?;
-        let assigned_marks = snapshot.assigned_marks_for_node(node_id).await?;
-        let ids: Vec<u64> = assigned_marks
-            .iter()
-            .map(|assigned| assigned.subscription_id)
-            .collect();
-        // Billing is the source of truth for subscription-wide quota
-        // exhaustion.
-        let persisted = snapshot.load_subscriptions(&ids).await?;
-        snapshot.finish().await?;
-        Ok(NodeSnapshotData {
-            inbound_records: inbounds,
-            outbound_records: outbounds,
-            entitlements,
-            assigned_marks,
-            persisted,
-        })
-    }
-
     pub(super) async fn policy_message(
         &self,
         node_id: NodeId,
         epoch: SessionEpoch,
     ) -> Result<Message, ServiceError> {
-        let data = self.load_node_snapshot(node_id).await?;
-        self.policy_message_from_data(node_id, epoch, data).await
+        let (message, _) = self.policy_with_data(node_id, epoch).await?;
+        self.record_policy_expectation(node_id, &message);
+        Ok(message)
     }
 
-    pub(super) async fn policy_message_from_data(
+    pub(super) fn record_policy_expectation(&self, node_id: NodeId, message: &Message) {
+        if let Message::Policy(policy) = message {
+            self.live.expect_policy(
+                node_id,
+                policy.generation,
+                crate::control::policy_checksum(policy),
+            );
+        }
+    }
+
+    /// Build the node policy and return the same transaction's assignment and
+    /// subscription dispatch data. Listener reconciliation and policy data
+    /// therefore observe one node-locked repeatable-read revision.
+    pub(super) async fn policy_with_data(
         &self,
         node_id: NodeId,
         epoch: SessionEpoch,
-        data: NodeSnapshotData,
-    ) -> Result<Message, ServiceError> {
-        let NodeSnapshotData {
+    ) -> Result<(Message, PolicyDispatchData), ServiceError> {
+        let mut policy_tx = self.store.node_policy_transaction(node_id).await?;
+        let loaded = policy_tx.load_data().await?;
+        let dispatch = PolicyDispatchData {
+            assigned_marks: loaded.assigned_marks.clone(),
+            persisted: loaded.persisted.clone(),
+        };
+        let draft = self.policy_draft(node_id, loaded);
+        let group_records = policy_tx
+            .reconcile_listener_groups(&draft.group_inputs, self.now())
+            .await?;
+        policy_tx.finish().await?;
+        let policy = self.policy_from_draft(node_id, epoch, draft, group_records);
+        Ok((Message::Policy(Box::new(policy)), dispatch))
+    }
+
+    fn policy_draft(&self, node_id: NodeId, data: crate::store::NodePolicyData) -> PolicyDraft {
+        let crate::store::NodePolicyData {
             inbound_records,
             outbound_records,
             entitlements,
@@ -453,17 +484,26 @@ impl MasterService {
                     });
             }
         }
-        let groups = self
-            .store
-            .ensure_listener_groups(
-                node_id,
-                &group_inputs.into_values().collect::<Vec<_>>(),
-                self.now(),
-            )
-            .await?
+        PolicyDraft {
+            generation,
+            inbounds,
+            outbounds,
+            routes,
+            group_inputs: group_inputs.into_values().collect(),
+        }
+    }
+
+    fn policy_from_draft(
+        &self,
+        node_id: NodeId,
+        epoch: SessionEpoch,
+        draft: PolicyDraft,
+        group_records: Vec<crate::store::ListenerGroupRecord>,
+    ) -> NodePolicy {
+        let groups = group_records
             .into_iter()
             .map(|group| {
-                let marked = inbounds.iter().any(|inbound| {
+                let marked = draft.inbounds.iter().any(|inbound| {
                     inbound.id == group.inbound_id
                         && matches!(
                             inbound.protocol.as_str(),
@@ -485,21 +525,15 @@ impl MasterService {
                 }
             })
             .collect();
-        let policy = NodePolicy {
+        NodePolicy {
             node_id,
             epoch,
-            generation,
-            inbounds,
-            outbounds,
-            routes,
+            generation: draft.generation,
+            inbounds: draft.inbounds,
+            outbounds: draft.outbounds,
+            routes: draft.routes,
             groups,
-        };
-        self.live.expect_policy(
-            node_id,
-            policy.generation,
-            crate::control::policy_checksum(&policy),
-        );
-        Ok(Message::Policy(Box::new(policy)))
+        }
     }
 
     pub(super) async fn on_assignments_changed(
@@ -513,7 +547,7 @@ impl MasterService {
             return Ok(Vec::new());
         };
 
-        let data = self.load_node_snapshot(node_id).await?;
+        let (policy_message, data) = self.policy_with_data(node_id, session.epoch).await?;
         let latest: BTreeSet<SubscriptionId> = data
             .assigned_marks
             .iter()
@@ -625,11 +659,8 @@ impl MasterService {
         if let Some(session) = self.sessions.get_mut(&connection_id) {
             session.assignments = latest;
         }
-        out.push((
-            connection_id,
-            self.policy_message_from_data(node_id, session.epoch, data)
-                .await?,
-        ));
+        self.record_policy_expectation(node_id, &policy_message);
+        out.push((connection_id, policy_message));
         Ok(out)
     }
 
@@ -649,7 +680,7 @@ impl MasterService {
             return Ok(Vec::new());
         };
 
-        let data = self.load_node_snapshot(node_id).await?;
+        let (policy_message, data) = self.policy_with_data(node_id, session.epoch).await?;
         let latest: BTreeSet<SubscriptionId> = data
             .assigned_marks
             .iter()
@@ -700,11 +731,8 @@ impl MasterService {
         if let Some(session) = self.sessions.get_mut(&connection_id) {
             session.assignments = latest;
         }
-        out.push((
-            connection_id,
-            self.policy_message_from_data(node_id, session.epoch, data)
-                .await?,
-        ));
+        self.record_policy_expectation(node_id, &policy_message);
+        out.push((connection_id, policy_message));
         Ok(out)
     }
 }

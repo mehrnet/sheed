@@ -1,5 +1,6 @@
 //! Outbounds action specs and handlers.
 
+use super::validate::validate_amneziawg_fields;
 use super::*;
 use crate::control::{MAX_OUTBOUND_SETTINGS_BYTES, MAX_OUTBOUNDS_PER_SET, MAX_STRING_BYTES};
 
@@ -149,6 +150,12 @@ pub(super) fn validate_outbound(protocol: &str, settings: &Value) -> Result<(), 
     match protocol {
         "direct" => {}
         "wireguard" | "amneziawg" => {
+            if let Some(container) = settings.as_object() {
+                validate_amneziawg_fields(container, &format!("{protocol} outbound"))?;
+            }
+            if let Some(container) = settings.get("interface").and_then(Value::as_object) {
+                validate_amneziawg_fields(container, &format!("{protocol} outbound interface"))?;
+            }
             let key = settings
                 .get("private_key")
                 .and_then(Value::as_str)
@@ -171,12 +178,17 @@ pub(super) fn validate_outbound(protocol: &str, settings: &Value) -> Result<(), 
                 )));
             }
             for field in ["address", "dns"] {
-                if let Some(text) = settings.get(field).and_then(Value::as_str)
-                    && text.chars().any(char::is_control)
-                {
-                    return Err(ActionError::bad_request(format!(
-                        "{protocol} outbound `{field}` must not contain control characters"
-                    )));
+                if let Some(value) = settings.get(field) {
+                    let text = value.as_str().ok_or_else(|| {
+                        ActionError::bad_request(format!(
+                            "{protocol} outbound `{field}` must be a string"
+                        ))
+                    })?;
+                    if text.chars().any(char::is_control) {
+                        return Err(ActionError::bad_request(format!(
+                            "{protocol} outbound `{field}` must not contain control characters"
+                        )));
+                    }
                 }
             }
             for field in ["listen_port", "mtu"] {

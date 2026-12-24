@@ -130,3 +130,157 @@ pub(super) fn validate_password_field(
     })?;
     validate_password_text(password, label, username)
 }
+
+/// Validate a token that is written verbatim after a directive name in a
+/// generated client configuration.
+pub(super) fn validate_config_token(
+    settings: &Value,
+    field: &str,
+    label: &str,
+) -> Result<(), ActionError> {
+    let Some(value) = settings.get(field) else {
+        return Ok(());
+    };
+    let text = validate_control_free_text(value, &format!("{label} `{field}`"))?;
+    if text.is_empty() || text.len() > 128 || text.chars().any(char::is_whitespace) {
+        return Err(ActionError::bad_request(format!(
+            "{label} `{field}` must be a 1-128 character token without whitespace"
+        )));
+    }
+    Ok(())
+}
+
+/// Validate an embedded PEM/static-key block so admin-supplied material cannot
+/// close an inline tag or inject extra OpenVPN directives.
+pub(crate) fn validate_embedded_pem(
+    value: &str,
+    marker: &str,
+    label: &str,
+) -> Result<(), ActionError> {
+    if value.len() > 128 * 1024
+        || value.contains("</")
+        || value
+            .chars()
+            .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\r' | '\t'))
+    {
+        return Err(ActionError::bad_request(format!(
+            "{label} contains invalid characters"
+        )));
+    }
+    let begin = format!("-----BEGIN {marker}-----");
+    let end = format!("-----END {marker}-----");
+    let mut in_body = false;
+    let mut saw_block = false;
+    let mut ended = false;
+    for raw in value.trim().lines() {
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if ended {
+            return Err(ActionError::bad_request(format!(
+                "{label} has trailing content after its PEM block"
+            )));
+        }
+        if !saw_block && line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with("-----BEGIN ") {
+            if saw_block || in_body || line != begin {
+                return Err(ActionError::bad_request(format!(
+                    "{label} is not a valid {marker} PEM block"
+                )));
+            }
+            saw_block = true;
+            in_body = true;
+            continue;
+        }
+        if line.starts_with("-----END ") {
+            if !in_body || line != end {
+                return Err(ActionError::bad_request(format!(
+                    "{label} is not a valid {marker} PEM block"
+                )));
+            }
+            in_body = false;
+            ended = true;
+            continue;
+        }
+        if !in_body
+            || line.len() > 4096
+            || !line
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '+' | '/' | '=' | '-' | '_'))
+        {
+            return Err(ActionError::bad_request(format!(
+                "{label} is not a valid {marker} PEM block"
+            )));
+        }
+    }
+    if !saw_block || in_body || !ended {
+        return Err(ActionError::bad_request(format!(
+            "{label} is not a valid {marker} PEM block"
+        )));
+    }
+    Ok(())
+}
+
+/// Validate AmneziaWG obfuscation fields wherever they can be supplied.
+pub(crate) fn validate_amneziawg_fields(
+    container: &serde_json::Map<String, Value>,
+    label: &str,
+) -> Result<(), ActionError> {
+    for (lower, upper) in [
+        ("jc", "Jc"),
+        ("jmin", "Jmin"),
+        ("jmax", "Jmax"),
+        ("s1", "S1"),
+        ("s2", "S2"),
+    ] {
+        if container.contains_key(lower) && container.contains_key(upper) {
+            return Err(ActionError::bad_request(format!(
+                "{label} must not supply both `{lower}` and `{upper}`"
+            )));
+        }
+        for field in [lower, upper] {
+            let Some(value) = container.get(field) else {
+                continue;
+            };
+            let number = value.as_u64().filter(|value| *value <= u64::from(u32::MAX));
+            if number.is_none() {
+                return Err(ActionError::bad_request(format!(
+                    "{label} `{field}` must be an integer between 0 and {}",
+                    u32::MAX
+                )));
+            }
+        }
+    }
+    for (lower, upper) in [("h1", "H1"), ("h2", "H2"), ("h3", "H3"), ("h4", "H4")] {
+        if container.contains_key(lower) && container.contains_key(upper) {
+            return Err(ActionError::bad_request(format!(
+                "{label} must not supply both `{lower}` and `{upper}`"
+            )));
+        }
+        for field in [lower, upper] {
+            let Some(value) = container.get(field) else {
+                continue;
+            };
+            let valid = match value {
+                Value::Number(number) => number
+                    .as_u64()
+                    .is_some_and(|value| value <= u64::from(u32::MAX)),
+                Value::String(text) => {
+                    !text.trim().is_empty()
+                        && text.len() <= 64
+                        && !text.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+                }
+                _ => false,
+            };
+            if !valid {
+                return Err(ActionError::bad_request(format!(
+                    "{label} `{field}` must be an integer or a non-empty control-free string"
+                )));
+            }
+        }
+    }
+    Ok(())
+}

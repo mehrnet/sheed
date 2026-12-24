@@ -195,12 +195,23 @@ pub(super) fn short_machine_id(value: &str) -> String {
     }
 }
 pub(super) async fn routing_graph(state: &ApiState, now: u64) -> Result<Value, ActionError> {
-    let subscriptions = state
-        .store
-        .list_subscriptions(200)
+    let mut snapshot = state.store.read_snapshot().await.map_err(store_error)?;
+    let subscriptions = snapshot
+        .list_subscription_summaries(200)
         .await
         .map_err(store_error)?;
-    let nodes = state.store.list_nodes().await.map_err(store_error)?;
+    let nodes = snapshot.list_nodes().await.map_err(store_error)?;
+    let mut assignments = std::collections::BTreeMap::new();
+    for subscription in &subscriptions {
+        assignments.insert(
+            subscription.id,
+            snapshot
+                .nodes_for(subscription.id)
+                .await
+                .map_err(store_error)?,
+        );
+    }
+    snapshot.finish().await.map_err(store_error)?;
     let mut graph_nodes = Vec::new();
     let mut graph_edges = Vec::new();
     let mut assignment_count = 0usize;
@@ -209,11 +220,7 @@ pub(super) async fn routing_graph(state: &ApiState, now: u64) -> Result<Value, A
         std::collections::BTreeMap::new();
 
     for subscription in &subscriptions {
-        let assigned = state
-            .store
-            .nodes_for(subscription.id)
-            .await
-            .map_err(store_error)?;
+        let assigned = assignments.remove(&subscription.id).unwrap_or_default();
         if assigned.is_empty() {
             unassigned += 1;
         }

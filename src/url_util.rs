@@ -254,6 +254,8 @@ fn validate_public_url_path(path: &str) -> Result<(), &'static str> {
             || decoded == ".."
             || decoded.contains('/')
             || decoded.contains('\\')
+            || decoded.contains('?')
+            || decoded.contains('#')
             || decoded.chars().any(char::is_control)
         {
             return Err("public URL has an invalid base path");
@@ -308,6 +310,9 @@ mod tests {
             "https://panel.example/base//",
             "https://panel.example/%ZZ",
             "https://panel.example/base%00evil",
+            "https://panel.example/base%09evil",
+            "https://panel.example/base%3Fevil",
+            "https://panel.example/base%23evil",
         ] {
             assert!(validate_public_url(invalid).is_err(), "{invalid}");
         }

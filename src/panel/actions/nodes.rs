@@ -205,8 +205,8 @@ pub(super) async fn set_assignments(
 ) -> Result<Value, ActionError> {
     let subscription_id = input.get_u64("subscription_id")?;
     let node_ids = input.get_node_ids()?;
-    if state
-        .store
+    let mut snapshot = state.store.read_snapshot().await.map_err(store_error)?;
+    if snapshot
         .load_subscription(subscription_id)
         .await
         .map_err(store_error)?
@@ -217,14 +217,15 @@ pub(super) async fn set_assignments(
         )));
     }
     for node_id in &node_ids {
-        ensure_assignable_node(state, *node_id).await?;
+        let revoked = snapshot.node_revoked(*node_id).await.map_err(store_error)?;
+        validate_assignable_node(revoked, *node_id)?;
     }
 
-    let previous_node_ids = state
-        .store
+    let previous_node_ids = snapshot
         .nodes_for(subscription_id)
         .await
         .map_err(store_error)?;
+    snapshot.finish().await.map_err(store_error)?;
     let job = state
         .store
         .enqueue_job(

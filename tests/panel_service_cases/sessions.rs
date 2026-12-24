@@ -848,3 +848,67 @@ async fn multi_entry_reports_apply_in_order_and_batch_policy(pool: sqlx::PgPool)
         .expect("sequence gap resync");
     assert_eq!(resync.acked_report_seq, 2);
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn heartbeat_and_report_revalidate_rotated_or_revoked_credentials(pool: sqlx::PgPool) {
+    let store = PgStore::from_pool(pool.clone());
+    let mut service = MasterService::with_store(store.clone(), key(), auth_config());
+    let fingerprint = [5u8; 32];
+    store
+        .upsert_node(node_a(), "test-token", fingerprint, T0)
+        .await
+        .unwrap();
+    let conn = service.connect_peer(PeerIdentity::Certificate(fingerprint));
+    service
+        .handle(conn, hello(node_a(), EPOCH_A), T0)
+        .await
+        .unwrap();
+
+    // Rotate the node token without delivering the LISTEN/NOTIFY event.
+    store
+        .upsert_node(node_a(), "rotated-token", fingerprint, T0 + 1)
+        .await
+        .unwrap();
+    let out = service
+        .handle(
+            conn,
+            Message::Heartbeat(Heartbeat {
+                epoch: EPOCH_A,
+                nonce: 1,
+            }),
+            T0 + 2,
+        )
+        .await
+        .unwrap();
+    assert!(
+        out.iter().any(|(target, message)| {
+            *target == conn
+                && matches!(message, Message::Error(error) if error.code == ErrorCode::Unauthorized)
+        }),
+        "{out:?}"
+    );
+    assert_eq!(service.session_count(), 0);
+
+    let conn = service.connect_peer(PeerIdentity::Certificate(fingerprint));
+    service
+        .handle(
+            conn,
+            hello_token(node_a(), EPOCH_B, "rotated-token"),
+            T0 + 3,
+        )
+        .await
+        .unwrap();
+    store.set_node_revoked(node_a(), true).await.unwrap();
+    let out = service
+        .handle(conn, report(EPOCH_B, 1, 10), T0 + 4)
+        .await
+        .unwrap();
+    assert!(
+        out.iter().any(|(target, message)| {
+            *target == conn
+                && matches!(message, Message::Error(error) if error.code == ErrorCode::Unauthorized)
+        }),
+        "{out:?}"
+    );
+    assert_eq!(service.session_count(), 0);
+}

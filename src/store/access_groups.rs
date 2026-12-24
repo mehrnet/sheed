@@ -2,6 +2,56 @@
 
 use super::*;
 
+pub(super) async fn list_access_groups_tx(
+    tx: &mut Transaction<'_, Postgres>,
+) -> Result<Vec<AccessGroupRecord>, StoreError> {
+    let rows = sqlx::query(
+        "SELECT access_group_id, name, description, enabled, created_at, updated_at
+         FROM access_groups ORDER BY created_at, access_group_id",
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    let inbound_rows = sqlx::query(
+        "SELECT access_group_id, inbound_id FROM access_group_inbounds ORDER BY inbound_id",
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    let outbound_rows = sqlx::query(
+        "SELECT access_group_id, outbound_id FROM access_group_outbounds ORDER BY outbound_id",
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    let mut inbounds: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for row in inbound_rows {
+        inbounds
+            .entry(row.try_get("access_group_id")?)
+            .or_default()
+            .push(row.try_get("inbound_id")?);
+    }
+    let mut outbounds: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for row in outbound_rows {
+        outbounds
+            .entry(row.try_get("access_group_id")?)
+            .or_default()
+            .push(row.try_get("outbound_id")?);
+    }
+    rows.iter()
+        .map(|row| {
+            let id: String = row.try_get("access_group_id")?;
+            Ok(AccessGroupRecord {
+                inbound_ids: inbounds.remove(&id).unwrap_or_default(),
+                outbound_ids: outbounds.remove(&id).unwrap_or_default(),
+                access_group_id: id,
+                name: row.try_get("name")?,
+                description: row.try_get("description")?,
+                enabled: row.try_get("enabled")?,
+                created_at: u64_from_i64(row.try_get("created_at")?)?,
+                updated_at: u64_from_i64(row.try_get("updated_at")?)?,
+            })
+        })
+        .collect()
+}
+
 impl PgStore {
     /// Whether an access group exists and is enabled.
     pub async fn access_group_enabled(
@@ -15,51 +65,10 @@ impl PgStore {
     }
 
     pub async fn list_access_groups(&self) -> Result<Vec<AccessGroupRecord>, StoreError> {
-        let rows = sqlx::query(
-            "SELECT access_group_id, name, description, enabled, created_at, updated_at
-             FROM access_groups ORDER BY created_at, access_group_id",
-        )
-        .fetch_all(&self.pool)
-        .await?;
-        let inbound_rows = sqlx::query(
-            "SELECT access_group_id, inbound_id FROM access_group_inbounds ORDER BY inbound_id",
-        )
-        .fetch_all(&self.pool)
-        .await?;
-        let outbound_rows = sqlx::query(
-            "SELECT access_group_id, outbound_id FROM access_group_outbounds ORDER BY outbound_id",
-        )
-        .fetch_all(&self.pool)
-        .await?;
-        let mut inbounds: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for row in inbound_rows {
-            inbounds
-                .entry(row.try_get("access_group_id")?)
-                .or_default()
-                .push(row.try_get("inbound_id")?);
-        }
-        let mut outbounds: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for row in outbound_rows {
-            outbounds
-                .entry(row.try_get("access_group_id")?)
-                .or_default()
-                .push(row.try_get("outbound_id")?);
-        }
-        rows.iter()
-            .map(|row| {
-                let id: String = row.try_get("access_group_id")?;
-                Ok(AccessGroupRecord {
-                    inbound_ids: inbounds.remove(&id).unwrap_or_default(),
-                    outbound_ids: outbounds.remove(&id).unwrap_or_default(),
-                    access_group_id: id,
-                    name: row.try_get("name")?,
-                    description: row.try_get("description")?,
-                    enabled: row.try_get("enabled")?,
-                    created_at: u64_from_i64(row.try_get("created_at")?)?,
-                    updated_at: u64_from_i64(row.try_get("updated_at")?)?,
-                })
-            })
-            .collect()
+        let mut snapshot = self.read_snapshot().await?;
+        let groups = snapshot.list_access_groups().await?;
+        snapshot.finish().await?;
+        Ok(groups)
     }
 
     pub async fn upsert_access_group(

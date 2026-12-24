@@ -340,94 +340,111 @@ impl PgStore {
         now: u64,
     ) -> Result<Vec<ListenerGroupRecord>, StoreError> {
         let node = node_id.to_string();
-        let mut tx = self.pool.begin().await?;
-        let locked: Option<i32> =
-            sqlx::query_scalar("SELECT 1 FROM nodes WHERE id = $1 FOR UPDATE")
-                .bind(&node)
-                .fetch_optional(&mut *tx)
+        loop {
+            let mut tx = self
+                .pool
+                .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ")
                 .await?;
-        if locked.is_none() {
-            if groups.is_empty() {
-                tx.commit().await?;
-                return Ok(Vec::new());
-            }
-            return Err(StoreError::Conflict("node not found"));
-        }
-        for group in groups {
-            let existing: Option<i32> = sqlx::query_scalar(
-                "SELECT port FROM inbound_listener_groups
-                 WHERE node_id = $1 AND inbound_id = $2 AND outbound_id = $3",
-            )
-            .bind(&node)
-            .bind(&group.inbound_id)
-            .bind(&group.outbound_id)
-            .fetch_optional(&mut *tx)
-            .await?;
-            if existing.is_some() {
+            if !super::snapshot::try_lock_node_policy_tx(&mut tx, node_id).await? {
+                tx.rollback().await?;
+                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
                 continue;
             }
-            let has_inbound_group: bool = sqlx::query_scalar(
-                "SELECT EXISTS (
-                    SELECT 1 FROM inbound_listener_groups
-                    WHERE node_id = $1 AND inbound_id = $2
-                )",
-            )
-            .bind(&node)
-            .bind(&group.inbound_id)
-            .fetch_one(&mut *tx)
-            .await?;
-            let base = if has_inbound_group || group.base_port == 0 {
-                group.base_port.max(1024)
-            } else {
-                group.base_port
-            };
-            let port = allocate_listener_port_tx(&mut tx, &node, base).await?;
-            let address = match group.base_address.as_deref() {
-                Some(base) => allocate_listener_address_tx(&mut tx, &node, base).await?,
-                None => String::new(),
-            };
-            sqlx::query(
-                "INSERT INTO inbound_listener_groups
-                    (node_id, inbound_id, outbound_id, port, address, created_at)
-                 VALUES ($1, $2, $3, $4, $5, $6)
-                 ON CONFLICT (node_id, inbound_id, outbound_id) DO NOTHING",
-            )
-            .bind(&node)
-            .bind(&group.inbound_id)
-            .bind(&group.outbound_id)
-            .bind(i32::from(port))
-            .bind(&address)
-            .bind(i64::try_from(now).unwrap_or(i64::MAX))
-            .execute(&mut *tx)
-            .await?;
+            let rows = reconcile_listener_groups_tx(&mut tx, &node, groups, now).await?;
+            tx.commit().await?;
+            return Ok(rows);
         }
-        let inbound_ids: Vec<String> = groups
-            .iter()
-            .map(|group| group.inbound_id.clone())
-            .collect();
-        let outbound_ids: Vec<String> = groups
-            .iter()
-            .map(|group| group.outbound_id.clone())
-            .collect();
-        sqlx::query(
-            "DELETE FROM inbound_listener_groups g
-             WHERE g.node_id = $1
-               AND NOT EXISTS (
-                   SELECT 1
-                   FROM unnest($2::text[], $3::text[]) AS k(inbound_id, outbound_id)
-                   WHERE k.inbound_id = g.inbound_id
-                     AND k.outbound_id = g.outbound_id
-               )",
-        )
-        .bind(&node)
-        .bind(&inbound_ids)
-        .bind(&outbound_ids)
-        .execute(&mut *tx)
-        .await?;
-        let rows = list_listener_groups_for_node_tx(&mut tx, &node).await?;
-        tx.commit().await?;
-        Ok(rows)
     }
+}
+
+pub(super) async fn reconcile_listener_groups_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    node: &str,
+    groups: &[ListenerGroupInput],
+    now: u64,
+) -> Result<Vec<ListenerGroupRecord>, StoreError> {
+    let exists: Option<i32> = sqlx::query_scalar("SELECT 1 FROM nodes WHERE id = $1")
+        .bind(node)
+        .fetch_optional(&mut **tx)
+        .await?;
+    if exists.is_none() {
+        if groups.is_empty() {
+            return Ok(Vec::new());
+        }
+        return Err(StoreError::Conflict("node not found"));
+    }
+    for group in groups {
+        let existing: Option<i32> = sqlx::query_scalar(
+            "SELECT port FROM inbound_listener_groups
+             WHERE node_id = $1 AND inbound_id = $2 AND outbound_id = $3",
+        )
+        .bind(node)
+        .bind(&group.inbound_id)
+        .bind(&group.outbound_id)
+        .fetch_optional(&mut **tx)
+        .await?;
+        if existing.is_some() {
+            continue;
+        }
+        let has_inbound_group: bool = sqlx::query_scalar(
+            "SELECT EXISTS (
+                SELECT 1 FROM inbound_listener_groups
+                WHERE node_id = $1 AND inbound_id = $2
+            )",
+        )
+        .bind(node)
+        .bind(&group.inbound_id)
+        .fetch_one(&mut **tx)
+        .await?;
+        let base = if has_inbound_group || group.base_port == 0 {
+            group.base_port.max(1024)
+        } else {
+            group.base_port
+        };
+        let port = allocate_listener_port_tx(tx, node, base).await?;
+        let address = match group.base_address.as_deref() {
+            Some(base) => allocate_listener_address_tx(tx, node, base).await?,
+            None => String::new(),
+        };
+        sqlx::query(
+            "INSERT INTO inbound_listener_groups
+                (node_id, inbound_id, outbound_id, port, address, created_at)
+             VALUES ($1, $2, $3, $4, $5, $6)
+             ON CONFLICT (node_id, inbound_id, outbound_id) DO NOTHING",
+        )
+        .bind(node)
+        .bind(&group.inbound_id)
+        .bind(&group.outbound_id)
+        .bind(i32::from(port))
+        .bind(&address)
+        .bind(i64::try_from(now).unwrap_or(i64::MAX))
+        .execute(&mut **tx)
+        .await?;
+    }
+    let inbound_ids: Vec<String> = groups
+        .iter()
+        .map(|group| group.inbound_id.clone())
+        .collect();
+    let outbound_ids: Vec<String> = groups
+        .iter()
+        .map(|group| group.outbound_id.clone())
+        .collect();
+    sqlx::query(
+        "DELETE FROM inbound_listener_groups g
+         WHERE g.node_id = $1
+           AND NOT EXISTS (
+               SELECT 1
+               FROM unnest($2::text[], $3::text[]) AS k(inbound_id, outbound_id)
+               WHERE k.inbound_id = g.inbound_id
+                 AND k.outbound_id = g.outbound_id
+           )",
+    )
+    .bind(node)
+    .bind(&inbound_ids)
+    .bind(&outbound_ids)
+    .execute(&mut **tx)
+    .await?;
+    list_listener_groups_for_node_tx(tx, node).await
 }
 
 async fn allocate_listener_port_tx(
@@ -507,6 +524,29 @@ async fn list_listener_groups_for_node_tx(
                     .map_err(|_| StoreError::Corrupt("listener group port out of range"))?,
                 address: row.try_get("address")?,
             })
+        })
+        .collect()
+}
+
+pub(super) async fn inbound_route_outbounds_tx(
+    tx: &mut Transaction<'_, Postgres>,
+) -> Result<Vec<(String, String, bool)>, StoreError> {
+    let rows = sqlx::query(
+        "SELECT DISTINCT iu.inbound_id, r.outbound_id, o.enabled
+         FROM inbound_users iu
+         JOIN subscription_routes r ON r.subscription_id = iu.subscription_id
+         JOIN outbounds o ON o.id = r.outbound_id
+         ORDER BY iu.inbound_id, r.outbound_id",
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    rows.iter()
+        .map(|row| {
+            Ok((
+                row.try_get("inbound_id")?,
+                row.try_get("outbound_id")?,
+                row.try_get("enabled")?,
+            ))
         })
         .collect()
 }

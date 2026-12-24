@@ -132,7 +132,7 @@ the raw token or private keys.
 
 1. TLS handshake: the client cert must chain to the configured node CA.
 2. The master computes `SHA-256(leaf DER)`.
-3. `Hello` arrives with `auth_token` and `node_id` (protocol v4). The node id is a machine-appointed ULID.
+3. `Hello` arrives with `auth_token` and `node_id` (protocol v14). The node id is a machine-appointed ULID.
 4. The store checks:
    * node exists;
    * not revoked;

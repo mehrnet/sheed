@@ -26,7 +26,7 @@ pub use node::{NodeEstimate, NodeReport, SoftSnapshot};
 pub use quota::{CONTRACT_ID, GB, MAX_DURATION_HOURS, ORDER_OPTS_LEN, Quota};
 pub use redemption::{
     ClaimedQuota, InMemoryRedemptionStore, MAX_CLAIM_WINDOW_HOURS, ProviderOrder, RedemptionRecord,
-    RedemptionStore, StoreResult, VerifiedVoucher, claim, verify_claim,
+    RedemptionStore, StoreResult, VerifiedVoucher, claim, verify_claim, voucher_token_hash,
 };
 pub use snapshot::{QuotaSnapshot, SNAPSHOT_VERSION, SubscriptionSnapshot};
 pub use state::{ChargeEntry, ChargeReport, QuotaState, Subscription};
