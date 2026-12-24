@@ -596,3 +596,81 @@ fn clock_or_epoch_mismatches_are_not_silently_accepted() {
         Err(NodeError::Epoch { .. })
     ));
 }
+
+#[test]
+fn stale_inbounds_and_policy_generations_are_ignored() {
+    let mut session = test_session();
+    let mut meter = FakeMeter::default();
+    let mut sink = FakeSink::default();
+    register(&mut session, &mut meter, &mut sink);
+    let current = InboundSet {
+        node_id: crate::id::Id::from(1u128),
+        epoch: EPOCH,
+        generation: 4,
+        inbounds: vec![crate::control::protocol::InboundSpec {
+            id: "current".into(),
+            name: "current".into(),
+            protocol: "wireguard".into(),
+            enabled: true,
+            settings: "{}".into(),
+            users: vec![],
+        }],
+    };
+    session
+        .on_message(
+            Message::Inbounds(current.clone()),
+            1_000,
+            &mut meter,
+            &mut sink,
+        )
+        .unwrap();
+    let stale = InboundSet {
+        generation: 3,
+        inbounds: vec![],
+        ..current.clone()
+    };
+    session
+        .on_message(Message::Inbounds(stale), 2_000, &mut meter, &mut sink)
+        .unwrap();
+    assert_eq!(session.inbound_generation(), 4);
+    assert_eq!(sink.inbounds, Some(current));
+
+    let policy = NodePolicy {
+        node_id: crate::id::Id::from(1u128),
+        epoch: EPOCH,
+        generation: 9,
+        inbounds: vec![],
+        outbounds: vec![],
+        routes: vec![],
+        groups: Vec::new(),
+    };
+    session
+        .on_message(
+            Message::Policy(Box::new(policy.clone())),
+            3_000,
+            &mut meter,
+            &mut sink,
+        )
+        .unwrap();
+    let stale = NodePolicy {
+        generation: 8,
+        routes: vec![crate::control::protocol::PolicyRoute {
+            subscription_id: SUB,
+            fwmark: 1,
+            inbound_id: None,
+            outbound_id: "stale".into(),
+            blackhole: true,
+        }],
+        ..policy.clone()
+    };
+    session
+        .on_message(
+            Message::Policy(Box::new(stale)),
+            4_000,
+            &mut meter,
+            &mut sink,
+        )
+        .unwrap();
+    assert_eq!(session.policy_generation(), 9);
+    assert_eq!(sink.policy, Some(policy));
+}

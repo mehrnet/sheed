@@ -524,3 +524,135 @@ async fn node_policy_blackholes_routes_outside_access_group(pool: sqlx::PgPool) 
     assert!(route.blackhole);
     assert_eq!(route.outbound_id, denied.id);
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn assignment_changes_emit_fresh_policy(pool: sqlx::PgPool) {
+    let mut service = make_service(pool, key());
+    service.insert_empty_subscription(SUB, T0).await.unwrap();
+    service.activate(SUB, quota(1, 1, 0), T0).await.unwrap();
+    service
+        .store()
+        .upsert_node(node_a(), "token", [5u8; 32], T0)
+        .await
+        .unwrap();
+    let inbound = service
+        .store()
+        .upsert_inbound(
+            InboundInput {
+                id: None,
+                name: "wg".into(),
+                protocol: "wireguard".into(),
+                settings: serde_json::json!({"interface": {"private_key": "key", "listen_port": 51820}}),
+                enabled: true,
+                nodes: vec![node_a().to_string()],
+                users: vec![InboundUserInput {
+                    subscription_id: SUB,
+                    credentials: serde_json::json!({"public_key": "peer"}),
+                    enabled: true,
+                }],
+            },
+            T0,
+        )
+        .await
+        .unwrap();
+    let outbound = service
+        .store()
+        .upsert_outbound(
+            OutboundInput {
+                id: None,
+                name: "direct".into(),
+                protocol: "direct".into(),
+                settings: serde_json::json!({}),
+                enabled: true,
+                nodes: vec![node_a().to_string()],
+            },
+            T0,
+        )
+        .await
+        .unwrap();
+    let group = service
+        .store()
+        .upsert_access_group(
+            AccessGroupInput {
+                access_group_id: None,
+                name: "access".into(),
+                description: String::new(),
+                enabled: true,
+                inbound_ids: vec![inbound.id.clone()],
+                outbound_ids: vec![outbound.id.clone()],
+            },
+            T0,
+        )
+        .await
+        .unwrap();
+    service
+        .store()
+        .set_subscription_access_group(SUB, &group.access_group_id, Some("tok"), T0)
+        .await
+        .unwrap();
+    service
+        .store()
+        .set_subscription_route(SUB, None, &outbound.id, T0)
+        .await
+        .unwrap();
+    service
+        .store()
+        .remove_assignment(node_a(), SUB)
+        .await
+        .unwrap();
+
+    let conn = service.connect();
+    service
+        .handle(conn, hello(node_a(), EPOCH_A), T0)
+        .await
+        .unwrap();
+
+    let out = service.assign(node_a(), SUB, T0 + 1).await.unwrap();
+    let policy = out
+        .iter()
+        .find_map(|(_, message)| match message {
+            Message::Policy(policy) => Some(policy.as_ref()),
+            _ => None,
+        })
+        .expect("policy after assignment");
+    let route = policy
+        .routes
+        .iter()
+        .find(|route| route.subscription_id == SUB)
+        .expect("route after assignment");
+    assert_eq!(route.outbound_id, outbound.id);
+    assert!(
+        policy
+            .groups
+            .iter()
+            .any(|group| group.inbound_id == inbound.id && group.outbound_id == outbound.id)
+    );
+
+    let out = service
+        .unassign(node_a(), SUB, sheed::control::UnassignReason::Revoked)
+        .await
+        .unwrap();
+    assert!(
+        out.iter()
+            .any(|(_, message)| matches!(message, Message::Unassign(_)))
+    );
+    let policy = out
+        .iter()
+        .find_map(|(_, message)| match message {
+            Message::Policy(policy) => Some(policy.as_ref()),
+            _ => None,
+        })
+        .expect("policy after unassignment");
+    assert!(
+        policy
+            .routes
+            .iter()
+            .all(|route| route.subscription_id != SUB)
+    );
+    assert!(
+        policy
+            .groups
+            .iter()
+            .all(|group| group.inbound_id != inbound.id)
+    );
+}

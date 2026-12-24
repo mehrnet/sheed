@@ -272,3 +272,119 @@ fn partial_snapshot_resumes_after_reconnect() {
         ReplicaResponse::Html(_)
     ));
 }
+
+#[test]
+fn stale_or_out_of_order_replica_state_is_rejected() {
+    let (_dir, handle) = handle("stale");
+    install(&handle, &projection(5), 1_000);
+    let mut delta = ReplicaDelta {
+        from_generation: 4,
+        generation: 6,
+        templates: Vec::new(),
+        pages: Vec::new(),
+        subscriptions: vec![subscription(1, "token-two", 7)],
+        deletes: Vec::new(),
+        lease_until: 1_000,
+        upstream_url: "https://panel.example".into(),
+        min_generation: 6,
+    };
+    assert!(!handle.delta(&delta));
+    assert!(matches!(
+        handle.resolve("token-one", 500).unwrap(),
+        ReplicaResponse::Html(_)
+    ));
+    delta.from_generation = 5;
+    assert!(handle.delta(&delta));
+    assert!(!handle.delta(&delta), "duplicate delta must be rejected");
+    assert!(!handle.lease(&ReplicaLease {
+        generation: 5,
+        lease_until: 2_000,
+        upstream_url: "https://panel.example".into(),
+        min_generation: 5,
+    }));
+    assert!(handle.lease(&ReplicaLease {
+        generation: 6,
+        lease_until: 2_000,
+        upstream_url: "https://panel.example".into(),
+        min_generation: 6,
+    }));
+}
+
+#[test]
+fn invalid_snapshot_manifests_and_chunks_are_rejected() {
+    let (_dir, handle) = handle("bounds");
+    let base = ReplicaManifest {
+        generation: 1,
+        total_bytes: 16,
+        sha256: "00".repeat(32),
+        lease_until: 1_000,
+        upstream_url: "https://panel.example".into(),
+        min_generation: 1,
+        resume_offset: 0,
+    };
+    assert!(!handle.begin(&ReplicaManifest {
+        total_bytes: 0,
+        ..base.clone()
+    }));
+    assert!(!handle.begin(&ReplicaManifest {
+        total_bytes: MAX_SNAPSHOT_BYTES + 1,
+        ..base.clone()
+    }));
+    assert!(!handle.begin(&ReplicaManifest {
+        sha256: "not-a-digest".into(),
+        ..base.clone()
+    }));
+    assert!(!handle.begin(&ReplicaManifest {
+        min_generation: 2,
+        ..base.clone()
+    }));
+    assert!(handle.begin(&base));
+    assert!(!handle.chunk(&ReplicaChunk {
+        generation: 1,
+        offset: 0,
+        data: vec![0; MAX_CHUNK_BYTES + 1],
+    }));
+    assert_eq!(
+        handle.resume(),
+        None,
+        "bad chunk must clear the pending stream"
+    );
+}
+
+#[test]
+fn failed_snapshot_apply_keeps_previous_replica_state_atomic() {
+    let (dir, handle) = handle("atomic");
+    install(&handle, &projection(5), 1_000);
+    let payload = b"not a zstd snapshot";
+    let manifest = ReplicaManifest {
+        generation: 6,
+        total_bytes: payload.len() as u64,
+        sha256: crate::replica::sha256_hex(payload),
+        lease_until: 2_000,
+        upstream_url: "https://panel.example".into(),
+        min_generation: 6,
+        resume_offset: 0,
+    };
+    assert!(handle.begin(&manifest));
+    assert!(!handle.chunk(&ReplicaChunk {
+        generation: 6,
+        offset: 0,
+        data: payload.to_vec(),
+    }));
+    assert_eq!(handle.generation(), 5);
+    assert!(matches!(
+        handle.resolve("token-one", 500).unwrap(),
+        ReplicaResponse::Html(_)
+    ));
+    drop(handle);
+    let reopened = ReplicaHandle::open(
+        &dir.path().join("replica-atomic.db"),
+        dir.path().to_path_buf(),
+    )
+    .unwrap();
+    assert_eq!(reopened.generation(), 5);
+    assert!(matches!(
+        reopened.resolve("token-one", 500).unwrap(),
+        ReplicaResponse::Html(_)
+    ));
+}

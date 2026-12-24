@@ -7,8 +7,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::replica::{
-    ReplicaChunk, ReplicaDelta, ReplicaError, ReplicaLease, ReplicaManifest, ReplicaPage,
-    ReplicaSubscription, ReplicaTemplate, decode_snapshot, token_hash,
+    MAX_CHUNK_BYTES, MAX_DELTA_DELETES, MAX_DELTA_PAGES, MAX_DELTA_SUBSCRIPTIONS,
+    MAX_DELTA_TEMPLATES, MAX_SNAPSHOT_BYTES, ReplicaChunk, ReplicaDelta, ReplicaError,
+    ReplicaLease, ReplicaManifest, ReplicaPage, ReplicaSubscription, ReplicaTemplate,
+    decode_snapshot, token_hash, valid_sha256_hex,
 };
 use crate::sync::lock_or_recover;
 use anyhow::{Context, Result};
@@ -67,7 +69,16 @@ impl ReplicaHandle {
     }
 
     pub(crate) fn chunk(&self, chunk: &ReplicaChunk) -> bool {
-        self.lock().chunk(chunk).unwrap_or(false)
+        let mut store = self.lock();
+        match store.chunk(chunk) {
+            Ok(complete) => complete,
+            Err(_) => {
+                if let Some(pending) = store.pending.take() {
+                    let _ = fs::remove_file(pending.path);
+                }
+                false
+            }
+        }
     }
 
     pub(crate) fn delta(&self, delta: &ReplicaDelta) -> bool {
@@ -89,6 +100,15 @@ impl ReplicaHandle {
     fn lock(&self) -> std::sync::MutexGuard<'_, ReplicaStore> {
         lock_or_recover(&self.inner)
     }
+}
+
+fn set_meta_tx(conn: &Connection, key: &str, value: &str) -> Result<()> {
+    conn.execute(
+        "INSERT INTO meta (key, value) VALUES (?1, ?2)
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        params![key, value],
+    )?;
+    Ok(())
 }
 
 impl ReplicaStore {
@@ -152,15 +172,6 @@ impl ReplicaStore {
             .ok())
     }
 
-    fn set_meta(&self, key: &str, value: &str) -> Result<()> {
-        self.conn.execute(
-            "INSERT INTO meta (key, value) VALUES (?1, ?2)
-             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-            params![key, value],
-        )?;
-        Ok(())
-    }
-
     fn resume(&self) -> Option<(u64, u64)> {
         self.pending
             .as_ref()
@@ -168,6 +179,20 @@ impl ReplicaStore {
     }
 
     fn begin(&mut self, manifest: &ReplicaManifest) -> Result<()> {
+        if manifest.total_bytes == 0 || manifest.total_bytes > MAX_SNAPSHOT_BYTES {
+            anyhow::bail!("replica snapshot size is out of range");
+        }
+        if !valid_sha256_hex(&manifest.sha256) {
+            anyhow::bail!("replica snapshot digest is invalid");
+        }
+        if manifest.resume_offset > manifest.total_bytes {
+            anyhow::bail!("replica snapshot resume offset is out of range");
+        }
+        if manifest.min_generation > manifest.generation
+            || manifest.generation < self.generation()?
+        {
+            anyhow::bail!("replica snapshot generation is stale");
+        }
         if let Some(pending) = &self.pending
             && pending.generation == manifest.generation
             && pending.total_bytes == manifest.total_bytes
@@ -179,6 +204,9 @@ impl ReplicaStore {
         }
         if manifest.resume_offset != 0 {
             anyhow::bail!("replica snapshot resume state does not match");
+        }
+        if let Some(previous) = self.pending.take() {
+            let _ = fs::remove_file(previous.path);
         }
         let path = self
             .temp_dir
@@ -205,15 +233,29 @@ impl ReplicaStore {
     fn chunk(&mut self, chunk: &ReplicaChunk) -> Result<bool> {
         let pending = self
             .pending
-            .as_mut()
+            .as_ref()
             .context("no replica snapshot pending")?;
         if chunk.generation != pending.generation || chunk.offset != pending.received {
             anyhow::bail!("replica chunk out of order");
         }
+        if chunk.data.is_empty() || chunk.data.len() > MAX_CHUNK_BYTES {
+            anyhow::bail!("replica chunk size is out of range");
+        }
+        let next = pending
+            .received
+            .checked_add(chunk.data.len() as u64)
+            .context("replica snapshot size overflow")?;
+        if next > pending.total_bytes {
+            anyhow::bail!("replica chunk exceeds manifest size");
+        }
+        let pending = self
+            .pending
+            .as_mut()
+            .context("no replica snapshot pending")?;
         let mut file = OpenOptions::new().append(true).open(&pending.path)?;
         file.write_all(&chunk.data)?;
         file.sync_data()?;
-        pending.received = pending.received.saturating_add(chunk.data.len() as u64);
+        pending.received = next;
         if pending.received < pending.total_bytes {
             return Ok(false);
         }
@@ -224,19 +266,16 @@ impl ReplicaStore {
         if fs::metadata(&pending.path)?.len() != pending.total_bytes
             || sha256_file(&pending.path)? != pending.sha256
         {
+            let _ = fs::remove_file(&pending.path);
             anyhow::bail!("replica snapshot checksum mismatch");
         }
         let file = File::open(&pending.path)?;
-        self.apply_snapshot(file)?;
+        self.apply_snapshot(file, &pending)?;
         let _ = fs::remove_file(&pending.path);
-        self.set_meta("generation", &pending.generation.to_string())?;
-        self.set_meta("lease_until", &pending.lease_until.to_string())?;
-        self.set_meta("min_generation", &pending.min_generation.to_string())?;
-        self.set_meta("upstream_url", &pending.upstream_url)?;
         Ok(true)
     }
 
-    fn apply_snapshot(&mut self, file: File) -> Result<()> {
+    fn apply_snapshot(&mut self, file: File, pending: &PendingSnapshot) -> Result<()> {
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM templates", [])?;
         tx.execute("DELETE FROM pages", [])?;
@@ -280,11 +319,29 @@ impl ReplicaStore {
                 .map_err(|error| ReplicaError::Apply(error.to_string()))
         })
         .map_err(|error| anyhow::anyhow!("{error}"))?;
+        set_meta_tx(&tx, "generation", &pending.generation.to_string())?;
+        set_meta_tx(&tx, "lease_until", &pending.lease_until.to_string())?;
+        set_meta_tx(&tx, "min_generation", &pending.min_generation.to_string())?;
+        set_meta_tx(&tx, "upstream_url", &pending.upstream_url)?;
         tx.commit()?;
         Ok(())
     }
 
     fn apply_delta(&mut self, delta: &ReplicaDelta) -> Result<()> {
+        let current_generation = self.generation()?;
+        if delta.from_generation != current_generation
+            || delta.generation < current_generation
+            || delta.min_generation > delta.generation
+        {
+            anyhow::bail!("replica delta does not follow the current generation");
+        }
+        if delta.templates.len() > MAX_DELTA_TEMPLATES
+            || delta.pages.len() > MAX_DELTA_PAGES
+            || delta.subscriptions.len() > MAX_DELTA_SUBSCRIPTIONS
+            || delta.deletes.len() > MAX_DELTA_DELETES
+        {
+            anyhow::bail!("replica delta exceeds manifest limits");
+        }
         let tx = self.conn.transaction()?;
         for template in &delta.templates {
             tx.execute(
@@ -323,19 +380,24 @@ impl ReplicaStore {
                 [i64::try_from(*subscription_id)?],
             )?;
         }
+        set_meta_tx(&tx, "generation", &delta.generation.to_string())?;
+        set_meta_tx(&tx, "lease_until", &delta.lease_until.to_string())?;
+        set_meta_tx(&tx, "min_generation", &delta.min_generation.to_string())?;
+        set_meta_tx(&tx, "upstream_url", &delta.upstream_url)?;
         tx.commit()?;
-        self.set_meta("generation", &delta.generation.to_string())?;
-        self.set_meta("lease_until", &delta.lease_until.to_string())?;
-        self.set_meta("min_generation", &delta.min_generation.to_string())?;
-        self.set_meta("upstream_url", &delta.upstream_url)?;
         Ok(())
     }
 
     fn lease(&self, lease: &ReplicaLease) -> Result<()> {
-        self.set_meta("generation", &lease.generation.to_string())?;
-        self.set_meta("lease_until", &lease.lease_until.to_string())?;
-        self.set_meta("min_generation", &lease.min_generation.to_string())?;
-        self.set_meta("upstream_url", &lease.upstream_url)?;
+        let current_generation = self.generation()?;
+        if lease.generation != current_generation || lease.min_generation > lease.generation {
+            anyhow::bail!("replica lease does not match the current generation");
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        set_meta_tx(&tx, "lease_until", &lease.lease_until.to_string())?;
+        set_meta_tx(&tx, "min_generation", &lease.min_generation.to_string())?;
+        set_meta_tx(&tx, "upstream_url", &lease.upstream_url)?;
+        tx.commit()?;
         Ok(())
     }
 

@@ -13,6 +13,7 @@
 
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::control::protocol::{
@@ -23,8 +24,8 @@ use crate::store::{JournalAppend, PgStore};
 use crate::transport::{ServerConfig, TlsAcceptor};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio::sync::{mpsc, oneshot, watch};
-use tokio::time::MissedTickBehavior;
+use tokio::sync::{Semaphore, mpsc, oneshot, watch};
+use tokio::time::{MissedTickBehavior, timeout};
 
 use crate::panel::{LiveMetrics, MasterService, PeerIdentity, ServiceError, ServiceEvent};
 
@@ -38,6 +39,9 @@ const OUTBOUND_QUEUE: usize = 256;
 const READER_QUEUE: usize = 64;
 const EVENT_QUEUE: usize = 256;
 const TICK_INTERVAL: Duration = Duration::from_secs(1);
+const MAX_PENDING_HANDSHAKES: usize = 64;
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+const CONTROL_IDLE_TIMEOUT: Duration = Duration::from_secs(600);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LifecycleState {
@@ -416,7 +420,12 @@ where
 
     let (reader_tx, mut reader_rx) = mpsc::channel(READER_QUEUE);
     let reader_task = tokio::spawn(async move {
-        while let Ok(Some(message)) = read_message(&mut reader, MAX_FRAME_BYTES).await {
+        while let Ok(Ok(Some(message))) = timeout(
+            CONTROL_IDLE_TIMEOUT,
+            read_message(&mut reader, MAX_FRAME_BYTES),
+        )
+        .await
+        {
             if reader_tx.send(message).await.is_err() {
                 break;
             }
@@ -497,6 +506,7 @@ where
     F: Future<Output = ()> + Send,
 {
     let acceptor = TlsAcceptor::from(tls_config);
+    let handshake_limit = Arc::new(Semaphore::new(MAX_PENDING_HANDSHAKES));
     tokio::pin!(shutdown);
 
     loop {
@@ -511,11 +521,18 @@ where
             }
             accepted = listener.accept() => {
                 let (stream, _) = accepted?;
+                let Ok(permit) = handshake_limit.clone().try_acquire_owned() else {
+                    continue;
+                };
                 let acceptor = acceptor.clone();
                 let handle = handle.clone();
                 tokio::spawn(async move {
-                    if let Ok((stream, fingerprint)) =
-                        crate::transport::accept_tls(&acceptor, stream).await
+                    let _permit = permit;
+                    if let Ok(Ok((stream, fingerprint))) = timeout(
+                        HANDSHAKE_TIMEOUT,
+                        crate::transport::accept_tls(&acceptor, stream),
+                    )
+                    .await
                     {
                         let _ = serve_connection_with_peer(
                             stream,

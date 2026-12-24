@@ -19,6 +19,7 @@ use crate::control::{
 use crate::transport::{TlsAcceptor, client_config, connect_tls, server_config_no_client};
 use anyhow::{Context, Result};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use tokio::net::TcpListener;
 use tokio::time::{Duration, timeout};
 use tokio_tungstenite::accept_hdr_async;
@@ -290,6 +291,14 @@ async fn run_reverse_listener<M: Meter + Send + 'static>(
         .await
         .with_context(|| format!("binding {}", instance.config.panel.listen))?;
     let token = instance.config.panel.reverse_token.clone();
+    if token.is_empty()
+        || token.len() > 512
+        || token
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace())
+    {
+        anyhow::bail!("panel.reverse_token must be set when panel.listen is enabled");
+    }
     let (ready_tx, mut ready_rx) =
         tokio::sync::mpsc::channel::<(std::net::SocketAddr, ChannelStream)>(8);
     // Bound concurrent handshakes so a flood cannot spawn unbounded tasks.
@@ -402,6 +411,7 @@ fn spawn_handshake(
             Ok(Ok(stream)) => stream,
             Ok(Err(error)) => {
                 eprintln!("panel TLS handshake from {peer} failed: {error}");
+                tokio::time::sleep(Duration::from_millis(100)).await;
                 return;
             }
             Err(_) => {
@@ -409,32 +419,50 @@ fn spawn_handshake(
                 return;
             }
         };
-        let ws = accept_hdr_async(tls, move |request: &Request, response: Response| {
-            if token.is_empty() {
-                return Ok(response);
-            }
-            let presented = request
-                .headers()
-                .get("authorization")
-                .and_then(|value| value.to_str().ok())
-                .and_then(|value| value.strip_prefix("Bearer "))
-                .unwrap_or_default();
-            if presented == token {
-                Ok(response)
-            } else {
-                Err(http_error(401, "invalid reverse control token"))
-            }
-        })
+        let ws = timeout(
+            Duration::from_secs(10),
+            accept_hdr_async(tls, move |request: &Request, response: Response| {
+                let presented = request
+                    .headers()
+                    .get("authorization")
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(|value| value.strip_prefix("Bearer "))
+                    .unwrap_or_default();
+                if token_matches(&token, presented) {
+                    Ok(response)
+                } else {
+                    Err(http_error(401, "invalid reverse control token"))
+                }
+            }),
+        )
         .await;
         let ws = match ws {
-            Ok(ws) => ws,
-            Err(error) => {
+            Ok(Ok(ws)) => ws,
+            Ok(Err(error)) => {
                 eprintln!("panel WebSocket handshake from {peer} failed: {error}");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                return;
+            }
+            Err(_) => {
+                eprintln!("panel WebSocket handshake from {peer} timed out");
                 return;
             }
         };
         let _ = ready_tx.send((peer, websocket_bridge(ws))).await;
     });
+}
+
+fn token_matches(expected: &str, presented: &str) -> bool {
+    if expected.is_empty() {
+        return false;
+    }
+    let expected = Sha256::digest(expected.as_bytes());
+    let presented = Sha256::digest(presented.as_bytes());
+    expected
+        .iter()
+        .zip(presented.iter())
+        .fold(0u8, |acc, (left, right)| acc | (left ^ right))
+        == 0
 }
 
 fn http_error(status: u16, message: &str) -> ErrorResponse {
@@ -747,6 +775,15 @@ async fn shutdown_signal() {
 #[cfg(test)]
 mod usage_tests {
     use super::*;
+
+    #[test]
+    fn reverse_tokens_are_compared_exactly_and_reject_empty_values() {
+        assert!(token_matches("secret", "secret"));
+        assert!(!token_matches("secret", "secre"));
+        assert!(!token_matches("secret", "Secret"));
+        assert!(!token_matches("", ""));
+        assert!(!token_matches("secret", ""));
+    }
 
     #[test]
     fn wireguard_and_openvpn_bill_tunnel_usage() {
