@@ -1,4 +1,4 @@
-import { createSignal, onCleanup, onMount, Show } from "solid-js";
+import { createSignal, onMount, Show } from "solid-js";
 import { errorMessage, runAction } from "../api";
 import type {
   AccountSettingsData,
@@ -10,7 +10,7 @@ import { ExtraActions } from "./ExtraActions";
 import { relative } from "./ui";
 import { showToast } from "../toast";
 import { navigate } from "../router";
-import { isTopModal, modalDepth, newModalId, registerModal } from "../modalStack";
+import { useModal } from "../modalStack";
 import { t } from "../i18n";
 
 export function AccountSettings(props: {
@@ -18,7 +18,7 @@ export function AccountSettings(props: {
   manifest: Manifest;
   onClose: () => void;
 }) {
-  const id = newModalId("account-settings");
+  const modal = useModal("account-settings", () => props.onClose());
   const [data, setData] = createSignal<AccountSettingsData | null>(null);
   const [loading, setLoading] = createSignal(true);
   const [loadError, setLoadError] = createSignal<string | null>(null);
@@ -49,25 +49,14 @@ export function AccountSettings(props: {
   }
 
   onMount(() => {
-    const unregister = registerModal(id);
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && isTopModal(id)) props.onClose();
-    };
-    document.addEventListener("keydown", onKey);
     void load();
-    onCleanup(() => {
-      document.removeEventListener("keydown", onKey);
-      unregister();
-    });
   });
 
   return (
     <>
       <div
-        class={`modal-backdrop action-backdrop modal-depth-${Math.min(modalDepth(id), 8)}`}
-        onClick={(event) => {
-          if (event.target === event.currentTarget) props.onClose();
-        }}
+        class={modal.backdropClass()}
+        onClick={modal.onBackdropClick}
       >
         <div
           class="modal detail-modal account-settings-modal"
@@ -172,25 +161,14 @@ function PasswordModal(props: {
   onClose: () => void;
   onChanged: () => void;
 }) {
-  const id = newModalId("account-password");
+  const modal = useModal("account-password", () => props.onClose());
+  const id = modal.id;
   const formId = `${id}-form`;
   const [current, setCurrent] = createSignal("");
   const [next, setNext] = createSignal("");
   const [confirm, setConfirm] = createSignal("");
   const [saving, setSaving] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
-
-  onMount(() => {
-    const unregister = registerModal(id);
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && isTopModal(id)) props.onClose();
-    };
-    document.addEventListener("keydown", onKey);
-    onCleanup(() => {
-      document.removeEventListener("keydown", onKey);
-      unregister();
-    });
-  });
 
   async function submit(event: SubmitEvent) {
     event.preventDefault();
@@ -221,10 +199,8 @@ function PasswordModal(props: {
 
   return (
     <div
-      class={`modal-backdrop action-backdrop modal-depth-${Math.min(modalDepth(id), 8)}`}
-      onClick={(event) => {
-        if (event.target === event.currentTarget) props.onClose();
-      }}
+      class={modal.backdropClass()}
+      onClick={modal.onBackdropClick}
     >
       <div
         class="modal confirm-modal"

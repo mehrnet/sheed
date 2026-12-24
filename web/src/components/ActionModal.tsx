@@ -1,11 +1,11 @@
-import { Show, createSignal, onCleanup, onMount } from "solid-js";
+import { Show, createSignal } from "solid-js";
 import type { ActionSpec } from "../types";
 import { Icon, actionIcon } from "./Icon";
 import { ActionForm } from "./ActionForm";
 import { InfoHint } from "./InfoHint";
 import { quotaActionsHintDetails } from "../hints";
 import { t, tOr } from "../i18n";
-import { isTopModal, modalDepth, newModalId, registerModal } from "../modalStack";
+import { useModal } from "../modalStack";
 
 export function ActionModal(props: {
   action: ActionSpec;
@@ -15,8 +15,8 @@ export function ActionModal(props: {
   onClose: () => void;
   onExecuted: () => void;
 }) {
-  const id = newModalId("action");
-  const formId = `${id}-form`;
+  const modal = useModal("action", () => props.onClose());
+  const formId = `${modal.id}-form`;
   const [formState, setFormState] = createSignal({
     loading: false,
     pending: false,
@@ -37,24 +37,10 @@ export function ActionModal(props: {
       "subscriptions.activate_quota",
     ].includes(props.action.id);
 
-  onMount(() => {
-    const unregister = registerModal(id);
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && isTopModal(id)) props.onClose();
-    };
-    document.addEventListener("keydown", onKey);
-    onCleanup(() => {
-      document.removeEventListener("keydown", onKey);
-      unregister();
-    });
-  });
-
   return (
     <div
-      class={`modal-backdrop action-backdrop modal-depth-${Math.min(modalDepth(id), 8)}`}
-      onClick={(event) => {
-        if (event.target === event.currentTarget) props.onClose();
-      }}
+      class={modal.backdropClass()}
+      onClick={modal.onBackdropClick}
     >
       <div class="modal action-modal" role="dialog" aria-modal="true" aria-labelledby="action-modal-title">
         <header class="modal-bar">

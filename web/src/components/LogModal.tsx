@@ -1,11 +1,11 @@
-import { Show, createSignal, onCleanup, onMount } from "solid-js";
+import { Show, createSignal, onMount } from "solid-js";
 import { runAction } from "../api";
 import type { JournalEntry, Manifest } from "../types";
 import { Icon } from "./Icon";
 import { JobLifecycle } from "./JobLifecycle";
 import { LogFlow } from "./LogFlow";
 import { num, t } from "../i18n";
-import { isTopModal, modalDepth, newModalId, registerModal } from "../modalStack";
+import { useModal } from "../modalStack";
 
 export function LogModal(props: {
   entry: JournalEntry;
@@ -13,7 +13,7 @@ export function LogModal(props: {
   onClose: () => void;
   onReplayed: () => void;
 }) {
-  const id = newModalId("log");
+  const modal = useModal("log", () => props.onClose());
   const [trace, setTrace] = createSignal<JournalEntry[]>([]);
   const jobId = () => {
     if (props.entry.source === "job") {
@@ -31,11 +31,6 @@ export function LogModal(props: {
   };
 
   onMount(() => {
-    const unregister = registerModal(id);
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && isTopModal(id)) props.onClose();
-    };
-    document.addEventListener("keydown", onKey);
     if (props.entry.request_id) {
       void runAction<{ entries: JournalEntry[] }>("journal.list", {
         request_id: props.entry.request_id,
@@ -54,18 +49,12 @@ export function LogModal(props: {
         )
         .catch(() => setTrace([]));
     }
-    onCleanup(() => {
-      document.removeEventListener("keydown", onKey);
-      unregister();
-    });
   });
 
   return (
     <div
-      class={`modal-backdrop action-backdrop modal-depth-${Math.min(modalDepth(id), 8)}`}
-      onClick={(event) => {
-        if (event.target === event.currentTarget) props.onClose();
-      }}
+      class={modal.backdropClass()}
+      onClick={modal.onBackdropClick}
     >
       <div class="modal detail-modal log-modal" role="dialog" aria-modal="true" aria-labelledby="log-modal-title">
         <header class="modal-bar">

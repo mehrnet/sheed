@@ -1,8 +1,8 @@
-import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createSignal, For, on, onCleanup, Show } from "solid-js";
 import { Portal } from "solid-js/web";
 import { Icon } from "./Icon";
 import { t } from "../i18n";
-import { isTopModal, modalDepth, newModalId, registerModal } from "../modalStack";
+import { useModal } from "../modalStack";
 
 export interface HintSection {
   title?: string;
@@ -148,27 +148,14 @@ function HintDocs(props: {
   details: HintDetails;
   onClose: () => void;
 }) {
-  const id = newModalId("hint-docs");
-
-  onMount(() => {
-    const unregister = registerModal(id);
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && isTopModal(id)) props.onClose();
-    };
-    document.addEventListener("keydown", onKey);
-    onCleanup(() => {
-      document.removeEventListener("keydown", onKey);
-      unregister();
-    });
-  });
+  const modal = useModal("hint-docs", () => props.onClose());
+  const id = modal.id;
 
   return (
     <Portal>
       <div
-        class={`modal-backdrop action-backdrop modal-depth-${Math.min(modalDepth(id), 8)}`}
-        onClick={(event) => {
-          if (event.target === event.currentTarget) props.onClose();
-        }}
+        class={modal.backdropClass()}
+        onClick={modal.onBackdropClick}
       >
         <div
           class="modal detail-modal hint-doc-modal"

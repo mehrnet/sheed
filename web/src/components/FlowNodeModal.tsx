@@ -1,36 +1,22 @@
-import { For, Show, onCleanup, onMount, type JSX } from "solid-js";
+import { For, Show, type JSX } from "solid-js";
 import { FlowNode, duration, flowStatusIcon } from "./FlowGraph";
 import { Icon } from "./Icon";
 import { JsonView } from "./JsonView";
 import { dateTime, t } from "../i18n";
-import { isTopModal, modalDepth, newModalId, registerModal } from "../modalStack";
+import { useModal } from "../modalStack";
 
 export function FlowNodeModal(props: { node: FlowNode; onClose: () => void }) {
-  const id = newModalId("flow-node");
+  const modal = useModal("flow-node", () => props.onClose());
   const iconTone = () => {
     if (props.node.status === "failed") return "danger";
     if (props.node.status === "warning" || props.node.status === "pending") return "warning";
     return "";
   };
 
-  onMount(() => {
-    const unregister = registerModal(id);
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && isTopModal(id)) props.onClose();
-    };
-    document.addEventListener("keydown", onKey);
-    onCleanup(() => {
-      document.removeEventListener("keydown", onKey);
-      unregister();
-    });
-  });
-
   return (
     <div
-      class={`modal-backdrop action-backdrop modal-depth-${Math.min(modalDepth(id), 8)}`}
-      onClick={(event) => {
-        if (event.target === event.currentTarget) props.onClose();
-      }}
+      class={modal.backdropClass()}
+      onClick={modal.onBackdropClick}
     >
       <div class="modal detail-modal" role="dialog" aria-modal="true" aria-labelledby="flow-node-title">
         <header class="modal-bar">

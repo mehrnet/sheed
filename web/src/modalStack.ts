@@ -1,4 +1,4 @@
-import { createSignal } from "solid-js";
+import { createSignal, onCleanup, onMount } from "solid-js";
 
 let nextId = 1;
 
@@ -114,4 +114,38 @@ export function isTopModal(id: string): boolean {
 export function modalDepth(id: string): number {
   const index = stack().indexOf(id);
   return index < 0 ? 0 : index;
+}
+
+export interface ModalController {
+  id: string;
+  backdropClass: () => string;
+  onBackdropClick: (event: MouseEvent) => void;
+}
+
+/** Register a modal with the shared focus trap and escape/dismiss handling. */
+export function useModal(
+  prefix: string,
+  onClose: () => void,
+  canClose: () => boolean = () => true,
+): ModalController {
+  const id = newModalId(prefix);
+  onMount(() => {
+    const unregister = registerModal(id);
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && canClose() && isTopModal(id)) onClose();
+    };
+    document.addEventListener("keydown", onKey);
+    onCleanup(() => {
+      document.removeEventListener("keydown", onKey);
+      unregister();
+    });
+  });
+  return {
+    id,
+    backdropClass: () =>
+      `modal-backdrop action-backdrop modal-depth-${Math.min(modalDepth(id), 8)}`,
+    onBackdropClick: (event: MouseEvent) => {
+      if (event.target === event.currentTarget) onClose();
+    },
+  };
 }
