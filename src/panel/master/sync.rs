@@ -56,7 +56,7 @@ impl MasterService {
                 let session_node_id = session.node_id;
                 out.push((
                     connection_id,
-                    Message::Snapshot(self.snapshot_for(item, epoch, request_id)),
+                    Message::Snapshot(self.snapshot_for(item, connection_id, epoch, request_id)),
                 ));
                 if lease_ready {
                     out.push((
@@ -73,6 +73,7 @@ impl MasterService {
     pub(super) fn snapshot_for(
         &self,
         item: &PersistedSubscription,
+        connection_id: ConnectionId,
         epoch: SessionEpoch,
         request_id: Option<&str>,
     ) -> Snapshot {
@@ -144,7 +145,12 @@ impl MasterService {
             ),
             (
                 connection_id,
-                Message::Snapshot(self.snapshot_for(item, session.epoch, request_id)),
+                Message::Snapshot(self.snapshot_for(
+                    item,
+                    connection_id,
+                    session.epoch,
+                    request_id,
+                )),
             ),
         ];
         if session.lease_ready {

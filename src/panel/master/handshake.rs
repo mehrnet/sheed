@@ -218,7 +218,7 @@ impl MasterService {
             ));
             out.push((
                 connection_id,
-                Message::Snapshot(self.snapshot_for(&item, hello.epoch, None)),
+                Message::Snapshot(self.snapshot_for(&item, connection_id, hello.epoch, None)),
             ));
             if lease_ready {
                 out.push((
