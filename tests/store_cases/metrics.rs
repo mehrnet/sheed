@@ -697,23 +697,25 @@ async fn concurrent_listener_group_allocation_is_serialized(pool: sqlx::PgPool) 
                 .unwrap(),
         );
     }
-    let first = vec![ListenerGroupInput {
-        inbound_id: inbounds[0].id.clone(),
-        outbound_id: outbounds[0].id.clone(),
-        base_port: 443,
-        base_address: Some("10.8.0.0/24".into()),
-    }];
-    let second = vec![ListenerGroupInput {
-        inbound_id: inbounds[1].id.clone(),
-        outbound_id: outbounds[1].id.clone(),
-        base_port: 443,
-        base_address: Some("10.8.0.0/24".into()),
-    }];
+    let desired = vec![
+        ListenerGroupInput {
+            inbound_id: inbounds[0].id.clone(),
+            outbound_id: outbounds[0].id.clone(),
+            base_port: 443,
+            base_address: Some("10.8.0.0/24".into()),
+        },
+        ListenerGroupInput {
+            inbound_id: inbounds[1].id.clone(),
+            outbound_id: outbounds[1].id.clone(),
+            base_port: 443,
+            base_address: Some("10.8.0.0/24".into()),
+        },
+    ];
     let first_store = store.clone();
     let second_store = store.clone();
     let (first_result, second_result) = tokio::join!(
-        first_store.ensure_listener_groups(node, &first, NOW),
-        second_store.ensure_listener_groups(node, &second, NOW),
+        first_store.ensure_listener_groups(node, &desired, NOW),
+        second_store.ensure_listener_groups(node, &desired, NOW),
     );
     assert!(first_result.is_ok(), "{first_result:?}");
     assert!(second_result.is_ok(), "{second_result:?}");
