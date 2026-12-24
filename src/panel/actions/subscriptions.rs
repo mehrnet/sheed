@@ -79,6 +79,8 @@ pub(super) async fn apply_template_for_subscription(
     template_id: &str,
     now: u64,
 ) -> Result<Value, ActionError> {
+    crate::id::validate_storage_ident(template_id)
+        .map_err(|reason| ActionError::bad_request(format!("invalid template_id: {reason}")))?;
     let template = state
         .store
         .list_provisioning_templates()
@@ -158,6 +160,21 @@ pub(super) async fn apply_template_for_subscription(
         "outbound_ids": applied.outbound_ids,
         "subscription_url": subscription_url(state, &applied.subscription_token),
     }))
+}
+
+pub(super) fn generate_group_credentials(
+    state: &ApiState,
+    subscription_id: u64,
+    protocol: &str,
+    settings: &Value,
+    used: &[Value],
+    existing_private: Option<&str>,
+) -> Option<Value> {
+    if protocol == "openvpn" {
+        openvpn_credentials(state, subscription_id, settings, used)
+    } else {
+        crate::panel::provision::generate(protocol, settings, used, existing_private)
+    }
 }
 
 async fn provision_group_credentials(

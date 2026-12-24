@@ -39,7 +39,7 @@ hex = "0.4"
 hmac = "0.12"
 httparse = "1"
 libc = "0.2"
-minijinja = { version = "2", features = ["json"] }
+minijinja = { version = "2", features = ["json", "fuel"] }
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 rand = "0.8"
 rcgen = { version = "0.14", features = ["pem", "x509-parser"] }

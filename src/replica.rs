@@ -155,6 +155,14 @@ pub fn valid_sha256_hex(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
+/// Validate a snapshot payload size against the protocol ceiling.
+pub fn validate_snapshot_size(total_bytes: u64) -> Result<(), ReplicaError> {
+    if total_bytes == 0 || total_bytes > MAX_SNAPSHOT_BYTES {
+        return Err(ReplicaError::Invalid("snapshot size out of range"));
+    }
+    Ok(())
+}
+
 /// Encode a projection as a zstd-compressed stream of bounded records.
 pub fn encode_snapshot(projection: &ReplicaProjection) -> Result<Vec<u8>, ReplicaError> {
     let mut output = Vec::new();
@@ -175,6 +183,7 @@ pub fn encode_snapshot(projection: &ReplicaProjection) -> Result<Vec<u8>, Replic
         }
         encoder.finish()?;
     }
+    validate_snapshot_size(output.len() as u64)?;
     Ok(output)
 }
 
@@ -281,6 +290,14 @@ mod tests {
         assert_eq!(token_hash("abc"), token_hash("abc"));
         assert_ne!(token_hash("abc"), token_hash("abd"));
         assert_eq!(token_hash("abc").len(), 64);
+    }
+
+    #[test]
+    fn snapshot_size_guard_enforces_protocol_bounds() {
+        assert!(validate_snapshot_size(1).is_ok());
+        assert!(validate_snapshot_size(MAX_SNAPSHOT_BYTES).is_ok());
+        assert!(validate_snapshot_size(0).is_err());
+        assert!(validate_snapshot_size(MAX_SNAPSHOT_BYTES + 1).is_err());
     }
 
     #[test]

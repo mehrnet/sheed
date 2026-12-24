@@ -27,6 +27,8 @@ impl PgStore {
             .id
             .clone()
             .unwrap_or_else(|| crate::id::new().to_string());
+        crate::id::validate_storage_ident(&id)
+            .map_err(|_| StoreError::Conflict("invalid outbound id"))?;
         let mut tx = self.pool.begin().await?;
         let old_nodes: Vec<String> = if input.id.is_some() {
             sqlx::query_scalar("SELECT node_id FROM outbound_nodes WHERE outbound_id = $1")

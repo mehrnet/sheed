@@ -26,9 +26,23 @@ pub(crate) async fn redeem(
         }
         None => RedeemTarget::BootstrapFor(principal.user_id),
     };
+    let generator = |subscription_id: u64,
+                     protocol: &str,
+                     settings: &Value,
+                     used: &[Value],
+                     existing_private: Option<&str>| {
+        generate_group_credentials(
+            state,
+            subscription_id,
+            protocol,
+            settings,
+            used,
+            existing_private,
+        )
+    };
     let result = state
         .store
-        .redeem(&state.key, token, target, now)
+        .redeem_with_generator(&state.key, token, target, now, Some(&generator))
         .await
         .map_err(|error| match error {
             StoreError::Billing(error) => action_billing_error(error),
@@ -39,32 +53,6 @@ pub(crate) async fn redeem(
         RedeemOutcome::ToppedUp => "topped_up",
         RedeemOutcome::AlreadyRedeemed => "already_redeemed",
     };
-    if !matches!(result.outcome, RedeemOutcome::AlreadyRedeemed) {
-        let access = state
-            .store
-            .subscription_access(result.subscription_id)
-            .await
-            .map_err(store_error)?;
-        if let Some(access_group_id) = access.access_group_id.as_deref() {
-            provision_group_credentials(
-                state,
-                result.subscription_id,
-                access_group_id,
-                &access.inbound_ids,
-                now,
-            )
-            .await?;
-            if access.routes.is_empty()
-                && let Some(outbound_id) = access.outbound_ids.first()
-            {
-                state
-                    .store
-                    .set_subscription_route(result.subscription_id, None, outbound_id, now)
-                    .await
-                    .map_err(store_error)?;
-            }
-        }
-    }
     let access_group_id = state
         .store
         .subscription_access_group(result.subscription_id)

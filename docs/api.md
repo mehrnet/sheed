@@ -1,6 +1,6 @@
 # Action-manifest API, CLI, and web shell
 
-<!-- api-contract: dfef070600f8541cb8401872aa8bbc3a122a2c60cd16b838b9dc9ac1893a7216 -->
+<!-- api-contract: a834d5fe585e0f870d01d44b9818ea50bfd54d4967c93375a4e98a230ed08e23 -->
 
 The hash above pins this document to the content-addressed contract in
 [`api-contract.json`](api-contract.json). The contract covers actions, fields,
@@ -301,7 +301,7 @@ Infrastructure identifiers (`node_id`) are machine-appointed ULIDs: 26-character
 | `vouchers.products.list` | `subscriptions.read` | — | List voucher `(provider_id, product_id)` to Access Group mappings. Safe. |
 | `vouchers.products.set` | `vouchers.write` | `provider_id`, `product_id`, `access_group_id` | Map a voucher product to the Access Group it may bootstrap or top up. |
 | `vouchers.products.delete` | `vouchers.write` | `provider_id`, `product_id` | Remove a voucher product mapping. |
-| `vouchers.redeem` | `vouchers.write` | `token` (secret), optional `subscription_token` | Previewable. Omit `subscription_token` to bootstrap; provide it to top up that subscription. Atomic and single-use; rejects mismatched Access Groups. |
+| `vouchers.redeem` | `vouchers.write` | `token` (secret), optional `subscription_token` (secret) | Previewable. Omit `subscription_token` to bootstrap; provide it to top up that subscription. Atomic and single-use; rejects mismatched Access Groups. |
 | `nodes.list` | `nodes.read` | — | Safe. |
 | `nodes.set_address` | `nodes.write` | `node_id`, `address` | Public host clients dial in generated configs. Empty clears it. |
 | `nodes.provision` | `nodes.write` | `node_id` (ULID), `token` (secret), `cert_fingerprint` (64 hex) | Rotates token/cert and clears revocation. |

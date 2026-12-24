@@ -354,12 +354,17 @@ impl MasterService {
                     .await;
                     match payload {
                         Ok(Ok(payload)) => {
-                            let sha256 = crate::replica::sha256_hex(&payload);
-                            Ok(EncodedReplicaSnapshot {
-                                generation,
-                                payload: Arc::new(payload),
-                                sha256,
-                            })
+                            match crate::replica::validate_snapshot_size(payload.len() as u64) {
+                                Ok(()) => {
+                                    let sha256 = crate::replica::sha256_hex(&payload);
+                                    Ok(EncodedReplicaSnapshot {
+                                        generation,
+                                        payload: Arc::new(payload),
+                                        sha256,
+                                    })
+                                }
+                                Err(error) => Err(error.to_string()),
+                            }
                         }
                         Ok(Err(error)) => Err(error),
                         Err(error) => Err(format!("replica snapshot worker failed: {error}")),
@@ -425,6 +430,15 @@ impl MasterService {
         };
         let generation = encoded.generation;
         let total_bytes = encoded.payload.len() as u64;
+        if let Err(error) = crate::replica::validate_snapshot_size(total_bytes) {
+            return vec![(
+                job.connection_id,
+                Message::error(
+                    ErrorCode::Internal,
+                    format!("replica snapshot rejected: {error}"),
+                ),
+            )];
+        }
         let resume_offset =
             if job.resume_generation == generation && job.resume_offset <= total_bytes {
                 job.resume_offset

@@ -81,10 +81,16 @@ fn validate_content(content: &str) -> Result<(), ActionError> {
         .map_err(|error| ActionError::bad_request(format!("template syntax error: {error}")))
 }
 
+fn validate_template_id(template_id: &str) -> Result<(), ActionError> {
+    crate::id::validate_storage_ident(template_id)
+        .map_err(|reason| ActionError::bad_request(format!("invalid template_id: {reason}")))
+}
+
 async fn require_template(
     state: &ApiState,
     template_id: &str,
 ) -> Result<crate::store::SubscriptionTemplateRecord, ActionError> {
+    validate_template_id(template_id)?;
     state
         .store
         .subscription_template(template_id)
@@ -366,6 +372,7 @@ pub(super) async fn delete_template(
     input: &Map<String, Value>,
 ) -> Result<Value, ActionError> {
     let template_id = input.get_str("template_id")?.trim();
+    validate_template_id(template_id)?;
     if !state
         .store
         .delete_subscription_template(template_id)

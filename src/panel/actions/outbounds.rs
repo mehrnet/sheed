@@ -371,6 +371,10 @@ pub(super) async fn import_outbound(
         .collect();
     ensure_known_nodes(state, &nodes).await?;
     let outbound_id = input.get_optional_string("outbound_id")?;
+    if let Some(id) = outbound_id.as_deref() {
+        crate::id::validate_storage_ident(id)
+            .map_err(|reason| ActionError::bad_request(format!("invalid outbound_id: {reason}")))?;
+    }
     ensure_node_outbound_capacity(state, &nodes, outbound_id.as_deref()).await?;
     let outbound = state
         .store

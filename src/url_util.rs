@@ -219,19 +219,47 @@ pub fn validate_public_url(value: &str) -> Result<String, &'static str> {
         return Err("public URL has an invalid port");
     }
     let path = &rest[authority_end..];
-    if !path.is_empty()
-        && (!path.starts_with('/')
-            || path.split('/').any(|segment| segment == "..")
-            || path.contains('\\'))
-    {
-        return Err("public URL has an invalid base path");
-    }
+    validate_public_url_path(path)?;
     let path = path.trim_end_matches('/');
     if path.is_empty() {
         Ok(format!("{scheme}://{authority}"))
     } else {
         Ok(format!("{scheme}://{authority}{path}"))
     }
+}
+
+fn validate_public_url_path(path: &str) -> Result<(), &'static str> {
+    if path.is_empty() {
+        return Ok(());
+    }
+    if !path.starts_with('/')
+        || path.contains("//")
+        || path.contains('\\')
+        || path.contains('?')
+        || path.contains('#')
+    {
+        return Err("public URL has an invalid base path");
+    }
+    let trimmed = path.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    for segment in trimmed[1..].split('/') {
+        if segment.is_empty() {
+            return Err("public URL has an invalid base path");
+        }
+        let decoded = percent_decode(segment).ok_or("public URL has an invalid percent escape")?;
+        if decoded.is_empty()
+            || decoded == "."
+            || decoded == ".."
+            || decoded.contains('/')
+            || decoded.contains('\\')
+            || decoded.chars().any(char::is_control)
+        {
+            return Err("public URL has an invalid base path");
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -270,6 +298,23 @@ mod tests {
         assert!(validate_public_url("https://user@panel.example").is_err());
         assert!(validate_public_url("https://panel.example/?x=1").is_err());
         assert!(validate_public_url("https://panel.example/../evil").is_err());
+        for invalid in [
+            "https://panel.example/%2e%2e/evil",
+            "https://panel.example/%2E%2E/evil",
+            "https://panel.example/.%2e/evil",
+            "https://panel.example/%2f/evil",
+            "https://panel.example/base%5c..%5cevil",
+            "https://panel.example/base//evil",
+            "https://panel.example/base//",
+            "https://panel.example/%ZZ",
+            "https://panel.example/base%00evil",
+        ] {
+            assert!(validate_public_url(invalid).is_err(), "{invalid}");
+        }
+        assert_eq!(
+            validate_public_url("https://panel.example/a%20b/base").unwrap(),
+            "https://panel.example/a%20b/base"
+        );
 
         assert_eq!(percent_decode("a%26b").as_deref(), Some("a&b"));
         assert_eq!(percent_decode("bad%ZZ"), None);

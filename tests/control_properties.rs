@@ -46,13 +46,20 @@ fn arb_node_id() -> impl Strategy<Value = NodeId> {
     any::<u128>().prop_map(NodeId::from)
 }
 
-fn arb_entry() -> impl Strategy<Value = ReportEntry> {
-    (any::<u64>(), any::<u64>(), any::<u64>()).prop_map(|(subscription_id, seq, bytes)| {
-        ReportEntry {
-            subscription_id,
-            seq,
-            bytes,
-        }
+fn arb_report() -> impl Strategy<Value = Vec<ReportEntry>> {
+    prop::collection::vec((1u64..=4, 1u64..=8, any::<u64>()), 0..=32).prop_map(|raw| {
+        let mut last = std::collections::BTreeMap::new();
+        raw.into_iter()
+            .map(|(subscription_id, seq, bytes)| {
+                let previous = last.entry(subscription_id).or_insert(0u64);
+                *previous = previous.saturating_add(seq);
+                ReportEntry {
+                    subscription_id,
+                    seq: *previous,
+                    bytes,
+                }
+            })
+            .collect()
     })
 }
 
@@ -138,7 +145,7 @@ fn arb_message() -> impl Strategy<Value = Message> {
                     })
                 }
             ),
-        (any::<u64>(), prop::collection::vec(arb_entry(), 0..=32))
+        (any::<u64>(), arb_report())
             .prop_map(|(epoch, entries)| Message::Report(Report { epoch, entries })),
         (any::<u64>(), any::<u64>())
             .prop_map(|(epoch, nonce)| { Message::Heartbeat(Heartbeat { epoch, nonce }) }),
@@ -214,7 +221,9 @@ proptest! {
 mod semantic_validation {
     use super::*;
     use sheed::control::{
-        InboundSet, InboundSpec, InboundUser, ListenerGroup, NodePolicy, OutboundSpec, PolicyRoute,
+        InboundSet, InboundSpec, InboundUser, ListenerGroup, NodeCapabilities, NodeHealth,
+        NodeMetrics, NodePolicy, NodeStateReport, OutboundSpec, PROTOCOL_VERSION, PolicyRoute,
+        RouteMetrics,
     };
     use sheed::replica::{
         ReplicaChunk, ReplicaDelta, ReplicaPage, ReplicaSubscription, ReplicaTemplate, token_hash,
@@ -427,6 +436,121 @@ mod semantic_validation {
             upstream_url: "https://panel.example".into(),
             min_generation: 2,
         }
+    }
+
+    #[test]
+    fn report_metrics_and_state_validation_rejects_inconsistent_records() {
+        let invalid_report = Message::Report(Report {
+            epoch: 1,
+            entries: vec![
+                ReportEntry {
+                    subscription_id: 42,
+                    seq: 2,
+                    bytes: 1,
+                },
+                ReportEntry {
+                    subscription_id: 42,
+                    seq: 2,
+                    bytes: 1,
+                },
+            ],
+        });
+        assert!(invalid_report.validate().is_err());
+        assert!(
+            Message::Report(Report {
+                epoch: 1,
+                entries: vec![ReportEntry {
+                    subscription_id: 42,
+                    seq: 0,
+                    bytes: 1,
+                }],
+            })
+            .validate()
+            .is_err()
+        );
+
+        let route = RouteMetrics {
+            subscription_id: 42,
+            fwmark: 1000,
+            rx_bytes: 0,
+            tx_bytes: 0,
+            rx_packets: 0,
+            tx_packets: 0,
+            drops: 0,
+        };
+        let mut metrics = NodeMetrics {
+            node_id: NodeId::from(7u128),
+            epoch: 1,
+            boot_id: "boot-1".into(),
+            seq: 1,
+            sampled_at: 1,
+            health: NodeHealth::default(),
+            cores: Vec::new(),
+            routes: vec![route.clone()],
+        };
+        assert!(
+            Message::NodeMetrics(Box::new(metrics.clone()))
+                .validate()
+                .is_ok()
+        );
+        metrics.routes.push(route);
+        assert!(Message::NodeMetrics(Box::new(metrics)).validate().is_err());
+
+        let state = || NodeStateReport {
+            node_id: NodeId::from(7u128),
+            epoch: 1,
+            sampled_at: 1,
+            applied_policy_generation: 0,
+            applied_inbound_generation: 0,
+            policy_checksum: 0,
+            last_error: None,
+            apply_ms: 0,
+            blackholed_routes: 0,
+            capabilities: NodeCapabilities {
+                protocol_version: PROTOCOL_VERSION,
+                os: "linux".into(),
+                arch: "x86_64".into(),
+                kernel_release: "6.8.0".into(),
+                features: vec!["nftables".into()],
+                cores: Vec::new(),
+            },
+        };
+        assert!(Message::NodeState(Box::new(state())).validate().is_ok());
+
+        let mut wrong_version = state();
+        wrong_version.capabilities.protocol_version = PROTOCOL_VERSION + 1;
+        assert!(
+            Message::NodeState(Box::new(wrong_version))
+                .validate()
+                .is_err()
+        );
+
+        let mut duplicate_feature = state();
+        duplicate_feature
+            .capabilities
+            .features
+            .push("nftables".into());
+        assert!(
+            Message::NodeState(Box::new(duplicate_feature))
+                .validate()
+                .is_err()
+        );
+
+        let mut missing_checksum = state();
+        missing_checksum.applied_policy_generation = 1;
+        assert!(
+            Message::NodeState(Box::new(missing_checksum))
+                .validate()
+                .is_err()
+        );
+
+        let mut orphan_checksum = state();
+        orphan_checksum.policy_checksum = 7;
+        assert!(
+            Message::NodeState(Box::new(orphan_checksum))
+                .validate()
+                .is_err()
+        );
     }
 
     #[test]

@@ -33,6 +33,8 @@ impl PgStore {
         access_group_id: &str,
         now: u64,
     ) -> Result<VoucherProductRecord, StoreError> {
+        crate::id::validate_storage_ident(access_group_id)
+            .map_err(|_| StoreError::Conflict("invalid access group id"))?;
         match self.access_group_enabled(access_group_id).await? {
             None => return Err(StoreError::Conflict("access group not found")),
             Some(false) => return Err(StoreError::Conflict("access group is disabled")),

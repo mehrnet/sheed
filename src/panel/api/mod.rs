@@ -76,6 +76,10 @@ pub struct ApiState {
     /// Bounds concurrent action execution so one client cannot exhaust the
     /// panel's database/CPU budget.
     pub action_slots: Arc<Semaphore>,
+    /// Bounds concurrent public subscription renders.
+    pub subscription_render_slots: Arc<Semaphore>,
+    /// Wall-clock budget for one subscription render on the blocking pool.
+    pub subscription_render_timeout: Duration,
 }
 
 impl ApiState {
@@ -109,6 +113,20 @@ impl ApiState {
                     .filter(|value| *value > 0)
                     .unwrap_or(64),
             )),
+            subscription_render_slots: Arc::new(Semaphore::new(
+                std::env::var("SHEED_SUBSCRIPTION_RENDER_CONCURRENCY")
+                    .ok()
+                    .and_then(|value| value.parse::<usize>().ok())
+                    .filter(|value| *value > 0)
+                    .unwrap_or(32),
+            )),
+            subscription_render_timeout: Duration::from_millis(
+                std::env::var("SHEED_SUBSCRIPTION_RENDER_TIMEOUT_MS")
+                    .ok()
+                    .and_then(|value| value.parse::<u64>().ok())
+                    .filter(|value| *value > 0)
+                    .unwrap_or(5_000),
+            ),
         }
     }
 
@@ -1007,13 +1025,25 @@ fn elapsed_ms(started: Instant) -> u64 {
     u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
+fn sensitive_key(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    lower.contains("token")
+        || lower.contains("subscription_url")
+        || lower.contains("secret")
+        || lower.contains("password")
+        || lower.contains("credentials")
+        || lower.contains("private_key")
+        || lower.contains("preshared_key")
+}
+
 fn redacted_input(spec: &ActionSpec, input: &serde_json::Map<String, Value>) -> Value {
     let mut out = serde_json::Map::new();
     for (name, value) in input {
         let secret = spec
             .fields
             .iter()
-            .any(|field| field.name == *name && field.kind == FieldKind::Secret);
+            .any(|field| field.name == *name && field.kind == FieldKind::Secret)
+            || sensitive_key(name);
         out.insert(
             name.clone(),
             if secret {
@@ -1031,17 +1061,9 @@ pub(crate) fn redacted_value(value: &Value) -> Value {
         Value::Object(map) => Value::Object(
             map.iter()
                 .map(|(key, value)| {
-                    let lower = key.to_ascii_lowercase();
-                    let secret = lower.contains("token")
-                        || lower.contains("subscription_url")
-                        || lower.contains("secret")
-                        || lower.contains("password")
-                        || lower.contains("credentials")
-                        || lower.contains("private_key")
-                        || lower.contains("preshared_key");
                     (
                         key.clone(),
-                        if secret {
+                        if sensitive_key(key) {
                             Value::String("[redacted]".into())
                         } else {
                             redacted_value(value)

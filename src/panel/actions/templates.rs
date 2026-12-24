@@ -113,11 +113,17 @@ pub(super) async fn list_provisioning_templates(state: &ApiState) -> Result<Valu
     }))
 }
 
+fn validate_provisioning_template_id(id: &str) -> Result<(), ActionError> {
+    crate::id::validate_storage_ident(id)
+        .map_err(|reason| ActionError::bad_request(format!("invalid template_id: {reason}")))
+}
+
 pub(super) async fn get_provisioning_template(
     state: &ApiState,
     input: &Map<String, Value>,
 ) -> Result<Value, ActionError> {
     let id = input.get_str("template_id")?;
+    validate_provisioning_template_id(id)?;
     let template = state
         .store
         .list_provisioning_templates()
@@ -178,11 +184,15 @@ pub(super) async fn import_provisioning_template(
             .unwrap_or(0),
     )
     .map_err(|_| ActionError::bad_request("device_limit is out of range"))?;
+    let template_id = input.get_optional_string("template_id")?;
+    if let Some(id) = template_id.as_deref() {
+        validate_provisioning_template_id(id)?;
+    }
     let template = state
         .store
         .upsert_provisioning_template(
             crate::store::ProvisioningTemplateInput {
-                template_id: input.get_optional_string("template_id")?,
+                template_id,
                 access_group_id,
                 name: name.to_owned(),
                 description,
@@ -210,6 +220,7 @@ pub(super) async fn delete_provisioning_template(
     input: &Map<String, Value>,
 ) -> Result<Value, ActionError> {
     let id = input.get_str("template_id")?;
+    validate_provisioning_template_id(id)?;
     state
         .store
         .delete_provisioning_template(id)

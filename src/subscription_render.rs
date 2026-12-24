@@ -8,6 +8,8 @@ use serde_json::{Value, json};
 
 pub const MAX_TEMPLATE_BYTES: usize = 512 * 1024;
 pub const MAX_RENDERED_BYTES: usize = 2 * 1024 * 1024;
+/// Instruction budget for one template render so loops cannot pin a worker.
+pub const MAX_TEMPLATE_FUEL: u64 = 2_000_000;
 pub const PAGE_CSP: &str = "sandbox allow-scripts allow-forms allow-popups allow-modals; \
                             default-src * data: blob: 'unsafe-inline' 'unsafe-eval'; \
                             base-uri 'none'";
@@ -21,6 +23,7 @@ fn environment() -> Environment<'static> {
             AutoEscape::None
         }
     });
+    environment.set_fuel(Some(MAX_TEMPLATE_FUEL));
     environment
 }
 
@@ -180,6 +183,17 @@ mod tests {
     fn validates_templates() {
         assert!(validate_template("{% if %}").is_err());
         assert!(validate_template("<p>{{ name }}</p>").is_ok());
+    }
+
+    #[test]
+    fn template_fuel_bounds_pathological_loops() {
+        let context = json!({"name": "Sample"});
+        let error = render_template(
+            "{% for i in range(0, 10000) %}{% for j in range(0, 10000) %}{% endfor %}{% endfor %}",
+            &context,
+        )
+        .unwrap_err();
+        assert!(error.contains("fuel"), "{error}");
     }
 
     #[test]

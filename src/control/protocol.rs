@@ -676,7 +676,7 @@ impl Message {
                 if report.entries.len() > MAX_REPORTS_PER_MESSAGE {
                     Err(ProtocolError::TooManyReports(report.entries.len()))
                 } else {
-                    Ok(())
+                    validate_report_entries(&report.entries)
                 }
             }
             Message::Error(error) => {
@@ -720,48 +720,8 @@ impl Message {
             }
             Message::Inbounds(set) => validate_inbound_set(set),
             Message::Policy(policy) => validate_node_policy(policy),
-            Message::NodeMetrics(metrics) => {
-                if metrics.boot_id.len() > MAX_STRING_BYTES
-                    || metrics.cores.len() > MAX_CORE_METRICS
-                    || metrics.routes.len() > MAX_ROUTE_METRICS
-                    || metrics
-                        .cores
-                        .iter()
-                        .any(|core| core.core.len() > MAX_STRING_BYTES)
-                {
-                    Err(ProtocolError::InvalidMessage("node metrics too large"))
-                } else {
-                    Ok(())
-                }
-            }
-            Message::NodeState(state) => {
-                if state.capabilities.cores.len() > MAX_CORE_CAPABILITIES
-                    || state.capabilities.features.len() > MAX_NODE_FEATURES
-                    || state
-                        .last_error
-                        .as_ref()
-                        .is_some_and(|error| error.len() > MAX_STRING_BYTES)
-                    || state.capabilities.os.len() > MAX_STRING_BYTES
-                    || state.capabilities.arch.len() > MAX_STRING_BYTES
-                    || state.capabilities.kernel_release.len() > MAX_STRING_BYTES
-                    || state.capabilities.cores.iter().any(|core| {
-                        core.core.len() > MAX_STRING_BYTES
-                            || core
-                                .version
-                                .as_ref()
-                                .is_some_and(|version| version.len() > MAX_STRING_BYTES)
-                    })
-                    || state
-                        .capabilities
-                        .features
-                        .iter()
-                        .any(|feature| feature.len() > MAX_STRING_BYTES)
-                {
-                    Err(ProtocolError::InvalidMessage("node state too large"))
-                } else {
-                    Ok(())
-                }
-            }
+            Message::NodeMetrics(metrics) => validate_node_metrics(metrics),
+            Message::NodeState(state) => validate_node_state(state),
             Message::MetricsBatch(batch) => {
                 if batch.boot_id.len() > MAX_STRING_BYTES
                     || batch.samples.len() > MAX_METRICS_BATCH
@@ -1056,6 +1016,118 @@ fn validate_replica_delta(delta: &crate::replica::ReplicaDelta) -> Result<(), Pr
                 "replica delete overlaps subscription",
             ));
         }
+    }
+    Ok(())
+}
+
+fn validate_report_entries(entries: &[ReportEntry]) -> Result<(), ProtocolError> {
+    let mut last = std::collections::BTreeMap::new();
+    for entry in entries {
+        if entry.seq == 0 {
+            return Err(ProtocolError::InvalidMessage(
+                "report sequence must start at 1",
+            ));
+        }
+        if let Some(previous) = last.get(&entry.subscription_id)
+            && entry.seq <= *previous
+        {
+            return Err(ProtocolError::InvalidMessage(
+                "report entries must be strictly ordered per subscription",
+            ));
+        }
+        last.insert(entry.subscription_id, entry.seq);
+    }
+    Ok(())
+}
+
+fn validate_node_metrics(metrics: &NodeMetrics) -> Result<(), ProtocolError> {
+    if metrics.boot_id.len() > MAX_STRING_BYTES
+        || metrics.cores.len() > MAX_CORE_METRICS
+        || metrics.routes.len() > MAX_ROUTE_METRICS
+        || metrics
+            .cores
+            .iter()
+            .any(|core| core.core.is_empty() || core.core.len() > MAX_STRING_BYTES)
+    {
+        return Err(ProtocolError::InvalidMessage("node metrics too large"));
+    }
+    let mut cores = std::collections::BTreeSet::new();
+    for core in &metrics.cores {
+        if !cores.insert(core.core.as_str()) {
+            return Err(ProtocolError::InvalidMessage("duplicate core metrics"));
+        }
+    }
+    let mut routes = std::collections::BTreeSet::new();
+    for route in &metrics.routes {
+        if route.fwmark == 0 {
+            return Err(ProtocolError::InvalidMessage("route metric fwmark is zero"));
+        }
+        if !routes.insert((route.subscription_id, route.fwmark)) {
+            return Err(ProtocolError::InvalidMessage("duplicate route metrics"));
+        }
+    }
+    Ok(())
+}
+
+fn validate_node_state(state: &NodeStateReport) -> Result<(), ProtocolError> {
+    if state.capabilities.protocol_version != PROTOCOL_VERSION {
+        return Err(ProtocolError::InvalidMessage(
+            "node state protocol version mismatch",
+        ));
+    }
+    if state.capabilities.cores.len() > MAX_CORE_CAPABILITIES
+        || state.capabilities.features.len() > MAX_NODE_FEATURES
+        || state
+            .last_error
+            .as_ref()
+            .is_some_and(|error| error.len() > MAX_STRING_BYTES)
+        || state.capabilities.os.len() > MAX_STRING_BYTES
+        || state.capabilities.arch.len() > MAX_STRING_BYTES
+        || state.capabilities.kernel_release.len() > MAX_STRING_BYTES
+        || state.capabilities.cores.iter().any(|core| {
+            core.core.is_empty()
+                || core.core.len() > MAX_STRING_BYTES
+                || core
+                    .version
+                    .as_ref()
+                    .is_some_and(|version| version.len() > MAX_STRING_BYTES)
+        })
+        || state
+            .capabilities
+            .features
+            .iter()
+            .any(|feature| feature.len() > MAX_STRING_BYTES)
+    {
+        return Err(ProtocolError::InvalidMessage("node state too large"));
+    }
+    let mut cores = std::collections::BTreeSet::new();
+    for core in &state.capabilities.cores {
+        if !cores.insert(core.core.as_str()) {
+            return Err(ProtocolError::InvalidMessage(
+                "duplicate node capability core",
+            ));
+        }
+    }
+    let mut features = std::collections::BTreeSet::new();
+    for feature in &state.capabilities.features {
+        if !features.insert(feature.as_str()) {
+            return Err(ProtocolError::InvalidMessage(
+                "duplicate node capability feature",
+            ));
+        }
+    }
+    if state.applied_policy_generation == 0 && state.policy_checksum != 0 {
+        return Err(ProtocolError::InvalidMessage(
+            "policy checksum present without an applied policy",
+        ));
+    }
+    if state.applied_policy_generation > 0
+        && state.last_error.is_none()
+        && state.policy_checksum == 0
+    {
+        return Err(ProtocolError::InvalidMessage(
+            "applied policy is missing its checksum",
+        ));
     }
     Ok(())
 }
