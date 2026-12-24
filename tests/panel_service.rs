@@ -143,9 +143,9 @@ async fn bootstrap(service: &mut MasterService, quota: Quota) {
 
 #[path = "panel_service_cases/convergence.rs"]
 mod convergence;
-#[path = "panel_service_cases/core.rs"]
-mod core;
 #[path = "panel_service_cases/routes.rs"]
 mod routes;
+#[path = "panel_service_cases/sessions.rs"]
+mod sessions;
 #[path = "panel_service_cases/sync.rs"]
 mod sync;
