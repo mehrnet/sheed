@@ -355,7 +355,7 @@ async fn subscription_url_serves_a_page_and_json(pool: sqlx::PgPool) {
             .headers()
             .get(header::CACHE_CONTROL)
             .and_then(|value| value.to_str().ok()),
-        Some("no-cache")
+        Some("no-store")
     );
     let html = body_text(response).await;
     assert!(html.contains("<div id=\"root\">"), "{html}");
