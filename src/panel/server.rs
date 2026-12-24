@@ -247,11 +247,13 @@ async fn run_actor(
                     let now = unix_time_secs();
                     match service.handle(connection_id, message, now).await {
                         Ok(output) => {
+                            let closures = service.take_close_requests();
                             // Reply before routing. The connection loop must
                             // resume so it can drain this connection's outbound
                             // queue while `route` waits for capacity.
                             let _ = reply.send(Ok(()));
                             route(&mut outbound, output).await;
+                            close_connections(&mut outbound, closures);
                         }
                         Err(error) => {
                             let message = error.to_string();
@@ -323,7 +325,11 @@ async fn run_actor(
                 Some(event) => {
                     let now = unix_time_secs();
                     match service.handle_event(event, now).await {
-                        Ok(output) => route(&mut outbound, output).await,
+                        Ok(output) => {
+                            let closures = service.take_close_requests();
+                            route(&mut outbound, output).await;
+                            close_connections(&mut outbound, closures);
+                        }
                         Err(error) => {
                             let _ = state.send(LifecycleState::Failed);
                             journal_actor_failure(&service, &error.to_string()).await;
@@ -342,7 +348,11 @@ async fn run_actor(
             _ = ticker.tick() => {
                 let now = unix_time_secs();
                 match service.tick(now).await {
-                    Ok(output) => route(&mut outbound, output).await,
+                    Ok(output) => {
+                        let closures = service.take_close_requests();
+                        route(&mut outbound, output).await;
+                        close_connections(&mut outbound, closures);
+                    }
                     Err(error) => {
                         let _ = state.send(LifecycleState::Failed);
                         journal_actor_failure(&service, &error.to_string()).await;
@@ -394,6 +404,18 @@ async fn route(
         if sender.send(message).await.is_err() {
             outbound.remove(&connection_id);
         }
+    }
+}
+
+fn close_connections(
+    outbound: &mut BTreeMap<ConnectionId, mpsc::Sender<Message>>,
+    closures: Vec<ConnectionId>,
+) {
+    for connection_id in closures {
+        // Dropping the sender lets the writer drain already queued frames
+        // (including the final replacement Error) and then exit, which closes
+        // the connection task and frees its slot immediately.
+        outbound.remove(&connection_id);
     }
 }
 

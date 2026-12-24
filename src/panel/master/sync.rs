@@ -185,15 +185,28 @@ impl MasterService {
         node_id: NodeId,
         epoch: SessionEpoch,
     ) -> Result<Message, ServiceError> {
-        let inbound_records = self.store.inbounds_for_node(node_id).await?;
-        let outbound_records = self.store.outbounds_for_node(node_id).await?;
+        let (inbound_records, outbound_records, entitlements, assigned_marks, persisted) = {
+            let mut snapshot = self.store.read_snapshot().await?;
+            let inbounds = snapshot.inbounds_for_node(node_id).await?;
+            let outbounds = snapshot.outbounds_for_node(node_id).await?;
+            let entitlements = snapshot.subscription_entitlements().await?;
+            let assigned_marks = snapshot.assigned_marks_for_node(node_id).await?;
+            let ids: Vec<u64> = assigned_marks
+                .iter()
+                .map(|assigned| assigned.subscription_id)
+                .collect();
+            // Billing is the source of truth for subscription-wide quota
+            // exhaustion.
+            let persisted = snapshot.load_subscriptions(&ids).await?;
+            snapshot.finish().await?;
+            (inbounds, outbounds, entitlements, assigned_marks, persisted)
+        };
         let generation = inbound_records
             .iter()
             .map(|inbound| inbound.generation)
             .chain(outbound_records.iter().map(|outbound| outbound.generation))
             .max()
             .unwrap_or(0);
-        let entitlements = self.store.subscription_entitlements().await?;
         let node_id_key = node_id.to_string();
         let inbounds: Vec<InboundSpec> = inbound_records
             .into_iter()
@@ -240,18 +253,21 @@ impl MasterService {
                 settings: outbound.settings.to_string(),
             })
             .collect();
-        let assigned_marks = self.store.assigned_marks_for_node(node_id).await?;
-        let ids = assigned_marks
-            .iter()
-            .map(|assigned| assigned.subscription_id)
-            .collect::<Vec<_>>();
-        // Billing is the source of truth for subscription-wide quota
-        // exhaustion.
-        let persisted = self.store.load_subscriptions(&ids).await?;
         let remaining = persisted
             .iter()
             .map(|item| (item.id, item.subscription.estimated_remaining_bytes()))
             .collect::<BTreeMap<_, _>>();
+        let mut inbound_ids_by_sub: BTreeMap<u64, Vec<String>> = BTreeMap::new();
+        for inbound in &inbounds {
+            for user in inbound.users.iter().filter(|user| user.enabled) {
+                let entry = inbound_ids_by_sub.entry(user.subscription_id).or_default();
+                if !entry.contains(&inbound.id) {
+                    entry.push(inbound.id.clone());
+                }
+            }
+        }
+        let node_inbound_ids: BTreeSet<&str> =
+            inbounds.iter().map(|inbound| inbound.id.as_str()).collect();
         let mut routes = Vec::new();
         for assigned in assigned_marks {
             let Some(entitlement) = entitlements.get(&assigned.subscription_id) else {
@@ -262,60 +278,102 @@ impl MasterService {
                 .copied()
                 .unwrap_or(0)
                 == 0;
-            if !entitlement
+            let blackhole = |outbound_id: &str| {
+                exhausted
+                    || !entitlement.allows_outbound(outbound_id)
+                    || !outbound_ids.contains(outbound_id)
+            };
+            let specific_ids: BTreeSet<&str> = entitlement
                 .routes
                 .iter()
-                .any(|route| route.inbound_id.is_none())
-            {
+                .filter_map(|route| route.inbound_id.as_deref())
+                .filter(|inbound_id| node_inbound_ids.contains(inbound_id))
+                .collect();
+            let default = entitlement
+                .routes
+                .iter()
+                .find(|route| route.inbound_id.is_none());
+            let inbounds_for_sub = inbound_ids_by_sub
+                .get(&assigned.subscription_id)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+
+            for route in &entitlement.routes {
+                let Some(inbound_id) = route.inbound_id.as_deref() else {
+                    continue;
+                };
+                if !node_inbound_ids.contains(inbound_id) {
+                    continue;
+                }
                 routes.push(PolicyRoute {
                     subscription_id: assigned.subscription_id,
-                    fwmark: assigned.fwmark,
-                    inbound_id: None,
-                    outbound_id: "blackhole".into(),
-                    blackhole: true,
+                    fwmark: route.fwmark,
+                    inbound_id: route.inbound_id.clone(),
+                    blackhole: blackhole(&route.outbound_id),
+                    outbound_id: route.outbound_id.clone(),
                 });
             }
-            routes.extend(entitlement.routes.iter().map(|route| PolicyRoute {
-                subscription_id: assigned.subscription_id,
-                fwmark: route.fwmark,
-                inbound_id: route.inbound_id.clone(),
-                blackhole: exhausted
-                    || !entitlement.allows_outbound(&route.outbound_id)
-                    || !outbound_ids.contains(&route.outbound_id),
-                outbound_id: route.outbound_id.clone(),
-            }));
-        }
-        // Expand subscription-wide routes per inbound so the node can pick the
-        // egress group mark for each inbound without a default fallback.
-        let mut inbound_ids_by_sub: BTreeMap<u64, Vec<String>> = BTreeMap::new();
-        for inbound in &inbounds {
-            for user in inbound.users.iter().filter(|user| user.enabled) {
-                let entry = inbound_ids_by_sub.entry(user.subscription_id).or_default();
-                if !entry.contains(&inbound.id) {
-                    entry.push(inbound.id.clone());
+
+            // Expand the default (or synthetic blackhole) route only onto
+            // inbounds without an explicit override. The resulting keys stay
+            // unique, and an explicit per-inbound route always wins.
+            let missing: Vec<&String> = inbounds_for_sub
+                .iter()
+                .filter(|inbound_id| !specific_ids.contains(inbound_id.as_str()))
+                .collect();
+            match (default, missing.is_empty()) {
+                (Some(route), false) => {
+                    for inbound_id in missing {
+                        routes.push(PolicyRoute {
+                            subscription_id: assigned.subscription_id,
+                            fwmark: route.fwmark,
+                            inbound_id: Some(inbound_id.clone()),
+                            blackhole: blackhole(&route.outbound_id),
+                            outbound_id: route.outbound_id.clone(),
+                        });
+                    }
                 }
-            }
-        }
-        let mut expanded = Vec::with_capacity(routes.len());
-        for route in routes.drain(..) {
-            if route.inbound_id.is_some() {
-                expanded.push(route);
-                continue;
-            }
-            let mut emitted = false;
-            if let Some(inbound_ids) = inbound_ids_by_sub.get(&route.subscription_id) {
-                for inbound_id in inbound_ids {
-                    let mut route = route.clone();
-                    route.inbound_id = Some(inbound_id.clone());
-                    expanded.push(route);
-                    emitted = true;
+                (Some(route), true) => {
+                    routes.push(PolicyRoute {
+                        subscription_id: assigned.subscription_id,
+                        fwmark: route.fwmark,
+                        inbound_id: None,
+                        blackhole: blackhole(&route.outbound_id),
+                        outbound_id: route.outbound_id.clone(),
+                    });
                 }
-            }
-            if !emitted {
-                expanded.push(route);
+                (None, true) if inbounds_for_sub.is_empty() => {
+                    routes.push(PolicyRoute {
+                        subscription_id: assigned.subscription_id,
+                        fwmark: assigned.fwmark,
+                        inbound_id: None,
+                        outbound_id: "blackhole".into(),
+                        blackhole: true,
+                    });
+                }
+                (None, false) => {
+                    for inbound_id in missing {
+                        routes.push(PolicyRoute {
+                            subscription_id: assigned.subscription_id,
+                            fwmark: assigned.fwmark,
+                            inbound_id: Some(inbound_id.clone()),
+                            outbound_id: "blackhole".into(),
+                            blackhole: true,
+                        });
+                    }
+                }
+                (None, true) => {}
             }
         }
-        let routes = expanded;
+        // Guard the node-facing invariant: one route per (subscription,
+        // inbound) key. A conflicting duplicate would make the data-plane and
+        // kernel planners pick different routes.
+        debug_assert!({
+            let mut keys = BTreeSet::new();
+            routes
+                .iter()
+                .all(|route| keys.insert((route.subscription_id, route.inbound_id.clone())))
+        });
         // One shared listener per (inbound, outbound) egress group. The panel
         // allocates stable ports and tunnel subnets so links and listeners
         // agree across reconnects.

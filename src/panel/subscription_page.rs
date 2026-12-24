@@ -20,8 +20,19 @@ pub async fn resolve(
     store: &PgStore,
     user_id: u64,
 ) -> Result<ResolvedSubscriptionPage, StoreError> {
-    let defaults = store.subscription_page_settings().await?;
-    let user = store.subscription_user_page(user_id).await?;
+    let mut snapshot = store.read_snapshot().await?;
+    let resolved = resolve_from(&mut snapshot, user_id).await?;
+    snapshot.finish().await?;
+    Ok(resolved)
+}
+
+/// Resolve a user's page from an already pinned read snapshot.
+pub async fn resolve_from(
+    snapshot: &mut crate::store::ReadSnapshot<'_>,
+    user_id: u64,
+) -> Result<ResolvedSubscriptionPage, StoreError> {
+    let defaults = snapshot.subscription_page_settings().await?;
+    let user = snapshot.subscription_user_page(user_id).await?;
     let settings = merge_settings(
         &defaults.settings,
         user.as_ref()
@@ -31,14 +42,14 @@ pub async fn resolve(
     let page_template_id = user.as_ref().and_then(|page| page.template_id.as_deref());
     let mut template = None;
     if let Some(template_id) = page_template_id
-        && let Some(candidate) = store.subscription_template(template_id).await?
+        && let Some(candidate) = snapshot.subscription_template(template_id).await?
         && candidate.enabled
     {
         template = Some(candidate);
     }
     if template.is_none()
         && let Some(template_id) = defaults.default_template_id.as_deref()
-        && let Some(candidate) = store.subscription_template(template_id).await?
+        && let Some(candidate) = snapshot.subscription_template(template_id).await?
         && candidate.enabled
     {
         template = Some(candidate);

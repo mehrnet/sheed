@@ -13,21 +13,32 @@ use crate::replica::{
     decode_snapshot, token_hash, valid_sha256_hex,
 };
 use crate::subscription_render::{
-    PAGE_CSP, PageTemplateRef, SubscriptionPageContext, escape_html, render_template,
+    MAX_RENDERED_BYTES, PAGE_CSP, PageTemplateRef, SubscriptionPageContext, escape_html,
+    render_template,
 };
 use crate::sync::lock_or_recover;
 use anyhow::{Context, Result};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 const MAX_REQUEST_BYTES: usize = 16 * 1024;
 const MAX_CONNECTIONS: usize = 32;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Clone)]
 pub(crate) struct ReplicaHandle {
     inner: Arc<Mutex<ReplicaStore>>,
+    #[cfg(test)]
+    pub(crate) render_hook: Option<Arc<RenderTestHook>>,
+}
+
+#[cfg(test)]
+pub(crate) struct RenderTestHook {
+    pub(crate) entered: std::sync::mpsc::Sender<()>,
+    pub(crate) release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
 }
 
 struct PendingSnapshot {
@@ -54,11 +65,25 @@ pub(crate) enum ReplicaResponse {
     Unavailable,
 }
 
+enum ReplicaLookup {
+    Found(Box<ReplicaRenderData>),
+    NotFound,
+    Unavailable,
+}
+
+struct ReplicaRenderData {
+    subscription: ReplicaSubscription,
+    page: Option<ReplicaPage>,
+    template: Option<ReplicaTemplate>,
+}
+
 impl ReplicaHandle {
     pub(crate) fn open(path: &PathBuf, temp_dir: PathBuf) -> Result<Self> {
         let store = ReplicaStore::open(path, temp_dir)?;
         Ok(Self {
             inner: Arc::new(Mutex::new(store)),
+            #[cfg(test)]
+            render_hook: None,
         })
     }
 
@@ -97,7 +122,37 @@ impl ReplicaHandle {
     }
 
     pub(crate) fn resolve(&self, token: &str, now: u64) -> Result<ReplicaResponse> {
-        self.lock().resolve(token, now)
+        let lookup = {
+            let store = self.lock();
+            store.load_for_render(token, now)?
+        };
+        let ReplicaLookup::Found(data) = lookup else {
+            return Ok(match lookup {
+                ReplicaLookup::Unavailable => ReplicaResponse::Unavailable,
+                ReplicaLookup::NotFound => ReplicaResponse::NotFound,
+                ReplicaLookup::Found(_) => unreachable!(),
+            });
+        };
+        // Rendering can be CPU-heavy and runs on a blocking worker outside the
+        // SQLite mutex so updates and other requests are never blocked by a
+        // large template.
+        #[cfg(test)]
+        if let Some(hook) = &self.render_hook {
+            let _ = hook.entered.send(());
+            if let Ok(release) = hook.release.lock() {
+                let _ = release.recv();
+            }
+        }
+        let html = render_page(
+            &data.subscription,
+            data.page.as_ref(),
+            data.template.as_ref(),
+            token,
+        )?;
+        if html.len() > MAX_RENDERED_BYTES {
+            anyhow::bail!("rendered replica page exceeds {MAX_RENDERED_BYTES} bytes");
+        }
+        Ok(ReplicaResponse::Html(html))
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, ReplicaStore> {
@@ -420,9 +475,9 @@ impl ReplicaStore {
         Ok(generation >= min)
     }
 
-    fn resolve(&self, token: &str, now: u64) -> Result<ReplicaResponse> {
+    fn load_for_render(&self, token: &str, now: u64) -> Result<ReplicaLookup> {
         if !self.lease_open(now)? {
-            return Ok(ReplicaResponse::Unavailable);
+            return Ok(ReplicaLookup::Unavailable);
         }
         let hash = token_hash(token);
         let payload: Option<Vec<u8>> = self
@@ -432,92 +487,173 @@ impl ReplicaStore {
                 params![hash],
                 |row| row.get(0),
             )
-            .ok();
+            .optional()?;
         let Some(payload) = payload else {
-            return Ok(ReplicaResponse::NotFound);
+            return Ok(ReplicaLookup::NotFound);
         };
         let subscription: ReplicaSubscription = postcard::from_bytes(&payload)?;
-        let page = self
+        let page_bytes: Option<Vec<u8>> = self
             .conn
             .query_row(
                 "SELECT payload FROM pages WHERE user_id = ?1",
                 [i64::try_from(subscription.user_id)?],
-                |row| row.get::<_, Vec<u8>>(0),
+                |row| row.get(0),
             )
-            .ok()
-            .and_then(|bytes| postcard::from_bytes::<ReplicaPage>(&bytes).ok());
-        let template = page
-            .as_ref()
-            .and_then(|page| page.template_id.as_deref())
-            .and_then(|template_id| {
-                self.conn
+            .optional()?;
+        let page: Option<ReplicaPage> = page_bytes
+            .as_deref()
+            .map(postcard::from_bytes)
+            .transpose()?;
+        let template = match page.as_ref().and_then(|page| page.template_id.as_deref()) {
+            Some(template_id) => {
+                let bytes: Option<Vec<u8>> = self
+                    .conn
                     .query_row(
                         "SELECT payload FROM templates WHERE template_id = ?1",
                         [template_id],
-                        |row| row.get::<_, Vec<u8>>(0),
+                        |row| row.get(0),
                     )
-                    .ok()
-            })
-            .and_then(|bytes| postcard::from_bytes::<ReplicaTemplate>(&bytes).ok());
-        Ok(ReplicaResponse::Html(render_page(
-            &subscription,
-            page.as_ref(),
-            template.as_ref(),
-            token,
-        )?))
+                    .optional()?;
+                bytes.as_deref().map(postcard::from_bytes).transpose()?
+            }
+            None => None,
+        };
+        Ok(ReplicaLookup::Found(Box::new(ReplicaRenderData {
+            subscription,
+            page,
+            template,
+        })))
     }
 }
 
-pub(crate) async fn serve(handle: ReplicaHandle, listen: String) -> Result<()> {
+pub(crate) async fn serve(
+    handle: ReplicaHandle,
+    listen: String,
+    tls: Option<Arc<rustls::ServerConfig>>,
+) -> Result<()> {
     let listener = TcpListener::bind(&listen)
         .await
         .with_context(|| format!("binding replica listener {listen}"))?;
     let local = listener.local_addr()?;
-    if !local.ip().is_loopback()
+    if tls.is_none()
+        && !local.ip().is_loopback()
         && std::env::var("SHEED_ALLOW_PUBLIC_REPLICA").ok().as_deref() != Some("1")
     {
         anyhow::bail!(
-            "refusing non-loopback replica listener {local}; put a TLS proxy in front or set SHEED_ALLOW_PUBLIC_REPLICA=1 explicitly"
+            "refusing non-loopback plaintext replica listener {local}; configure [subscription_replica] tls_cert/tls_key or SHEED_ALLOW_PUBLIC_REPLICA=1 explicitly"
         );
     }
-    eprintln!("replica page listener on {listen}");
-    serve_on(listener, handle).await
+    if tls.is_some() {
+        eprintln!("replica page listener on {listen} (TLS)");
+    } else {
+        eprintln!("replica page listener on {listen}");
+    }
+    serve_on_with_tls(listener, handle, tls).await
 }
 
+#[cfg(test)]
 pub(crate) async fn serve_on(listener: TcpListener, handle: ReplicaHandle) -> Result<()> {
+    serve_on_with_tls(listener, handle, None).await
+}
+
+pub(crate) async fn serve_on_with_tls(
+    listener: TcpListener,
+    handle: ReplicaHandle,
+    tls: Option<Arc<rustls::ServerConfig>>,
+) -> Result<()> {
     let limit = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
+    let acceptor = tls.map(crate::transport::TlsAcceptor::from);
     loop {
-        let (mut stream, _) = listener.accept().await?;
+        let (mut stream, peer) = listener.accept().await?;
         let Ok(permit) = limit.clone().try_acquire_owned() else {
             continue;
         };
         let handle = handle.clone();
+        let acceptor = acceptor.clone();
         tokio::spawn(async move {
             let _permit = permit;
-            let _ = handle_connection(&mut stream, handle).await;
+            match acceptor {
+                Some(acceptor) => {
+                    match tokio::time::timeout(TLS_HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await
+                    {
+                        Ok(Ok(mut stream)) => {
+                            let _ = handle_connection(&mut stream, handle).await;
+                        }
+                        Ok(Err(error)) => {
+                            eprintln!("replica TLS handshake from {peer} failed: {error}");
+                        }
+                        Err(_) => eprintln!("replica TLS handshake from {peer} timed out"),
+                    }
+                }
+                None => {
+                    let _ = handle_connection(&mut stream, handle).await;
+                }
+            }
         });
     }
 }
 
-async fn handle_connection(
-    stream: &mut tokio::net::TcpStream,
-    handle: ReplicaHandle,
-) -> Result<()> {
+async fn handle_connection<S>(stream: &mut S, handle: ReplicaHandle) -> Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
     let mut buffer = vec![0u8; MAX_REQUEST_BYTES];
-    let read = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut buffer)).await??;
-    if read == 0 {
-        return Ok(());
-    }
-    let mut headers = [httparse::EMPTY_HEADER; 32];
-    let mut request = httparse::Request::new(&mut headers);
-    let status = request.parse(&buffer[..read])?;
-    if !status.is_complete() {
+    let mut filled = 0usize;
+    let deadline = tokio::time::Instant::now() + REQUEST_TIMEOUT;
+    let (method, path) = loop {
+        if filled > 0 {
+            let mut headers = [httparse::EMPTY_HEADER; 32];
+            let mut request = httparse::Request::new(&mut headers);
+            match request.parse(&buffer[..filled]) {
+                Ok(httparse::Status::Complete(_)) => {
+                    break (
+                        request.method.map(str::to_owned),
+                        request.path.map(str::to_owned),
+                    );
+                }
+                Ok(httparse::Status::Partial) => {}
+                Err(httparse::Error::TooManyHeaders) => {
+                    return write_response(
+                        stream,
+                        431,
+                        "text/plain",
+                        "request headers too large\n",
+                    )
+                    .await;
+                }
+                Err(_) => {
+                    return write_response(stream, 400, "text/plain", "bad request\n").await;
+                }
+            }
+        }
+        if filled == buffer.len() {
+            return write_response(stream, 431, "text/plain", "request headers too large\n").await;
+        }
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return write_response(stream, 408, "text/plain", "request timeout\n").await;
+        }
+        match tokio::time::timeout(remaining, stream.read(&mut buffer[filled..])).await {
+            Ok(Ok(0)) => {
+                if filled == 0 {
+                    return Ok(());
+                }
+                return write_response(stream, 400, "text/plain", "bad request\n").await;
+            }
+            Ok(Ok(read)) => filled += read,
+            Ok(Err(error)) => return Err(error.into()),
+            Err(_) => {
+                return write_response(stream, 408, "text/plain", "request timeout\n").await;
+            }
+        }
+    };
+    let Some(method) = method else {
         return write_response(stream, 400, "text/plain", "bad request\n").await;
-    }
-    if request.method != Some("GET") {
+    };
+    if method != "GET" {
         return write_response(stream, 405, "text/plain", "method not allowed\n").await;
     }
-    let Some(path) = request.path else {
+    let Some(path) = path else {
         return write_response(stream, 400, "text/plain", "bad request\n").await;
     };
     if path.len() > MAX_REQUEST_BYTES
@@ -525,7 +661,7 @@ async fn handle_connection(
     {
         return write_response(stream, 400, "text/plain", "bad request\n").await;
     }
-    let (path, query) = path.split_once('?').unwrap_or((path, ""));
+    let (path, query) = path.split_once('?').unwrap_or((&path, ""));
     if path == "/healthz" {
         return write_response(stream, 200, "text/plain", "ok\n").await;
     }
@@ -568,7 +704,17 @@ async fn handle_connection(
         return write_redirect(stream, &target).await;
     }
     let handle = handle.clone();
-    let response = tokio::task::spawn_blocking(move || handle.resolve(&token, now())).await??;
+    let response = match tokio::task::spawn_blocking(move || handle.resolve(&token, now())).await {
+        Ok(Ok(response)) => response,
+        Ok(Err(error)) => {
+            eprintln!("replica render failed: {error:#}");
+            return write_response(stream, 503, "text/plain", "replica unavailable\n").await;
+        }
+        Err(error) => {
+            eprintln!("replica render task failed: {error}");
+            return write_response(stream, 503, "text/plain", "replica unavailable\n").await;
+        }
+    };
     match response {
         ReplicaResponse::Html(html) => {
             write_response(stream, 200, "text/html; charset=utf-8", &html).await
@@ -623,12 +769,15 @@ fn canonical_redirect_query(query: &str) -> Result<String, ()> {
     Ok(kept.join("&"))
 }
 
-async fn write_response(
-    stream: &mut tokio::net::TcpStream,
+async fn write_response<S>(
+    stream: &mut S,
     status: u16,
     content_type: &str,
     body: &str,
-) -> Result<()> {
+) -> Result<()>
+where
+    S: AsyncWrite + Unpin,
+{
     let content_security_policy = if content_type.starts_with("text/html") {
         format!("Content-Security-Policy: {PAGE_CSP}\r\n")
     } else {
@@ -644,7 +793,10 @@ async fn write_response(
     Ok(())
 }
 
-async fn write_redirect(stream: &mut tokio::net::TcpStream, target: &str) -> Result<()> {
+async fn write_redirect<S>(stream: &mut S, target: &str) -> Result<()>
+where
+    S: AsyncWrite + Unpin,
+{
     let response = format!(
         "HTTP/1.1 302 Found\r\nLocation: {target}\r\nContent-Length: 0\r\nCache-Control: no-store\r\nVary: Accept, User-Agent\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n"
     );
@@ -660,6 +812,9 @@ fn status_text(status: u16) -> &'static str {
         400 => "Bad Request",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        408 => "Request Timeout",
+        413 => "Payload Too Large",
+        431 => "Request Header Fields Too Large",
         503 => "Service Unavailable",
         _ => "Error",
     }

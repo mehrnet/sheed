@@ -109,6 +109,9 @@ async fn exhausted_subscription_blackholes_all_its_routes(pool: sqlx::PgPool) {
             _ => None,
         })
         .expect("desired policy");
+    Message::Policy(Box::new((*policy).clone()))
+        .validate()
+        .expect("generated node policy must pass semantic validation");
     assert!(
         !policy
             .routes

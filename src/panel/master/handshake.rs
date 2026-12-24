@@ -117,6 +117,7 @@ impl MasterService {
             self.acks
                 .retain(|(connection, _), _| *connection != old_connection);
             if old_connection != connection_id {
+                self.close_requests.insert(old_connection);
                 self.audit(
                     "system",
                     "warn",
@@ -164,6 +165,7 @@ impl MasterService {
                 replica_ready,
                 replica_generation: 0,
                 replica_stream: None,
+                replica_job: None,
                 auth_token_hash,
                 auth_fingerprint,
             },
@@ -260,26 +262,20 @@ impl MasterService {
         }
         let generation = self.store.replica_generation().await?;
         if hello.resume_generation == generation && hello.resume_offset > 0 {
-            let projection = self.store.replica_projection().await?;
-            if projection.generation == generation {
-                return self
-                    .start_replica_snapshot_with(
-                        connection_id,
-                        projection,
-                        now,
-                        hello.resume_offset,
-                    )
-                    .await;
-            }
+            return Ok(self.start_replica_snapshot_job(
+                connection_id,
+                hello.resume_generation,
+                hello.resume_offset,
+            ));
         }
         if hello.have_generation == 0 || hello.have_generation > generation {
-            return self.start_replica_snapshot(connection_id, now).await;
+            return Ok(self.start_replica_snapshot_job(connection_id, 0, 0));
         }
-        let update = self.store.replica_update(hello.have_generation).await?;
+        let update = self.store.replica_refresh(hello.have_generation).await?;
         let lease_until = now.saturating_add(REPLICA_LEASE_SECS);
         let upstream_url = self.replica_upstream_url()?;
         match update {
-            ReplicaUpdate::Unchanged { generation } => {
+            ReplicaRefresh::Unchanged { generation } => {
                 if let Some(session) = self.sessions.get_mut(&connection_id) {
                     session.replica_generation = generation;
                 }
@@ -293,11 +289,8 @@ impl MasterService {
                     }),
                 )])
             }
-            ReplicaUpdate::Snapshot(projection) => {
-                self.start_replica_snapshot_with(connection_id, projection, now, 0)
-                    .await
-            }
-            ReplicaUpdate::Delta(delta) => {
+            ReplicaRefresh::Snapshot => Ok(self.start_replica_snapshot_job(connection_id, 0, 0)),
+            ReplicaRefresh::Delta(delta) => {
                 if let Some(session) = self.sessions.get_mut(&connection_id) {
                     session.replica_generation = delta.generation;
                 }
@@ -319,59 +312,145 @@ impl MasterService {
         }
     }
 
-    async fn start_replica_snapshot(
+    fn start_replica_snapshot_job(
         &mut self,
         connection_id: ConnectionId,
-        now: u64,
-    ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
-        let projection = self.store.replica_projection().await?;
-        self.start_replica_snapshot_with(connection_id, projection, now, 0)
-            .await
+        resume_generation: u64,
+        resume_offset: u64,
+    ) -> Vec<(ConnectionId, Message)> {
+        let Some(session) = self.sessions.get_mut(&connection_id) else {
+            return Vec::new();
+        };
+        let job_id = self.next_replica_snapshot_job;
+        self.next_replica_snapshot_job = self.next_replica_snapshot_job.saturating_add(1);
+        session.replica_job = Some(job_id);
+        session.replica_stream = None;
+        let store = self.store.clone();
+        let limit = self.replica_snapshot_limit.clone();
+        let sender = self.replica_snapshot_tx.clone();
+        tokio::spawn(async move {
+            let encoded = match limit.acquire_owned().await {
+                Ok(_permit) => {
+                    let projection = match store.replica_projection().await {
+                        Ok(projection) => projection,
+                        Err(error) => {
+                            let _ = sender
+                                .send(ReplicaSnapshotJob {
+                                    connection_id,
+                                    job_id,
+                                    resume_generation,
+                                    resume_offset,
+                                    encoded: Err(error.to_string()),
+                                })
+                                .await;
+                            return;
+                        }
+                    };
+                    let generation = projection.generation;
+                    let payload = tokio::task::spawn_blocking(move || {
+                        crate::replica::encode_snapshot(&projection)
+                            .map_err(|error| error.to_string())
+                    })
+                    .await;
+                    match payload {
+                        Ok(Ok(payload)) => {
+                            let sha256 = crate::replica::sha256_hex(&payload);
+                            Ok(EncodedReplicaSnapshot {
+                                generation,
+                                payload: Arc::new(payload),
+                                sha256,
+                            })
+                        }
+                        Ok(Err(error)) => Err(error),
+                        Err(error) => Err(format!("replica snapshot worker failed: {error}")),
+                    }
+                }
+                Err(error) => Err(format!("replica snapshot workers stopped: {error}")),
+            };
+            let _ = sender
+                .send(ReplicaSnapshotJob {
+                    connection_id,
+                    job_id,
+                    resume_generation,
+                    resume_offset,
+                    encoded,
+                })
+                .await;
+        });
+        Vec::new()
     }
 
-    async fn start_replica_snapshot_with(
+    pub(super) fn poll_replica_jobs(&mut self, now: u64) -> Vec<(ConnectionId, Message)> {
+        let mut out = Vec::new();
+        loop {
+            match self.replica_snapshot_rx.try_recv() {
+                Ok(job) => out.extend(self.finish_replica_job(job, now)),
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty) => break,
+                Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => break,
+            }
+        }
+        out
+    }
+
+    fn finish_replica_job(
         &mut self,
-        connection_id: ConnectionId,
-        projection: crate::replica::ReplicaProjection,
+        job: ReplicaSnapshotJob,
         now: u64,
-        resume_offset: u64,
-    ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
-        let generation = projection.generation;
-        let payload = crate::replica::encode_snapshot(&projection)
-            .map_err(|_| ServiceError::Corrupt("encoding replica snapshot"))?;
-        let sha256 = crate::replica::sha256_hex(&payload);
-        let resume_offset = if resume_offset as usize <= payload.len() {
-            resume_offset
-        } else {
-            0
+    ) -> Vec<(ConnectionId, Message)> {
+        let Some(session) = self.sessions.get_mut(&job.connection_id) else {
+            return Vec::new();
         };
+        if session.replica_job != Some(job.job_id) {
+            return Vec::new();
+        }
+        session.replica_job = None;
+        let encoded = match job.encoded {
+            Ok(encoded) => encoded,
+            Err(error) => {
+                session.replica_stream = None;
+                return vec![(
+                    job.connection_id,
+                    Message::error(
+                        ErrorCode::Internal,
+                        format!("replica snapshot failed: {error}"),
+                    ),
+                )];
+            }
+        };
+        let Ok(upstream_url) = crate::url_util::validate_public_url(&self.config.public_url) else {
+            return vec![(
+                job.connection_id,
+                Message::error(ErrorCode::Internal, "invalid master public URL"),
+            )];
+        };
+        let generation = encoded.generation;
+        let total_bytes = encoded.payload.len() as u64;
+        let resume_offset =
+            if job.resume_generation == generation && job.resume_offset <= total_bytes {
+                job.resume_offset
+            } else {
+                0
+            };
         let lease_until = now.saturating_add(REPLICA_LEASE_SECS);
-        let upstream_url = self.replica_upstream_url()?;
-        let Some(session) = self.sessions.get_mut(&connection_id) else {
-            return Ok(Vec::new());
-        };
-        session.replica_stream = Some(ReplicaStream {
-            generation,
-            payload: Arc::new(payload),
-            upstream_url: upstream_url.clone(),
-            lease_until,
-            next_offset: resume_offset as usize,
-        });
-        let Some(stream) = session.replica_stream.as_ref() else {
-            return Ok(Vec::new());
-        };
         let manifest = crate::replica::ReplicaManifest {
             generation,
-            total_bytes: stream.payload.len() as u64,
-            sha256,
+            total_bytes,
+            sha256: encoded.sha256,
             lease_until,
-            upstream_url,
+            upstream_url: upstream_url.clone(),
             min_generation: generation,
             resume_offset,
         };
-        let mut out = vec![(connection_id, Message::ReplicaManifest(manifest))];
-        out.extend(self.replica_next_chunk(connection_id));
-        Ok(out)
+        session.replica_stream = Some(ReplicaStream {
+            generation,
+            payload: encoded.payload,
+            upstream_url,
+            lease_until,
+            next_offset: resume_offset as usize,
+        });
+        let mut out = vec![(job.connection_id, Message::ReplicaManifest(manifest))];
+        out.extend(self.replica_next_chunk(job.connection_id));
+        out
     }
 
     pub(super) fn on_replica_ack(

@@ -18,7 +18,7 @@ use crate::replica::REPLICA_FEATURE;
 use crate::store::{
     ASSIGNMENTS_CHANNEL, JournalAppend, ListenerGroupInput, NODE_SESSION_CHANNEL,
     NODE_SYNC_CHANNEL, NodeIngestInput, PersistedSubscription, PgStore, RedeemResult, RedeemTarget,
-    ReplicaUpdate, ReportApply, ReportUpdate, RequestContext, SUBSCRIPTION_CHANNEL, StoreError,
+    ReplicaRefresh, ReportApply, ReportUpdate, RequestContext, SUBSCRIPTION_CHANNEL, StoreError,
     node_ingest_max_rows,
 };
 
@@ -38,6 +38,7 @@ struct Session {
     replica_ready: bool,
     replica_generation: u64,
     replica_stream: Option<ReplicaStream>,
+    replica_job: Option<u64>,
     auth_token_hash: [u8; 32],
     auth_fingerprint: Option<[u8; 32]>,
 }
@@ -49,6 +50,20 @@ struct ReplicaStream {
     upstream_url: String,
     lease_until: u64,
     next_offset: usize,
+}
+
+struct EncodedReplicaSnapshot {
+    generation: u64,
+    payload: Arc<Vec<u8>>,
+    sha256: String,
+}
+
+struct ReplicaSnapshotJob {
+    connection_id: ConnectionId,
+    job_id: u64,
+    resume_generation: u64,
+    resume_offset: u64,
+    encoded: Result<EncodedReplicaSnapshot, String>,
 }
 
 /// Asynchronous change notification delivered by the Postgres listener.
@@ -117,6 +132,11 @@ pub struct MasterService {
     node_metrics: BTreeMap<NodeId, NodeMetrics>,
     node_state: BTreeMap<NodeId, NodeStateReport>,
     metrics_dirty_nodes: BTreeSet<NodeId>,
+    close_requests: BTreeSet<ConnectionId>,
+    replica_snapshot_tx: tokio::sync::mpsc::Sender<ReplicaSnapshotJob>,
+    replica_snapshot_rx: tokio::sync::mpsc::Receiver<ReplicaSnapshotJob>,
+    replica_snapshot_limit: Arc<tokio::sync::Semaphore>,
+    next_replica_snapshot_job: u64,
     live: LiveMetrics,
     next_connection_id: ConnectionId,
     last_now: u64,
@@ -136,6 +156,7 @@ impl MasterService {
     }
 
     pub fn with_store(store: PgStore, key: MasterKey, config: MasterConfig) -> Self {
+        let (replica_snapshot_tx, replica_snapshot_rx) = tokio::sync::mpsc::channel(64);
         Self {
             store,
             key,
@@ -147,6 +168,11 @@ impl MasterService {
             node_metrics: BTreeMap::new(),
             node_state: BTreeMap::new(),
             metrics_dirty_nodes: BTreeSet::new(),
+            close_requests: BTreeSet::new(),
+            replica_snapshot_tx,
+            replica_snapshot_rx,
+            replica_snapshot_limit: Arc::new(tokio::sync::Semaphore::new(2)),
+            next_replica_snapshot_job: 1,
             live: LiveMetrics::new(),
             next_connection_id: 1,
             last_now: 0,
@@ -209,6 +235,15 @@ impl MasterService {
         self.sessions.len()
     }
 
+    /// Drain connections whose replacement or invalidation was finalized by a
+    /// service call. The server actor closes their writer queues immediately
+    /// after delivering any final error frame.
+    pub fn take_close_requests(&mut self) -> Vec<ConnectionId> {
+        std::mem::take(&mut self.close_requests)
+            .into_iter()
+            .collect()
+    }
+
     pub fn session_epoch(&self, connection_id: ConnectionId) -> Option<SessionEpoch> {
         self.sessions
             .get(&connection_id)
@@ -239,32 +274,43 @@ impl MasterService {
         now: u64,
     ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
         let now = self.clamp_now(now);
-        match message {
-            Message::Hello(hello) => self.on_hello(connection_id, hello, now).await,
-            Message::Report(report) => self.on_report(connection_id, report, now).await,
-            Message::Heartbeat(heartbeat) => self.on_heartbeat(connection_id, heartbeat, now).await,
-            Message::NodeLog(batch) => self.on_node_log(connection_id, batch, now).await,
-            Message::NodeIngest(batch) => self.on_node_ingest(connection_id, batch, now).await,
-            Message::ReplicaHello(hello) => self.on_replica_hello(connection_id, hello, now).await,
-            Message::ReplicaAck(ack) => self.on_replica_ack(connection_id, ack, now),
+        let mut produced = match message {
+            Message::Hello(hello) => self.on_hello(connection_id, hello, now).await?,
+            Message::Report(report) => self.on_report(connection_id, report, now).await?,
+            Message::Heartbeat(heartbeat) => {
+                self.on_heartbeat(connection_id, heartbeat, now).await?
+            }
+            Message::NodeLog(batch) => self.on_node_log(connection_id, batch, now).await?,
+            Message::NodeIngest(batch) => self.on_node_ingest(connection_id, batch, now).await?,
+            Message::ReplicaHello(hello) => {
+                self.on_replica_hello(connection_id, hello, now).await?
+            }
+            Message::ReplicaAck(ack) => self.on_replica_ack(connection_id, ack, now)?,
             Message::NodeMetrics(metrics) => {
                 self.on_node_metrics(connection_id, *metrics, now)?;
-                Ok(Vec::new())
+                Vec::new()
             }
             Message::NodeState(state) => {
                 self.on_node_state(connection_id, *state, now);
-                Ok(Vec::new())
+                Vec::new()
             }
-            Message::MetricsBatch(batch) => self.on_metrics_batch(connection_id, *batch, now).await,
-            Message::Error(_) => Ok(Vec::new()),
-            other => Ok(vec![(
+            Message::MetricsBatch(batch) => {
+                self.on_metrics_batch(connection_id, *batch, now).await?
+            }
+            Message::Error(_) => Vec::new(),
+            other => vec![(
                 connection_id,
                 Message::error(
                     ErrorCode::UnexpectedMessage,
                     format!("unexpected {}", other.kind()),
                 ),
-            )]),
-        }
+            )],
+        };
+        // Poll after dispatch so a new ReplicaHello cancels a stale pending
+        // snapshot job before its completed result can be delivered.
+        let mut out = self.poll_replica_jobs(now);
+        out.append(&mut produced);
+        Ok(out)
     }
 
     /// Advance due subscriptions. `FOR UPDATE SKIP LOCKED` in the store makes
@@ -278,7 +324,7 @@ impl MasterService {
                 Default::default()
             }
         };
-        let mut out = Vec::new();
+        let mut out = self.poll_replica_jobs(now);
         self.metrics_dirty_nodes.extend(processed.metrics_nodes);
         let dirty = std::mem::take(&mut self.metrics_dirty_nodes);
         for node_id in dirty {
@@ -337,21 +383,26 @@ impl MasterService {
         event: ServiceEvent,
         now: u64,
     ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
-        let _now = self.clamp_now(now);
-        match event {
+        let now = self.clamp_now(now);
+        let mut out = self.poll_replica_jobs(now);
+        let mut produced = match event {
             ServiceEvent::SubscriptionChanged {
                 subscription_id,
                 request_id,
             } => {
                 self.snapshots_for(subscription_id, request_id.as_deref())
-                    .await
+                    .await?
             }
-            ServiceEvent::AssignmentsChanged(node_id) => self.on_assignments_changed(node_id).await,
-            ServiceEvent::NodeSync(node_id) => self.on_node_sync(node_id).await,
+            ServiceEvent::AssignmentsChanged(node_id) => {
+                self.on_assignments_changed(node_id).await?
+            }
+            ServiceEvent::NodeSync(node_id) => self.on_node_sync(node_id).await?,
             ServiceEvent::NodeSessionInvalidated(node_id) => {
-                self.on_node_session_invalidated(node_id).await
+                self.on_node_session_invalidated(node_id).await?
             }
-        }
+        };
+        out.append(&mut produced);
+        Ok(out)
     }
 
     pub async fn redeem(

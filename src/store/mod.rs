@@ -46,6 +46,7 @@ mod panel;
 mod redemption;
 mod replica;
 mod reports;
+mod snapshot;
 mod subscription_devices;
 mod subscription_pages;
 mod subscriptions;
@@ -61,7 +62,8 @@ pub use batch::{
 pub use ingest::{NodeIngestInput, NodeIngestProcessed, node_ingest_max_rows};
 pub use metrics::MetricRollupRow;
 pub use panel::PanelAdminSummary;
-pub use replica::{ReplicaDeltaData, ReplicaUpdate};
+pub use replica::{ReplicaDeltaData, ReplicaRefresh, ReplicaUpdate};
+pub use snapshot::ReadSnapshot;
 pub use subscription_devices::{SubscriptionDeviceInput, SubscriptionDeviceRecord};
 pub use subscription_pages::{
     SubscriptionPageSettings, SubscriptionTemplateRecord, SubscriptionUserPage,
@@ -122,6 +124,11 @@ impl PgStore {
             ])
             .await?;
         Ok(listener)
+    }
+
+    /// Open a consistent, read-only snapshot for a multi-query request.
+    pub async fn read_snapshot(&self) -> Result<ReadSnapshot<'_>, StoreError> {
+        ReadSnapshot::new(&self.pool).await
     }
 
     /// Readiness probe: verifies that the pool can execute a trivial query.

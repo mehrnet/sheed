@@ -349,3 +349,69 @@ async fn tcp_listener_shuts_down_gracefully(pool: sqlx::PgPool) {
         .expect("server join");
     assert!(result.is_ok());
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn replacing_a_session_closes_the_old_connection_promptly(pool: sqlx::PgPool) {
+    let (handle, actor) = server::spawn(service(pool).await).await.unwrap();
+    let (mut first, first_server) = tokio::io::duplex(64 * 1024);
+    let (mut second, second_server) = tokio::io::duplex(64 * 1024);
+    let first_task = tokio::spawn(server::serve_connection(first_server, handle.clone()));
+    let second_task = tokio::spawn(server::serve_connection(second_server, handle));
+
+    write_message(&mut first, &hello(NodeId::from(1u128), 7), MAX_FRAME_BYTES)
+        .await
+        .unwrap();
+    let _ = read_until_snapshot(&mut first, |_| true).await;
+
+    write_message(&mut second, &hello(NodeId::from(1u128), 8), MAX_FRAME_BYTES)
+        .await
+        .unwrap();
+    let snapshot = read_until_snapshot(&mut second, |_| true).await;
+    assert_eq!(snapshot.epoch, 8);
+
+    // The replaced connection drains any already queued frames, receives its
+    // final replacement Error, and is then closed without waiting for the peer
+    // to disconnect or the idle timeout.
+    let replaced = timeout(Duration::from_secs(2), async {
+        loop {
+            let message = read_message(&mut first, MAX_FRAME_BYTES)
+                .await
+                .expect("frame error")
+                .expect("clean EOF before replacement error");
+            if matches!(&message, Message::Error(error) if error.detail.contains("replaced")) {
+                break message;
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for replacement error");
+    assert!(
+        matches!(&replaced, Message::Error(error) if error.detail.contains("replaced")),
+        "unexpected message: {replaced:?}"
+    );
+    let eof = timeout(
+        Duration::from_secs(2),
+        read_message(&mut first, MAX_FRAME_BYTES),
+    )
+    .await
+    .expect("old connection stayed open after replacement")
+    .expect("frame error");
+    assert!(eof.is_none(), "expected clean close, got {eof:?}");
+    let first_result = timeout(Duration::from_secs(2), first_task)
+        .await
+        .expect("old connection task did not finish")
+        .expect("task join");
+    assert!(first_result.is_ok(), "old connection task failed");
+
+    // The replacement session remains healthy.
+    write_message(&mut second, &report(8, 1, 10), MAX_FRAME_BYTES)
+        .await
+        .unwrap();
+    let updated = read_until_snapshot(&mut second, |snapshot| snapshot.epoch == 8).await;
+    assert_eq!(updated.epoch, 8);
+
+    drop(first);
+    drop(second);
+    second_task.abort();
+    actor.abort();
+}

@@ -102,6 +102,41 @@ pub fn check(instance: &NodeInstance) -> Result<CheckReport> {
         }
     }
 
+    match instance.replica_tls_paths() {
+        Ok(Some((cert, key, client_ca))) => {
+            check_readable(&mut report, "replica TLS certificate", &cert);
+            check_secret(&mut report, "replica TLS private key", &key, true);
+            if let Some(ca) = client_ca {
+                check_readable(&mut report, "replica client CA certificate", &ca);
+            }
+        }
+        Ok(None) => {
+            if instance.config.subscription_replica.enabled
+                && let Ok(listen) = instance
+                    .config
+                    .subscription_replica
+                    .listen
+                    .trim()
+                    .parse::<std::net::SocketAddr>()
+            {
+                if !listen.ip().is_loopback()
+                    && std::env::var("SHEED_ALLOW_PUBLIC_REPLICA").ok().as_deref() != Some("1")
+                {
+                    report.error(
+                        "subscription_replica.listen is non-loopback without native TLS; \
+                         configure tls_cert/tls_key, front it with a TLS proxy, or set \
+                         SHEED_ALLOW_PUBLIC_REPLICA=1 deliberately",
+                    );
+                } else if !listen.ip().is_loopback() {
+                    report.warn(
+                        "subscription replica serves plaintext HTTP off-host by explicit opt-in",
+                    );
+                }
+            }
+        }
+        Err(error) => report.error(format!("subscription_replica TLS configuration: {error:#}")),
+    }
+
     check_secret(&mut report, "node token", &instance.token_path(), true);
     check_secret(&mut report, "node private key", &instance.key_path(), true);
     check_readable(&mut report, "panel CA certificate", &instance.ca_path());

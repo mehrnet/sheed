@@ -121,3 +121,27 @@ name = "node-1"
     .unwrap();
     assert_eq!(config.data_plane.kind, DataPlaneKind::None);
 }
+
+#[test]
+fn replica_tls_configuration_requires_a_complete_certificate_pair() {
+    let mut replica = ReplicaSection::default();
+    assert!(replica.validate().is_ok());
+    assert!(!replica.has_tls());
+
+    replica.tls_cert = "certs/replica.crt".into();
+    assert!(replica.validate().is_err());
+    replica.tls_key = "certs/replica.key".into();
+    assert!(replica.validate().is_ok());
+    assert!(replica.has_tls());
+
+    replica.tls_client_ca = "certs/replica-client-ca.crt".into();
+    assert!(replica.validate().is_ok());
+    replica.tls_key.clear();
+    assert!(replica.validate().is_err());
+
+    let plain = ReplicaSection {
+        tls_client_ca: "certs/client-ca.crt".into(),
+        ..ReplicaSection::default()
+    };
+    assert!(plain.validate().is_err());
+}

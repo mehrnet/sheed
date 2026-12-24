@@ -187,33 +187,10 @@ impl PgStore {
             .transpose()
     }
     pub async fn list_nodes(&self) -> Result<Vec<NodeSummary>, StoreError> {
-        let rows = sqlx::query(
-            "SELECT id, revoked, created_at, last_seen_at, cert_fingerprint, address,
-                    display_name, country, country_name
-             FROM nodes ORDER BY id",
-        )
-        .fetch_all(&self.pool)
-        .await?;
-        rows.iter()
-            .map(|row| {
-                let id: String = row.try_get("id")?;
-                let revoked: bool = row.try_get("revoked")?;
-                let created_at: i64 = row.try_get("created_at")?;
-                let last_seen_at: Option<i64> = row.try_get("last_seen_at")?;
-                let fingerprint: Vec<u8> = row.try_get("cert_fingerprint")?;
-                Ok(NodeSummary {
-                    id: parse_id(&id)?,
-                    revoked,
-                    created_at: u64_from_i64(created_at)?,
-                    last_seen_at: last_seen_at.map(u64_from_i64).transpose()?,
-                    cert_fingerprint: hex::encode(fingerprint),
-                    address: row.try_get("address")?,
-                    display_name: row.try_get("display_name")?,
-                    country: row.try_get("country")?,
-                    country_name: row.try_get("country_name")?,
-                })
-            })
-            .collect()
+        let mut snapshot = self.read_snapshot().await?;
+        let nodes = snapshot.list_nodes().await?;
+        snapshot.finish().await?;
+        Ok(nodes)
     }
     pub async fn count_nodes(&self) -> Result<u64, StoreError> {
         let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM nodes")
@@ -278,4 +255,36 @@ impl PgStore {
         }
         Ok(out)
     }
+}
+
+pub(super) async fn list_nodes_tx(
+    tx: &mut Transaction<'_, Postgres>,
+) -> Result<Vec<NodeSummary>, StoreError> {
+    let rows = sqlx::query(
+        "SELECT id, revoked, created_at, last_seen_at, cert_fingerprint, address,
+                    display_name, country, country_name
+             FROM nodes ORDER BY id",
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    rows.iter()
+        .map(|row| {
+            let id: String = row.try_get("id")?;
+            let revoked: bool = row.try_get("revoked")?;
+            let created_at: i64 = row.try_get("created_at")?;
+            let last_seen_at: Option<i64> = row.try_get("last_seen_at")?;
+            let fingerprint: Vec<u8> = row.try_get("cert_fingerprint")?;
+            Ok(NodeSummary {
+                id: parse_id(&id)?,
+                revoked,
+                created_at: u64_from_i64(created_at)?,
+                last_seen_at: last_seen_at.map(u64_from_i64).transpose()?,
+                cert_fingerprint: hex::encode(fingerprint),
+                address: row.try_get("address")?,
+                display_name: row.try_get("display_name")?,
+                country: row.try_get("country")?,
+                country_name: row.try_get("country_name")?,
+            })
+        })
+        .collect()
 }

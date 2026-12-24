@@ -16,7 +16,7 @@ use crate::control::{
     InboundSet, Meter, NodeConfig, NodeError, NodeMetrics, NodePolicy, NodeSession, ThrottleSink,
     run_node_connection_with_state, run_node_forever_with_state, unix_time_ms,
 };
-use crate::transport::{TlsAcceptor, client_config, connect_tls, server_config_no_client};
+use crate::transport::{TlsAcceptor, client_config, connect_tls};
 use anyhow::{Context, Result};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -63,6 +63,7 @@ fn executor_usage(
 }
 
 pub async fn run(instance: NodeInstance) -> Result<()> {
+    instance.config.subscription_replica.validate()?;
     let node = instance.config.node.clone();
     let node_id = node
         .id
@@ -111,6 +112,27 @@ pub async fn run(instance: NodeInstance) -> Result<()> {
             &instance.replica_db_path(),
             instance.state_dir(),
         )?)
+    } else {
+        None
+    };
+    let replica_tls = if replica.is_some() {
+        match instance.replica_tls_paths()? {
+            Some((cert_path, key_path, client_ca_path)) => {
+                let cert = read(&cert_path, "replica TLS certificate")?;
+                let key = read(&key_path, "replica TLS private key")?;
+                let config = match client_ca_path {
+                    Some(ca_path) => {
+                        let ca = read(&ca_path, "replica client CA certificate")?;
+                        crate::transport::server_config(&cert, &key, &ca)
+                            .context("building replica mTLS server config")?
+                    }
+                    None => crate::transport::server_config_no_client(&cert, &key)
+                        .context("building replica TLS server config")?,
+                };
+                Some(config)
+            }
+            None => None,
+        }
     } else {
         None
     };
@@ -181,7 +203,7 @@ pub async fn run(instance: NodeInstance) -> Result<()> {
             json!({ "listen": listen }),
         );
         tokio::spawn(async move {
-            if let Err(error) = crate::node::replica::serve(replica, listen).await {
+            if let Err(error) = crate::node::replica::serve(replica, listen, replica_tls).await {
                 eprintln!("replica listener stopped: {error:#}");
             }
         });
@@ -285,7 +307,12 @@ async fn run_reverse_listener<M: Meter + Send + 'static>(
 ) -> Result<()> {
     let cert = read(&instance.cert_path(), "node certificate")?;
     let key = read(&instance.key_path(), "node private key")?;
-    let server = server_config_no_client(&cert, &key).context("building node TLS server config")?;
+    let ca = read(&instance.ca_path(), "panel CA certificate")?;
+    // The panel's reverse client certificate must be signed by the same CA the
+    // node trusts for the panel control certificate, in addition to the
+    // per-node reverse bearer token.
+    let server = crate::transport::server_config(&cert, &key, &ca)
+        .context("building node reverse mTLS server config")?;
     let acceptor = TlsAcceptor::from(server);
     let listener = TcpListener::bind(&instance.config.panel.listen)
         .await

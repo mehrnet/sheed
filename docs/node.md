@@ -87,9 +87,17 @@ certs = "certs"
 # projection of subscription display metadata, page settings, and templates; it
 # never receives the panel ledger, usage buckets, or raw subscription tokens.
 enabled = false
-# Plain HTTP. Put a TLS proxy in front when exposing it beyond loopback.
-# Do not reuse a port owned by an inbound (for example the Shadowsocks WS port).
+# Plain HTTP is loopback-only unless `SHEED_ALLOW_PUBLIC_REPLICA=1` is set
+# deliberately. Prefer native TLS below (or a loopback TLS reverse proxy) when
+# exposing the listener beyond loopback. Do not reuse a port owned by an
+# inbound (for example the Shadowsocks WS port).
 listen = "127.0.0.1:8090"
+# Native TLS for the replica listener. Set cert and key together to serve HTTPS
+# directly; `tls_client_ca` additionally requires client certificates signed by
+# that CA (mTLS). Leave all three empty for loopback HTTP or an external proxy.
+tls_cert = ""
+tls_key = ""
+tls_client_ca = ""
 
 [data_plane]
 # none      = control-only node

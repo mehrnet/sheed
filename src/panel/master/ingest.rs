@@ -114,6 +114,7 @@ impl MasterService {
         self.sessions.remove(&connection_id);
         self.acks
             .retain(|(connection, _), _| *connection != connection_id);
+        self.close_requests.insert(connection_id);
         self.audit(
             "security",
             "warn",

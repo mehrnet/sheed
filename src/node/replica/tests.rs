@@ -441,3 +441,190 @@ async fn http_listener_uses_shared_context_and_rejects_malformed_input() {
     assert!(unknown_query.starts_with("HTTP/1.1 200"), "{unknown_query}");
     task.abort();
 }
+
+#[tokio::test]
+async fn http_listener_accepts_fragmented_requests_and_rejects_oversized_headers() {
+    let (_dir, handle) = handle("fragmented");
+    install(&handle, &projection(5), u64::MAX);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(serve_on(listener, handle));
+
+    // Headers split across TCP writes must be parsed after the full request
+    // arrives instead of being rejected on the first read.
+    let request = b"GET /sub/token-one HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n";
+    let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+    for range in [0..8, 8..21, 21..34, 34..request.len()] {
+        stream.write_all(&request[range]).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).await.unwrap();
+    let response = String::from_utf8_lossy(&response);
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    assert!(response.contains("Subscription 1"), "{response}");
+
+    // A partial request followed by EOF is malformed, not a hang.
+    let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+    stream
+        .write_all(b"GET /sub/token-one HTTP/1.1\r\nHost: test\r\n")
+        .await
+        .unwrap();
+    stream.shutdown().await.unwrap();
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).await.unwrap();
+    assert!(
+        String::from_utf8_lossy(&response).starts_with("HTTP/1.1 400"),
+        "{}",
+        String::from_utf8_lossy(&response)
+    );
+
+    // Request/header data beyond the 16 KiB buffer is rejected with 431.
+    let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+    let oversized = format!(
+        "GET /{} HTTP/1.1\r\nHost: test\r\n\r\n",
+        "a".repeat(MAX_REQUEST_BYTES)
+    );
+    let _ = stream.write_all(oversized.as_bytes()).await;
+    let mut response = Vec::new();
+    let _ = stream.read_to_end(&mut response).await;
+    assert!(
+        String::from_utf8_lossy(&response).starts_with("HTTP/1.1 431"),
+        "{}",
+        String::from_utf8_lossy(&response)
+    );
+
+    // Too many individual headers are also a 431 rather than a parser panic.
+    let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+    let mut many = String::from("GET /healthz HTTP/1.1\r\nHost: test\r\n");
+    for index in 0..40 {
+        many.push_str(&format!("X-Test-{index}: value\r\n"));
+    }
+    many.push_str("\r\n");
+    stream.write_all(many.as_bytes()).await.unwrap();
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).await.unwrap();
+    assert!(
+        String::from_utf8_lossy(&response).starts_with("HTTP/1.1 431"),
+        "{}",
+        String::from_utf8_lossy(&response)
+    );
+    task.abort();
+}
+
+#[test]
+fn slow_render_runs_without_holding_the_replica_store_lock() {
+    let (_dir, mut handle) = handle("unlocked");
+    install(&handle, &projection(5), 1_000);
+    let (entered, entered_rx) = std::sync::mpsc::channel();
+    let (release, release_rx) = std::sync::mpsc::channel();
+    handle.render_hook = Some(Arc::new(RenderTestHook {
+        entered,
+        release: std::sync::Mutex::new(release_rx),
+    }));
+
+    let resolving = handle.clone();
+    let render_thread = std::thread::spawn(move || resolving.resolve("token-one", 500));
+    entered_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("render started");
+
+    // Rendering is paused on the worker; store mutations must still acquire
+    // the mutex and finish immediately.
+    let started = std::time::Instant::now();
+    assert!(handle.lease(&ReplicaLease {
+        generation: 5,
+        lease_until: 2_000,
+        upstream_url: "https://panel.example".into(),
+        min_generation: 5,
+    }));
+    assert!(handle.delta(&ReplicaDelta {
+        from_generation: 5,
+        generation: 6,
+        templates: Vec::new(),
+        pages: Vec::new(),
+        subscriptions: vec![subscription(1, "token-two", 7)],
+        deletes: Vec::new(),
+        lease_until: 2_000,
+        upstream_url: "https://panel.example".into(),
+        min_generation: 6,
+    }));
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "store update blocked behind render"
+    );
+
+    release.send(()).unwrap();
+    drop(release);
+    match render_thread.join().unwrap().unwrap() {
+        ReplicaResponse::Html(html) => assert!(html.contains("Subscription 1")),
+        other => panic!("unexpected response: {other:?}"),
+    }
+    assert!(matches!(
+        handle.resolve("token-two", 500).unwrap(),
+        ReplicaResponse::Html(_)
+    ));
+}
+
+#[tokio::test]
+async fn tls_listener_serves_pages_and_supports_client_certificate_auth() {
+    let ca = crate::transport::certs::GeneratedCa::generate().unwrap();
+    let server = ca.issue_server(&["localhost"]).unwrap();
+    let client = ca.issue_client(7).unwrap();
+    let server_tls =
+        crate::transport::server_config_no_client(&server.cert_pem, &server.key_pem).unwrap();
+    let client_tls =
+        crate::transport::client_config(&client.cert_pem, &client.key_pem, &ca.cert_pem).unwrap();
+
+    let (_dir, handle) = handle("tls");
+    install(&handle, &projection(5), u64::MAX);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(serve_on_with_tls(
+        listener,
+        handle.clone(),
+        Some(server_tls),
+    ));
+    let mut stream = crate::transport::connect_tls(address, "localhost", client_tls)
+        .await
+        .unwrap();
+    stream
+        .write_all(b"GET /sub/token-one HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).await.unwrap();
+    let response = String::from_utf8_lossy(&response);
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    assert!(response.contains("Subscription 1"), "{response}");
+    assert!(
+        response.contains(&format!("Content-Security-Policy: {}", PAGE_CSP)),
+        "{response}"
+    );
+    task.abort();
+
+    // Optional client-certificate verification uses the configured CA.
+    let mtls_server =
+        crate::transport::server_config(&server.cert_pem, &server.key_pem, &ca.cert_pem).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(serve_on_with_tls(listener, handle, Some(mtls_server)));
+    let client = ca.issue_client(9).unwrap();
+    let client_tls =
+        crate::transport::client_config(&client.cert_pem, &client.key_pem, &ca.cert_pem).unwrap();
+    let mut stream = crate::transport::connect_tls(address, "localhost", client_tls)
+        .await
+        .unwrap();
+    stream
+        .write_all(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).await.unwrap();
+    assert!(
+        String::from_utf8_lossy(&response).starts_with("HTTP/1.1 200"),
+        "{}",
+        String::from_utf8_lossy(&response)
+    );
+    task.abort();
+}

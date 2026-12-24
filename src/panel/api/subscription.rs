@@ -247,32 +247,52 @@ pub(super) async fn subscription_token(
             "invalid subscription query parameter",
         ));
     }
-    let subscription_id = state
-        .store
+    let mut snapshot =
+        state.store.read_snapshot().await.map_err(|error| {
+            ApiFailure::internal(format!("reading subscription snapshot: {error}"))
+        })?;
+    let Some(subscription_id) = snapshot
         .subscription_id_for_token(&token)
         .await
         .map_err(|error| ApiFailure::internal(format!("reading subscription: {error}")))?
-        .ok_or_else(|| ApiFailure::not_found("unknown subscription"))?;
-    let persisted = state
-        .store
+    else {
+        return Err(ApiFailure::not_found("unknown subscription"));
+    };
+    let Some(persisted) = snapshot
         .load_subscription(subscription_id)
         .await
         .map_err(|error| ApiFailure::internal(format!("reading subscription: {error}")))?
-        .ok_or_else(|| ApiFailure::not_found("unknown subscription"))?;
-    let subscription_name = state
-        .store
+    else {
+        return Err(ApiFailure::not_found("unknown subscription"));
+    };
+    let subscription_name = snapshot
         .subscription_name(subscription_id)
         .await
         .map_err(|error| ApiFailure::internal(format!("reading subscription name: {error}")))?;
-    let user_id = state
-        .store
+    let user_id = snapshot
         .user_id_for_subscription(subscription_id)
         .await
         .map_err(|error| ApiFailure::internal(format!("reading user: {error}")))?
         .unwrap_or(subscription_id);
-    let resolved = crate::panel::subscription_page::resolve(&state.store, user_id)
+    let resolved = crate::panel::subscription_page::resolve_from(&mut snapshot, user_id)
         .await
         .map_err(|error| ApiFailure::internal(format!("reading subscription page: {error}")))?;
+    let mut entitlements = snapshot
+        .subscription_entitlements()
+        .await
+        .map_err(|error| ApiFailure::internal(format!("reading access: {error}")))?;
+    let current_access = entitlements
+        .remove(&subscription_id)
+        .ok_or_else(|| ApiFailure::internal("subscription entitlement missing"))?;
+    let overage = snapshot
+        .quota_overage(subscription_id)
+        .await
+        .map_err(|error| ApiFailure::internal(format!("reading quota overage: {error}")))?;
+    let catalog = crate::panel::subscription_links::load_catalog_from(&mut snapshot).await?;
+    snapshot
+        .finish()
+        .await
+        .map_err(|error| ApiFailure::internal(format!("finishing snapshot: {error}")))?;
     let now = now_secs();
     enforce_subscription_devices(
         &state,
@@ -283,15 +303,9 @@ pub(super) async fn subscription_token(
         now,
     )
     .await?;
-    let current_access = state
-        .store
-        .subscription_entitlement(subscription_id)
-        .await
-        .map_err(|error| ApiFailure::internal(format!("reading access: {error}")))?;
     let has_quotas = !persisted.subscription.quotas().is_empty();
     let serviceable = persisted.subscription.select(now).is_some()
         || (!has_quotas && current_access.access_group_id.is_some());
-    let catalog = crate::panel::subscription_links::load_catalog(&state).await?;
     let (all_inbounds, all_outbounds) = load_subscription_catalog(&catalog, &current_access);
     let selected_access = current_access.clone();
     let effective_format = resolve_subscription_format(
@@ -309,15 +323,13 @@ pub(super) async fn subscription_token(
         None | Some("json" | "html") => {
             crate::panel::subscription_headers::SubscriptionHeaders::default()
         }
-        _ => crate::panel::subscription_headers::build(
-            &state,
-            subscription_id,
+        _ => crate::panel::subscription_headers::build_from_snapshot(
+            Some(&persisted),
+            &overage,
             &resolved.settings,
             now,
             &subscription_url,
-        )
-        .await
-        .map_err(ApiFailure::internal)?,
+        ),
     };
     let file_label = subscription_name
         .as_deref()
@@ -340,11 +352,6 @@ pub(super) async fn subscription_token(
 
     let inbounds = filter_access_inbounds(&all_inbounds, &current_access);
     let outbounds = filter_access_outbounds(&all_outbounds, &current_access);
-    let overage = state
-        .store
-        .quota_overage(subscription_id)
-        .await
-        .map_err(|error| ApiFailure::internal(format!("reading quota overage: {error}")))?;
     let active_quota_id = persisted.subscription.active().map(|quota| quota.id());
     let quotas = persisted.subscription.quotas();
     let mut quota_views = Vec::with_capacity(quotas.len());

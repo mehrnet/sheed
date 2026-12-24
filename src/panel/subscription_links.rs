@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use crate::id::Id;
-use crate::panel::api::{ApiFailure, ApiState};
+use crate::panel::api::ApiFailure;
 use crate::store::{
     InboundRecord, ListenerGroupRecord, NodeSummary, OutboundRecord, SubscriptionAccess,
 };
@@ -27,25 +27,23 @@ impl SubscriptionCatalog {
     }
 }
 
-/// Load the inbound, node, outbound, and listener-group catalog once.
-pub(crate) async fn load_catalog(state: &ApiState) -> Result<SubscriptionCatalog, ApiFailure> {
-    let inbounds = state
-        .store
+/// Load the catalog from an already pinned read snapshot.
+pub(crate) async fn load_catalog_from(
+    snapshot: &mut crate::store::ReadSnapshot<'_>,
+) -> Result<SubscriptionCatalog, ApiFailure> {
+    let inbounds = snapshot
         .list_inbounds()
         .await
         .map_err(|error| ApiFailure::internal(format!("reading inbounds: {error}")))?;
-    let nodes = state
-        .store
+    let nodes = snapshot
         .list_nodes()
         .await
         .map_err(|error| ApiFailure::internal(format!("reading nodes: {error}")))?;
-    let outbounds = state
-        .store
+    let outbounds = snapshot
         .list_outbounds()
         .await
         .map_err(|error| ApiFailure::internal(format!("reading outbounds: {error}")))?;
-    let groups = state
-        .store
+    let groups = snapshot
         .list_listener_groups()
         .await
         .map_err(|error| ApiFailure::internal(format!("reading listener groups: {error}")))?;

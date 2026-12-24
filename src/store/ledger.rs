@@ -221,3 +221,26 @@ impl PgStore {
         Ok(())
     }
 }
+
+pub(super) async fn load_subscriptions_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    subscription_ids: &[u64],
+) -> Result<Vec<PersistedSubscription>, StoreError> {
+    if subscription_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids = subscription_ids
+        .iter()
+        .map(|id| id_i64(*id))
+        .collect::<Result<Vec<_>, _>>()?;
+    let rows = sqlx::query(
+        "SELECT id, control_version, state, next_event_at FROM subscriptions
+         WHERE id = ANY($1) ORDER BY id",
+    )
+    .bind(&ids)
+    .fetch_all(&mut **tx)
+    .await?;
+    rows.iter()
+        .map(decode_subscription)
+        .collect::<Result<Vec<_>, _>>()
+}

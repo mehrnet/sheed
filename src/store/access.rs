@@ -222,28 +222,6 @@ impl PgStore {
         self.subscription_access(subscription_id).await
     }
 
-    pub async fn assigned_marks_for_node(
-        &self,
-        node_id: Id,
-    ) -> Result<Vec<AssignedMark>, StoreError> {
-        let rows = sqlx::query(
-            "SELECT a.subscription_id, s.fwmark
-             FROM assignments a JOIN subscriptions s ON s.id = a.subscription_id
-             WHERE a.node_id = $1 ORDER BY a.subscription_id",
-        )
-        .bind(node_id.to_string())
-        .fetch_all(&self.pool)
-        .await?;
-        rows.iter()
-            .map(|row| {
-                Ok(AssignedMark {
-                    subscription_id: u64_from_i64(row.try_get("subscription_id")?)?,
-                    fwmark: u64_from_i64(row.try_get("fwmark")?)?,
-                })
-            })
-            .collect()
-    }
-
     pub async fn routes_for_node(&self, node_id: Id) -> Result<Vec<NodeRoute>, StoreError> {
         let rows = sqlx::query(
             "SELECT a.subscription_id, r.fwmark, r.inbound_id, r.outbound_id, o.enabled
@@ -313,175 +291,9 @@ impl PgStore {
     pub async fn subscription_entitlements(
         &self,
     ) -> Result<BTreeMap<u64, SubscriptionEntitlement>, StoreError> {
-        let subscription_rows = sqlx::query(
-            "SELECT s.id AS subscription_id, s.fwmark, s.access_group_id,
-                    ag.name AS access_group_name,
-                    COALESCE(ag.description, '') AS access_group_description,
-                    COALESCE(ag.enabled, FALSE) AS access_enabled
-             FROM subscriptions s
-             LEFT JOIN access_groups ag ON ag.access_group_id = s.access_group_id
-             ORDER BY s.id",
-        )
-        .fetch_all(&self.pool)
-        .await?;
-        let mut entitlements: BTreeMap<u64, SubscriptionEntitlement> = BTreeMap::new();
-        for row in subscription_rows {
-            let subscription_id = u64_from_i64(row.try_get("subscription_id")?)?;
-            entitlements.insert(
-                subscription_id,
-                SubscriptionEntitlement {
-                    subscription_id,
-                    fwmark: u64_from_i64(row.try_get("fwmark")?)?,
-                    access_group_id: row.try_get("access_group_id")?,
-                    access_group_name: row.try_get("access_group_name")?,
-                    access_group_description: row.try_get("access_group_description")?,
-                    access_enabled: row.try_get("access_enabled")?,
-                    inbound_ids: Vec::new(),
-                    outbound_ids: Vec::new(),
-                    routes: Vec::new(),
-                    enabled_inbound_ids: Vec::new(),
-                    users_by_inbound: BTreeMap::new(),
-                    open_routes: BTreeMap::new(),
-                    assigned_node_ids: BTreeSet::new(),
-                },
-            );
-        }
-
-        let inbound_rows = sqlx::query(
-            "SELECT s.id AS subscription_id, agi.inbound_id,
-                    COALESCE(i.enabled, FALSE) AS inbound_enabled
-             FROM subscriptions s
-             JOIN access_groups ag
-               ON ag.access_group_id = s.access_group_id AND ag.enabled
-             JOIN access_group_inbounds agi
-               ON agi.access_group_id = s.access_group_id
-             LEFT JOIN inbounds i ON i.id = agi.inbound_id
-             ORDER BY s.id, agi.inbound_id",
-        )
-        .fetch_all(&self.pool)
-        .await?;
-        for row in inbound_rows {
-            let subscription_id = u64_from_i64(row.try_get("subscription_id")?)?;
-            let inbound_id: String = row.try_get("inbound_id")?;
-            let inbound_enabled: bool = row.try_get("inbound_enabled")?;
-            if let Some(entitlement) = entitlements.get_mut(&subscription_id) {
-                entitlement.inbound_ids.push(inbound_id.clone());
-                if inbound_enabled {
-                    entitlement.enabled_inbound_ids.push(inbound_id);
-                }
-            }
-        }
-
-        let outbound_rows = sqlx::query(
-            "SELECT s.id AS subscription_id, ago.outbound_id
-             FROM subscriptions s
-             JOIN access_groups ag
-               ON ag.access_group_id = s.access_group_id AND ag.enabled
-             JOIN access_group_outbounds ago
-               ON ago.access_group_id = s.access_group_id
-             JOIN outbounds o ON o.id = ago.outbound_id AND o.enabled
-             ORDER BY s.id, ago.outbound_id",
-        )
-        .fetch_all(&self.pool)
-        .await?;
-        for row in outbound_rows {
-            let subscription_id = u64_from_i64(row.try_get("subscription_id")?)?;
-            let outbound_id: String = row.try_get("outbound_id")?;
-            if let Some(entitlement) = entitlements.get_mut(&subscription_id) {
-                entitlement.outbound_ids.push(outbound_id);
-            }
-        }
-
-        let route_rows = sqlx::query(
-            "SELECT r.subscription_id, r.inbound_id, r.outbound_id, r.fwmark
-             FROM subscription_routes r
-             JOIN subscriptions s ON s.id = r.subscription_id
-             LEFT JOIN access_groups ag ON ag.access_group_id = s.access_group_id
-             WHERE s.access_group_id IS NULL OR COALESCE(ag.enabled, FALSE)
-             ORDER BY r.subscription_id, r.inbound_id",
-        )
-        .fetch_all(&self.pool)
-        .await?;
-        for row in route_rows {
-            let subscription_id = u64_from_i64(row.try_get("subscription_id")?)?;
-            let inbound_id: String = row.try_get("inbound_id")?;
-            let Some(entitlement) = entitlements.get_mut(&subscription_id) else {
-                continue;
-            };
-            entitlement.routes.push(SubscriptionRoute {
-                inbound_id: if inbound_id.is_empty() {
-                    None
-                } else {
-                    Some(inbound_id)
-                },
-                outbound_id: row.try_get("outbound_id")?,
-                fwmark: u64_from_i64(row.try_get("fwmark")?)?,
-            });
-        }
-
-        let user_rows = sqlx::query(
-            "SELECT s.id AS subscription_id, iu.inbound_id,
-                    iu.subscription_id AS user_subscription_id,
-                    iu.enabled AS user_enabled,
-                    COALESCE(i.enabled, FALSE) AS inbound_enabled
-             FROM subscriptions s
-             JOIN access_groups ag
-               ON ag.access_group_id = s.access_group_id AND ag.enabled
-             JOIN access_group_inbounds agi
-               ON agi.access_group_id = s.access_group_id
-             JOIN inbound_users iu
-               ON iu.inbound_id = agi.inbound_id
-              AND iu.subscription_id = s.id
-             LEFT JOIN inbounds i ON i.id = iu.inbound_id
-             ORDER BY s.id, iu.inbound_id, iu.subscription_id",
-        )
-        .fetch_all(&self.pool)
-        .await?;
-        for row in user_rows {
-            let subscription_id = u64_from_i64(row.try_get("subscription_id")?)?;
-            let Some(entitlement) = entitlements.get_mut(&subscription_id) else {
-                continue;
-            };
-            entitlement
-                .users_by_inbound
-                .entry(row.try_get("inbound_id")?)
-                .or_default()
-                .push(EntitlementUser {
-                    subscription_id: u64_from_i64(row.try_get("user_subscription_id")?)?,
-                    enabled: row.try_get("user_enabled")?,
-                    inbound_enabled: row.try_get("inbound_enabled")?,
-                });
-        }
-
-        let assignment_rows = sqlx::query(
-            "SELECT a.subscription_id, a.node_id
-             FROM assignments a
-             JOIN subscriptions s ON s.id = a.subscription_id
-             ORDER BY a.subscription_id, a.node_id",
-        )
-        .fetch_all(&self.pool)
-        .await?;
-        for row in assignment_rows {
-            let subscription_id = u64_from_i64(row.try_get("subscription_id")?)?;
-            if let Some(entitlement) = entitlements.get_mut(&subscription_id) {
-                entitlement
-                    .assigned_node_ids
-                    .insert(row.try_get("node_id")?);
-            }
-        }
-
-        for entitlement in entitlements.values_mut() {
-            let mut open_routes = BTreeMap::new();
-            for inbound_id in &entitlement.enabled_inbound_ids {
-                let Some(outbound_id) = entitlement.route_outbound(inbound_id) else {
-                    continue;
-                };
-                if entitlement.allows_outbound(outbound_id) {
-                    open_routes.insert(inbound_id.clone(), outbound_id.to_owned());
-                }
-            }
-            entitlement.open_routes = open_routes;
-        }
+        let mut snapshot = self.read_snapshot().await?;
+        let entitlements = snapshot.subscription_entitlements().await?;
+        snapshot.finish().await?;
         Ok(entitlements)
     }
 
@@ -489,10 +301,23 @@ impl PgStore {
         &self,
         subscription_id: u64,
     ) -> Result<SubscriptionEntitlement, StoreError> {
-        let mut entitlements = self.subscription_entitlements().await?;
-        entitlements
+        let mut snapshot = self.read_snapshot().await?;
+        let mut entitlements = snapshot.subscription_entitlements().await?;
+        let entitlement = entitlements
             .remove(&subscription_id)
-            .ok_or(StoreError::Conflict("subscription not found"))
+            .ok_or(StoreError::Conflict("subscription not found"));
+        snapshot.finish().await?;
+        entitlement
+    }
+
+    pub async fn assigned_marks_for_node(
+        &self,
+        node_id: Id,
+    ) -> Result<Vec<AssignedMark>, StoreError> {
+        let mut snapshot = self.read_snapshot().await?;
+        let marks = snapshot.assigned_marks_for_node(node_id).await?;
+        snapshot.finish().await?;
+        Ok(marks)
     }
 
     pub async fn subscription_access(
@@ -501,4 +326,201 @@ impl PgStore {
     ) -> Result<SubscriptionAccess, StoreError> {
         self.subscription_entitlement(subscription_id).await
     }
+}
+
+pub(super) async fn subscription_entitlements_tx(
+    tx: &mut Transaction<'_, Postgres>,
+) -> Result<BTreeMap<u64, SubscriptionEntitlement>, StoreError> {
+    let subscription_rows = sqlx::query(
+        "SELECT s.id AS subscription_id, s.fwmark, s.access_group_id,
+                ag.name AS access_group_name,
+                COALESCE(ag.description, '') AS access_group_description,
+                COALESCE(ag.enabled, FALSE) AS access_enabled
+         FROM subscriptions s
+         LEFT JOIN access_groups ag ON ag.access_group_id = s.access_group_id
+         ORDER BY s.id",
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    let mut entitlements: BTreeMap<u64, SubscriptionEntitlement> = BTreeMap::new();
+    for row in subscription_rows {
+        let subscription_id = u64_from_i64(row.try_get("subscription_id")?)?;
+        entitlements.insert(
+            subscription_id,
+            SubscriptionEntitlement {
+                subscription_id,
+                fwmark: u64_from_i64(row.try_get("fwmark")?)?,
+                access_group_id: row.try_get("access_group_id")?,
+                access_group_name: row.try_get("access_group_name")?,
+                access_group_description: row.try_get("access_group_description")?,
+                access_enabled: row.try_get("access_enabled")?,
+                inbound_ids: Vec::new(),
+                outbound_ids: Vec::new(),
+                routes: Vec::new(),
+                enabled_inbound_ids: Vec::new(),
+                users_by_inbound: BTreeMap::new(),
+                open_routes: BTreeMap::new(),
+                assigned_node_ids: BTreeSet::new(),
+            },
+        );
+    }
+
+    let inbound_rows = sqlx::query(
+        "SELECT s.id AS subscription_id, agi.inbound_id,
+                COALESCE(i.enabled, FALSE) AS inbound_enabled
+         FROM subscriptions s
+         JOIN access_groups ag
+           ON ag.access_group_id = s.access_group_id AND ag.enabled
+         JOIN access_group_inbounds agi
+           ON agi.access_group_id = s.access_group_id
+         LEFT JOIN inbounds i ON i.id = agi.inbound_id
+         ORDER BY s.id, agi.inbound_id",
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    for row in inbound_rows {
+        let subscription_id = u64_from_i64(row.try_get("subscription_id")?)?;
+        let inbound_id: String = row.try_get("inbound_id")?;
+        let inbound_enabled: bool = row.try_get("inbound_enabled")?;
+        if let Some(entitlement) = entitlements.get_mut(&subscription_id) {
+            entitlement.inbound_ids.push(inbound_id.clone());
+            if inbound_enabled {
+                entitlement.enabled_inbound_ids.push(inbound_id);
+            }
+        }
+    }
+
+    let outbound_rows = sqlx::query(
+        "SELECT s.id AS subscription_id, ago.outbound_id
+         FROM subscriptions s
+         JOIN access_groups ag
+           ON ag.access_group_id = s.access_group_id AND ag.enabled
+         JOIN access_group_outbounds ago
+           ON ago.access_group_id = s.access_group_id
+         JOIN outbounds o ON o.id = ago.outbound_id AND o.enabled
+         ORDER BY s.id, ago.outbound_id",
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    for row in outbound_rows {
+        let subscription_id = u64_from_i64(row.try_get("subscription_id")?)?;
+        let outbound_id: String = row.try_get("outbound_id")?;
+        if let Some(entitlement) = entitlements.get_mut(&subscription_id) {
+            entitlement.outbound_ids.push(outbound_id);
+        }
+    }
+
+    let route_rows = sqlx::query(
+        "SELECT r.subscription_id, r.inbound_id, r.outbound_id, r.fwmark
+         FROM subscription_routes r
+         JOIN subscriptions s ON s.id = r.subscription_id
+         LEFT JOIN access_groups ag ON ag.access_group_id = s.access_group_id
+         WHERE s.access_group_id IS NULL OR COALESCE(ag.enabled, FALSE)
+         ORDER BY r.subscription_id, r.inbound_id",
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    for row in route_rows {
+        let subscription_id = u64_from_i64(row.try_get("subscription_id")?)?;
+        let inbound_id: String = row.try_get("inbound_id")?;
+        let Some(entitlement) = entitlements.get_mut(&subscription_id) else {
+            continue;
+        };
+        entitlement.routes.push(SubscriptionRoute {
+            inbound_id: if inbound_id.is_empty() {
+                None
+            } else {
+                Some(inbound_id)
+            },
+            outbound_id: row.try_get("outbound_id")?,
+            fwmark: u64_from_i64(row.try_get("fwmark")?)?,
+        });
+    }
+
+    let user_rows = sqlx::query(
+        "SELECT s.id AS subscription_id, iu.inbound_id,
+                iu.subscription_id AS user_subscription_id,
+                iu.enabled AS user_enabled,
+                COALESCE(i.enabled, FALSE) AS inbound_enabled
+         FROM subscriptions s
+         JOIN access_groups ag
+           ON ag.access_group_id = s.access_group_id AND ag.enabled
+         JOIN access_group_inbounds agi
+           ON agi.access_group_id = s.access_group_id
+         JOIN inbound_users iu
+           ON iu.inbound_id = agi.inbound_id
+          AND iu.subscription_id = s.id
+         LEFT JOIN inbounds i ON i.id = iu.inbound_id
+         ORDER BY s.id, iu.inbound_id, iu.subscription_id",
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    for row in user_rows {
+        let subscription_id = u64_from_i64(row.try_get("subscription_id")?)?;
+        let Some(entitlement) = entitlements.get_mut(&subscription_id) else {
+            continue;
+        };
+        entitlement
+            .users_by_inbound
+            .entry(row.try_get("inbound_id")?)
+            .or_default()
+            .push(EntitlementUser {
+                subscription_id: u64_from_i64(row.try_get("user_subscription_id")?)?,
+                enabled: row.try_get("user_enabled")?,
+                inbound_enabled: row.try_get("inbound_enabled")?,
+            });
+    }
+
+    let assignment_rows = sqlx::query(
+        "SELECT a.subscription_id, a.node_id
+         FROM assignments a
+         JOIN subscriptions s ON s.id = a.subscription_id
+         ORDER BY a.subscription_id, a.node_id",
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    for row in assignment_rows {
+        let subscription_id = u64_from_i64(row.try_get("subscription_id")?)?;
+        if let Some(entitlement) = entitlements.get_mut(&subscription_id) {
+            entitlement
+                .assigned_node_ids
+                .insert(row.try_get("node_id")?);
+        }
+    }
+
+    for entitlement in entitlements.values_mut() {
+        let mut open_routes = BTreeMap::new();
+        for inbound_id in &entitlement.enabled_inbound_ids {
+            let Some(outbound_id) = entitlement.route_outbound(inbound_id) else {
+                continue;
+            };
+            if entitlement.allows_outbound(outbound_id) {
+                open_routes.insert(inbound_id.clone(), outbound_id.to_owned());
+            }
+        }
+        entitlement.open_routes = open_routes;
+    }
+    Ok(entitlements)
+}
+
+pub(super) async fn assigned_marks_for_node_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    node_id: Id,
+) -> Result<Vec<AssignedMark>, StoreError> {
+    let rows = sqlx::query(
+        "SELECT a.subscription_id, s.fwmark
+         FROM assignments a JOIN subscriptions s ON s.id = a.subscription_id
+         WHERE a.node_id = $1 ORDER BY a.subscription_id",
+    )
+    .bind(node_id.to_string())
+    .fetch_all(&mut **tx)
+    .await?;
+    rows.iter()
+        .map(|row| {
+            Ok(AssignedMark {
+                subscription_id: u64_from_i64(row.try_get("subscription_id")?)?,
+                fwmark: u64_from_i64(row.try_get("fwmark")?)?,
+            })
+        })
+        .collect()
 }
