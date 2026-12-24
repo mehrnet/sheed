@@ -1,0 +1,94 @@
+use super::*;
+use crate::control::{InboundSpec, InboundUser, OutboundSpec, PolicyRoute};
+use crate::node::config::{Config, DataPlaneKind, NodeInstance};
+use crate::node::kernel::OUTBOUND_TABLE_BASE;
+use crate::node::wireguard_apply::{CommandOutput, CommandRunner, CommandSpec};
+use serde_json::json;
+
+struct RecordingRunner(Arc<Mutex<Vec<CommandSpec>>>);
+
+impl CommandRunner for RecordingRunner {
+    fn run(&mut self, spec: &CommandSpec) -> Result<CommandOutput> {
+        self.0.lock().unwrap().push(spec.clone());
+        Ok(CommandOutput {
+            success: true,
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+        })
+    }
+}
+
+#[test]
+fn data_plane_failure_still_applies_kernel_routes_without_fail_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = Config::default();
+    config.data_plane.kinds = vec![DataPlaneKind::Amneziawg, DataPlaneKind::Openvpn];
+    config.data_plane.apply = false;
+    config.data_plane.kernel_routing = true;
+    let instance = NodeInstance {
+        root: dir.path().to_path_buf(),
+        config_path: dir.path().join("sheed-node.toml"),
+        config,
+    };
+    let node_id = crate::id::Id::from(7u128);
+    let mut executor = NodeExecutor::new(&instance, node_id).unwrap().unwrap();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    executor.router = Some(KernelRouter::with_runner(Box::new(RecordingRunner(
+        calls.clone(),
+    ))));
+    executor.accounting = None;
+    executor.shaper = None;
+    executor.metrics = None;
+
+    let policy = NodePolicy {
+        node_id,
+        epoch: 1,
+        generation: 1,
+        inbounds: vec![InboundSpec {
+            id: "awg-broken".into(),
+            name: "awg-broken".into(),
+            protocol: "amneziawg".into(),
+            enabled: true,
+            settings: json!({ "interface": {} }).to_string(),
+            users: vec![InboundUser {
+                subscription_id: 42,
+                enabled: true,
+                credentials: json!({ "allowed_ips": "10.66.0.2/32" }).to_string(),
+            }],
+        }],
+        outbounds: vec![OutboundSpec {
+            id: "wg-eu".into(),
+            name: "WG EU".into(),
+            protocol: "wireguard".into(),
+            enabled: true,
+            settings: json!({ "device": "wg0", "gateway": "10.0.0.1" }).to_string(),
+        }],
+        routes: vec![PolicyRoute {
+            subscription_id: 42,
+            fwmark: 1_000_000,
+            inbound_id: None,
+            outbound_id: "wg-eu".into(),
+            blackhole: false,
+        }],
+        groups: Vec::new(),
+    };
+
+    let error = executor.apply_policy(&policy).unwrap_err();
+    assert!(error.to_string().contains("data plane"), "{error:#}");
+    let desired = executor
+        .last_desired
+        .as_ref()
+        .expect("kernel policy must still be applied");
+    assert!(desired.routes.iter().any(|route| {
+        route.fwmark == 1_000_000 && route.target == RouteTarget::Table(OUTBOUND_TABLE_BASE)
+    }));
+    assert_eq!(executor.last_blackholed, 0);
+    let calls = calls.lock().unwrap();
+    assert!(
+        calls.iter().any(|call| {
+            call.program == "ip"
+                && call.args == ["rule", "add", "fwmark", "1000000", "lookup", "1001"]
+        }),
+        "{calls:?}"
+    );
+}

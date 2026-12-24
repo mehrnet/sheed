@@ -911,16 +911,7 @@ async fn wireguard_config(
     inbound_filter: Option<&str>,
     node_filter: Option<&str>,
 ) -> Result<String, ApiFailure> {
-    let inbounds = state
-        .store
-        .list_inbounds()
-        .await
-        .map_err(|error| ApiFailure::internal(format!("reading inbounds: {error}")))?;
-    let nodes = state
-        .store
-        .list_nodes()
-        .await
-        .map_err(|error| ApiFailure::internal(format!("reading nodes: {error}")))?;
+    let (inbounds, nodes) = subscription_topology(state).await?;
     for inbound in inbounds.iter().filter(|inbound| {
         matches!(inbound.protocol.as_str(), "wireguard" | "amneziawg")
             && access.allows_enabled_inbound(&inbound.id)
@@ -962,23 +953,8 @@ async fn wireguard_config(
         let Some(allowed) = user.credentials.get("allowed_ips").and_then(Value::as_str) else {
             continue;
         };
-        let Some((node_id, address)) = inbound.nodes.iter().find_map(|node_id| {
-            if node_filter.is_some_and(|filter| filter != node_id.as_str()) {
-                return None;
-            }
-            if !access.assigned_to_node(node_id) {
-                return None;
-            }
-            nodes
-                .iter()
-                .find(|node| !node.revoked && node.id.to_string() == *node_id)
-                .and_then(|node| {
-                    node.address
-                        .clone()
-                        .filter(|address| !address.trim().is_empty())
-                        .map(|address| (node.id, address))
-                })
-        }) else {
+        let Some((node_id, address)) = subscription_node(&nodes, inbound, access, node_filter)
+        else {
             continue;
         };
         let groups = state

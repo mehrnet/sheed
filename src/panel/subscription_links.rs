@@ -2,16 +2,14 @@
 
 use serde_json::Value;
 
+use crate::id::Id;
 use crate::panel::api::{ApiFailure, ApiState};
+use crate::store::{InboundRecord, NodeSummary, SubscriptionAccess};
 
-/// Render an OpenVPN client profile with the panel CA and the client
-/// certificate embedded.
-pub(crate) async fn openvpn_profile(
+/// Load the inbound and node catalog used to render subscription profiles.
+pub(crate) async fn subscription_topology(
     state: &ApiState,
-    access: &crate::store::SubscriptionAccess,
-    inbound_filter: Option<&str>,
-    node_filter: Option<&str>,
-) -> Result<String, ApiFailure> {
+) -> Result<(Vec<InboundRecord>, Vec<NodeSummary>), ApiFailure> {
     let inbounds = state
         .store
         .list_inbounds()
@@ -22,6 +20,44 @@ pub(crate) async fn openvpn_profile(
         .list_nodes()
         .await
         .map_err(|error| ApiFailure::internal(format!("reading nodes: {error}")))?;
+    Ok((inbounds, nodes))
+}
+
+/// Pick the first enabled public node assigned to a subscription's inbound.
+pub(crate) fn subscription_node(
+    nodes: &[NodeSummary],
+    inbound: &InboundRecord,
+    access: &SubscriptionAccess,
+    node_filter: Option<&str>,
+) -> Option<(Id, String)> {
+    inbound.nodes.iter().find_map(|node_id| {
+        if node_filter.is_some_and(|filter| filter != node_id.as_str()) {
+            return None;
+        }
+        if !access.assigned_to_node(node_id) {
+            return None;
+        }
+        nodes
+            .iter()
+            .find(|node| !node.revoked && node.id.to_string() == *node_id)
+            .and_then(|node| {
+                node.address
+                    .clone()
+                    .filter(|address| !address.trim().is_empty())
+                    .map(|address| (node.id, address))
+            })
+    })
+}
+
+/// Render an OpenVPN client profile with the panel CA and the client
+/// certificate embedded.
+pub(crate) async fn openvpn_profile(
+    state: &ApiState,
+    access: &crate::store::SubscriptionAccess,
+    inbound_filter: Option<&str>,
+    node_filter: Option<&str>,
+) -> Result<String, ApiFailure> {
+    let (inbounds, nodes) = subscription_topology(state).await?;
     for inbound in inbounds.iter().filter(|inbound| {
         inbound.protocol == "openvpn" && access.allows_enabled_inbound(&inbound.id)
     }) {
@@ -82,23 +118,8 @@ pub(crate) async fn openvpn_profile(
             }
             (username, password, cert, key)
         };
-        let Some((node_id, address)) = inbound.nodes.iter().find_map(|node_id| {
-            if node_filter.is_some_and(|filter| filter != node_id.as_str()) {
-                return None;
-            }
-            if !access.assigned_to_node(node_id) {
-                return None;
-            }
-            nodes
-                .iter()
-                .find(|node| !node.revoked && node.id.to_string() == *node_id)
-                .and_then(|node| {
-                    node.address
-                        .clone()
-                        .filter(|address| !address.trim().is_empty())
-                        .map(|address| (node.id, address))
-                })
-        }) else {
+        let Some((node_id, address)) = subscription_node(&nodes, inbound, access, node_filter)
+        else {
             continue;
         };
         let outbound = render_outbound;
