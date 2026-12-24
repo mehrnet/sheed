@@ -24,6 +24,28 @@ impl PgStore {
         token: Option<&str>,
         now: u64,
     ) -> Result<SubscriptionAccess, StoreError> {
+        self.set_subscription_access_group_with_generator(
+            subscription_id,
+            access_group_id,
+            token,
+            now,
+            None,
+        )
+        .await
+    }
+
+    /// Replace the subscription's Access Group and, when a generator is
+    /// supplied, provision credentials and the default route in the same
+    /// transaction. Without a generator this preserves admin-managed
+    /// credential/route semantics for direct store callers.
+    pub async fn set_subscription_access_group_with_generator(
+        &self,
+        subscription_id: u64,
+        access_group_id: &str,
+        token: Option<&str>,
+        now: u64,
+        generator: Option<&redemption::CredentialGenerator<'_>>,
+    ) -> Result<SubscriptionAccess, StoreError> {
         let mut tx = self.pool.begin().await?;
         let exists: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM subscriptions WHERE id = $1 FOR UPDATE)",
@@ -58,8 +80,22 @@ impl PgStore {
         .execute(&mut *tx)
         .await?;
         sync_subscription_access_group_tx(&mut tx, subscription_id, access_group_id, now).await?;
+        if let Some(generator) = generator {
+            redemption::provision_access_group_tx(
+                &mut tx,
+                subscription_id,
+                access_group_id,
+                now,
+                Some(generator),
+            )
+            .await?;
+        }
+        let mut entitlements = subscription_entitlements_tx(&mut tx).await?;
+        let access = entitlements
+            .remove(&subscription_id)
+            .ok_or(StoreError::UnknownSubscription(subscription_id))?;
         tx.commit().await?;
-        self.subscription_access(subscription_id).await
+        Ok(access)
     }
 
     /// Apply a provisioning preset to a subscription. A subscription may own
@@ -71,6 +107,28 @@ impl PgStore {
         template_id: &str,
         token: &str,
         now: u64,
+    ) -> Result<AppliedTemplate, StoreError> {
+        self.apply_provisioning_template_with_generator(
+            subscription_id,
+            template_id,
+            token,
+            now,
+            None,
+        )
+        .await
+    }
+
+    /// Apply a provisioning template and, when a generator is supplied,
+    /// provision its Access Group credentials and default route in the same
+    /// transaction. Without a generator this preserves admin-managed
+    /// credential/route semantics for direct store callers.
+    pub async fn apply_provisioning_template_with_generator(
+        &self,
+        subscription_id: u64,
+        template_id: &str,
+        token: &str,
+        now: u64,
+        generator: Option<&redemption::CredentialGenerator<'_>>,
     ) -> Result<AppliedTemplate, StoreError> {
         let mut tx = self.pool.begin().await?;
         let template = load_template_for_apply_tx(&mut tx, template_id).await?;
@@ -120,6 +178,16 @@ impl PgStore {
         };
 
         sync_subscription_access_group_tx(&mut tx, subscription_id, &access_group_id, now).await?;
+        if let Some(generator) = generator {
+            redemption::provision_access_group_tx(
+                &mut tx,
+                subscription_id,
+                &access_group_id,
+                now,
+                Some(generator),
+            )
+            .await?;
+        }
         let (inbound_ids, outbound_ids) =
             template_access_lists_tx(&mut tx, &access_group_id).await?;
         tx.commit().await?;

@@ -226,7 +226,8 @@ mod semantic_validation {
         RouteMetrics,
     };
     use sheed::replica::{
-        ReplicaChunk, ReplicaDelta, ReplicaPage, ReplicaSubscription, ReplicaTemplate, token_hash,
+        ReplicaChunk, ReplicaContract, ReplicaDelta, ReplicaDeltaV2, ReplicaManifestV2,
+        ReplicaPage, ReplicaSubscription, ReplicaTemplate, token_hash,
     };
 
     fn inbound() -> InboundSpec {
@@ -617,6 +618,64 @@ mod semantic_validation {
             })
             .validate()
             .is_err()
+        );
+    }
+
+    #[test]
+    fn replica_v2_messages_require_the_panel_only_contract() {
+        let contract = ReplicaContract::panel_only();
+        let manifest = ReplicaManifestV2 {
+            generation: 2,
+            total_bytes: 10,
+            sha256: "a".repeat(64),
+            lease_until: 100,
+            upstream_url: "https://panel.example".into(),
+            min_generation: 2,
+            resume_offset: 0,
+            contract,
+        };
+        assert!(
+            Message::ReplicaManifestV2(manifest.clone())
+                .validate()
+                .is_ok()
+        );
+
+        let mut exposed = manifest.clone();
+        exposed.contract.live_data = true;
+        assert!(Message::ReplicaManifestV2(exposed).validate().is_err());
+
+        let mut wrong_version = manifest;
+        wrong_version.contract.protocol_version = 1;
+        assert!(
+            Message::ReplicaManifestV2(wrong_version)
+                .validate()
+                .is_err()
+        );
+
+        let delta = delta();
+        let v2 = ReplicaDeltaV2 {
+            from_generation: delta.from_generation,
+            generation: delta.generation,
+            templates: delta.templates,
+            pages: delta.pages,
+            subscriptions: delta.subscriptions,
+            deletes: delta.deletes,
+            lease_until: delta.lease_until,
+            upstream_url: delta.upstream_url,
+            min_generation: delta.min_generation,
+            contract,
+        };
+        assert!(
+            Message::ReplicaDeltaV2(Box::new(v2.clone()))
+                .validate()
+                .is_ok()
+        );
+        let mut exposed = v2;
+        exposed.contract.profiles = true;
+        assert!(
+            Message::ReplicaDeltaV2(Box::new(exposed))
+                .validate()
+                .is_err()
         );
     }
 }

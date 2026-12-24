@@ -1,8 +1,9 @@
-import { For, Show } from "solid-js";
+import { For, Show, createSignal } from "solid-js";
 import { runAction } from "../api";
 import type {
   Manifest,
   VoucherProductSummary,
+  VoucherRedemptionSummary,
 } from "../types";
 import { Icon } from "../components/Icon";
 import { Menu } from "../components/Menu";
@@ -16,6 +17,7 @@ import { createActionList, createActionState } from "../actionPage";
 export function Vouchers(props: { manifest: Manifest }) {
   const actions = createActionState(() => props.manifest);
   const { selectedAction, initial, open, close } = actions;
+  const [refresh, setRefresh] = createSignal(0);
   const { items: products, loading, error, load } = createActionList<VoucherProductSummary>({
     fetchItems: async () =>
       (
@@ -25,6 +27,23 @@ export function Vouchers(props: { manifest: Manifest }) {
         )
       ).products,
     key: (product) => `${product.provider_id}:${product.product_id}`,
+    refresh: () => refresh(),
+  });
+  const {
+    items: redemptions,
+    loading: redemptionsLoading,
+    error: redemptionsError,
+    load: loadRedemptions,
+  } = createActionList<VoucherRedemptionSummary>({
+    fetchItems: async () =>
+      (
+        await runAction<{ redemptions: VoucherRedemptionSummary[] }>(
+          "vouchers.redemptions.list",
+          { limit: 50 },
+        )
+      ).redemptions,
+    key: (redemption) => String(redemption.redemption_id),
+    refresh: () => refresh(),
   });
 
   const redeemAction = () => actions.action("vouchers.redeem");
@@ -143,11 +162,61 @@ export function Vouchers(props: { manifest: Manifest }) {
         </Show>
       </section>
 
+      <section class="table-card">
+        <div class="grant-section-head">
+          <div>
+            <h3>{t("vouchers.historyTitle")}</h3>
+            <p class="muted">{t("vouchers.historyHint")}</p>
+          </div>
+        </div>
+        <Show when={redemptionsError()}>
+          <ErrorPanel
+            message={redemptionsError()!}
+            retry={() => void loadRedemptions()}
+          />
+        </Show>
+        <Show when={redemptionsLoading()}>
+          <Loading label={t("vouchers.historyLoading")} rows={3} />
+        </Show>
+        <Show when={!redemptionsLoading() && redemptions().length === 0}>
+          <p class="muted">{t("vouchers.historyEmpty")}</p>
+        </Show>
+        <Show when={!redemptionsLoading() && redemptions().length > 0}>
+          <div class="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>{t("vouchers.colProvider")}</th>
+                  <th>{t("vouchers.colOrder")}</th>
+                  <th>{t("vouchers.colSubscription")}</th>
+                  <th>{t("vouchers.colRedeemed")}</th>
+                </tr>
+              </thead>
+              <tbody>
+                <For each={redemptions()}>
+                  {(redemption) => (
+                    <tr>
+                      <td class="mono">{num(redemption.provider_id)}</td>
+                      <td class="mono">{num(redemption.order_id)}</td>
+                      <td class="mono">#{num(redemption.subscription_id)}</td>
+                      <td>{dateTime(redemption.redeemed_at)}</td>
+                    </tr>
+                  )}
+                </For>
+              </tbody>
+            </table>
+          </div>
+        </Show>
+      </section>
+
       <ActionModalHost
         action={selectedAction()}
         initial={initial()}
         onClose={close}
-        onExecuted={() => void load()}
+        onExecuted={() => {
+          void load();
+          setRefresh((value) => value + 1);
+        }}
       />
     </div>
   );

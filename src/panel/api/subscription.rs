@@ -500,6 +500,8 @@ fn render_subscription_response(input: SubscriptionRenderInput) -> Result<Respon
             profiles,
         }),
         replica: false,
+        projection_version: 0,
+        voucher_state: false,
     }
     .to_value();
     if force_json || (effective_format.is_none() && !wants_html(&headers)) {

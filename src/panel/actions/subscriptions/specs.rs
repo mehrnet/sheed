@@ -450,6 +450,27 @@ pub(crate) fn vouchers_specs() -> Vec<ActionSpec> {
         .audit_read()
         .result("Voucher product mappings."),
         ActionSpec::new(
+            "vouchers.redemptions.list",
+            "List voucher redemptions",
+            "List redeemed voucher orders and the subscriptions they credited, newest first. Voucher tokens are never returned.",
+            "vouchers",
+            vec!["subscriptions.read".into()],
+            vec![
+                Field::new("provider_id", "Provider ID", FieldKind::Integer)
+                    .min(0)
+                    .max(65535),
+                Field::new("subscription_id", "Subscription ID", FieldKind::Integer).min(0),
+                Field::new("limit", "Limit", FieldKind::Integer)
+                    .default_value(50)
+                    .min(1)
+                    .max(200),
+                Field::new("cursor", "Cursor", FieldKind::Integer).advanced(),
+            ],
+        )
+        .safe()
+        .audit_read()
+        .result("Redemption history without voucher tokens and a next cursor."),
+        ActionSpec::new(
             "vouchers.products.set",
             "Set voucher product",
             "Map a voucher (provider_id, product_id) pair to the Access Group it may bootstrap or top up.",

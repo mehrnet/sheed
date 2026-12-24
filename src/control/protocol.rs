@@ -157,6 +157,10 @@ pub enum Message {
     ReplicaDelta(Box<crate::replica::ReplicaDelta>),
     /// Replica lease and version floor.
     ReplicaLease(crate::replica::ReplicaLease),
+    /// Versioned v2 replica manifest with an explicit contract header.
+    ReplicaManifestV2(crate::replica::ReplicaManifestV2),
+    /// Versioned v2 incremental projection changes with contract metadata.
+    ReplicaDeltaV2(Box<crate::replica::ReplicaDeltaV2>),
 }
 
 /// Desired data-plane state for one node. `settings` and `credentials` are
@@ -613,6 +617,8 @@ impl Message {
             Message::ReplicaAck(_) => "ReplicaAck",
             Message::ReplicaDelta(_) => "ReplicaDelta",
             Message::ReplicaLease(_) => "ReplicaLease",
+            Message::ReplicaManifestV2(_) => "ReplicaManifestV2",
+            Message::ReplicaDeltaV2(_) => "ReplicaDeltaV2",
         }
     }
 
@@ -745,18 +751,24 @@ impl Message {
                     Ok(())
                 }
             }
-            Message::ReplicaManifest(manifest) => {
-                if manifest.total_bytes == 0
-                    || manifest.total_bytes > crate::replica::MAX_SNAPSHOT_BYTES
-                    || manifest.resume_offset > manifest.total_bytes
-                    || manifest.min_generation > manifest.generation
-                    || !crate::replica::valid_sha256_hex(&manifest.sha256)
-                    || replica_url_invalid(&manifest.upstream_url)
-                {
-                    Err(ProtocolError::InvalidMessage("invalid replica manifest"))
-                } else {
-                    Ok(())
-                }
+            Message::ReplicaManifest(manifest) => validate_replica_manifest_parts(
+                manifest.generation,
+                manifest.total_bytes,
+                manifest.min_generation,
+                manifest.resume_offset,
+                &manifest.sha256,
+                &manifest.upstream_url,
+            ),
+            Message::ReplicaManifestV2(manifest) => {
+                validate_replica_manifest_parts(
+                    manifest.generation,
+                    manifest.total_bytes,
+                    manifest.min_generation,
+                    manifest.resume_offset,
+                    &manifest.sha256,
+                    &manifest.upstream_url,
+                )?;
+                validate_replica_contract(manifest.contract)
             }
             Message::ReplicaChunk(chunk) => {
                 if chunk.data.is_empty()
@@ -781,6 +793,19 @@ impl Message {
                 }
             }
             Message::ReplicaDelta(delta) => validate_replica_delta(delta),
+            Message::ReplicaDeltaV2(delta) => {
+                validate_replica_contract(delta.contract)?;
+                validate_replica_delta_parts(&ReplicaDeltaParts {
+                    from_generation: delta.from_generation,
+                    generation: delta.generation,
+                    min_generation: delta.min_generation,
+                    upstream_url: &delta.upstream_url,
+                    templates: &delta.templates,
+                    pages: &delta.pages,
+                    subscriptions: &delta.subscriptions,
+                    deletes: &delta.deletes,
+                })
+            }
             Message::ReplicaLease(lease) => {
                 if lease.min_generation > lease.generation
                     || replica_url_invalid(&lease.upstream_url)
@@ -944,19 +969,77 @@ fn validate_node_policy(policy: &NodePolicy) -> Result<(), ProtocolError> {
     Ok(())
 }
 
+fn validate_replica_contract(
+    contract: crate::replica::ReplicaContract,
+) -> Result<(), ProtocolError> {
+    contract
+        .validate()
+        .map_err(|_| ProtocolError::InvalidMessage("invalid replica contract"))?;
+    if contract.protocol_version != crate::replica::REPLICA_PROTOCOL_VERSION {
+        return Err(ProtocolError::InvalidMessage(
+            "replica contract version mismatch",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_replica_manifest_parts(
+    generation: u64,
+    total_bytes: u64,
+    min_generation: u64,
+    resume_offset: u64,
+    sha256: &str,
+    upstream_url: &str,
+) -> Result<(), ProtocolError> {
+    if total_bytes == 0
+        || total_bytes > crate::replica::MAX_SNAPSHOT_BYTES
+        || resume_offset > total_bytes
+        || min_generation > generation
+        || !crate::replica::valid_sha256_hex(sha256)
+        || replica_url_invalid(upstream_url)
+    {
+        return Err(ProtocolError::InvalidMessage("invalid replica manifest"));
+    }
+    Ok(())
+}
+
+struct ReplicaDeltaParts<'a> {
+    from_generation: u64,
+    generation: u64,
+    min_generation: u64,
+    upstream_url: &'a str,
+    templates: &'a [crate::replica::ReplicaTemplate],
+    pages: &'a [crate::replica::ReplicaPage],
+    subscriptions: &'a [crate::replica::ReplicaSubscription],
+    deletes: &'a [u64],
+}
+
 fn validate_replica_delta(delta: &crate::replica::ReplicaDelta) -> Result<(), ProtocolError> {
+    validate_replica_delta_parts(&ReplicaDeltaParts {
+        from_generation: delta.from_generation,
+        generation: delta.generation,
+        min_generation: delta.min_generation,
+        upstream_url: &delta.upstream_url,
+        templates: &delta.templates,
+        pages: &delta.pages,
+        subscriptions: &delta.subscriptions,
+        deletes: &delta.deletes,
+    })
+}
+
+fn validate_replica_delta_parts(delta: &ReplicaDeltaParts<'_>) -> Result<(), ProtocolError> {
     if delta.from_generation >= delta.generation
         || delta.min_generation > delta.generation
         || delta.templates.len() > crate::replica::MAX_DELTA_TEMPLATES
         || delta.pages.len() > crate::replica::MAX_DELTA_PAGES
         || delta.subscriptions.len() > crate::replica::MAX_DELTA_SUBSCRIPTIONS
         || delta.deletes.len() > crate::replica::MAX_DELTA_DELETES
-        || replica_url_invalid(&delta.upstream_url)
+        || replica_url_invalid(delta.upstream_url)
     {
         return Err(ProtocolError::InvalidMessage("invalid replica delta"));
     }
     let mut template_ids = std::collections::BTreeSet::new();
-    for template in &delta.templates {
+    for template in delta.templates {
         if template.template_id.len() > MAX_STRING_BYTES
             || template.name.len() > MAX_STRING_BYTES
             || template.content.len() > crate::subscription_render::MAX_TEMPLATE_BYTES
@@ -968,7 +1051,7 @@ fn validate_replica_delta(delta: &crate::replica::ReplicaDelta) -> Result<(), Pr
         }
     }
     let mut page_users = std::collections::BTreeSet::new();
-    for page in &delta.pages {
+    for page in delta.pages {
         if page.settings.len() > crate::replica::MAX_RECORD_BYTES
             || page
                 .template_id
@@ -983,7 +1066,7 @@ fn validate_replica_delta(delta: &crate::replica::ReplicaDelta) -> Result<(), Pr
     }
     let mut subscription_ids = std::collections::BTreeSet::new();
     let mut token_hashes = std::collections::BTreeSet::new();
-    for subscription in &delta.subscriptions {
+    for subscription in delta.subscriptions {
         if !crate::replica::valid_sha256_hex(&subscription.token_hash)
             || subscription
                 .name
@@ -1007,7 +1090,7 @@ fn validate_replica_delta(delta: &crate::replica::ReplicaDelta) -> Result<(), Pr
         }
     }
     let mut deletes = std::collections::BTreeSet::new();
-    for subscription_id in &delta.deletes {
+    for subscription_id in delta.deletes {
         if !deletes.insert(*subscription_id) {
             return Err(ProtocolError::InvalidMessage("duplicate replica delete"));
         }

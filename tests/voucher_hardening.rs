@@ -464,3 +464,460 @@ async fn voucher_and_subscription_tokens_stay_out_of_logs_journal_and_replicas(p
             .any(|user| user.subscription_id == subscription_id)
     );
 }
+
+async fn set_wireguard_pool(pool: &sqlx::PgPool, inbound_id: &str, address: &str) {
+    sqlx::query(
+        "UPDATE inbounds SET settings = $2::jsonb, updated_at = updated_at + 1 WHERE id = $1",
+    )
+    .bind(inbound_id)
+    .bind(
+        json!({"interface": {"private_key": SERVER_KEY, "address": address, "listen_port": 51820}})
+            .to_string(),
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn failed_provisioning_rolls_back_redemption_and_actions(pool: sqlx::PgPool) {
+    let (app, token) = owner_app(&pool).await;
+    let store = PgStore::from_pool(pool.clone());
+    let key = key();
+    let (inbound_id, outbound_id, group_id, voucher_token) =
+        setup_voucher_fixture(&app, &token, &key, 10).await;
+    let _ = create_empty_subscription(&app, &token, 1).await;
+    let _ = create_empty_subscription(&app, &token, 2).await;
+
+    // A real credential-generation failure aborts the whole redemption.
+    set_wireguard_pool(&pool, &inbound_id, "10.66.0.1/16").await;
+    let (status, failed) = action(
+        &app,
+        &token,
+        "vouchers.redeem",
+        json!({ "token": voucher_token }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{failed}");
+    let redemptions: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM redemptions WHERE provider_id = 0 AND order_id = 10",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        redemptions, 0,
+        "failed redemption must not burn the voucher"
+    );
+    let routes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM subscription_routes")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(routes, 0);
+    let users: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM inbound_users")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(users, 0);
+
+    // set_access_group now provisions credentials/routes transactionally and
+    // rolls back the group change on failure.
+    let (status, failed) = action(
+        &app,
+        &token,
+        "subscriptions.set_access_group",
+        json!({ "subscription_id": 1, "access_group_id": group_id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{failed}");
+    assert_eq!(store.subscription_access_group(1).await.unwrap(), None);
+    assert!(
+        !store
+            .inbound_user_subscription_ids(&inbound_id)
+            .await
+            .unwrap()
+            .contains(&1)
+    );
+
+    // apply_template likewise commits Access Group, quota, credentials, and
+    // route atomically.
+    let (status, template) = action(
+        &app,
+        &token,
+        "provisioning_templates.import",
+        json!({
+            "template_id": "atomic-template",
+            "access_group_id": group_id,
+            "name": "Atomic template",
+            "description": "",
+            "quota_gb": 10,
+            "duration_h": 720,
+            "device_limit": 0,
+            "burnable": false,
+            "enabled": true,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{template}");
+    let (status, failed) = action(
+        &app,
+        &token,
+        "subscriptions.apply_template",
+        json!({ "subscription_id": 2, "template_id": "atomic-template" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{failed}");
+    assert_eq!(store.subscription_access_group(2).await.unwrap(), None);
+    let (_, unchanged) = action(
+        &app,
+        &token,
+        "subscriptions.get",
+        json!({ "subscription_id": 2 }),
+    )
+    .await;
+    assert_eq!(unchanged["summary"]["quotas"], 0);
+
+    // Fixing the inbound lets every operation retry cleanly.
+    set_wireguard_pool(&pool, &inbound_id, "10.66.0.1/24").await;
+    let (status, redeemed) = action(
+        &app,
+        &token,
+        "vouchers.redeem",
+        json!({ "token": voucher_token }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{redeemed}");
+    let bootstrapped_id = redeemed["subscription_id"].as_u64().unwrap();
+
+    let (status, assigned) = action(
+        &app,
+        &token,
+        "subscriptions.set_access_group",
+        json!({ "subscription_id": 1, "access_group_id": group_id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{assigned}");
+    let access = store.subscription_access(1).await.unwrap();
+    assert_eq!(access.access_group_id.as_deref(), Some(group_id.as_str()));
+    assert_eq!(
+        access
+            .routes
+            .iter()
+            .map(|r| r.outbound_id.as_str())
+            .collect::<Vec<_>>(),
+        vec![outbound_id.as_str()]
+    );
+    assert!(
+        store
+            .inbound_user_subscription_ids(&inbound_id)
+            .await
+            .unwrap()
+            .contains(&1)
+    );
+
+    let (status, applied) = action(
+        &app,
+        &token,
+        "subscriptions.apply_template",
+        json!({ "subscription_id": 2, "template_id": "atomic-template" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{applied}");
+    let access = store.subscription_access(2).await.unwrap();
+    assert_eq!(access.access_group_id.as_deref(), Some(group_id.as_str()));
+    assert_eq!(access.routes.len(), 1);
+    assert_eq!(access.routes[0].outbound_id, outbound_id);
+    assert!(
+        store
+            .inbound_user_subscription_ids(&inbound_id)
+            .await
+            .unwrap()
+            .contains(&2)
+    );
+    let (_, bootstrapped) = action(
+        &app,
+        &token,
+        "subscriptions.get",
+        json!({ "subscription_id": bootstrapped_id }),
+    )
+    .await;
+    assert_eq!(bootstrapped["summary"]["quotas"], 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn manual_protocols_need_no_generated_credentials(pool: sqlx::PgPool) {
+    let (app, token) = owner_app(&pool).await;
+    let key = key();
+    let _ = provision_node(&app, &token, NODE_ID, "11".repeat(32)).await;
+    let (status, value) = action(
+        &app,
+        &token,
+        "nodes.set_address",
+        json!({ "node_id": NODE_ID, "address": "vpn.test" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let inbound_id = import_inbound_id(
+        &app,
+        &token,
+        json!({
+            "name": "manual-l2tp",
+            "protocol": "l2tp",
+            "settings": {
+                "port": 1701,
+                "gateway": "10.10.0.1",
+                "pool": "10.10.0.2-254"
+            },
+            "node_ids": [NODE_ID],
+            "users": [],
+            "enabled": true
+        }),
+    )
+    .await;
+    let outbound_id = import_direct_outbound(&app, &token).await;
+    let (status, group) = action(
+        &app,
+        &token,
+        "access_groups.import",
+        json!({
+            "name": "manual",
+            "description": "",
+            "inbound_ids": [inbound_id],
+            "outbound_ids": [outbound_id],
+            "enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{group}");
+    let group_id = group["access_group_id"].as_str().unwrap().to_owned();
+    let (status, mapped) = action(
+        &app,
+        &token,
+        "vouchers.products.set",
+        json!({ "provider_id": 0, "product_id": 9, "access_group_id": group_id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{mapped}");
+    let token_value = voucher(&key, 0, 9, 30, 5);
+    let (status, redeemed) = action(
+        &app,
+        &token,
+        "vouchers.redeem",
+        json!({ "token": token_value }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{redeemed}");
+    let subscription_id = redeemed["subscription_id"].as_u64().unwrap();
+    let store = PgStore::from_pool(pool.clone());
+    assert!(
+        !store
+            .inbound_user_subscription_ids(&inbound_id)
+            .await
+            .unwrap()
+            .contains(&subscription_id),
+        "manual protocols intentionally skip generated credentials"
+    );
+    assert_eq!(
+        store
+            .subscription_access(subscription_id)
+            .await
+            .unwrap()
+            .routes
+            .len(),
+        1
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn redeem_result_carries_consistent_access_and_token(pool: sqlx::PgPool) {
+    let (app, token) = owner_app(&pool).await;
+    let store = PgStore::from_pool(pool.clone());
+    let key = key();
+    let (_, _, group_id, voucher_token) = setup_voucher_fixture(&app, &token, &key, 40).await;
+    let now = now_secs();
+    let first = store
+        .redeem(
+            &key,
+            &voucher_token,
+            sheed::store::RedeemTarget::Bootstrap,
+            now,
+        )
+        .await
+        .unwrap();
+    assert_eq!(first.access_group_id.as_deref(), Some(group_id.as_str()));
+    let stored_token = store
+        .subscription_token(first.subscription_id)
+        .await
+        .unwrap();
+    assert_eq!(first.subscription_token, stored_token);
+    assert!(first.subscription_token.is_some());
+
+    let top_up = voucher(&key, 0, 1, 41, 5);
+    let second = store
+        .redeem(
+            &key,
+            &top_up,
+            sheed::store::RedeemTarget::TopUp(first.subscription_id),
+            now + 1,
+        )
+        .await
+        .unwrap();
+    assert_eq!(second.access_group_id.as_deref(), Some(group_id.as_str()));
+    assert_eq!(second.subscription_token, first.subscription_token);
+    assert_eq!(second.subscription.quotas().len(), 2);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn voucher_exposure_is_admin_only_and_rate_limited(pool: sqlx::PgPool) {
+    let (app, owner_token) = owner_app(&pool).await;
+    let store = PgStore::from_pool(pool.clone());
+    let (status, admin) = action(
+        &app,
+        &owner_token,
+        "panel.admins.create",
+        json!({
+            "username": "voucher-reader",
+            "password": "voucher-reader-password",
+            "permissions": ["subscriptions.read"],
+            "own_permissions": []
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{admin}");
+    let admin_id = admin["admin"]["admin_id"].as_u64().unwrap();
+    let reader_token = store
+        .create_api_key(admin_id, "reader", "", None, None, 1_800_000_000, None)
+        .await
+        .unwrap()
+        .0;
+    let (status, denied) = action(
+        &app,
+        &reader_token,
+        "vouchers.redeem",
+        json!({ "token": "not-a-voucher" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{denied}");
+    let (status, history) =
+        action(&app, &reader_token, "vouchers.redemptions.list", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{history}");
+    assert_eq!(history["redemptions"].as_array().unwrap().len(), 0);
+
+    // A dedicated limiter blocks failed redemption/preview attempts.
+    let mut limited_state = state(pool.clone());
+    limited_state.voucher_limiter = std::sync::Arc::new(std::sync::Mutex::new(
+        sheed::panel::ratelimit::LoginLimiter::new(
+            std::time::Duration::from_secs(60),
+            2,
+            std::time::Duration::from_secs(120),
+        ),
+    ));
+    let limited = sheed::panel::api::router(limited_state);
+    for _ in 0..2 {
+        let (status, _) = action(
+            &limited,
+            &owner_token,
+            "vouchers.redeem",
+            json!({ "token": "not-a-voucher" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    let (status, blocked) = action(
+        &limited,
+        &owner_token,
+        "vouchers.redeem",
+        json!({ "token": "not-a-voucher" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{blocked}");
+    assert_eq!(blocked["error"]["code"], "rate_limited");
+    let (status, blocked_preview) = preview(
+        &limited,
+        &owner_token,
+        "vouchers.redeem",
+        json!({ "token": "not-a-voucher" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{blocked_preview}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn voucher_redemption_history_lists_without_tokens(pool: sqlx::PgPool) {
+    let (app, token) = owner_app(&pool).await;
+    let key = key();
+    let (_, _, _, first_voucher) = setup_voucher_fixture(&app, &token, &key, 50).await;
+    let (status, first) = action(
+        &app,
+        &token,
+        "vouchers.redeem",
+        json!({ "token": first_voucher }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let subscription_id = first["subscription_id"].as_u64().unwrap();
+    let subscription_url = first["subscription_url"].as_str().unwrap().to_owned();
+    let subscription_token = subscription_path(&subscription_url)
+        .trim_start_matches("/sub/")
+        .to_owned();
+    let second_voucher = voucher(&key, 0, 1, 51, 5);
+    let (status, second) = action(
+        &app,
+        &token,
+        "vouchers.redeem",
+        json!({ "token": second_voucher, "subscription_token": subscription_token }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    assert_eq!(second["outcome"], "topped_up");
+
+    let (status, page) = action(
+        &app,
+        &token,
+        "vouchers.redemptions.list",
+        json!({ "limit": 1 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    let items = page["redemptions"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["order_id"], 51);
+    assert_eq!(items[0]["subscription_id"], subscription_id);
+    let next_cursor = page["next_cursor"].as_u64().expect("next cursor");
+    let page_text = page.to_string();
+    assert!(!page_text.contains(&first_voucher));
+    assert!(!page_text.contains(&second_voucher));
+    assert!(!page_text.contains(&subscription_token));
+
+    let (status, rest) = action(
+        &app,
+        &token,
+        "vouchers.redemptions.list",
+        json!({ "limit": 10, "cursor": next_cursor }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{rest}");
+    let items = rest["redemptions"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["order_id"], 50);
+    assert!(rest["next_cursor"].is_null());
+
+    let (status, filtered) = action(
+        &app,
+        &token,
+        "vouchers.redemptions.list",
+        json!({ "provider_id": 0, "subscription_id": subscription_id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{filtered}");
+    assert_eq!(filtered["redemptions"].as_array().unwrap().len(), 2);
+    let (status, empty) = action(
+        &app,
+        &token,
+        "vouchers.redemptions.list",
+        json!({ "provider_id": 7 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{empty}");
+    assert_eq!(empty["redemptions"].as_array().unwrap().len(), 0);
+}

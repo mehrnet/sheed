@@ -6390,6 +6390,77 @@
       "result": "JSON object",
       "safe": false,
       "title": "Redeem voucher"
+    },
+    {
+      "audit_read": true,
+      "category": "vouchers",
+      "confirm": null,
+      "danger": "normal",
+      "description": "List redeemed voucher orders and the subscriptions they credited, newest first. Voucher tokens are never returned.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Provider ID",
+          "max": 65535,
+          "min": 0,
+          "name": "provider_id",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Subscription ID",
+          "max": null,
+          "min": 0,
+          "name": "subscription_id",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": 50,
+          "description": "",
+          "label": "Limit",
+          "max": 200,
+          "min": 1,
+          "name": "limit",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "Cursor",
+          "max": null,
+          "min": null,
+          "name": "cursor",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        }
+      ],
+      "id": "vouchers.redemptions.list",
+      "method": "POST",
+      "path": "/api/v1/actions/vouchers.redemptions.list",
+      "permissions": [
+        "subscriptions.read"
+      ],
+      "previewable": false,
+      "result": "Redemption history without voucher tokens and a next cursor.",
+      "safe": true,
+      "title": "List voucher redemptions"
     }
   ],
   "endpoints": [

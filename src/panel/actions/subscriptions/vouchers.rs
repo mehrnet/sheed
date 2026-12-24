@@ -65,3 +65,52 @@ pub(crate) async fn delete_voucher_product(
         "deleted": deleted,
     }))
 }
+
+fn optional_u64(input: &Map<String, Value>, name: &str) -> Result<Option<u64>, ActionError> {
+    match input.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value.as_u64().map(Some).ok_or_else(|| {
+            ActionError::bad_request(format!("`{name}` must be a non-negative integer"))
+        }),
+    }
+}
+
+pub(crate) fn redemption_json(redemption: crate::store::RedemptionSummary) -> Value {
+    json!({
+        "redemption_id": redemption.id,
+        "provider_id": redemption.provider_id,
+        "order_id": redemption.order_id,
+        "subscription_id": redemption.subscription_id,
+        "redeemed_at": redemption.redeemed_at,
+    })
+}
+
+pub(crate) async fn list_redemptions(
+    state: &ApiState,
+    input: &Map<String, Value>,
+) -> Result<Value, ActionError> {
+    let provider_id = optional_u64(input, "provider_id")?
+        .map(|value| {
+            u16::try_from(value)
+                .map_err(|_| ActionError::bad_request("provider_id is out of range"))
+        })
+        .transpose()?;
+    let subscription_id = optional_u64(input, "subscription_id")?;
+    let cursor = optional_u64(input, "cursor")?;
+    let limit = optional_u64(input, "limit")?.unwrap_or(50) as usize;
+    if !(1..=200).contains(&limit) {
+        return Err(ActionError::bad_request("limit must be between 1 and 200"));
+    }
+    let (redemptions, next_cursor) = state
+        .store
+        .list_redemptions(provider_id, subscription_id, cursor, limit)
+        .await
+        .map_err(store_error)?;
+    Ok(json!({
+        "redemptions": redemptions
+            .into_iter()
+            .map(redemption_json)
+            .collect::<Vec<_>>(),
+        "next_cursor": next_cursor,
+    }))
+}

@@ -1,6 +1,6 @@
 # Action-manifest API, CLI, and web shell
 
-<!-- api-contract: a834d5fe585e0f870d01d44b9818ea50bfd54d4967c93375a4e98a230ed08e23 -->
+<!-- api-contract: bb33a2aebf48c2375bc201844ae75cca656af0519159574215128fc30f3ee50a -->
 
 The hash above pins this document to the content-addressed contract in
 [`api-contract.json`](api-contract.json). The contract covers actions, fields,
@@ -299,9 +299,10 @@ Infrastructure identifiers (`node_id`) are machine-appointed ULIDs: 26-character
 | `subscriptions.rotate_token` | `subscriptions.write` | `subscription_id` | Rotates the subscription bearer token and returns the new public URL. The old URL is invalid immediately. |
 | `subscriptions.set_route` | `subscriptions.write` | `subscription_id`, `outbound_id`, `inbound_id` (advanced) | Selects the route; omitted `inbound_id` is the subscription-wide default. The outbound and optional inbound must already be allowed. |
 | `vouchers.products.list` | `subscriptions.read` | — | List voucher `(provider_id, product_id)` to Access Group mappings. Safe. |
+| `vouchers.redemptions.list` | `subscriptions.read` | optional `provider_id`, `subscription_id`, `limit` (1–200), `cursor` | List redeemed voucher orders newest first without returning voucher tokens. Safe. |
 | `vouchers.products.set` | `vouchers.write` | `provider_id`, `product_id`, `access_group_id` | Map a voucher product to the Access Group it may bootstrap or top up. |
 | `vouchers.products.delete` | `vouchers.write` | `provider_id`, `product_id` | Remove a voucher product mapping. |
-| `vouchers.redeem` | `vouchers.write` | `token` (secret), optional `subscription_token` (secret) | Previewable. Omit `subscription_token` to bootstrap; provide it to top up that subscription. Atomic and single-use; rejects mismatched Access Groups. |
+| `vouchers.redeem` | `vouchers.write` | `token` (secret), optional `subscription_token` (secret) | Admin-only and previewable. Omit `subscription_token` to bootstrap; provide it to top up that subscription. Atomic and single-use; rejects mismatched Access Groups. Failed attempts are rate limited per admin and actor IP. |
 | `nodes.list` | `nodes.read` | — | Safe. |
 | `nodes.set_address` | `nodes.write` | `node_id`, `address` | Public host clients dial in generated configs. Empty clears it. |
 | `nodes.provision` | `nodes.write` | `node_id` (ULID), `token` (secret), `cert_fingerprint` (64 hex) | Rotates token/cert and clears revocation. |
@@ -613,6 +614,25 @@ in to the panel.
 An action is visible and executable only when the principal holds **all** of its
 listed permissions. The manifest filters actions and empty navigation groups.
 
+### Voucher exposure model
+
+Voucher redemption and product mappings are **admin-only** actions requiring
+`vouchers.write`; there is no end-user authentication or self-service voucher
+endpoint. Subscription users cannot reach the authenticated panel API. Voucher
+redemption shares the private subscription token only as an optional admin
+input for top-ups.
+
+Redemption notifications are journaled by the action audit trail, and the
+authoritative order history is exposed through `vouchers.redemptions.list`
+without voucher tokens. Failed redemption and preview attempts are rate limited
+per admin account and actor IP; defaults are 20 failures per 300 seconds with a
+300-second block, configurable with `SHEED_VOUCHER_MAX_ATTEMPTS`,
+`SHEED_VOUCHER_WINDOW_SECS`, and `SHEED_VOUCHER_BLOCK_SECS`. The `redemptions`
+table retains the exact 64-byte voucher token solely to reject two differently
+signed tokens for the same `(provider_id, order_id)`; it never leaves the
+database through list responses, journals, node control messages, or replica
+snapshots, and database backups must be protected as secret material.
+
 Subscription scopes can be granted as **all-data** or **own-data**. An admin
 with `subscriptions.read` in `own_permissions` sees only subscription users
 whose `managed_by` is that admin; `subscriptions.write` in `own_permissions`
@@ -668,11 +688,15 @@ They receive these top-level values:
 | `subscription_id`, `user_id` | Subscription and parent user ids |
 | `access_group_id`, `access_group_name` | Access Group that governs the subscription |
 | `subscription_url` | Canonical subscription URL |
-| `total_bytes`, `remaining_bytes`, `used_bytes`, `expires_at`, `active` | Aggregated quota summary |
-| `quotas` | Stacked quota views for the subscription |
-| `profiles` | Reachable endpoints grouped by egress and node |
+| `total_bytes`, `remaining_bytes`, `used_bytes`, `expires_at`, `active` | Aggregated quota summary (live panel render only) |
+| `quotas` | Stacked quota views for the subscription (live panel render only; empty on replicas) |
+| `profiles` | Reachable endpoints grouped by egress and node (live panel render only; empty on replicas) |
 | `settings` | Default settings merged with the user's settings |
 | `page_template` | Selected template metadata (`id`, `name`) |
+| `live_data` | `true` on the live panel render; `false` on replicas |
+| `replica` | `true` on replica nodes |
+| `projection_version` | Replica projection contract version (`2` on current replicas; `0` on live panel renders) |
+| `voucher_state` | `false` by explicit contract: voucher state remains panel-only |
 
 Common settings are `title`, `subtitle`, `brand_name`, `eyebrow`,
 `support_url`, and `custom_css`. The built-in page applies `title`,
@@ -697,6 +721,17 @@ any keys they need.
   </body>
 </html>
 ```
+
+Replica nodes negotiate the versioned `+replica2` projection contract. It
+explicitly carries `live_data: false`, `profiles: false`, and
+`voucher_state: false`: replicas cache only public page metadata, settings, and
+templates. Live quota/usage state, entitlement-derived profiles/credentials, and
+voucher state remain panel-only. Older `+replica1` nodes keep receiving the
+legacy v1 projection format.
+
+Rendering, template validation, and previews share bounded blocking workers,
+truthful fuel limits, and a wall-clock timeout; previews run through the same
+bounded render path as public subscription pages.
 
 The panel renders the template source, it does not compile JSX. A JSX template
 must be prebuilt to HTML/JavaScript before storing it; the resulting HTML can use

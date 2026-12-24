@@ -146,6 +146,7 @@ const GLOBAL_ACTIONS: &[&str] = &[
     "system.backup",
     "vouchers.products.delete",
     "vouchers.products.list",
+    "vouchers.redemptions.list",
     "vouchers.products.set",
     "vouchers.redeem",
 ];

@@ -139,3 +139,44 @@ fn trojan_generates_a_unique_password_credential() {
     let second = generate("trojan", &json!({}), &used, None).unwrap();
     assert_ne!(credentials["password"], second["password"]);
 }
+
+#[test]
+fn outcomes_distinguish_intentional_and_failed_provisioning() {
+    assert_eq!(
+        generate_outcome("l2tp", &json!({}), &[], None),
+        CredentialOutcome::NotNeeded
+    );
+    assert_eq!(
+        generate_outcome("openvpn", &json!({}), &[], None),
+        CredentialOutcome::NotNeeded
+    );
+    assert!(matches!(
+        generate_outcome(
+            "wireguard",
+            &json!({"interface": {"address": "10.0.0.1/16"}}),
+            &[],
+            None
+        ),
+        CredentialOutcome::Failed(_)
+    ));
+    assert!(matches!(
+        generate_outcome("wireguard", &json!({}), &[], None),
+        CredentialOutcome::Failed(_)
+    ));
+    let used: Vec<Value> = (2..=254)
+        .map(|host| json!({"allowed_ips": format!("10.66.0.{host}/32")}))
+        .collect();
+    assert!(matches!(
+        generate_outcome(
+            "wireguard",
+            &json!({"interface": {"address": "10.66.0.1/24"}}),
+            &used,
+            None
+        ),
+        CredentialOutcome::Failed(_)
+    ));
+    assert!(matches!(
+        generate_outcome("shadowsocks", &json!({"method": "unknown"}), &[], None),
+        CredentialOutcome::Failed(_)
+    ));
+}

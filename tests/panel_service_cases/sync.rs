@@ -335,7 +335,8 @@ async fn replica_projection_syncs_snapshot_and_deltas(pool: sqlx::PgPool) {
                 subscriptions.push(subscription)
             }
             sheed::replica::SnapshotRecord::Page(page) => pages.push(page),
-            sheed::replica::SnapshotRecord::Template(_) => {}
+            sheed::replica::SnapshotRecord::Template(_)
+            | sheed::replica::SnapshotRecord::Contract(_) => {}
         }
         Ok(())
     })
@@ -954,4 +955,184 @@ async fn replica_snapshot_encoding_keeps_heartbeats_and_policy_responsive(pool: 
         subscriptions >= 2000,
         "decoded {subscriptions} subscriptions"
     );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn replica_v2_negotiates_panel_only_contract(pool: sqlx::PgPool) {
+    let mut config = config();
+    config.public_url = "https://panel.example".into();
+    let store = PgStore::from_pool(pool.clone());
+    let mut service = MasterService::with_store(store.clone(), key(), config);
+    service
+        .store()
+        .upsert_node(node_a(), "token-a", [5u8; 32], T0)
+        .await
+        .unwrap();
+    service.insert_empty_subscription(SUB, T0).await.unwrap();
+    let group = store
+        .upsert_access_group(
+            AccessGroupInput {
+                access_group_id: None,
+                name: "Replica V2".into(),
+                description: String::new(),
+                enabled: true,
+                inbound_ids: Vec::new(),
+                outbound_ids: Vec::new(),
+            },
+            T0,
+        )
+        .await
+        .unwrap();
+    store
+        .set_subscription_access_group(SUB, &group.access_group_id, Some("token-v2"), T0)
+        .await
+        .unwrap();
+
+    let conn = service.connect();
+    let out = service
+        .handle(
+            conn,
+            Message::Hello(Hello {
+                protocol_version: PROTOCOL_VERSION,
+                node_id: node_a(),
+                epoch: EPOCH_A,
+                software_version: "test+replica1+replica2".into(),
+                auth_token: "test-token".into(),
+            }),
+            T0,
+        )
+        .await
+        .unwrap();
+    assert!(
+        out.iter()
+            .any(|(_, message)| matches!(message, Message::ReplicaReady))
+    );
+    let out = service
+        .handle(
+            conn,
+            Message::ReplicaHello(sheed::replica::ReplicaHello {
+                have_generation: 0,
+                resume_generation: 0,
+                resume_offset: 0,
+            }),
+            T0 + 1,
+        )
+        .await
+        .unwrap();
+    assert!(out.is_empty(), "snapshot encoding is asynchronous");
+    let (manifest, out) = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let out = service.tick(T0 + 2).await.unwrap();
+            if let Some(manifest) = out.iter().find_map(|(_, message)| match message {
+                Message::ReplicaManifestV2(manifest) => Some(manifest.clone()),
+                _ => None,
+            }) {
+                break (manifest, out);
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("replica v2 manifest");
+    assert_eq!(
+        manifest.contract,
+        sheed::replica::ReplicaContract::panel_only()
+    );
+
+    let mut payload = Vec::new();
+    for (_, message) in &out {
+        if let Message::ReplicaChunk(chunk) = message {
+            payload.extend_from_slice(&chunk.data);
+        }
+    }
+    while (payload.len() as u64) < manifest.total_bytes {
+        let out = service
+            .handle(
+                conn,
+                Message::ReplicaAck(sheed::replica::ReplicaAck {
+                    generation: manifest.generation,
+                    next_offset: payload.len() as u64,
+                }),
+                T0 + 2,
+            )
+            .await
+            .unwrap();
+        let mut progressed = false;
+        for (_, message) in &out {
+            if let Message::ReplicaChunk(chunk) = message {
+                payload.extend_from_slice(&chunk.data);
+                progressed = true;
+            }
+        }
+        assert!(progressed, "replica v2 sync stalled");
+    }
+    let _ = service
+        .handle(
+            conn,
+            Message::ReplicaAck(sheed::replica::ReplicaAck {
+                generation: manifest.generation,
+                next_offset: payload.len() as u64,
+            }),
+            T0 + 3,
+        )
+        .await
+        .unwrap();
+
+    let mut seen_contract = None;
+    let mut subscriptions = Vec::new();
+    sheed::replica::decode_snapshot_versioned(
+        payload.as_slice(),
+        |contract| {
+            seen_contract = Some(contract);
+            Ok(())
+        },
+        |record| {
+            if let sheed::replica::SnapshotRecord::Subscription(subscription) = record {
+                subscriptions.push(subscription);
+            }
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        seen_contract,
+        Some(sheed::replica::ReplicaContract::panel_only())
+    );
+    assert_eq!(subscriptions.len(), 1);
+    assert_eq!(subscriptions[0].subscription_id, SUB);
+    assert_eq!(
+        subscriptions[0].token_hash,
+        sheed::replica::token_hash("token-v2")
+    );
+
+    sqlx::query("UPDATE subscriptions SET name = 'RenamedV2' WHERE id = $1")
+        .bind(SUB as i64)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let out = service
+        .handle(
+            conn,
+            Message::ReplicaHello(sheed::replica::ReplicaHello {
+                have_generation: manifest.generation,
+                resume_generation: 0,
+                resume_offset: 0,
+            }),
+            T0 + 4,
+        )
+        .await
+        .unwrap();
+    let delta = out
+        .iter()
+        .find_map(|(_, message)| match message {
+            Message::ReplicaDeltaV2(delta) => Some(delta.clone()),
+            _ => None,
+        })
+        .expect("replica v2 delta");
+    assert_eq!(
+        delta.contract,
+        sheed::replica::ReplicaContract::panel_only()
+    );
+    assert_eq!(delta.subscriptions.len(), 1);
+    assert_eq!(delta.subscriptions[0].name.as_deref(), Some("RenamedV2"));
 }

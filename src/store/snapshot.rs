@@ -116,6 +116,50 @@ impl<'a> ReadSnapshot<'a> {
         subscription_pages::subscription_template_tx(&mut self.tx, template_id).await
     }
 
+    pub async fn voucher_product(
+        &mut self,
+        provider_id: u16,
+        product_id: u16,
+    ) -> Result<Option<VoucherProductRecord>, StoreError> {
+        voucher_products::voucher_product_tx(&mut self.tx, provider_id, product_id).await
+    }
+
+    pub async fn access_group_enabled(
+        &mut self,
+        access_group_id: &str,
+    ) -> Result<Option<bool>, StoreError> {
+        access_groups::access_group_enabled_tx(&mut self.tx, access_group_id).await
+    }
+
+    pub async fn subscription_access_group(
+        &mut self,
+        subscription_id: u64,
+    ) -> Result<Option<String>, StoreError> {
+        let row = sqlx::query("SELECT access_group_id FROM subscriptions WHERE id = $1")
+            .bind(id_i64(subscription_id)?)
+            .fetch_optional(&mut *self.tx)
+            .await?;
+        match row {
+            Some(row) => row.try_get("access_group_id").map_err(Into::into),
+            None => Ok(None),
+        }
+    }
+
+    pub async fn redemption(
+        &mut self,
+        provider_id: u16,
+        order_id: u32,
+    ) -> Result<Option<RedemptionRecord>, StoreError> {
+        get_redemption_tx(
+            &mut self.tx,
+            ProviderOrder {
+                provider_id,
+                order_id,
+            },
+        )
+        .await
+    }
+
     pub async fn list_inbounds(&mut self) -> Result<Vec<InboundRecord>, StoreError> {
         inbounds::list_inbounds_tx(&mut self.tx).await
     }

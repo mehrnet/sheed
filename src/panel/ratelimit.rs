@@ -46,12 +46,32 @@ impl LoginLimiter {
     }
 
     pub fn from_env() -> Self {
-        let window = env_duration("SHEED_LOGIN_WINDOW_SECS", 300);
-        let block = env_duration("SHEED_LOGIN_BLOCK_SECS", 900);
-        let max = std::env::var("SHEED_LOGIN_MAX_ATTEMPTS")
+        Self::from_env_named(
+            "SHEED_LOGIN_WINDOW_SECS",
+            "SHEED_LOGIN_MAX_ATTEMPTS",
+            "SHEED_LOGIN_BLOCK_SECS",
+            300,
+            10,
+            900,
+        )
+    }
+
+    /// Build a limiter from explicitly named environment variables.
+    pub fn from_env_named(
+        window_var: &str,
+        max_var: &str,
+        block_var: &str,
+        default_window_secs: u64,
+        default_max_attempts: u32,
+        default_block_secs: u64,
+    ) -> Self {
+        let window = env_duration(window_var, default_window_secs);
+        let block = env_duration(block_var, default_block_secs);
+        let max = std::env::var(max_var)
             .ok()
             .and_then(|value| value.parse::<u32>().ok())
-            .unwrap_or(10);
+            .filter(|value| *value > 0)
+            .unwrap_or(default_max_attempts);
         Self::new(window, max, block)
     }
 

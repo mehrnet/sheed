@@ -237,6 +237,7 @@ journal_archive(                   -- immutable copy of pruned rows
 );
 
 redemptions(
+    id BIGSERIAL UNIQUE,            -- stable keyset cursor for admin history
     provider_id INTEGER NOT NULL,
     order_id BIGINT NOT NULL,
     subscription_id BIGINT NOT NULL,
@@ -405,13 +406,18 @@ subscription display metadata keyed by SHA-256 of the public token, user page
 settings, and templates. It never exports the ledger, usage buckets,
 credentials, or raw tokens.
 
-The control connection negotiates `+replica1`. A node asks for its current
-generation; the panel answers with either a bounded `ReplicaDelta` or a zstd
-stream of length-prefixed postcard records sent in 256 KiB chunks. The node
-writes chunks to a temp file, verifies the manifest SHA-256, and applies the
-stream through SQLite one record at a time. A reconnect can resume an
-incomplete stream from its byte offset. Deltas are driven by a revision table
-whose triggers ignore usage-only subscription updates.
+The control connection negotiates `+replica2` (with legacy `+replica1`
+fallback). A v2 manifest, delta, and snapshot header carry an explicit
+`ReplicaContract` whose `live_data`, `profiles`, and `voucher_state` flags are
+`false`: live usage/quota state, entitlement-derived profiles, and voucher state
+remain panel-only. The node rejects a contract that exposes those fields. A
+node asks for its current generation; the panel answers with either a bounded
+`ReplicaDelta`/`ReplicaDeltaV2` or a zstd stream of length-prefixed postcard
+records sent in 256 KiB chunks. The node writes chunks to a temp file, verifies
+the manifest SHA-256, and applies the stream through SQLite one record at a
+time. A reconnect can resume an incomplete stream from its byte offset. Deltas
+are driven by a revision table whose triggers ignore usage-only subscription
+updates.
 
 Each replica carries a short lease and a minimum generation. A node stops
 serving when the lease expires or its local generation falls behind the floor,
@@ -495,7 +501,15 @@ Any error rolls the whole transaction back. There is no state where a voucher
 is burned without its quota, credentials, route, or assignments, or where a quota
 is activated twice. Replaying an already-redeemed token returns
 `AlreadyRedeemed` and idempotently repairs missing credentials/routes for its
-current enabled Access Group.
+current enabled Access Group. Credential generation returns typed outcomes:
+intentional manual/no-credential protocols are `NotNeeded`, while malformed
+settings or exhausted pools are `Failed` and abort the transaction.
+
+`RedeemResult` returns the committed access group and stored subscription token
+from the same transaction, so the action response cannot mix revisions. Voucher
+previews run inside one repeatable-read `ReadSnapshot`. Redemptions are
+admin-only (`vouchers.write`), rate-limited per admin/IP, and listed without
+tokens via `vouchers.redemptions.list`.
 
 ---
 

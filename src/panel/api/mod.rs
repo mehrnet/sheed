@@ -73,6 +73,8 @@ pub struct ApiState {
     pub certs_dir: std::path::PathBuf,
     /// Per-process login and password-spray limiter.
     pub login_limiter: Arc<Mutex<LoginLimiter>>,
+    /// Per-process limiter for voucher redemption/preview attempts.
+    pub voucher_limiter: Arc<Mutex<LoginLimiter>>,
     /// Bounds concurrent action execution so one client cannot exhaust the
     /// panel's database/CPU budget.
     pub action_slots: Arc<Semaphore>,
@@ -106,6 +108,14 @@ impl ApiState {
                 .expect("default public URL is valid"),
             certs_dir: std::path::PathBuf::from("certs"),
             login_limiter: Arc::new(Mutex::new(LoginLimiter::from_env())),
+            voucher_limiter: Arc::new(Mutex::new(LoginLimiter::from_env_named(
+                "SHEED_VOUCHER_WINDOW_SECS",
+                "SHEED_VOUCHER_MAX_ATTEMPTS",
+                "SHEED_VOUCHER_BLOCK_SECS",
+                300,
+                20,
+                300,
+            ))),
             action_slots: Arc::new(Semaphore::new(
                 std::env::var("SHEED_ACTION_CONCURRENCY")
                     .ok()
@@ -137,6 +147,11 @@ impl ApiState {
 
     pub fn with_login_limiter(mut self, limiter: LoginLimiter) -> Self {
         self.login_limiter = Arc::new(Mutex::new(limiter));
+        self
+    }
+
+    pub fn with_voucher_limiter(mut self, limiter: LoginLimiter) -> Self {
+        self.voucher_limiter = Arc::new(Mutex::new(limiter));
         self
     }
 
@@ -682,6 +697,9 @@ struct ActionRun<'a> {
 
 impl ActionRun<'_> {
     async fn complete_success(&self, value: &Value) {
+        if self.action_id == "vouchers.redeem" {
+            record_voucher_success(self.state, self.principal, self.meta);
+        }
         let elapsed = elapsed_ms(self.started);
         Metrics::inc(&self.state.metrics.actions_completed);
         self.state.metrics.observe_action(self.action_id, elapsed);
@@ -752,6 +770,9 @@ impl ActionRun<'_> {
     }
 
     async fn complete_failure(&self, error: ActionError) -> ApiFailure {
+        if self.action_id == "vouchers.redeem" {
+            record_voucher_failure(self.state, self.principal, self.meta);
+        }
         let elapsed = elapsed_ms(self.started);
         Metrics::inc(&self.state.metrics.actions_failed);
         self.state.metrics.observe_action(self.action_id, elapsed);
@@ -851,6 +872,24 @@ async fn run_action(
     let normalized = spec
         .validate_input(&input)
         .map_err(ApiFailure::bad_request)?;
+    if action_id == "vouchers.redeem"
+        && let Some(wait_secs) = voucher_rate_limit_wait(&state, &principal, &meta)
+    {
+        journal_security(
+            &state,
+            Some(&principal.username),
+            "Voucher redemption rate limited",
+            "denied",
+            Some("rate_limited"),
+            Some("bearer"),
+            &meta,
+            json!({ "action": action_id, "retry_after_secs": wait_secs }),
+        )
+        .await;
+        return Err(ApiFailure::too_many_requests(format!(
+            "too many voucher attempts; retry in {wait_secs}s"
+        )));
+    }
     let idempotency_key = action_idempotency_key(&spec, &headers);
     if let Some(replay) = begin_idempotent_action(
         &state,
@@ -976,6 +1015,24 @@ async fn preview_action(
     let normalized = spec
         .validate_input(&input)
         .map_err(ApiFailure::bad_request)?;
+    if action_id == "vouchers.redeem"
+        && let Some(wait_secs) = voucher_rate_limit_wait(&state, &principal, &meta)
+    {
+        journal_security(
+            &state,
+            Some(&principal.username),
+            "Voucher preview rate limited",
+            "denied",
+            Some("rate_limited"),
+            Some("bearer"),
+            &meta,
+            json!({ "action": action_id, "retry_after_secs": wait_secs }),
+        )
+        .await;
+        return Err(ApiFailure::too_many_requests(format!(
+            "too many voucher attempts; retry in {wait_secs}s"
+        )));
+    }
     if let Err(error) =
         crate::panel::policy::authorize(&state, &principal, &spec, &normalized).await
     {
@@ -998,9 +1055,15 @@ async fn preview_action(
         .store
         .record_request_context(&context, now_secs())
         .await;
-    let value = actions::preview(&state, &action_id, &normalized, now_secs())
-        .await
-        .map_err(ApiFailure::from)?;
+    let value = match actions::preview(&state, &action_id, &normalized, now_secs()).await {
+        Ok(value) => value,
+        Err(error) => {
+            if action_id == "vouchers.redeem" {
+                record_voucher_failure(&state, &principal, &meta);
+            }
+            return Err(ApiFailure::from(error));
+        }
+    };
     journal_action(
         &state,
         &principal,
@@ -1019,6 +1082,37 @@ async fn preview_action(
     )
     .await;
     Ok(Json(value))
+}
+
+fn voucher_limit_keys(principal: &Principal, meta: &RequestMeta) -> Vec<String> {
+    let mut keys = vec![format!("voucher-admin:{}", principal.user_id)];
+    if let Some(ip) = &meta.actor_ip {
+        keys.push(format!("voucher-ip:{ip}"));
+    }
+    keys
+}
+
+fn voucher_rate_limit_wait(
+    state: &ApiState,
+    principal: &Principal,
+    meta: &RequestMeta,
+) -> Option<u64> {
+    let keys = voucher_limit_keys(principal, meta);
+    let remaining = {
+        let mut limiter = crate::sync::lock_or_recover(&state.voucher_limiter);
+        limiter.check(&keys)
+    }?;
+    Some(remaining.as_secs().max(1))
+}
+
+fn record_voucher_failure(state: &ApiState, principal: &Principal, meta: &RequestMeta) {
+    let keys = voucher_limit_keys(principal, meta);
+    crate::sync::lock_or_recover(&state.voucher_limiter).record_failure(&keys);
+}
+
+fn record_voucher_success(state: &ApiState, principal: &Principal, meta: &RequestMeta) {
+    let keys = voucher_limit_keys(principal, meta);
+    crate::sync::lock_or_recover(&state.voucher_limiter).record_success(&keys);
 }
 
 fn elapsed_ms(started: Instant) -> u64 {

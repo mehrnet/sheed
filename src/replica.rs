@@ -9,8 +9,9 @@ use std::io::{Read, Write};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-pub const REPLICA_FEATURE: &str = "+replica1";
-pub const REPLICA_PROTOCOL_VERSION: u32 = 1;
+pub const REPLICA_FEATURE: &str = "+replica2";
+pub const REPLICA_LEGACY_FEATURE: &str = "+replica1";
+pub const REPLICA_PROTOCOL_VERSION: u32 = 2;
 pub const MAX_CHUNK_BYTES: usize = 256 * 1024;
 pub const MAX_SNAPSHOT_BYTES: u64 = 512 * 1024 * 1024;
 pub const MAX_DELTA_SUBSCRIPTIONS: usize = 512;
@@ -19,6 +20,7 @@ pub const MAX_DELTA_TEMPLATES: usize = 64;
 pub const MAX_DELTA_DELETES: usize = 1024;
 pub const MAX_RECORD_BYTES: usize = 2 * 1024 * 1024;
 pub const SNAPSHOT_MAGIC: &[u8; 5] = b"SHRP2";
+pub const SNAPSHOT_MAGIC_V2: &[u8; 5] = b"SHRP3";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReplicaTemplate {
@@ -58,6 +60,55 @@ pub struct ReplicaProjection {
     pub subscriptions: Vec<ReplicaSubscription>,
 }
 
+/// Explicit v2 replica projection contract.
+///
+/// Live quota usage, entitlement-derived profiles, and voucher redemption
+/// state remain panel-only. A replica may only cache public page shell
+/// metadata and templates. The booleans are part of the wire contract so an
+/// accidental future projection change must bump the protocol and be reviewed
+/// instead of overloading existing snapshot fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplicaContract {
+    pub protocol_version: u32,
+    pub live_data: bool,
+    pub voucher_state: bool,
+    pub profiles: bool,
+}
+
+impl ReplicaContract {
+    pub fn panel_only() -> Self {
+        Self {
+            protocol_version: REPLICA_PROTOCOL_VERSION,
+            live_data: false,
+            voucher_state: false,
+            profiles: false,
+        }
+    }
+
+    pub fn legacy_v1() -> Self {
+        Self {
+            protocol_version: 1,
+            live_data: false,
+            voucher_state: false,
+            profiles: false,
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), ReplicaError> {
+        if self.protocol_version != 1 && self.protocol_version != REPLICA_PROTOCOL_VERSION {
+            return Err(ReplicaError::Invalid(
+                "unsupported replica protocol version",
+            ));
+        }
+        if self.live_data || self.voucher_state || self.profiles {
+            return Err(ReplicaError::Invalid(
+                "replica contract exposes panel-only data",
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReplicaManifest {
     pub generation: u64,
@@ -68,6 +119,19 @@ pub struct ReplicaManifest {
     pub min_generation: u64,
     /// Byte offset where this stream starts when resuming a partial snapshot.
     pub resume_offset: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplicaManifestV2 {
+    pub generation: u64,
+    pub total_bytes: u64,
+    pub sha256: String,
+    pub lease_until: u64,
+    pub upstream_url: String,
+    pub min_generation: u64,
+    /// Byte offset where this stream starts when resuming a partial snapshot.
+    pub resume_offset: u64,
+    pub contract: ReplicaContract,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -114,6 +178,21 @@ pub struct ReplicaDelta {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplicaDeltaV2 {
+    pub from_generation: u64,
+    pub generation: u64,
+    pub templates: Vec<ReplicaTemplate>,
+    pub pages: Vec<ReplicaPage>,
+    pub subscriptions: Vec<ReplicaSubscription>,
+    /// Subscription ids whose token is no longer served.
+    pub deletes: Vec<u64>,
+    pub lease_until: u64,
+    pub upstream_url: String,
+    pub min_generation: u64,
+    pub contract: ReplicaContract,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReplicaLease {
     pub generation: u64,
     pub lease_until: u64,
@@ -126,6 +205,8 @@ pub enum SnapshotRecord {
     Template(ReplicaTemplate),
     Page(ReplicaPage),
     Subscription(ReplicaSubscription),
+    /// Version-2 snapshot header carrying the explicit projection contract.
+    Contract(ReplicaContract),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -163,12 +244,40 @@ pub fn validate_snapshot_size(total_bytes: u64) -> Result<(), ReplicaError> {
     Ok(())
 }
 
-/// Encode a projection as a zstd-compressed stream of bounded records.
+/// Encode a legacy v1 projection as a zstd-compressed stream of bounded records.
 pub fn encode_snapshot(projection: &ReplicaProjection) -> Result<Vec<u8>, ReplicaError> {
+    encode_snapshot_with(projection, None)
+}
+
+/// Encode a v2 projection carrying the explicit panel-only contract.
+pub fn encode_snapshot_v2(
+    projection: &ReplicaProjection,
+    contract: ReplicaContract,
+) -> Result<Vec<u8>, ReplicaError> {
+    contract.validate()?;
+    if contract.protocol_version != REPLICA_PROTOCOL_VERSION {
+        return Err(ReplicaError::Invalid(
+            "replica v2 snapshot requires a v2 contract",
+        ));
+    }
+    encode_snapshot_with(projection, Some(contract))
+}
+
+fn encode_snapshot_with(
+    projection: &ReplicaProjection,
+    contract: Option<ReplicaContract>,
+) -> Result<Vec<u8>, ReplicaError> {
     let mut output = Vec::new();
     {
         let mut encoder = zstd::Encoder::new(&mut output, 3)?;
-        encoder.write_all(SNAPSHOT_MAGIC)?;
+        encoder.write_all(if contract.is_some() {
+            SNAPSHOT_MAGIC_V2
+        } else {
+            SNAPSHOT_MAGIC
+        })?;
+        if let Some(contract) = contract {
+            write_record(&mut encoder, &SnapshotRecord::Contract(contract))?;
+        }
         for template in &projection.templates {
             write_record(&mut encoder, &SnapshotRecord::Template(template.clone()))?;
         }
@@ -190,14 +299,26 @@ pub fn encode_snapshot(projection: &ReplicaProjection) -> Result<Vec<u8>, Replic
 /// Decode one record at a time so replica apply memory stays O(record).
 pub fn decode_snapshot<R: Read>(
     reader: R,
+    apply: impl FnMut(SnapshotRecord) -> Result<(), ReplicaError>,
+) -> Result<(), ReplicaError> {
+    decode_snapshot_versioned(reader, |_| Ok(()), apply)
+}
+
+/// Decode v1 or v2 snapshot records, surfacing the v2 contract before records.
+pub fn decode_snapshot_versioned<R: Read>(
+    reader: R,
+    mut on_contract: impl FnMut(ReplicaContract) -> Result<(), ReplicaError>,
     mut apply: impl FnMut(SnapshotRecord) -> Result<(), ReplicaError>,
 ) -> Result<(), ReplicaError> {
     let mut decoder = zstd::Decoder::new(reader)?;
     let mut magic = [0u8; 5];
     decoder.read_exact(&mut magic)?;
-    if &magic != SNAPSHOT_MAGIC {
-        return Err(ReplicaError::Invalid("bad snapshot magic"));
-    }
+    let version = match &magic {
+        m if m == SNAPSHOT_MAGIC => 1,
+        m if m == SNAPSHOT_MAGIC_V2 => 2,
+        _ => return Err(ReplicaError::Invalid("bad snapshot magic")),
+    };
+    let mut saw_contract = false;
     while let Some(length) = read_length(&mut decoder)? {
         if length > MAX_RECORD_BYTES {
             return Err(ReplicaError::RecordTooLarge);
@@ -205,7 +326,34 @@ pub fn decode_snapshot<R: Read>(
         let mut bytes = vec![0u8; length];
         decoder.read_exact(&mut bytes)?;
         let record: SnapshotRecord = postcard::from_bytes(&bytes)?;
-        apply(record)?;
+        match record {
+            SnapshotRecord::Contract(contract) => {
+                if version != 2 || saw_contract {
+                    return Err(ReplicaError::Invalid("unexpected replica contract record"));
+                }
+                contract.validate()?;
+                if contract.protocol_version != REPLICA_PROTOCOL_VERSION {
+                    return Err(ReplicaError::Invalid(
+                        "replica v2 contract version mismatch",
+                    ));
+                }
+                on_contract(contract)?;
+                saw_contract = true;
+            }
+            record => {
+                if version == 2 && !saw_contract {
+                    return Err(ReplicaError::Invalid(
+                        "replica v2 snapshot is missing its contract record",
+                    ));
+                }
+                apply(record)?;
+            }
+        }
+    }
+    if version == 2 && !saw_contract {
+        return Err(ReplicaError::Invalid(
+            "replica v2 snapshot is missing its contract record",
+        ));
     }
     Ok(())
 }
@@ -290,6 +438,50 @@ mod tests {
         assert_eq!(token_hash("abc"), token_hash("abc"));
         assert_ne!(token_hash("abc"), token_hash("abd"));
         assert_eq!(token_hash("abc").len(), 64);
+    }
+
+    #[test]
+    fn v2_snapshot_carries_explicit_panel_only_contract() {
+        let projection = ReplicaProjection {
+            generation: 3,
+            templates: vec![ReplicaTemplate {
+                template_id: "t1".into(),
+                name: "Default".into(),
+                content: "<p>{{ name }}</p>".into(),
+                enabled: true,
+            }],
+            pages: Vec::new(),
+            subscriptions: Vec::new(),
+        };
+        let contract = ReplicaContract::panel_only();
+        assert!(contract.validate().is_ok());
+        let bytes = encode_snapshot_v2(&projection, contract).unwrap();
+        let mut seen_contract = None;
+        let mut records = 0usize;
+        decode_snapshot_versioned(
+            bytes.as_slice(),
+            |contract| {
+                seen_contract = Some(contract);
+                Ok(())
+            },
+            |record| {
+                assert!(!matches!(record, SnapshotRecord::Contract(_)));
+                records += 1;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(seen_contract, Some(contract));
+        assert_eq!(records, 1);
+
+        let mut exposed = contract;
+        exposed.live_data = true;
+        assert!(encode_snapshot_v2(&projection, exposed).is_err());
+        assert!(exposed.validate().is_err());
+        let mut future = contract;
+        future.protocol_version = REPLICA_PROTOCOL_VERSION + 1;
+        assert!(future.validate().is_err());
+        assert!(ReplicaContract::legacy_v1().validate().is_ok());
     }
 
     #[test]

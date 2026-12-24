@@ -125,6 +125,7 @@ export function actionIcon(id: string): string {
     case "subscriptions.unassign": return "unlink";
     case "vouchers.redeem": return "ticket";
     case "vouchers.products.list": return "list";
+    case "vouchers.redemptions.list": return "receipt";
     case "vouchers.products.set": return "link";
     case "vouchers.products.delete": return "x";
     case "nodes.list": return "server";

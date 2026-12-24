@@ -7,13 +7,7 @@ use super::*;
 /// The callback receives the subscription id, inbound protocol and settings,
 /// existing users' credentials, and any subscription WireGuard private key so a
 /// single keypair can be reused across inbounds.
-pub type CredentialGenerator<'a> = dyn Fn(
-        u64,
-        &str,
-        &serde_json::Value,
-        &[serde_json::Value],
-        Option<&str>,
-    ) -> Option<serde_json::Value>
+pub type CredentialGenerator<'a> = dyn Fn(u64, &str, &serde_json::Value, &[serde_json::Value], Option<&str>) -> CredentialOutcome
     + Send
     + Sync
     + 'a;
@@ -151,19 +145,20 @@ impl PgStore {
             control_version,
         };
         upsert_subscription(&mut tx, &item, now_i, true).await?;
-        let token = format!("{}{}", crate::id::new(), crate::id::new());
-        sqlx::query(
+        let generated_token = format!("{}{}", crate::id::new(), crate::id::new());
+        let subscription_token: String = sqlx::query_scalar(
             "UPDATE subscriptions
              SET access_group_id = $2,
                  subscription_token = COALESCE(subscription_token, $3),
                  updated_at = $4
-             WHERE id = $1",
+             WHERE id = $1
+             RETURNING subscription_token",
         )
         .bind(id_i64(subscription_id)?)
         .bind(&access_group_id)
-        .bind(&token)
+        .bind(&generated_token)
         .bind(now_i)
-        .execute(&mut *tx)
+        .fetch_one(&mut *tx)
         .await?;
         sync_subscription_access_group_tx(&mut tx, subscription_id, &access_group_id, effective)
             .await?;
@@ -187,8 +182,60 @@ impl PgStore {
             subscription_id,
             subscription: item.subscription,
             control_version: item.control_version,
+            access_group_id: Some(access_group_id),
+            subscription_token: Some(subscription_token),
         })
     }
+    /// List redeemed voucher orders newest-first without returning tokens.
+    pub async fn list_redemptions(
+        &self,
+        provider_id: Option<u16>,
+        subscription_id: Option<u64>,
+        cursor: Option<u64>,
+        limit: usize,
+    ) -> Result<(Vec<RedemptionSummary>, Option<u64>), StoreError> {
+        let limit = limit.clamp(1, 200);
+        let provider = provider_id.map(i32::from);
+        let subscription = subscription_id.map(id_i64).transpose()?;
+        let before = cursor.map(id_i64).transpose()?;
+        let rows = sqlx::query(
+            "SELECT id, provider_id, order_id, subscription_id, redeemed_at
+             FROM redemptions
+             WHERE ($1::int IS NULL OR provider_id = $1)
+               AND ($2::bigint IS NULL OR subscription_id = $2)
+               AND ($3::bigint IS NULL OR id < $3)
+             ORDER BY id DESC
+             LIMIT $4",
+        )
+        .bind(provider)
+        .bind(subscription)
+        .bind(before)
+        .bind((limit + 1) as i64)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut redemptions = Vec::with_capacity(rows.len().min(limit));
+        for row in &rows {
+            let provider_id: i32 = row.try_get("provider_id")?;
+            let order_id: i64 = row.try_get("order_id")?;
+            redemptions.push(RedemptionSummary {
+                id: u64_from_i64(row.try_get("id")?)?,
+                provider_id: u16::try_from(provider_id)
+                    .map_err(|_| StoreError::Corrupt("redemption provider out of range"))?,
+                order_id: u32::try_from(order_id)
+                    .map_err(|_| StoreError::Corrupt("redemption order out of range"))?,
+                subscription_id: u64_from_i64(row.try_get("subscription_id")?)?,
+                redeemed_at: u64_from_i64(row.try_get("redeemed_at")?)?,
+            });
+        }
+        let next_cursor = if redemptions.len() > limit {
+            redemptions.truncate(limit);
+            redemptions.last().map(|redemption| redemption.id)
+        } else {
+            None
+        };
+        Ok((redemptions, next_cursor))
+    }
+
     pub async fn get_redemption(
         &self,
         provider_id: u16,
@@ -211,11 +258,11 @@ fn default_credentials(
     settings: &serde_json::Value,
     used: &[serde_json::Value],
     existing_private: Option<&str>,
-) -> Option<serde_json::Value> {
+) -> CredentialOutcome {
     if protocol == "openvpn" {
-        return None;
+        return CredentialOutcome::NotNeeded;
     }
-    crate::panel::provision::generate(protocol, settings, used, existing_private)
+    crate::panel::provision::generate_outcome(protocol, settings, used, existing_private)
 }
 
 /// Provision credentials and a default route for an Access Group inside the
@@ -284,8 +331,12 @@ pub(super) async fn provision_access_group_tx(
             ),
             None => default_credentials(&protocol, &settings, &used, wireguard_private.as_deref()),
         };
-        let Some(credentials) = generated else {
-            continue;
+        let credentials = match generated {
+            CredentialOutcome::Generated(credentials) => credentials,
+            CredentialOutcome::NotNeeded => continue,
+            CredentialOutcome::Failed(reason) => {
+                return Err(StoreError::Provisioning(reason));
+            }
         };
         if let Some(private) = credentials
             .get("private_key")

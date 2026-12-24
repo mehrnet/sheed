@@ -233,6 +233,8 @@ pub fn sample_context(settings: &Value) -> Value {
             profiles: vec![profile],
         }),
         replica: false,
+        projection_version: 0,
+        voucher_state: false,
     }
     .to_value()
 }

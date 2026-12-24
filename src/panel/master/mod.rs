@@ -36,6 +36,7 @@ struct Session {
     assignments: BTreeSet<SubscriptionId>,
     lease_ready: bool,
     replica_ready: bool,
+    replica_version: u32,
     replica_generation: u64,
     replica_stream: Option<ReplicaStream>,
     replica_job: Option<u64>,
@@ -56,6 +57,7 @@ struct EncodedReplicaSnapshot {
     generation: u64,
     payload: Arc<Vec<u8>>,
     sha256: String,
+    contract: Option<crate::replica::ReplicaContract>,
 }
 
 struct ReplicaSnapshotJob {
@@ -63,6 +65,7 @@ struct ReplicaSnapshotJob {
     job_id: u64,
     resume_generation: u64,
     resume_offset: u64,
+    version: u32,
     encoded: Result<EncodedReplicaSnapshot, String>,
 }
 

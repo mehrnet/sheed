@@ -8,11 +8,9 @@ impl PgStore {
         &self,
         access_group_id: &str,
     ) -> Result<Option<bool>, StoreError> {
-        let enabled: Option<bool> =
-            sqlx::query_scalar("SELECT enabled FROM access_groups WHERE access_group_id = $1")
-                .bind(access_group_id)
-                .fetch_optional(&self.pool)
-                .await?;
+        let mut snapshot = self.read_snapshot().await?;
+        let enabled = snapshot.access_group_enabled(access_group_id).await?;
+        snapshot.finish().await?;
         Ok(enabled)
     }
 
@@ -220,4 +218,16 @@ async fn replace_access_group_links_tx(
         outbound_ids,
     )
     .await
+}
+
+pub(super) async fn access_group_enabled_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    access_group_id: &str,
+) -> Result<Option<bool>, StoreError> {
+    let enabled: Option<bool> =
+        sqlx::query_scalar("SELECT enabled FROM access_groups WHERE access_group_id = $1")
+            .bind(access_group_id)
+            .fetch_optional(&mut **tx)
+            .await?;
+    Ok(enabled)
 }
