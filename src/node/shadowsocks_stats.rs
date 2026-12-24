@@ -16,6 +16,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 use crate::node::config::NodeInstance;
+use crate::sync::lock_or_recover;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(10);
 
@@ -180,7 +181,7 @@ async fn poll_config(config: &serde_json::Value, usage: &SharedUsage) -> Result<
         let body = http_get(address, &path).await?;
         let stats: StatsResponse =
             serde_json::from_slice(&body).context("parsing Shadowsocks stats response")?;
-        let mut usage = usage.lock().expect("shadowsocks usage lock");
+        let mut usage = lock_or_recover(usage);
         for user in stats.users {
             let Some(subscription_id) = map.get(&user.username) else {
                 continue;

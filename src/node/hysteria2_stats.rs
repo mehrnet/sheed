@@ -15,6 +15,7 @@ use tokio::net::TcpStream;
 
 use crate::node::config::NodeInstance;
 use crate::node::shadowsocks_stats::{SharedUsage, parse_http_response};
+use crate::sync::lock_or_recover;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(10);
 
@@ -55,7 +56,7 @@ async fn poll_once(instance: &NodeInstance, usage: &SharedUsage) -> Result<()> {
         let body = http_get(&map.stats, "/traffic?clear=1", map.secret.as_deref()).await?;
         let traffic: BTreeMap<String, Traffic> =
             serde_json::from_slice(&body).context("parsing Hysteria 2 traffic stats")?;
-        let mut usage = usage.lock().expect("hysteria2 usage lock");
+        let mut usage = lock_or_recover(usage);
         for (username, traffic) in traffic {
             let Some(subscription_id) = map.users.get(&username) else {
                 continue;

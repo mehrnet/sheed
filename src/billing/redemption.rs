@@ -7,10 +7,10 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use crate::muv::VoucherPayload;
-
 use crate::billing::error::BillingError;
 use crate::billing::quota::{CONTRACT_ID, ORDER_OPTS_LEN, Quota};
+use crate::muv::VoucherPayload;
+use crate::sync::lock_or_recover;
 
 /// Billing policy cap on the voucher claim window: one year.
 ///
@@ -71,7 +71,7 @@ impl InMemoryRedemptionStore {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<ProviderOrder, RedemptionRecord>> {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+        lock_or_recover(&self.inner)
     }
 }
 

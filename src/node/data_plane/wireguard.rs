@@ -210,38 +210,7 @@ pub(super) fn render_wireguard_config_for(
 }
 /// Move a client address from the inbound's base /24 into a group's /24.
 pub(super) fn remap_allowed_ips(allowed: &str, base: &str, group: &str) -> String {
-    let Some((allowed_ip, prefix)) = allowed.split_once('/') else {
-        return allowed.to_owned();
-    };
-    let Ok(allowed_ip) = allowed_ip.parse::<std::net::Ipv4Addr>() else {
-        return allowed.to_owned();
-    };
-    let Ok(base_ip) = base
-        .split('/')
-        .next()
-        .unwrap_or(base)
-        .parse::<std::net::Ipv4Addr>()
-    else {
-        return allowed.to_owned();
-    };
-    let Ok(group_ip) = group
-        .split('/')
-        .next()
-        .unwrap_or(group)
-        .parse::<std::net::Ipv4Addr>()
-    else {
-        return allowed.to_owned();
-    };
-    let base = base_ip.octets();
-    let group = group_ip.octets();
-    let host = allowed_ip.octets();
-    if group[0] != base[0] || group[1] != base[1] {
-        return allowed.to_owned();
-    }
-    format!(
-        "{}.{}.{}.{}/{}",
-        group[0], group[1], group[2], host[3], prefix
-    )
+    crate::address::remap_allowed_ips(allowed, base, group)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
