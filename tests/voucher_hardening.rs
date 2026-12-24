@@ -921,3 +921,163 @@ async fn voucher_redemption_history_lists_without_tokens(pool: sqlx::PgPool) {
     assert_eq!(status, StatusCode::OK, "{empty}");
     assert_eq!(empty["redemptions"].as_array().unwrap().len(), 0);
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn concurrent_distinct_subscriptions_get_unique_credentials(pool: sqlx::PgPool) {
+    let (app, token) = owner_app(&pool).await;
+    let store = PgStore::from_pool(pool.clone());
+    let key = key();
+    let (inbound_id, _, _, first_voucher) = setup_voucher_fixture(&app, &token, &key, 60).await;
+    let second_voucher = voucher(&key, 0, 1, 61, 5);
+
+    let first_app = app.clone();
+    let second_app = app.clone();
+    let first_token = token.clone();
+    let second_token = token.clone();
+    let (first, second) = tokio::join!(
+        action(
+            &first_app,
+            &first_token,
+            "vouchers.redeem",
+            json!({ "token": first_voucher }),
+        ),
+        action(
+            &second_app,
+            &second_token,
+            "vouchers.redeem",
+            json!({ "token": second_voucher }),
+        ),
+    );
+    assert_eq!(first.0, StatusCode::OK, "{first:?}");
+    assert_eq!(second.0, StatusCode::OK, "{second:?}");
+    let credentials = store.inbound_user_credentials(&inbound_id).await.unwrap();
+    assert_eq!(credentials.len(), 2, "{credentials:?}");
+    let addresses: std::collections::BTreeSet<_> = credentials
+        .iter()
+        .map(|value| {
+            value
+                .get("allowed_ips")
+                .and_then(|value| value.as_str())
+                .expect("wireguard address")
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(addresses.len(), 2, "{credentials:?}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn batch_template_provisions_credentials_inside_transaction(pool: sqlx::PgPool) {
+    let (app, token) = owner_app(&pool).await;
+    let store = PgStore::from_pool(pool.clone());
+    let key = key();
+    let (inbound_id, outbound_id, group_id, _) =
+        setup_voucher_fixture(&app, &token, &key, 70).await;
+    let _ = create_empty_subscription(&app, &token, 101).await;
+    let _ = create_empty_subscription(&app, &token, 102).await;
+    let (status, template) = action(
+        &app,
+        &token,
+        "provisioning_templates.import",
+        json!({
+            "template_id": "batch-atomic",
+            "access_group_id": group_id,
+            "name": "Batch atomic",
+            "description": "",
+            "quota_gb": 5,
+            "duration_h": 720,
+            "device_limit": 0,
+            "burnable": false,
+            "enabled": true,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{template}");
+    let (status, applied) = action(
+        &app,
+        &token,
+        "subscriptions.batch_apply_template",
+        json!({
+            "subscriptions": [101, 102],
+            "template_id": "batch-atomic",
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{applied}");
+    assert_eq!(applied["applied"], 2);
+    let rows: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT subscription_id, credentials->>'allowed_ips'
+         FROM inbound_users WHERE inbound_id = $1 ORDER BY subscription_id",
+    )
+    .bind(&inbound_id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_ne!(rows[0].1, rows[1].1, "{rows:?}");
+    for id in [101u64, 102] {
+        let access = store.subscription_access(id).await.unwrap();
+        assert_eq!(access.access_group_id.as_deref(), Some(group_id.as_str()));
+        assert_eq!(access.routes.len(), 1);
+        assert_eq!(access.routes[0].outbound_id, outbound_id);
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn voucher_history_is_scoped_for_own_data_admins(pool: sqlx::PgPool) {
+    let (app, owner_token) = owner_app(&pool).await;
+    let store = PgStore::from_pool(pool.clone());
+    let key = key();
+    let (_, _, _, first_voucher) = setup_voucher_fixture(&app, &owner_token, &key, 80).await;
+    let (status, admin) = action(
+        &app,
+        &owner_token,
+        "panel.admins.create",
+        json!({
+            "username": "voucher-own-reader",
+            "password": "voucher-own-reader-password",
+            "permissions": ["vouchers.write"],
+            "own_permissions": ["subscriptions.read"]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{admin}");
+    let admin_id = admin["admin"]["admin_id"].as_u64().unwrap();
+    let admin_token = store
+        .create_api_key(admin_id, "voucher-own", "", None, None, 1_800_000_000, None)
+        .await
+        .unwrap()
+        .0;
+
+    let (status, admin_redeemed) = action(
+        &app,
+        &admin_token,
+        "vouchers.redeem",
+        json!({ "token": first_voucher }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{admin_redeemed}");
+    let admin_subscription = admin_redeemed["subscription_id"].as_u64().unwrap();
+    let owner_voucher = voucher(&key, 0, 1, 81, 5);
+    let (status, owner_redeemed) = action(
+        &app,
+        &owner_token,
+        "vouchers.redeem",
+        json!({ "token": owner_voucher }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{owner_redeemed}");
+    let owner_subscription = owner_redeemed["subscription_id"].as_u64().unwrap();
+    assert_ne!(admin_subscription, owner_subscription);
+
+    let (status, admin_list) =
+        action(&app, &admin_token, "vouchers.redemptions.list", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{admin_list}");
+    let items = admin_list["redemptions"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{admin_list}");
+    assert_eq!(items[0]["subscription_id"], admin_subscription);
+
+    let (status, owner_list) =
+        action(&app, &owner_token, "vouchers.redemptions.list", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{owner_list}");
+    assert_eq!(owner_list["redemptions"].as_array().unwrap().len(), 2);
+}

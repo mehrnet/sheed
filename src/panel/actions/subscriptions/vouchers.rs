@@ -87,6 +87,7 @@ pub(crate) fn redemption_json(redemption: crate::store::RedemptionSummary) -> Va
 
 pub(crate) async fn list_redemptions(
     state: &ApiState,
+    principal: &Principal,
     input: &Map<String, Value>,
 ) -> Result<Value, ActionError> {
     let provider_id = optional_u64(input, "provider_id")?
@@ -101,9 +102,10 @@ pub(crate) async fn list_redemptions(
     if !(1..=200).contains(&limit) {
         return Err(ActionError::bad_request("limit must be between 1 and 200"));
     }
+    let managed_by = (!principal.can_all("subscriptions.read")).then_some(principal.user_id);
     let (redemptions, next_cursor) = state
         .store
-        .list_redemptions(provider_id, subscription_id, cursor, limit)
+        .list_redemptions(provider_id, subscription_id, managed_by, cursor, limit)
         .await
         .map_err(store_error)?;
     Ok(json!({

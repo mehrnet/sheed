@@ -645,3 +645,83 @@ async fn ingest_flood_drains_in_bounded_batches(pool: sqlx::PgPool) {
     assert_eq!(processed, 10_000);
     assert_eq!(store.node_ingest_backlog().await.unwrap(), 0);
 }
+
+#[sqlx::test]
+async fn concurrent_listener_group_allocation_is_serialized(pool: sqlx::PgPool) {
+    let store = PgStore::from_pool(pool);
+    let node = nid(9);
+    store
+        .upsert_node(node, "token", [7u8; 32], NOW)
+        .await
+        .unwrap();
+    let mut inbounds = Vec::new();
+    let mut outbounds = Vec::new();
+    for index in 0..2 {
+        inbounds.push(
+            store
+                .upsert_inbound(
+                    InboundInput {
+                        id: None,
+                        name: format!("wg-{index}"),
+                        protocol: "wireguard".into(),
+                        settings: json!({
+                            "interface": {
+                                "private_key": "key",
+                                "address": format!("10.{}.0.1/24", 70 + index),
+                                "listen_port": 51820
+                            }
+                        }),
+                        enabled: true,
+                        nodes: vec![node.to_string()],
+                        users: Vec::new(),
+                    },
+                    NOW,
+                )
+                .await
+                .unwrap(),
+        );
+        outbounds.push(
+            store
+                .upsert_outbound(
+                    OutboundInput {
+                        id: None,
+                        name: format!("direct-{index}"),
+                        protocol: "direct".into(),
+                        settings: json!({}),
+                        enabled: true,
+                        nodes: vec![node.to_string()],
+                    },
+                    NOW,
+                )
+                .await
+                .unwrap(),
+        );
+    }
+    let first = vec![ListenerGroupInput {
+        inbound_id: inbounds[0].id.clone(),
+        outbound_id: outbounds[0].id.clone(),
+        base_port: 443,
+        base_address: Some("10.8.0.0/24".into()),
+    }];
+    let second = vec![ListenerGroupInput {
+        inbound_id: inbounds[1].id.clone(),
+        outbound_id: outbounds[1].id.clone(),
+        base_port: 443,
+        base_address: Some("10.8.0.0/24".into()),
+    }];
+    let first_store = store.clone();
+    let second_store = store.clone();
+    let (first_result, second_result) = tokio::join!(
+        first_store.ensure_listener_groups(node, &first, NOW),
+        second_store.ensure_listener_groups(node, &second, NOW),
+    );
+    assert!(first_result.is_ok(), "{first_result:?}");
+    assert!(second_result.is_ok(), "{second_result:?}");
+    let groups = store.listener_groups_for_node(node).await.unwrap();
+    assert_eq!(groups.len(), 2, "{groups:?}");
+    let ports: std::collections::BTreeSet<_> = groups.iter().map(|group| group.port).collect();
+    let addresses: std::collections::BTreeSet<_> =
+        groups.iter().map(|group| group.address.as_str()).collect();
+    assert_eq!(ports.len(), 2, "{groups:?}");
+    assert_eq!(addresses.len(), 2, "{groups:?}");
+}

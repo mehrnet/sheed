@@ -116,6 +116,34 @@ impl<'a> ReadSnapshot<'a> {
         subscription_pages::subscription_template_tx(&mut self.tx, template_id).await
     }
 
+    pub async fn provisioning_template(
+        &mut self,
+        template_id: &str,
+    ) -> Result<Option<ProvisioningTemplateRecord>, StoreError> {
+        templates::provisioning_template_tx(&mut self.tx, template_id).await
+    }
+
+    pub async fn node_revoked(&mut self, node_id: Id) -> Result<Option<bool>, StoreError> {
+        let row = sqlx::query("SELECT revoked FROM nodes WHERE id = $1")
+            .bind(node_id.to_string())
+            .fetch_optional(&mut *self.tx)
+            .await?;
+        row.map(|row| row.try_get::<bool, _>("revoked").map_err(StoreError::from))
+            .transpose()
+    }
+
+    pub async fn nodes_for(&mut self, subscription_id: u64) -> Result<Vec<Id>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT node_id FROM assignments WHERE subscription_id = $1 ORDER BY node_id",
+        )
+        .bind(id_i64(subscription_id)?)
+        .fetch_all(&mut *self.tx)
+        .await?;
+        rows.iter()
+            .map(|row| parse_id(row.try_get::<String, _>("node_id")?.as_str()))
+            .collect()
+    }
+
     pub async fn voucher_product(
         &mut self,
         provider_id: u16,

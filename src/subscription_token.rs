@@ -22,6 +22,12 @@ pub fn validate(token: &str) -> Result<(), &'static str> {
     {
         return Err("subscription token must not contain whitespace or control characters");
     }
+    if token
+        .split('/')
+        .any(|segment| segment.is_empty() || segment == "." || segment == "..")
+    {
+        return Err("subscription token must not contain empty or dot path segments");
+    }
     Ok(())
 }
 
@@ -159,13 +165,33 @@ mod tests {
     }
 
     #[test]
-    fn validation_allows_url_punctuation_and_rejects_whitespace() {
-        for token in ["a/b", "a?b", "a%2Fb", "a=b&c", "token-123"] {
-            assert_eq!(validate(token), Ok(()));
+    fn validation_allows_url_punctuation_and_rejects_unsafe_paths() {
+        for token in [
+            "a/b",
+            "a?b",
+            "a%2Fb",
+            "a=b&c",
+            "legacy-package/legacy-user-token-123456789",
+            "token-123",
+        ] {
+            assert_eq!(validate(token), Ok(()), "{token}");
         }
-        assert!(validate("").is_err());
-        assert!(validate("a b").is_err());
-        assert!(validate("a\nb").is_err());
+        for token in [
+            "",
+            "a b",
+            "a\nb",
+            ".",
+            "..",
+            "/",
+            "/a",
+            "a/",
+            "a//b",
+            "a/./b",
+            "a/../b",
+            "legacy/..",
+        ] {
+            assert!(validate(token).is_err(), "{token}");
+        }
         assert!(validate(&"x".repeat(MAX_TOKEN_BYTES + 1)).is_err());
     }
 }

@@ -66,7 +66,7 @@ pub async fn execute(
             set_assignments(state, principal, input, request_id, now).await
         }
         "vouchers.products.list" => list_voucher_products(state).await,
-        "vouchers.redemptions.list" => list_redemptions(state, input).await,
+        "vouchers.redemptions.list" => list_redemptions(state, principal, input).await,
         "vouchers.products.set" => set_voucher_product(state, input, now).await,
         "vouchers.products.delete" => delete_voucher_product(state, input).await,
         "vouchers.redeem" => redeem(state, principal, input, now).await,

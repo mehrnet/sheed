@@ -68,6 +68,11 @@ impl PgStore {
         if !access_group_enabled {
             return Err(StoreError::Conflict("access group is disabled"));
         }
+        match access_groups::lock_access_group_tx(&mut tx, &access_group_id).await? {
+            Some(true) => {}
+            None => return Err(StoreError::Conflict("access group not found")),
+            Some(false) => return Err(StoreError::Conflict("access group is disabled")),
+        }
 
         let (subscription_id, bootstrap, managed_by) = match target {
             RedeemTarget::Bootstrap | RedeemTarget::BootstrapFor(_) => {
@@ -191,24 +196,29 @@ impl PgStore {
         &self,
         provider_id: Option<u16>,
         subscription_id: Option<u64>,
+        managed_by: Option<u64>,
         cursor: Option<u64>,
         limit: usize,
     ) -> Result<(Vec<RedemptionSummary>, Option<u64>), StoreError> {
         let limit = limit.clamp(1, 200);
         let provider = provider_id.map(i32::from);
         let subscription = subscription_id.map(id_i64).transpose()?;
+        let manager = managed_by.map(id_i64).transpose()?;
         let before = cursor.map(id_i64).transpose()?;
         let rows = sqlx::query(
-            "SELECT id, provider_id, order_id, subscription_id, redeemed_at
-             FROM redemptions
-             WHERE ($1::int IS NULL OR provider_id = $1)
-               AND ($2::bigint IS NULL OR subscription_id = $2)
-               AND ($3::bigint IS NULL OR id < $3)
-             ORDER BY id DESC
-             LIMIT $4",
+            "SELECT r.id, r.provider_id, r.order_id, r.subscription_id, r.redeemed_at
+             FROM redemptions r
+             LEFT JOIN subscriptions s ON s.id = r.subscription_id
+             WHERE ($1::int IS NULL OR r.provider_id = $1)
+               AND ($2::bigint IS NULL OR r.subscription_id = $2)
+               AND ($3::bigint IS NULL OR s.managed_by = $3)
+               AND ($4::bigint IS NULL OR r.id < $4)
+             ORDER BY r.id DESC
+             LIMIT $5",
         )
         .bind(provider)
         .bind(subscription)
+        .bind(manager)
         .bind(before)
         .bind((limit + 1) as i64)
         .fetch_all(&self.pool)
@@ -275,12 +285,20 @@ pub(super) async fn provision_access_group_tx(
     now: u64,
     generator: Option<&CredentialGenerator<'_>>,
 ) -> Result<(), StoreError> {
+    // Serialize credential allocation with other subscriptions using the same
+    // Access Group/inbounds. Locking the group first and inbounds in id order
+    // gives every provisioning path the same lock order.
+    match super::access_groups::lock_access_group_tx(tx, access_group_id).await? {
+        Some(true) => {}
+        _ => return Err(StoreError::Conflict("access group is disabled")),
+    }
     let inbounds = sqlx::query(
         "SELECT i.id, i.protocol, i.settings
          FROM access_group_inbounds agi
          JOIN inbounds i ON i.id = agi.inbound_id
          WHERE agi.access_group_id = $1
-         ORDER BY i.id",
+         ORDER BY i.id
+         FOR UPDATE OF i",
     )
     .bind(access_group_id)
     .fetch_all(&mut **tx)

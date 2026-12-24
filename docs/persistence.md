@@ -9,6 +9,13 @@ ledger, so blue and green processes can overlap during a deployment without
 diverging. The in-memory state is only sessions, per-session report sequences,
 and connection routing.
 
+Access Group/template provisioning locks the group and affected inbound rows
+before allocating credentials so concurrent subscriptions cannot receive the
+same address. Listener-group allocation runs in one transaction under a node
+row lock, with a unique partial index on non-empty tunnel subnets per node.
+Node handshake/replay data comes from one repeatable-read snapshot, and the
+handshake rechecks node credentials after registration.
+
 ---
 
 ## 1. Layers
@@ -419,7 +426,9 @@ time. A reconnect can resume an incomplete stream from its byte offset. Deltas
 are driven by a revision table whose triggers ignore usage-only subscription
 updates.
 
-Each replica carries a short lease and a minimum generation. A node stops
+Snapshot encoding uses a bounded writer that aborts as soon as compressed
+output would exceed `MAX_SNAPSHOT_BYTES`, so the master does not materialize an
+oversized payload before rejecting it. Each replica carries a short lease and a minimum generation. A node stops
 serving when the lease expires or its local generation falls behind the floor,
 so a rotated or cleared subscription token cannot be served indefinitely by a
 stale or partitioned replica. The listener serves only `/sub/{token}` (which

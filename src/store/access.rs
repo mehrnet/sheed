@@ -47,24 +47,18 @@ impl PgStore {
         generator: Option<&redemption::CredentialGenerator<'_>>,
     ) -> Result<SubscriptionAccess, StoreError> {
         let mut tx = self.pool.begin().await?;
-        let exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM subscriptions WHERE id = $1 FOR UPDATE)",
-        )
-        .bind(id_i64(subscription_id)?)
-        .fetch_one(&mut *tx)
-        .await?;
-        if !exists {
-            return Err(StoreError::UnknownSubscription(subscription_id));
-        }
-        let group_enabled: Option<bool> =
-            sqlx::query_scalar("SELECT enabled FROM access_groups WHERE access_group_id = $1")
-                .bind(access_group_id)
-                .fetch_optional(&mut *tx)
-                .await?;
-        match group_enabled {
+        match access_groups::lock_access_group_tx(&mut tx, access_group_id).await? {
             None => return Err(StoreError::Conflict("access group not found")),
             Some(false) => return Err(StoreError::Conflict("access group is disabled")),
             Some(true) => {}
+        }
+        let exists: Option<i64> =
+            sqlx::query_scalar("SELECT id FROM subscriptions WHERE id = $1 FOR UPDATE")
+                .bind(id_i64(subscription_id)?)
+                .fetch_optional(&mut *tx)
+                .await?;
+        if exists.is_none() {
+            return Err(StoreError::UnknownSubscription(subscription_id));
         }
         sqlx::query(
             "UPDATE subscriptions
@@ -134,6 +128,10 @@ impl PgStore {
         let template = load_template_for_apply_tx(&mut tx, template_id).await?;
         let access_group_id = template.access_group_id;
         let quota_terms = template.quota_terms;
+        match access_groups::lock_access_group_tx(&mut tx, &access_group_id).await? {
+            Some(true) => {}
+            _ => return Err(StoreError::Conflict("access group is disabled")),
+        }
 
         let mut persisted = load_subscription_tx(&mut tx, subscription_id, true)
             .await?

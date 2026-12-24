@@ -49,6 +49,9 @@ check "duplicate listener ports on one node" \
 check "listener groups whose outbound is not assigned to the node" \
   "SELECT count(*) FROM inbound_listener_groups g LEFT JOIN outbound_nodes o ON o.outbound_id = g.outbound_id AND o.node_id = g.node_id WHERE o.outbound_id IS NULL"
 
+check "duplicate non-empty listener addresses on one node" \
+  "SELECT count(*) FROM (SELECT node_id, address FROM inbound_listener_groups WHERE address <> '' GROUP BY node_id, address HAVING count(*) > 1) AS duplicates"
+
 check "subscriptions with suspiciously short public tokens" \
   "SELECT count(*) FROM subscriptions WHERE subscription_token IS NOT NULL AND length(subscription_token) < 32"
 

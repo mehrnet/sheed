@@ -87,21 +87,26 @@ rollback copy. The node binary name remains `sheed-node`.
 
 ### Upgrade compatibility notes
 
-- Migrations `0048`–`0052` are applied by `sheed-panel` startup. They add Access
+- Migrations `0048`–`0053` are applied by `sheed-panel` startup. They add Access
   Groups/Provisioning Templates, move subscriptions to one Access Group and
   one public token, preserve old `/sub/{package_id}/{token}` paths as
   data-only aliases in `subscriptions.subscription_token`, drop package tables,
-  add `voucher_products`, and add a stable `redemptions.id` history cursor.
+  add `voucher_products`, add a stable `redemptions.id` history cursor, and
+  enforce unique non-empty listener subnets per node.
 - Because `0050_remove_packages.sql` is destructive, rolling back to a pre-`v0.1.0`
   binary after migration requires restoring the pre-upgrade backup.
 - Voucher redemption requires `(provider_id, product_id)` mappings to Access
   Groups via `vouchers.products.set`; unmapped or mismatched voucher products
   are rejected.
 - Voucher actions are admin-only (`vouchers.write`) with failure rate limiting
-  and token-free redemption history via `vouchers.redemptions.list`. Live
-  subscription state and voucher state remain panel-only; replica nodes use the
-  versioned `+replica2` panel-only contract (`live_data`, `profiles`, and
-  `voucher_state` all false).
+  and token-free redemption history via `vouchers.redemptions.list` (scoped to
+  managed subscriptions for own-data admins). Live subscription state and
+  voucher state remain panel-only; replica nodes use the versioned `+replica2`
+  panel-only contract (`live_data`, `profiles`, and `voucher_state` all false).
+- Provisioning locks Access Group/inbound rows before generating credentials;
+  listener-group allocation is transactional under a node lock with a unique
+  per-node non-empty subnet index; node handshake/replay uses one snapshot and
+  rechecks credentials after registration.
 - Non-empty deployments should verify a preserved legacy subscription URL after
   upgrade. Empty installations still apply the schema changes normally.
 
@@ -109,9 +114,10 @@ rollback copy. The node binary name remains `sheed-node`.
 
 - Both `systemctl is-active sheed-panel sheed-node` report `active`.
 - `GET /readyz` returns `ready`.
-- `_sqlx_migrations` has successful rows through `0052`; `packages` and
+- `_sqlx_migrations` has successful rows through `0053`; `packages` and
   `subscription_inbounds` are gone; `access_groups`, `provisioning_templates`,
-  `voucher_products`, and `redemptions.id` exist.
+  `voucher_products`, `redemptions.id`, and
+  `inbound_listener_groups_address` exist.
 - `scripts/check-db-invariants.sh` passes against the upgraded database.
 - The panel manifest contains `access_groups.*`, `provisioning_templates.*`,
   `subscriptions.apply_template`, `subscriptions.rotate_token`,

@@ -1,5 +1,13 @@
 use super::*;
 
+pub(super) struct NodeSnapshotData {
+    pub inbound_records: Vec<crate::store::InboundRecord>,
+    pub outbound_records: Vec<crate::store::OutboundRecord>,
+    pub entitlements: std::collections::BTreeMap<u64, crate::store::SubscriptionEntitlement>,
+    pub assigned_marks: Vec<crate::store::AssignedMark>,
+    pub persisted: Vec<crate::store::PersistedSubscription>,
+}
+
 impl MasterService {
     pub(super) async fn snapshots_for(
         &self,
@@ -180,27 +188,57 @@ impl MasterService {
         out
     }
 
+    /// Reads assignments, subscriptions, inbounds, outbounds, and entitlements
+    /// from one repeatable-read snapshot so initial replay and assignment
+    /// updates cannot mix database revisions.
+    pub(super) async fn load_node_snapshot(
+        &self,
+        node_id: NodeId,
+    ) -> Result<NodeSnapshotData, ServiceError> {
+        let mut snapshot = self.store.read_snapshot().await?;
+        let inbounds = snapshot.inbounds_for_node(node_id).await?;
+        let outbounds = snapshot.outbounds_for_node(node_id).await?;
+        let entitlements = snapshot.subscription_entitlements().await?;
+        let assigned_marks = snapshot.assigned_marks_for_node(node_id).await?;
+        let ids: Vec<u64> = assigned_marks
+            .iter()
+            .map(|assigned| assigned.subscription_id)
+            .collect();
+        // Billing is the source of truth for subscription-wide quota
+        // exhaustion.
+        let persisted = snapshot.load_subscriptions(&ids).await?;
+        snapshot.finish().await?;
+        Ok(NodeSnapshotData {
+            inbound_records: inbounds,
+            outbound_records: outbounds,
+            entitlements,
+            assigned_marks,
+            persisted,
+        })
+    }
+
     pub(super) async fn policy_message(
         &self,
         node_id: NodeId,
         epoch: SessionEpoch,
     ) -> Result<Message, ServiceError> {
-        let (inbound_records, outbound_records, entitlements, assigned_marks, persisted) = {
-            let mut snapshot = self.store.read_snapshot().await?;
-            let inbounds = snapshot.inbounds_for_node(node_id).await?;
-            let outbounds = snapshot.outbounds_for_node(node_id).await?;
-            let entitlements = snapshot.subscription_entitlements().await?;
-            let assigned_marks = snapshot.assigned_marks_for_node(node_id).await?;
-            let ids: Vec<u64> = assigned_marks
-                .iter()
-                .map(|assigned| assigned.subscription_id)
-                .collect();
-            // Billing is the source of truth for subscription-wide quota
-            // exhaustion.
-            let persisted = snapshot.load_subscriptions(&ids).await?;
-            snapshot.finish().await?;
-            (inbounds, outbounds, entitlements, assigned_marks, persisted)
-        };
+        let data = self.load_node_snapshot(node_id).await?;
+        self.policy_message_from_data(node_id, epoch, data).await
+    }
+
+    pub(super) async fn policy_message_from_data(
+        &self,
+        node_id: NodeId,
+        epoch: SessionEpoch,
+        data: NodeSnapshotData,
+    ) -> Result<Message, ServiceError> {
+        let NodeSnapshotData {
+            inbound_records,
+            outbound_records,
+            entitlements,
+            assigned_marks,
+            persisted,
+        } = data;
         let generation = inbound_records
             .iter()
             .map(|inbound| inbound.generation)
@@ -475,11 +513,11 @@ impl MasterService {
             return Ok(Vec::new());
         };
 
-        let latest: BTreeSet<SubscriptionId> = self
-            .store
-            .assignments_for(node_id)
-            .await?
-            .into_iter()
+        let data = self.load_node_snapshot(node_id).await?;
+        let latest: BTreeSet<SubscriptionId> = data
+            .assigned_marks
+            .iter()
+            .map(|assigned| assigned.subscription_id)
             .collect();
         let added: Vec<_> = latest.difference(&session.assignments).copied().collect();
         let removed: Vec<_> = session.assignments.difference(&latest).copied().collect();
@@ -514,7 +552,12 @@ impl MasterService {
 
         let mut out = Vec::new();
         if !added.is_empty() {
-            let subscriptions = self.store.load_subscriptions(&added).await?;
+            let subscriptions: Vec<_> = data
+                .persisted
+                .iter()
+                .filter(|item| added.contains(&item.id))
+                .cloned()
+                .collect();
             for item in subscriptions {
                 let request_id = requests.get(&item.id).cloned().flatten();
                 let attribution = match request_id.as_deref() {
@@ -584,7 +627,8 @@ impl MasterService {
         }
         out.push((
             connection_id,
-            self.policy_message(node_id, session.epoch).await?,
+            self.policy_message_from_data(node_id, session.epoch, data)
+                .await?,
         ));
         Ok(out)
     }
@@ -605,14 +649,13 @@ impl MasterService {
             return Ok(Vec::new());
         };
 
-        let latest: BTreeSet<SubscriptionId> = self
-            .store
-            .assignments_for(node_id)
-            .await?
-            .into_iter()
+        let data = self.load_node_snapshot(node_id).await?;
+        let latest: BTreeSet<SubscriptionId> = data
+            .assigned_marks
+            .iter()
+            .map(|assigned| assigned.subscription_id)
             .collect();
-        let ids: Vec<u64> = latest.iter().copied().collect();
-        let subscriptions = self.store.load_subscriptions(&ids).await?;
+        let subscriptions = data.persisted.clone();
         let request_id = self.store.latest_control_request(node_id, "sync").await?;
         let attribution = match request_id.as_deref() {
             Some(id) => self.store.request_context(id).await?.unwrap_or_default(),
@@ -659,7 +702,8 @@ impl MasterService {
         }
         out.push((
             connection_id,
-            self.policy_message(node_id, session.epoch).await?,
+            self.policy_message_from_data(node_id, session.epoch, data)
+                .await?,
         ));
         Ok(out)
     }

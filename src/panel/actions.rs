@@ -448,12 +448,19 @@ async fn ensure_assignable_node(
     state: &ApiState,
     node_id: crate::id::Id,
 ) -> Result<(), ActionError> {
-    match state
+    let revoked = state
         .store
         .node_revoked(node_id)
         .await
-        .map_err(store_error)?
-    {
+        .map_err(store_error)?;
+    validate_assignable_node(revoked, node_id)
+}
+
+pub(super) fn validate_assignable_node(
+    revoked: Option<bool>,
+    node_id: crate::id::Id,
+) -> Result<(), ActionError> {
+    match revoked {
         None => Err(ActionError::not_found(format!(
             "node {node_id} does not exist"
         ))),

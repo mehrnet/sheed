@@ -183,21 +183,18 @@ pub(crate) async fn create(
     let name = input.get_optional_string("name")?;
     let template_id = input.get_optional_string("template_id")?;
     if let Some(template_id) = &template_id {
-        let template = state
-            .store
-            .list_provisioning_templates()
+        let mut snapshot = state.store.read_snapshot().await.map_err(store_error)?;
+        let template = snapshot
+            .provisioning_template(template_id)
             .await
             .map_err(store_error)?
-            .into_iter()
-            .find(|template| &template.template_id == template_id)
             .ok_or_else(|| ActionError::not_found("provisioning template not found"))?;
         if !template.enabled {
             return Err(ActionError::bad_request(
                 "provisioning template is disabled",
             ));
         }
-        match state
-            .store
+        match snapshot
             .access_group_enabled(&template.access_group_id)
             .await
             .map_err(store_error)?
@@ -206,6 +203,7 @@ pub(crate) async fn create(
             Some(false) => return Err(ActionError::bad_request("access group is disabled")),
             Some(true) => {}
         }
+        snapshot.finish().await.map_err(store_error)?;
     }
     let starter_gb = match input.get("gb") {
         None | Some(Value::Null) => None,
