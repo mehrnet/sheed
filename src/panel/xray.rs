@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use crate::store::{InboundRecord, InboundUserRecord, NodeSummary, SubscriptionAccess};
 use serde_json::{Map, Value, json};
 
-use crate::panel::api::ApiState;
+use crate::panel::subscription_links::SubscriptionCatalog;
 
 const TEMPLATE_KEY: &str = "subscription_xray_template";
 const INJECT_KEY: &str = "subscription_xray_inject_outbound";
@@ -54,23 +54,14 @@ pub fn validate_settings(settings: &Value) -> Result<(), String> {
 /// URI by several clients, and an inbound with a custom template has no
 /// equivalent share link. Other protocols, including WireGuard, AmneziaWG, and
 /// OpenVPN, are fully represented by `base64`.
-pub async fn xray_required(
-    state: &ApiState,
+pub(crate) fn xray_required(
+    catalog: &SubscriptionCatalog,
     access: &SubscriptionAccess,
     inbound_filter: Option<&str>,
     node_filter: Option<&str>,
-) -> Result<bool, String> {
-    let inbounds = state
-        .store
-        .list_inbounds()
-        .await
-        .map_err(|error| format!("reading inbounds: {error}"))?;
-    let nodes = state
-        .store
-        .list_nodes()
-        .await
-        .map_err(|error| format!("reading nodes: {error}"))?;
-    for inbound in inbounds
+) -> bool {
+    for inbound in catalog
+        .inbounds
         .iter()
         .filter(|inbound| access.allows_enabled_inbound(&inbound.id))
     {
@@ -89,7 +80,7 @@ pub async fn xray_required(
         let has_node = inbound.nodes.iter().any(|node_id| {
             node_filter.is_none_or(|filter| filter == node_id)
                 && access.assigned_to_node(node_id)
-                && nodes.iter().any(|node| {
+                && catalog.nodes.iter().any(|node| {
                     !node.revoked
                         && node.id.to_string() == *node_id
                         && node
@@ -99,39 +90,25 @@ pub async fn xray_required(
                 })
         });
         if has_node {
-            return Ok(true);
+            return true;
         }
     }
-    Ok(false)
+    false
 }
 
 /// Build one Xray config for every enabled subscription inbound/node that has a
 /// public address, a matching user, and either a custom template or a
 /// protocol the default builder understands.
-pub async fn subscription_xray_configs(
-    state: &ApiState,
+pub(crate) fn subscription_xray_configs(
+    catalog: &SubscriptionCatalog,
     access: &SubscriptionAccess,
     inbound_filter: Option<&str>,
     node_filter: Option<&str>,
 ) -> Result<Vec<Value>, String> {
-    let inbounds = state
-        .store
-        .list_inbounds()
-        .await
-        .map_err(|error| format!("reading inbounds: {error}"))?;
-    let nodes = state
-        .store
-        .list_nodes()
-        .await
-        .map_err(|error| format!("reading nodes: {error}"))?;
-    let outbounds = state
-        .store
-        .list_outbounds()
-        .await
-        .map_err(|error| format!("reading outbounds: {error}"))?;
     let plan = crate::panel::subscription_names::plan_name(access);
     let mut configs: Vec<(String, Value)> = Vec::new();
-    for inbound in inbounds
+    for inbound in catalog
+        .inbounds
         .iter()
         .filter(|inbound| access.allows_enabled_inbound(&inbound.id))
     {
@@ -151,7 +128,8 @@ pub async fn subscription_xray_configs(
             if !access.assigned_to_node(node_id) {
                 continue;
             }
-            let Some(node) = nodes
+            let Some(node) = catalog
+                .nodes
                 .iter()
                 .find(|node| !node.revoked && node.id.to_string() == *node_id)
             else {
@@ -159,8 +137,10 @@ pub async fn subscription_xray_configs(
             };
             let Some(node_address) = node
                 .address
-                .clone()
-                .filter(|address| !address.trim().is_empty())
+                .as_deref()
+                .map(str::trim)
+                .filter(|address| !address.is_empty())
+                .and_then(|address| crate::url_util::normalize_host(address).ok())
             else {
                 continue;
             };
@@ -172,7 +152,7 @@ pub async fn subscription_xray_configs(
                 continue;
             };
             let flags = crate::panel::subscription_names::country_flags(
-                crate::panel::subscription_names::outbound_country(&outbounds, route),
+                crate::panel::subscription_names::outbound_country(&catalog.outbounds, route),
                 node.country.as_deref(),
             );
             let remark = crate::panel::subscription_names::base_name(
@@ -180,11 +160,7 @@ pub async fn subscription_xray_configs(
                 plan.as_deref(),
                 &crate::panel::subscription_names::city_name(node),
             );
-            let groups = state
-                .store
-                .listener_groups_for_node(node.id)
-                .await
-                .map_err(|error| format!("reading listener groups: {error}"))?;
+            let groups = catalog.groups_for_node(&node.id.to_string());
             let group = groups.iter().find(|group| {
                 group.inbound_id == inbound.id && Some(group.outbound_id.as_str()) == route
             });
@@ -193,9 +169,15 @@ pub async fn subscription_xray_configs(
                 (!group.address.trim().is_empty()).then_some(group.address.as_str())
             });
             let ws = crate::control::ws_transport(&inbound.settings);
-            let address = ws
-                .as_ref()
-                .map_or_else(|| node_address.clone(), |ws| ws.link_host().to_owned());
+            let address = match &ws {
+                Some(ws) => {
+                    let Ok(address) = crate::url_util::normalize_host(ws.link_host()) else {
+                        continue;
+                    };
+                    address
+                }
+                None => node_address,
+            };
             let port = match &ws {
                 Some(ws) => u64::from(ws.client_port),
                 None => group_port

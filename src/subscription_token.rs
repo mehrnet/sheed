@@ -73,18 +73,22 @@ fn is_path_safe(byte: u8) -> bool {
 ///
 /// The panel's wildcard route normally percent-decodes path parameters before
 /// calling handlers; replica nodes parse the raw HTTP request line themselves
-/// and use this helper to obtain the canonical token. Valid `%HH` escapes are
-/// decoded and malformed escapes are preserved literally.
+/// and use this helper to obtain the canonical token. Malformed `%` escapes are
+/// rejected instead of preserved literally so both parsing paths agree.
 pub fn decode_path(raw: &str) -> Option<String> {
     let bytes = raw.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut index = 0;
     while index < bytes.len() {
-        if bytes[index] == b'%'
-            && index + 2 < bytes.len()
-            && let (Some(high), Some(low)) =
+        if bytes[index] == b'%' {
+            if index + 2 >= bytes.len() {
+                return None;
+            }
+            let (Some(high), Some(low)) =
                 (hex_value(bytes[index + 1]), hex_value(bytes[index + 2]))
-        {
+            else {
+                return None;
+            };
             out.push((high << 4) | low);
             index += 3;
             continue;
@@ -141,7 +145,8 @@ mod tests {
             assert_eq!(decode_path(&encoded).as_deref(), Some(token), "{encoded}");
         }
         assert_eq!(decode_path("raw/slash").as_deref(), Some("raw/slash"));
-        assert_eq!(decode_path("bad%ZZ").as_deref(), Some("bad%ZZ"));
+        assert_eq!(decode_path("bad%ZZ"), None);
+        assert_eq!(decode_path("bad%2"), None);
     }
 
     #[test]

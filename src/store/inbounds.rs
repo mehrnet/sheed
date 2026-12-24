@@ -353,6 +353,29 @@ impl PgStore {
         tx.commit().await?;
         Ok(())
     }
+    /// All shared listener groups, ordered by node and inbound/outbound.
+    pub async fn list_listener_groups(&self) -> Result<Vec<ListenerGroupRecord>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT node_id, inbound_id, outbound_id, port, address
+             FROM inbound_listener_groups
+             ORDER BY node_id, inbound_id, outbound_id",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                Ok(ListenerGroupRecord {
+                    node_id: row.try_get("node_id")?,
+                    inbound_id: row.try_get("inbound_id")?,
+                    outbound_id: row.try_get("outbound_id")?,
+                    port: u16::try_from(row.try_get::<i32, _>("port")?)
+                        .map_err(|_| StoreError::Corrupt("listener group port out of range"))?,
+                    address: row.try_get("address")?,
+                })
+            })
+            .collect()
+    }
+
     /// Shared listener groups for a node.
     pub async fn listener_groups_for_node(
         &self,

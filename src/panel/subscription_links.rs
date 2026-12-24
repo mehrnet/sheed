@@ -1,15 +1,34 @@
 //! Subscription share-link and OpenVPN profile builders.
 
+use std::collections::BTreeMap;
+
 use serde_json::Value;
 
 use crate::id::Id;
 use crate::panel::api::{ApiFailure, ApiState};
-use crate::store::{InboundRecord, NodeSummary, SubscriptionAccess};
+use crate::store::{
+    InboundRecord, ListenerGroupRecord, NodeSummary, OutboundRecord, SubscriptionAccess,
+};
 
-/// Load the inbound and node catalog used to render subscription profiles.
-pub(crate) async fn subscription_topology(
-    state: &ApiState,
-) -> Result<(Vec<InboundRecord>, Vec<NodeSummary>), ApiFailure> {
+/// Immutable catalog snapshot shared by every renderer for one request.
+pub(crate) struct SubscriptionCatalog {
+    pub(crate) inbounds: Vec<InboundRecord>,
+    pub(crate) nodes: Vec<NodeSummary>,
+    pub(crate) outbounds: Vec<OutboundRecord>,
+    pub(crate) listener_groups: BTreeMap<String, Vec<ListenerGroupRecord>>,
+}
+
+impl SubscriptionCatalog {
+    pub(crate) fn groups_for_node(&self, node_id: &str) -> &[ListenerGroupRecord] {
+        self.listener_groups
+            .get(node_id)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+}
+
+/// Load the inbound, node, outbound, and listener-group catalog once.
+pub(crate) async fn load_catalog(state: &ApiState) -> Result<SubscriptionCatalog, ApiFailure> {
     let inbounds = state
         .store
         .list_inbounds()
@@ -20,7 +39,29 @@ pub(crate) async fn subscription_topology(
         .list_nodes()
         .await
         .map_err(|error| ApiFailure::internal(format!("reading nodes: {error}")))?;
-    Ok((inbounds, nodes))
+    let outbounds = state
+        .store
+        .list_outbounds()
+        .await
+        .map_err(|error| ApiFailure::internal(format!("reading outbounds: {error}")))?;
+    let groups = state
+        .store
+        .list_listener_groups()
+        .await
+        .map_err(|error| ApiFailure::internal(format!("reading listener groups: {error}")))?;
+    let mut listener_groups: BTreeMap<String, Vec<ListenerGroupRecord>> = BTreeMap::new();
+    for group in groups {
+        listener_groups
+            .entry(group.node_id.clone())
+            .or_default()
+            .push(group);
+    }
+    Ok(SubscriptionCatalog {
+        inbounds,
+        nodes,
+        outbounds,
+        listener_groups,
+    })
 }
 
 /// Pick the first enabled public node assigned to a subscription's inbound.
@@ -51,14 +92,13 @@ pub(crate) fn subscription_node(
 
 /// Render an OpenVPN client profile with the panel CA and the client
 /// certificate embedded.
-pub(crate) async fn openvpn_profile(
-    state: &ApiState,
+pub(crate) fn openvpn_profile(
+    catalog: &SubscriptionCatalog,
     access: &crate::store::SubscriptionAccess,
     inbound_filter: Option<&str>,
     node_filter: Option<&str>,
 ) -> Result<String, ApiFailure> {
-    let (inbounds, nodes) = subscription_topology(state).await?;
-    for inbound in inbounds.iter().filter(|inbound| {
+    for inbound in catalog.inbounds.iter().filter(|inbound| {
         inbound.protocol == "openvpn" && access.allows_enabled_inbound(&inbound.id)
     }) {
         if inbound_filter.is_some_and(|filter| filter != inbound.id.as_str()) {
@@ -118,16 +158,16 @@ pub(crate) async fn openvpn_profile(
             }
             (username, password, cert, key)
         };
-        let Some((node_id, address)) = subscription_node(&nodes, inbound, access, node_filter)
+        let Some((node_id, address)) =
+            subscription_node(&catalog.nodes, inbound, access, node_filter)
         else {
             continue;
         };
+        let Some(address) = crate::url_util::format_host(&address).ok() else {
+            continue;
+        };
         let outbound = render_outbound;
-        let groups = state
-            .store
-            .listener_groups_for_node(node_id)
-            .await
-            .map_err(|error| ApiFailure::internal(format!("reading listener groups: {error}")))?;
+        let groups = catalog.groups_for_node(&node_id.to_string());
         let port = groups
             .iter()
             .find(|group| {
@@ -210,30 +250,16 @@ pub(crate) async fn openvpn_profile(
 ///
 /// Only protocols with a share-link generator contribute. A node without an
 /// advertised address is private (control/testing only) and is skipped.
-pub(crate) async fn subscription_links(
-    state: &ApiState,
+pub(crate) fn subscription_links(
+    catalog: &SubscriptionCatalog,
     access: &crate::store::SubscriptionAccess,
     inbound_filter: Option<&str>,
     node_filter: Option<&str>,
 ) -> Result<Vec<String>, ApiFailure> {
-    let inbounds = state
-        .store
-        .list_inbounds()
-        .await
-        .map_err(|error| ApiFailure::internal(format!("reading inbounds: {error}")))?;
-    let nodes = state
-        .store
-        .list_nodes()
-        .await
-        .map_err(|error| ApiFailure::internal(format!("reading nodes: {error}")))?;
-    let outbounds = state
-        .store
-        .list_outbounds()
-        .await
-        .map_err(|error| ApiFailure::internal(format!("reading outbounds: {error}")))?;
     let plan = crate::panel::subscription_names::plan_name(access);
     let mut links = Vec::new();
-    for inbound in inbounds
+    for inbound in catalog
+        .inbounds
         .iter()
         .filter(|inbound| access.allows_enabled_inbound(&inbound.id))
     {
@@ -250,7 +276,8 @@ pub(crate) async fn subscription_links(
             if !access.assigned_to_node(node_id) {
                 continue;
             }
-            let Some(node) = nodes
+            let Some(node) = catalog
+                .nodes
                 .iter()
                 .find(|node| !node.revoked && node.id.to_string() == *node_id)
             else {
@@ -264,7 +291,7 @@ pub(crate) async fn subscription_links(
                 continue;
             };
             let flags = crate::panel::subscription_names::country_flags(
-                crate::panel::subscription_names::outbound_country(&outbounds, outbound),
+                crate::panel::subscription_names::outbound_country(&catalog.outbounds, outbound),
                 node.country.as_deref(),
             );
             let remark = crate::panel::subscription_names::base_name(
@@ -272,13 +299,7 @@ pub(crate) async fn subscription_links(
                 plan.as_deref(),
                 &crate::panel::subscription_names::city_name(node),
             );
-            let groups = state
-                .store
-                .listener_groups_for_node(node.id)
-                .await
-                .map_err(|error| {
-                    ApiFailure::internal(format!("reading listener groups: {error}"))
-                })?;
+            let groups = catalog.groups_for_node(&node.id.to_string());
             let endpoint = groups
                 .iter()
                 .find(|group| {
@@ -344,7 +365,7 @@ pub(crate) async fn subscription_links(
             }
             if inbound.protocol == "openvpn"
                 && let Ok(profile) =
-                    openvpn_profile(state, access, Some(&inbound.id), Some(node_id.as_str())).await
+                    openvpn_profile(catalog, access, Some(&inbound.id), Some(node_id.as_str()))
             {
                 let mode = crate::panel::openvpn::AuthMode::from_settings(&inbound.settings);
                 let user = inbound

@@ -388,3 +388,31 @@ fn failed_snapshot_apply_keeps_previous_replica_state_atomic() {
         ReplicaResponse::Html(_)
     ));
 }
+
+#[tokio::test]
+async fn http_listener_uses_shared_context_and_rejects_malformed_input() {
+    let (_dir, handle) = handle("context");
+    let mut projection = projection(5);
+    projection.templates[0].content =
+        "{{ subscription_url }}|{{ replica }}|{{ live_data }}|{{ description }}|{{ page_template.id }}"
+            .into();
+    install(&handle, &projection, u64::MAX);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(serve_on(listener, handle));
+    let page = http_get(address, "/sub/token-one").await;
+    assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+    assert!(
+        page.contains("&#x2f;sub&#x2f;token-one|True|False|desc|t1"),
+        "{page}"
+    );
+    assert!(page.contains("Vary: Accept, User-Agent"), "{page}");
+
+    let bad_query = http_get(address, "/sub/token-one?format=%ZZ").await;
+    assert!(bad_query.starts_with("HTTP/1.1 400"), "{bad_query}");
+    let bad_token = http_get(address, "/sub/bad%ZZ").await;
+    assert!(bad_token.starts_with("HTTP/1.1 400"), "{bad_token}");
+    let unknown_query = http_get(address, "/sub/token-one?unknown=1").await;
+    assert!(unknown_query.starts_with("HTTP/1.1 200"), "{unknown_query}");
+    task.abort();
+}

@@ -455,6 +455,7 @@ pub struct SubscriptionEntitlement {
     pub fwmark: u64,
     pub access_group_id: Option<String>,
     pub access_group_name: Option<String>,
+    pub access_group_description: String,
     pub access_enabled: bool,
     /// Inbound IDs granted by the subscription's enabled Access Group.
     pub inbound_ids: Vec<String>,

@@ -9,9 +9,11 @@ pub mod control;
 pub mod id;
 pub mod muv;
 pub mod replica;
+pub mod subscription_render;
 pub mod subscription_token;
 mod sync;
 pub mod transport;
+pub mod url_util;
 
 #[cfg(feature = "panel")]
 pub mod client;

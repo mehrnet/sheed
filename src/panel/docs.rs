@@ -233,7 +233,8 @@ th {{ color:var(--muted); font-weight:650; font-size:.72rem; text-transform:uppe
 <p>The public subscription URL serves the built-in SolidJS page unless an admin selects a custom template. The effective page is resolved as <strong>per-user override → admin-wide default → built-in page</strong>. Settings are merged in the same order, with per-user keys overriding default keys.</p>
 <ul>
 <li>Templates are HTML with Jinja-compatible syntax and are rendered server-side.</li>
-<li>Top-level context includes <code>name</code>, <code>subscription_id</code>, <code>user_id</code>, <code>access_group_id</code>, <code>subscription_url</code>, <code>settings</code>, <code>page_template</code>, quota totals, <code>quotas</code>, and <code>profiles</code>.</li>
+<li>Top-level context includes <code>name</code>, <code>subscription_id</code>, <code>user_id</code>, <code>access_group_id</code>, <code>access_group_name</code>, <code>access_group_description</code>, <code>subscription_url</code>, <code>settings</code>, <code>page_template</code>, quota totals, <code>quotas</code>, <code>profiles</code>, <code>replica</code>, and <code>live_data</code>.</li>
+<li>Panel-rendered pages set <code>live_data: true</code> with live amount/usage data, <code>quotas</code>, and <code>profiles</code>. Replica-node pages set <code>replica: true</code> and <code>live_data: false</code>; usage totals are <code>null</code> and <code>quotas</code>/<code>profiles</code> are empty arrays, so templates should guard those fields with <code>{{% if live_data %}}</code>.</li>
 <li>Precompiled JSX output can be stored as HTML. Template scripts run sandboxed with an opaque origin and cannot read panel storage.</li>
 <li>Common settings: <code>title</code>, <code>subtitle</code>, <code>brand_name</code>, <code>eyebrow</code>, <code>support_url</code>, and <code>custom_css</code>.</li>
 </ul>
@@ -499,7 +500,7 @@ pub fn render_json() -> Value {
         "page_templates": {
             "precedence": ["per-user override", "admin default", "built-in page"],
             "engine": "HTML with Jinja-compatible syntax",
-            "context": ["name", "subscription_id", "user_id", "access_group_id", "subscription_url", "settings", "page_template", "total_bytes", "remaining_bytes", "overage_bytes", "net_remaining_bytes", "used_bytes", "expires_at", "active", "quotas", "profiles"]
+            "context": ["name", "subscription_id", "user_id", "access_group_id", "access_group_name", "access_group_description", "subscription_url", "settings", "page_template", "total_bytes", "remaining_bytes", "overage_bytes", "net_remaining_bytes", "used_bytes", "expires_at", "active", "quotas", "profiles", "replica", "live_data"]
         },
         "scopes": actions::permission_scopes().into_iter().map(|scope| json!({
             "id": scope.id,

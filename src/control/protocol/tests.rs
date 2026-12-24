@@ -282,3 +282,93 @@ fn garbage_does_not_panic() {
         let _ = decode(bytes);
     }
 }
+
+#[test]
+fn replica_messages_enforce_bounds_and_generations() {
+    use crate::replica::{
+        MAX_CHUNK_BYTES, MAX_DELTA_DELETES, MAX_SNAPSHOT_BYTES, ReplicaChunk, ReplicaDelta,
+        ReplicaManifest,
+    };
+    let valid = ReplicaManifest {
+        generation: 2,
+        total_bytes: 10,
+        sha256: "ab".repeat(32),
+        lease_until: 100,
+        upstream_url: "https://panel.example".into(),
+        min_generation: 1,
+        resume_offset: 0,
+    };
+    assert!(Message::ReplicaManifest(valid.clone()).validate().is_ok());
+    assert!(
+        Message::ReplicaManifest(ReplicaManifest {
+            total_bytes: MAX_SNAPSHOT_BYTES + 1,
+            ..valid.clone()
+        })
+        .validate()
+        .is_err()
+    );
+    assert!(
+        Message::ReplicaManifest(ReplicaManifest {
+            sha256: "not-hex".into(),
+            ..valid.clone()
+        })
+        .validate()
+        .is_err()
+    );
+    assert!(
+        Message::ReplicaManifest(ReplicaManifest {
+            min_generation: 3,
+            ..valid
+        })
+        .validate()
+        .is_err()
+    );
+    assert!(
+        Message::ReplicaChunk(ReplicaChunk {
+            generation: 2,
+            offset: 0,
+            data: Vec::new(),
+        })
+        .validate()
+        .is_err()
+    );
+    assert!(
+        Message::ReplicaChunk(ReplicaChunk {
+            generation: 2,
+            offset: 0,
+            data: vec![0; MAX_CHUNK_BYTES + 1],
+        })
+        .validate()
+        .is_err()
+    );
+    assert!(
+        Message::ReplicaDelta(Box::new(ReplicaDelta {
+            from_generation: 3,
+            generation: 2,
+            templates: Vec::new(),
+            pages: Vec::new(),
+            subscriptions: Vec::new(),
+            deletes: Vec::new(),
+            lease_until: 100,
+            upstream_url: "https://panel.example".into(),
+            min_generation: 1,
+        }))
+        .validate()
+        .is_err()
+    );
+    assert!(
+        Message::ReplicaDelta(Box::new(ReplicaDelta {
+            from_generation: 1,
+            generation: 2,
+            templates: Vec::new(),
+            pages: Vec::new(),
+            subscriptions: Vec::new(),
+            deletes: vec![0; MAX_DELTA_DELETES + 1],
+            lease_until: 100,
+            upstream_url: "https://panel.example".into(),
+            min_generation: 1,
+        }))
+        .validate()
+        .is_err()
+    );
+}

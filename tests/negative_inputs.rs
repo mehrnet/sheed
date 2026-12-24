@@ -317,3 +317,33 @@ async fn invalid_inputs_return_clean_errors_and_leave_no_partial_writes(pool: sq
     );
     assert_eq!(after.subscription.active_devices(), 0);
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn inbound_ids_reject_path_and_query_delimiters(pool: sqlx::PgPool) {
+    let (app, token) = owner_app(&pool).await;
+    let _ = provision_node(&app, &token, NODE_ID, "11".repeat(32)).await;
+    for inbound_id in ["../escape", "a/b", "a?b", "a&b=c", "a b", "a\nb"] {
+        let (status, value) = action(
+            &app,
+            &token,
+            "inbounds.import",
+            json!({
+                "inbound_id": inbound_id,
+                "name": "bad-id",
+                "protocol": "wireguard",
+                "settings": {
+                    "interface": {
+                        "private_key": SERVER_KEY,
+                        "address": "10.66.0.1/24",
+                        "listen_port": 51820
+                    }
+                },
+                "node_ids": [NODE_ID],
+                "users": [],
+                "enabled": true
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{inbound_id}: {value}");
+    }
+}

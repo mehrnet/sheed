@@ -316,6 +316,7 @@ impl PgStore {
         let subscription_rows = sqlx::query(
             "SELECT s.id AS subscription_id, s.fwmark, s.access_group_id,
                     ag.name AS access_group_name,
+                    COALESCE(ag.description, '') AS access_group_description,
                     COALESCE(ag.enabled, FALSE) AS access_enabled
              FROM subscriptions s
              LEFT JOIN access_groups ag ON ag.access_group_id = s.access_group_id
@@ -333,6 +334,7 @@ impl PgStore {
                     fwmark: u64_from_i64(row.try_get("fwmark")?)?,
                     access_group_id: row.try_get("access_group_id")?,
                     access_group_name: row.try_get("access_group_name")?,
+                    access_group_description: row.try_get("access_group_description")?,
                     access_enabled: row.try_get("access_enabled")?,
                     inbound_ids: Vec::new(),
                     outbound_ids: Vec::new(),

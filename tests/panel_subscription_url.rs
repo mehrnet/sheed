@@ -63,6 +63,20 @@ async fn subscription_url_serves_a_page_and_json(pool: sqlx::PgPool) {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response
+            .headers()
+            .get(header::CACHE_CONTROL)
+            .and_then(|value| value.to_str().ok()),
+        Some("no-store")
+    );
+    assert_eq!(
+        response
+            .headers()
+            .get(header::VARY)
+            .and_then(|value| value.to_str().ok()),
+        Some("Accept, User-Agent")
+    );
     let view: serde_json::Value = serde_json::from_str(&body_text(response).await).unwrap();
     assert_eq!(view["subscription_id"], 1);
     assert!(view.get("quota").is_none());
@@ -341,7 +355,7 @@ async fn subscription_url_serves_a_page_and_json(pool: sqlx::PgPool) {
             .headers()
             .get(header::CACHE_CONTROL)
             .and_then(|value| value.to_str().ok()),
-        Some("no-cache")
+        Some("no-store")
     );
     let html = body_text(response).await;
     assert!(html.contains("<div id=\"root\">"), "{html}");

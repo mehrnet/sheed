@@ -72,30 +72,37 @@ impl WsTransport {
 
     /// Validate fields that are unsafe to interpolate into a link or argument.
     pub fn validate(&self) -> Result<(), String> {
-        if self.host.trim().is_empty() {
-            return Err("Shadowsocks ws.host is required".to_owned());
-        }
-        if self.host.chars().any(char::is_whitespace) || self.host.contains(';') {
-            return Err("Shadowsocks ws.host must not contain whitespace or ';'".to_owned());
+        crate::url_util::validate_host(&self.host)
+            .map_err(|reason| format!("Shadowsocks ws.host is invalid: {reason}"))?;
+        if self.host.contains(';') {
+            return Err("Shadowsocks ws.host must not contain ';'".to_owned());
         }
         let path = self.path.trim();
         if !path.starts_with('/') {
             return Err("Shadowsocks ws.path must start with '/'".to_owned());
         }
-        if path.chars().any(char::is_whitespace) || path.contains(';') {
-            return Err("Shadowsocks ws.path must not contain whitespace or ';'".to_owned());
+        if path
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control() || ch == ';')
+        {
+            return Err(
+                "Shadowsocks ws.path must not contain whitespace, control, or ';'".to_owned(),
+            );
         }
         let listen = self.listen.trim();
-        if !listen.is_empty() && listen.chars().any(char::is_whitespace) {
-            return Err("Shadowsocks ws.listen must not contain whitespace".to_owned());
+        if !listen.is_empty()
+            && listen
+                .chars()
+                .any(|ch| ch.is_whitespace() || ch.is_control())
+        {
+            return Err("Shadowsocks ws.listen must not contain whitespace or control".to_owned());
         }
         if let Some(client_host) = self.client_host.as_deref() {
             let client_host = client_host.trim();
-            if client_host.is_empty()
-                || client_host.chars().any(char::is_whitespace)
-                || client_host.contains(';')
-            {
-                return Err("Shadowsocks ws.client_host is invalid".to_owned());
+            crate::url_util::validate_host(client_host)
+                .map_err(|reason| format!("Shadowsocks ws.client_host is invalid: {reason}"))?;
+            if client_host.contains(';') {
+                return Err("Shadowsocks ws.client_host must not contain ';'".to_owned());
             }
         }
         if self.client_port == 0 {

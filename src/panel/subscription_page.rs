@@ -1,11 +1,12 @@
 //! Subscription page template resolution and rendering.
 
 use crate::store::{PgStore, StoreError, SubscriptionTemplateRecord};
-use minijinja::{AutoEscape, Environment};
 use serde_json::{Value, json};
 
-pub const MAX_TEMPLATE_BYTES: usize = 512 * 1024;
-pub const MAX_RENDERED_BYTES: usize = 2 * 1024 * 1024;
+pub use crate::subscription_render::{
+    MAX_RENDERED_BYTES, MAX_TEMPLATE_BYTES, PageTemplateRef, SubscriptionLivePage,
+    SubscriptionPageContext, render_template, validate_template,
+};
 
 #[derive(Debug, Clone)]
 pub struct ResolvedSubscriptionPage {
@@ -161,58 +162,6 @@ pub fn validate_settings(settings: &Value) -> Result<(), String> {
     Ok(())
 }
 
-fn environment() -> Environment<'static> {
-    let mut environment = Environment::new();
-    environment.set_auto_escape_callback(|name| {
-        if name.ends_with(".html") {
-            AutoEscape::Html
-        } else {
-            AutoEscape::None
-        }
-    });
-    environment
-}
-
-pub fn validate_template(content: &str) -> Result<(), String> {
-    if content.len() > MAX_TEMPLATE_BYTES {
-        return Err(format!(
-            "template content exceeds {MAX_TEMPLATE_BYTES} bytes"
-        ));
-    }
-    let mut environment = environment();
-    environment
-        .add_template_owned("page.html", content.to_owned())
-        .map_err(|error| error.to_string())?;
-    environment
-        .get_template("page.html")
-        .map(|_| ())
-        .map_err(|error| error.to_string())
-}
-
-pub fn render_template(content: &str, context: &Value) -> Result<String, String> {
-    if content.len() > MAX_TEMPLATE_BYTES {
-        return Err(format!(
-            "template content exceeds {MAX_TEMPLATE_BYTES} bytes"
-        ));
-    }
-    let mut environment = environment();
-    environment
-        .add_template_owned("page.html", content.to_owned())
-        .map_err(|error| error.to_string())?;
-    let template = environment
-        .get_template("page.html")
-        .map_err(|error| error.to_string())?;
-    let rendered = template
-        .render(context)
-        .map_err(|error| error.to_string())?;
-    if rendered.len() > MAX_RENDERED_BYTES {
-        return Err(format!(
-            "rendered template exceeds {MAX_RENDERED_BYTES} bytes"
-        ));
-    }
-    Ok(rendered)
-}
-
 /// Sample data for the template editor's preview.
 pub fn sample_context(settings: &Value) -> Value {
     let option = json!({
@@ -248,24 +197,33 @@ pub fn sample_context(settings: &Value) -> Value {
         "active": true,
         "burnable": false
     });
-    json!({
-        "subscription_id": 1,
-        "user_id": 1,
-        "name": "Sample subscription",
-        "access_group_id": "sample-access-group",
-        "subscription_url": "/sub/sample-token",
-        "settings": settings,
-        "page_template": { "id": null, "name": "Preview" },
-        "total_bytes": 10 * 1024 * 1024 * 1024u64,
-        "remaining_bytes": 7 * 1024 * 1024 * 1024u64,
-        "overage_bytes": 0,
-        "net_remaining_bytes": 7 * 1024 * 1024 * 1024u64,
-        "used_bytes": 3 * 1024 * 1024 * 1024u64,
-        "expires_at": null,
-        "active": true,
-        "quotas": [quota],
-        "profiles": [profile]
-    })
+    SubscriptionPageContext {
+        subscription_id: 1,
+        user_id: 1,
+        name: Some("Sample subscription".into()),
+        access_group_id: Some("sample-access-group".into()),
+        access_group_name: Some("Sample".into()),
+        access_group_description: "Sample access group".into(),
+        subscription_url: "/sub/sample-token".into(),
+        settings: settings.clone(),
+        page_template: Some(PageTemplateRef {
+            id: None,
+            name: Some("Preview".into()),
+        }),
+        live: Some(SubscriptionLivePage {
+            total_bytes: 10 * 1024 * 1024 * 1024u64,
+            remaining_bytes: 7 * 1024 * 1024 * 1024u64,
+            overage_bytes: 0,
+            net_remaining_bytes: 7i64 * 1024 * 1024 * 1024,
+            used_bytes: 3 * 1024 * 1024 * 1024u64,
+            expires_at: None,
+            active: true,
+            quotas: vec![quota],
+            profiles: vec![profile],
+        }),
+        replica: false,
+    }
+    .to_value()
 }
 
 #[cfg(test)]
