@@ -61,7 +61,7 @@ impl PgStore {
         let now_i = now_i64(now)?;
         let window_i = i64::try_from(window_secs.max(1)).unwrap_or(i64::MAX);
         let block_i = i64::try_from(block_secs.max(1)).unwrap_or(i64::MAX);
-        let max_attempts = i64::from(max_attempts.max(1));
+        let max_attempts = i32::try_from(max_attempts.max(1)).unwrap_or(i32::MAX);
         let stale_before = now_i.saturating_sub(window_i.saturating_add(block_i).max(86_400));
         let mut tx = self.pool.begin().await?;
         sqlx::query(
@@ -81,14 +81,15 @@ impl PgStore {
             .bind(&hash)
             .fetch_optional(&mut *tx)
             .await?;
-            let (mut window_started_at, mut failures, mut blocked_until) = match row {
-                Some(row) => (
-                    row.try_get::<i64, _>("window_started_at")?,
-                    row.try_get::<i64, _>("failures")?,
-                    row.try_get::<i64, _>("blocked_until")?,
-                ),
-                None => (now_i, 0, 0),
-            };
+            let (mut window_started_at, mut failures, mut blocked_until): (i64, i32, i64) =
+                match row {
+                    Some(row) => (
+                        row.try_get::<i64, _>("window_started_at")?,
+                        row.try_get::<i32, _>("failures")?,
+                        row.try_get::<i64, _>("blocked_until")?,
+                    ),
+                    None => (now_i, 0, 0),
+                };
             if blocked_until > now_i {
                 continue;
             }
