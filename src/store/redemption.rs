@@ -2,6 +2,22 @@
 
 use super::*;
 
+/// Generates credentials for one inbound while a redemption transaction is open.
+///
+/// The callback receives the subscription id, inbound protocol and settings,
+/// existing users' credentials, and any subscription WireGuard private key so a
+/// single keypair can be reused across inbounds.
+pub type CredentialGenerator<'a> = dyn Fn(
+        u64,
+        &str,
+        &serde_json::Value,
+        &[serde_json::Value],
+        Option<&str>,
+    ) -> Option<serde_json::Value>
+    + Send
+    + Sync
+    + 'a;
+
 impl PgStore {
     /// Atomically redeem a voucher and persist the resulting subscription.
     ///
@@ -14,13 +30,28 @@ impl PgStore {
         target: RedeemTarget,
         now: u64,
     ) -> Result<RedeemResult, StoreError> {
+        self.redeem_with_generator(key, token, target, now, None)
+            .await
+    }
+
+    /// Redeem a voucher and provision the subscription's Access Group
+    /// credentials, default route, assignments, and notifications in the same
+    /// transaction. Replays repair missing credentials/routes idempotently.
+    pub async fn redeem_with_generator(
+        &self,
+        key: &MasterKey,
+        token: &str,
+        target: RedeemTarget,
+        now: u64,
+        generator: Option<&CredentialGenerator<'_>>,
+    ) -> Result<RedeemResult, StoreError> {
         let verified = verify_claim(key, token)?;
         let order = verified.order();
         let now_i = now_i64(now)?;
         let mut tx = self.pool.begin().await?;
 
         if let Some(existing) = get_redemption_tx(&mut tx, order).await? {
-            return finish_existing(tx, existing, target, &verified).await;
+            return finish_existing(tx, existing, target, &verified, generator, now).await;
         }
 
         verified.verify_time(now)?;
@@ -99,7 +130,7 @@ impl PgStore {
             let existing = get_redemption_tx(&mut tx, order)
                 .await?
                 .ok_or(StoreError::Corrupt("redemption disappeared"))?;
-            return finish_existing(tx, existing, target, &verified).await;
+            return finish_existing(tx, existing, target, &verified, generator, now).await;
         }
 
         let persisted = load_subscription_tx(&mut tx, subscription_id, true).await?;
@@ -136,6 +167,8 @@ impl PgStore {
         .await?;
         sync_subscription_access_group_tx(&mut tx, subscription_id, &access_group_id, effective)
             .await?;
+        provision_access_group_tx(&mut tx, subscription_id, &access_group_id, now, generator)
+            .await?;
         if let Some(manager) = managed_by {
             sqlx::query("UPDATE subscriptions SET managed_by = $2 WHERE id = $1")
                 .bind(id_i64(subscription_id)?)
@@ -171,4 +204,148 @@ impl PgStore {
         .await?;
         row.as_ref().map(decode_redemption).transpose()
     }
+}
+
+fn default_credentials(
+    protocol: &str,
+    settings: &serde_json::Value,
+    used: &[serde_json::Value],
+    existing_private: Option<&str>,
+) -> Option<serde_json::Value> {
+    if protocol == "openvpn" {
+        return None;
+    }
+    crate::panel::provision::generate(protocol, settings, used, existing_private)
+}
+
+/// Provision credentials and a default route for an Access Group inside the
+/// caller's transaction. Existing users and routes are left untouched, so the
+/// helper is safe for replays and repairs.
+pub(super) async fn provision_access_group_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    subscription_id: u64,
+    access_group_id: &str,
+    now: u64,
+    generator: Option<&CredentialGenerator<'_>>,
+) -> Result<(), StoreError> {
+    let inbounds = sqlx::query(
+        "SELECT i.id, i.protocol, i.settings
+         FROM access_group_inbounds agi
+         JOIN inbounds i ON i.id = agi.inbound_id
+         WHERE agi.access_group_id = $1
+         ORDER BY i.id",
+    )
+    .bind(access_group_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    let mut wireguard_private: Option<String> = sqlx::query_scalar(
+        "SELECT iu.credentials->>'private_key'
+         FROM inbound_users iu
+         JOIN inbounds i ON i.id = iu.inbound_id
+         WHERE iu.subscription_id = $1
+           AND i.protocol IN ('wireguard', 'amneziawg')
+           AND iu.credentials ? 'private_key'
+         ORDER BY iu.inbound_id
+         LIMIT 1",
+    )
+    .bind(id_i64(subscription_id)?)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let mut inserted_inbounds = Vec::new();
+    for row in inbounds {
+        let inbound_id: String = row.try_get("id")?;
+        let protocol: String = row.try_get("protocol")?;
+        let settings: serde_json::Value = row.try_get("settings")?;
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(
+                SELECT 1 FROM inbound_users
+                WHERE inbound_id = $1 AND subscription_id = $2
+             )",
+        )
+        .bind(&inbound_id)
+        .bind(id_i64(subscription_id)?)
+        .fetch_one(&mut **tx)
+        .await?;
+        if exists {
+            continue;
+        }
+        let used: Vec<serde_json::Value> =
+            sqlx::query_scalar("SELECT credentials FROM inbound_users WHERE inbound_id = $1")
+                .bind(&inbound_id)
+                .fetch_all(&mut **tx)
+                .await?;
+        let generated = match generator {
+            Some(generator) => generator(
+                subscription_id,
+                &protocol,
+                &settings,
+                &used,
+                wireguard_private.as_deref(),
+            ),
+            None => default_credentials(&protocol, &settings, &used, wireguard_private.as_deref()),
+        };
+        let Some(credentials) = generated else {
+            continue;
+        };
+        if let Some(private) = credentials
+            .get("private_key")
+            .and_then(serde_json::Value::as_str)
+        {
+            wireguard_private = Some(private.to_owned());
+        }
+        let inserted = sqlx::query(
+            "INSERT INTO inbound_users
+                (inbound_id, subscription_id, credentials, enabled, provisioned_by)
+             VALUES ($1, $2, $3, TRUE, $4)
+             ON CONFLICT (inbound_id, subscription_id) DO NOTHING",
+        )
+        .bind(&inbound_id)
+        .bind(id_i64(subscription_id)?)
+        .bind(&credentials)
+        .bind(access_group_id)
+        .execute(&mut **tx)
+        .await?
+        .rows_affected()
+            > 0;
+        if inserted {
+            inserted_inbounds.push(inbound_id);
+        }
+    }
+    for inbound_id in inserted_inbounds {
+        super::bump_inbound(tx, &inbound_id, now).await?;
+    }
+
+    let has_route: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM subscription_routes WHERE subscription_id = $1)",
+    )
+    .bind(id_i64(subscription_id)?)
+    .fetch_one(&mut **tx)
+    .await?;
+    if !has_route {
+        let outbound_id: Option<String> = sqlx::query_scalar(
+            "SELECT ago.outbound_id
+             FROM access_group_outbounds ago
+             JOIN outbounds o ON o.id = ago.outbound_id AND o.enabled
+             WHERE ago.access_group_id = $1
+             ORDER BY ago.outbound_id
+             LIMIT 1",
+        )
+        .bind(access_group_id)
+        .fetch_optional(&mut **tx)
+        .await?;
+        if let Some(outbound_id) = outbound_id {
+            sqlx::query(
+                "INSERT INTO subscription_routes
+                    (subscription_id, inbound_id, outbound_id, updated_at)
+                 VALUES ($1, '', $2, $3)
+                 ON CONFLICT (subscription_id, inbound_id) DO NOTHING",
+            )
+            .bind(id_i64(subscription_id)?)
+            .bind(outbound_id)
+            .bind(now_i64(now)?)
+            .execute(&mut **tx)
+            .await?;
+        }
+    }
+    Ok(())
 }

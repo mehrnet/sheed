@@ -128,6 +128,8 @@ impl PgStore {
             .template_id
             .clone()
             .unwrap_or_else(|| crate::id::new().to_string());
+        crate::id::validate_storage_ident(&id)
+            .map_err(|_| StoreError::Conflict("invalid template id"))?;
         let mut tx = self.pool.begin().await?;
         let group_exists: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM access_groups WHERE access_group_id = $1)",

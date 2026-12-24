@@ -136,6 +136,12 @@ pub(super) async fn import_access_group(
     input: &Map<String, Value>,
     now: u64,
 ) -> Result<Value, ActionError> {
+    let access_group_id = input.get_optional_string("access_group_id")?;
+    if let Some(id) = access_group_id.as_deref() {
+        crate::id::validate_storage_ident(id).map_err(|reason| {
+            ActionError::bad_request(format!("invalid access_group_id: {reason}"))
+        })?;
+    }
     let inbound_ids = input.get_string_ids("inbound_ids")?;
     let outbound_ids = input.get_string_ids("outbound_ids")?;
     ensure_known_inbounds(state, &inbound_ids).await?;
@@ -144,7 +150,7 @@ pub(super) async fn import_access_group(
         .store
         .upsert_access_group(
             crate::store::AccessGroupInput {
-                access_group_id: input.get_optional_string("access_group_id")?,
+                access_group_id,
                 name: input.get_str("name")?.to_owned(),
                 description: input
                     .get_optional_string("description")?

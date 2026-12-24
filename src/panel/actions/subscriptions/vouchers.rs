@@ -39,6 +39,8 @@ pub(crate) async fn set_voucher_product(
 ) -> Result<Value, ActionError> {
     let (provider_id, product_id) = voucher_product_ids(input)?;
     let access_group_id = input.get_str("access_group_id")?;
+    crate::id::validate_storage_ident(access_group_id)
+        .map_err(|reason| ActionError::bad_request(format!("invalid access_group_id: {reason}")))?;
     let product = state
         .store
         .set_voucher_product(provider_id, product_id, access_group_id, now)

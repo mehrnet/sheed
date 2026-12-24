@@ -484,10 +484,18 @@ blue/green panels, and gives operators one audit trail.
    transaction won, re-read and reconcile.
 5. Load/create the subscription, clamp `now` to `last_event_at`, advance with
    zero bytes, activate the quota, bump the control version, upsert, notify.
-6. Commit.
+6. Sync Access Group assignments, prune stale users/routes, provision missing
+   inbound credentials (including panel-owned OpenVPN credentials through the
+   caller-supplied generator), create the default route when needed, bump
+   affected inbound generations, and notify assigned nodes — all in the same
+   transaction.
+7. Commit.
 
 Any error rolls the whole transaction back. There is no state where a voucher
-is burned without its quota, or a quota is activated twice.
+is burned without its quota, credentials, route, or assignments, or where a quota
+is activated twice. Replaying an already-redeemed token returns
+`AlreadyRedeemed` and idempotently repairs missing credentials/routes for its
+current enabled Access Group.
 
 ---
 

@@ -6377,7 +6377,7 @@
           "name": "subscription_token",
           "placeholder": null,
           "required": false,
-          "type": "string"
+          "type": "secret"
         }
       ],
       "id": "vouchers.redeem",

@@ -73,6 +73,8 @@ impl PgStore {
             .access_group_id
             .clone()
             .unwrap_or_else(|| crate::id::new().to_string());
+        crate::id::validate_storage_ident(&id)
+            .map_err(|_| StoreError::Conflict("invalid access group id"))?;
         let mut tx = self.pool.begin().await?;
         let now_u64 = now;
         let now_sql = now_i64(now)?;

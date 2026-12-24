@@ -127,6 +127,8 @@ pub(super) async fn apply_template(
 ) -> Result<Value, ActionError> {
     let ids = subscription_ids(input)?;
     let template_id = input.get_str("template_id")?.to_owned();
+    crate::id::validate_storage_ident(&template_id)
+        .map_err(|reason| ActionError::bad_request(format!("invalid template_id: {reason}")))?;
     let template = state
         .store
         .list_provisioning_templates()

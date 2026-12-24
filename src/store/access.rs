@@ -180,6 +180,8 @@ impl PgStore {
         outbound_id: &str,
         now: u64,
     ) -> Result<SubscriptionAccess, StoreError> {
+        crate::id::validate_storage_ident(outbound_id)
+            .map_err(|_| StoreError::Conflict("invalid outbound id"))?;
         let mut tx = self.pool.begin().await?;
         sqlx::query(
             "INSERT INTO subscription_routes

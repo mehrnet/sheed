@@ -514,7 +514,7 @@ pub(crate) fn vouchers_specs() -> Vec<ActionSpec> {
                 Field::new(
                     "subscription_token",
                     "Subscription token (top-up only)",
-                    FieldKind::String,
+                    FieldKind::Secret,
                 )
                 .description(
                     "Bearer token from the subscription URL. Omit to bootstrap a new subscription.",

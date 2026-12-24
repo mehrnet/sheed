@@ -62,6 +62,7 @@ pub use batch::{
 pub use ingest::{NodeIngestInput, NodeIngestProcessed, node_ingest_max_rows};
 pub use metrics::MetricRollupRow;
 pub use panel::PanelAdminSummary;
+pub use redemption::CredentialGenerator;
 pub use replica::{ReplicaDeltaData, ReplicaRefresh, ReplicaUpdate};
 pub use snapshot::ReadSnapshot;
 pub use subscription_devices::{SubscriptionDeviceInput, SubscriptionDeviceRecord};
@@ -143,6 +144,8 @@ async fn finish_existing(
     existing: RedemptionRecord,
     target: RedeemTarget,
     verified: &crate::billing::VerifiedVoucher,
+    generator: Option<&redemption::CredentialGenerator<'_>>,
+    now: u64,
 ) -> Result<RedeemResult, StoreError> {
     let target_id = match target {
         RedeemTarget::Bootstrap | RedeemTarget::BootstrapFor(_) => existing.subscription_id,
@@ -153,6 +156,31 @@ async fn finish_existing(
     }
     if target_id != existing.subscription_id {
         return Err(BillingError::RedeemedElsewhere.into());
+    }
+    // Replays also repair credentials/routes missing from legacy or partially
+    // provisioned redemptions without consuming another voucher.
+    let access_group_id: Option<String> =
+        sqlx::query_scalar("SELECT access_group_id FROM subscriptions WHERE id = $1")
+            .bind(id_i64(existing.subscription_id)?)
+            .fetch_optional(&mut *tx)
+            .await?
+            .flatten();
+    if let Some(access_group_id) = access_group_id {
+        let enabled: Option<bool> =
+            sqlx::query_scalar("SELECT enabled FROM access_groups WHERE access_group_id = $1")
+                .bind(&access_group_id)
+                .fetch_optional(&mut *tx)
+                .await?;
+        if enabled == Some(true) {
+            redemption::provision_access_group_tx(
+                &mut tx,
+                existing.subscription_id,
+                &access_group_id,
+                now,
+                generator,
+            )
+            .await?;
+        }
     }
     let persisted = load_subscription_tx(&mut tx, existing.subscription_id, false)
         .await?

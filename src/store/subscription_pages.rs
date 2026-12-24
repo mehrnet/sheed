@@ -132,6 +132,10 @@ impl PgStore {
         settings: Option<&serde_json::Value>,
         now: u64,
     ) -> Result<SubscriptionPageSettings, StoreError> {
+        if let Some(template_id) = default_template_id.filter(|value| !value.is_empty()) {
+            crate::id::validate_storage_ident(template_id)
+                .map_err(|_| StoreError::Conflict("invalid template id"))?;
+        }
         let row = sqlx::query(
             "UPDATE subscription_page_settings
              SET default_template_id = CASE
@@ -174,6 +178,10 @@ impl PgStore {
         settings: Option<&serde_json::Value>,
         now: u64,
     ) -> Result<SubscriptionUserPage, StoreError> {
+        if let Some(template_id) = template_id.filter(|value| !value.is_empty()) {
+            crate::id::validate_storage_ident(template_id)
+                .map_err(|_| StoreError::Conflict("invalid template id"))?;
+        }
         let row = sqlx::query(
             "INSERT INTO subscription_user_pages (user_id, template_id, settings, updated_at)
              VALUES ($1, NULLIF($2, ''), COALESCE($3, '{}'::jsonb), $4)

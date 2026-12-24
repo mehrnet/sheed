@@ -303,6 +303,75 @@ pub(super) async fn subscription_token(
         now,
     )
     .await?;
+    let subscription_url = crate::subscription_token::url(state.public_url.as_str(), &token);
+    let render_input = SubscriptionRenderInput {
+        persisted,
+        subscription_name,
+        user_id,
+        resolved,
+        current_access,
+        overage,
+        catalog,
+        query,
+        token,
+        headers,
+        now,
+        subscription_url,
+    };
+    let permit = state
+        .subscription_render_slots
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| ApiFailure::too_many_requests("too many concurrent subscription renders"))?;
+    let timeout_duration = state.subscription_render_timeout;
+    let rendered = tokio::time::timeout(
+        timeout_duration,
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            render_subscription_response(render_input)
+        }),
+    )
+    .await;
+    match rendered {
+        Ok(Ok(result)) => result,
+        Ok(Err(error)) => Err(ApiFailure::internal(format!(
+            "subscription render task failed: {error}"
+        ))),
+        Err(_) => Err(ApiFailure::internal("subscription render timed out")),
+    }
+}
+
+struct SubscriptionRenderInput {
+    persisted: crate::store::PersistedSubscription,
+    subscription_name: Option<String>,
+    user_id: u64,
+    resolved: crate::panel::subscription_page::ResolvedSubscriptionPage,
+    current_access: crate::store::SubscriptionEntitlement,
+    overage: std::collections::BTreeMap<u64, u64>,
+    catalog: SubscriptionCatalog,
+    query: SubscriptionQuery,
+    token: String,
+    headers: HeaderMap,
+    now: u64,
+    subscription_url: String,
+}
+
+fn render_subscription_response(input: SubscriptionRenderInput) -> Result<Response, ApiFailure> {
+    let SubscriptionRenderInput {
+        persisted,
+        subscription_name,
+        user_id,
+        resolved,
+        current_access,
+        overage,
+        catalog,
+        query,
+        token,
+        headers,
+        now,
+        subscription_url,
+    } = input;
+    let subscription_id = persisted.id;
     let has_quotas = !persisted.subscription.quotas().is_empty();
     let serviceable = persisted.subscription.select(now).is_some()
         || (!has_quotas && current_access.access_group_id.is_some());
@@ -318,7 +387,6 @@ pub(super) async fn subscription_token(
     )?;
     let force_html = effective_format.as_deref() == Some("html");
     let force_json = effective_format.as_deref() == Some("json");
-    let subscription_url = crate::subscription_token::url(state.public_url.as_str(), &token);
     let subscription_headers = match effective_format.as_deref() {
         None | Some("json" | "html") => {
             crate::panel::subscription_headers::SubscriptionHeaders::default()
