@@ -11,6 +11,7 @@ use crate::control::{
 };
 
 mod validate;
+use self::validate::validate_inbound;
 
 pub(super) fn inbounds_specs() -> Vec<ActionSpec> {
     vec![
