@@ -275,6 +275,11 @@ async fn node_authentication_binds_certificate_and_token(pool: sqlx::PgPool) {
 async fn assignments_carry_request_ids_to_control_messages_and_journal(pool: sqlx::PgPool) {
     let mut service = make_service(pool.clone(), key());
     service.insert_empty_subscription(SUB, T0).await.unwrap();
+    service
+        .store()
+        .upsert_node(node_a(), "token", [5u8; 32], T0)
+        .await
+        .unwrap();
 
     let conn = service.connect();
     let out = service

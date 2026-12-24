@@ -96,7 +96,14 @@ pub(crate) fn openvpn_profile(
     inbound_filter: Option<&str>,
     node_filter: Option<&str>,
 ) -> Result<String, ApiFailure> {
-    for inbound in catalog.inbounds.iter().filter(|inbound| {
+    let embedded_safe = |value: &str| {
+        !value.contains("</")
+            && value
+                .chars()
+                .all(|ch| !ch.is_control() || matches!(ch, '\n' | '\r' | '\t'))
+    };
+    let line_safe = |value: &str| !value.chars().any(char::is_control);
+    'inbounds: for inbound in catalog.inbounds.iter().filter(|inbound| {
         inbound.protocol == "openvpn" && access.allows_enabled_inbound(&inbound.id)
     }) {
         if inbound_filter.is_some_and(|filter| filter != inbound.id.as_str()) {
@@ -106,6 +113,16 @@ pub(crate) fn openvpn_profile(
             continue;
         };
         let settings = &inbound.settings;
+        for field in ["proto", "dev", "client_dev", "cipher", "auth"] {
+            if let Some(value) = settings.get(field) {
+                let Some(text) = value.as_str() else {
+                    continue 'inbounds;
+                };
+                if !line_safe(text) {
+                    continue 'inbounds;
+                }
+            }
+        }
         let Some(port) = settings.get("port").and_then(Value::as_u64) else {
             continue;
         };
@@ -113,13 +130,22 @@ pub(crate) fn openvpn_profile(
             .get("ca_pem")
             .and_then(Value::as_str)
             .filter(|value| !value.trim().is_empty())
+            .filter(|value| embedded_safe(value))
         else {
             continue;
         };
-        let tls_crypt = settings
-            .get("tls_crypt_key")
-            .and_then(Value::as_str)
-            .filter(|value| !value.trim().is_empty());
+        let tls_crypt = match settings.get("tls_crypt_key") {
+            Some(value) => {
+                let Some(text) = value.as_str().filter(|value| !value.trim().is_empty()) else {
+                    continue;
+                };
+                if !embedded_safe(text) {
+                    continue;
+                }
+                Some(text)
+            }
+            None => None,
+        };
         let mode = crate::panel::openvpn::AuthMode::from_settings(settings);
         let (username, password, cert, key) = if mode == crate::panel::openvpn::AuthMode::None {
             (None, None, None, None)
@@ -134,20 +160,45 @@ pub(crate) fn openvpn_profile(
             else {
                 continue;
             };
-            let username = user.credentials.get("username").and_then(Value::as_str);
+            let username = user
+                .credentials
+                .get("username")
+                .and_then(Value::as_str)
+                .filter(|value| line_safe(value));
             let password = if mode.needs_user_pass() {
-                user.credentials.get("password").and_then(Value::as_str)
+                user.credentials
+                    .get("password")
+                    .and_then(Value::as_str)
+                    .filter(|value| line_safe(value))
             } else {
                 None
             };
-            let cert = user
-                .credentials
-                .get("client_cert_pem")
-                .and_then(Value::as_str);
-            let key = user
-                .credentials
-                .get("client_key_pem")
-                .and_then(Value::as_str);
+            let cert = match user.credentials.get("client_cert_pem") {
+                Some(value) => {
+                    let Some(text) = value
+                        .as_str()
+                        .filter(|value| !value.trim().is_empty())
+                        .filter(|value| embedded_safe(value))
+                    else {
+                        continue;
+                    };
+                    Some(text)
+                }
+                None => None,
+            };
+            let key = match user.credentials.get("client_key_pem") {
+                Some(value) => {
+                    let Some(text) = value
+                        .as_str()
+                        .filter(|value| !value.trim().is_empty())
+                        .filter(|value| embedded_safe(value))
+                    else {
+                        continue;
+                    };
+                    Some(text)
+                }
+                None => None,
+            };
             if mode.needs_user_pass() && (username.is_none() || password.is_none()) {
                 continue;
             }
@@ -181,6 +232,11 @@ pub(crate) fn openvpn_profile(
             .get("client_dev")
             .and_then(Value::as_str)
             .unwrap_or("tun");
+        let x509_name: String = inbound
+            .name
+            .chars()
+            .filter(|ch| !ch.is_control() && *ch != '"')
+            .collect();
         let mut profile = String::new();
         profile.push_str(&format!(
             "# sheed subscription {}\n",
@@ -204,10 +260,7 @@ pub(crate) fn openvpn_profile(
             profile.push_str("explicit-exit-notify\n");
         }
         profile.push_str("remote-cert-tls server\n");
-        profile.push_str(&format!(
-            "verify-x509-name \"{}\" name\n",
-            inbound.name.replace('"', "")
-        ));
+        profile.push_str(&format!("verify-x509-name \"{x509_name}\" name\n"));
         // Match the server so negotiation cannot fall back to a different
         // cipher or digest.
         if let Some(cipher) = settings.get("cipher").and_then(Value::as_str) {

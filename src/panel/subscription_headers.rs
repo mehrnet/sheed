@@ -154,8 +154,8 @@ pub fn validate_settings(settings: &Value) -> Result<(), String> {
                 "`profile_title` must be at most {MAX_TITLE_CHARS} characters"
             ));
         }
-        if title.contains(['\r', '\n']) {
-            return Err("`profile_title` must not contain newlines".to_owned());
+        if title.chars().any(char::is_control) {
+            return Err("`profile_title` must not contain control characters".to_owned());
         }
     }
     if let Some(value) = headers.get("profile_web_page_url")

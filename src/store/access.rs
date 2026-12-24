@@ -268,6 +268,64 @@ impl PgStore {
         self.subscription_access(subscription_id).await
     }
 
+    /// Validate and replace one subscription route inside one transaction.
+    pub async fn set_subscription_route_checked(
+        &self,
+        subscription_id: u64,
+        inbound_id: Option<&str>,
+        outbound_id: &str,
+        now: u64,
+    ) -> Result<SubscriptionAccess, StoreError> {
+        crate::id::validate_storage_ident(outbound_id)
+            .map_err(|_| StoreError::Conflict("invalid outbound id"))?;
+        let mut tx = self.pool.begin().await?;
+        let exists: Option<i64> =
+            sqlx::query_scalar("SELECT id FROM subscriptions WHERE id = $1 FOR UPDATE")
+                .bind(id_i64(subscription_id)?)
+                .fetch_optional(&mut *tx)
+                .await?;
+        if exists.is_none() {
+            return Err(StoreError::UnknownSubscription(subscription_id));
+        }
+        let mut entitlements = subscription_entitlements_tx(&mut tx).await?;
+        let access = entitlements
+            .remove(&subscription_id)
+            .ok_or(StoreError::UnknownSubscription(subscription_id))?;
+        if !access.outbound_ids.iter().any(|id| id == outbound_id) {
+            return Err(StoreError::Conflict(
+                "outbound is not allowed for this subscription",
+            ));
+        }
+        if let Some(inbound_id) = inbound_id
+            && !access.inbound_ids.iter().any(|id| id == inbound_id)
+        {
+            return Err(StoreError::Conflict(
+                "inbound is not allowed for this subscription",
+            ));
+        }
+        sqlx::query(
+            "INSERT INTO subscription_routes
+                (subscription_id, inbound_id, outbound_id, updated_at)
+             VALUES ($1, $2, $3, $4)
+             ON CONFLICT (subscription_id, inbound_id) DO UPDATE SET
+                outbound_id = EXCLUDED.outbound_id,
+                updated_at = EXCLUDED.updated_at",
+        )
+        .bind(id_i64(subscription_id)?)
+        .bind(inbound_id.unwrap_or(""))
+        .bind(outbound_id)
+        .bind(now_i64(now)?)
+        .execute(&mut *tx)
+        .await?;
+        notify_subscription_nodes(&mut tx, subscription_id).await?;
+        let mut entitlements = subscription_entitlements_tx(&mut tx).await?;
+        let access = entitlements
+            .remove(&subscription_id)
+            .ok_or(StoreError::UnknownSubscription(subscription_id))?;
+        tx.commit().await?;
+        Ok(access)
+    }
+
     /// Remove a route (default when `inbound_id` is `None`).
     pub async fn delete_subscription_route(
         &self,

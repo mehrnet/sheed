@@ -44,7 +44,7 @@ boundary.
 * `muv`: complete, byte-for-byte compatible with the reference vector.
 * `src/billing`: complete core, with unit, integration, property, oracle,
   concurrency, and redemption-flow tests.
-* `src/control`: protocol v12, pure node/master state machines, tokio framing,
+* `src/control`: protocol v14, pure node/master state machines, tokio framing,
   node poll loop, drain handling, and a reconnect supervisor, with end-to-end
   simulation tests.
 * `src/store` + `src/panel`: Postgres-authoritative master, transactional

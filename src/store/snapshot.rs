@@ -159,6 +159,10 @@ impl<'a> ReadSnapshot<'a> {
         access_groups::access_group_enabled_tx(&mut self.tx, access_group_id).await
     }
 
+    pub async fn list_access_groups(&mut self) -> Result<Vec<AccessGroupRecord>, StoreError> {
+        access_groups::list_access_groups_tx(&mut self.tx).await
+    }
+
     pub async fn subscription_access_group(
         &mut self,
         subscription_id: u64,
@@ -186,6 +190,72 @@ impl<'a> ReadSnapshot<'a> {
             },
         )
         .await
+    }
+
+    pub async fn subscription_token(
+        &mut self,
+        subscription_id: u64,
+    ) -> Result<Option<String>, StoreError> {
+        subscriptions::subscription_token_tx(&mut self.tx, subscription_id).await
+    }
+
+    pub async fn subscription_manager(
+        &mut self,
+        subscription_id: u64,
+    ) -> Result<Option<Option<u64>>, StoreError> {
+        subscriptions::subscription_manager_tx(&mut self.tx, subscription_id).await
+    }
+
+    pub async fn list_subscription_summaries(
+        &mut self,
+        limit: usize,
+    ) -> Result<Vec<SubscriptionSummary>, StoreError> {
+        subscriptions::list_subscription_summaries_tx(&mut self.tx, limit).await
+    }
+
+    pub async fn list_subscriptions_page_scoped(
+        &mut self,
+        query: Option<&str>,
+        after: Option<u64>,
+        limit: usize,
+        managed_by: Option<u64>,
+    ) -> Result<SubscriptionPage, StoreError> {
+        subscriptions::list_subscriptions_page_scoped_tx(
+            &mut self.tx,
+            query,
+            after,
+            limit,
+            managed_by,
+        )
+        .await
+    }
+
+    pub async fn channel_summaries_for_user(
+        &mut self,
+        user_id: u64,
+    ) -> Result<Vec<SubscriptionSummary>, StoreError> {
+        subscriptions::channel_summaries_for_user_tx(&mut self.tx, user_id).await
+    }
+
+    pub async fn inbound_route_outbounds(
+        &mut self,
+    ) -> Result<Vec<(String, String, bool)>, StoreError> {
+        inbounds::inbound_route_outbounds_tx(&mut self.tx).await
+    }
+
+    /// Assignment target nodes for each subscription at this snapshot revision.
+    pub async fn assignment_targets(
+        &mut self,
+        subscription_ids: &[u64],
+    ) -> Result<BTreeMap<u64, Vec<Id>>, StoreError> {
+        let mut out = BTreeMap::new();
+        for subscription_id in subscription_ids {
+            let nodes = self.nodes_for(*subscription_id).await?;
+            if !nodes.is_empty() {
+                out.insert(*subscription_id, nodes);
+            }
+        }
+        Ok(out)
     }
 
     pub async fn list_inbounds(&mut self) -> Result<Vec<InboundRecord>, StoreError> {
@@ -253,5 +323,101 @@ impl<'a> ReadSnapshot<'a> {
 
     pub async fn replica_refresh(&mut self, after: u64) -> Result<ReplicaRefresh, StoreError> {
         replica::replica_refresh_tx(&mut self.tx, after).await
+    }
+}
+
+/// Policy source data loaded inside the node-locked policy transaction.
+pub struct NodePolicyData {
+    pub inbound_records: Vec<InboundRecord>,
+    pub outbound_records: Vec<OutboundRecord>,
+    pub entitlements: BTreeMap<u64, SubscriptionEntitlement>,
+    pub assigned_marks: Vec<AssignedMark>,
+    pub persisted: Vec<PersistedSubscription>,
+}
+
+/// Repeatable-read, node-locked transaction for policy generation and
+/// listener-group reconciliation.
+pub struct NodePolicyTransaction<'a> {
+    tx: Transaction<'a, Postgres>,
+    node_id: Id,
+}
+
+pub(super) async fn try_lock_node_policy_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    node_id: Id,
+) -> Result<bool, StoreError> {
+    let locked: bool =
+        sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(format!("sheed_node_policy:{node_id}"))
+            .fetch_one(&mut **tx)
+            .await?;
+    Ok(locked)
+}
+
+impl PgStore {
+    /// Start a repeatable-read transaction serialized on one node's policy and
+    /// listener groups. Contended attempts are restarted so the snapshot is
+    /// fresh once the lock is acquired.
+    pub async fn node_policy_transaction(
+        &self,
+        node_id: Id,
+    ) -> Result<NodePolicyTransaction<'_>, StoreError> {
+        loop {
+            let mut tx = self
+                .pool
+                .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ")
+                .await?;
+            if !try_lock_node_policy_tx(&mut tx, node_id).await? {
+                tx.rollback().await?;
+                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+                continue;
+            }
+            return Ok(NodePolicyTransaction { tx, node_id });
+        }
+    }
+}
+
+impl NodePolicyTransaction<'_> {
+    pub async fn load_data(&mut self) -> Result<NodePolicyData, StoreError> {
+        let node_id = self.node_id;
+        let target = node_id.to_string();
+        let inbound_records = inbounds::list_inbounds_tx(&mut self.tx)
+            .await?
+            .into_iter()
+            .filter(|inbound| inbound.nodes.iter().any(|node| node == &target))
+            .collect();
+        let outbound_records = outbounds::list_outbounds_tx(&mut self.tx)
+            .await?
+            .into_iter()
+            .filter(|outbound| outbound.nodes.iter().any(|node| node == &target))
+            .collect();
+        let entitlements = access::subscription_entitlements_tx(&mut self.tx).await?;
+        let assigned_marks = access::assigned_marks_for_node_tx(&mut self.tx, node_id).await?;
+        let ids: Vec<u64> = assigned_marks
+            .iter()
+            .map(|assigned| assigned.subscription_id)
+            .collect();
+        let persisted = ledger::load_subscriptions_tx(&mut self.tx, &ids).await?;
+        Ok(NodePolicyData {
+            inbound_records,
+            outbound_records,
+            entitlements,
+            assigned_marks,
+            persisted,
+        })
+    }
+
+    pub async fn reconcile_listener_groups(
+        &mut self,
+        groups: &[ListenerGroupInput],
+        now: u64,
+    ) -> Result<Vec<ListenerGroupRecord>, StoreError> {
+        inbounds::reconcile_listener_groups_tx(&mut self.tx, &self.node_id.to_string(), groups, now)
+            .await
+    }
+
+    pub async fn finish(self) -> Result<(), StoreError> {
+        self.tx.commit().await?;
+        Ok(())
     }
 }

@@ -146,15 +146,6 @@ impl MasterService {
         self.acks
             .retain(|(connection, _), _| *connection != connection_id);
 
-        // Read assignments, subscriptions, and the policy source data from one
-        // repeatable-read snapshot so the initial replay cannot mix revisions.
-        let data = self.load_node_snapshot(hello.node_id).await?;
-        let assignments: BTreeSet<SubscriptionId> = data
-            .assigned_marks
-            .iter()
-            .map(|assigned| assigned.subscription_id)
-            .collect();
-        let subscriptions = data.persisted.clone();
         let auth_token_hash: [u8; 32] = sha2::Sha256::digest(hello.auth_token.as_bytes()).into();
         let auth_fingerprint = self
             .peers
@@ -180,7 +171,7 @@ impl MasterService {
             Session {
                 node_id: hello.node_id,
                 epoch: hello.epoch,
-                assignments: assignments.clone(),
+                assignments: BTreeSet::new(),
                 lease_ready,
                 replica_ready,
                 replica_version,
@@ -225,6 +216,30 @@ impl MasterService {
                 Message::error(ErrorCode::Unauthorized, "node credentials changed"),
             )]);
         }
+        // Read assignments, subscriptions, and policy source data, and
+        // reconcile listener groups, in one node-locked transaction.
+        let (policy_message, data) = match self.policy_with_data(hello.node_id, hello.epoch).await {
+            Ok(result) => result,
+            Err(error) => {
+                self.sessions.remove(&connection_id);
+                if self.node_connections.get(&hello.node_id) == Some(&connection_id) {
+                    self.node_connections.remove(&hello.node_id);
+                }
+                self.acks
+                    .retain(|(connection, _), _| *connection != connection_id);
+                return Err(error);
+            }
+        };
+        let assignments: BTreeSet<SubscriptionId> = data
+            .assigned_marks
+            .iter()
+            .map(|assigned| assigned.subscription_id)
+            .collect();
+        if let Some(session) = self.sessions.get_mut(&connection_id) {
+            session.assignments = assignments.clone();
+        }
+        let subscriptions = data.persisted;
+        self.record_policy_expectation(hello.node_id, &policy_message);
         self.audit(
             "system",
             "info",
@@ -287,11 +302,7 @@ impl MasterService {
             }
         }
         out.push((connection_id, Message::AssignmentsComplete));
-        out.push((
-            connection_id,
-            self.policy_message_from_data(hello.node_id, hello.epoch, data)
-                .await?,
-        ));
+        out.push((connection_id, policy_message));
         Ok(out)
     }
 

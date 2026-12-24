@@ -90,6 +90,10 @@ async fn assignment_and_sync_jobs_record_control_request_ids(pool: sqlx::PgPool)
         .await
         .unwrap();
     let node = nid(7);
+    store
+        .upsert_node(node, "token", [7u8; 32], NOW)
+        .await
+        .unwrap();
 
     store
         .enqueue_job(

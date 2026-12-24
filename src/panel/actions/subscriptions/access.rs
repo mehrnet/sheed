@@ -228,30 +228,20 @@ pub(crate) async fn set_subscription_route(
     now: u64,
 ) -> Result<Value, ActionError> {
     let id = input.get_u64("subscription_id")?;
-    ensure_subscription(state, id).await?;
     let outbound_id = input.get_str("outbound_id")?.to_owned();
     let inbound_id = input.get_optional_string("inbound_id")?;
     let access = state
         .store
-        .subscription_access(id)
+        .set_subscription_route_checked(id, inbound_id.as_deref(), &outbound_id, now)
         .await
-        .map_err(store_error)?;
-    if !access.outbound_ids.iter().any(|id| id == &outbound_id) {
-        return Err(ActionError::bad_request(
-            "outbound is not allowed for this user",
-        ));
-    }
-    if let Some(inbound_id) = &inbound_id
-        && !access.inbound_ids.iter().any(|id| id == inbound_id)
-    {
-        return Err(ActionError::bad_request(
-            "inbound is not allowed for this user",
-        ));
-    }
-    let access = state
-        .store
-        .set_subscription_route(id, inbound_id.as_deref(), &outbound_id, now)
-        .await
-        .map_err(store_error)?;
+        .map_err(|error| match error {
+            StoreError::Conflict("outbound is not allowed for this subscription") => {
+                ActionError::bad_request("outbound is not allowed for this user")
+            }
+            StoreError::Conflict("inbound is not allowed for this subscription") => {
+                ActionError::bad_request("inbound is not allowed for this user")
+            }
+            other => store_error(other),
+        })?;
     Ok(subscription_access_json(state, access))
 }

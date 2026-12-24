@@ -1,3 +1,6 @@
+use super::super::validate::{
+    validate_amneziawg_fields, validate_config_token, validate_embedded_pem,
+};
 use super::*;
 
 pub(super) fn validate_inbound(
@@ -75,6 +78,7 @@ pub(super) fn validate_wireguard(
             )));
         }
     }
+    validate_amneziawg_fields(interface, "WireGuard interface")?;
     for user in users {
         for field in ["public_key", "allowed_ips", "preshared_key"] {
             let Some(value) = user.credentials.get(field) else {
@@ -145,23 +149,46 @@ pub(super) fn validate_openvpn(
         "OpenVPN",
     )?;
     validate_string_list(settings.get("extra"), "OpenVPN `extra`", false)?;
+    for field in ["proto", "dev", "client_dev", "cipher", "auth"] {
+        validate_config_token(settings, field, "OpenVPN")?;
+    }
     // Material can be a path on the node (`ca`) or PEM issued by the panel
     // (`ca_pem`); at least one is required for each.
     for field in ["ca", "cert", "key"] {
+        validate_optional_text_fields(settings, &[field], "OpenVPN")?;
         let path = settings
             .get(field)
             .and_then(Value::as_str)
             .map(str::trim)
             .is_some_and(|value| !value.is_empty());
-        let pem = settings
-            .get(format!("{field}_pem"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .is_some_and(|value| !value.is_empty());
+        let pem_field = format!("{field}_pem");
+        let pem_value = match settings.get(&pem_field) {
+            Some(value) => Some(value.as_str().ok_or_else(|| {
+                ActionError::bad_request(format!("OpenVPN `{pem_field}` must be a string"))
+            })?),
+            None => None,
+        };
+        let pem = pem_value.is_some_and(|value| !value.trim().is_empty());
         if !path && !pem {
             return Err(ActionError::bad_request(format!(
                 "OpenVPN settings need `{field}` or `{field}_pem`"
             )));
+        }
+        if let Some(pem) = pem_value.filter(|value| !value.trim().is_empty()) {
+            let marker = if field == "key" {
+                "PRIVATE KEY"
+            } else {
+                "CERTIFICATE"
+            };
+            validate_embedded_pem(pem, marker, &format!("OpenVPN `{pem_field}`"))?;
+        }
+    }
+    if let Some(value) = settings.get("tls_crypt_key") {
+        let key = value
+            .as_str()
+            .ok_or_else(|| ActionError::bad_request("OpenVPN `tls_crypt_key` must be a string"))?;
+        if !key.trim().is_empty() {
+            validate_embedded_pem(key, "OpenVPN Static key V1", "OpenVPN `tls_crypt_key`")?;
         }
     }
     let mode = crate::panel::openvpn::AuthMode::from_settings(settings);
@@ -231,21 +258,31 @@ pub(super) fn validate_openvpn(
             }
         }
         if mode.needs_client_cert() {
-            let has_cert = user
+            let cert = user
                 .credentials
                 .get("client_cert_pem")
                 .and_then(Value::as_str)
-                .is_some_and(|value| !value.trim().is_empty());
-            let has_key = user
+                .filter(|value| !value.trim().is_empty());
+            let key = user
                 .credentials
                 .get("client_key_pem")
                 .and_then(Value::as_str)
-                .is_some_and(|value| !value.trim().is_empty());
-            if !(has_cert && has_key) {
+                .filter(|value| !value.trim().is_empty());
+            let (Some(cert), Some(key)) = (cert, key) else {
                 return Err(ActionError::bad_request(format!(
                     "OpenVPN user {username} needs a client certificate"
                 )));
-            }
+            };
+            validate_embedded_pem(
+                cert,
+                "CERTIFICATE",
+                &format!("OpenVPN user {username} `client_cert_pem`"),
+            )?;
+            validate_embedded_pem(
+                key,
+                "PRIVATE KEY",
+                &format!("OpenVPN user {username} `client_key_pem`"),
+            )?;
         }
     }
     Ok(())

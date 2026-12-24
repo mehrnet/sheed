@@ -4,7 +4,8 @@ mod common;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use axum::http::StatusCode;
+use axum::body::Body;
+use axum::http::{StatusCode, header};
 use common::*;
 use serde_json::json;
 use sheed::billing::Quota;
@@ -12,6 +13,7 @@ use sheed::control::{Hello, MasterConfig, Message, PROTOCOL_VERSION};
 use sheed::muv::MasterKey;
 use sheed::panel::MasterService;
 use sheed::store::PgStore;
+use tower::ServiceExt;
 
 fn now_secs() -> u64 {
     SystemTime::now()
@@ -1080,4 +1082,204 @@ async fn voucher_history_is_scoped_for_own_data_admins(pool: sqlx::PgPool) {
         action(&app, &owner_token, "vouchers.redemptions.list", json!({})).await;
     assert_eq!(status, StatusCode::OK, "{owner_list}");
     assert_eq!(owner_list["redemptions"].as_array().unwrap().len(), 2);
+}
+
+async fn redeem_with_idempotency_key(
+    app: &axum::Router,
+    token: &str,
+    voucher_token: &str,
+    idempotency_key: &str,
+) -> (StatusCode, serde_json::Value) {
+    let response = app
+        .clone()
+        .oneshot(
+            request("POST", "/api/v1/actions/vouchers.redeem")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header("idempotency-key", idempotency_key)
+                .body(Body::from(json!({ "token": voucher_token }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    (status, body(response).await)
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn redemption_history_hashes_voucher_tokens_and_migrates_legacy_rows(pool: sqlx::PgPool) {
+    let (app, token) = owner_app(&pool).await;
+    let store = PgStore::from_pool(pool.clone());
+    let key = key();
+    let (_, _, _, voucher_token) = setup_voucher_fixture(&app, &token, &key, 90).await;
+    let (status, redeemed) = action(
+        &app,
+        &token,
+        "vouchers.redeem",
+        json!({ "token": voucher_token }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{redeemed}");
+    let subscription_id = redeemed["subscription_id"].as_u64().unwrap();
+    let (stored_token, stored_hash): (Option<Vec<u8>>, Option<Vec<u8>>) = sqlx::query_as(
+        "SELECT token, token_hash FROM redemptions
+             WHERE provider_id = 0 AND order_id = 90",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(
+        stored_token.is_none(),
+        "new rows must not retain the raw voucher token"
+    );
+    assert_eq!(
+        stored_hash.as_deref(),
+        Some(sheed::billing::voucher_token_hash(&voucher_token).as_slice())
+    );
+
+    // Legacy rows carrying a raw token still decode and are hashed/cleared by
+    // the compatibility backfill (and by replays).
+    let legacy_voucher = voucher(&key, 0, 1, 91, 5);
+    sqlx::query(
+        "INSERT INTO redemptions
+            (provider_id, order_id, subscription_id, token, redeemed_at)
+         VALUES (0, 91, $1, $2, $3)",
+    )
+    .bind(subscription_id as i64)
+    .bind(legacy_voucher.as_bytes())
+    .bind(now_secs() as i64)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let decoded = store.get_redemption(0, 91).await.unwrap().unwrap();
+    assert_eq!(
+        decoded.token_hash,
+        sheed::billing::voucher_token_hash(&legacy_voucher)
+    );
+    let migrated = store.backfill_redemption_tokens().await.unwrap();
+    assert_eq!(migrated, 1);
+    let (legacy_token, legacy_hash): (Option<Vec<u8>>, Option<Vec<u8>>) = sqlx::query_as(
+        "SELECT token, token_hash FROM redemptions
+             WHERE provider_id = 0 AND order_id = 91",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(legacy_token.is_none());
+    assert_eq!(
+        legacy_hash.as_deref(),
+        Some(sheed::billing::voucher_token_hash(&legacy_voucher).as_slice())
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn shared_voucher_rate_limit_blocks_other_panel_processes(pool: sqlx::PgPool) {
+    let (app, token) = owner_app(&pool).await;
+    let store = PgStore::from_pool(pool.clone());
+    let owner_id: i64 = sqlx::query_scalar("SELECT id FROM panel_users ORDER BY id LIMIT 1")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let keys = vec![format!("voucher-admin:{owner_id}")];
+    let now = now_secs();
+    for _ in 0..2 {
+        store
+            .record_voucher_failures(&keys, 60, 2, 120, now)
+            .await
+            .unwrap();
+    }
+    let stored_hashes: Vec<Vec<u8>> =
+        sqlx::query_scalar("SELECT key_hash FROM voucher_rate_limits WHERE scope = 'voucher'")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(stored_hashes.len(), 1);
+    assert_eq!(stored_hashes[0].len(), 32);
+    assert!(
+        !stored_hashes[0]
+            .windows(keys[0].len())
+            .any(|window| window == keys[0].as_bytes()),
+        "rate-limit keys must be hashed at rest"
+    );
+
+    // A second app with a fresh local limiter still sees the shared DB block.
+    let fresh_app = sheed::panel::api::router(state(pool.clone()));
+    let (status, blocked) = action(
+        &fresh_app,
+        &token,
+        "vouchers.redeem",
+        json!({ "token": "not-a-voucher" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{blocked}");
+    assert_eq!(blocked["error"]["code"], "rate_limited");
+
+    store.clear_voucher_failures(&keys).await.unwrap();
+    let (status, allowed) = action(
+        &fresh_app,
+        &token,
+        "vouchers.redeem",
+        json!({ "token": "not-a-voucher" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{allowed}");
+    let _ = app;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn voucher_redeem_idempotency_key_replays_without_double_apply(pool: sqlx::PgPool) {
+    let (app, token) = owner_app(&pool).await;
+    let store = PgStore::from_pool(pool.clone());
+    let key = key();
+    let (_, _, _, voucher_token) = setup_voucher_fixture(&app, &token, &key, 95).await;
+    let (first_status, first) =
+        redeem_with_idempotency_key(&app, &token, &voucher_token, "voucher-idem-1").await;
+    assert_eq!(first_status, StatusCode::OK, "{first}");
+    assert_eq!(first["outcome"], "bootstrapped");
+    let subscription_id = first["subscription_id"].as_u64().unwrap();
+    let (second_status, second) =
+        redeem_with_idempotency_key(&app, &token, &voucher_token, "voucher-idem-1").await;
+    assert_eq!(second_status, StatusCode::OK, "{second}");
+    assert_eq!(second, first);
+
+    let (status, subscription) = action(
+        &app,
+        &token,
+        "subscriptions.get",
+        json!({ "subscription_id": subscription_id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{subscription}");
+    assert_eq!(subscription["summary"]["quotas"], 1);
+    let redemption_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM redemptions WHERE provider_id = 0 AND order_id = 95",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(redemption_count, 1);
+
+    let (entries, _) = store
+        .list_journal(
+            Some("action"),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            200,
+            None,
+        )
+        .await
+        .unwrap();
+    let completion = entries
+        .iter()
+        .find(|entry| {
+            entry.message == "Action completed"
+                && entry.source_id.as_deref() == Some("vouchers.redeem")
+        })
+        .expect("voucher redemption audit entry");
+    let audit_text = completion.context.as_ref().unwrap().to_string();
+    assert!(!audit_text.contains(&voucher_token), "{audit_text}");
 }

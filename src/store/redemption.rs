@@ -108,17 +108,16 @@ impl PgStore {
             }
         };
 
-        let token_bytes = verified.token;
         let inserted = sqlx::query(
             "INSERT INTO redemptions
-                (provider_id, order_id, subscription_id, token, redeemed_at)
+                (provider_id, order_id, subscription_id, token_hash, redeemed_at)
              VALUES ($1, $2, $3, $4, $5)
              ON CONFLICT (provider_id, order_id) DO NOTHING",
         )
         .bind(i32::from(verified.provider_id))
         .bind(i64::from(verified.order_id))
         .bind(id_i64(subscription_id)?)
-        .bind(&token_bytes[..])
+        .bind(&verified.token_hash[..])
         .bind(now_i)
         .execute(&mut *tx)
         .await?;
@@ -252,7 +251,7 @@ impl PgStore {
         order_id: u32,
     ) -> Result<Option<RedemptionRecord>, StoreError> {
         let row = sqlx::query(
-            "SELECT provider_id, order_id, subscription_id, token, redeemed_at
+            "SELECT provider_id, order_id, subscription_id, token, token_hash, redeemed_at
              FROM redemptions WHERE provider_id = $1 AND order_id = $2",
         )
         .bind(i32::from(provider_id))

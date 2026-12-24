@@ -1136,3 +1136,118 @@ async fn replica_v2_negotiates_panel_only_contract(pool: sqlx::PgPool) {
     assert_eq!(delta.subscriptions.len(), 1);
     assert_eq!(delta.subscriptions[0].name.as_deref(), Some("RenamedV2"));
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn concurrent_policy_reconciliation_serializes_listener_groups(pool: sqlx::PgPool) {
+    let store = PgStore::from_pool(pool.clone());
+    let mut first = MasterService::with_store(store.clone(), key(), config());
+    let mut second = MasterService::with_store(store.clone(), key(), config());
+    first.insert_empty_subscription(SUB, T0).await.unwrap();
+    first.activate(SUB, quota(1, 24, 0), T0).await.unwrap();
+    store
+        .upsert_node(node_a(), "token", [5u8; 32], T0)
+        .await
+        .unwrap();
+    let inbound = store
+        .upsert_inbound(
+            InboundInput {
+                id: None,
+                name: "wg-main".into(),
+                protocol: "wireguard".into(),
+                settings: serde_json::json!({
+                    "interface": {
+                        "private_key": "key",
+                        "address": "10.66.0.1/24",
+                        "listen_port": 51820
+                    }
+                }),
+                enabled: true,
+                nodes: vec![node_a().to_string()],
+                users: vec![InboundUserInput {
+                    subscription_id: SUB,
+                    credentials: serde_json::json!({
+                        "public_key": "peer",
+                        "allowed_ips": "10.66.0.2/32"
+                    }),
+                    enabled: true,
+                }],
+            },
+            T0,
+        )
+        .await
+        .unwrap();
+    let outbound = store
+        .upsert_outbound(
+            OutboundInput {
+                id: None,
+                name: "direct".into(),
+                protocol: "direct".into(),
+                settings: serde_json::json!({}),
+                enabled: true,
+                nodes: vec![node_a().to_string()],
+            },
+            T0,
+        )
+        .await
+        .unwrap();
+    let group = store
+        .upsert_access_group(
+            AccessGroupInput {
+                access_group_id: None,
+                name: "wg access".into(),
+                description: String::new(),
+                enabled: true,
+                inbound_ids: vec![inbound.id.clone()],
+                outbound_ids: vec![outbound.id.clone()],
+            },
+            T0,
+        )
+        .await
+        .unwrap();
+    store
+        .set_subscription_access_group(SUB, &group.access_group_id, None, T0)
+        .await
+        .unwrap();
+    store
+        .set_subscription_route(SUB, None, &outbound.id, T0)
+        .await
+        .unwrap();
+
+    let first_conn = first.connect();
+    first
+        .handle(first_conn, hello(node_a(), EPOCH_A), T0)
+        .await
+        .unwrap();
+    let second_conn = second.connect();
+    second
+        .handle(second_conn, hello(node_a(), EPOCH_B), T0)
+        .await
+        .unwrap();
+    let (first_out, second_out) = tokio::join!(
+        first.handle_event(ServiceEvent::NodeSync(node_a()), T0 + 1),
+        second.handle_event(ServiceEvent::NodeSync(node_a()), T0 + 1),
+    );
+    let first_out = first_out.unwrap();
+    let second_out = second_out.unwrap();
+    let policy = |out: &[(ConnectionId, Message)]| {
+        out.iter()
+            .find_map(|(_, message)| match message {
+                Message::Policy(policy) => Some(policy.as_ref().clone()),
+                _ => None,
+            })
+            .expect("policy")
+    };
+    let first_policy = policy(&first_out);
+    let second_policy = policy(&second_out);
+    assert_eq!(first_policy.groups.len(), 1, "{first_policy:?}");
+    assert_eq!(second_policy.groups.len(), 1, "{second_policy:?}");
+    assert_eq!(first_policy.groups[0].port, second_policy.groups[0].port);
+    assert_eq!(
+        first_policy.groups[0].address,
+        second_policy.groups[0].address
+    );
+    let groups = store.listener_groups_for_node(node_a()).await.unwrap();
+    assert_eq!(groups.len(), 1, "{groups:?}");
+    assert_eq!(groups[0].inbound_id, inbound.id);
+    assert_eq!(groups[0].outbound_id, outbound.id);
+}

@@ -1,6 +1,61 @@
 use super::*;
 
 impl MasterService {
+    /// Re-check durable node credentials/revocation without depending on a
+    /// best-effort LISTEN/NOTIFY delivery.
+    async fn revalidate_session(
+        &mut self,
+        connection_id: ConnectionId,
+        now: u64,
+    ) -> Result<Option<Vec<(ConnectionId, Message)>>, ServiceError> {
+        let Some(session) = self.sessions.get(&connection_id).cloned() else {
+            return Ok(None);
+        };
+        let valid = if self.config.require_node_auth {
+            self.store
+                .node_credentials_match(
+                    session.node_id,
+                    &session.auth_token_hash,
+                    session.auth_fingerprint.as_ref(),
+                )
+                .await?
+        } else {
+            self.store.node_revoked(session.node_id).await? != Some(true)
+        };
+        if valid {
+            return Ok(None);
+        }
+        if self.node_connections.get(&session.node_id) == Some(&connection_id) {
+            self.node_connections.remove(&session.node_id);
+        }
+        self.sessions.remove(&connection_id);
+        self.acks
+            .retain(|(connection, _), _| *connection != connection_id);
+        self.close_requests.insert(connection_id);
+        self.audit(
+            "security",
+            "warn",
+            "Node session invalidated",
+            Some(session.node_id.to_string()),
+            None,
+            None,
+            "denied",
+            serde_json::json!({
+                "node_id": session.node_id.to_string(),
+                "connection_id": connection_id,
+                "reason": "credentials no longer match",
+            }),
+            now,
+        )
+        .await;
+        Ok(Some(vec![(
+            connection_id,
+            Message::error(
+                ErrorCode::Unauthorized,
+                "node credentials changed or revoked",
+            ),
+        )]))
+    }
     pub(super) fn on_node_metrics(
         &mut self,
         connection_id: ConnectionId,
@@ -151,6 +206,9 @@ impl MasterService {
                 Message::error(ErrorCode::NotRegistered, "send Hello first"),
             )]);
         };
+        if let Some(invalidated) = self.revalidate_session(connection_id, now).await? {
+            return Ok(invalidated);
+        }
         if report.epoch != session.epoch {
             return Ok(vec![(
                 connection_id,
@@ -252,8 +310,7 @@ impl MasterService {
 
         if !affected.is_empty() {
             let ids: Vec<u64> = affected.into_iter().collect();
-            let items = self.store.load_subscriptions(&ids).await?;
-            out.extend(self.snapshots_for_many(&items, None).await?);
+            out.extend(self.snapshots_for_ids(&ids, None).await?);
         }
         Ok(out)
     }
@@ -351,12 +408,15 @@ impl MasterService {
         heartbeat: crate::control::Heartbeat,
         now: u64,
     ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
-        let Some(session) = self.sessions.get(&connection_id) else {
+        let Some(session) = self.sessions.get(&connection_id).cloned() else {
             return Ok(vec![(
                 connection_id,
                 Message::error(ErrorCode::NotRegistered, "send Hello first"),
             )]);
         };
+        if let Some(invalidated) = self.revalidate_session(connection_id, now).await? {
+            return Ok(invalidated);
+        }
         if heartbeat.epoch != session.epoch {
             return Ok(vec![(
                 connection_id,

@@ -3,18 +3,12 @@
 use crate::billing::SubscriptionSnapshot;
 use serde_json::{Value, json};
 
-use super::{ActionError, ApiState, store_error};
+use super::ActionError;
 
-pub(super) async fn snapshot(
-    state: &ApiState,
-    subscription_id: u64,
+pub(super) fn snapshot_with_overage(
+    overage: &std::collections::BTreeMap<u64, u64>,
     snapshot: SubscriptionSnapshot,
 ) -> Result<(Value, u64), ActionError> {
-    let overage = state
-        .store
-        .quota_overage(subscription_id)
-        .await
-        .map_err(store_error)?;
     let mut value =
         serde_json::to_value(snapshot).map_err(|error| ActionError::internal(error.to_string()))?;
     let mut total = 0u64;

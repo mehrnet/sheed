@@ -56,15 +56,18 @@ pub(crate) async fn list_channels(
     input: &Map<String, Value>,
 ) -> Result<Value, ActionError> {
     let id = input.get_u64("subscription_id")?;
-    let user_id = state
-        .store
+    let mut snapshot = state.store.read_snapshot().await.map_err(store_error)?;
+    let user_id = snapshot
         .user_id_for_subscription(id)
         .await
         .map_err(store_error)?
         .ok_or_else(|| ActionError::not_found(format!("user {id} does not exist")))?;
-    let channels = state
-        .store
+    let channels = snapshot
         .channel_summaries_for_user(user_id)
+        .await
+        .map_err(store_error)?;
+    let mut entitlements = snapshot
+        .subscription_entitlements()
         .await
         .map_err(store_error)?;
     let all_data = principal.can_all("subscriptions.read");
@@ -72,8 +75,7 @@ pub(crate) async fn list_channels(
     let mut canonical_url = String::new();
     for channel in channels {
         if !all_data
-            && state
-                .store
+            && snapshot
                 .subscription_manager(channel.id)
                 .await
                 .map_err(store_error)?
@@ -81,13 +83,10 @@ pub(crate) async fn list_channels(
         {
             continue;
         }
-        let access = state
-            .store
-            .subscription_access(channel.id)
-            .await
-            .map_err(store_error)?;
-        let token = state
-            .store
+        let access = entitlements.remove(&channel.id).ok_or_else(|| {
+            ActionError::internal(format!("subscription {} access is missing", channel.id))
+        })?;
+        let token = snapshot
             .subscription_token(channel.id)
             .await
             .map_err(store_error)?;
@@ -112,6 +111,7 @@ pub(crate) async fn list_channels(
             "subscription_url": channel_url,
         }));
     }
+    snapshot.finish().await.map_err(store_error)?;
     Ok(json!({
         "user_id": user_id,
         "subscription_id": id,
@@ -124,36 +124,31 @@ pub(crate) async fn get_subscription(
     input: &Map<String, Value>,
 ) -> Result<Value, ActionError> {
     let id = input.get_u64("subscription_id")?;
-    let persisted = state
-        .store
+    let mut snapshot = state.store.read_snapshot().await.map_err(store_error)?;
+    let persisted = snapshot
         .load_subscription(id)
         .await
         .map_err(store_error)?
         .ok_or_else(|| ActionError::not_found(format!("user {id} does not exist")))?;
-    let assignments = state.store.nodes_for(id).await.map_err(store_error)?;
-    let name = state
-        .store
-        .subscription_name(id)
-        .await
-        .map_err(store_error)?;
-    let user_id = state
-        .store
+    let assignments = snapshot.nodes_for(id).await.map_err(store_error)?;
+    let name = snapshot.subscription_name(id).await.map_err(store_error)?;
+    let user_id = snapshot
         .user_id_for_subscription(id)
         .await
         .map_err(store_error)?
         .unwrap_or(id);
-    let access = state
-        .store
-        .subscription_access(id)
+    let mut entitlements = snapshot
+        .subscription_entitlements()
         .await
         .map_err(store_error)?;
-    let token = state
-        .store
-        .subscription_token(id)
-        .await
-        .map_err(store_error)?;
-    let (snapshot, overage_bytes) =
-        overage::snapshot(state, id, persisted.subscription.snapshot()).await?;
+    let access = entitlements
+        .remove(&id)
+        .ok_or_else(|| ActionError::internal(format!("subscription {id} access is missing")))?;
+    let token = snapshot.subscription_token(id).await.map_err(store_error)?;
+    let overage = snapshot.quota_overage(id).await.map_err(store_error)?;
+    snapshot.finish().await.map_err(store_error)?;
+    let (snapshot_value, overage_bytes) =
+        overage::snapshot_with_overage(&overage, persisted.subscription.snapshot())?;
     let mut summary = subscription_json(&persisted.subscription, persisted.control_version);
     summary["access_group_id"] = json!(access.access_group_id);
     summary["overage_bytes"] = json!(overage_bytes);
@@ -165,7 +160,7 @@ pub(crate) async fn get_subscription(
         "user_id": user_id,
         "name": name,
         "control_version": persisted.control_version,
-        "snapshot": snapshot,
+        "snapshot": snapshot_value,
         "summary": summary,
         "access_group_id": access.access_group_id,
         "subscription_url": token.as_deref().map(|token| subscription_url(state, token)).unwrap_or_default(),

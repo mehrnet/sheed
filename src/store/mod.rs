@@ -54,6 +54,7 @@ mod templates;
 mod tokens;
 mod totp;
 mod types;
+mod voucher_limits;
 mod voucher_products;
 pub use access::AppliedTemplate;
 pub use batch::{
@@ -64,7 +65,7 @@ pub use metrics::MetricRollupRow;
 pub use panel::PanelAdminSummary;
 pub use redemption::CredentialGenerator;
 pub use replica::{ReplicaDeltaData, ReplicaRefresh, ReplicaUpdate};
-pub use snapshot::ReadSnapshot;
+pub use snapshot::{NodePolicyData, NodePolicyTransaction, ReadSnapshot};
 pub use subscription_devices::{SubscriptionDeviceInput, SubscriptionDeviceRecord};
 pub use subscription_pages::{
     SubscriptionPageSettings, SubscriptionTemplateRecord, SubscriptionUserPage,
@@ -89,6 +90,9 @@ impl PgStore {
             .connect(url)
             .await?;
         sqlx::migrate!("./migrations").run(&pool).await?;
+        let mut tx = pool.begin().await?;
+        backfill_redemption_tokens_tx(&mut tx).await?;
+        tx.commit().await?;
         Ok(Self {
             pool,
             database_url: Some(url.to_owned()),
@@ -111,6 +115,14 @@ impl PgStore {
 
     pub fn database_url(&self) -> Option<&str> {
         self.database_url.as_deref()
+    }
+
+    /// Hash and clear any legacy raw voucher tokens in redemption history.
+    pub async fn backfill_redemption_tokens(&self) -> Result<u64, StoreError> {
+        let mut tx = self.pool.begin().await?;
+        let updated = backfill_redemption_tokens_tx(&mut tx).await?;
+        tx.commit().await?;
+        Ok(updated)
     }
 
     /// Create a listener for cross-process change notifications.
@@ -151,7 +163,7 @@ async fn finish_existing(
         RedeemTarget::Bootstrap | RedeemTarget::BootstrapFor(_) => existing.subscription_id,
         RedeemTarget::TopUp(id) => id,
     };
-    if existing.token != verified.token {
+    if existing.token_hash != verified.token_hash {
         return Err(BillingError::TokenMismatch.into());
     }
     if target_id != existing.subscription_id {
@@ -183,6 +195,18 @@ async fn finish_existing(
         )
         .await?;
     }
+    // Legacy rows may still carry a raw token. Replays opportunistically
+    // replace it with the digest so cleanup does not depend only on startup.
+    sqlx::query(
+        "UPDATE redemptions
+         SET token_hash = COALESCE(token_hash, $3), token = NULL
+         WHERE provider_id = $1 AND order_id = $2",
+    )
+    .bind(i32::from(existing.key.provider_id))
+    .bind(i64::from(existing.key.order_id))
+    .bind(&existing.token_hash[..])
+    .execute(&mut *tx)
+    .await?;
     let persisted = load_subscription_tx(&mut tx, existing.subscription_id, false)
         .await?
         .ok_or(StoreError::Corrupt(
@@ -221,7 +245,7 @@ pub(super) async fn get_redemption_tx(
     order: ProviderOrder,
 ) -> Result<Option<RedemptionRecord>, StoreError> {
     let row = sqlx::query(
-        "SELECT provider_id, order_id, subscription_id, token, redeemed_at
+        "SELECT provider_id, order_id, subscription_id, token, token_hash, redeemed_at
          FROM redemptions WHERE provider_id = $1 AND order_id = $2",
     )
     .bind(i32::from(order.provider_id))
@@ -233,13 +257,25 @@ pub(super) async fn get_redemption_tx(
 
 fn decode_redemption(row: &sqlx::postgres::PgRow) -> Result<RedemptionRecord, StoreError> {
     let subscription_id: i64 = row.try_get("subscription_id")?;
-    let token: Vec<u8> = row.try_get("token")?;
+    let token: Option<Vec<u8>> = row.try_get("token")?;
+    let token_hash: Option<Vec<u8>> = row.try_get("token_hash")?;
     let redeemed_at: i64 = row.try_get("redeemed_at")?;
     let provider_id: i32 = row.try_get("provider_id")?;
     let order_id: i64 = row.try_get("order_id")?;
-    let token: [u8; crate::muv::TOKEN_LEN] = token
-        .try_into()
-        .map_err(|_| StoreError::Corrupt("redemption token has the wrong length"))?;
+    let token_hash: [u8; 32] = match token_hash {
+        Some(bytes) => bytes
+            .try_into()
+            .map_err(|_| StoreError::Corrupt("redemption token hash has the wrong length"))?,
+        None => {
+            let legacy = token.ok_or(StoreError::Corrupt("redemption has no token digest"))?;
+            if legacy.len() != crate::muv::TOKEN_LEN {
+                return Err(StoreError::Corrupt("redemption token has the wrong length"));
+            }
+            let token = std::str::from_utf8(&legacy)
+                .map_err(|_| StoreError::Corrupt("legacy redemption token is not UTF-8"))?;
+            crate::billing::voucher_token_hash(token)
+        }
+    };
     Ok(RedemptionRecord {
         key: ProviderOrder {
             provider_id: u16::try_from(provider_id)
@@ -248,9 +284,50 @@ fn decode_redemption(row: &sqlx::postgres::PgRow) -> Result<RedemptionRecord, St
                 .map_err(|_| StoreError::Corrupt("order id out of range"))?,
         },
         subscription_id: u64_from_i64(subscription_id)?,
-        token,
+        token_hash,
         redeemed_at: u64_from_i64(redeemed_at)?,
     })
+}
+
+async fn backfill_redemption_tokens_tx(
+    tx: &mut Transaction<'_, Postgres>,
+) -> Result<u64, StoreError> {
+    let rows = sqlx::query(
+        "SELECT provider_id, order_id, token
+         FROM redemptions
+         WHERE token IS NOT NULL
+         ORDER BY provider_id, order_id
+         FOR UPDATE",
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    let mut updated = 0u64;
+    for row in rows {
+        let provider_id: i32 = row.try_get("provider_id")?;
+        let order_id: i64 = row.try_get("order_id")?;
+        let legacy: Option<Vec<u8>> = row.try_get("token")?;
+        let Some(legacy) = legacy else {
+            continue;
+        };
+        if legacy.len() != crate::muv::TOKEN_LEN {
+            return Err(StoreError::Corrupt("redemption token has the wrong length"));
+        }
+        let token = std::str::from_utf8(&legacy)
+            .map_err(|_| StoreError::Corrupt("legacy redemption token is not UTF-8"))?;
+        let hash = crate::billing::voucher_token_hash(token);
+        sqlx::query(
+            "UPDATE redemptions
+             SET token_hash = $3, token = NULL
+             WHERE provider_id = $1 AND order_id = $2",
+        )
+        .bind(provider_id)
+        .bind(order_id)
+        .bind(&hash[..])
+        .execute(&mut **tx)
+        .await?;
+        updated = updated.saturating_add(1);
+    }
+    Ok(updated)
 }
 
 fn decode_subscription(row: &sqlx::postgres::PgRow) -> Result<PersistedSubscription, StoreError> {
@@ -871,6 +948,26 @@ async fn apply_assignment_diff(
     now: u64,
 ) -> Result<serde_json::Value, StoreError> {
     let subscription_id_i64 = id_i64(subscription_id)?;
+    let exists: Option<i64> =
+        sqlx::query_scalar("SELECT id FROM subscriptions WHERE id = $1 FOR UPDATE")
+            .bind(subscription_id_i64)
+            .fetch_optional(&mut **tx)
+            .await?;
+    if exists.is_none() {
+        return Err(StoreError::UnknownSubscription(subscription_id));
+    }
+    for node_id in desired {
+        let state: Option<(bool,)> =
+            sqlx::query_as("SELECT revoked FROM nodes WHERE id = $1 FOR UPDATE")
+                .bind(node_id.to_string())
+                .fetch_optional(&mut **tx)
+                .await?;
+        match state {
+            None => return Err(StoreError::Conflict("node not found")),
+            Some((true,)) => return Err(StoreError::Conflict("node is revoked")),
+            Some((false,)) => {}
+        }
+    }
     let current_rows = sqlx::query("SELECT node_id FROM assignments WHERE subscription_id = $1")
         .bind(subscription_id_i64)
         .fetch_all(&mut **tx)

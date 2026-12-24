@@ -209,8 +209,9 @@ ids, permissions, fields, defaults, and examples. Neither route requires a
 bearer token. The HTML page is linked from the account menu as **API documentation**.
 
 - `safe: true` means the action is read-only and can be retried freely.
-- `safe: false` is a mutation. **There is no idempotency-key replay cache yet**
-  (see §8), so do not blindly retry mutating requests.
+- `safe: false` is a mutation. Mutating requests can supply an `Idempotency-Key`
+  to replay the original response (see §4.7); without a key, retries execute the
+  mutation again.
 - `confirm` is advisory UI metadata; the API does not enforce it. The CLI asks
   unless `--yes` is passed; the web shell opens the confirmation panel.
 - Confirmation is reserved for destructive or security-sensitive mutations:
@@ -625,14 +626,23 @@ input for top-ups.
 Redemption notifications are journaled by the action audit trail, and the
 authoritative order history is exposed through `vouchers.redemptions.list`
 without voucher tokens; own-data admins only see redemptions whose target
-subscription they manage. Failed redemption and preview attempts are rate limited
-per admin account and actor IP; defaults are 20 failures per 300 seconds with a
-300-second block, configurable with `SHEED_VOUCHER_MAX_ATTEMPTS`,
-`SHEED_VOUCHER_WINDOW_SECS`, and `SHEED_VOUCHER_BLOCK_SECS`. The `redemptions`
-table retains the exact 64-byte voucher token solely to reject two differently
-signed tokens for the same `(provider_id, order_id)`; it never leaves the
-database through list responses, journals, node control messages, or replica
-snapshots, and database backups must be protected as secret material.
+subscription they manage. Failed redemption and preview attempts are rate
+limited per admin account and actor IP both in-process and through shared
+Postgres `voucher_rate_limits` counters keyed by SHA-256 digests; defaults are
+20 failures per 300 seconds with a 300-second block, configurable with
+`SHEED_VOUCHER_MAX_ATTEMPTS`, `SHEED_VOUCHER_WINDOW_SECS`, and
+`SHEED_VOUCHER_BLOCK_SECS`. `redemptions` stores only the SHA-256 `token_hash`
+for new claims (legacy raw rows are hashed and cleared at startup), so the raw
+64-byte voucher token never leaves the database through list responses,
+journals, node control messages, or replica snapshots, and database backups
+must still be protected as secret material. Because redemption remains an
+admin-only (`vouchers.write`) diagnostic surface, validation errors deliberately
+distinguish unmapped products, disabled/mismatched Access Groups, and replay
+outcomes; a future end-user self-service endpoint must use a uniform failure
+envelope and anti-enumeration response instead. Mutating voucher requests honor
+the standard `Idempotency-Key` replay cache, and action audits record the
+caller, request id, outcome, and redacted input without voucher or subscription
+tokens.
 
 Subscription scopes can be granted as **all-data** or **own-data**. An admin
 with `subscriptions.read` in `own_permissions` sees only subscription users
@@ -1140,7 +1150,11 @@ and `x-device-model`) are recorded per subscription when `x-hwid` is present.
 The last-seen time is refreshed on every request. `subscriptions.devices`
 lists the observed devices. Set `settings.enforce_device_limit` to `true` to
 reject a new `x-hwid` when the active quota device limit is already reached;
-devices not seen for 30 days do not count toward the limit.
+devices not seen for 30 days do not count toward the limit. Device-limit
+enforcement is best-effort abuse telemetry: `x-hwid` is a client-supplied,
+rotatable/omittable header and is not an authorization boundary. Enforcing a
+hard device boundary requires a server-issued device token or per-device
+credentials; until then treat the count as advisory.
 
 An inbound can replace its generated config with a full template in
 `settings.subscription_xray_template` (a JSON object or JSON-encoded string).

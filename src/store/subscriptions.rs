@@ -29,6 +29,159 @@ async fn insert_subscription_row(
     Ok(())
 }
 
+fn decode_subscription_summary_row(
+    row: &sqlx::postgres::PgRow,
+) -> Result<SubscriptionSummary, StoreError> {
+    let item = decode_subscription(row)?;
+    let name: Option<String> = row.try_get("name")?;
+    let user_id: i64 = row.try_get("user_id")?;
+    let remaining_bytes = item.subscription.estimated_remaining_bytes();
+    let overage_bytes = u64_from_i64(row.try_get("overage_bytes")?)?;
+    Ok(SubscriptionSummary {
+        id: item.id,
+        user_id: u64_from_i64(user_id)?,
+        name,
+        control_version: item.control_version,
+        access_group_id: row.try_get("access_group_id")?,
+        active_quota_id: item.subscription.active().map(|quota| quota.id()),
+        remaining_bytes,
+        overage_bytes,
+        net_remaining_bytes: i64::try_from(remaining_bytes)
+            .unwrap_or(i64::MAX)
+            .saturating_sub(i64::try_from(overage_bytes).unwrap_or(i64::MAX)),
+        quotas: item.subscription.quotas().len(),
+        last_event_at: item.subscription.last_event_at(),
+        last_usage_at: row
+            .try_get::<Option<i64>, _>("last_usage_at")?
+            .map(u64_from_i64)
+            .transpose()?,
+    })
+}
+
+pub(super) async fn list_subscription_summaries_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    limit: usize,
+) -> Result<Vec<SubscriptionSummary>, StoreError> {
+    let rows = sqlx::query(
+        "SELECT id, user_id, name, control_version, state, next_event_at, last_usage_at,
+                access_group_id,
+                COALESCE((SELECT SUM(bytes) FROM subscription_quota_overage o
+                          WHERE o.subscription_id = subscriptions.id), 0)::bigint AS overage_bytes
+         FROM subscriptions ORDER BY id LIMIT $1",
+    )
+    .bind(limit.clamp(1, 1000) as i64)
+    .fetch_all(&mut **tx)
+    .await?;
+    rows.iter().map(decode_subscription_summary_row).collect()
+}
+
+pub(super) async fn channel_summaries_for_user_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    user_id: u64,
+) -> Result<Vec<SubscriptionSummary>, StoreError> {
+    let rows = sqlx::query(
+        "SELECT id, user_id, name, control_version, state, next_event_at, last_usage_at,
+                access_group_id,
+                COALESCE((SELECT SUM(bytes) FROM subscription_quota_overage o
+                          WHERE o.subscription_id = subscriptions.id), 0)::bigint AS overage_bytes
+         FROM subscriptions
+         WHERE user_id = $1 ORDER BY id",
+    )
+    .bind(id_i64(user_id)?)
+    .fetch_all(&mut **tx)
+    .await?;
+    rows.iter().map(decode_subscription_summary_row).collect()
+}
+
+pub(super) async fn subscription_token_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    id: u64,
+) -> Result<Option<String>, StoreError> {
+    let row = sqlx::query("SELECT subscription_token FROM subscriptions WHERE id = $1")
+        .bind(id_i64(id)?)
+        .fetch_optional(&mut **tx)
+        .await?;
+    match row {
+        Some(row) => row.try_get("subscription_token").map_err(Into::into),
+        None => Ok(None),
+    }
+}
+
+pub(super) async fn subscription_manager_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    id: u64,
+) -> Result<Option<Option<u64>>, StoreError> {
+    let row = sqlx::query("SELECT managed_by FROM subscriptions WHERE id = $1")
+        .bind(id_i64(id)?)
+        .fetch_optional(&mut **tx)
+        .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let manager: Option<i64> = row.try_get("managed_by")?;
+    Ok(Some(manager.map(u64_from_i64).transpose()?))
+}
+
+pub(super) async fn list_subscriptions_page_scoped_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    query: Option<&str>,
+    after: Option<u64>,
+    limit: usize,
+    managed_by: Option<u64>,
+) -> Result<SubscriptionPage, StoreError> {
+    let limit = limit.clamp(1, 1000) as i64;
+    let pattern = query
+        .filter(|value| !value.is_empty())
+        .map(|value| format!("%{}%", escape_like(value)));
+    let rows = sqlx::query(
+        "SELECT id, user_id, name, control_version, state, next_event_at, last_usage_at,
+                access_group_id,
+                COALESCE((SELECT SUM(bytes) FROM subscription_quota_overage o
+                          WHERE o.subscription_id = subscriptions.id), 0)::bigint
+                    AS overage_bytes
+         FROM subscriptions
+         WHERE ($1::text IS NULL OR id::text ILIKE $1 ESCAPE '\\' OR name ILIKE $1 ESCAPE '\\')
+           AND ($2::bigint IS NULL OR id > $2)
+           AND ($4::bigint IS NULL OR managed_by = $4)
+         ORDER BY id
+         LIMIT $3",
+    )
+    .bind(pattern.as_deref())
+    .bind(after.map(id_i64).transpose()?)
+    .bind(limit + 1)
+    .bind(managed_by.map(id_i64).transpose()?)
+    .fetch_all(&mut **tx)
+    .await?;
+
+    let mut items = rows
+        .iter()
+        .map(decode_subscription_summary_row)
+        .collect::<Result<Vec<_>, StoreError>>()?;
+    let has_more = items.len() as i64 > limit;
+    if has_more {
+        items.truncate(limit as usize);
+    }
+    let next_cursor = if has_more {
+        items.last().map(|item| item.id)
+    } else {
+        None
+    };
+    let total: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM subscriptions
+         WHERE ($1::text IS NULL OR id::text ILIKE $1 ESCAPE '\\' OR name ILIKE $1 ESCAPE '\\')
+           AND ($2::bigint IS NULL OR managed_by = $2)",
+    )
+    .bind(pattern.as_deref())
+    .bind(managed_by.map(id_i64).transpose()?)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(SubscriptionPage {
+        items,
+        total: u64_from_i64(total)?,
+        next_cursor,
+    })
+}
+
 impl PgStore {
     pub async fn count_subscriptions(&self) -> Result<u64, StoreError> {
         let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM subscriptions")
@@ -61,82 +214,12 @@ impl PgStore {
         limit: usize,
         managed_by: Option<u64>,
     ) -> Result<SubscriptionPage, StoreError> {
-        let limit = limit.clamp(1, 1000) as i64;
-        let pattern = query
-            .filter(|value| !value.is_empty())
-            .map(|value| format!("%{}%", escape_like(value)));
-        let rows = sqlx::query(
-            "SELECT id, user_id, name, control_version, state, next_event_at, last_usage_at,
-                    access_group_id,
-                    COALESCE((SELECT SUM(bytes) FROM subscription_quota_overage o
-                              WHERE o.subscription_id = subscriptions.id), 0)::bigint
-                        AS overage_bytes
-             FROM subscriptions
-             WHERE ($1::text IS NULL OR id::text ILIKE $1 ESCAPE '\\' OR name ILIKE $1 ESCAPE '\\')
-               AND ($2::bigint IS NULL OR id > $2)
-               AND ($4::bigint IS NULL OR managed_by = $4)
-             ORDER BY id
-             LIMIT $3",
-        )
-        .bind(pattern.as_deref())
-        .bind(after.map(id_i64).transpose()?)
-        .bind(limit + 1)
-        .bind(managed_by.map(id_i64).transpose()?)
-        .fetch_all(&self.pool)
-        .await?;
-
-        let mut items = rows
-            .iter()
-            .map(|row| {
-                let item = decode_subscription(row)?;
-                let name: Option<String> = row.try_get("name")?;
-                let user_id: i64 = row.try_get("user_id")?;
-                let remaining_bytes = item.subscription.estimated_remaining_bytes();
-                let overage_bytes = u64_from_i64(row.try_get("overage_bytes")?)?;
-                Ok(SubscriptionSummary {
-                    id: item.id,
-                    user_id: u64_from_i64(user_id)?,
-                    name,
-                    control_version: item.control_version,
-                    access_group_id: row.try_get("access_group_id")?,
-                    active_quota_id: item.subscription.active().map(|quota| quota.id()),
-                    remaining_bytes,
-                    overage_bytes,
-                    net_remaining_bytes: i64::try_from(remaining_bytes)
-                        .unwrap_or(i64::MAX)
-                        .saturating_sub(i64::try_from(overage_bytes).unwrap_or(i64::MAX)),
-                    quotas: item.subscription.quotas().len(),
-                    last_event_at: item.subscription.last_event_at(),
-                    last_usage_at: row
-                        .try_get::<Option<i64>, _>("last_usage_at")?
-                        .map(u64_from_i64)
-                        .transpose()?,
-                })
-            })
-            .collect::<Result<Vec<_>, StoreError>>()?;
-        let has_more = items.len() as i64 > limit;
-        if has_more {
-            items.truncate(limit as usize);
-        }
-        let next_cursor = if has_more {
-            items.last().map(|item| item.id)
-        } else {
-            None
-        };
-        let total: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM subscriptions
-             WHERE ($1::text IS NULL OR id::text ILIKE $1 ESCAPE '\\' OR name ILIKE $1 ESCAPE '\\')
-               AND ($2::bigint IS NULL OR managed_by = $2)",
-        )
-        .bind(pattern.as_deref())
-        .bind(managed_by.map(id_i64).transpose()?)
-        .fetch_one(&self.pool)
-        .await?;
-        Ok(SubscriptionPage {
-            items,
-            total: u64_from_i64(total)?,
-            next_cursor,
-        })
+        let mut snapshot = self.read_snapshot().await?;
+        let page = snapshot
+            .list_subscriptions_page_scoped(query, after, limit, managed_by)
+            .await?;
+        snapshot.finish().await?;
+        Ok(page)
     }
     /// Allocate the next machine-appointed subscription id.
     pub async fn next_subscription_id(&self) -> Result<u64, StoreError> {

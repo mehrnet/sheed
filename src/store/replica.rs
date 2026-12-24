@@ -3,8 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::replica::{
-    MAX_DELTA_PAGES, MAX_DELTA_SUBSCRIPTIONS, ReplicaPage, ReplicaProjection, ReplicaSubscription,
-    ReplicaTemplate, token_hash,
+    MAX_DELTA_PAGES, MAX_DELTA_SUBSCRIPTIONS, MAX_SNAPSHOT_PAGES, MAX_SNAPSHOT_SUBSCRIPTIONS,
+    MAX_SNAPSHOT_TEMPLATES, ReplicaPage, ReplicaProjection, ReplicaSubscription, ReplicaTemplate,
+    token_hash,
 };
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
@@ -93,6 +94,14 @@ pub(super) async fn replica_projection_tx(
         .filter_map(|subscription| i64::try_from(subscription.user_id).ok())
         .collect::<BTreeSet<_>>();
     let pages = replica_pages_tx(tx, &context, &user_ids).await?;
+    if subscriptions.len() > MAX_SNAPSHOT_SUBSCRIPTIONS
+        || pages.len() > MAX_SNAPSHOT_PAGES
+        || context.templates.len() > MAX_SNAPSHOT_TEMPLATES
+    {
+        return Err(StoreError::Conflict(
+            "replica projection exceeds snapshot limits",
+        ));
+    }
     Ok(ReplicaProjection {
         generation,
         templates: context.templates.into_values().collect(),
@@ -207,21 +216,35 @@ async fn replica_subscriptions_tx(
          LEFT JOIN access_groups ag ON ag.access_group_id = s.access_group_id
          WHERE s.subscription_token IS NOT NULL
            AND ($1::bigint[] IS NULL OR s.id = ANY($1))
-         ORDER BY s.id",
+         ORDER BY s.id
+         LIMIT $2",
     )
     .bind(&subscription_ids)
+    .bind((MAX_SNAPSHOT_SUBSCRIPTIONS + 1) as i64)
     .fetch_all(&mut **tx)
     .await?;
+    if rows.len() > MAX_SNAPSHOT_SUBSCRIPTIONS {
+        return Err(StoreError::Conflict(
+            "replica projection exceeds subscription limit",
+        ));
+    }
     rows.iter().map(replica_subscription_from_row).collect()
 }
 
 async fn replica_context_tx(
     tx: &mut Transaction<'_, Postgres>,
 ) -> Result<ReplicaContext, StoreError> {
-    let template_rows =
-        sqlx::query("SELECT template_id, name, content, enabled FROM subscription_templates")
-            .fetch_all(&mut **tx)
-            .await?;
+    let template_rows = sqlx::query(
+        "SELECT template_id, name, content, enabled FROM subscription_templates LIMIT $1",
+    )
+    .bind((MAX_SNAPSHOT_TEMPLATES + 1) as i64)
+    .fetch_all(&mut **tx)
+    .await?;
+    if template_rows.len() > MAX_SNAPSHOT_TEMPLATES {
+        return Err(StoreError::Conflict(
+            "replica projection exceeds template limit",
+        ));
+    }
     let mut templates = BTreeMap::new();
     for row in &template_rows {
         let template = ReplicaTemplate {
@@ -259,6 +282,11 @@ async fn replica_pages_tx(
 ) -> Result<Vec<ReplicaPage>, StoreError> {
     if user_ids.is_empty() {
         return Ok(Vec::new());
+    }
+    if user_ids.len() > MAX_SNAPSHOT_PAGES {
+        return Err(StoreError::Conflict(
+            "replica projection exceeds page limit",
+        ));
     }
     let ids = user_ids.iter().copied().collect::<Vec<_>>();
     let rows = sqlx::query(
