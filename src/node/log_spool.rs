@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use crate::control::{LogSink, NodeIngestBatch, NodeLogAck, NodeLogEntry};
+use crate::sync::lock_or_recover;
 use serde::{Deserialize, Serialize};
 
 const DEFAULT_MAX_SPOOL_BYTES: u64 = 50 * 1024 * 1024;
@@ -138,7 +139,7 @@ impl LogSpool {
 
 impl LogSink for LogSpool {
     fn drain(&mut self) -> Vec<NodeLogEntry> {
-        let mut inner = self.inner.lock().expect("node log spool poisoned");
+        let mut inner = lock_or_recover(&self.inner);
         let records = inner.unacked_records(usize::MAX);
         let last = records.last().map(|record| record.seq);
         let entries = records.into_iter().map(StoredRecord::entry).collect();
@@ -152,23 +153,23 @@ impl LogSink for LogSpool {
     }
 
     fn begin_session(&mut self) {
-        let mut inner = self.inner.lock().expect("node log spool poisoned");
+        let mut inner = lock_or_recover(&self.inner);
         inner.in_flight = None;
         inner.retry_at_ms = 0;
     }
 
     fn record(&mut self, entry: NodeLogEntry) {
-        let mut inner = self.inner.lock().expect("node log spool poisoned");
+        let mut inner = lock_or_recover(&self.inner);
         inner.record(entry);
     }
 
     fn next_ingest_batch(&mut self, max_entries: usize) -> Option<NodeIngestBatch> {
-        let mut inner = self.inner.lock().expect("node log spool poisoned");
+        let mut inner = lock_or_recover(&self.inner);
         inner.next_batch(max_entries)
     }
 
     fn log_ack(&mut self, ack: &NodeLogAck) {
-        let mut inner = self.inner.lock().expect("node log spool poisoned");
+        let mut inner = lock_or_recover(&self.inner);
         inner.apply_ack(ack);
     }
 }

@@ -15,6 +15,8 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 use tokio::time::timeout;
 
+use crate::sync::lock_or_recover;
+
 const HISTORY_LIMIT: usize = 512;
 const TICKET_TTL_SECONDS: u64 = 60;
 
@@ -78,7 +80,7 @@ impl EventHub {
             at: now_secs(),
         };
         {
-            let mut history = self.inner.history.lock().expect("event history poisoned");
+            let mut history = lock_or_recover(&self.inner.history);
             if history.len() >= HISTORY_LIMIT {
                 history.pop_front();
             }
@@ -88,10 +90,7 @@ impl EventHub {
     }
 
     pub fn after(&self, cursor: u64) -> Vec<ApiEvent> {
-        self.inner
-            .history
-            .lock()
-            .expect("event history poisoned")
+        lock_or_recover(&self.inner.history)
             .iter()
             .filter(|event| event.id > cursor)
             .cloned()
@@ -135,7 +134,7 @@ impl EventHub {
         let ticket = hex::encode(bytes);
         let now = now_secs();
         let expires_at = now.saturating_add(TICKET_TTL_SECONDS);
-        let mut tickets = self.inner.tickets.lock().expect("event tickets poisoned");
+        let mut tickets = lock_or_recover(&self.inner.tickets);
         tickets.retain(|_, ticket| ticket.expires_at > now);
         tickets.insert(
             ticket.clone(),
@@ -149,14 +148,14 @@ impl EventHub {
 
     pub fn authorize(&self, ticket: &str) -> bool {
         let now = now_secs();
-        let mut tickets = self.inner.tickets.lock().expect("event tickets poisoned");
+        let mut tickets = lock_or_recover(&self.inner.tickets);
         tickets.retain(|_, ticket| ticket.expires_at > now);
         tickets.contains_key(ticket)
     }
 
     pub fn authorize_live_metrics(&self, ticket: &str) -> bool {
         let now = now_secs();
-        let mut tickets = self.inner.tickets.lock().expect("event tickets poisoned");
+        let mut tickets = lock_or_recover(&self.inner.tickets);
         tickets.retain(|_, ticket| ticket.expires_at > now);
         tickets
             .get(ticket)

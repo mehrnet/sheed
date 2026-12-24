@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::control::{NodeId, NodeMetrics, NodeStateReport};
+use crate::sync::lock_or_recover;
 use serde::Serialize;
 
 /// Ten minutes of one-second samples.
@@ -82,7 +83,7 @@ impl LiveMetrics {
     /// Record one cumulative sample and derive throughput since the previous
     /// sample for the same boot.
     pub fn publish(&self, metrics: NodeMetrics, now: u64) {
-        let mut inner = self.inner.lock().expect("live metrics poisoned");
+        let mut inner = lock_or_recover(&self.inner);
         let point = match inner.nodes.get(&metrics.node_id) {
             Some(previous) => derive_point(previous.latest.as_ref(), &metrics),
             None => {
@@ -108,7 +109,7 @@ impl LiveMetrics {
 
     /// Record the desired-state acknowledgement sent by a node.
     pub fn publish_state(&self, state: NodeStateReport, now: u64) {
-        let mut inner = self.inner.lock().expect("live metrics poisoned");
+        let mut inner = lock_or_recover(&self.inner);
         let entry = inner.nodes.entry(state.node_id).or_default();
         entry.state = Some(state);
         entry.state_at = now;
@@ -116,9 +117,7 @@ impl LiveMetrics {
 
     /// Generation and checksum the master last sent to a node.
     pub fn expected_policy(&self, node_id: NodeId) -> Option<(u64, u64)> {
-        self.inner
-            .lock()
-            .expect("live metrics poisoned")
+        lock_or_recover(&self.inner)
             .nodes
             .get(&node_id)
             .and_then(|node| node.expected)
@@ -126,14 +125,14 @@ impl LiveMetrics {
 
     /// Remember the policy generation and checksum the master last sent.
     pub fn expect_policy(&self, node_id: NodeId, generation: u64, checksum: u64) {
-        let mut inner = self.inner.lock().expect("live metrics poisoned");
+        let mut inner = lock_or_recover(&self.inner);
         let entry = inner.nodes.entry(node_id).or_default();
         entry.expected = Some((generation, checksum));
     }
 
     pub fn snapshot(&self) -> LiveSnapshot {
         let now = now_secs();
-        let inner = self.inner.lock().expect("live metrics poisoned");
+        let inner = lock_or_recover(&self.inner);
         let nodes = inner
             .nodes
             .iter()
@@ -184,11 +183,7 @@ impl LiveMetrics {
     }
 
     pub fn forget(&self, node_id: NodeId) {
-        self.inner
-            .lock()
-            .expect("live metrics poisoned")
-            .nodes
-            .remove(&node_id);
+        lock_or_recover(&self.inner).nodes.remove(&node_id);
     }
 }
 

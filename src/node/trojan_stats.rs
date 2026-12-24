@@ -14,6 +14,7 @@ use serde::Deserialize;
 
 use crate::node::config::NodeInstance;
 use crate::node::shadowsocks_stats::SharedUsage;
+use crate::sync::lock_or_recover;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(10);
 
@@ -103,7 +104,7 @@ async fn poll_once(
             .filter_map(|line| serde_json::from_str::<Vec<ListedUser>>(line.trim()).ok())
             .next_back()
             .context("Trojan API returned no user list")?;
-        let mut usage = usage.lock().expect("Trojan usage lock");
+        let mut usage = lock_or_recover(usage);
         for listed_user in listed {
             let Some(status) = listed_user.status else {
                 continue;

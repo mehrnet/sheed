@@ -1,6 +1,7 @@
 //! sheed library: the panel, the node agent, and their shared protocol and
 //! billing modules.
 
+mod address;
 pub mod api;
 pub mod billing;
 mod config_fs;
@@ -9,6 +10,7 @@ pub mod id;
 pub mod muv;
 pub mod replica;
 pub mod subscription_token;
+mod sync;
 pub mod transport;
 
 #[cfg(feature = "panel")]

@@ -10,6 +10,7 @@ use crate::replica::{
     ReplicaChunk, ReplicaDelta, ReplicaError, ReplicaLease, ReplicaManifest, ReplicaPage,
     ReplicaSubscription, ReplicaTemplate, decode_snapshot, token_hash,
 };
+use crate::sync::lock_or_recover;
 use anyhow::{Context, Result};
 use minijinja::{AutoEscape, Environment};
 use rusqlite::{Connection, params};
@@ -86,7 +87,7 @@ impl ReplicaHandle {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, ReplicaStore> {
-        self.inner.lock().expect("replica store poisoned")
+        lock_or_recover(&self.inner)
     }
 }
 
