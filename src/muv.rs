@@ -158,11 +158,11 @@ impl VoucherPayload {
         order_opts.copy_from_slice(&bytes[15..31]);
         VoucherPayload {
             contract_id: bytes[0],
-            created_ts: u32::from_be_bytes(bytes[1..5].try_into().unwrap()),
-            expiry_hr: u16::from_be_bytes(bytes[5..7].try_into().unwrap()),
-            provider_id: u16::from_be_bytes(bytes[7..9].try_into().unwrap()),
-            product_id: u16::from_be_bytes(bytes[9..11].try_into().unwrap()),
-            order_id: u32::from_be_bytes(bytes[11..15].try_into().unwrap()),
+            created_ts: u32::from_be_bytes([bytes[1], bytes[2], bytes[3], bytes[4]]),
+            expiry_hr: u16::from_be_bytes([bytes[5], bytes[6]]),
+            provider_id: u16::from_be_bytes([bytes[7], bytes[8]]),
+            product_id: u16::from_be_bytes([bytes[9], bytes[10]]),
+            order_id: u32::from_be_bytes([bytes[11], bytes[12], bytes[13], bytes[14]]),
             order_opts,
         }
     }
@@ -247,7 +247,7 @@ pub fn base62_encode(bytes: &[u8; CIPHER_LEN]) -> String {
         digits.push(b'0');
     }
     digits.reverse();
-    String::from_utf8(digits).expect("base62 alphabet is ASCII")
+    digits.into_iter().map(char::from).collect()
 }
 
 /// Decode exactly 64 base62 characters into 47 bytes.
