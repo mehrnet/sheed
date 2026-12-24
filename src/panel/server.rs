@@ -420,19 +420,14 @@ where
 
     let (reader_tx, mut reader_rx) = mpsc::channel(READER_QUEUE);
     let reader_task = tokio::spawn(async move {
-        loop {
-            match timeout(
-                CONTROL_IDLE_TIMEOUT,
-                read_message(&mut reader, MAX_FRAME_BYTES),
-            )
-            .await
-            {
-                Ok(Ok(Some(message))) => {
-                    if reader_tx.send(message).await.is_err() {
-                        break;
-                    }
-                }
-                Ok(Ok(None)) | Ok(Err(_)) | Err(_) => break,
+        while let Ok(Ok(Some(message))) = timeout(
+            CONTROL_IDLE_TIMEOUT,
+            read_message(&mut reader, MAX_FRAME_BYTES),
+        )
+        .await
+        {
+            if reader_tx.send(message).await.is_err() {
+                break;
             }
         }
     });
