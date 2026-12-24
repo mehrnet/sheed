@@ -542,7 +542,7 @@ async fn assignment_changes_emit_fresh_policy(pool: sqlx::PgPool) {
                 id: None,
                 name: "wg".into(),
                 protocol: "wireguard".into(),
-                settings: serde_json::json!({"interface": {"private_key": "key"}}),
+                settings: serde_json::json!({"interface": {"private_key": "key", "listen_port": 51820}}),
                 enabled: true,
                 nodes: vec![node_a().to_string()],
                 users: vec![InboundUserInput {
