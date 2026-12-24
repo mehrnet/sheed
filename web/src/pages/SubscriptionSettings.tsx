@@ -6,6 +6,7 @@ import { PageHeader } from "../components/PageHeader";
 import { ConfirmDialog, ErrorPanel, Loading } from "../components/ui";
 import { dateTime, t } from "../i18n";
 import { showToast } from "../toast";
+import { useModal } from "../modalStack";
 
 interface TemplateRecord {
   template_id: string;
@@ -532,14 +533,7 @@ export function SubscriptionSettings(props: { manifest: Manifest; refresh: numbe
                 <Show when={settingsError()}>
                   <p class="inline-error">{settingsError()}</p>
                 </Show>
-                <Show when={canWrite()}>
-                  <div class="form-actions">
-                    <span />
-                    <button class="primary" disabled={saving()} onClick={() => void saveSettings()}>
-                      <Icon name="check" size={16} /> {t("subscriptionPage.saveSettings")}
-                    </button>
-                  </div>
-                </Show>
+                <SettingsSaveButton canWrite={canWrite()} saving={saving()} onSave={() => void saveSettings()} />
               </section>
 
               <section class="card form-card">
@@ -607,14 +601,7 @@ export function SubscriptionSettings(props: { manifest: Manifest; refresh: numbe
                     <span>{t("subscriptionPage.headerBodyComments")}</span>
                   </label>
                 </div>
-                <Show when={canWrite()}>
-                  <div class="form-actions">
-                    <span />
-                    <button class="primary" disabled={saving()} onClick={() => void saveSettings()}>
-                      <Icon name="check" size={16} /> {t("subscriptionPage.saveSettings")}
-                    </button>
-                  </div>
-                </Show>
+                <SettingsSaveButton canWrite={canWrite()} saving={saving()} onSave={() => void saveSettings()} />
               </section>
 
               <section class="card form-card">
@@ -636,14 +623,7 @@ export function SubscriptionSettings(props: { manifest: Manifest; refresh: numbe
                   />
                   <span>{t("subscriptionPage.enforceDeviceLimit")}</span>
                 </label>
-                <Show when={canWrite()}>
-                  <div class="form-actions">
-                    <span />
-                    <button class="primary" disabled={saving()} onClick={() => void saveSettings()}>
-                      <Icon name="check" size={16} /> {t("subscriptionPage.saveSettings")}
-                    </button>
-                  </div>
-                </Show>
+                <SettingsSaveButton canWrite={canWrite()} saving={saving()} onSave={() => void saveSettings()} />
               </section>
 
               <section class="card form-card">
@@ -988,39 +968,60 @@ export function SubscriptionSettings(props: { manifest: Manifest; refresh: numbe
       </Show>
 
       <Show when={previewHtml()}>
-        <div
-          class="modal-backdrop action-backdrop modal-depth-8"
-          onClick={(event) => {
-            if (event.target === event.currentTarget) setPreviewHtml(null);
-          }}
-        >
-          <div class="modal detail-modal template-preview-modal" role="dialog" aria-modal="true">
-            <header class="modal-bar">
-              <span class="modal-bar-icon"><Icon name="eye" size={22} /></span>
-              <div class="modal-bar-copy">
-                <h2>{t("subscriptionPage.preview")}</h2>
-                <p>{t("subscriptionPage.previewHint")}</p>
-              </div>
-              <div class="modal-bar-actions">
-                <button
-                  class="icon-button"
-                  aria-label={t("common.close")}
-                  onClick={() => setPreviewHtml(null)}
-                >
-                  <Icon name="x" size={18} />
-                </button>
-              </div>
-            </header>
-            <div class="modal-body template-preview-body">
-              <iframe
-                title={t("subscriptionPage.preview")}
-                sandbox="allow-scripts allow-forms allow-popups allow-modals"
-                srcdoc={previewHtml() ?? ""}
-              />
-            </div>
-          </div>
-        </div>
+        {(html) => (
+          <TemplatePreviewModal html={html()} onClose={() => setPreviewHtml(null)} />
+        )}
       </Show>
+    </div>
+  );
+}
+
+function SettingsSaveButton(props: {
+  canWrite: boolean;
+  saving: boolean;
+  onSave: () => void;
+}) {
+  return (
+    <Show when={props.canWrite}>
+      <div class="form-actions">
+        <span />
+        <button class="primary" disabled={props.saving} onClick={props.onSave}>
+          <Icon name="check" size={16} /> {t("subscriptionPage.saveSettings")}
+        </button>
+      </div>
+    </Show>
+  );
+}
+
+function TemplatePreviewModal(props: { html: string; onClose: () => void }) {
+  const modal = useModal("template-preview", () => props.onClose());
+  return (
+    <div class={modal.backdropClass()} onClick={modal.onBackdropClick}>
+      <div class="modal detail-modal template-preview-modal" role="dialog" aria-modal="true">
+        <header class="modal-bar">
+          <span class="modal-bar-icon"><Icon name="eye" size={22} /></span>
+          <div class="modal-bar-copy">
+            <h2>{t("subscriptionPage.preview")}</h2>
+            <p>{t("subscriptionPage.previewHint")}</p>
+          </div>
+          <div class="modal-bar-actions">
+            <button
+              class="icon-button"
+              aria-label={t("common.close")}
+              onClick={props.onClose}
+            >
+              <Icon name="x" size={18} />
+            </button>
+          </div>
+        </header>
+        <div class="modal-body template-preview-body">
+          <iframe
+            title={t("subscriptionPage.preview")}
+            sandbox="allow-scripts allow-forms allow-popups allow-modals"
+            srcdoc={props.html}
+          />
+        </div>
+      </div>
     </div>
   );
 }

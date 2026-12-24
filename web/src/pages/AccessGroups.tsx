@@ -8,13 +8,12 @@ import type {
   OutboundSummary,
 } from "../types";
 import { Icon } from "../components/Icon";
-import { Menu } from "../components/Menu";
-import { PageHeader } from "../components/PageHeader";
+import { CatalogPage } from "../components/CatalogPage";
 import { Loading } from "../components/ui";
-import { ActionModalHost, ResourceTable, RowActionButton } from "../components/ActionPage";
+import { ActionModalHost, RowActionButton } from "../components/ActionPage";
 import { createActionList, createActionState } from "../actionPage";
 import { catalogHintDetails } from "../hints";
-import { dateTime, num, t, tOr } from "../i18n";
+import { dateTime, num, t } from "../i18n";
 import { showToast } from "../toast";
 import { useModal } from "../modalStack";
 
@@ -75,37 +74,44 @@ export function AccessGroups(props: { manifest: Manifest; refresh: number; focus
   }
 
   return (
-    <div class="stack">
-      <PageHeader
-        title={t("nav.access_groups")}
-        info={t("catalog.accessGroupsSubtitle")}
-        details={catalogHintDetails()}
-      >
-        <Show when={importAction()}>
-          {(action) => (
-            <button class="primary" onClick={createGroup}>
-              <Icon name="plus" size={16} />
-              {tOr(`actions.${action().id}.title`, action().title)}
-            </button>
-          )}
-        </Show>
-        <Menu title={t("common.moreActions")}>
-          <button class="menu-item" onClick={() => void load()}>
-            <Icon name="refresh" size={15} /> {t("common.refresh")}
-          </button>
-        </Menu>
-      </PageHeader>
+    <CatalogPage
+      title={t("nav.access_groups")}
+      info={t("catalog.accessGroupsSubtitle")}
+      details={catalogHintDetails()}
+      primaryAction={importAction()}
+      onCreate={createGroup}
+      onRefresh={() => void load()}
+      loading={loading()}
+      error={error()}
+      loadingLabel={t("catalog.loading")}
+      empty={groups().length === 0}
+      emptyIcon="globe"
+      emptyTitle={t("catalog.emptyAccessTitle")}
+      emptyBody={t("catalog.emptyAccessBody")}
+      modals={
+        <>
+      <ActionModalHost
+        action={selectedAction()}
+        initial={initial()}
+        onClose={() => {
+          close();
+          if (props.focus) navigate("/access_groups", true);
+        }}
+        onExecuted={() => void load()}
+      />
 
-      <ResourceTable
-        loading={loading()}
-        error={error()}
-        retry={() => void load()}
-        loadingLabel={t("catalog.loading")}
-        empty={groups().length === 0}
-        emptyIcon="globe"
-        emptyTitle={t("catalog.emptyAccessTitle")}
-        emptyBody={t("catalog.emptyAccessBody")}
-      >
+      <Show when={accessTarget()}>
+        {(group) => (
+          <AccessModal
+            group={group()}
+            onClose={() => setAccessTarget(null)}
+            onSaved={() => void load()}
+          />
+        )}
+      </Show>
+        </>
+      }
+    >
         <table>
                 <thead>
                   <tr>
@@ -184,28 +190,7 @@ export function AccessGroups(props: { manifest: Manifest; refresh: number; focus
                   </For>
                 </tbody>
         </table>
-      </ResourceTable>
-
-      <ActionModalHost
-        action={selectedAction()}
-        initial={initial()}
-        onClose={() => {
-          close();
-          if (props.focus) navigate("/access_groups", true);
-        }}
-        onExecuted={() => void load()}
-      />
-
-      <Show when={accessTarget()}>
-        {(group) => (
-          <AccessModal
-            group={group()}
-            onClose={() => setAccessTarget(null)}
-            onSaved={() => void load()}
-          />
-        )}
-      </Show>
-    </div>
+    </CatalogPage>
   );
 }
 

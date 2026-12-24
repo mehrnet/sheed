@@ -5,13 +5,11 @@ import type {
   Manifest,
   ProvisioningTemplateSummary,
 } from "../types";
-import { Icon } from "../components/Icon";
-import { Menu } from "../components/Menu";
-import { PageHeader } from "../components/PageHeader";
-import { ActionModalHost, ResourceTable, RowActionButton } from "../components/ActionPage";
+import { ActionModalHost, RowActionButton } from "../components/ActionPage";
+import { CatalogPage } from "../components/CatalogPage";
 import { createActionList, createActionState } from "../actionPage";
 import { catalogHintDetails } from "../hints";
-import { dateTime, num, t, tOr } from "../i18n";
+import { dateTime, num, t } from "../i18n";
 
 export function ProvisioningTemplates(props: { manifest: Manifest; refresh: number; focus?: string }) {
   const [editing, setEditing] = createSignal<string | null>(null);
@@ -77,37 +75,32 @@ export function ProvisioningTemplates(props: { manifest: Manifest; refresh: numb
   }
 
   return (
-    <div class="stack">
-      <PageHeader
-        title={t("nav.provisioning_templates")}
-        info={t("catalog.subtitle")}
-        details={catalogHintDetails()}
-      >
-        <Show when={importAction()}>
-          {(action) => (
-            <button class="primary" onClick={createTemplate}>
-              <Icon name="plus" size={16} />
-              {tOr(`actions.${action().id}.title`, action().title)}
-            </button>
-          )}
-        </Show>
-        <Menu title={t("common.moreActions")}>
-          <button class="menu-item" onClick={() => void load()}>
-            <Icon name="refresh" size={15} /> {t("common.refresh")}
-          </button>
-        </Menu>
-      </PageHeader>
-
-      <ResourceTable
-        loading={loading()}
-        error={error()}
-        retry={() => void load()}
-        loadingLabel={t("catalog.loading")}
-        empty={templates().length === 0}
-        emptyIcon="template"
-        emptyTitle={t("catalog.emptyTitle")}
-        emptyBody={t("catalog.emptyBody")}
-      >
+    <CatalogPage
+      title={t("nav.provisioning_templates")}
+      info={t("catalog.subtitle")}
+      details={catalogHintDetails()}
+      primaryAction={importAction()}
+      onCreate={createTemplate}
+      onRefresh={() => void load()}
+      loading={loading()}
+      error={error()}
+      loadingLabel={t("catalog.loading")}
+      empty={templates().length === 0}
+      emptyIcon="template"
+      emptyTitle={t("catalog.emptyTitle")}
+      emptyBody={t("catalog.emptyBody")}
+      modals={
+      <ActionModalHost
+        action={selectedAction()}
+        initial={initial()}
+        onClose={() => {
+          close();
+          if (props.focus) navigate("/provisioning_templates", true);
+        }}
+        onExecuted={() => void load()}
+      />
+      }
+    >
         <table>
                 <thead>
                   <tr>
@@ -190,18 +183,6 @@ export function ProvisioningTemplates(props: { manifest: Manifest; refresh: numb
                   </For>
                 </tbody>
         </table>
-      </ResourceTable>
-
-      <ActionModalHost
-        action={selectedAction()}
-        initial={initial()}
-        onClose={() => {
-          close();
-          if (props.focus) navigate("/provisioning_templates", true);
-        }}
-        onExecuted={() => void load()}
-      />
-
-    </div>
+    </CatalogPage>
   );
 }

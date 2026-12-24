@@ -2,13 +2,11 @@ import { createEffect, createSignal, For, Show } from "solid-js";
 import { navigate } from "../router";
 import { errorMessage, runAction } from "../api";
 import type { Manifest, OutboundDetail, OutboundSummary } from "../types";
-import { Icon } from "../components/Icon";
-import { Menu } from "../components/Menu";
-import { PageHeader } from "../components/PageHeader";
-import { ActionModalHost, ResourceTable, RowActionButton } from "../components/ActionPage";
+import { ActionModalHost, RowActionButton } from "../components/ActionPage";
+import { CatalogPage } from "../components/CatalogPage";
 import { createActionList, createActionState } from "../actionPage";
 import { outboundsHintDetails } from "../hints";
-import { dateTime, num, t, tOr } from "../i18n";
+import { dateTime, num, t } from "../i18n";
 
 export function Outbounds(props: { manifest: Manifest; refresh: number; focus?: string }) {
   const [editing, setEditing] = createSignal<string | null>(null);
@@ -79,37 +77,32 @@ export function Outbounds(props: { manifest: Manifest; refresh: number; focus?: 
   }
 
   return (
-    <div class="stack">
-      <PageHeader
-        title={t("nav.outbounds")}
-        info={t("outbounds.subtitle")}
-        details={outboundsHintDetails()}
-      >
-        <Show when={importAction()}>
-          {(action) => (
-            <button class="primary" onClick={createOutbound}>
-              <Icon name="plus" size={16} />
-              {tOr(`actions.${action().id}.title`, action().title)}
-            </button>
-          )}
-        </Show>
-        <Menu title={t("common.moreActions")}>
-          <button class="menu-item" onClick={() => void load()}>
-            <Icon name="refresh" size={15} /> {t("common.refresh")}
-          </button>
-        </Menu>
-      </PageHeader>
-
-      <ResourceTable
-        loading={loading()}
-        error={error()}
-        retry={() => void load()}
-        loadingLabel={t("outbounds.loading")}
-        empty={outbounds().length === 0}
-        emptyIcon="link"
-        emptyTitle={t("outbounds.emptyTitle")}
-        emptyBody={t("outbounds.emptyBody")}
-      >
+    <CatalogPage
+      title={t("nav.outbounds")}
+      info={t("outbounds.subtitle")}
+      details={outboundsHintDetails()}
+      primaryAction={importAction()}
+      onCreate={createOutbound}
+      onRefresh={() => void load()}
+      loading={loading()}
+      error={error()}
+      loadingLabel={t("outbounds.loading")}
+      empty={outbounds().length === 0}
+      emptyIcon="link"
+      emptyTitle={t("outbounds.emptyTitle")}
+      emptyBody={t("outbounds.emptyBody")}
+      modals={
+      <ActionModalHost
+        action={selectedAction()}
+        initial={initial()}
+        onClose={() => {
+          close();
+          if (props.focus) navigate("/outbounds", true);
+        }}
+        onExecuted={() => void load()}
+      />
+      }
+    >
         <table>
                 <thead>
                   <tr>
@@ -199,18 +192,7 @@ export function Outbounds(props: { manifest: Manifest; refresh: number; focus?: 
                   </For>
                 </tbody>
         </table>
-      </ResourceTable>
-
-      <ActionModalHost
-        action={selectedAction()}
-        initial={initial()}
-        onClose={() => {
-          close();
-          if (props.focus) navigate("/outbounds", true);
-        }}
-        onExecuted={() => void load()}
-      />
-    </div>
+    </CatalogPage>
   );
 }
 
