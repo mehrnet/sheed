@@ -12,9 +12,11 @@ use crate::replica::{
     ReplicaLease, ReplicaManifest, ReplicaPage, ReplicaSubscription, ReplicaTemplate,
     decode_snapshot, token_hash, valid_sha256_hex,
 };
+use crate::subscription_render::{
+    PageTemplateRef, SubscriptionPageContext, escape_html, render_template,
+};
 use crate::sync::lock_or_recover;
 use anyhow::{Context, Result};
-use minijinja::{AutoEscape, Environment};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -460,7 +462,6 @@ impl ReplicaStore {
             &subscription,
             page.as_ref(),
             template.as_ref(),
-            &self.meta("upstream_url")?.unwrap_or_default(),
             token,
         )?))
     }
@@ -470,6 +471,14 @@ pub(crate) async fn serve(handle: ReplicaHandle, listen: String) -> Result<()> {
     let listener = TcpListener::bind(&listen)
         .await
         .with_context(|| format!("binding replica listener {listen}"))?;
+    let local = listener.local_addr()?;
+    if !local.ip().is_loopback()
+        && std::env::var("SHEED_ALLOW_PUBLIC_REPLICA").ok().as_deref() != Some("1")
+    {
+        anyhow::bail!(
+            "refusing non-loopback replica listener {local}; put a TLS proxy in front or set SHEED_ALLOW_PUBLIC_REPLICA=1 explicitly"
+        );
+    }
     eprintln!("replica page listener on {listen}");
     serve_on(listener, handle).await
 }
@@ -510,6 +519,11 @@ async fn handle_connection(
     let Some(path) = request.path else {
         return write_response(stream, 400, "text/plain", "bad request\n").await;
     };
+    if path.len() > MAX_REQUEST_BYTES
+        || path.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+    {
+        return write_response(stream, 400, "text/plain", "bad request\n").await;
+    }
     let (path, query) = path.split_once('?').unwrap_or((path, ""));
     if path == "/healthz" {
         return write_response(stream, 200, "text/plain", "ok\n").await;
@@ -523,24 +537,28 @@ async fn handle_connection(
     let Some(token) = crate::subscription_token::decode_path(raw_token) else {
         return write_response(stream, 400, "text/plain", "bad token\n").await;
     };
+    if crate::subscription_token::validate(&token).is_err() {
+        return write_response(stream, 404, "text/plain", "not found\n").await;
+    }
+    let redirect_query = match canonical_redirect_query(query) {
+        Ok(query) => query,
+        Err(()) => return write_response(stream, 400, "text/plain", "bad query\n").await,
+    };
     let upstream = {
         let store = handle.lock();
         store.meta("upstream_url")?.unwrap_or_default()
     };
-    let wants_file = query.split('&').any(|part| {
-        let key = part.split('=').next().unwrap_or_default();
-        matches!(key, "format" | "inbound" | "node" | "scheme")
-    });
+    let wants_file = !redirect_query.is_empty();
     if wants_file && !upstream.is_empty() {
-        let target = format!(
-            "{}{}",
-            crate::subscription_token::url(&upstream, &token),
-            if query.is_empty() {
-                String::new()
-            } else {
-                format!("?{query}")
-            }
-        );
+        let mut target = crate::subscription_token::url(&upstream, &token);
+        target.push('?');
+        target.push_str(&redirect_query);
+        if !target
+            .bytes()
+            .all(|byte| byte.is_ascii_graphic() && byte != b'\r' && byte != b'\n')
+        {
+            return write_response(stream, 400, "text/plain", "bad redirect\n").await;
+        }
         return write_redirect(stream, &target).await;
     }
     let handle = handle.clone();
@@ -556,6 +574,62 @@ async fn handle_connection(
     }
 }
 
+fn canonical_redirect_query(query: &str) -> Result<String, ()> {
+    if query.is_empty() {
+        return Ok(String::new());
+    }
+    if query.len() > 4096 {
+        return Err(());
+    }
+    let mut kept = Vec::new();
+    for part in query.split('&') {
+        if part.is_empty() {
+            continue;
+        }
+        let (key, value) = part.split_once('=').unwrap_or((part, ""));
+        if !matches!(key, "format" | "inbound" | "node" | "scheme") {
+            continue;
+        }
+        if value.len() > 512 || !valid_query_component(value) {
+            return Err(());
+        }
+        kept.push(part.to_owned());
+    }
+    Ok(kept.join("&"))
+}
+
+fn valid_query_component(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if byte == b'%' {
+            let Some(high) = bytes.get(index + 1).and_then(|byte| hex_digit(*byte)) else {
+                return false;
+            };
+            let Some(low) = bytes.get(index + 2).and_then(|byte| hex_digit(*byte)) else {
+                return false;
+            };
+            let _ = (high, low);
+            index += 3;
+        } else if byte.is_ascii_graphic() && !matches!(byte, b'&' | b'#' | b'?') {
+            index += 1;
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
+fn hex_digit(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
 async fn write_response(
     stream: &mut tokio::net::TcpStream,
     status: u16,
@@ -563,7 +637,7 @@ async fn write_response(
     body: &str,
 ) -> Result<()> {
     let response = format!(
-        "HTTP/1.1 {status} {}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status} {}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nVary: Accept, User-Agent\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n{body}",
         status_text(status),
         body.len()
     );
@@ -574,7 +648,7 @@ async fn write_response(
 
 async fn write_redirect(stream: &mut tokio::net::TcpStream, target: &str) -> Result<()> {
     let response = format!(
-        "HTTP/1.1 302 Found\r\nLocation: {target}\r\nContent-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+        "HTTP/1.1 302 Found\r\nLocation: {target}\r\nContent-Length: 0\r\nCache-Control: no-store\r\nVary: Accept, User-Agent\r\nConnection: close\r\n\r\n"
     );
     stream.write_all(response.as_bytes()).await?;
     stream.shutdown().await?;
@@ -597,13 +671,11 @@ fn render_page(
     subscription: &ReplicaSubscription,
     page: Option<&ReplicaPage>,
     template: Option<&ReplicaTemplate>,
-    upstream: &str,
     token_path: &str,
 ) -> Result<String> {
     let settings = page
         .and_then(|page| serde_json::from_str::<Value>(&page.settings).ok())
         .unwrap_or_else(|| json!({}));
-    let base = upstream.trim_end_matches('/');
     let name = subscription
         .name
         .clone()
@@ -615,23 +687,25 @@ fn render_page(
                 subscription.access_group_name.clone()
             }
         });
-    let context = json!({
-        "subscription_id": subscription.subscription_id,
-        "user_id": subscription.user_id,
-        "name": name,
-        "access_group_id": subscription.access_group_id,
-        "access_group_name": subscription.access_group_name,
-        "description": subscription.access_group_description,
-        "subscription_url": crate::subscription_token::url(base, token_path),
-        "settings": settings,
-        "page_template": {
-            "id": template.map(|template| template.template_id.clone()),
-            "name": template.map(|template| template.name.clone()),
-        },
-        "profiles": [],
-        "quotas": [],
-        "replica": true,
+    let page_template = template.map(|template| PageTemplateRef {
+        id: Some(template.template_id.clone()),
+        name: Some(template.name.clone()),
     });
+    let context = SubscriptionPageContext {
+        subscription_id: subscription.subscription_id,
+        user_id: subscription.user_id,
+        name: Some(name),
+        access_group_id: subscription.access_group_id.clone(),
+        access_group_name: (!subscription.access_group_name.is_empty())
+            .then(|| subscription.access_group_name.clone()),
+        access_group_description: subscription.access_group_description.clone(),
+        subscription_url: crate::subscription_token::path(token_path),
+        settings,
+        page_template,
+        live: None,
+        replica: true,
+    }
+    .to_value();
     if let Some(template) = template
         && let Ok(html) = render_template(&template.content, &context)
     {
@@ -640,32 +714,14 @@ fn render_page(
     Ok(fallback_page(&context))
 }
 
-fn render_template(content: &str, context: &Value) -> Result<String, String> {
-    let mut environment = Environment::new();
-    environment.set_auto_escape_callback(|name| {
-        if name.ends_with(".html") {
-            AutoEscape::Html
-        } else {
-            AutoEscape::None
-        }
-    });
-    environment
-        .add_template_owned("page.html", content.to_owned())
-        .map_err(|error| error.to_string())?;
-    environment
-        .get_template("page.html")
-        .map_err(|error| error.to_string())?
-        .render(context)
-        .map_err(|error| error.to_string())
-}
-
 fn fallback_page(context: &Value) -> String {
     let title = context
         .get("name")
         .and_then(Value::as_str)
         .unwrap_or("Subscription");
     let description = context
-        .get("description")
+        .get("access_group_description")
+        .or_else(|| context.get("description"))
         .and_then(Value::as_str)
         .unwrap_or("");
     format!(
@@ -674,15 +730,6 @@ fn fallback_page(context: &Value) -> String {
         escape_html(title),
         escape_html(description)
     )
-}
-
-fn escape_html(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#39;")
 }
 
 fn sha256_file(path: &PathBuf) -> Result<String> {

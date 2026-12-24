@@ -498,21 +498,8 @@ pub(super) async fn set_node_location(
     }))
 }
 fn validate_node_address(address: &str) -> Result<(), ActionError> {
-    let address = address.trim();
-    if address.is_empty() || address.len() > 253 {
-        return Err(ActionError::bad_request(
-            "node address must be between 1 and 253 characters",
-        ));
-    }
-    if address
-        .chars()
-        .any(|ch| ch.is_whitespace() || ch.is_control())
-    {
-        return Err(ActionError::bad_request(
-            "node address must not contain whitespace or control characters",
-        ));
-    }
-    Ok(())
+    crate::url_util::validate_host(address)
+        .map_err(|reason| ActionError::bad_request(format!("invalid node address: {reason}")))
 }
 fn validate_node_label(field: &str, value: &str, required: bool) -> Result<(), ActionError> {
     let value = value.trim();

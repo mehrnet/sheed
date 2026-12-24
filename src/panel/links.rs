@@ -56,10 +56,7 @@ pub fn wireguard_link_with_group(
     if !matches!(inbound.protocol.as_str(), "wireguard" | "amneziawg") || !inbound.enabled {
         return None;
     }
-    let host = host.trim();
-    if host.is_empty() {
-        return None;
-    }
+    let host = crate::url_util::format_host(host).ok()?;
     let interface = inbound.settings.get("interface")?;
     let server_private = interface.get("private_key")?.as_str()?;
     let server_public = crate::panel::provision::wireguard_public_key(server_private)?;
@@ -98,7 +95,7 @@ pub fn wireguard_link_with_group(
     let mut link = format!(
         "{scheme}://{}@{}:{}",
         percent_encode(client_private),
-        format_host(host),
+        host,
         port
     );
     link.push_str(&format!("?publickey={}", percent_encode(&server_public)));
@@ -210,12 +207,13 @@ pub fn shadowsocks_link_with_group(
     if !(1..=u16::MAX as u64).contains(&port) {
         return None;
     }
+    if let Some(ws) = &ws {
+        ws.validate().ok()?;
+    }
     let host = ws
         .as_ref()
         .map_or_else(|| host.trim(), crate::control::WsTransport::link_host);
-    if host.is_empty() {
-        return None;
-    }
+    let host = crate::url_util::format_host(host).ok()?;
     let server_psk = inbound.settings.get("server_psk")?.as_str()?;
     let user = inbound
         .users
@@ -228,7 +226,7 @@ pub fn shadowsocks_link_with_group(
         percent_encode(server_psk),
         percent_encode(u_psk)
     );
-    let mut link = format!("ss://{userinfo}@{}:{}", format_host(host), port);
+    let mut link = format!("ss://{userinfo}@{host}:{port}");
     if let Some(ws) = &ws {
         link.push_str("?plugin=");
         link.push_str(&percent_encode(&ws.plugin_options()));
@@ -489,10 +487,7 @@ fn proxy_link(
     if !inbound.enabled || !protocols.contains(&inbound.protocol.as_str()) {
         return None;
     }
-    let host = host.trim();
-    if host.is_empty() {
-        return None;
-    }
+    let host = crate::url_util::format_host(host).ok()?;
     let port = match group {
         Some(group) => u64::from(group.port),
         None => inbound.settings.get("port")?.as_u64()?,
@@ -518,7 +513,7 @@ fn proxy_link(
         }
         userinfo = format!("{}:{}@", percent_encode(username), percent_encode(password));
     }
-    let mut link = format!("{scheme}://{userinfo}{}:{port}", format_host(host));
+    let mut link = format!("{scheme}://{userinfo}{host}:{port}");
     if !remark.trim().is_empty() {
         link.push('#');
         link.push_str(&percent_encode(remark.trim()));
@@ -552,10 +547,7 @@ pub fn trojan_link_with_group(
         .as_str()
         .map(str::trim)
         .filter(|value| !value.is_empty())?;
-    let host = ws.link_host();
-    if host.is_empty() {
-        return None;
-    }
+    let host = crate::url_util::format_host(ws.link_host()).ok()?;
     let mut params = vec![
         "type=ws".to_owned(),
         format!("security={}", if ws.tls { "tls" } else { "none" }),
@@ -568,7 +560,7 @@ pub fn trojan_link_with_group(
     let mut link = format!(
         "trojan://{}@{}:{}?{}",
         percent_encode(password),
-        format_host(host),
+        host,
         ws.client_port,
         params.join("&")
     );
@@ -600,10 +592,7 @@ pub fn hysteria2_link_with_group(
     if inbound.protocol != "hysteria2" || !inbound.enabled {
         return None;
     }
-    let host = host.trim();
-    if host.is_empty() {
-        return None;
-    }
+    let host = crate::url_util::format_host(host).ok()?;
     let port = match group {
         Some(group) => u64::from(group.port),
         None => inbound.settings.get("port")?.as_u64()?,
@@ -622,7 +611,7 @@ pub fn hysteria2_link_with_group(
         percent_encode(username.trim()),
         percent_encode(password.trim())
     );
-    let mut link = format!("hysteria2://{auth}@{}:{port}/", format_host(host));
+    let mut link = format!("hysteria2://{auth}@{host}:{port}/");
     let mut params = Vec::new();
     if let Some(sni) = inbound
         .settings
@@ -698,16 +687,6 @@ pub fn remap_allowed_ips(allowed: &str, base: &str, group: &str) -> String {
     crate::address::remap_allowed_ips(allowed, base, group)
 }
 
-/// Wrap IPv6 literals in brackets so the authority parses correctly.
-fn format_host(host: &str) -> String {
-    let bare = host.trim_start_matches('[').trim_end_matches(']');
-    if bare.contains(':') {
-        format!("[{bare}]")
-    } else {
-        bare.to_owned()
-    }
-}
-
 fn uri_value(value: &Value) -> Option<String> {
     match value {
         Value::Number(number) => Some(number.to_string()),
@@ -719,18 +698,8 @@ fn uri_value(value: &Value) -> Option<String> {
     }
 }
 
-/// Percent-encode everything outside the RFC 3986 unreserved set.
 fn percent_encode(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for byte in value.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                out.push(byte as char)
-            }
-            _ => out.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    out
+    crate::url_util::percent_encode(value)
 }
 
 #[cfg(test)]

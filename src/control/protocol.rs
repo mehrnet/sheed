@@ -58,6 +58,12 @@ pub const MAX_INBOUND_CREDENTIALS_BYTES: usize = 4 * 1024;
 /// Hard upper bound on outbounds in one policy message.
 pub const MAX_OUTBOUNDS_PER_SET: usize = 128;
 
+/// Hard upper bound on listener groups in one policy message.
+pub const MAX_LISTENER_GROUPS_PER_SET: usize = MAX_INBOUNDS_PER_SET * MAX_OUTBOUNDS_PER_SET;
+
+/// Hard upper bound on replica upstream URLs.
+pub const MAX_REPLICA_URL_BYTES: usize = 1024;
+
 /// Hard upper bound on route entries in one policy message.
 pub const MAX_ROUTES_PER_SET: usize = 65_536;
 
@@ -620,18 +626,48 @@ impl Message {
 
     /// Semantic limits that are cheap to check after decoding.
     pub fn validate(&self) -> Result<(), ProtocolError> {
+        let request_id_too_long =
+            |id: &Option<String>| id.as_ref().is_some_and(|id| id.len() > MAX_STRING_BYTES);
+        let replica_url_invalid = |url: &str| {
+            url.len() > MAX_REPLICA_URL_BYTES
+                || url.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+        };
         match self {
-            Message::Hello(hello) if hello.software_version.len() > MAX_STRING_BYTES => {
-                Err(ProtocolError::InvalidMessage("software_version too long"))
+            Message::Hello(hello)
+                if hello.software_version.len() > MAX_STRING_BYTES
+                    || hello.auth_token.len() > MAX_STRING_BYTES =>
+            {
+                Err(ProtocolError::InvalidMessage("hello fields too long"))
             }
+            Message::Welcome(_)
+            | Message::AssignmentsComplete
+            | Message::Drain(_)
+            | Message::Heartbeat(_)
+            | Message::HeartbeatAck(_)
+            | Message::MetricsAck(_)
+            | Message::IngestReady
+            | Message::ReplicaReady => Ok(()),
+            Message::Assign(assign) if request_id_too_long(&assign.request_id) => {
+                Err(ProtocolError::InvalidMessage("assign request id too long"))
+            }
+            Message::Unassign(unassign) if request_id_too_long(&unassign.request_id) => Err(
+                ProtocolError::InvalidMessage("unassign request id too long"),
+            ),
+            Message::Snapshot(snapshot) if request_id_too_long(&snapshot.request_id) => Err(
+                ProtocolError::InvalidMessage("snapshot request id too long"),
+            ),
+            Message::Lease(_) | Message::Resync(_) => Ok(()),
             Message::Report(report) if report.entries.len() > MAX_REPORTS_PER_MESSAGE => {
                 Err(ProtocolError::TooManyReports(report.entries.len()))
             }
             Message::Error(error) if error.detail.len() > MAX_STRING_BYTES => {
                 Err(ProtocolError::InvalidMessage("error detail too long"))
             }
-            Message::NodeLog(batch) if batch.entries.len() > MAX_LOG_ENTRIES_PER_MESSAGE => {
-                Err(ProtocolError::InvalidMessage("too many node log entries"))
+            Message::NodeLog(batch)
+                if batch.entries.len() > MAX_LOG_ENTRIES_PER_MESSAGE
+                    || batch.entries.iter().any(node_log_entry_too_large) =>
+            {
+                Err(ProtocolError::InvalidMessage("invalid node log batch"))
             }
             Message::NodeIngest(batch)
                 if batch.entries.is_empty()
@@ -640,21 +676,10 @@ impl Message {
                     || batch.boot_id.len() > MAX_STRING_BYTES
                     || batch.last_seq < batch.first_seq
                     || batch.last_seq.saturating_sub(batch.first_seq) + 1
-                        != batch.entries.len() as u64 =>
+                        != batch.entries.len() as u64
+                    || batch.entries.iter().any(node_log_entry_too_large) =>
             {
                 Err(ProtocolError::InvalidMessage("invalid node ingest batch"))
-            }
-            Message::NodeIngest(batch)
-                if batch.entries.iter().any(|entry| {
-                    entry.level.len() > MAX_STRING_BYTES
-                        || entry.message.len() > MAX_LOG_MESSAGE_BYTES
-                        || entry
-                            .context
-                            .as_ref()
-                            .is_some_and(|context| context.len() > MAX_LOG_MESSAGE_BYTES)
-                }) =>
-            {
-                Err(ProtocolError::InvalidMessage("node ingest entry too long"))
             }
             Message::NodeLogAck(ack)
                 if ack.boot_id.len() > MAX_STRING_BYTES
@@ -662,59 +687,9 @@ impl Message {
             {
                 Err(ProtocolError::InvalidMessage("invalid node log ack"))
             }
-            Message::Assign(assign)
-                if assign
-                    .request_id
-                    .as_ref()
-                    .is_some_and(|id| id.len() > MAX_STRING_BYTES) =>
-            {
-                Err(ProtocolError::InvalidMessage("assign request id too long"))
-            }
-            Message::Unassign(unassign)
-                if unassign
-                    .request_id
-                    .as_ref()
-                    .is_some_and(|id| id.len() > MAX_STRING_BYTES) =>
-            {
-                Err(ProtocolError::InvalidMessage(
-                    "unassign request id too long",
-                ))
-            }
-            Message::Snapshot(snapshot)
-                if snapshot
-                    .request_id
-                    .as_ref()
-                    .is_some_and(|id| id.len() > MAX_STRING_BYTES) =>
-            {
-                Err(ProtocolError::InvalidMessage(
-                    "snapshot request id too long",
-                ))
-            }
-            Message::NodeLog(batch)
-                if batch.entries.iter().any(|entry| {
-                    entry.level.len() > MAX_STRING_BYTES
-                        || entry.message.len() > MAX_LOG_MESSAGE_BYTES
-                        || entry
-                            .context
-                            .as_ref()
-                            .is_some_and(|context| context.len() > MAX_LOG_MESSAGE_BYTES)
-                }) =>
-            {
-                Err(ProtocolError::InvalidMessage("node log entry too long"))
-            }
             Message::Inbounds(set)
                 if set.inbounds.len() > MAX_INBOUNDS_PER_SET
-                    || set.inbounds.iter().any(|inbound| {
-                        inbound.id.len() > MAX_STRING_BYTES
-                            || inbound.name.len() > MAX_STRING_BYTES
-                            || inbound.protocol.len() > MAX_STRING_BYTES
-                            || inbound.settings.len() > MAX_INBOUND_SETTINGS_BYTES
-                            || inbound.users.len() > MAX_USERS_PER_INBOUND
-                            || inbound
-                                .users
-                                .iter()
-                                .any(|user| user.credentials.len() > MAX_INBOUND_CREDENTIALS_BYTES)
-                    }) =>
+                    || set.inbounds.iter().any(inbound_spec_too_large) =>
             {
                 Err(ProtocolError::InvalidMessage("inbound set too large"))
             }
@@ -722,17 +697,8 @@ impl Message {
                 if policy.inbounds.len() > MAX_INBOUNDS_PER_SET
                     || policy.outbounds.len() > MAX_OUTBOUNDS_PER_SET
                     || policy.routes.len() > MAX_ROUTES_PER_SET
-                    || policy.inbounds.iter().any(|inbound| {
-                        inbound.id.len() > MAX_STRING_BYTES
-                            || inbound.name.len() > MAX_STRING_BYTES
-                            || inbound.protocol.len() > MAX_STRING_BYTES
-                            || inbound.settings.len() > MAX_INBOUND_SETTINGS_BYTES
-                            || inbound.users.len() > MAX_USERS_PER_INBOUND
-                            || inbound
-                                .users
-                                .iter()
-                                .any(|user| user.credentials.len() > MAX_INBOUND_CREDENTIALS_BYTES)
-                    })
+                    || policy.groups.len() > MAX_LISTENER_GROUPS_PER_SET
+                    || policy.inbounds.iter().any(inbound_spec_too_large)
                     || policy.outbounds.iter().any(|outbound| {
                         outbound.id.len() > MAX_STRING_BYTES
                             || outbound.name.len() > MAX_STRING_BYTES
@@ -745,6 +711,11 @@ impl Message {
                             .as_ref()
                             .is_some_and(|id| id.len() > MAX_STRING_BYTES)
                             || route.outbound_id.len() > MAX_STRING_BYTES
+                    })
+                    || policy.groups.iter().any(|group| {
+                        group.inbound_id.len() > MAX_STRING_BYTES
+                            || group.outbound_id.len() > MAX_STRING_BYTES
+                            || group.address.len() > MAX_STRING_BYTES
                     }) =>
             {
                 Err(ProtocolError::InvalidMessage("node policy too large"))
@@ -796,9 +767,100 @@ impl Message {
             {
                 Err(ProtocolError::InvalidMessage("metrics batch too large"))
             }
+            Message::ReplicaHello(hello)
+                if hello.resume_generation == 0 && hello.resume_offset != 0
+                    || hello.resume_offset > crate::replica::MAX_SNAPSHOT_BYTES =>
+            {
+                Err(ProtocolError::InvalidMessage("invalid replica hello"))
+            }
+            Message::ReplicaManifest(manifest)
+                if manifest.total_bytes == 0
+                    || manifest.total_bytes > crate::replica::MAX_SNAPSHOT_BYTES
+                    || manifest.resume_offset > manifest.total_bytes
+                    || manifest.min_generation > manifest.generation
+                    || !crate::replica::valid_sha256_hex(&manifest.sha256)
+                    || replica_url_invalid(&manifest.upstream_url) =>
+            {
+                Err(ProtocolError::InvalidMessage("invalid replica manifest"))
+            }
+            Message::ReplicaChunk(chunk)
+                if chunk.data.is_empty() || chunk.data.len() > crate::replica::MAX_CHUNK_BYTES =>
+            {
+                Err(ProtocolError::InvalidMessage("invalid replica chunk"))
+            }
+            Message::ReplicaAck(ack) if ack.next_offset > crate::replica::MAX_SNAPSHOT_BYTES => {
+                Err(ProtocolError::InvalidMessage(
+                    "invalid replica acknowledgement",
+                ))
+            }
+            Message::ReplicaDelta(delta)
+                if delta.from_generation > delta.generation
+                    || delta.min_generation > delta.generation
+                    || delta.templates.len() > crate::replica::MAX_DELTA_TEMPLATES
+                    || delta.pages.len() > crate::replica::MAX_DELTA_PAGES
+                    || delta.subscriptions.len() > crate::replica::MAX_DELTA_SUBSCRIPTIONS
+                    || delta.deletes.len() > crate::replica::MAX_DELTA_DELETES
+                    || replica_url_invalid(&delta.upstream_url)
+                    || delta.templates.iter().any(|template| {
+                        template.template_id.len() > MAX_STRING_BYTES
+                            || template.name.len() > MAX_STRING_BYTES
+                            || template.content.len()
+                                > crate::subscription_render::MAX_TEMPLATE_BYTES
+                    })
+                    || delta.pages.iter().any(|page| {
+                        page.settings.len() > crate::replica::MAX_RECORD_BYTES
+                            || page
+                                .template_id
+                                .as_ref()
+                                .is_some_and(|id| id.len() > MAX_STRING_BYTES)
+                    })
+                    || delta.subscriptions.iter().any(|subscription| {
+                        !crate::replica::valid_sha256_hex(&subscription.token_hash)
+                            || subscription
+                                .name
+                                .as_ref()
+                                .is_some_and(|name| name.len() > MAX_STRING_BYTES)
+                            || subscription
+                                .access_group_id
+                                .as_ref()
+                                .is_some_and(|id| id.len() > MAX_STRING_BYTES)
+                            || subscription.access_group_name.len() > MAX_STRING_BYTES
+                            || subscription.access_group_description.len()
+                                > crate::replica::MAX_RECORD_BYTES
+                    }) =>
+            {
+                Err(ProtocolError::InvalidMessage("invalid replica delta"))
+            }
+            Message::ReplicaLease(lease)
+                if lease.min_generation > lease.generation
+                    || replica_url_invalid(&lease.upstream_url) =>
+            {
+                Err(ProtocolError::InvalidMessage("invalid replica lease"))
+            }
             _ => Ok(()),
         }
     }
+}
+
+fn node_log_entry_too_large(entry: &NodeLogEntry) -> bool {
+    entry.level.len() > MAX_STRING_BYTES
+        || entry.message.len() > MAX_LOG_MESSAGE_BYTES
+        || entry
+            .context
+            .as_ref()
+            .is_some_and(|context| context.len() > MAX_LOG_MESSAGE_BYTES)
+}
+
+fn inbound_spec_too_large(inbound: &InboundSpec) -> bool {
+    inbound.id.len() > MAX_STRING_BYTES
+        || inbound.name.len() > MAX_STRING_BYTES
+        || inbound.protocol.len() > MAX_STRING_BYTES
+        || inbound.settings.len() > MAX_INBOUND_SETTINGS_BYTES
+        || inbound.users.len() > MAX_USERS_PER_INBOUND
+        || inbound
+            .users
+            .iter()
+            .any(|user| user.credentials.len() > MAX_INBOUND_CREDENTIALS_BYTES)
 }
 
 /// Encode one message. The caller is responsible for framing it.

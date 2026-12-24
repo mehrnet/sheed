@@ -152,3 +152,60 @@ async fn subscription_requests_record_devices_and_enforce_the_limit(pool: sqlx::
             .any(|device| device["hwid"] == "device-2")
     );
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn device_admission_serializes_concurrent_new_devices(pool: sqlx::PgPool) {
+    let (app, token) = subscription_app(&pool, &"44".repeat(32), "vpn.test").await;
+    let inbound_id = import_inbound_id(&app, &token, standard_wireguard_inbound()).await;
+    let outbound_id = import_outbound_id(
+        &app,
+        &token,
+        json!({
+            "name": "direct",
+            "protocol": "direct",
+            "settings": {},
+            "node_ids": [NODE_ID],
+            "enabled": true
+        }),
+    )
+    .await;
+    let _ = import_and_apply_template(
+        &app,
+        &token,
+        json!({
+            "name": "One device",
+            "description": "",
+            "quota_gb": 10,
+            "duration_h": 720,
+            "device_limit": 1,
+            "burnable": false,
+            "inbound_ids": [inbound_id],
+            "outbound_ids": [outbound_id.clone()],
+            "enabled": true
+        }),
+        1,
+    )
+    .await;
+    set_default_route(&app, &token, 1, &outbound_id).await;
+
+    let store = sheed::store::PgStore::from_pool(pool.clone());
+    let device = |hwid: &str| sheed::store::SubscriptionDeviceInput {
+        hwid: hwid.into(),
+        device_os: "Android".into(),
+        ver_os: "15".into(),
+        device_model: "Pixel 9".into(),
+        user_agent: "test".into(),
+    };
+    let first = store.admit_subscription_device(1, 1, 0, device("device-a"), 100);
+    let second = store.admit_subscription_device(1, 1, 0, device("device-b"), 101);
+    let (first, second) = tokio::join!(first, second);
+    let admitted = [first.unwrap(), second.unwrap()];
+    assert_eq!(admitted.into_iter().filter(|value| *value).count(), 1);
+    assert_eq!(
+        store
+            .count_recent_subscription_devices(1, 0, None)
+            .await
+            .unwrap(),
+        1
+    );
+}

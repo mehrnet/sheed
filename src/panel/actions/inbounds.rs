@@ -201,6 +201,9 @@ pub(super) async fn import_inbound(
         .collect();
     ensure_known_nodes(state, &nodes).await?;
     let inbound_id = input.get_optional_string("inbound_id")?;
+    if let Some(id) = &inbound_id {
+        validate_inbound_id(id)?;
+    }
     ensure_node_inbound_capacity(state, &nodes, inbound_id.as_deref()).await?;
     let users = parse_inbound_users(input)?;
     if users.len() > MAX_USERS_PER_INBOUND {
@@ -266,6 +269,20 @@ pub(super) async fn import_inbound(
         .map_err(store_error)?;
     Ok(inbound_json(inbound))
 }
+fn validate_inbound_id(id: &str) -> Result<(), ActionError> {
+    if id.is_empty()
+        || id.len() > 128
+        || !id
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_'))
+    {
+        return Err(ActionError::bad_request(
+            "inbound_id must be a 1-128 character ASCII identifier using letters, digits, '-' or '_'",
+        ));
+    }
+    Ok(())
+}
+
 fn validate_inbound_name(name: &str) -> Result<(), ActionError> {
     if name.trim().is_empty() || name.len() > MAX_STRING_BYTES {
         return Err(ActionError::bad_request(format!(

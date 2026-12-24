@@ -80,6 +80,23 @@ fn wireguard_link_brackets_ipv6_hosts() {
 }
 
 #[test]
+fn links_reject_host_delimiters() {
+    let record = inbound("wireguard");
+    for host in [
+        "evil.example/path",
+        "user@evil.example",
+        "evil.example?x=1",
+        "evil.example#fragment",
+        "evil.example bad",
+    ] {
+        assert!(
+            wireguard_link(&record, 7, host, "x").is_none(),
+            "{host} should be rejected"
+        );
+    }
+}
+
+#[test]
 fn wireguard_link_requires_an_enabled_matching_user() {
     let mut record = inbound("wireguard");
     assert!(wireguard_link(&record, 99, "host", "x").is_none());

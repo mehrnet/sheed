@@ -10,9 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::api::{ActionSpec, ApiErrorBody, FieldKind, Manifest, Principal};
-use crate::panel::subscription_links::{
-    openvpn_profile, subscription_links, subscription_node, subscription_topology,
-};
+use crate::panel::subscription_links::{openvpn_profile, subscription_links, subscription_node};
 use crate::store::{IdempotencyState, JournalAppend, PanelPrincipal, PgStore, StoreError};
 use axum::{
     Extension, Json, Router,
