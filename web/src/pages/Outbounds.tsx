@@ -2,8 +2,8 @@ import { createEffect, createSignal, For, Show } from "solid-js";
 import { navigate } from "../router";
 import { errorMessage, runAction } from "../api";
 import type { Manifest, OutboundDetail, OutboundSummary } from "../types";
-import { ActionModalHost, RowActionButton } from "../components/ActionPage";
-import { CatalogPage } from "../components/CatalogPage";
+import { CatalogHeader } from "../components/CatalogHeader";
+import { ActionModalHost, ResourceTable, RowActionButton } from "../components/ActionPage";
 import { createActionList, createActionState } from "../actionPage";
 import { outboundsHintDetails } from "../hints";
 import { dateTime, num, t } from "../i18n";
@@ -77,32 +77,26 @@ export function Outbounds(props: { manifest: Manifest; refresh: number; focus?: 
   }
 
   return (
-    <CatalogPage
-      title={t("nav.outbounds")}
-      info={t("outbounds.subtitle")}
-      details={outboundsHintDetails()}
-      primaryAction={importAction()}
-      onCreate={createOutbound}
-      onRefresh={() => void load()}
-      loading={loading()}
-      error={error()}
-      loadingLabel={t("outbounds.loading")}
-      empty={outbounds().length === 0}
-      emptyIcon="link"
-      emptyTitle={t("outbounds.emptyTitle")}
-      emptyBody={t("outbounds.emptyBody")}
-      modals={
-      <ActionModalHost
-        action={selectedAction()}
-        initial={initial()}
-        onClose={() => {
-          close();
-          if (props.focus) navigate("/outbounds", true);
-        }}
-        onExecuted={() => void load()}
+    <div class="stack">
+      <CatalogHeader
+        title={t("nav.outbounds")}
+        info={t("outbounds.subtitle")}
+        details={outboundsHintDetails()}
+        primaryAction={importAction()}
+        onCreate={createOutbound}
+        onRefresh={() => void load()}
       />
-      }
-    >
+
+      <ResourceTable
+        loading={loading()}
+        error={error()}
+        retry={() => void load()}
+        loadingLabel={t("outbounds.loading")}
+        empty={outbounds().length === 0}
+        emptyIcon="link"
+        emptyTitle={t("outbounds.emptyTitle")}
+        emptyBody={t("outbounds.emptyBody")}
+      >
         <table>
                 <thead>
                   <tr>
@@ -192,7 +186,18 @@ export function Outbounds(props: { manifest: Manifest; refresh: number; focus?: 
                   </For>
                 </tbody>
         </table>
-    </CatalogPage>
+      </ResourceTable>
+
+      <ActionModalHost
+        action={selectedAction()}
+        initial={initial()}
+        onClose={() => {
+          close();
+          if (props.focus) navigate("/outbounds", true);
+        }}
+        onExecuted={() => void load()}
+      />
+    </div>
   );
 }
 

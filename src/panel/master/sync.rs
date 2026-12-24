@@ -22,50 +22,48 @@ impl MasterService {
             let Some(connection_id) = self.node_connections.get(&node_id).copied() else {
                 continue;
             };
-            if self.sessions.contains_key(&connection_id) {
-                if let Some(request_id) = request_id {
-                    let attribution = self
-                        .store
-                        .request_context(request_id)
-                        .await?
-                        .unwrap_or_default();
-                    self.audit_attributed(
-                        "system",
-                        "info",
-                        "Snapshot dispatch",
-                        Some(node_id.to_string()),
-                        Some(request_id),
-                        "success",
-                        serde_json::json!({
-                            "kind": "snapshot",
-                            "node_id": node_id.to_string(),
-                            "subscription_id": item.id,
-                            "request_id": request_id,
-                            "control_version": item.control_version,
-                        }),
-                        &attribution,
-                        self.last_now,
-                    )
-                    .await;
-                }
-                let Some(session) = self.sessions.get(&connection_id) else {
-                    continue;
-                };
-                let epoch = session.epoch;
-                let lease_ready = session.lease_ready;
-                let session_node_id = session.node_id;
+            let Some(session) = self.sessions.get(&connection_id) else {
+                continue;
+            };
+            let epoch = session.epoch;
+            let lease_ready = session.lease_ready;
+            let session_node_id = session.node_id;
+            if let Some(request_id) = request_id {
+                let attribution = self
+                    .store
+                    .request_context(request_id)
+                    .await?
+                    .unwrap_or_default();
+                self.audit_attributed(
+                    "system",
+                    "info",
+                    "Snapshot dispatch",
+                    Some(node_id.to_string()),
+                    Some(request_id),
+                    "success",
+                    serde_json::json!({
+                        "kind": "snapshot",
+                        "node_id": node_id.to_string(),
+                        "subscription_id": item.id,
+                        "request_id": request_id,
+                        "control_version": item.control_version,
+                    }),
+                    &attribution,
+                    self.last_now,
+                )
+                .await;
+            }
+            out.push((
+                connection_id,
+                Message::Snapshot(self.snapshot_for(item, connection_id, epoch, request_id)),
+            ));
+            if lease_ready {
                 out.push((
                     connection_id,
-                    Message::Snapshot(self.snapshot_for(item, connection_id, epoch, request_id)),
+                    Message::Lease(self.lease_for(item, session_node_id)),
                 ));
-                if lease_ready {
-                    out.push((
-                        connection_id,
-                        Message::Lease(self.lease_for(item, session_node_id)),
-                    ));
-                }
-                out.push((connection_id, self.policy_message(node_id, epoch).await?));
             }
+            out.push((connection_id, self.policy_message(node_id, epoch).await?));
         }
         Ok(out)
     }
