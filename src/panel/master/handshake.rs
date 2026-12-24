@@ -145,6 +145,9 @@ impl MasterService {
             .get(&connection_id)
             .copied()
             .and_then(PeerIdentity::fingerprint);
+        let lease_ready = hello.software_version.contains(LEASE_FEATURE);
+        let replica_ready = hello.software_version.contains(REPLICA_FEATURE);
+        let ingest_ready = hello.software_version.contains(LOG_INGEST_FEATURE);
 
         self.sessions.insert(
             connection_id,
@@ -152,8 +155,8 @@ impl MasterService {
                 node_id: hello.node_id,
                 epoch: hello.epoch,
                 assignments: assignments.clone(),
-                lease_ready: hello.software_version.contains(LEASE_FEATURE),
-                replica_ready: hello.software_version.contains(REPLICA_FEATURE),
+                lease_ready,
+                replica_ready,
                 replica_generation: 0,
                 replica_stream: None,
                 auth_token_hash,
@@ -183,12 +186,12 @@ impl MasterService {
         )
         .await;
 
-        if hello.software_version.contains(LOG_INGEST_FEATURE) {
+        if ingest_ready {
             // Send capability before Welcome so the node switches to the
             // acknowledged path before its first log flush.
             out.push((connection_id, Message::IngestReady));
         }
-        if hello.software_version.contains(REPLICA_FEATURE) {
+        if replica_ready {
             out.push((connection_id, Message::ReplicaReady));
         }
         out.push((
@@ -215,16 +218,12 @@ impl MasterService {
             ));
             out.push((
                 connection_id,
-                Message::Snapshot(self.snapshot_for(&item, connection_id, None)),
+                Message::Snapshot(self.snapshot_for(&item, hello.epoch, None)),
             ));
-            if self
-                .sessions
-                .get(&connection_id)
-                .is_some_and(|session| session.lease_ready)
-            {
+            if lease_ready {
                 out.push((
                     connection_id,
-                    Message::Lease(self.lease_for(&item, connection_id)),
+                    Message::Lease(self.lease_for(&item, hello.node_id)),
                 ));
             }
         }

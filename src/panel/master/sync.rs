@@ -48,25 +48,22 @@ impl MasterService {
                     )
                     .await;
                 }
+                let Some(session) = self.sessions.get(&connection_id) else {
+                    continue;
+                };
+                let epoch = session.epoch;
+                let lease_ready = session.lease_ready;
+                let session_node_id = session.node_id;
                 out.push((
                     connection_id,
-                    Message::Snapshot(self.snapshot_for(item, connection_id, request_id)),
+                    Message::Snapshot(self.snapshot_for(item, epoch, request_id)),
                 ));
-                if self
-                    .sessions
-                    .get(&connection_id)
-                    .is_some_and(|session| session.lease_ready)
-                {
+                if lease_ready {
                     out.push((
                         connection_id,
-                        Message::Lease(self.lease_for(item, connection_id)),
+                        Message::Lease(self.lease_for(item, session_node_id)),
                     ));
                 }
-                let epoch = self
-                    .sessions
-                    .get(&connection_id)
-                    .map(|session| session.epoch)
-                    .unwrap_or_default();
                 out.push((connection_id, self.policy_message(node_id, epoch).await?));
             }
         }
@@ -76,17 +73,13 @@ impl MasterService {
     pub(super) fn snapshot_for(
         &self,
         item: &PersistedSubscription,
-        connection_id: ConnectionId,
+        epoch: SessionEpoch,
         request_id: Option<&str>,
     ) -> Snapshot {
-        let session = self
-            .sessions
-            .get(&connection_id)
-            .expect("snapshot for a registered session");
         let enabled = item.subscription.active().is_some();
         Snapshot {
             subscription_id: item.id,
-            epoch: session.epoch,
+            epoch,
             version: u64::try_from(item.control_version).unwrap_or(0),
             remaining_bytes: if enabled {
                 item.subscription.estimated_remaining_bytes()
@@ -103,15 +96,7 @@ impl MasterService {
         }
     }
 
-    pub(super) fn lease_for(
-        &self,
-        item: &PersistedSubscription,
-        connection_id: ConnectionId,
-    ) -> Lease {
-        let session = self
-            .sessions
-            .get(&connection_id)
-            .expect("lease for a registered session");
+    pub(super) fn lease_for(&self, item: &PersistedSubscription, node_id: NodeId) -> Lease {
         let now = self.last_now;
         let active_until = match item.subscription.active() {
             Some(active) => {
@@ -135,7 +120,7 @@ impl MasterService {
             None => 0,
         };
         Lease {
-            node_id: session.node_id,
+            node_id,
             subscription_id: item.id,
             version: u64::try_from(item.control_version).unwrap_or(0),
             active_until,
@@ -145,6 +130,7 @@ impl MasterService {
     fn assignment_messages(
         &self,
         connection_id: ConnectionId,
+        session: &Session,
         item: &PersistedSubscription,
         request_id: Option<&str>,
     ) -> Vec<(ConnectionId, Message)> {
@@ -158,17 +144,13 @@ impl MasterService {
             ),
             (
                 connection_id,
-                Message::Snapshot(self.snapshot_for(item, connection_id, request_id)),
+                Message::Snapshot(self.snapshot_for(item, session.epoch, request_id)),
             ),
         ];
-        if self
-            .sessions
-            .get(&connection_id)
-            .is_some_and(|session| session.lease_ready)
-        {
+        if session.lease_ready {
             out.push((
                 connection_id,
-                Message::Lease(self.lease_for(item, connection_id)),
+                Message::Lease(self.lease_for(item, session.node_id)),
             ));
         }
         out
@@ -471,7 +453,12 @@ impl MasterService {
                     self.last_now,
                 )
                 .await;
-                out.extend(self.assignment_messages(connection_id, &item, request_id.as_deref()));
+                out.extend(self.assignment_messages(
+                    connection_id,
+                    &session,
+                    &item,
+                    request_id.as_deref(),
+                ));
             }
         }
         for subscription_id in removed {
@@ -560,7 +547,12 @@ impl MasterService {
         .await;
         let mut out = Vec::new();
         for item in subscriptions {
-            out.extend(self.assignment_messages(connection_id, &item, request_id.as_deref()));
+            out.extend(self.assignment_messages(
+                connection_id,
+                &session,
+                &item,
+                request_id.as_deref(),
+            ));
         }
         for subscription_id in session.assignments.difference(&latest).copied() {
             self.acks.remove(&(connection_id, subscription_id));
