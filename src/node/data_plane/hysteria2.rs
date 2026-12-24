@@ -194,8 +194,11 @@ impl Projection {
                 }
                 let key = group_key(&group);
                 let config_path = if group.outbound_id.is_empty() {
-                    self.hysteria2_config_path
-                        .with_file_name(format!("hysteria2-{}-{}.yaml", inbound.id, group.port))
+                    self.hysteria2_config_path.with_file_name(format!(
+                        "hysteria2-{}-{}.yaml",
+                        safe_state_stem(&inbound.id),
+                        group.port
+                    ))
                 } else {
                     self.hysteria2_config_path
                         .with_file_name(format!("hysteria2-{}.yaml", group.port))

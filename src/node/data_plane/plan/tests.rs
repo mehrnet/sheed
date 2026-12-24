@@ -267,3 +267,14 @@ fn route_lookup_prefers_inbound_override_and_reports_changed_users() {
     ]);
     assert_eq!(changed_users(&previous, &current), vec!["a".to_owned()]);
 }
+
+#[test]
+fn unsafe_inbound_ids_never_become_path_components() {
+    let safe = crate::node::data_plane::safe_state_stem("inbound-1");
+    assert_eq!(safe, "inbound-1");
+    for hostile in ["../escape", "a/b", "a\\b", "a b", "a?b", ""] {
+        let stem = crate::node::data_plane::safe_state_stem(hostile);
+        assert!(stem.starts_with("legacy-"), "{hostile}: {stem}");
+        assert!(!stem.contains(['/', '\\', ' ']));
+    }
+}

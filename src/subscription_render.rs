@@ -8,6 +8,9 @@ use serde_json::{Value, json};
 
 pub const MAX_TEMPLATE_BYTES: usize = 512 * 1024;
 pub const MAX_RENDERED_BYTES: usize = 2 * 1024 * 1024;
+pub const PAGE_CSP: &str = "sandbox allow-scripts allow-forms allow-popups allow-modals; \
+                            default-src * data: blob: 'unsafe-inline' 'unsafe-eval'; \
+                            base-uri 'none'";
 
 fn environment() -> Environment<'static> {
     let mut environment = Environment::new();

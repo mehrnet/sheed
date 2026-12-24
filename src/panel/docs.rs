@@ -237,6 +237,7 @@ th {{ color:var(--muted); font-weight:650; font-size:.72rem; text-transform:uppe
 <li>Panel-rendered pages set <code>live_data: true</code> with live amount/usage data, <code>quotas</code>, and <code>profiles</code>. Replica-node pages set <code>replica: true</code> and <code>live_data: false</code>; usage totals are <code>null</code> and <code>quotas</code>/<code>profiles</code> are empty arrays, so templates should guard those fields with <code>{{% if live_data %}}</code>.</li>
 <li>Precompiled JSX output can be stored as HTML. Template scripts run sandboxed with an opaque origin and cannot read panel storage.</li>
 <li>Common settings: <code>title</code>, <code>subtitle</code>, <code>brand_name</code>, <code>eyebrow</code>, <code>support_url</code>, and <code>custom_css</code>.</li>
+<li><code>enforce_device_limit</code> is best-effort abuse telemetry based on the client-supplied <code>x-hwid</code> header and a serialized per-subscription count. It is not an authentication boundary because a client can rotate or omit its self-reported hardware ID.</li>
 </ul>
 <pre>&lt;h1&gt;&#123;&#123; settings.title &#125;&#125;&lt;/h1&gt;
 &lt;p&gt;&#123;&#123; name &#125;&#125;&lt;/p&gt;</pre>

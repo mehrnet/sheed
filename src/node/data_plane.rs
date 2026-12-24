@@ -468,6 +468,16 @@ fn normalize_kinds(kinds: Vec<DataPlaneKind>) -> Result<Option<Vec<DataPlaneKind
     Ok(Some(kinds))
 }
 
+/// Stable filesystem stem for an inbound ID, hashing legacy unsafe IDs.
+pub(super) fn safe_state_stem(id: &str) -> String {
+    if crate::id::validate_storage_ident(id).is_ok() {
+        id.to_owned()
+    } else {
+        let digest = Sha256::digest(id.as_bytes());
+        format!("legacy-{}", hex::encode(&digest[..8]))
+    }
+}
+
 fn load_last_good_state(node_id: crate::id::Id, desired_state_path: &Path) -> Option<DesiredState> {
     match read_last_good(desired_state_path) {
         Ok(Some(state)) if state.node_id == node_id.to_string() => Some(state),

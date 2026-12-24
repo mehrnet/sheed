@@ -373,7 +373,7 @@ pub(super) async fn enroll_node(
     write_private_file(&key_file, certificate.key_pem.as_bytes())?;
     write_private_file(&ca_file, ca.cert_pem.as_bytes())?;
     write_private_file(&token_file, token.as_bytes())?;
-    let control_host = panel_control_host(&state.public_url);
+    let control_host = state.public_url.host_for_control();
     let control = format!("tls://{control_host}:54331");
     let readme = format!(
         "# sheed node enrollment: {name}\n\n\
@@ -428,19 +428,6 @@ Copy this directory to the node, then:\n\n\
 pub(super) fn write_private_file(path: &std::path::Path, bytes: &[u8]) -> Result<(), ActionError> {
     crate::config_fs::write_private(path, bytes)
         .map_err(|error| ActionError::unavailable(format!("writing {}: {error:#}", path.display())))
-}
-pub(super) fn panel_control_host(public_url: &str) -> String {
-    let rest = public_url
-        .split_once("://")
-        .map(|(_, rest)| rest)
-        .unwrap_or(public_url);
-    let authority = rest.split('/').next().unwrap_or(rest);
-    if let Some(host) = authority.strip_prefix('[')
-        && let Some(end) = host.find(']')
-    {
-        return format!("[{}]", &host[..end]);
-    }
-    authority.split(':').next().unwrap_or(authority).to_owned()
 }
 pub(super) async fn set_node_address(
     state: &ApiState,

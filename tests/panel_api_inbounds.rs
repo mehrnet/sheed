@@ -724,13 +724,7 @@ async fn granting_a_template_provisions_inbound_credentials(pool: sqlx::PgPool) 
     .await;
     let inbound_id = inbound["inbound_id"].as_str().unwrap().to_owned();
 
-    let (_, granted) = import_and_apply_template(
-        &app,
-        &token,
-        free_access_template("WG access", &inbound_id),
-        1,
-    )
-    .await;
+    let granted = import_and_apply_free_access(&app, &token, "WG access", &inbound_id, 1).await;
     let detail = inbound_detail(&app, &token, &inbound_id).await;
     let users = detail["users"].as_array().unwrap();
     assert_eq!(users.len(), 1, "{detail}");

@@ -91,6 +91,14 @@ pub struct ReplicaHello {
     pub resume_offset: u64,
 }
 
+/// Result of applying one replica snapshot chunk to the local store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplicaChunkOutcome {
+    Partial,
+    Complete,
+    Rejected,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReplicaDelta {
     pub from_generation: u64,

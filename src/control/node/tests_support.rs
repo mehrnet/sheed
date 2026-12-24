@@ -39,6 +39,7 @@ pub(super) struct FakeSink {
     pub(super) replica_generation: u64,
     pub(super) replica_manifest: Option<ReplicaManifest>,
     pub(super) replica_chunks: usize,
+    pub(super) replica_chunk_outcome: Option<ReplicaChunkOutcome>,
     pub(super) replica_delta_generation: Option<u64>,
     pub(super) replica_lease_generation: Option<u64>,
     pub(super) batches_begun: u32,
@@ -104,17 +105,21 @@ impl ThrottleSink for FakeSink {
         true
     }
 
-    fn replica_chunk(&mut self, _chunk: &ReplicaChunk) -> bool {
+    fn replica_chunk(&mut self, _chunk: &ReplicaChunk) -> ReplicaChunkOutcome {
         self.replica_chunks += 1;
-        false
+        self.replica_chunk_outcome
+            .unwrap_or(ReplicaChunkOutcome::Complete)
     }
 
-    fn replica_delta(&mut self, delta: &ReplicaDelta) {
+    fn replica_delta(&mut self, delta: &ReplicaDelta) -> bool {
         self.replica_delta_generation = Some(delta.generation);
+        self.replica_generation = delta.generation;
+        true
     }
 
-    fn replica_lease(&mut self, lease: &ReplicaLease) {
+    fn replica_lease(&mut self, lease: &ReplicaLease) -> bool {
         self.replica_lease_generation = Some(lease.generation);
+        true
     }
 }
 
