@@ -68,7 +68,7 @@ impl PgStore {
         let now_i = now_i64(now)?;
         let window_i = i64::try_from(window_secs.max(1)).unwrap_or(i64::MAX);
         let block_i = i64::try_from(block_secs.max(1)).unwrap_or(i64::MAX);
-        let max_attempts = i64::from(max_attempts.max(1));
+        let max_attempts = i32::try_from(max_attempts.max(1)).unwrap_or(i32::MAX);
         let mut tx = self.pool.begin().await?;
         // Serialize admission per key even before the first row exists:
         // row-level SELECT FOR UPDATE cannot lock an absent row.
@@ -105,7 +105,7 @@ impl PgStore {
         for row in rows {
             let key_hash: Vec<u8> = row.try_get("key_hash")?;
             let mut window_started_at: i64 = row.try_get("window_started_at")?;
-            let mut failures: i64 = row.try_get("failures")?;
+            let mut failures: i32 = row.try_get("failures")?;
             let mut blocked_until: i64 = row.try_get("blocked_until")?;
             if blocked_until > now_i {
                 if let Ok(seconds) = u64::try_from(blocked_until.saturating_sub(now_i)) {
