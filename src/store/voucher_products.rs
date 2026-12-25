@@ -35,7 +35,8 @@ impl PgStore {
     ) -> Result<VoucherProductRecord, StoreError> {
         crate::id::validate_storage_ident(access_group_id)
             .map_err(|_| StoreError::Conflict("invalid access group id"))?;
-        match self.access_group_enabled(access_group_id).await? {
+        let mut tx = self.pool.begin().await?;
+        match access_groups::lock_access_group_tx(&mut tx, access_group_id).await? {
             None => return Err(StoreError::Conflict("access group not found")),
             Some(false) => return Err(StoreError::Conflict("access group is disabled")),
             Some(true) => {}
@@ -54,8 +55,9 @@ impl PgStore {
         .bind(i32::from(product_id))
         .bind(access_group_id)
         .bind(now_i)
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(VoucherProductRecord {
             provider_id,
             product_id,
@@ -70,12 +72,14 @@ impl PgStore {
         provider_id: u16,
         product_id: u16,
     ) -> Result<bool, StoreError> {
+        let mut tx = self.pool.begin().await?;
         let result =
             sqlx::query("DELETE FROM voucher_products WHERE provider_id = $1 AND product_id = $2")
                 .bind(i32::from(provider_id))
                 .bind(i32::from(product_id))
-                .execute(&self.pool)
+                .execute(&mut *tx)
                 .await?;
+        tx.commit().await?;
         Ok(result.rows_affected() > 0)
     }
 

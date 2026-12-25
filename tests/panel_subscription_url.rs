@@ -505,3 +505,42 @@ async fn opaque_subscription_tokens_allow_url_safe_aliases(pool: sqlx::PgPool) {
         .unwrap();
     assert_eq!(raw.status(), StatusCode::NOT_FOUND);
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn subscription_query_params_and_backslash_tokens_fail_cleanly(pool: sqlx::PgPool) {
+    let (app, token) = owner_app(&pool).await;
+    let _ = create_empty_subscription(&app, &token, 1).await;
+    sqlx::query("UPDATE subscriptions SET subscription_token = 'a\\b' WHERE id = 1")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // A backslash token is rejected even when percent-decoded by the path route.
+    let response = app
+        .clone()
+        .oneshot(
+            request("GET", "/sub/a%5Cb?format=json")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    sqlx::query("UPDATE subscriptions SET subscription_token = 'valid-token' WHERE id = 1")
+        .execute(&pool)
+        .await
+        .unwrap();
+    for query in ["format=", "inbound=&format=json", "node=%20&format=json"] {
+        let response = app
+            .clone()
+            .oneshot(
+                request("GET", &format!("/sub/valid-token?{query}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{query}");
+    }
+}

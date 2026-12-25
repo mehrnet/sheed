@@ -18,7 +18,9 @@ repeatable-read snapshot, the handshake rechecks node credentials after
 registration, and report/heartbeat handlers revalidate durable credentials and
 revocation. Replica snapshot decoding enforces decoded-byte and record-count
 budgets; redemption history stores only SHA-256 voucher token digests and
-shared voucher attempt counters live in `voucher_rate_limits`.
+shared voucher attempt counters live in `voucher_rate_limits`; every tick
+reconciles connected sessions against durable assignments, subscription
+versions, policy checksums, and node credentials.
 
 ---
 
@@ -520,11 +522,16 @@ settings or exhausted pools are `Failed` and abort the transaction.
 
 `RedeemResult` returns the committed access group and stored subscription token
 from the same transaction, so the action response cannot mix revisions. Voucher
-previews run inside one repeatable-read `ReadSnapshot`. Redemptions are
-admin-only (`vouchers.write`), rate-limited per admin/IP through shared hashed
-`voucher_rate_limits` counters, store only a SHA-256 voucher-token digest for
-new claims (legacy raw rows are hashed and cleared at startup), and are listed
-without tokens via `vouchers.redemptions.list`.
+previews run inside one repeatable-read `ReadSnapshot`. Voucher redemption is
+available to `vouchers.write` admins and to subscription users through the
+public uniform-failure endpoint. Attempts reserve slots atomically in shared
+`voucher_rate_limits` rows locked in hashed-key order before execution (plus
+the local limiter), and successful attempts clear the counters. `redemptions`
+stores only a SHA-256 voucher-token digest for new claims; legacy raw rows are
+hashed and cleared at startup, can be migrated explicitly with
+`sheed-panel backfill-redemptions`, and are listed without tokens via
+`vouchers.redemptions.list`. Public redemptions audit with the dedicated
+token-free `voucher` journal source and use scoped, hashed idempotency keys.
 
 ---
 
@@ -532,7 +539,7 @@ without tokens via `vouchers.redemptions.list`.
 
 `MasterService` holds only:
 
-* `sessions: ConnectionId → { node_id, epoch, assignments }`;
+* `sessions: ConnectionId → { node_id, epoch, assignments, sent_versions }`;
 * `acks: (ConnectionId, subscription_id) → sequence`;
 * node→connection routing and the connection-id allocator.
 
@@ -541,7 +548,7 @@ Every ledger operation reads/writes Postgres. The service methods:
 | Operation | Durable effect |
 |---|---|
 | `handle` (Hello/report/heartbeat) | Load assignments/snapshots or apply a report transaction. |
-| `tick` | `tick_due` with `SKIP LOCKED`; local snapshot fan-out. |
+| `tick` | `tick_due` with `SKIP LOCKED`; local snapshot fan-out; durable reconciliation of connected sessions against assignment versions, policy checksums, and node credentials/revocation so missed notifications self-heal. |
 | `handle_event` | React to another process's `NOTIFY`. |
 | `activate` / `burn` / `set_active_devices` | Row-locked read-modify-write in the store. |
 | `assign` / `unassign` | Assignment row + notification + local replay/diff. |

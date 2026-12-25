@@ -649,6 +649,11 @@ async fn a_window_tick_is_durable(pool: sqlx::PgPool) {
     let open = T0 + 14 * 3600 + 1800;
     {
         let mut service = make_service(pool.clone(), key.clone());
+        service
+            .store()
+            .upsert_node(node_a(), "token", [5u8; 32], T0)
+            .await
+            .unwrap();
         service.insert_empty_subscription(SUB, T0).await.unwrap();
         service.activate(SUB, nightly(10, 720), T0).await.unwrap();
         service.assign(node_a(), SUB, T0).await.unwrap();
@@ -689,6 +694,11 @@ async fn a_window_tick_is_durable(pool: sqlx::PgPool) {
 async fn redemption_updates_store_and_broadcasts(pool: sqlx::PgPool) {
     let key = key();
     let mut service = make_service(pool, key.clone());
+    service
+        .store()
+        .upsert_node(node_a(), "token", [5u8; 32], T0)
+        .await
+        .unwrap();
     let group = service
         .store()
         .upsert_access_group(

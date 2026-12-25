@@ -46,6 +46,8 @@ impl PgStore {
         subscription_id: u64,
     ) -> Result<(), StoreError> {
         let mut tx = self.pool.begin().await?;
+        guards::lock_subscriptions_tx(&mut tx, &[subscription_id]).await?;
+        guards::lock_nodes_tx(&mut tx, &[node_id.to_string()], true).await?;
         let inserted = sqlx::query(
             "INSERT INTO assignments (node_id, subscription_id) VALUES ($1, $2)
              ON CONFLICT (node_id, subscription_id) DO NOTHING",
@@ -81,7 +83,8 @@ impl PgStore {
             return Ok(0);
         }
         let mut tx = self.pool.begin().await?;
-        ensure_subscriptions_exist(&mut tx, &ids).await?;
+        guards::lock_subscriptions_tx(&mut tx, &ids).await?;
+        guards::lock_nodes_tx(&mut tx, &[node_id.to_string()], true).await?;
         let mut applied = 0usize;
         for subscription_id in ids {
             let result = sqlx::query(

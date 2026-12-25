@@ -6,6 +6,12 @@ async fn two_blue_green_services_converge_via_notifications(pool: sqlx::PgPool) 
     let mut blue = make_service(pool.clone(), key.clone());
     let mut green = make_service(pool.clone(), key.clone());
 
+    for node in [node_a(), node_b()] {
+        blue.store()
+            .upsert_node(node, "token", [5u8; 32], T0)
+            .await
+            .unwrap();
+    }
     blue.insert_empty_subscription(SUB, T0).await.unwrap();
     blue.activate(SUB, quota(10, 720, 0), T0).await.unwrap();
     blue.assign(node_a(), SUB, T0).await.unwrap();
@@ -371,6 +377,11 @@ fn subscription_notification_carries_request_id() {
 async fn subscription_change_carries_request_id_to_snapshot_and_journal(pool: sqlx::PgPool) {
     let mut service = make_service(pool, key());
     service.insert_empty_subscription(SUB, T0).await.unwrap();
+    service
+        .store()
+        .upsert_node(node_a(), "token", [5u8; 32], T0)
+        .await
+        .unwrap();
     let conn = service.connect();
     service
         .handle(conn, hello(node_a(), EPOCH_A), T0)
@@ -445,4 +456,101 @@ async fn subscription_change_carries_request_id_to_snapshot_and_journal(pool: sq
                 .and_then(|value| value.get("subscription_id"))
                 == Some(&serde_json::json!(SUB))
     }));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn missed_notifications_are_reconciled_from_durable_state(pool: sqlx::PgPool) {
+    let mut service = make_service(pool.clone(), key());
+    service.insert_empty_subscription(SUB, T0).await.unwrap();
+    service.activate(SUB, quota(10, 720, 0), T0).await.unwrap();
+    service.insert_empty_subscription(43, T0).await.unwrap();
+    service
+        .store()
+        .upsert_node(node_a(), "token", [5u8; 32], T0)
+        .await
+        .unwrap();
+    service.assign(node_a(), SUB, T0).await.unwrap();
+
+    let conn = service.connect();
+    let initial = service
+        .handle(conn, hello(node_a(), EPOCH_A), T0)
+        .await
+        .unwrap();
+    let initial_version = snapshot_for(&initial, conn).unwrap().version;
+
+    // Missed subscription change: activate directly through the store without
+    // delivering ServiceEvent::SubscriptionChanged.
+    service
+        .store()
+        .activate(SUB, quota(5, 720, 10), T0 + 1)
+        .await
+        .unwrap();
+    let out = service.tick(T0 + 2).await.unwrap();
+    let snapshot = snapshot_for(&out, conn).expect("reconciled snapshot");
+    assert!(snapshot.version > initial_version, "{snapshot:?}");
+
+    // Missed assignment notification: persist the row and rely on tick.
+    service.store().save_assignment(node_a(), 43).await.unwrap();
+    let out = service.tick(T0 + 3).await.unwrap();
+    assert!(out.iter().any(|(target, message)| {
+        *target == conn
+            && matches!(message, Message::Assign(assign) if assign.subscription_id == 43)
+    }));
+    assert!(out.iter().any(|(target, message)| {
+        *target == conn
+            && matches!(
+                message,
+                Message::Snapshot(snapshot) if snapshot.subscription_id == 43
+            )
+    }));
+
+    // Missed node sync after an inbound change is caught by policy checksum
+    // reconciliation.
+    let inbound = service
+        .store()
+        .upsert_inbound(
+            InboundInput {
+                id: Some("reconcile-inbound".into()),
+                name: "reconcile".into(),
+                protocol: "wireguard".into(),
+                settings: serde_json::json!({
+                    "interface": {
+                        "private_key": "key",
+                        "address": "10.66.0.1/24",
+                        "listen_port": 51820
+                    }
+                }),
+                enabled: true,
+                nodes: vec![node_a().to_string()],
+                users: vec![],
+            },
+            T0 + 4,
+        )
+        .await
+        .unwrap();
+    let out = service.tick(T0 + 5).await.unwrap();
+    let policy = out
+        .iter()
+        .find_map(|(target, message)| match message {
+            Message::Policy(policy) if *target == conn => Some(policy.as_ref()),
+            _ => None,
+        })
+        .expect("reconciled policy");
+    assert!(policy.inbounds.iter().any(|item| item.id == inbound.id));
+
+    // Missed session invalidation is rechecked against durable credentials.
+    service
+        .store()
+        .set_node_revoked(node_a(), true)
+        .await
+        .unwrap();
+    let out = service.tick(T0 + 6).await.unwrap();
+    assert!(out.iter().any(|(target, message)| {
+        *target == conn
+            && matches!(
+                message,
+                Message::Error(error) if error.code == ErrorCode::Unauthorized
+            )
+    }));
+    assert_eq!(service.connection_for(node_a()), None);
 }

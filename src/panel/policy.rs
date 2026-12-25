@@ -170,6 +170,8 @@ pub fn classify_action(action_id: &str) -> Option<ActionClass> {
 pub enum RouteAuth {
     Public,
     PublicToken,
+    /// Public voucher redemption with an optional subscription bearer token.
+    PublicVoucher,
     Bearer,
     /// Any authenticated bearer principal may call the route; capability checks
     /// apply to the issued artifact (for example a live-metrics ticket).
@@ -278,6 +280,11 @@ pub const HTTP_ROUTES: &[HttpRoutePolicy] = &[
         method: "GET",
         path: "/sub/{token}",
         auth: RouteAuth::PublicToken,
+    },
+    HttpRoutePolicy {
+        method: "POST",
+        path: "/api/v1/vouchers/redeem",
+        auth: RouteAuth::PublicVoucher,
     },
 ];
 

@@ -16,6 +16,7 @@ mod state;
 mod strongswan_config;
 mod trojan;
 mod usage;
+mod validate;
 mod wireguard;
 
 use self::openvpn::*;

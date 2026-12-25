@@ -22,6 +22,9 @@ pub fn validate(token: &str) -> Result<(), &'static str> {
     {
         return Err("subscription token must not contain whitespace or control characters");
     }
+    if token.contains('\\') {
+        return Err("subscription token must not contain backslashes");
+    }
     if token
         .split('/')
         .any(|segment| segment.is_empty() || segment == "." || segment == "..")
@@ -180,6 +183,8 @@ mod tests {
             "",
             "a b",
             "a\nb",
+            "a\\b",
+            "a/b\\c",
             ".",
             "..",
             "/",

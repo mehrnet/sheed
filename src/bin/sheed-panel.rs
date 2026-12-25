@@ -145,6 +145,13 @@ enum Command {
         dns_names: Vec<String>,
     },
 
+    /// Hash and clear legacy raw voucher tokens in redemption history.
+    BackfillRedemptions {
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+
     /// Create a database backup outside the panel process.
     Backup {
         #[arg(long)]
@@ -306,6 +313,22 @@ async fn run() -> Result<()> {
                 },
             )
             .await?;
+        }
+        Command::BackfillRedemptions { json } => {
+            let instance = instance.require_config()?;
+            let database_url = instance.database_url()?;
+            let store = PgStore::connect_without_backfill(&database_url)
+                .await
+                .context("connecting to the instance database")?;
+            let updated = store
+                .backfill_redemption_tokens()
+                .await
+                .context("backfilling legacy redemption tokens")?;
+            if json {
+                println!("{}", serde_json::json!({ "updated": updated }));
+            } else {
+                println!("hashed and cleared {updated} legacy voucher token row(s)");
+            }
         }
         Command::Backup { label, json } => {
             let instance = instance.require_config()?;

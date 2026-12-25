@@ -22,6 +22,12 @@ async fn save_and_load_preserves_exact_state(pool: sqlx::PgPool) {
 #[sqlx::test]
 async fn assignments_roundtrip_and_remove(pool: sqlx::PgPool) {
     let store = PgStore::from_pool(pool);
+    for id in [5u128, 6] {
+        store
+            .upsert_node(nid(id), "token", [5u8; 32], NOW)
+            .await
+            .unwrap();
+    }
     store
         .save_subscription(&Subscription::new(1), 1, NOW)
         .await
@@ -224,6 +230,10 @@ async fn top_up_requires_an_existing_account(pool: sqlx::PgPool) {
 #[sqlx::test]
 async fn apply_reports_conserves_and_overdraws_exactly(pool: sqlx::PgPool) {
     let store = PgStore::from_pool(pool);
+    store
+        .upsert_node(nid(1), "token", [5u8; 32], NOW)
+        .await
+        .unwrap();
     let mut subscription = Subscription::new(1);
     subscription.activate(quota(1, 720, 0), NOW).unwrap();
     store

@@ -122,6 +122,12 @@ const ENDPOINTS: &[(&str, &str, &str, &str)] = &[
         "public token",
         "Public subscription payload and client links.",
     ),
+    (
+        "POST",
+        "/api/v1/vouchers/redeem",
+        "public voucher / optional subscription bearer",
+        "Redeem a voucher to bootstrap a subscription or top up an authenticated subscription.",
+    ),
 ];
 
 pub fn documented_endpoints() -> &'static [(&'static str, &'static str, &'static str, &'static str)]

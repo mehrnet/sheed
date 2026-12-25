@@ -53,6 +53,7 @@ export function Logs(props: { manifest: Manifest; refresh: number; active: boole
     backup: 0,
     system: 0,
     security: 0,
+    voucher: 0,
     node: 0,
     alert: 0,
     errors: 0,
@@ -518,6 +519,7 @@ export function Logs(props: { manifest: Manifest; refresh: number; active: boole
             <option value="backup">{t("logs.source.backup")}</option>
             <option value="system">{t("logs.source.system")}</option>
             <option value="security">{t("logs.source.security")}</option>
+            <option value="voucher">{t("logs.source.voucher")}</option>
             <option value="node">{t("logs.source.node")}</option>
             <option value="alert">{t("logs.source.alert")}</option>
           </select>

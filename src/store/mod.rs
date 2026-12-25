@@ -31,6 +31,7 @@ mod assignments;
 mod auth;
 mod batch;
 mod control;
+mod guards;
 mod inbounds;
 mod ingest;
 mod jobs;
@@ -85,14 +86,19 @@ pub struct PgStore {
 
 impl PgStore {
     pub async fn connect(url: &str) -> Result<Self, StoreError> {
+        let store = Self::connect_without_backfill(url).await?;
+        store.backfill_redemption_tokens().await?;
+        Ok(store)
+    }
+
+    /// Connect and apply migrations without touching legacy redemption rows.
+    /// Used by the explicit backfill tooling so it can report the exact count.
+    pub async fn connect_without_backfill(url: &str) -> Result<Self, StoreError> {
         let pool = PgPoolOptions::new()
             .max_connections(16)
             .connect(url)
             .await?;
         sqlx::migrate!("./migrations").run(&pool).await?;
-        let mut tx = pool.begin().await?;
-        backfill_redemption_tokens_tx(&mut tx).await?;
-        tx.commit().await?;
         Ok(Self {
             pool,
             database_url: Some(url.to_owned()),
@@ -1128,28 +1134,6 @@ fn sorted_ids(values: &[u64]) -> Result<Vec<u64>, StoreError> {
         id_i64(*id)?;
     }
     Ok(ids)
-}
-
-async fn ensure_subscriptions_exist(
-    tx: &mut Transaction<'_, sqlx::Postgres>,
-    ids: &[u64],
-) -> Result<(), StoreError> {
-    let sql_ids = ids
-        .iter()
-        .map(|id| id_i64(*id))
-        .collect::<Result<Vec<_>, _>>()?;
-    let rows = sqlx::query("SELECT id FROM subscriptions WHERE id = ANY($1)")
-        .bind(&sql_ids)
-        .fetch_all(&mut **tx)
-        .await?;
-    let existing: std::collections::BTreeSet<u64> = rows
-        .iter()
-        .map(|row| u64_from_i64(row.get::<i64, _>("id")))
-        .collect::<Result<_, _>>()?;
-    if let Some(missing) = ids.iter().find(|id| !existing.contains(id)) {
-        return Err(StoreError::UnknownSubscription(*missing));
-    }
-    Ok(())
 }
 
 fn parse_id(value: &str) -> Result<Id, StoreError> {

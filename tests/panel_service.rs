@@ -136,6 +136,11 @@ fn snapshot_for(out: &[(ConnectionId, Message)], conn: ConnectionId) -> Option<S
 }
 
 async fn bootstrap(service: &mut MasterService, quota: Quota) {
+    service
+        .store()
+        .upsert_node(node_a(), "test-token", [5u8; 32], T0)
+        .await
+        .unwrap();
     service.insert_empty_subscription(SUB, T0).await.unwrap();
     service.activate(SUB, quota, T0).await.unwrap();
     service.assign(node_a(), SUB, T0).await.unwrap();

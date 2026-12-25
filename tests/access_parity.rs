@@ -191,10 +191,10 @@ impl Fixture {
             "proto": "udp",
             "dev": "tun0",
             "server": "10.8.0.0 255.255.255.0",
-            "ca_pem": "CA",
-            "cert_pem": "CERT",
-            "key_pem": "KEY",
-            "tls_crypt_key": "TLS",
+            "ca_pem": "-----BEGIN CERTIFICATE-----\nQ0E=\n-----END CERTIFICATE-----",
+            "cert_pem": "-----BEGIN CERTIFICATE-----\nQ0VSVA==\n-----END CERTIFICATE-----",
+            "key_pem": "-----BEGIN PRIVATE KEY-----\nS0VZ\n-----END PRIVATE KEY-----",
+            "tls_crypt_key": "-----BEGIN OpenVPN Static key V1-----\n00112233445566778899aabbccddeeff\n-----END OpenVPN Static key V1-----",
             "cipher": "AES-256-GCM",
             "auth": "SHA256"
         });

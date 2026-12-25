@@ -238,7 +238,8 @@ pub(super) async fn subscription_token(
     .into_iter()
     .flatten()
     .any(|value| {
-        value.len() > 256
+        value.is_empty()
+            || value.len() > 256
             || value
                 .chars()
                 .any(|ch| ch.is_control() || ch.is_whitespace())

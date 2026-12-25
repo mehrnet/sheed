@@ -79,6 +79,8 @@ impl PgStore {
         now: u64,
     ) -> Result<bool, StoreError> {
         let mut tx = self.pool.begin().await?;
+        lock_inbound_row_tx(&mut tx, inbound_id).await?;
+        guards::lock_subscriptions_tx(&mut tx, &[subscription_id]).await?;
         let inserted = sqlx::query(
             "INSERT INTO inbound_users
                 (inbound_id, subscription_id, credentials, enabled, provisioned_by)
@@ -111,6 +113,7 @@ impl PgStore {
         now: u64,
     ) -> Result<bool, StoreError> {
         let mut tx = self.pool.begin().await?;
+        lock_inbound_row_tx(&mut tx, inbound_id).await?;
         let removed = sqlx::query(
             "DELETE FROM inbound_users
              WHERE inbound_id = $1 AND subscription_id = $2 AND provisioned_by IS NOT NULL",
@@ -132,14 +135,41 @@ impl PgStore {
         input: InboundInput,
         now: u64,
     ) -> Result<InboundRecord, StoreError> {
+        use crate::control::{MAX_INBOUNDS_PER_SET, MAX_USERS_PER_INBOUND};
         let id = input
             .id
             .clone()
             .unwrap_or_else(|| crate::id::new().to_string());
         crate::id::validate_storage_ident(&id)
             .map_err(|_| StoreError::Conflict("invalid inbound id"))?;
+        guards::validate_inbound_input(&input)?;
         let mut tx = self.pool.begin().await?;
-        let old_nodes: Vec<String> = if input.id.is_some() {
+        // Serialize with Access Group credential provisioning, which locks the
+        // Access Group before the inbound row.
+        let group_ids: Vec<String> = sqlx::query_scalar(
+            "SELECT access_group_id FROM access_group_inbounds
+             WHERE inbound_id = $1 ORDER BY access_group_id",
+        )
+        .bind(&id)
+        .fetch_all(&mut *tx)
+        .await?;
+        if !group_ids.is_empty() {
+            sqlx::query(
+                "SELECT access_group_id FROM access_groups
+                 WHERE access_group_id = ANY($1)
+                 ORDER BY access_group_id
+                 FOR UPDATE",
+            )
+            .bind(&group_ids)
+            .execute(&mut *tx)
+            .await?;
+        }
+        let existing: Option<i32> =
+            sqlx::query_scalar("SELECT 1 FROM inbounds WHERE id = $1 FOR UPDATE")
+                .bind(&id)
+                .fetch_optional(&mut *tx)
+                .await?;
+        let old_nodes: Vec<String> = if existing.is_some() {
             sqlx::query_scalar("SELECT node_id FROM inbound_nodes WHERE inbound_id = $1")
                 .bind(&id)
                 .fetch_all(&mut *tx)
@@ -147,6 +177,20 @@ impl PgStore {
         } else {
             Vec::new()
         };
+        let mut all_nodes: Vec<String> = old_nodes.clone();
+        all_nodes.extend(input.nodes.iter().cloned());
+        guards::lock_nodes_tx(&mut tx, &all_nodes, false).await?;
+        guards::ensure_inbound_capacity_tx(&mut tx, &input.nodes, &id, MAX_INBOUNDS_PER_SET)
+            .await?;
+        let user_ids: Vec<u64> = input
+            .users
+            .iter()
+            .map(|user| user.subscription_id)
+            .collect();
+        if input.users.len() > MAX_USERS_PER_INBOUND {
+            return Err(StoreError::Conflict("inbound has too many users"));
+        }
+        guards::lock_subscriptions_tx(&mut tx, &user_ids).await?;
         let row = sqlx::query(
             "INSERT INTO inbounds
                 (id, name, protocol, settings, enabled, generation, created_at, updated_at)
@@ -228,6 +272,7 @@ impl PgStore {
         now: u64,
     ) -> Result<InboundRecord, StoreError> {
         let mut tx = self.pool.begin().await?;
+        lock_inbound_row_tx(&mut tx, id).await?;
         sqlx::query(
             "UPDATE inbounds SET enabled = $2, generation = generation + 1, updated_at = $3
              WHERE id = $1",
@@ -256,12 +301,18 @@ impl PgStore {
         nodes: &[String],
         now: u64,
     ) -> Result<InboundRecord, StoreError> {
+        use crate::control::MAX_INBOUNDS_PER_SET;
         let mut tx = self.pool.begin().await?;
+        lock_inbound_row_tx(&mut tx, id).await?;
         let old_nodes: Vec<String> =
             sqlx::query_scalar("SELECT node_id FROM inbound_nodes WHERE inbound_id = $1")
                 .bind(id)
                 .fetch_all(&mut *tx)
                 .await?;
+        let mut all_nodes = old_nodes.clone();
+        all_nodes.extend(nodes.iter().cloned());
+        guards::lock_nodes_tx(&mut tx, &all_nodes, false).await?;
+        guards::ensure_inbound_capacity_tx(&mut tx, nodes, id, MAX_INBOUNDS_PER_SET).await?;
         replace_link_rows_tx(
             &mut tx,
             "DELETE FROM inbound_nodes WHERE inbound_id = $1",
@@ -289,16 +340,34 @@ impl PgStore {
     }
     pub async fn delete_inbound(&self, id: &str) -> Result<(), StoreError> {
         let mut tx = self.pool.begin().await?;
+        lock_inbound_row_tx(&mut tx, id).await?;
         let nodes: Vec<String> =
             sqlx::query_scalar("SELECT node_id FROM inbound_nodes WHERE inbound_id = $1")
                 .bind(id)
                 .fetch_all(&mut *tx)
                 .await?;
+        let affected_subscriptions: Vec<i64> = sqlx::query_scalar(
+            "SELECT DISTINCT s.id
+             FROM subscriptions s
+             JOIN access_group_inbounds agi ON agi.access_group_id = s.access_group_id
+             WHERE agi.inbound_id = $1
+             UNION
+             SELECT DISTINCT iu.subscription_id AS id
+             FROM inbound_users iu
+             WHERE iu.inbound_id = $1
+             ORDER BY id",
+        )
+        .bind(id)
+        .fetch_all(&mut *tx)
+        .await?;
         sqlx::query("DELETE FROM inbounds WHERE id = $1")
             .bind(id)
             .execute(&mut *tx)
             .await?;
         notify_nodes_tx(&mut tx, &nodes).await?;
+        for subscription_id in affected_subscriptions {
+            notify_subscription_nodes(&mut tx, u64_from_i64(subscription_id)?).await?;
+        }
         tx.commit().await?;
         Ok(())
     }
@@ -634,4 +703,18 @@ pub(super) async fn list_listener_groups_tx(
             })
         })
         .collect()
+}
+
+async fn lock_inbound_row_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    inbound_id: &str,
+) -> Result<(), StoreError> {
+    let exists: Option<i32> = sqlx::query_scalar("SELECT 1 FROM inbounds WHERE id = $1 FOR UPDATE")
+        .bind(inbound_id)
+        .fetch_optional(&mut **tx)
+        .await?;
+    if exists.is_none() {
+        return Err(StoreError::Conflict("inbound not found"));
+    }
+    Ok(())
 }

@@ -3,7 +3,7 @@ use super::*;
 impl MasterService {
     /// Re-check durable node credentials/revocation without depending on a
     /// best-effort LISTEN/NOTIFY delivery.
-    async fn revalidate_session(
+    pub(super) async fn revalidate_session(
         &mut self,
         connection_id: ConnectionId,
         now: u64,

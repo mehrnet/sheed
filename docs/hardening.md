@@ -99,23 +99,46 @@ rollback copy. The node binary name remains `sheed-node`.
   binary after migration requires restoring the pre-upgrade backup.
 - Voucher redemption requires `(provider_id, product_id)` mappings to Access
   Groups via `vouchers.products.set`; unmapped or mismatched voucher products
-  are rejected.
-- Voucher actions are admin-only (`vouchers.write`) with shared DB-backed
-  failure rate limiting, SHA-256 token digests at rest (legacy raw rows are
-  backfilled and cleared at startup; replays clean them opportunistically),
-  idempotency-key replay, and token-free redemption history via
-  `vouchers.redemptions.list` (scoped to managed subscriptions for own-data
-  admins). Diagnostics remain deliberately distinct for admins; a future
-  end-user endpoint must add a uniform failure envelope and anti-enumeration.
-  Live subscription state and voucher state remain panel-only; replica nodes
-  use the versioned `+replica2` panel-only contract (`live_data`, `profiles`,
-  and `voucher_state` all false).
-- Provisioning locks Access Group/inbound rows before generating credentials;
-  listener-group allocation and node policy generation share one node-locked
-  repeatable-read transaction with a unique per-node non-empty subnet index;
-  node handshake/replay uses one snapshot, rechecks credentials after
-  registration, and revalidates report/heartbeat sessions against durable node
-  credentials or revocation without relying on `LISTEN/NOTIFY`.
+  are rejected. Administrators keep the `vouchers.write` diagnostic action;
+  end users can redeem at `POST /api/v1/vouchers/redeem`, bootstrapping without
+  authentication or topping up with `Authorization: Bearer <subscription
+  token>`. Public voucher failures share one uniform anti-enumeration envelope,
+  successful public audits use the dedicated token-free `voucher` journal
+  source, and public idempotency keys are scoped and hashed separately from
+  admin keys.
+- Shared DB-backed voucher rate limiting reserves attempts atomically before
+  execution (row locks in hashed-key order) both in-process and across panel
+  processes, including concurrent bursts. `redemptions` stores only SHA-256
+  `token_hash` for new claims; legacy raw rows are backfilled and cleared at
+  startup and can be explicitly migrated with
+  `sheed-panel -C <instance> backfill-redemptions [--json]`, which reports the
+  count. Token-free redemption history remains available through
+  `vouchers.redemptions.list` scoped for own-data admins. Live subscription
+  state and voucher state remain panel-only; replica nodes use the versioned
+  `+replica2` panel-only contract (`live_data`, `profiles`, and
+  `voucher_state` all false).
+- Provisioning and inbound import lock Access Group/inbound rows in one order
+  before replacing users or generating credentials; node inbound/outbound
+  capacity is enforced inside store transactions, and direct/batch assignment
+  validates node existence, revocation, and subscription existence under row
+  locks. Destructive store deletes (inbound/outbound/access group/template)
+  run in one row-locked transaction and notify affected subscription nodes.
+- Listener-group allocation and node policy generation share one node-locked
+  repeatable-read transaction with a unique per-node non-empty subnet index.
+  Snapshot and policy dispatch are revision-coupled per node, and every control
+  tick reconciles connected sessions against durable assignment versions,
+  policy checksums, and node credentials/revocation so missed `LISTEN/NOTIFY`
+  events self-heal. Node handshake/replay uses one snapshot, rechecks
+  credentials after registration, and validates report/heartbeat sessions
+  without relying on notifications.
+- Node-side apply validates incoming policy settings and credentials for
+  control characters, type/range constraints, and embedded OpenVPN TLS/PEM
+  material in addition to panel import validation; invalid legacy rows fail
+  closed without rendering unsafe configuration. WireGuard/AmneziaWG/OpenVPN
+  generated-profile fields and response header titles reject control
+  characters and config/PEM injection; public URL paths reject decoded
+  control/query/fragment separators and traversal segments, and subscription
+  tokens reject backslashes.
 - Replica snapshot encoding and decoding enforce compressed, decompressed,
   record-count, and projection-count budgets; clone/direct-send snapshot data
   reads subscription and assignment targets from one repeatable-read snapshot.
@@ -123,14 +146,9 @@ rollback copy. The node binary name remains `sheed-node`.
   `subscriptions.channels`, `subscriptions.list`, `inbounds.list/get`,
   `access_groups.list`, `routing.graph`, and assignment/route validation) use
   repeatable-read snapshots or transactional validation.
-- WireGuard/AmneziaWG/OpenVPN generated-profile fields and response header
-  titles reject control characters and config/PEM injection; public URL paths
-  reject decoded control/query/fragment separators and traversal segments.
 - Device-limit enforcement remains best-effort `x-hwid` telemetry and is
   documented as not an authorization boundary; a server-issued device token is
   required for a hard device limit.
-- Uniform voucher failures are deferred while vouchers stay admin-only; raw
-  diagnostics are intentionally limited to `vouchers.write` holders.
 - Non-empty deployments should verify a preserved legacy subscription URL after
   upgrade. Empty installations still apply the schema changes normally.
 
@@ -147,8 +165,9 @@ rollback copy. The node binary name remains `sheed-node`.
 - The panel manifest contains `access_groups.*`, `provisioning_templates.*`,
   `subscriptions.apply_template`, `subscriptions.rotate_token`,
   `subscriptions.set_access_group`, `vouchers.products.*`,
-  `vouchers.redemptions.list`, and `vouchers.redeem`, and does not contain the
-  removed package actions.
+  `vouchers.redemptions.list`, and `vouchers.redeem`, does not contain the
+  removed package actions, and `/api/v1/docs` advertises
+  `POST /api/v1/vouchers/redeem`.
 - `nodes.list` shows every node online with `policy_matches: true` and no
   `last_error`; `sheed-node -C <config> status` reports `state: running` with no
   executor error.

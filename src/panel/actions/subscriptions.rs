@@ -157,7 +157,7 @@ pub(super) async fn apply_template_for_subscription(
     }))
 }
 
-pub(super) fn generate_group_credentials(
+pub(crate) fn generate_group_credentials(
     state: &ApiState,
     subscription_id: u64,
     protocol: &str,

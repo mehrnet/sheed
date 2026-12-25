@@ -244,6 +244,33 @@ impl<'a> ReadSnapshot<'a> {
     }
 
     /// Assignment target nodes for each subscription at this snapshot revision.
+    /// Durable assignment ids and subscription control versions for one node
+    /// at this snapshot revision, used for missed-notification recovery.
+    pub async fn node_reconcile_state(
+        &mut self,
+        node_id: Id,
+    ) -> Result<(BTreeSet<u64>, BTreeMap<u64, i64>), StoreError> {
+        let rows = sqlx::query(
+            "SELECT a.subscription_id, s.control_version
+             FROM assignments a
+             JOIN subscriptions s ON s.id = a.subscription_id
+             WHERE a.node_id = $1
+             ORDER BY a.subscription_id",
+        )
+        .bind(node_id.to_string())
+        .fetch_all(&mut *self.tx)
+        .await?;
+        let mut assigned = BTreeSet::new();
+        let mut versions = BTreeMap::new();
+        for row in rows {
+            let id = u64_from_i64(row.try_get("subscription_id")?)?;
+            let version: i64 = row.try_get("control_version")?;
+            assigned.insert(id);
+            versions.insert(id, version);
+        }
+        Ok((assigned, versions))
+    }
+
     pub async fn assignment_targets(
         &mut self,
         subscription_ids: &[u64],
