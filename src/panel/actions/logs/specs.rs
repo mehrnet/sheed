@@ -70,6 +70,7 @@ pub(super) fn logs_specs_1() -> Vec<ActionSpec> {
                         ("backup", "Backups"),
                         ("system", "System"),
                         ("security", "Security"),
+                        ("voucher", "Vouchers"),
                         ("node", "Nodes"),
                         ("alert", "Alerts"),
                     ])

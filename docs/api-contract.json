@@ -2085,6 +2085,10 @@
               "value": "security"
             },
             {
+              "label": "Vouchers",
+              "value": "voucher"
+            },
+            {
               "label": "Nodes",
               "value": "node"
             },

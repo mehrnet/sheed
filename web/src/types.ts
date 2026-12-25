@@ -128,6 +128,7 @@ export interface JournalCounts {
   backup: number;
   system: number;
   security: number;
+  voucher: number;
   node: number;
   alert: number;
   errors: number;

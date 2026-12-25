@@ -69,15 +69,15 @@ impl PgStore {
         let window_i = i64::try_from(window_secs.max(1)).unwrap_or(i64::MAX);
         let block_i = i64::try_from(block_secs.max(1)).unwrap_or(i64::MAX);
         let max_attempts = i64::from(max_attempts.max(1));
-        let stale_before = now_i.saturating_sub(window_i.saturating_add(block_i).max(86_400));
         let mut tx = self.pool.begin().await?;
-        sqlx::query(
-            "DELETE FROM voucher_rate_limits
-             WHERE scope = 'voucher' AND updated_at < $1",
-        )
-        .bind(stale_before)
-        .execute(&mut *tx)
-        .await?;
+        // Serialize admission per key even before the first row exists:
+        // row-level SELECT FOR UPDATE cannot lock an absent row.
+        for hash in &hashes {
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+                .bind(format!("sheed_voucher_limit:{}", hex::encode(hash)))
+                .execute(&mut *tx)
+                .await?;
+        }
         for hash in &hashes {
             sqlx::query(
                 "INSERT INTO voucher_rate_limits
