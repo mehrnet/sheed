@@ -305,3 +305,82 @@ mod shadowsocks;
 mod strongswan;
 #[path = "data_plane_tests/wireguard.rs"]
 mod wireguard;
+
+#[test]
+fn node_rejects_unsafe_legacy_settings_and_credentials() {
+    use crate::control::InboundUser;
+    let dir = tempdir().unwrap();
+    let mut projection = projection_with_id(dir.path(), crate::id::Id::from(7u128));
+
+    let mut control = inbound_set(1);
+    control.inbounds[0].settings = json!({
+        "interface": {
+            "private_key": "private-key",
+            "address": "10.66.0.1/24",
+            "post_up": "echo one\necho two"
+        }
+    })
+    .to_string();
+    assert!(projection.apply_inbounds(&control).is_err());
+
+    let mut bad_port = inbound_set(1);
+    bad_port.inbounds[0].settings = json!({
+        "interface": {
+            "private_key": "private-key",
+            "address": "10.66.0.1/24",
+            "listen_port": "51820\n[Peer]"
+        }
+    })
+    .to_string();
+    assert!(projection.apply_inbounds(&bad_port).is_err());
+
+    let mut bad_credentials = inbound_set(1);
+    bad_credentials.inbounds[0].users = vec![InboundUser {
+        subscription_id: 1,
+        enabled: true,
+        credentials: json!({
+            "public_key": "peer\n[Peer]",
+            "allowed_ips": "10.66.0.2/32"
+        })
+        .to_string(),
+    }];
+    assert!(projection.apply_inbounds(&bad_credentials).is_err());
+
+    let pem_dir = tempdir().unwrap();
+    let mut pem_projection = openvpn_projection(pem_dir.path(), crate::id::Id::from(7u128));
+    let mut bad_pem = inbound_set(1);
+    bad_pem.inbounds[0].protocol = "openvpn".into();
+    bad_pem.inbounds[0].settings = json!({
+        "port": 1194,
+        "server": "10.8.0.0 255.255.255.0",
+        "cert": "cert.pem",
+        "key": "key.pem",
+        "ca_pem": "-----BEGIN CERTIFICATE-----\nAAAA\n-----END PRIVATE KEY-----"
+    })
+    .to_string();
+    bad_pem.inbounds[0].users.clear();
+    assert!(pem_projection.apply_inbounds(&bad_pem).is_err());
+
+    let policy = NodePolicy {
+        node_id: crate::id::Id::from(7u128),
+        epoch: 1,
+        generation: 1,
+        inbounds: vec![],
+        outbounds: vec![crate::control::OutboundSpec {
+            id: "out".into(),
+            name: "out".into(),
+            protocol: "wireguard".into(),
+            enabled: true,
+            settings: json!({
+                "device": "wg0 ",
+                "private_key": "private",
+                "address": "10.30.0.2/32",
+                "peers": []
+            })
+            .to_string(),
+        }],
+        routes: vec![],
+        groups: vec![],
+    };
+    assert!(projection.apply_policy(&policy).is_err());
+}

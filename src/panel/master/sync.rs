@@ -15,7 +15,7 @@ struct PolicyDraft {
 
 impl MasterService {
     pub(super) async fn snapshots_for(
-        &self,
+        &mut self,
         subscription_id: SubscriptionId,
         request_id: Option<&str>,
     ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
@@ -23,17 +23,18 @@ impl MasterService {
     }
 
     pub(super) async fn snapshots_for_item(
-        &self,
+        &mut self,
         item: &PersistedSubscription,
         request_id: Option<&str>,
     ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
         self.snapshots_for_ids(&[item.id], request_id).await
     }
 
-    /// Load subscription state and assignment targets from one repeatable-read
-    /// snapshot so dispatch cannot mix revisions.
+    /// Dispatch subscription snapshots and the matching node policy from one
+    /// node-locked repeatable-read transaction per target node, so a node
+    /// cannot observe a snapshot from one revision and a policy from another.
     pub(super) async fn snapshots_for_ids(
-        &self,
+        &mut self,
         subscription_ids: &[SubscriptionId],
         request_id: Option<&str>,
     ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
@@ -41,42 +42,40 @@ impl MasterService {
             return Ok(Vec::new());
         }
         let mut snapshot = self.store.read_snapshot().await?;
-        let items = snapshot.load_subscriptions(subscription_ids).await?;
-        let mut targets = BTreeMap::new();
-        for item in &items {
-            targets.insert(item.id, snapshot.nodes_for(item.id).await?);
-        }
+        let targets = snapshot.assignment_targets(subscription_ids).await?;
         snapshot.finish().await?;
-        self.dispatch_snapshots(&items, &targets, request_id).await
-    }
-
-    /// Dispatch snapshots for several subscriptions, sending one policy per
-    /// affected node instead of repeating the full policy for every item.
-    pub(super) async fn snapshots_for_many(
-        &self,
-        items: &[PersistedSubscription],
-        request_id: Option<&str>,
-    ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
-        let ids: Vec<u64> = items.iter().map(|item| item.id).collect();
-        self.snapshots_for_ids(&ids, request_id).await
-    }
-
-    async fn dispatch_snapshots(
-        &self,
-        items: &[PersistedSubscription],
-        targets: &BTreeMap<u64, Vec<NodeId>>,
-        request_id: Option<&str>,
-    ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
+        let mut nodes = BTreeSet::new();
+        for node_ids in targets.values() {
+            nodes.extend(node_ids.iter().copied());
+        }
         let mut out = Vec::new();
-        let mut policy_nodes: BTreeMap<NodeId, (ConnectionId, SessionEpoch)> = BTreeMap::new();
-        for item in items {
-            for node_id in targets.get(&item.id).into_iter().flatten().copied() {
-                let Some(connection_id) = self.node_connections.get(&node_id).copied() else {
-                    continue;
-                };
-                if !self.sessions.contains_key(&connection_id) {
-                    continue;
-                }
+        for node_id in nodes {
+            let Some(connection_id) = self.node_connections.get(&node_id).copied() else {
+                continue;
+            };
+            let Some(session) = self.sessions.get(&connection_id).cloned() else {
+                continue;
+            };
+            let (policy_message, data) = self.policy_with_data(node_id, session.epoch).await?;
+            let assigned: BTreeSet<SubscriptionId> = data
+                .assigned_marks
+                .iter()
+                .map(|assigned| assigned.subscription_id)
+                .collect();
+            let requested: BTreeSet<SubscriptionId> = subscription_ids
+                .iter()
+                .copied()
+                .filter(|id| assigned.contains(id))
+                .collect();
+            if requested.is_empty() {
+                continue;
+            }
+            let mut sent_versions = Vec::new();
+            for item in data
+                .persisted
+                .iter()
+                .filter(|item| requested.contains(&item.id))
+            {
                 if let Some(request_id) = request_id {
                     let attribution = self
                         .store
@@ -102,29 +101,45 @@ impl MasterService {
                     )
                     .await;
                 }
-                let Some(session) = self.sessions.get(&connection_id) else {
-                    continue;
-                };
-                let epoch = session.epoch;
-                let lease_ready = session.lease_ready;
-                let session_node_id = session.node_id;
-                out.push((
-                    connection_id,
-                    Message::Snapshot(self.snapshot_for(item, connection_id, epoch, request_id)),
-                ));
-                if lease_ready {
+                if let Some(current) = self.sessions.get(&connection_id) {
                     out.push((
                         connection_id,
-                        Message::Lease(self.lease_for(item, session_node_id)),
+                        Message::Snapshot(self.snapshot_for(
+                            item,
+                            connection_id,
+                            current.epoch,
+                            request_id,
+                        )),
                     ));
+                    if current.lease_ready {
+                        out.push((
+                            connection_id,
+                            Message::Lease(self.lease_for(item, current.node_id)),
+                        ));
+                    }
                 }
-                policy_nodes.insert(node_id, (connection_id, epoch));
+                sent_versions.push((item.id, u64::try_from(item.control_version).unwrap_or(0)));
             }
-        }
-        for (node_id, (connection_id, epoch)) in policy_nodes {
-            out.push((connection_id, self.policy_message(node_id, epoch).await?));
+            if let Some(current) = self.sessions.get_mut(&connection_id) {
+                for (id, version) in sent_versions {
+                    current.sent_versions.insert(id, version);
+                }
+            }
+            self.record_policy_expectation(node_id, &policy_message);
+            out.push((connection_id, policy_message));
         }
         Ok(out)
+    }
+
+    /// Dispatch snapshots for several subscriptions, sending one policy per
+    /// affected node instead of repeating the full policy for every item.
+    pub(super) async fn snapshots_for_many(
+        &mut self,
+        items: &[PersistedSubscription],
+        request_id: Option<&str>,
+    ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
+        let ids: Vec<u64> = items.iter().map(|item| item.id).collect();
+        self.snapshots_for_ids(&ids, request_id).await
     }
 
     pub(super) fn snapshot_for(
@@ -621,6 +636,11 @@ impl MasterService {
                     &item,
                     request_id.as_deref(),
                 ));
+                if let Some(current) = self.sessions.get_mut(&connection_id) {
+                    current
+                        .sent_versions
+                        .insert(item.id, u64::try_from(item.control_version).unwrap_or(0));
+                }
             }
         }
         for subscription_id in removed {
@@ -647,6 +667,9 @@ impl MasterService {
             )
             .await;
             self.acks.remove(&(connection_id, subscription_id));
+            if let Some(current) = self.sessions.get_mut(&connection_id) {
+                current.sent_versions.remove(&subscription_id);
+            }
             out.push((
                 connection_id,
                 Message::Unassign(Unassign {
@@ -719,6 +742,9 @@ impl MasterService {
         }
         for subscription_id in session.assignments.difference(&latest).copied() {
             self.acks.remove(&(connection_id, subscription_id));
+            if let Some(current) = self.sessions.get_mut(&connection_id) {
+                current.sent_versions.remove(&subscription_id);
+            }
             out.push((
                 connection_id,
                 Message::Unassign(Unassign {
@@ -729,7 +755,13 @@ impl MasterService {
             ));
         }
         if let Some(session) = self.sessions.get_mut(&connection_id) {
-            session.assignments = latest;
+            session.assignments = latest.clone();
+            session.sent_versions.retain(|id, _| latest.contains(id));
+            for item in &data.persisted {
+                session
+                    .sent_versions
+                    .insert(item.id, u64::try_from(item.control_version).unwrap_or(0));
+            }
         }
         self.record_policy_expectation(node_id, &policy_message);
         out.push((connection_id, policy_message));

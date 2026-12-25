@@ -23,6 +23,7 @@ impl PgStore {
         input: OutboundInput,
         now: u64,
     ) -> Result<OutboundRecord, StoreError> {
+        use crate::control::MAX_OUTBOUNDS_PER_SET;
         let id = input
             .id
             .clone()
@@ -30,7 +31,12 @@ impl PgStore {
         crate::id::validate_storage_ident(&id)
             .map_err(|_| StoreError::Conflict("invalid outbound id"))?;
         let mut tx = self.pool.begin().await?;
-        let old_nodes: Vec<String> = if input.id.is_some() {
+        let existing: Option<i32> =
+            sqlx::query_scalar("SELECT 1 FROM outbounds WHERE id = $1 FOR UPDATE")
+                .bind(&id)
+                .fetch_optional(&mut *tx)
+                .await?;
+        let old_nodes: Vec<String> = if existing.is_some() {
             sqlx::query_scalar("SELECT node_id FROM outbound_nodes WHERE outbound_id = $1")
                 .bind(&id)
                 .fetch_all(&mut *tx)
@@ -38,6 +44,11 @@ impl PgStore {
         } else {
             Vec::new()
         };
+        let mut all_nodes = old_nodes.clone();
+        all_nodes.extend(input.nodes.iter().cloned());
+        guards::lock_nodes_tx(&mut tx, &all_nodes, false).await?;
+        guards::ensure_outbound_capacity_tx(&mut tx, &input.nodes, &id, MAX_OUTBOUNDS_PER_SET)
+            .await?;
         let row = sqlx::query(
             "INSERT INTO outbounds
                 (id, name, protocol, settings, enabled, generation, created_at, updated_at)
@@ -93,6 +104,14 @@ impl PgStore {
         now: u64,
     ) -> Result<OutboundRecord, StoreError> {
         let mut tx = self.pool.begin().await?;
+        let exists: Option<i32> =
+            sqlx::query_scalar("SELECT 1 FROM outbounds WHERE id = $1 FOR UPDATE")
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await?;
+        if exists.is_none() {
+            return Err(StoreError::Conflict("outbound not found"));
+        }
         sqlx::query(
             "UPDATE outbounds SET enabled = $2, generation = generation + 1, updated_at = $3
              WHERE id = $1",
@@ -121,12 +140,25 @@ impl PgStore {
         nodes: &[String],
         now: u64,
     ) -> Result<OutboundRecord, StoreError> {
+        use crate::control::MAX_OUTBOUNDS_PER_SET;
         let mut tx = self.pool.begin().await?;
+        let exists: Option<i32> =
+            sqlx::query_scalar("SELECT 1 FROM outbounds WHERE id = $1 FOR UPDATE")
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await?;
+        if exists.is_none() {
+            return Err(StoreError::Conflict("outbound not found"));
+        }
         let old_nodes: Vec<String> =
             sqlx::query_scalar("SELECT node_id FROM outbound_nodes WHERE outbound_id = $1")
                 .bind(id)
                 .fetch_all(&mut *tx)
                 .await?;
+        let mut all_nodes = old_nodes.clone();
+        all_nodes.extend(nodes.iter().cloned());
+        guards::lock_nodes_tx(&mut tx, &all_nodes, false).await?;
+        guards::ensure_outbound_capacity_tx(&mut tx, nodes, id, MAX_OUTBOUNDS_PER_SET).await?;
         replace_link_rows_tx(
             &mut tx,
             "DELETE FROM outbound_nodes WHERE outbound_id = $1",
@@ -154,16 +186,43 @@ impl PgStore {
     }
     pub async fn delete_outbound(&self, id: &str) -> Result<(), StoreError> {
         let mut tx = self.pool.begin().await?;
+        let exists: Option<i32> =
+            sqlx::query_scalar("SELECT 1 FROM outbounds WHERE id = $1 FOR UPDATE")
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await?;
+        if exists.is_none() {
+            tx.commit().await?;
+            return Ok(());
+        }
         let nodes: Vec<String> =
             sqlx::query_scalar("SELECT node_id FROM outbound_nodes WHERE outbound_id = $1")
                 .bind(id)
                 .fetch_all(&mut *tx)
                 .await?;
+        let affected: Vec<i64> = sqlx::query_scalar(
+            "SELECT DISTINCT s.id
+             FROM subscriptions s
+             JOIN subscription_routes r ON r.subscription_id = s.id
+             WHERE r.outbound_id = $1
+             UNION
+             SELECT DISTINCT s.id
+             FROM subscriptions s
+             JOIN access_group_outbounds ago ON ago.access_group_id = s.access_group_id
+             WHERE ago.outbound_id = $1
+             ORDER BY id",
+        )
+        .bind(id)
+        .fetch_all(&mut *tx)
+        .await?;
         sqlx::query("DELETE FROM outbounds WHERE id = $1")
             .bind(id)
             .execute(&mut *tx)
             .await?;
         notify_nodes_tx(&mut tx, &nodes).await?;
+        for subscription_id in affected {
+            notify_subscription_nodes(&mut tx, u64_from_i64(subscription_id)?).await?;
+        }
         tx.commit().await?;
         Ok(())
     }

@@ -54,6 +54,7 @@ use self::templates::*;
 pub use self::dispatch::execute;
 pub use self::manifest::manifest;
 pub use self::preview::preview;
+pub(crate) use self::subscriptions::generate_group_credentials;
 
 #[derive(Debug, Clone)]
 pub struct ActionError {

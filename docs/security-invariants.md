@@ -19,6 +19,10 @@ guardrail so future refactors do not drop the matching coverage.
 | Notification read/ack state stays per recipient, notification targets must exist, and explicit subscription ids keep generated ids collision-free. | `tests/audit_regressions.rs` |
 | Protocol inputs reject oversized or render-unsafe values before persistence, and node planners reject unsafe outbound device names. | `tests/audit_regressions.rs`, `src/node/data_plane/strongswan_config.rs`, `src/node/data_plane/hysteria2.rs` |
 | Multi-step template/batch writes are transactional or compensated on failure. | `tests/lifecycle_transitions.rs`, `tests/panel_batch.rs` |
+| Public voucher redemption authenticates subscription users by token, returns one uniform failure envelope for every voucher failure, audits token-free outcomes, and caps concurrent bursts through shared atomic rate-limit admission. | `tests/public_vouchers.rs`, `tests/voucher_hardening.rs` |
+| Snapshot and policy dispatch share one node-locked revision; missed notifications reconcile from durable assignment/version/policy/credential state on tick. | `tests/panel_service_cases/convergence.rs`, `tests/panel_service_cases/sync.rs` |
+| Node apply rejects control characters, invalid types/ranges, and malformed embedded PEM material even for legacy policy rows. | `tests/input_hardening.rs`, `src/node/data_plane/validate.rs`, `src/node/data_plane_tests.rs` |
+| Direct/batch assignment validates locked node/subscription rows, node capacity is enforced transactionally, and destructive deletes notify affected nodes. | `tests/store_cases/access.rs`, `tests/panel_service_cases/sync.rs` |
 | Database ownership and eligibility consistency invariants hold before and after upgrades/restores. | `scripts/check-db-invariants.sh`, `scripts/test-migration-upgrade.sh`, `scripts/test-db-restore.sh` |
 | File-size, function-size, duplicate-code, migration immutability, browser, kernel, and protocol-config checks remain active. | `.github/workflows/ci.yml`, `scripts/check-code-health.sh`, `scripts/check-migration-immutability.sh` |
 

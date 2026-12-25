@@ -6565,6 +6565,12 @@
       "description": "Issue a short-lived realtime event ticket.",
       "method": "POST",
       "path": "/api/v1/events/ticket"
+    },
+    {
+      "auth": "public voucher / optional subscription bearer",
+      "description": "Redeem a voucher to bootstrap a subscription or top up an authenticated subscription.",
+      "method": "POST",
+      "path": "/api/v1/vouchers/redeem"
     }
   ],
   "scopes": [

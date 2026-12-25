@@ -99,6 +99,39 @@ impl LoginLimiter {
         blocked
     }
 
+    /// Atomically check blocks and consume one attempt for every key. Returns
+    /// the longest remaining block without consuming attempts when blocked.
+    pub fn try_acquire(&mut self, keys: &[String]) -> Option<Duration> {
+        let now = Instant::now();
+        let mut blocked: Option<Duration> = None;
+        for key in keys {
+            if let Some(bucket) = self.buckets.get_mut(key) {
+                bucket.prune(now, self.window);
+                if let Some(until) = bucket.blocked_until {
+                    let remaining = until.saturating_duration_since(now);
+                    blocked = Some(blocked.map_or(remaining, |value| value.max(remaining)));
+                }
+            }
+        }
+        self.buckets.retain(|_, bucket| !bucket.empty());
+        if blocked.is_some() {
+            return blocked;
+        }
+        for key in keys {
+            let bucket = self.buckets.entry(key.clone()).or_insert_with(|| Bucket {
+                attempts: Vec::new(),
+                blocked_until: None,
+            });
+            bucket.prune(now, self.window);
+            bucket.attempts.push(now);
+            if bucket.attempts.len() >= self.max_attempts as usize {
+                bucket.blocked_until = Some(now + self.block_for);
+                bucket.attempts.clear();
+            }
+        }
+        None
+    }
+
     /// Record a failed attempt for every key and block when any key exceeds
     /// the configured threshold.
     pub fn record_failure(&mut self, keys: &[String]) {

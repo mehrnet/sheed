@@ -73,6 +73,10 @@ impl Projection {
 
         let mut failures = Vec::new();
         for kind in self.kinds.clone() {
+            if let Err(error) = super::validate::validate_kind(self, kind) {
+                failures.push(format!("{}: {error:#}", kind.as_str()));
+                continue;
+            }
             let result = match kind {
                 DataPlaneKind::None => Ok(()),
                 DataPlaneKind::Wireguard => self.refresh_wireguard(),
@@ -92,8 +96,12 @@ impl Projection {
                 failures.push(format!("{}: {error:#}", kind.as_str()));
             }
         }
-        if include_outbounds && let Err(error) = self.refresh_outbounds() {
-            failures.push(format!("outbounds: {error:#}"));
+        if include_outbounds {
+            if let Err(error) = super::validate::validate_outbounds(&self.outbounds) {
+                failures.push(format!("outbounds: {error:#}"));
+            } else if let Err(error) = self.refresh_outbounds() {
+                failures.push(format!("outbounds: {error:#}"));
+            }
         }
         if !failures.is_empty() {
             bail!(

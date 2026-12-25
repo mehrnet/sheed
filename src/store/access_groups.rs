@@ -83,6 +83,15 @@ impl PgStore {
         crate::id::validate_storage_ident(&id)
             .map_err(|_| StoreError::Conflict("invalid access group id"))?;
         let mut tx = self.pool.begin().await?;
+        sqlx::query(
+            "SELECT access_group_id FROM access_groups
+             WHERE access_group_id = $1 FOR UPDATE",
+        )
+        .bind(&id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        guards::lock_inbounds_exist_tx(&mut tx, &input.inbound_ids).await?;
+        guards::lock_outbounds_exist_tx(&mut tx, &input.outbound_ids).await?;
         let now_u64 = now;
         let now_sql = now_i64(now)?;
         let row = sqlx::query(
@@ -119,6 +128,16 @@ impl PgStore {
     }
 
     pub async fn delete_access_group(&self, access_group_id: &str) -> Result<(), StoreError> {
+        let mut tx = self.pool.begin().await?;
+        let exists: Option<i32> =
+            sqlx::query_scalar("SELECT 1 FROM access_groups WHERE access_group_id = $1 FOR UPDATE")
+                .bind(access_group_id)
+                .fetch_optional(&mut *tx)
+                .await?;
+        if exists.is_none() {
+            tx.commit().await?;
+            return Ok(());
+        }
         let referenced: i64 = sqlx::query_scalar(
             "SELECT
                 (SELECT COUNT(*) FROM provisioning_templates WHERE access_group_id = $1)
@@ -126,7 +145,7 @@ impl PgStore {
               + (SELECT COUNT(*) FROM voucher_products WHERE access_group_id = $1)",
         )
         .bind(access_group_id)
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *tx)
         .await?;
         if referenced > 0 {
             return Err(StoreError::Conflict(
@@ -135,8 +154,9 @@ impl PgStore {
         }
         sqlx::query("DELETE FROM access_groups WHERE access_group_id = $1")
             .bind(access_group_id)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
+        tx.commit().await?;
         Ok(())
     }
     pub async fn set_access_group_access(
@@ -153,6 +173,8 @@ impl PgStore {
         {
             return Err(StoreError::Conflict("access group not found"));
         }
+        guards::lock_inbounds_exist_tx(&mut tx, inbound_ids).await?;
+        guards::lock_outbounds_exist_tx(&mut tx, outbound_ids).await?;
         replace_access_group_links_tx(&mut tx, access_group_id, inbound_ids, outbound_ids).await?;
         sqlx::query("UPDATE access_groups SET updated_at = $2 WHERE access_group_id = $1")
             .bind(access_group_id)

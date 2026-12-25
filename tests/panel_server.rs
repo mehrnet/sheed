@@ -63,6 +63,11 @@ fn report(epoch: u64, seq: u64, bytes: u64) -> Message {
 
 async fn service(pool: sqlx::PgPool) -> MasterService {
     let mut service = MasterService::with_store(PgStore::from_pool(pool), key(), config());
+    service
+        .store()
+        .upsert_node(NodeId::from(1u128), "test-token", [5u8; 32], T0)
+        .await
+        .unwrap();
     service.insert_empty_subscription(SUB, T0).await.unwrap();
     service.activate(SUB, quota(10, 720), T0).await.unwrap();
     service.assign(NodeId::from(1u128), SUB, T0).await.unwrap();
@@ -119,6 +124,11 @@ async fn a_node_gets_its_assignment_and_report_ack_over_a_stream(pool: sqlx::PgP
 #[sqlx::test(migrations = "./migrations")]
 async fn a_report_is_broadcast_to_the_other_assigned_node(pool: sqlx::PgPool) {
     let mut service = service(pool).await;
+    service
+        .store()
+        .upsert_node(NodeId::from(2u128), "test-token", [6u8; 32], T0)
+        .await
+        .unwrap();
     service.assign(NodeId::from(2u128), SUB, T0).await.unwrap();
     let (handle, actor) = server::spawn(service).await.unwrap();
 

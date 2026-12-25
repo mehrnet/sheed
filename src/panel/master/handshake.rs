@@ -172,6 +172,7 @@ impl MasterService {
                 node_id: hello.node_id,
                 epoch: hello.epoch,
                 assignments: BTreeSet::new(),
+                sent_versions: BTreeMap::new(),
                 lease_ready,
                 replica_ready,
                 replica_version,
@@ -299,6 +300,13 @@ impl MasterService {
                     connection_id,
                     Message::Lease(self.lease_for(item, hello.node_id)),
                 ));
+            }
+        }
+        if let Some(session) = self.sessions.get_mut(&connection_id) {
+            for item in &subscriptions {
+                session
+                    .sent_versions
+                    .insert(item.id, u64::try_from(item.control_version).unwrap_or(0));
             }
         }
         out.push((connection_id, Message::AssignmentsComplete));

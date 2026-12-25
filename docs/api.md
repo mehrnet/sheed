@@ -1,6 +1,6 @@
 # Action-manifest API, CLI, and web shell
 
-<!-- api-contract: bb33a2aebf48c2375bc201844ae75cca656af0519159574215128fc30f3ee50a -->
+<!-- api-contract: 0010e60b3888eb6adee2d745100b416ca816bf766667ec65879869e305725098 -->
 
 The hash above pins this document to the content-addressed contract in
 [`api-contract.json`](api-contract.json). The contract covers actions, fields,
@@ -617,32 +617,60 @@ listed permissions. The manifest filters actions and empty navigation groups.
 
 ### Voucher exposure model
 
-Voucher redemption and product mappings are **admin-only** actions requiring
-`vouchers.write`; there is no end-user authentication or self-service voucher
-endpoint. Subscription users cannot reach the authenticated panel API. Voucher
-redemption shares the private subscription token only as an optional admin
-input for top-ups.
+Voucher product mappings remain admin-only (`vouchers.write`) and the existing
+`vouchers.redeem` action stays available to `vouchers.write` administrators as
+a previewable diagnostic surface. End users redeem vouchers through
+`POST /api/v1/vouchers/redeem` with `{"token": "<voucher token>"}`:
 
-Redemption notifications are journaled by the action audit trail, and the
-authoritative order history is exposed through `vouchers.redemptions.list`
-without voucher tokens; own-data admins only see redemptions whose target
-subscription they manage. Failed redemption and preview attempts are rate
-limited per admin account and actor IP both in-process and through shared
-Postgres `voucher_rate_limits` counters keyed by SHA-256 digests; defaults are
-20 failures per 300 seconds with a 300-second block, configurable with
-`SHEED_VOUCHER_MAX_ATTEMPTS`, `SHEED_VOUCHER_WINDOW_SECS`, and
-`SHEED_VOUCHER_BLOCK_SECS`. `redemptions` stores only the SHA-256 `token_hash`
-for new claims (legacy raw rows are hashed and cleared at startup), so the raw
-64-byte voucher token never leaves the database through list responses,
-journals, node control messages, or replica snapshots, and database backups
-must still be protected as secret material. Because redemption remains an
-admin-only (`vouchers.write`) diagnostic surface, validation errors deliberately
-distinguish unmapped products, disabled/mismatched Access Groups, and replay
-outcomes; a future end-user self-service endpoint must use a uniform failure
-envelope and anti-enumeration response instead. Mutating voucher requests honor
-the standard `Idempotency-Key` replay cache, and action audits record the
-caller, request id, outcome, and redacted input without voucher or subscription
-tokens.
+* With no `Authorization` header the request bootstraps a new unowned
+  subscription and returns `outcome`, `subscription_id`, and
+  `subscription_url`.
+* An `Authorization: Bearer <subscription token>` header authenticates an
+  existing subscription user by the same private token served at `/sub/{token}`
+  and tops up that subscription. Unknown or malformed subscription tokens get a
+  uniform `401 unauthorized` response.
+* Every voucher failure — malformed/expired/unknown vouchers, unmapped or
+  disabled products, Access Group mismatches, and vouchers already redeemed by
+  another target — returns the same `400 voucher_rejected` error envelope, so
+  the public endpoint cannot be used to enumerate voucher state or targets.
+  Only an idempotent replay of the same target returns success.
+* A successful response is `{"outcome": "bootstrapped" | "topped_up" |
+  "already_redeemed", "subscription_id": ..., "subscription_url": ...}`.
+  Malformed bodies return the same uniform voucher rejection envelope.
+
+The public endpoint uses a separate audit contract: every outcome writes a
+hash-chained journal entry with `source = "voucher"` and `source_id =
+"public.redeem"` carrying the request id, actor/ip metadata, outcome,
+subscription id on success, and error code on failure, but never the voucher
+token, subscription token, or their digests. `Idempotency-Key` is scoped to the
+authenticated subscription or anonymous bootstrap and hashed with the voucher
+token before entering the shared idempotency table, so public replays cannot
+collide with admin action keys or expose another caller's response.
+
+Both admin and public voucher admission reserve attempts atomically before
+executing through shared Postgres `voucher_rate_limits` rows locked in hashed
+key order, plus the per-process limiter. Admin attempts are keyed by admin
+account and actor IP; public attempts by actor IP and, when present, a digest
+of the presented subscription token. Defaults are 20 attempts per 300 seconds
+with a 300-second block, configurable with `SHEED_VOUCHER_MAX_ATTEMPTS`,
+`SHEED_VOUCHER_WINDOW_SECS`, and `SHEED_VOUCHER_BLOCK_SECS`. Atomic admission
+caps concurrent bursts across panel processes instead of allowing every
+request to pass a pre-check before failures are recorded. Successful attempts
+clear the counters.
+
+The authoritative admin order history is exposed through
+`vouchers.redemptions.list` without voucher tokens; own-data admins only see
+redemptions whose target subscription they manage. `redemptions` stores only
+the SHA-256 `token_hash` for new claims, so the raw 64-byte voucher token never
+leaves the database through list responses, journals, node control messages,
+or replica snapshots, and database backups must still be protected as secret
+material. Legacy raw-token rows are hashed and cleared by normal startup and
+can be tended explicitly with `sheed-panel -C <instance> backfill-redemptions
+[--json]`, which reports the number of rows migrated. Admin redemption
+notifications remain journaled through the action audit trail with the caller,
+request id, outcome, and redacted input. Diagnostics for administrators remain
+intentionally distinct so operators can distinguish invalid tokens, unmapped
+products, disabled/mismatched Access Groups, and replay outcomes.
 
 Subscription scopes can be granted as **all-data** or **own-data**. An admin
 with `subscriptions.read` in `own_permissions` sees only subscription users
@@ -980,8 +1008,10 @@ library for embedding the same API and control actor.
 
 ## Public subscription endpoint
 
-`GET /sub/{token}` is the only unauthenticated route. The complete path token is
-the bearer secret. Tokens are opaque strings and may contain URL path
+`GET /sub/{token}` is the public subscription-content route; the only other
+public mutation route is voucher redemption at `POST /api/v1/vouchers/redeem`
+described in the voucher exposure model above. The complete path token is the
+bearer secret. Tokens are opaque strings and may contain URL path
 characters such as `/` or query-like characters such as `?`; generated URLs
 percent-encode characters that would otherwise be parsed as query or fragment
 delimiters. Empty path segments and `.`/`..` segments are rejected so clients

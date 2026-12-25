@@ -16,26 +16,39 @@ pub(super) async fn load_template_for_apply_tx(
     tx: &mut Transaction<'_, Postgres>,
     template_id: &str,
 ) -> Result<AppliedTemplateTerms, StoreError> {
+    let group_id: Option<String> = sqlx::query_scalar(
+        "SELECT access_group_id FROM provisioning_templates WHERE template_id = $1",
+    )
+    .bind(template_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let group_id = group_id.ok_or(StoreError::Conflict("provisioning template not found"))?;
+    match super::access_groups::lock_access_group_tx(tx, &group_id).await? {
+        Some(true) => {}
+        Some(false) => return Err(StoreError::Conflict("access group is disabled")),
+        None => return Err(StoreError::Conflict("access group not found")),
+    }
     let template = sqlx::query(
         "SELECT pt.access_group_id, pt.quota_gb, pt.duration_h, pt.device_limit,
-                pt.burnable, pt.enabled, ag.enabled AS access_group_enabled
+                pt.burnable, pt.enabled
          FROM provisioning_templates pt
-         JOIN access_groups ag ON ag.access_group_id = pt.access_group_id
-         WHERE pt.template_id = $1",
+         WHERE pt.template_id = $1
+         FOR SHARE OF pt",
     )
     .bind(template_id)
     .fetch_optional(&mut **tx)
     .await?
     .ok_or(StoreError::Conflict("provisioning template not found"))?;
+    let locked_group: String = template.try_get("access_group_id")?;
+    if locked_group != group_id {
+        return Err(StoreError::Conflict(
+            "provisioning template changed while applying",
+        ));
+    }
     let enabled: bool = template.try_get("enabled")?;
     if !enabled {
         return Err(StoreError::Conflict("provisioning template is disabled"));
     }
-    let access_group_enabled: bool = template.try_get("access_group_enabled")?;
-    if !access_group_enabled {
-        return Err(StoreError::Conflict("access group is disabled"));
-    }
-    let access_group_id: String = template.try_get("access_group_id")?;
     let quota_gb = u64_from_i64(template.try_get("quota_gb")?)?;
     let duration_h = u16::try_from(template.try_get::<i32, _>("duration_h")?)
         .map_err(|_| StoreError::Corrupt("template duration out of range"))?;
@@ -57,7 +70,7 @@ pub(super) async fn load_template_for_apply_tx(
         None
     };
     Ok(AppliedTemplateTerms {
-        access_group_id,
+        access_group_id: locked_group,
         quota_terms,
     })
 }
@@ -163,13 +176,14 @@ impl PgStore {
         crate::id::validate_storage_ident(&id)
             .map_err(|_| StoreError::Conflict("invalid template id"))?;
         let mut tx = self.pool.begin().await?;
-        let group_exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM access_groups WHERE access_group_id = $1)",
+        let locked_group: Option<String> = sqlx::query_scalar(
+            "SELECT access_group_id FROM access_groups
+             WHERE access_group_id = $1 FOR UPDATE",
         )
         .bind(&input.access_group_id)
-        .fetch_one(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await?;
-        if !group_exists {
+        if locked_group.is_none() {
             return Err(StoreError::Conflict("access group not found"));
         }
         let now = now_i64(now)?;
@@ -219,10 +233,20 @@ impl PgStore {
     }
 
     pub async fn delete_provisioning_template(&self, template_id: &str) -> Result<(), StoreError> {
-        sqlx::query("DELETE FROM provisioning_templates WHERE template_id = $1")
-            .bind(template_id)
-            .execute(&self.pool)
-            .await?;
+        let mut tx = self.pool.begin().await?;
+        let exists: Option<i32> = sqlx::query_scalar(
+            "SELECT 1 FROM provisioning_templates WHERE template_id = $1 FOR UPDATE",
+        )
+        .bind(template_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if exists.is_some() {
+            sqlx::query("DELETE FROM provisioning_templates WHERE template_id = $1")
+                .bind(template_id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
         Ok(())
     }
 }

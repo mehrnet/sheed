@@ -82,6 +82,16 @@ impl PgStore {
             client_version: row.try_get("client_version")?,
         }))
     }
+    /// Durable assignment set and subscription versions for one node.
+    pub async fn node_reconcile_state(
+        &self,
+        node_id: Id,
+    ) -> Result<(BTreeSet<u64>, BTreeMap<u64, i64>), StoreError> {
+        let mut snapshot = self.read_snapshot().await?;
+        let state = snapshot.node_reconcile_state(node_id).await?;
+        snapshot.finish().await?;
+        Ok(state)
+    }
     /// Latest request id for a node-level control operation (for example sync).
     pub async fn latest_control_request(
         &self,

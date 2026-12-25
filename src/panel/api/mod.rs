@@ -45,12 +45,14 @@ mod audit;
 mod events;
 mod login;
 mod subscription;
+mod vouchers;
 
 use assets::*;
 use events::{
     can_view_live_metrics, events_poll, events_socket, live_metrics, live_metrics_socket,
 };
 use subscription::subscription_token;
+use vouchers::public_redeem;
 
 use audit::{journal_action, journal_authorization_change, journal_denied, journal_security};
 
@@ -344,6 +346,7 @@ pub fn router(state: ApiState) -> Router {
         .route("/api/v1/manifest", get(manifest))
         .route("/api/v1/actions/{id}", post(run_action))
         .route("/api/v1/actions/{id}/preview", post(preview_action))
+        .route("/api/v1/vouchers/redeem", post(public_redeem))
         .route("/api/v1/events/ticket", post(event_ticket))
         .route("/api/v1/events", get(events_socket))
         .route("/api/v1/events/poll", get(events_poll))
@@ -770,9 +773,6 @@ impl ActionRun<'_> {
     }
 
     async fn complete_failure(&self, error: ActionError) -> ApiFailure {
-        if self.action_id == "vouchers.redeem" {
-            record_voucher_failure(self.state, self.principal, self.meta, now_secs()).await;
-        }
         let elapsed = elapsed_ms(self.started);
         Metrics::inc(&self.state.metrics.actions_failed);
         self.state.metrics.observe_action(self.action_id, elapsed);
@@ -874,7 +874,7 @@ async fn run_action(
         .map_err(ApiFailure::bad_request)?;
     if action_id == "vouchers.redeem"
         && let Some(wait_secs) =
-            voucher_rate_limit_wait(&state, &principal, &meta, now_secs()).await
+            reserve_voucher_attempt(&state, &principal, &meta, now_secs()).await
     {
         journal_security(
             &state,
@@ -1018,7 +1018,7 @@ async fn preview_action(
         .map_err(ApiFailure::bad_request)?;
     if action_id == "vouchers.redeem"
         && let Some(wait_secs) =
-            voucher_rate_limit_wait(&state, &principal, &meta, now_secs()).await
+            reserve_voucher_attempt(&state, &principal, &meta, now_secs()).await
     {
         journal_security(
             &state,
@@ -1058,13 +1058,13 @@ async fn preview_action(
         .record_request_context(&context, now_secs())
         .await;
     let value = match actions::preview(&state, &action_id, &normalized, now_secs()).await {
-        Ok(value) => value,
-        Err(error) => {
+        Ok(value) => {
             if action_id == "vouchers.redeem" {
-                record_voucher_failure(&state, &principal, &meta, now_secs()).await;
+                record_voucher_success(&state, &principal, &meta).await;
             }
-            return Err(ApiFailure::from(error));
+            value
         }
+        Err(error) => return Err(ApiFailure::from(error)),
     };
     journal_action(
         &state,
@@ -1094,60 +1094,53 @@ fn voucher_limit_keys(principal: &Principal, meta: &RequestMeta) -> Vec<String> 
     keys
 }
 
-async fn voucher_rate_limit_wait(
+async fn reserve_voucher_attempt(
     state: &ApiState,
     principal: &Principal,
     meta: &RequestMeta,
     now: u64,
 ) -> Option<u64> {
     let keys = voucher_limit_keys(principal, meta);
-    let local_wait = {
+    reserve_voucher_keys(state, &keys, now).await
+}
+
+pub(super) async fn reserve_voucher_keys(
+    state: &ApiState,
+    keys: &[String],
+    now: u64,
+) -> Option<u64> {
+    let (policy, local_wait) = {
         let mut limiter = crate::sync::lock_or_recover(&state.voucher_limiter);
-        limiter
-            .check(&keys)
-            .map(|remaining| remaining.as_secs().max(1))
+        let policy = limiter.policy();
+        let wait = limiter.try_acquire(keys);
+        (policy, wait)
     };
-    let shared_wait = match state.store.voucher_rate_limit_wait(&keys, now).await {
+    if let Some(wait) = local_wait {
+        return Some(wait.as_secs().max(1));
+    }
+    match state
+        .store
+        .reserve_voucher_attempt(keys, policy.0.as_secs(), policy.1, policy.2.as_secs(), now)
+        .await
+    {
         Ok(wait) => wait,
         Err(error) => {
-            tracing::warn!(%error, "shared voucher rate limiter check failed");
+            tracing::warn!(%error, "shared voucher rate limiter update failed");
             None
         }
-    };
-    match (local_wait, shared_wait) {
-        (Some(local), Some(shared)) => Some(local.max(shared)),
-        (Some(wait), None) | (None, Some(wait)) => Some(wait),
-        (None, None) => None,
     }
 }
 
-async fn record_voucher_failure(
-    state: &ApiState,
-    principal: &Principal,
-    meta: &RequestMeta,
-    now: u64,
-) {
-    let keys = voucher_limit_keys(principal, meta);
-    let (window, max_attempts, block) = {
-        let mut limiter = crate::sync::lock_or_recover(&state.voucher_limiter);
-        limiter.record_failure(&keys);
-        limiter.policy()
-    };
-    if let Err(error) = state
-        .store
-        .record_voucher_failures(&keys, window.as_secs(), max_attempts, block.as_secs(), now)
-        .await
-    {
-        tracing::warn!(%error, "shared voucher rate limiter update failed");
+pub(super) async fn clear_voucher_keys(state: &ApiState, keys: &[String]) {
+    crate::sync::lock_or_recover(&state.voucher_limiter).record_success(keys);
+    if let Err(error) = state.store.clear_voucher_failures(keys).await {
+        tracing::warn!(%error, "shared voucher rate limiter clear failed");
     }
 }
 
 async fn record_voucher_success(state: &ApiState, principal: &Principal, meta: &RequestMeta) {
     let keys = voucher_limit_keys(principal, meta);
-    crate::sync::lock_or_recover(&state.voucher_limiter).record_success(&keys);
-    if let Err(error) = state.store.clear_voucher_failures(&keys).await {
-        tracing::warn!(%error, "shared voucher rate limiter clear failed");
-    }
+    clear_voucher_keys(state, &keys).await;
 }
 
 fn elapsed_ms(started: Instant) -> u64 {

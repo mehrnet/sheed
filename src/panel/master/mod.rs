@@ -34,6 +34,7 @@ struct Session {
     node_id: NodeId,
     epoch: SessionEpoch,
     assignments: BTreeSet<SubscriptionId>,
+    sent_versions: BTreeMap<SubscriptionId, u64>,
     lease_ready: bool,
     replica_ready: bool,
     replica_version: u32,
@@ -362,6 +363,7 @@ impl MasterService {
                 out.push((connection_id, policy));
             }
         }
+        out.extend(self.reconcile_sessions(now).await);
         let changed = self.store.tick_due(now, TICK_BATCH).await?;
         if !changed.is_empty() {
             for item in &changed {
@@ -376,6 +378,77 @@ impl MasterService {
                 let _ = self.store.append_journal(entry).await;
             }
             out.extend(self.snapshots_for_many(&changed, None).await?);
+        }
+        Ok(out)
+    }
+
+    /// Reconcile every connected node from durable Postgres state. This is
+    /// the backstop for missed LISTEN/NOTIFY delivery: assignments, snapshot
+    /// control versions, policy checksums, and session credentials are all
+    /// compared and repaired from authoritative rows.
+    async fn reconcile_sessions(&mut self, now: u64) -> Vec<(ConnectionId, Message)> {
+        let connections: Vec<ConnectionId> = self.sessions.keys().copied().collect();
+        let mut out = Vec::new();
+        for connection_id in connections {
+            match self.revalidate_session(connection_id, now).await {
+                Ok(Some(messages)) => {
+                    out.extend(messages);
+                    continue;
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    eprintln!("revalidating node session {connection_id}: {error}");
+                    continue;
+                }
+            }
+            match self.reconcile_session(connection_id).await {
+                Ok(messages) => out.extend(messages),
+                Err(error) => {
+                    eprintln!("reconciling node session {connection_id}: {error}");
+                }
+            }
+        }
+        out
+    }
+
+    async fn reconcile_session(
+        &mut self,
+        connection_id: ConnectionId,
+    ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
+        let Some(session) = self.sessions.get(&connection_id).cloned() else {
+            return Ok(Vec::new());
+        };
+        let (assigned, versions) = self.store.node_reconcile_state(session.node_id).await?;
+        let mut out = Vec::new();
+        if assigned != session.assignments {
+            out.extend(self.on_assignments_changed(session.node_id).await?);
+        } else {
+            let changed: Vec<SubscriptionId> = versions
+                .iter()
+                .filter(|(id, version)| {
+                    let expected = u64::try_from(**version).unwrap_or(0);
+                    session.sent_versions.get(id).copied() != Some(expected)
+                })
+                .map(|(id, _)| *id)
+                .collect();
+            if !changed.is_empty() {
+                out.extend(self.snapshots_for_ids(&changed, None).await?);
+            }
+        }
+        let Some(session) = self.sessions.get(&connection_id).cloned() else {
+            return Ok(out);
+        };
+        let previous = self
+            .live
+            .expected_policy(session.node_id)
+            .map(|(_, checksum)| checksum);
+        let policy = self.policy_message(session.node_id, session.epoch).await?;
+        let checksum = match &policy {
+            Message::Policy(policy) => crate::control::policy_checksum(policy),
+            _ => 0,
+        };
+        if previous != Some(checksum) {
+            out.push((connection_id, policy));
         }
         Ok(out)
     }

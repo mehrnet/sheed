@@ -720,3 +720,25 @@ async fn outbounds_packages_and_subscription_routes_roundtrip(pool: sqlx::PgPool
     );
     assert!(access.outbound_ids.iter().all(|id| id != &tunnel.id));
 }
+
+#[sqlx::test]
+async fn direct_assignments_validate_nodes_and_subscriptions(pool: sqlx::PgPool) {
+    let store = PgStore::from_pool(pool);
+    let node = nid(5);
+    store
+        .upsert_node(node, "token", [5u8; 32], NOW)
+        .await
+        .unwrap();
+    store
+        .insert_subscription(&Subscription::new(1), 1, NOW)
+        .await
+        .unwrap();
+
+    assert!(store.save_assignment(nid(99), 1).await.is_err());
+    assert!(store.save_assignment(node, 999).await.is_err());
+    assert!(store.save_assignments(node, &[1, 999]).await.is_err());
+    assert!(store.assignments_for(node).await.unwrap().is_empty());
+    store.set_node_revoked(node, true).await.unwrap();
+    assert!(store.save_assignment(node, 1).await.is_err());
+    assert!(store.assignments_for(node).await.unwrap().is_empty());
+}
