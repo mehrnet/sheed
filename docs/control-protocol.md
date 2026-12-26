@@ -223,8 +223,7 @@ bytes.
 `ThrottleSink::state` lets the node report what it actually applied:
 
 * `applied_policy_generation` and `applied_inbound_generation` advance only on a
-  successful apply. An empty applied policy may report generation `0` together
-  with its nonzero checksum; a failed apply leaves the last-good generation in place and
+  successful apply. A failed apply leaves the last-good generation in place and
   records `last_error`, so the panel can distinguish "online" from "converged".
 * `policy_checksum` is FNV-1a over the postcard encoding of the applied
   `NodePolicy`. The master computes the same value when it sends the policy, and

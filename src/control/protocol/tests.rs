@@ -420,27 +420,3 @@ fn node_ingest_sequence_bounds_and_empty_metric_boot_ids_are_rejected() {
     }));
     assert!(metrics.validate().is_err());
 }
-
-#[test]
-fn empty_policy_checksum_at_generation_zero_is_valid() {
-    let state = NodeStateReport {
-        node_id: crate::id::Id::from(7u128),
-        epoch: 11,
-        sampled_at: 1,
-        applied_policy_generation: 0,
-        applied_inbound_generation: 0,
-        policy_checksum: 0x1234,
-        last_error: None,
-        apply_ms: 0,
-        blackholed_routes: 0,
-        capabilities: NodeCapabilities {
-            protocol_version: PROTOCOL_VERSION,
-            os: "linux".into(),
-            arch: "x86_64".into(),
-            kernel_release: "6.8.0".into(),
-            features: vec![],
-            cores: vec![],
-        },
-    };
-    assert!(Message::NodeState(Box::new(state)).validate().is_ok());
-}

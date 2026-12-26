@@ -1202,6 +1202,11 @@ fn validate_node_state(state: &NodeStateReport) -> Result<(), ProtocolError> {
             ));
         }
     }
+    if state.applied_policy_generation == 0 && state.policy_checksum != 0 {
+        return Err(ProtocolError::InvalidMessage(
+            "policy checksum present without an applied policy",
+        ));
+    }
     if state.applied_policy_generation > 0
         && state.last_error.is_none()
         && state.policy_checksum == 0
