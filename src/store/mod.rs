@@ -157,12 +157,19 @@ impl PgStore {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn finish_existing(
     mut tx: Transaction<'_, Postgres>,
     existing: RedemptionRecord,
     target: RedeemTarget,
     verified: &crate::billing::VerifiedVoucher,
     generator: Option<&redemption::CredentialGenerator<'_>>,
+    expected_subscription_token: Option<&str>,
+    idempotency: Option<(
+        &str,
+        &(dyn Fn(&RedeemResult) -> Option<serde_json::Value> + Send + Sync),
+    )>,
+    idempotency_now: u64,
     now: u64,
 ) -> Result<RedeemResult, StoreError> {
     let target_id = match target {
@@ -190,6 +197,7 @@ async fn finish_existing(
     };
     if let Some(group) = &preview_group {
         let _ = access_groups::lock_access_group_tx(&mut tx, group).await?;
+        access_groups::lock_access_group_scope_tx(&mut tx, group, &[], &[]).await?;
     }
     let row = sqlx::query(
         "SELECT access_group_id, subscription_token
@@ -209,6 +217,11 @@ async fn finish_existing(
         return Err(StoreError::Conflict(
             "subscription access group changed during redemption replay",
         ));
+    }
+    if let Some(expected) = expected_subscription_token
+        && subscription_token.as_deref() != Some(expected)
+    {
+        return Err(StoreError::NoSuchAccount(existing.subscription_id));
     }
     if let Some(access_group_id) = &access_group_id
         && access_groups::lock_access_group_tx(&mut tx, access_group_id).await? == Some(true)
@@ -239,15 +252,18 @@ async fn finish_existing(
         .ok_or(StoreError::Corrupt(
             "redemption points to a missing subscription",
         ))?;
-    tx.commit().await?;
-    Ok(RedeemResult {
+    let result = RedeemResult {
         outcome: RedeemOutcome::AlreadyRedeemed,
         subscription_id: existing.subscription_id,
         subscription: persisted.subscription,
         control_version: persisted.control_version,
         access_group_id,
         subscription_token,
-    })
+    };
+    redemption::record_redeem_idempotency_tx(&mut tx, idempotency, &result, idempotency_now)
+        .await?;
+    tx.commit().await?;
+    Ok(result)
 }
 
 async fn load_subscription_tx(
@@ -525,33 +541,76 @@ async fn sync_subscription_access_group_effects_tx(
 ) -> Result<(), StoreError> {
     prune_provisioned_inbound_users_tx(tx, subscription_id, now).await?;
     prune_subscription_routes(tx, subscription_id).await?;
-    notify_subscription_nodes(tx, subscription_id).await?;
     Ok(())
 }
 
-/// Apply the access group's derived access to one subscription: auto-assign
-/// serving nodes, prune credentials and routes the group no longer covers, and
-/// notify assigned nodes.
+/// Apply the Access Group's derived access to one subscription: reconcile
+/// auto-assigned nodes (preserving manual assignments), prune credentials and
+/// routes the group no longer covers, and notify affected nodes.
 async fn sync_subscription_access_group_tx(
     tx: &mut Transaction<'_, Postgres>,
     subscription_id: u64,
     access_group_id: &str,
     now: u64,
 ) -> Result<(), StoreError> {
-    sqlx::query(
-        "INSERT INTO assignments (node_id, subscription_id)
-         SELECT DISTINCT n.id, $1
-         FROM access_group_inbounds agi
-         JOIN inbound_nodes inb ON inb.inbound_id = agi.inbound_id
-         JOIN nodes n ON n.id = inb.node_id AND n.revoked = FALSE
-         WHERE agi.access_group_id = $2
-         ON CONFLICT DO NOTHING",
+    let old_nodes: Vec<String> = sqlx::query_scalar(
+        "SELECT node_id FROM assignments WHERE subscription_id = $1 ORDER BY node_id",
     )
     .bind(id_i64(subscription_id)?)
+    .fetch_all(&mut **tx)
+    .await?;
+    let desired_nodes: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT inb.node_id
+         FROM access_group_inbounds agi
+         JOIN access_groups ag
+           ON ag.access_group_id = agi.access_group_id AND ag.enabled
+         JOIN inbound_nodes inb ON inb.inbound_id = agi.inbound_id
+         JOIN nodes n ON n.id = inb.node_id AND n.revoked = FALSE
+         WHERE agi.access_group_id = $1
+         ORDER BY inb.node_id",
+    )
     .bind(access_group_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    sqlx::query(
+        "DELETE FROM assignments a
+         WHERE a.subscription_id = $1
+           AND a.provisioned_by IS NOT NULL
+           AND NOT (a.node_id = ANY($2::text[]))",
+    )
+    .bind(id_i64(subscription_id)?)
+    .bind(&desired_nodes)
     .execute(&mut **tx)
     .await?;
-    sync_subscription_access_group_effects_tx(tx, subscription_id, now).await
+    if !desired_nodes.is_empty() {
+        sqlx::query(
+            "INSERT INTO assignments (node_id, subscription_id, provisioned_by)
+             SELECT node_id, $1, $2 FROM unnest($3::text[]) AS node_id
+             ON CONFLICT (node_id, subscription_id) DO UPDATE SET
+                provisioned_by = CASE
+                    WHEN assignments.provisioned_by IS NULL THEN NULL
+                    ELSE EXCLUDED.provisioned_by
+                END",
+        )
+        .bind(id_i64(subscription_id)?)
+        .bind(access_group_id)
+        .bind(&desired_nodes)
+        .execute(&mut **tx)
+        .await?;
+    }
+    sync_subscription_access_group_effects_tx(tx, subscription_id, now).await?;
+    let new_nodes: Vec<String> = sqlx::query_scalar(
+        "SELECT node_id FROM assignments WHERE subscription_id = $1 ORDER BY node_id",
+    )
+    .bind(id_i64(subscription_id)?)
+    .fetch_all(&mut **tx)
+    .await?;
+    let mut affected: BTreeSet<String> = old_nodes.into_iter().collect();
+    affected.extend(new_nodes);
+    for node in affected {
+        notify(tx, NODE_SYNC_CHANNEL, &node).await?;
+    }
+    Ok(())
 }
 
 /// Drop provisioned inbound users that the subscription's Access Group no
@@ -975,14 +1034,6 @@ async fn apply_assignment_diff(
     now: u64,
 ) -> Result<serde_json::Value, StoreError> {
     let subscription_id_i64 = id_i64(subscription_id)?;
-    let exists: Option<i64> =
-        sqlx::query_scalar("SELECT id FROM subscriptions WHERE id = $1 FOR UPDATE")
-            .bind(subscription_id_i64)
-            .fetch_optional(&mut **tx)
-            .await?;
-    if exists.is_none() {
-        return Err(StoreError::UnknownSubscription(subscription_id));
-    }
     for node_id in desired {
         let state: Option<(bool,)> =
             sqlx::query_as("SELECT revoked FROM nodes WHERE id = $1 FOR UPDATE")
@@ -994,6 +1045,14 @@ async fn apply_assignment_diff(
             Some((true,)) => return Err(StoreError::Conflict("node is revoked")),
             Some((false,)) => {}
         }
+    }
+    let exists: Option<i64> =
+        sqlx::query_scalar("SELECT id FROM subscriptions WHERE id = $1 FOR UPDATE")
+            .bind(subscription_id_i64)
+            .fetch_optional(&mut **tx)
+            .await?;
+    if exists.is_none() {
+        return Err(StoreError::UnknownSubscription(subscription_id));
     }
     let current_rows = sqlx::query("SELECT node_id FROM assignments WHERE subscription_id = $1")
         .bind(subscription_id_i64)
@@ -1011,8 +1070,11 @@ async fn apply_assignment_diff(
     let mut removed = Vec::new();
     for node_id in desired.difference(&current) {
         sqlx::query(
-            "INSERT INTO assignments (node_id, subscription_id) VALUES ($1, $2)
-             ON CONFLICT (node_id, subscription_id) DO NOTHING",
+            "INSERT INTO assignments (node_id, subscription_id, provisioned_by)
+             VALUES ($1, $2, NULL)
+             ON CONFLICT (node_id, subscription_id) DO UPDATE
+             SET provisioned_by = NULL
+             WHERE assignments.provisioned_by IS NOT NULL",
         )
         .bind(node_id.to_string())
         .bind(subscription_id_i64)
@@ -1105,6 +1167,7 @@ fn principal(
         role: role.to_owned(),
         permissions,
         own_permissions,
+        password_changed_at: None,
     }
 }
 

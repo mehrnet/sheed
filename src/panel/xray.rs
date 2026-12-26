@@ -83,6 +83,7 @@ pub(crate) fn xray_required(
                 && catalog.nodes.iter().any(|node| {
                     !node.revoked
                         && node.id.to_string() == *node_id
+                        && node.supports_protocol(&inbound.protocol)
                         && node
                             .address
                             .as_deref()
@@ -128,11 +129,11 @@ pub(crate) fn subscription_xray_configs(
             if !access.assigned_to_node(node_id) {
                 continue;
             }
-            let Some(node) = catalog
-                .nodes
-                .iter()
-                .find(|node| !node.revoked && node.id.to_string() == *node_id)
-            else {
+            let Some(node) = catalog.nodes.iter().find(|node| {
+                !node.revoked
+                    && node.id.to_string() == *node_id
+                    && node.supports_protocol(&inbound.protocol)
+            }) else {
                 continue;
             };
             let Some(node_address) = node
@@ -164,6 +165,15 @@ pub(crate) fn subscription_xray_configs(
             let group = groups
                 .iter()
                 .find(|group| group.inbound_id == inbound.id && group.outbound_id == route);
+            if catalog.has_listener_groups(&node.id.to_string(), &inbound.id)
+                && group.is_none()
+                && crate::panel::links::grouped_listener_protocol(
+                    &inbound.protocol,
+                    &inbound.settings,
+                )
+            {
+                continue;
+            }
             let group_port = group.map(|group| group.port);
             let group_address = group.and_then(|group| {
                 (!group.address.trim().is_empty()).then_some(group.address.as_str())
@@ -179,7 +189,9 @@ pub(crate) fn subscription_xray_configs(
                 None => node_address,
             };
             let port = match &ws {
-                Some(ws) => u64::from(ws.client_port),
+                Some(ws) => group_port
+                    .map(u64::from)
+                    .unwrap_or(u64::from(ws.client_port)),
                 None => group_port
                     .map(u64::from)
                     .or_else(|| inbound.settings.get("port").and_then(Value::as_u64))
@@ -515,9 +527,9 @@ fn shadowsocks_outbound(
     address: &str,
     port: u64,
 ) -> Option<Value> {
-    let method = inbound.settings.get("method")?.as_str()?;
-    let server_psk = inbound.settings.get("server_psk")?.as_str()?;
-    let user_psk = user.credentials.get("u_psk")?.as_str()?;
+    let method = inbound.settings.get("method")?.as_str()?.trim();
+    let server_psk = inbound.settings.get("server_psk")?.as_str()?.trim();
+    let user_psk = user.credentials.get("u_psk")?.as_str()?.trim();
     let mut outbound = json!({
         "tag": "proxy",
         "protocol": "shadowsocks",

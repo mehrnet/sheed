@@ -4,7 +4,7 @@
 //! deterministic plans and rendered configs. It performs no filesystem writes,
 //! process management, or kernel operations; `Projection` applies these plans.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -14,8 +14,8 @@ use crate::control::{InboundSet, InboundSpec, NodePolicy, OutboundSpec, PolicyRo
 use super::wireguard::render_outbound_tunnel_config;
 use super::{
     Assignment, DesiredAssignment, DesiredInbound, DesiredInboundUser, DesiredOpenVpn,
-    DesiredState, OutboundOpenVpnSettings, OutboundTunnelSettings, ShadowsocksCredentials,
-    ShadowsocksGroupRendered, validate_no_newlines,
+    DesiredState, OutboundOpenVpnSettings, OutboundTunnelSettings, Projection,
+    ShadowsocksCredentials, ShadowsocksGroupRendered, validate_no_newlines,
 };
 
 /// Outcome of a pure protocol planner.
@@ -229,6 +229,159 @@ pub(super) fn stats_address(base: &str, index: usize) -> String {
     format!("{host}:{}", port.saturating_add(index as u16))
 }
 
+pub(super) struct ShadowsocksAuxPorts {
+    pub api: String,
+    pub upstream: Option<u16>,
+}
+
+fn address_port(value: &str) -> Option<(String, u16)> {
+    let (host, port) = value.rsplit_once(':')?;
+    let port = port.parse::<u16>().ok()?;
+    Some((host.to_owned(), port))
+}
+
+/// Deterministically allocate stats API and WebSocket upstream ports for every
+/// active Shadowsocks listener group, avoiding public listener ports and the
+/// node's internal service ranges.
+pub(super) fn allocate_shadowsocks_aux_ports(
+    projection: &Projection,
+) -> Result<BTreeMap<String, ShadowsocksAuxPorts>> {
+    let mut out = BTreeMap::new();
+    let Some(set) = projection.inbounds.as_ref() else {
+        return Ok(out);
+    };
+    let (api_host, api_base) = address_port(&projection.shadowsocks_api)
+        .unwrap_or_else(|| (projection.shadowsocks_api.clone(), 0));
+    let mut used: BTreeSet<u16> = projection.groups.iter().map(|group| group.port).collect();
+    for inbound in set.inbounds.iter().filter(|inbound| inbound.enabled) {
+        let Ok(settings) = serde_json::from_str::<serde_json::Value>(&inbound.settings) else {
+            continue;
+        };
+        for value in [
+            settings.get("port"),
+            settings
+                .get("interface")
+                .and_then(|interface| interface.get("listen_port")),
+            settings.get("ws").and_then(|ws| ws.get("client_port")),
+        ]
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_u64)
+        .filter_map(|port| u16::try_from(port).ok())
+        {
+            used.insert(value);
+        }
+    }
+    let mut other_reserved = BTreeSet::new();
+    for address in [
+        projection.openvpn_management.as_str(),
+        projection.l2tp_cli.as_str(),
+        projection.hysteria2_stats.as_str(),
+        projection.trojan_api.as_str(),
+    ] {
+        if let Some((_, base)) = address_port(address) {
+            for offset in 0..=255u16 {
+                if let Some(port) = base.checked_add(offset) {
+                    other_reserved.insert(port);
+                }
+            }
+        }
+    }
+    let mut api_next = api_base;
+    let mut inbounds: Vec<&InboundSpec> = set
+        .inbounds
+        .iter()
+        .filter(|inbound| inbound.enabled && inbound.protocol == "shadowsocks")
+        .collect();
+    inbounds.sort_by(|left, right| left.id.cmp(&right.id));
+    for inbound in inbounds {
+        let settings: serde_json::Value = serde_json::from_str(&inbound.settings)
+            .with_context(|| format!("parsing Shadowsocks settings for {}", inbound.id))?;
+        let ws = crate::control::ws_transport(&settings);
+        let mut groups: Vec<&crate::control::ListenerGroup> = projection
+            .groups
+            .iter()
+            .filter(|group| group.inbound_id == inbound.id)
+            .collect();
+        groups.sort_by(|left, right| {
+            (left.outbound_id.as_str(), left.port).cmp(&(right.outbound_id.as_str(), right.port))
+        });
+        for group in groups {
+            if projection.group_users(inbound, group).is_empty() {
+                continue;
+            }
+            let mut upstream = None;
+            if let Some(ws) = &ws {
+                let explicit = ws.upstream_port.is_some();
+                let desired = ws.upstream_port(group.port);
+                if desired == group.port || desired == 0 {
+                    bail!(
+                        "Shadowsocks inbound {} needs a ws.upstream_port different from {}",
+                        inbound.id,
+                        group.port
+                    );
+                }
+                let chosen = if explicit {
+                    if used.contains(&desired) || other_reserved.contains(&desired) {
+                        bail!(
+                            "Shadowsocks inbound {} ws.upstream_port {} collides with another listener",
+                            inbound.id,
+                            desired
+                        );
+                    }
+                    desired
+                } else {
+                    (desired..=u16::MAX)
+                        .find(|port| {
+                            *port != group.port
+                                && !used.contains(port)
+                                && !other_reserved.contains(port)
+                        })
+                        .with_context(|| {
+                            format!(
+                                "Shadowsocks inbound {} could not allocate a ws upstream port",
+                                inbound.id
+                            )
+                        })?
+                };
+                used.insert(chosen);
+                upstream = Some(chosen);
+            }
+            let api = if api_base == 0 {
+                projection.shadowsocks_api.clone()
+            } else {
+                let available =
+                    |port: u16| !used.contains(&port) && !other_reserved.contains(&port);
+                let start = api_next.max(api_base);
+                let port = (start..=u16::MAX)
+                    .chain(api_base..start)
+                    .find(|port| available(*port))
+                    .with_context(|| {
+                        format!(
+                            "Shadowsocks inbound {} could not allocate a stats API port",
+                            inbound.id
+                        )
+                    })?;
+                api_next = port.saturating_add(1).max(api_base);
+                format!("{api_host}:{port}")
+            };
+            if api_base != 0
+                && let Some((_, port)) = address_port(&api)
+            {
+                used.insert(port);
+            }
+            out.insert(
+                format!(
+                    "{}\u{0}{}\u{0}{}",
+                    inbound.id, group.outbound_id, group.port
+                ),
+                ShadowsocksAuxPorts { api, upstream },
+            );
+        }
+    }
+    Ok(out)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_shadowsocks_listener(
     inbound: &InboundSpec,
@@ -248,6 +401,8 @@ pub(super) fn render_shadowsocks_listener(
     let server_psk = settings
         .get("server_psk")
         .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
         .with_context(|| format!("Shadowsocks inbound {} needs server_psk", inbound.id))?;
     let mtu = settings
         .get("mtu")

@@ -34,10 +34,10 @@ async fn tunnel_uris_are_served_in_base64_xray_and_hybrid(pool: sqlx::PgPool) {
             "users": [{
                 "subscription_id": 1,
                 "credentials": {
-                    "public_key": "client-public",
+                    "public_key": "gWhOGhX2MA7Lryn2UzEQvh6bqOL+KyD9gGG80JhkcnU=",
                     "private_key": CLIENT_KEY,
                     "allowed_ips": "10.66.0.2/32",
-                    "preshared_key": "psk-value",
+                    "preshared_key": "XkUiNs1j7eQ44xeTBCuTpcfEF2mVJBo/+ieki3UiZS4=",
                     "persistent_keepalive": 25
                 },
                 "enabled": true
@@ -74,7 +74,7 @@ async fn tunnel_uris_are_served_in_base64_xray_and_hybrid(pool: sqlx::PgPool) {
             "users": [{
                 "subscription_id": 1,
                 "credentials": {
-                    "public_key": "client-public-awg",
+                    "public_key": "n/DOZ4CQPuiDwP6kKDnBSequ++lZ5dHlv5Itl4O8ULQ=",
                     "private_key": CLIENT_KEY,
                     "allowed_ips": "10.67.0.2/32"
                 },
@@ -236,7 +236,7 @@ async fn tunnel_uris_are_served_in_base64_xray_and_hybrid(pool: sqlx::PgPool) {
     );
     assert_eq!(
         outbound["settings"]["peers"][0]["preSharedKey"],
-        "psk-value"
+        "XkUiNs1j7eQ44xeTBCuTpcfEF2mVJBo/+ieki3UiZS4="
     );
     assert_eq!(outbound["settings"]["peers"][0]["keepAlive"], 25);
 

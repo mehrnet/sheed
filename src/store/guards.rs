@@ -61,16 +61,67 @@ pub(super) async fn lock_subscriptions_tx(
         .iter()
         .map(|id| id_i64(*id))
         .collect::<Result<Vec<_>, _>>()?;
-    let rows = sqlx::query("SELECT id FROM subscriptions WHERE id = ANY($1) ORDER BY id FOR SHARE")
-        .bind(&sql_ids)
-        .fetch_all(&mut **tx)
-        .await?;
+    let rows =
+        sqlx::query("SELECT id FROM subscriptions WHERE id = ANY($1) ORDER BY id FOR UPDATE")
+            .bind(&sql_ids)
+            .fetch_all(&mut **tx)
+            .await?;
     let existing: BTreeSet<u64> = rows
         .iter()
         .map(|row| u64_from_i64(row.try_get::<i64, _>("id")?))
         .collect::<Result<_, StoreError>>()?;
     if let Some(missing) = ids.iter().find(|id| !existing.contains(id)) {
         return Err(StoreError::UnknownSubscription(*missing));
+    }
+    Ok(())
+}
+
+/// Protocols whose node renderer supports only one active listener per node
+/// (or one legacy non-WebSocket listener). WebSocket Shadowsocks, Trojan,
+/// Hysteria2, and native proxies can have multiple inbounds.
+pub(super) fn singleton_protocol_group(
+    protocol: &str,
+    settings: &serde_json::Value,
+) -> Option<&'static str> {
+    match protocol {
+        "wireguard" => Some("wireguard"),
+        "amneziawg" => Some("amneziawg"),
+        "openvpn" => Some("openvpn"),
+        "l2tp" | "l2tp-ipsec" => Some("l2tp"),
+        "ikev2" => Some("ikev2"),
+        "shadowsocks" => {
+            if crate::control::ws_transport(settings).is_some() {
+                None
+            } else {
+                Some("shadowsocks")
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Ensure a node does not receive two singleton-protocol inbounds. Called
+/// after node locks so concurrent imports are serialized.
+pub(super) async fn ensure_unique_protocol_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    nodes: &[String],
+    protocol: &str,
+    settings: &serde_json::Value,
+    replacing: &str,
+) -> Result<(), StoreError> {
+    let Some(group) = singleton_protocol_group(protocol, settings) else {
+        return Ok(());
+    };
+    let inbounds = super::inbounds::list_inbounds_tx(tx).await?;
+    for inbound in inbounds {
+        if inbound.id == replacing || !inbound.nodes.iter().any(|node| nodes.contains(node)) {
+            continue;
+        }
+        if singleton_protocol_group(&inbound.protocol, &inbound.settings) == Some(group) {
+            return Err(StoreError::Conflict(
+                "node already has an inbound of this protocol",
+            ));
+        }
     }
     Ok(())
 }
@@ -121,9 +172,8 @@ pub(super) async fn ensure_outbound_capacity_tx(
     Ok(())
 }
 
-/// Verify referenced inbounds exist and hold key-share locks so they cannot be
-/// deleted while a link or group write depends on them.
-pub(super) async fn lock_inbounds_exist_tx(
+/// Lock referenced inbound rows for update in deterministic id order.
+pub(super) async fn lock_inbounds_update_tx(
     tx: &mut Transaction<'_, Postgres>,
     ids: &[String],
 ) -> Result<(), StoreError> {
@@ -133,7 +183,7 @@ pub(super) async fn lock_inbounds_exist_tx(
     if ids.is_empty() {
         return Ok(());
     }
-    let rows = sqlx::query("SELECT id FROM inbounds WHERE id = ANY($1) ORDER BY id FOR KEY SHARE")
+    let rows = sqlx::query("SELECT id FROM inbounds WHERE id = ANY($1) ORDER BY id FOR UPDATE")
         .bind(&ids)
         .fetch_all(&mut **tx)
         .await?;

@@ -7,6 +7,9 @@ pub(super) async fn login(
     Extension(meta): Extension<RequestMeta>,
     Json(body): Json<Credentials>,
 ) -> Result<Json<AuthResponse>, ApiFailure> {
+    if let Err(message) = validate_login_input(&body) {
+        return Err(ApiFailure::bad_request(message));
+    }
     let username = body.username.trim().to_owned();
     let limiter_keys = vec![
         format!("ip:{}", meta.actor_ip.as_deref().unwrap_or("unknown")),
@@ -34,23 +37,6 @@ pub(super) async fn login(
             "too many login attempts; retry after {} seconds",
             retry_after.as_secs().max(1)
         )));
-    }
-    if let Err(error) = validate_credentials(&body) {
-        if let Ok(mut limiter) = state.login_limiter.lock() {
-            limiter.record_failure(&limiter_keys);
-        }
-        journal_security(
-            &state,
-            Some(&username),
-            "Login rejected",
-            "failure",
-            Some(error.code.as_str()),
-            Some("password"),
-            &meta,
-            json!({ "reason": error.message }),
-        )
-        .await;
-        return Err(error);
     }
     let owner = match state
         .store
@@ -140,9 +126,17 @@ pub(super) async fn login(
 
     let token = state
         .store
-        .create_panel_session(owner.user_id, "login", now_secs())
+        .create_panel_session_if_unchanged(
+            owner.user_id,
+            "login",
+            now_secs(),
+            owner.password_changed_at,
+        )
         .await
-        .map_err(store_failure)?;
+        .map_err(|error| match error {
+            crate::store::StoreError::Auth(_) => ApiFailure::unauthorized(),
+            other => store_failure(other),
+        })?;
     if let Ok(mut limiter) = state.login_limiter.lock() {
         limiter.record_success(&limiter_keys);
     }
@@ -163,4 +157,13 @@ pub(super) async fn login(
         token,
         principal: to_principal(owner),
     }))
+}
+
+fn validate_login_input(credentials: &Credentials) -> Result<(), String> {
+    let username = credentials.username.trim();
+    crate::panel::actions::validate::validate_panel_username(username)?;
+    if credentials.password.len() < 8 || credentials.password.len() > 256 {
+        return Err("password must be between 8 and 256 characters".into());
+    }
+    Ok(())
 }

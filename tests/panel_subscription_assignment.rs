@@ -25,7 +25,7 @@ async fn import_wireguard(app: &axum::Router, token: &str, name: &str, node: &st
             "users": [{
                 "subscription_id": 1,
                 "credentials": {
-                    "public_key": "client-public",
+                    "public_key": "gWhOGhX2MA7Lryn2UzEQvh6bqOL+KyD9gGG80JhkcnU=",
                     "private_key": CLIENT_KEY,
                     "allowed_ips": "10.66.0.2/32"
                 },

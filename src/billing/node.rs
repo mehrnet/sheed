@@ -162,6 +162,12 @@ impl NodeEstimate {
     /// last remaining estimate are kept, so a brief control-plane disconnect
     /// does not lose usage or reset throttling.
     pub fn begin_session(&mut self) {
+        // Reports that were in flight when the connection dropped stay
+        // reserved until the first authoritative snapshot of the new session
+        // (or process restart) resolves them. This prevents an immediate
+        // optimistic reclaim of bytes the master may have charged.
+        let in_flight = self.in_flight_bytes();
+        self.reserved_bytes = self.reserved_bytes.saturating_add(in_flight);
         self.in_flight.clear();
         self.next_report_seq = 1;
         self.snapshot.acked_report_seq = 0;

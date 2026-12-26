@@ -51,6 +51,64 @@ pub fn percent_decode(value: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
+/// Decode an `application/x-www-form-urlencoded` query component: `+` is a
+/// space, unlike a URL path segment where `+` is literal.
+pub fn decode_query(value: &str) -> Option<String> {
+    let normalized = value.replace('+', " ");
+    percent_decode(&normalized)
+}
+
+fn encode_url_path(path: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let bytes = path.as_bytes();
+    let mut out = String::with_capacity(path.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if byte == b'%'
+            && index + 2 < bytes.len()
+            && hex_digit(bytes[index + 1]).is_some()
+            && hex_digit(bytes[index + 2]).is_some()
+        {
+            out.push('%');
+            out.push(char::from(bytes[index + 1]));
+            out.push(char::from(bytes[index + 2]));
+            index += 3;
+            continue;
+        }
+        if byte.is_ascii_alphanumeric()
+            || matches!(
+                byte,
+                b'-' | b'.'
+                    | b'_'
+                    | b'~'
+                    | b'/'
+                    | b'!'
+                    | b'$'
+                    | b'&'
+                    | b'\''
+                    | b'('
+                    | b')'
+                    | b'*'
+                    | b'+'
+                    | b','
+                    | b';'
+                    | b'='
+                    | b':'
+                    | b'@'
+            )
+        {
+            out.push(char::from(byte));
+        } else {
+            out.push('%');
+            out.push(char::from(HEX[usize::from(byte >> 4)]));
+            out.push(char::from(HEX[usize::from(byte & 0x0f)]));
+        }
+        index += 1;
+    }
+    out
+}
+
 fn hex_digit(byte: u8) -> Option<u8> {
     match byte {
         b'0'..=b'9' => Some(byte - b'0'),
@@ -222,7 +280,7 @@ pub fn validate_public_url(value: &str) -> Result<String, &'static str> {
     }
     let path = &rest[authority_end..];
     validate_public_url_path(path)?;
-    let path = path.trim_end_matches('/');
+    let path = encode_url_path(path.trim_end_matches('/'));
     if path.is_empty() {
         Ok(format!("{scheme}://{authority}"))
     } else {
@@ -328,6 +386,15 @@ mod tests {
 
         assert_eq!(percent_decode("a%26b").as_deref(), Some("a&b"));
         assert_eq!(percent_decode("bad%ZZ"), None);
+
+        assert_eq!(decode_query("a+b%20c").as_deref(), Some("a b c"));
+        assert_eq!(decode_query("a%2Bb").as_deref(), Some("a+b"));
+        assert_eq!(decode_query("bad%ZZ"), None);
+        assert_eq!(
+            validate_public_url("https://panel.example/تست/路径").unwrap(),
+            "https://panel.example/%D8%AA%D8%B3%D8%AA/%E8%B7%AF%E5%BE%84"
+        );
+        assert!(validate_public_url("https://panel.example/%D8").is_err());
         let public = PublicUrl::parse("https://[2001:db8::1]:54330/base/").unwrap();
         assert_eq!(public.as_str(), "https://[2001:db8::1]:54330/base");
         assert_eq!(public.host_for_control(), "[2001:db8::1]");

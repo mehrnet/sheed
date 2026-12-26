@@ -871,6 +871,7 @@ fn render_policy(policy: &NodePolicy, root: &Path) {
                 DataPlaneKind::Shadowsocks,
                 DataPlaneKind::Hysteria2,
                 DataPlaneKind::Trojan,
+                DataPlaneKind::Proxy,
             ],
         ),
         ("l2tp", vec![DataPlaneKind::L2tp]),
@@ -879,7 +880,7 @@ fn render_policy(policy: &NodePolicy, root: &Path) {
         let dir = root.join(name);
         fs::create_dir_all(&dir).unwrap();
         let mut config = Config::default();
-        config.data_plane.kinds = kinds;
+        config.data_plane.kinds = kinds.clone();
         config.data_plane.apply = false;
         let instance = NodeInstance {
             root: dir.clone(),
@@ -889,7 +890,40 @@ fn render_policy(policy: &NodePolicy, root: &Path) {
         let mut projection = Projection::new(&instance, policy.node_id)
             .unwrap()
             .expect("projection");
-        projection.apply_policy(policy).unwrap();
+        let supported = |protocol: &str| {
+            kinds.iter().any(|kind| match kind {
+                DataPlaneKind::None => false,
+                DataPlaneKind::Wireguard => protocol == "wireguard",
+                DataPlaneKind::Amneziawg => protocol == "amneziawg",
+                DataPlaneKind::Openvpn => protocol == "openvpn",
+                DataPlaneKind::L2tp => matches!(protocol, "l2tp" | "l2tp-ipsec"),
+                DataPlaneKind::Ikev2 => protocol == "ikev2",
+                DataPlaneKind::Shadowsocks => protocol == "shadowsocks",
+                DataPlaneKind::Hysteria2 => protocol == "hysteria2",
+                DataPlaneKind::Trojan => protocol == "trojan",
+                DataPlaneKind::Proxy => matches!(protocol, "socks" | "http" | "mixed"),
+            })
+        };
+        let inbound_ids: std::collections::BTreeSet<String> = policy
+            .inbounds
+            .iter()
+            .filter(|inbound| supported(&inbound.protocol))
+            .map(|inbound| inbound.id.clone())
+            .collect();
+        let mut compatible = policy.clone();
+        compatible
+            .inbounds
+            .retain(|inbound| inbound_ids.contains(&inbound.id));
+        compatible
+            .groups
+            .retain(|group| inbound_ids.contains(&group.inbound_id));
+        compatible.routes.retain(|route| {
+            route
+                .inbound_id
+                .as_ref()
+                .is_none_or(|id| inbound_ids.contains(id))
+        });
+        projection.apply_policy(&compatible).unwrap();
     }
 }
 

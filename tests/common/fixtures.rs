@@ -111,7 +111,7 @@ pub fn standard_wireguard_inbound() -> Value {
         "users": [{
             "subscription_id": 1,
             "credentials": {
-                "public_key": "client-public",
+                "public_key": "gWhOGhX2MA7Lryn2UzEQvh6bqOL+KyD9gGG80JhkcnU=",
                 "private_key": CLIENT_KEY,
                 "allowed_ips": "10.66.0.2/32"
             },
@@ -286,7 +286,7 @@ pub async fn shared_wireguard_pair(
             "protocol": "wireguard",
             "settings": {
                 "interface": {
-                    "private_key": "server-private",
+                    "private_key": "xsN00mH5HkgmIK3DAjk/BFwtlC8HN6vUqC5IXpuYjno=",
                     "address": "10.66.0.1/24",
                     "listen_port": 51820
                 }

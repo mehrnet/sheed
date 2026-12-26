@@ -1,6 +1,6 @@
 //! Subscription access and route store methods.
 
-use super::templates::{load_template_for_apply_tx, template_access_lists_tx};
+use super::templates::load_template_for_apply_tx;
 use super::*;
 
 #[derive(Debug, Clone)]
@@ -52,6 +52,25 @@ impl PgStore {
             Some(false) => return Err(StoreError::Conflict("access group is disabled")),
             Some(true) => {}
         }
+        let old_group: Option<String> =
+            sqlx::query_scalar("SELECT access_group_id FROM subscriptions WHERE id = $1")
+                .bind(id_i64(subscription_id)?)
+                .fetch_optional(&mut *tx)
+                .await?
+                .flatten();
+        let mut extra_inbounds = Vec::new();
+        if let Some(old_group) = old_group.as_deref()
+            && old_group != access_group_id
+        {
+            extra_inbounds = access_groups::access_group_inbound_ids_tx(&mut tx, old_group).await?;
+        }
+        access_groups::lock_access_group_scope_tx(
+            &mut tx,
+            access_group_id,
+            &extra_inbounds,
+            &[subscription_id],
+        )
+        .await?;
         let exists: Option<i64> =
             sqlx::query_scalar("SELECT id FROM subscriptions WHERE id = $1 FOR UPDATE")
                 .bind(id_i64(subscription_id)?)
@@ -132,72 +151,25 @@ impl PgStore {
             Some(true) => {}
             _ => return Err(StoreError::Conflict("access group is disabled")),
         }
-
-        let mut persisted = load_subscription_tx(&mut tx, subscription_id, true)
-            .await?
-            .ok_or(StoreError::UnknownSubscription(subscription_id))?;
-        let existing_group: Option<String> =
-            sqlx::query_scalar("SELECT access_group_id FROM subscriptions WHERE id = $1")
-                .bind(id_i64(subscription_id)?)
-                .fetch_one(&mut *tx)
-                .await?;
-        if let Some(existing) = existing_group
-            && existing != access_group_id
-        {
-            return Err(StoreError::Conflict(
-                "subscription already has a different access group",
-            ));
-        }
-
-        let subscription_token: String = sqlx::query_scalar(
-            "UPDATE subscriptions
-             SET access_group_id = $2,
-                 subscription_token = COALESCE(subscription_token, $3),
-                 updated_at = $4
-             WHERE id = $1
-             RETURNING subscription_token",
+        access_groups::lock_access_group_scope_tx(
+            &mut tx,
+            &access_group_id,
+            &[],
+            &[subscription_id],
         )
-        .bind(id_i64(subscription_id)?)
-        .bind(&access_group_id)
-        .bind(token)
-        .bind(now_i64(now)?)
-        .fetch_one(&mut *tx)
         .await?;
-
-        let quota_id = if let Some(terms) = quota_terms {
-            let effective = now.max(persisted.subscription.last_event_at());
-            let quota_id = persisted.subscription.activate(terms, effective)?;
-            persisted.control_version = persisted.control_version.saturating_add(1);
-            persisted.next_event_at = next_event_at(&persisted.subscription)?;
-            upsert_subscription(&mut tx, &persisted, now_i64(effective)?, true).await?;
-            Some(quota_id)
-        } else {
-            None
-        };
-
-        sync_subscription_access_group_tx(&mut tx, subscription_id, &access_group_id, now).await?;
-        if let Some(generator) = generator {
-            redemption::provision_access_group_tx(
-                &mut tx,
-                subscription_id,
-                &access_group_id,
-                now,
-                Some(generator),
-            )
-            .await?;
-        }
-        let (inbound_ids, outbound_ids) =
-            template_access_lists_tx(&mut tx, &access_group_id).await?;
-        tx.commit().await?;
-        Ok(AppliedTemplate {
+        let applied = apply_template_body_tx(
+            &mut tx,
             subscription_id,
-            access_group_id,
-            subscription_token,
-            quota_id,
-            control_version: persisted.control_version,
-            inbound_ids,
-            outbound_ids,
-        })
+            &access_group_id,
+            quota_terms,
+            token,
+            now,
+            generator,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(applied)
     }
 
     /// Rotate the bearer token behind a subscription's public URL.
@@ -452,6 +424,83 @@ impl PgStore {
     ) -> Result<SubscriptionAccess, StoreError> {
         self.subscription_entitlement(subscription_id).await
     }
+}
+
+/// Apply a validated template/quota inside an existing transaction whose
+/// Access Group resources and subscription row are already locked.
+pub(super) async fn apply_template_body_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    subscription_id: u64,
+    access_group_id: &str,
+    quota_terms: Option<crate::billing::Quota>,
+    token: &str,
+    now: u64,
+    generator: Option<&redemption::CredentialGenerator<'_>>,
+) -> Result<AppliedTemplate, StoreError> {
+    let mut persisted = load_subscription_tx(tx, subscription_id, true)
+        .await?
+        .ok_or(StoreError::UnknownSubscription(subscription_id))?;
+    let existing_group: Option<String> =
+        sqlx::query_scalar("SELECT access_group_id FROM subscriptions WHERE id = $1")
+            .bind(id_i64(subscription_id)?)
+            .fetch_one(&mut **tx)
+            .await?;
+    if let Some(existing) = existing_group
+        && existing != access_group_id
+    {
+        return Err(StoreError::Conflict(
+            "subscription already has a different access group",
+        ));
+    }
+
+    let subscription_token: String = sqlx::query_scalar(
+        "UPDATE subscriptions
+         SET access_group_id = $2,
+             subscription_token = COALESCE(subscription_token, $3),
+             updated_at = $4
+         WHERE id = $1
+         RETURNING subscription_token",
+    )
+    .bind(id_i64(subscription_id)?)
+    .bind(access_group_id)
+    .bind(token)
+    .bind(now_i64(now)?)
+    .fetch_one(&mut **tx)
+    .await?;
+
+    let quota_id = if let Some(terms) = quota_terms {
+        let effective = now.max(persisted.subscription.last_event_at());
+        let quota_id = persisted.subscription.activate(terms, effective)?;
+        persisted.control_version = persisted.control_version.saturating_add(1);
+        persisted.next_event_at = next_event_at(&persisted.subscription)?;
+        upsert_subscription(tx, &persisted, now_i64(effective)?, true).await?;
+        Some(quota_id)
+    } else {
+        None
+    };
+
+    sync_subscription_access_group_tx(tx, subscription_id, access_group_id, now).await?;
+    if let Some(generator) = generator {
+        redemption::provision_access_group_tx(
+            tx,
+            subscription_id,
+            access_group_id,
+            now,
+            Some(generator),
+        )
+        .await?;
+    }
+    let (inbound_ids, outbound_ids) =
+        super::templates::template_access_lists_tx(tx, access_group_id).await?;
+    Ok(AppliedTemplate {
+        subscription_id,
+        access_group_id: access_group_id.to_owned(),
+        subscription_token,
+        quota_id,
+        control_version: persisted.control_version,
+        inbound_ids,
+        outbound_ids,
+    })
 }
 
 pub(super) async fn subscription_entitlements_tx(

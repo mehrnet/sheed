@@ -39,6 +39,43 @@ pub fn detect(instance: &NodeInstance) -> NodeCapabilities {
     }
 
     let data_plane = &instance.config.data_plane;
+    let mut reserve = |port: Option<u16>, range: bool| {
+        let Some(port) = port else { return };
+        let feature = if range {
+            let end = port.saturating_add(255);
+            format!("reserved-port-range:{port}-{end}")
+        } else {
+            format!("reserved-port:{port}")
+        };
+        if !features.contains(&feature) {
+            features.push(feature);
+        }
+    };
+    for (address, range) in [
+        (data_plane.openvpn_management.as_str(), true),
+        (data_plane.l2tp_cli.as_str(), false),
+        (data_plane.shadowsocks_api.as_str(), true),
+        (data_plane.hysteria2_stats.as_str(), true),
+        (data_plane.trojan_api.as_str(), true),
+    ] {
+        reserve(
+            address
+                .rsplit_once(':')
+                .and_then(|(_, port)| port.parse().ok()),
+            range,
+        );
+    }
+    if instance.config.subscription_replica.enabled {
+        reserve(
+            instance
+                .config
+                .subscription_replica
+                .listen
+                .rsplit_once(':')
+                .and_then(|(_, port)| port.parse().ok()),
+            false,
+        );
+    }
     let mut cores = Vec::new();
     for kind in data_plane.effective_kinds() {
         let binary = core_binary(kind, instance);

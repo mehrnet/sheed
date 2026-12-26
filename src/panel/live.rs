@@ -82,8 +82,18 @@ impl LiveMetrics {
 
     /// Record one cumulative sample and derive throughput since the previous
     /// sample for the same boot.
-    pub fn publish(&self, metrics: NodeMetrics, now: u64) {
+    pub fn publish(&self, metrics: NodeMetrics, now: u64) -> bool {
         let mut inner = lock_or_recover(&self.inner);
+        if let Some(previous) = inner
+            .nodes
+            .get(&metrics.node_id)
+            .and_then(|node| node.latest.as_ref())
+            && (metrics.sampled_at < previous.sampled_at
+                || (metrics.boot_id == previous.boot_id && metrics.seq <= previous.seq)
+                || (metrics.epoch != previous.epoch && metrics.sampled_at == previous.sampled_at))
+        {
+            return false;
+        }
         let point = match inner.nodes.get(&metrics.node_id) {
             Some(previous) => derive_point(previous.latest.as_ref(), &metrics),
             None => {
@@ -105,14 +115,26 @@ impl LiveMetrics {
             entry.history.pop_front();
         }
         entry.history.push_back(point);
+        true
     }
 
     /// Record the desired-state acknowledgement sent by a node.
     pub fn publish_state(&self, state: NodeStateReport, now: u64) {
         let mut inner = lock_or_recover(&self.inner);
         let entry = inner.nodes.entry(state.node_id).or_default();
+        if let Some(previous) = entry.state.as_ref()
+            && state.sampled_at < previous.sampled_at
+        {
+            return;
+        }
         entry.state = Some(state);
         entry.state_at = now;
+    }
+
+    /// Drop live samples and state when a node's control session ends.
+    pub fn clear_node(&self, node_id: NodeId) {
+        let mut inner = lock_or_recover(&self.inner);
+        inner.nodes.remove(&node_id);
     }
 
     /// Generation and checksum the master last sent to a node.

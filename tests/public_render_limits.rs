@@ -9,6 +9,7 @@ use axum::body::Body;
 use axum::http::StatusCode;
 use common::*;
 use serde_json::json;
+use sheed::panel::ratelimit::LoginLimiter;
 use tokio::sync::Semaphore;
 use tower::ServiceExt;
 
@@ -122,4 +123,38 @@ async fn template_preview_rendering_is_bounded_and_off_worker(pool: sqlx::PgPool
             .contains("timed out"),
         "{timed_out}"
     );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn public_subscription_requests_are_rate_limited_before_lookup(pool: sqlx::PgPool) {
+    let mut api_state = state(pool);
+    api_state = api_state.with_public_subscription_limiter(LoginLimiter::new(
+        Duration::from_secs(60),
+        1,
+        Duration::from_secs(60),
+    ));
+    let app = sheed::panel::api::router(api_state);
+    let response = app
+        .clone()
+        .oneshot(
+            request("GET", "/sub/unknown-token?format=json")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let body = body_text(response).await;
+    assert!(body.contains("subscription unavailable"), "{body}");
+    assert!(!body.contains("unknown-token"), "{body}");
+
+    let response = app
+        .oneshot(
+            request("GET", "/sub/another-unknown-token?format=json")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
 }

@@ -519,6 +519,9 @@ impl PgStore {
         request_id: Option<&str>,
         now: u64,
     ) -> Result<IdempotencyState, StoreError> {
+        const STALE_IN_PROGRESS_SECS: u64 = 300;
+        let now_i = now_i64(now)?;
+        let mut tx = self.pool.begin().await?;
         let inserted = sqlx::query(
             "INSERT INTO idempotency_keys
                  (key, action_id, actor, request_id, status, created_at, updated_at)
@@ -530,10 +533,32 @@ impl PgStore {
         .bind(action_id)
         .bind(actor)
         .bind(request_id)
-        .bind(now_i64(now)?)
-        .fetch_optional(&self.pool)
+        .bind(now_i)
+        .fetch_optional(&mut *tx)
         .await?;
         if inserted.is_some() {
+            tx.commit().await?;
+            return Ok(IdempotencyState::Started);
+        }
+        let stale_before =
+            i64::try_from(now.saturating_sub(STALE_IN_PROGRESS_SECS)).unwrap_or(i64::MIN);
+        let claimed = sqlx::query(
+            "UPDATE idempotency_keys
+             SET request_id = COALESCE($4, request_id), updated_at = $5
+             WHERE key = $1 AND action_id = $2 AND actor IS NOT DISTINCT FROM $3
+               AND status = 'in_progress' AND updated_at <= $6
+             RETURNING key",
+        )
+        .bind(key)
+        .bind(action_id)
+        .bind(actor)
+        .bind(request_id)
+        .bind(now_i)
+        .bind(stale_before)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if claimed.is_some() {
+            tx.commit().await?;
             return Ok(IdempotencyState::Started);
         }
         let row = sqlx::query(
@@ -542,26 +567,42 @@ impl PgStore {
              FROM idempotency_keys WHERE key = $1",
         )
         .bind(key)
-        .fetch_one(&self.pool)
+        .fetch_optional(&mut *tx)
         .await?;
-        let existing_action: String = row.try_get("action_id")?;
-        let existing_actor: Option<String> = row.try_get("actor")?;
-        if existing_action != action_id || existing_actor.as_deref() != actor {
-            return Ok(IdempotencyState::Conflict {
-                action_id: existing_action,
-            });
-        }
-        let status: String = row.try_get("status")?;
-        if status == "in_progress" {
-            return Ok(IdempotencyState::InProgress);
-        }
-        Ok(IdempotencyState::Completed {
-            action_id: existing_action,
-            response_status: row.try_get("response_status")?,
-            response_body: row.try_get("response_body")?,
-            error_code: row.try_get("error_code")?,
-            error_message: row.try_get("error_message")?,
-        })
+        let Some(row) = row else {
+            // Pruned between our conflict and read. Start over with one
+            // fresh insert attempt.
+            tx.rollback().await?;
+            let inserted = sqlx::query(
+                "INSERT INTO idempotency_keys
+                     (key, action_id, actor, request_id, status, created_at, updated_at)
+                 VALUES ($1, $2, $3, $4, 'in_progress', $5, $5)
+                 ON CONFLICT (key) DO NOTHING
+                 RETURNING key",
+            )
+            .bind(key)
+            .bind(action_id)
+            .bind(actor)
+            .bind(request_id)
+            .bind(now_i)
+            .fetch_optional(&self.pool)
+            .await?;
+            if inserted.is_some() {
+                return Ok(IdempotencyState::Started);
+            }
+            let row = sqlx::query(
+                "SELECT action_id, actor, status, response_status, response_body, error_code,
+                        error_message
+                 FROM idempotency_keys WHERE key = $1",
+            )
+            .bind(key)
+            .fetch_one(&self.pool)
+            .await?;
+            return decode_idempotency_state(row, action_id, actor);
+        };
+        let state = decode_idempotency_state(row, action_id, actor)?;
+        tx.commit().await?;
+        Ok(state)
     }
     #[allow(clippy::too_many_arguments)]
     pub async fn complete_idempotent(
@@ -574,21 +615,19 @@ impl PgStore {
         error_message: Option<&str>,
         now: u64,
     ) -> Result<(), StoreError> {
-        sqlx::query(
-            "UPDATE idempotency_keys
-             SET status = $2, response_status = $3, response_body = $4,
-                 error_code = $5, error_message = $6, updated_at = $7
-             WHERE key = $1",
+        let mut tx = self.pool.begin().await?;
+        complete_idempotent_tx(
+            &mut tx,
+            key,
+            status,
+            response_status,
+            response_body,
+            error_code,
+            error_message,
+            now,
         )
-        .bind(key)
-        .bind(status)
-        .bind(response_status)
-        .bind(response_body)
-        .bind(error_code)
-        .bind(error_message)
-        .bind(now_i64(now)?)
-        .execute(&self.pool)
         .await?;
+        tx.commit().await?;
         Ok(())
     }
     pub async fn ensure_journal_partitions(&self, now: u64) -> Result<(), StoreError> {
@@ -784,6 +823,9 @@ impl PgStore {
     ) -> Result<u64, StoreError> {
         let cutoff = now.saturating_sub(retention_days.saturating_mul(86_400));
         let mut tx = self.pool.begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext('sheed_journal_chain')::bigint)")
+            .execute(&mut *tx)
+            .await?;
         sqlx::query("SELECT set_config('sheed.journal_maintenance', 'on', true)")
             .execute(&mut *tx)
             .await?;
@@ -867,6 +909,9 @@ impl PgStore {
     ) -> Result<u64, StoreError> {
         let cutoff = now.saturating_sub(retention_days.saturating_mul(86_400));
         let mut tx = self.pool.begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext('sheed_journal_chain')::bigint)")
+            .execute(&mut *tx)
+            .await?;
         sqlx::query("SELECT set_config('sheed.journal_maintenance', 'on', true)")
             .execute(&mut *tx)
             .await?;
@@ -1058,5 +1103,74 @@ impl PgStore {
         .fetch_one(&self.pool)
         .await?;
         u64::try_from(count).map_err(|_| StoreError::Corrupt("negative journal count"))
+    }
+}
+
+fn decode_idempotency_state(
+    row: sqlx::postgres::PgRow,
+    action_id: &str,
+    actor: Option<&str>,
+) -> Result<IdempotencyState, StoreError> {
+    let existing_action: String = row.try_get("action_id")?;
+    let existing_actor: Option<String> = row.try_get("actor")?;
+    if existing_action != action_id || existing_actor.as_deref() != actor {
+        return Ok(IdempotencyState::Conflict {
+            action_id: existing_action,
+        });
+    }
+    let status: String = row.try_get("status")?;
+    if status == "in_progress" {
+        return Ok(IdempotencyState::InProgress);
+    }
+    Ok(IdempotencyState::Completed {
+        action_id: existing_action,
+        response_status: row.try_get("response_status")?,
+        response_body: row.try_get("response_body")?,
+        error_code: row.try_get("error_code")?,
+        error_message: row.try_get("error_message")?,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn complete_idempotent_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    key: &str,
+    status: &str,
+    response_status: i32,
+    response_body: Option<&serde_json::Value>,
+    error_code: Option<&str>,
+    error_message: Option<&str>,
+    now: u64,
+) -> Result<(), StoreError> {
+    let updated = sqlx::query(
+        "UPDATE idempotency_keys
+         SET status = $2, response_status = $3, response_body = $4,
+             error_code = $5, error_message = $6, updated_at = $7
+         WHERE key = $1 AND status = 'in_progress'
+         RETURNING key",
+    )
+    .bind(key)
+    .bind(status)
+    .bind(response_status)
+    .bind(response_body)
+    .bind(error_code)
+    .bind(error_message)
+    .bind(now_i64(now)?)
+    .fetch_optional(&mut **tx)
+    .await?;
+    if updated.is_some() {
+        return Ok(());
+    }
+    let existing: Option<String> =
+        sqlx::query_scalar("SELECT status FROM idempotency_keys WHERE key = $1")
+            .bind(key)
+            .fetch_optional(&mut **tx)
+            .await?;
+    match existing.as_deref() {
+        Some(current) if current == status => Ok(()),
+        Some(_) => Err(StoreError::Conflict(
+            "idempotency key was completed by another request",
+        )),
+        None => Err(StoreError::Conflict("idempotency key disappeared")),
     }
 }

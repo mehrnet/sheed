@@ -325,7 +325,7 @@ impl MasterService {
             .iter()
             .map(|outbound| outbound.id.clone())
             .collect();
-        let outbounds = outbound_records
+        let outbounds: Vec<OutboundSpec> = outbound_records
             .into_iter()
             .map(|outbound| OutboundSpec {
                 id: outbound.id,
@@ -485,6 +485,11 @@ impl MasterService {
                     continue;
                 };
                 if route.blackhole {
+                    continue;
+                }
+                if !group_egress_supported(&inbound.protocol, &route.outbound_id, &outbounds) {
+                    // Hysteria 2 has no dialer mark support: keep non-direct
+                    // egress groups fail-closed instead of leaking direct.
                     continue;
                 }
                 group_inputs
@@ -768,6 +773,16 @@ impl MasterService {
     }
 }
 
+/// Whether an egress group can be rendered for this protocol without leaking
+/// bypass traffic. Hysteria 2 cannot pin dialer traffic to a kernel mark, so
+/// only direct grouped egress is safe.
+fn group_egress_supported(protocol: &str, outbound_id: &str, outbounds: &[OutboundSpec]) -> bool {
+    protocol != "hysteria2"
+        || outbounds
+            .iter()
+            .any(|outbound| outbound.id == outbound_id && outbound.protocol == "direct")
+}
+
 fn listener_base_port(inbound: &InboundSpec) -> Option<u16> {
     let settings: serde_json::Value = serde_json::from_str(&inbound.settings).ok()?;
     // Only protocols whose node renderer understands groups are enabled here.
@@ -811,4 +826,29 @@ fn openvpn_base_address(server: &str) -> Option<String> {
     let ip: std::net::Ipv4Addr = network.parse().ok()?;
     let octets = ip.octets();
     Some(format!("{}.{}.{}.0/24", octets[0], octets[1], octets[2]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn outbound(id: &str, protocol: &str) -> OutboundSpec {
+        OutboundSpec {
+            id: id.into(),
+            name: id.into(),
+            protocol: protocol.into(),
+            enabled: true,
+            settings: "{}".into(),
+        }
+    }
+
+    #[test]
+    fn hysteria2_group_egress_is_fail_closed_for_non_direct_routes() {
+        let outbounds = vec![outbound("direct", "direct"), outbound("wg", "wireguard")];
+        assert!(group_egress_supported("hysteria2", "direct", &outbounds));
+        assert!(!group_egress_supported("hysteria2", "wg", &outbounds));
+        assert!(!group_egress_supported("hysteria2", "missing", &outbounds));
+        assert!(group_egress_supported("wireguard", "wg", &outbounds));
+        assert!(group_egress_supported("openvpn", "wg", &outbounds));
+    }
 }

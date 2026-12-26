@@ -19,7 +19,7 @@ use crate::node::process::{ProcessSpec, ProcessSupervisor};
 use super::plan::ProtocolPlan;
 use super::{
     Projection, ensure_group_process, inbound_ws_transport, reconcile_group_process,
-    render_shadowsocks_listener, safe_state_stem, stats_address, write_atomic,
+    render_shadowsocks_listener, safe_state_stem, write_atomic,
 };
 
 pub(super) struct ShadowsocksWsGroup {
@@ -77,9 +77,9 @@ pub(super) fn plan(
         return Ok(ProtocolPlan::Stop);
     }
 
-    let raw_group_count = projection.shadowsocks_groups.len();
+    let aux_ports = super::plan::allocate_shadowsocks_aux_ports(projection)?;
     let mut planned = Vec::new();
-    for (ws_index, inbound) in inbounds.iter().enumerate() {
+    for inbound in inbounds.iter() {
         let settings: serde_json::Value = serde_json::from_str(&inbound.settings)
             .with_context(|| format!("parsing Shadowsocks settings for {}", inbound.id))?;
         let ws = crate::control::ws_transport(&settings).with_context(|| {
@@ -95,16 +95,8 @@ pub(super) fn plan(
         if groups.is_empty() {
             continue;
         }
-        for (group_index, group) in groups.into_iter().enumerate() {
+        for group in groups.into_iter() {
             let public_port = group.port;
-            let upstream_port = ws.upstream_port(public_port);
-            if upstream_port == public_port {
-                bail!(
-                    "Shadowsocks inbound {} needs a ws.upstream_port different from {}",
-                    inbound.id,
-                    public_port
-                );
-            }
             let users = projection.group_users(inbound, &group);
             if users.is_empty() {
                 continue;
@@ -113,6 +105,18 @@ pub(super) fn plan(
                 "{}\u{0}{}\u{0}{}",
                 inbound.id, group.outbound_id, public_port
             );
+            let aux = aux_ports.get(&key).with_context(|| {
+                format!(
+                    "Shadowsocks WS inbound {} group {} has no allocated aux ports",
+                    inbound.id, public_port
+                )
+            })?;
+            let Some(upstream_port) = aux.upstream else {
+                bail!(
+                    "Shadowsocks WS inbound {} is missing an upstream port",
+                    inbound.id
+                );
+            };
             let config_path = projection
                 .shadowsocks_config_path
                 .with_file_name(format!("shadowsocks-ws-{public_port}.json"));
@@ -121,10 +125,7 @@ pub(super) fn plan(
                 safe_state_stem(&inbound.id)
             ));
             let map_path = users_path.with_extension("map.json");
-            let api = stats_address(
-                &projection.shadowsocks_api,
-                raw_group_count + ws_index * 8 + group_index,
-            );
+            let api = aux.api.clone();
             let rendered = render_shadowsocks_listener(
                 inbound,
                 &settings,

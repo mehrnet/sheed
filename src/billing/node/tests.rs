@@ -186,7 +186,7 @@ fn ack_ahead_advances_the_local_report_sequence() {
 }
 
 #[test]
-fn begin_session_drops_in_flight_but_keeps_unreported_usage() {
+fn begin_session_reserves_in_flight_until_a_snapshot() {
     let mut n = NodeEstimate::new(snapshot(1000, 1, 0));
     n.record_usage(300);
     let first = n.take_report();
@@ -197,11 +197,18 @@ fn begin_session_drops_in_flight_but_keeps_unreported_usage() {
     n.begin_session();
     assert_eq!(n.in_flight_len(), 0);
     assert_eq!(n.unreported_bytes(), 50);
-    assert_eq!(n.estimated_remaining(), 950);
+    assert_eq!(n.reserved_bytes(), 300);
+    assert_eq!(n.estimated_remaining(), 650);
     n.record_usage(10);
     let next = n.take_report();
     assert_eq!(next.seq, 1);
     assert_eq!(next.bytes, 60);
+    assert_eq!(n.estimated_remaining(), 640);
+
+    // The reconnect snapshot is authoritative and clears the reservation.
+    assert!(n.observe(snapshot(700, 2, 0)));
+    assert_eq!(n.reserved_bytes(), 0);
+    assert_eq!(n.estimated_remaining(), 640);
 }
 
 #[test]

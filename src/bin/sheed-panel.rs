@@ -451,9 +451,7 @@ async fn setup_owner(
     save_token: Option<PathBuf>,
 ) -> Result<()> {
     let username = username.trim();
-    if username.len() < 3 || username.len() > 64 {
-        bail!("username must be between 3 and 64 characters");
-    }
+    sheed::panel::actions::validate_panel_username(username).map_err(anyhow::Error::msg)?;
     if password.len() < 8 || password.len() > 256 {
         bail!("password must be between 8 and 256 characters");
     }

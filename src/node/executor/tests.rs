@@ -92,3 +92,46 @@ fn data_plane_failure_still_applies_kernel_routes_without_fail_closed() {
         "{calls:?}"
     );
 }
+
+#[test]
+fn metrics_batch_cursor_pages_through_a_full_minute() {
+    use crate::control::MAX_METRICS_BATCH;
+    use crate::node::metrics::{MetricSample, MetricsStore};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = Config::default();
+    config.data_plane.kinds = vec![DataPlaneKind::Wireguard];
+    config.data_plane.apply = false;
+    let instance = NodeInstance {
+        root: dir.path().to_path_buf(),
+        config_path: dir.path().join("sheed-node.toml"),
+        config,
+    };
+    let mut executor = NodeExecutor::new(&instance, crate::id::Id::from(7u128))
+        .unwrap()
+        .unwrap();
+    let mut store = MetricsStore::open(&dir.path().join("state/metrics.db")).unwrap();
+    let samples: Vec<_> = (0..=MAX_METRICS_BATCH)
+        .map(|index| MetricSample {
+            scope: "route".into(),
+            key: format!("key-{index:05}"),
+            metric: "rx_bytes".into(),
+            value: index as u64,
+        })
+        .collect();
+    store.record(60, &samples).unwrap();
+    executor.metrics = Some(store);
+
+    let first = executor.metrics_batch(120_000).expect("first batch");
+    assert_eq!(first.samples.len(), MAX_METRICS_BATCH);
+    assert_eq!(first.samples[0].key, "key-00000");
+    // The master only acknowledges whole minutes, so a saturated first batch
+    // leaves the watermark before minute 1 and the next poll resumes after the
+    // cursor instead of dropping the remainder.
+    executor.metrics_uploaded(0);
+    let second = executor.metrics_batch(120_000).expect("remaining batch");
+    assert_eq!(second.samples.len(), 1);
+    assert_eq!(second.samples[0].key, format!("key-{MAX_METRICS_BATCH:05}"));
+    executor.metrics_uploaded(1);
+    assert!(executor.metrics_batch(120_000).is_none());
+}

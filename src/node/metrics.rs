@@ -178,6 +178,62 @@ impl MetricsStore {
             .map_err(Into::into)
     }
 
+    /// Fetch completed minutes newer than `after_minute` and older than
+    /// `before_minute`, resuming lexicographically after `cursor` within the
+    /// same ordering. A saturated batch can therefore continue through a
+    /// minute containing more rows than one message.
+    pub fn pending_before_after(
+        &self,
+        after_minute: u64,
+        before_minute: u64,
+        cursor: Option<&(u64, String, String, String)>,
+        limit: usize,
+    ) -> Result<Vec<StoredSample>> {
+        let limit = i64::try_from(limit.max(1)).unwrap_or(i64::MAX);
+        let mut statement = self.conn.prepare(
+            "SELECT boot_id, minute, scope, key, metric, value
+             FROM samples
+             WHERE minute > ?1 AND minute < ?2
+               AND (
+                   ?3 IS NULL
+                   OR (minute, scope, key, metric) > (?3, ?4, ?5, ?6)
+               )
+             ORDER BY minute, scope, key, metric LIMIT ?7",
+        )?;
+        let (cursor_minute, cursor_scope, cursor_key, cursor_metric) = match cursor {
+            Some((minute, scope, key, metric)) => (
+                Some(i64::try_from(*minute).unwrap_or(i64::MAX)),
+                Some(scope.as_str()),
+                Some(key.as_str()),
+                Some(metric.as_str()),
+            ),
+            None => (None, None, None, None),
+        };
+        let rows = statement.query_map(
+            params![
+                i64::try_from(after_minute).unwrap_or(i64::MAX),
+                i64::try_from(before_minute).unwrap_or(i64::MAX),
+                cursor_minute,
+                cursor_scope,
+                cursor_key,
+                cursor_metric,
+                limit
+            ],
+            |row| {
+                Ok(StoredSample {
+                    boot_id: row.get(0)?,
+                    minute: u64::try_from(row.get::<_, i64>(1)?).unwrap_or(0),
+                    scope: row.get(2)?,
+                    key: row.get(3)?,
+                    metric: row.get(4)?,
+                    value: u64::try_from(row.get::<_, i64>(5)?).unwrap_or(0),
+                })
+            },
+        )?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
     pub fn uploaded_minute(&self) -> Result<u64> {
         match self.conn.query_row(
             "SELECT value FROM meta WHERE key = 'uploaded_minute'",
@@ -268,5 +324,50 @@ mod tests {
         assert_eq!(store.uploaded_minute().unwrap(), 1);
         assert_eq!(store.prune(2).unwrap(), 1);
         assert_eq!(store.pending(0, 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn pending_before_after_pages_within_one_minute() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = MetricsStore::open(&dir.path().join("state/metrics.db")).unwrap();
+        let samples: Vec<_> = ["a", "b", "c"]
+            .into_iter()
+            .map(|key| MetricSample {
+                scope: "route".into(),
+                key: key.into(),
+                metric: "rx_bytes".into(),
+                value: 1,
+            })
+            .collect();
+        store.record(120, &samples).unwrap();
+
+        let (first, first_cursor) = {
+            let rows = store.pending_before_after(1, 3, None, 2).unwrap();
+            let cursor = rows.last().map(|row| {
+                (
+                    row.minute,
+                    row.scope.clone(),
+                    row.key.clone(),
+                    row.metric.clone(),
+                )
+            });
+            (rows, cursor)
+        };
+        assert_eq!(first.len(), 2);
+        assert_eq!(first[0].key, "a");
+        assert_eq!(first[1].key, "b");
+        let rest = store
+            .pending_before_after(1, 3, first_cursor.as_ref(), 2)
+            .unwrap();
+        assert_eq!(rest.len(), 1);
+        assert_eq!(rest[0].key, "c");
+
+        let cursor = Some((120, "route".into(), "c".into(), "rx_bytes".into()));
+        assert!(
+            store
+                .pending_before_after(1, 3, cursor.as_ref(), 2)
+                .unwrap()
+                .is_empty()
+        );
     }
 }

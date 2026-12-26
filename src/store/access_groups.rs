@@ -90,8 +90,18 @@ impl PgStore {
         .bind(&id)
         .fetch_optional(&mut *tx)
         .await?;
-        guards::lock_inbounds_exist_tx(&mut tx, &input.inbound_ids).await?;
+        let old_inbound_ids: Vec<String> = sqlx::query_scalar(
+            "SELECT inbound_id FROM access_group_inbounds
+             WHERE access_group_id = $1 ORDER BY inbound_id",
+        )
+        .bind(&id)
+        .fetch_all(&mut *tx)
+        .await?;
+        let mut all_inbound_ids = old_inbound_ids;
+        all_inbound_ids.extend(input.inbound_ids.iter().cloned());
+        guards::lock_inbounds_update_tx(&mut tx, &all_inbound_ids).await?;
         guards::lock_outbounds_exist_tx(&mut tx, &input.outbound_ids).await?;
+        lock_inbound_nodes_tx(&mut tx, &all_inbound_ids).await?;
         let now_u64 = now;
         let now_sql = now_i64(now)?;
         let row = sqlx::query(
@@ -173,8 +183,18 @@ impl PgStore {
         {
             return Err(StoreError::Conflict("access group not found"));
         }
-        guards::lock_inbounds_exist_tx(&mut tx, inbound_ids).await?;
+        let old_inbound_ids: Vec<String> = sqlx::query_scalar(
+            "SELECT inbound_id FROM access_group_inbounds
+             WHERE access_group_id = $1 ORDER BY inbound_id",
+        )
+        .bind(access_group_id)
+        .fetch_all(&mut *tx)
+        .await?;
+        let mut all_inbound_ids = old_inbound_ids;
+        all_inbound_ids.extend(inbound_ids.iter().cloned());
+        guards::lock_inbounds_update_tx(&mut tx, &all_inbound_ids).await?;
         guards::lock_outbounds_exist_tx(&mut tx, outbound_ids).await?;
+        lock_inbound_nodes_tx(&mut tx, &all_inbound_ids).await?;
         replace_access_group_links_tx(&mut tx, access_group_id, inbound_ids, outbound_ids).await?;
         sqlx::query("UPDATE access_groups SET updated_at = $2 WHERE access_group_id = $1")
             .bind(access_group_id)
@@ -195,29 +215,79 @@ async fn sync_access_group_tx(
     access_group_id: &str,
     now: u64,
 ) -> Result<(), StoreError> {
-    sqlx::query(
-        "INSERT INTO assignments (node_id, subscription_id)
-         SELECT DISTINCT n.id, s.id
-         FROM subscriptions s
-         JOIN access_group_inbounds agi ON agi.access_group_id = s.access_group_id
-         JOIN inbound_nodes inb ON inb.inbound_id = agi.inbound_id
-         JOIN nodes n ON n.id = inb.node_id AND n.revoked = FALSE
-         WHERE s.access_group_id = $1
-         ON CONFLICT DO NOTHING",
-    )
-    .bind(access_group_id)
-    .execute(&mut **tx)
-    .await?;
     let subscription_ids: Vec<i64> =
         sqlx::query_scalar("SELECT id FROM subscriptions WHERE access_group_id = $1 ORDER BY id")
             .bind(access_group_id)
             .fetch_all(&mut **tx)
             .await?;
-    for subscription_id in subscription_ids {
-        let subscription_id = u64_from_i64(subscription_id)?;
-        sync_subscription_access_group_effects_tx(tx, subscription_id, now).await?;
+    let mut ids = Vec::with_capacity(subscription_ids.len());
+    for id in subscription_ids {
+        ids.push(u64_from_i64(id)?);
+    }
+    guards::lock_subscriptions_tx(tx, &ids).await?;
+    for subscription_id in ids {
+        sync_subscription_access_group_tx(tx, subscription_id, access_group_id, now).await?;
     }
     Ok(())
+}
+
+/// Lock every Access Group inbound (plus optional extras such as a
+/// subscription's previous group), its assigned nodes, and optional
+/// subscriptions in the canonical `group -> inbound -> node -> subscription`
+/// order.
+pub(super) async fn lock_access_group_scope_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    access_group_id: &str,
+    extra_inbound_ids: &[String],
+    subscription_ids: &[u64],
+) -> Result<(), StoreError> {
+    let mut inbound_ids: Vec<String> = sqlx::query_scalar(
+        "SELECT inbound_id FROM access_group_inbounds
+         WHERE access_group_id = $1 ORDER BY inbound_id",
+    )
+    .bind(access_group_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    inbound_ids.extend(extra_inbound_ids.iter().cloned());
+    inbound_ids.sort();
+    inbound_ids.dedup();
+    guards::lock_inbounds_update_tx(tx, &inbound_ids).await?;
+    lock_inbound_nodes_tx(tx, &inbound_ids).await?;
+    guards::lock_subscriptions_tx(tx, subscription_ids).await?;
+    Ok(())
+}
+
+async fn lock_inbound_nodes_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    inbound_ids: &[String],
+) -> Result<(), StoreError> {
+    if inbound_ids.is_empty() {
+        return Ok(());
+    }
+    let node_ids: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT node_id FROM inbound_nodes
+         WHERE inbound_id = ANY($1) ORDER BY node_id",
+    )
+    .bind(inbound_ids)
+    .fetch_all(&mut **tx)
+    .await?;
+    guards::lock_nodes_tx(tx, &node_ids, false).await?;
+    Ok(())
+}
+
+/// Resolve the inbound IDs currently referenced by an Access Group.
+pub(super) async fn access_group_inbound_ids_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    access_group_id: &str,
+) -> Result<Vec<String>, StoreError> {
+    sqlx::query_scalar(
+        "SELECT inbound_id FROM access_group_inbounds
+         WHERE access_group_id = $1 ORDER BY inbound_id",
+    )
+    .bind(access_group_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(Into::into)
 }
 
 async fn replace_access_group_links_tx(

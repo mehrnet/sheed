@@ -381,7 +381,7 @@ async fn changes_emit_cross_process_notifications(pool: sqlx::PgPool) {
                 id: None,
                 name: "wg-main".into(),
                 protocol: "wireguard".into(),
-                settings: serde_json::json!({"interface": {"private_key": "key"}}),
+                settings: serde_json::json!({"interface": {"private_key": "LHDhK3oGRvkiefQnx7OOczTY5Tic/xZ6HcMOc/gmtoM="}}),
                 enabled: true,
                 nodes: vec![nid(5).to_string()],
                 users: vec![],

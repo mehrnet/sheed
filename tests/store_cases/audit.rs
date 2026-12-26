@@ -359,6 +359,14 @@ async fn subscription_notifications_and_hooks(pool: sqlx::PgPool) {
     .execute(&pool)
     .await
     .unwrap();
+    sqlx::query(
+        "INSERT INTO subscriptions (id, control_version, state, updated_at, user_id)
+         VALUES (7, 1, '\\x'::bytea, $1, 7)",
+    )
+    .bind(NOW as i64)
+    .execute(&pool)
+    .await
+    .unwrap();
     let store = PgStore::from_pool(pool);
     let input = NotificationInput {
         scope: "subscription".into(),
@@ -598,4 +606,273 @@ async fn failed_assignment_jobs_do_not_block_later_jobs(pool: sqlx::PgPool) {
     assert!(bad.error.is_some());
     let good = store.get_job(good.id).await.unwrap().unwrap();
     assert_eq!(good.status, "applied", "{good:?}");
+}
+
+#[sqlx::test]
+async fn idempotency_keys_take_over_stale_attempts_and_verify_completion(pool: sqlx::PgPool) {
+    use sheed::store::IdempotencyState;
+
+    let store = PgStore::from_pool(pool);
+    assert!(matches!(
+        store
+            .begin_idempotent("idem-key", "test.action", Some("root"), Some("r1"), NOW)
+            .await
+            .unwrap(),
+        IdempotencyState::Started
+    ));
+    assert!(matches!(
+        store
+            .begin_idempotent(
+                "idem-key",
+                "other.action",
+                Some("root"),
+                Some("r1"),
+                NOW + 1
+            )
+            .await
+            .unwrap(),
+        IdempotencyState::Conflict { .. }
+    ));
+    assert!(matches!(
+        store
+            .begin_idempotent("idem-key", "test.action", Some("root"), Some("r1"), NOW + 1)
+            .await
+            .unwrap(),
+        IdempotencyState::InProgress
+    ));
+    // After the stale timeout a crashed request may be taken over.
+    assert!(matches!(
+        store
+            .begin_idempotent(
+                "idem-key",
+                "test.action",
+                Some("root"),
+                Some("r2"),
+                NOW + 301
+            )
+            .await
+            .unwrap(),
+        IdempotencyState::Started
+    ));
+    let body = json!({"ok": true});
+    store
+        .complete_idempotent(
+            "idem-key",
+            "completed",
+            200,
+            Some(&body),
+            None,
+            None,
+            NOW + 302,
+        )
+        .await
+        .unwrap();
+    match store
+        .begin_idempotent(
+            "idem-key",
+            "test.action",
+            Some("root"),
+            Some("r3"),
+            NOW + 303,
+        )
+        .await
+        .unwrap()
+    {
+        IdempotencyState::Completed { response_body, .. } => {
+            assert_eq!(response_body, Some(body));
+        }
+        other => panic!("expected completed state, got {other:?}"),
+    }
+    store
+        .complete_idempotent(
+            "idem-key",
+            "completed",
+            200,
+            Some(&json!({"ok": true})),
+            None,
+            None,
+            NOW + 304,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        store
+            .complete_idempotent("idem-key", "failed", 500, None, None, None, NOW + 305)
+            .await,
+        Err(StoreError::Conflict(_))
+    ));
+}
+
+#[sqlx::test]
+async fn panel_session_issuance_rejects_stale_password_or_disabled_account(pool: sqlx::PgPool) {
+    let store = PgStore::from_pool(pool);
+    let admin = store
+        .create_panel_admin("ops", "old-password", &[], &[], NOW)
+        .await
+        .unwrap();
+    let owner = store
+        .verify_login("ops", "old-password")
+        .await
+        .unwrap()
+        .expect("valid login");
+    assert!(owner.password_changed_at.is_some());
+    assert!(
+        store
+            .create_panel_session_if_unchanged(
+                admin.admin_id,
+                "login",
+                NOW + 1,
+                owner.password_changed_at
+            )
+            .await
+            .is_ok()
+    );
+
+    assert!(
+        store
+            .reset_panel_admin_password(admin.admin_id, "new-password", NOW + 2)
+            .await
+            .unwrap()
+    );
+    assert!(matches!(
+        store
+            .create_panel_session_if_unchanged(
+                admin.admin_id,
+                "login",
+                NOW + 3,
+                owner.password_changed_at
+            )
+            .await,
+        Err(StoreError::Auth(_))
+    ));
+    let current = store
+        .verify_login("ops", "new-password")
+        .await
+        .unwrap()
+        .expect("new password login");
+    assert!(
+        store
+            .create_panel_session_if_unchanged(
+                admin.admin_id,
+                "login",
+                NOW + 4,
+                current.password_changed_at
+            )
+            .await
+            .is_ok()
+    );
+    store
+        .update_panel_admin(admin.admin_id, None, None, Some(true))
+        .await
+        .unwrap();
+    assert!(matches!(
+        store
+            .create_panel_session_if_unchanged(
+                admin.admin_id,
+                "login",
+                NOW + 5,
+                current.password_changed_at
+            )
+            .await,
+        Err(StoreError::Auth(_))
+    ));
+}
+
+#[sqlx::test]
+async fn notification_hooks_insert_transactional_outbox_and_retry(pool: sqlx::PgPool) {
+    let store = PgStore::from_pool(pool);
+    store
+        .insert_subscription(&Subscription::new(1), 1, NOW)
+        .await
+        .unwrap();
+    store
+        .create_notification_hook(
+            "subscription",
+            Some("subscription.devices_set"),
+            "https://hooks.example.invalid/sheed",
+            Some("secret"),
+            NOW,
+        )
+        .await
+        .unwrap();
+    let input = NotificationInput {
+        scope: "subscription".into(),
+        kind: "subscription.devices_set".into(),
+        severity: "info".into(),
+        title: "Devices changed".into(),
+        body: None,
+        context: None,
+        source: Some("subscription".into()),
+        source_id: Some("1".into()),
+        subscription_id: Some(1),
+        created_at: NOW,
+    };
+    let notification = store.create_notification_scoped(&input).await.unwrap();
+    let outbox_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM notification_outbox WHERE notification_id = $1")
+            .bind(notification.id as i64)
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    assert_eq!(outbox_count, 1);
+
+    let claimed = store.claim_notification_outbox(16, NOW).await.unwrap();
+    assert_eq!(claimed.len(), 1);
+    assert_eq!(claimed[0].attempts, 1);
+    assert_eq!(claimed[0].url, "https://hooks.example.invalid/sheed");
+    assert_eq!(claimed[0].payload["kind"], "subscription.devices_set");
+    // A claimed row is pushed forward so overlapping workers do not duplicate.
+    assert!(
+        store
+            .claim_notification_outbox(16, NOW)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    store
+        .finish_notification_outbox(claimed[0].id, false, Some("temporary"), NOW)
+        .await
+        .unwrap();
+    let retry: (String, i64, Option<String>) = sqlx::query_as(
+        "SELECT status, next_attempt_at, last_error FROM notification_outbox WHERE id = $1",
+    )
+    .bind(claimed[0].id as i64)
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(retry.0, "pending");
+    assert!(retry.1 > NOW as i64);
+    assert_eq!(retry.2.as_deref(), Some("temporary"));
+    store
+        .finish_notification_outbox(claimed[0].id, true, None, NOW + 60)
+        .await
+        .unwrap();
+    let status: String = sqlx::query_scalar("SELECT status FROM notification_outbox WHERE id = $1")
+        .bind(claimed[0].id as i64)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(status, "delivered");
+
+    let missing = NotificationInput {
+        subscription_id: Some(999),
+        source_id: Some("999".into()),
+        ..input
+    };
+    assert!(matches!(
+        store.create_notification_scoped(&missing).await,
+        Err(StoreError::UnknownSubscription(999))
+    ));
+    let (notifications, outbox): (i64, i64) = (
+        sqlx::query_scalar("SELECT COUNT(*) FROM notifications")
+            .fetch_one(store.pool())
+            .await
+            .unwrap(),
+        sqlx::query_scalar("SELECT COUNT(*) FROM notification_outbox")
+            .fetch_one(store.pool())
+            .await
+            .unwrap(),
+    );
+    assert_eq!(notifications, 1);
+    assert_eq!(outbox, 1);
 }

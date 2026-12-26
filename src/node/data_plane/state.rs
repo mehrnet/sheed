@@ -72,6 +72,20 @@ impl Projection {
         )?;
 
         let mut failures = Vec::new();
+        if let Some(set) = self.inbounds.as_ref() {
+            for inbound in &set.inbounds {
+                if !self
+                    .kinds
+                    .iter()
+                    .any(|kind| super::validate::inbound_matches_kind(*kind, &inbound.protocol))
+                {
+                    failures.push(format!(
+                        "{}: node does not run a core for protocol {}",
+                        inbound.id, inbound.protocol
+                    ));
+                }
+            }
+        }
         for kind in self.kinds.clone() {
             if let Err(error) = super::validate::validate_kind(self, kind) {
                 failures.push(format!("{}: {error:#}", kind.as_str()));
@@ -230,7 +244,7 @@ impl Projection {
                 .and_then(serde_json::Value::as_str)
                 .map(str::trim)
                 .filter(|listen| !listen.is_empty())
-                .unwrap_or("127.0.0.1")
+                .unwrap_or("0.0.0.0")
                 .to_owned();
             let auth = crate::node::proxy::AuthMode::parse(
                 settings.get("auth").and_then(serde_json::Value::as_str),
@@ -275,10 +289,12 @@ impl Projection {
                         let username = credentials
                             .get("username")
                             .and_then(serde_json::Value::as_str)
+                            .map(str::trim)
                             .unwrap_or_default();
                         let password = credentials
                             .get("password")
                             .and_then(serde_json::Value::as_str)
+                            .map(str::trim)
                             .unwrap_or_default();
                         if !username.is_empty() && !password.is_empty() {
                             // Authenticated sessions use a private mark

@@ -515,7 +515,7 @@ async fn missed_notifications_are_reconciled_from_durable_state(pool: sqlx::PgPo
                 protocol: "wireguard".into(),
                 settings: serde_json::json!({
                     "interface": {
-                        "private_key": "key",
+                        "private_key": "LHDhK3oGRvkiefQnx7OOczTY5Tic/xZ6HcMOc/gmtoM=",
                         "address": "10.66.0.1/24",
                         "listen_port": 51820
                     }
@@ -604,10 +604,10 @@ async fn policy_generations_increase_for_content_changes_and_stay_stable(pool: s
                 InboundInput {
                     id: Some(name.into()),
                     name: name.into(),
-                    protocol: "wireguard".into(),
+                    protocol: if index == 0 { "wireguard" } else { "amneziawg" }.into(),
                     settings: serde_json::json!({
                         "interface": {
-                            "private_key": "key",
+                            "private_key": "LHDhK3oGRvkiefQnx7OOczTY5Tic/xZ6HcMOc/gmtoM=",
                             "address": format!("10.{}.0.1/24", 66 + index),
                             "listen_port": 51820
                         }

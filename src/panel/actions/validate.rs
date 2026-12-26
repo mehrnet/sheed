@@ -94,6 +94,30 @@ pub(super) fn validate_port(settings: &Value, label: &str) -> Result<u16, Action
         })
 }
 
+pub(crate) fn validate_wireguard_key(value: &str, label: &str) -> Result<(), ActionError> {
+    crate::validation::wireguard_key(value, label).map_err(ActionError::bad_request)
+}
+
+pub(crate) fn validate_wireguard_cidrs(
+    value: &str,
+    label: &str,
+    allow_list: bool,
+) -> Result<(), ActionError> {
+    crate::validation::wireguard_cidrs(value, label, allow_list).map_err(ActionError::bad_request)
+}
+
+/// Shared panel/login username validation. Runs before rate-limit keys or
+/// journal attribution so malformed input cannot grow limiter state or logs.
+pub fn validate_panel_username(username: &str) -> Result<(), &'static str> {
+    if !(3..=64).contains(&username.len()) {
+        return Err("username must be between 3 and 64 characters");
+    }
+    if username.chars().any(char::is_control) {
+        return Err("username must not contain control characters");
+    }
+    Ok(())
+}
+
 pub(super) fn validate_username_field(username: &str, label: &str) -> Result<(), ActionError> {
     if username.len() > 64
         || !username
@@ -293,5 +317,20 @@ mod tests {
     fn empty_passwords_are_rejected() {
         assert!(validate_password_text("", "OpenVPN", "alice").is_err());
         assert!(validate_password_text("secret", "OpenVPN", "alice").is_ok());
+    }
+}
+
+#[cfg(test)]
+mod username_tests {
+    use super::*;
+
+    #[test]
+    fn panel_usernames_reject_short_long_and_control_input() {
+        assert!(validate_panel_username("root").is_ok());
+        assert!(validate_panel_username("alice-ops_1@example").is_ok());
+        assert!(validate_panel_username("ab").is_err());
+        assert!(validate_panel_username(&"a".repeat(65)).is_err());
+        assert!(validate_panel_username("alice\ninjected").is_err());
+        assert!(validate_panel_username("alice\u{7f}").is_err());
     }
 }

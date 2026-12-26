@@ -81,6 +81,7 @@ pub struct NodeExecutor {
     shape_rates: BTreeMap<u64, u64>,
     retired_sources: BTreeMap<IpAddr, Instant>,
     metrics_seq: u64,
+    metrics_cursor: Option<MetricRollup>,
     status_path: PathBuf,
     /// Last kernel state that applied successfully, used to fail closed.
     last_desired: Option<KernelDesired>,
@@ -133,6 +134,7 @@ impl NodeExecutor {
             shape_rates: BTreeMap::new(),
             retired_sources: BTreeMap::new(),
             metrics_seq: 0,
+            metrics_cursor: None,
             status_path: instance.executor_status_path(),
             last_desired: None,
             retry_policy: None,
@@ -587,8 +589,21 @@ impl ThrottleSink for NodeExecutor {
         let store = self.metrics.as_ref()?;
         let after_minute = store.uploaded_minute().ok()?;
         let before_minute = now_ms / 1000 / 60;
+        let cursor = self.metrics_cursor.as_ref().map(|sample| {
+            (
+                sample.minute,
+                sample.scope.clone(),
+                sample.key.clone(),
+                sample.metric.clone(),
+            )
+        });
         let samples = store
-            .pending_before(after_minute, before_minute, MAX_METRICS_BATCH)
+            .pending_before_after(
+                after_minute,
+                before_minute,
+                cursor.as_ref(),
+                MAX_METRICS_BATCH,
+            )
             .ok()?
             .into_iter()
             .map(|sample| MetricRollup {
@@ -600,8 +615,18 @@ impl ThrottleSink for NodeExecutor {
             })
             .collect::<Vec<_>>();
         if samples.is_empty() {
-            return None;
+            // If the previous batch was saturated and the master only
+            // acknowledged the safe prefix of minutes, resend the cursor
+            // sample as a small confirmation batch so it can acknowledge the
+            // final minute and clear the cursor.
+            return self.metrics_cursor.clone().map(|sample| MetricsBatch {
+                node_id: self.node_id_value,
+                boot_id: store.boot_id().to_owned(),
+                samples: vec![sample],
+            });
         }
+        let last = samples.last().cloned();
+        self.metrics_cursor = last;
         Some(MetricsBatch {
             node_id: self.node_id_value,
             boot_id: store.boot_id().to_owned(),
@@ -614,6 +639,13 @@ impl ThrottleSink for NodeExecutor {
             && let Err(error) = store.mark_uploaded(through_minute)
         {
             eprintln!("recording metrics upload watermark: {error:#}");
+        }
+        if self
+            .metrics_cursor
+            .as_ref()
+            .is_some_and(|sample| sample.minute <= through_minute)
+        {
+            self.metrics_cursor = None;
         }
     }
 }

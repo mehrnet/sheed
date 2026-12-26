@@ -414,7 +414,7 @@ fn resync_resends_pending_reports() {
 }
 
 #[test]
-fn reconnect_drops_in_flight_but_reports_new_usage() {
+fn reconnect_reserves_in_flight_and_reports_new_usage() {
     let mut session = test_session();
     let mut meter = FakeMeter::default();
     let mut sink = FakeSink::default();
@@ -424,9 +424,9 @@ fn reconnect_drops_in_flight_but_reports_new_usage() {
     session.on_tick(1_000, &mut meter, &mut sink);
     session.begin_session(EPOCH + 1, 1_500);
     assert!(!session.registered());
-    // The in-flight report is dropped; the next authoritative snapshot
-    // will tell us whether the master applied it.
-    assert_eq!(session.estimated_remaining(SUB), Some(1000));
+    // The in-flight report stays reserved until the next authoritative
+    // snapshot so a reconnect cannot optimistically reclaim it.
+    assert_eq!(session.estimated_remaining(SUB), Some(900));
 
     meter.add(SUB, 50);
     let out = session.on_tick(2_000, &mut meter, &mut sink);

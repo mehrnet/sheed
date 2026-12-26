@@ -6,6 +6,7 @@ pub async fn execute(
     spec: &ActionSpec,
     input: &Map<String, Value>,
     request_id: Option<&str>,
+    idempotency_key: Option<&str>,
     now: u64,
 ) -> Result<Value, ActionError> {
     let action_id = spec.id.as_str();
@@ -69,7 +70,7 @@ pub async fn execute(
         "vouchers.redemptions.list" => list_redemptions(state, principal, input).await,
         "vouchers.products.set" => set_voucher_product(state, input, now).await,
         "vouchers.products.delete" => delete_voucher_product(state, input).await,
-        "vouchers.redeem" => redeem(state, principal, input, now).await,
+        "vouchers.redeem" => redeem(state, principal, input, idempotency_key, now).await,
         "nodes.list" => list_nodes(state).await,
         "nodes.provision" => provision_node(state, input, now).await,
         "nodes.enroll" => enroll_node(state, input, now).await,

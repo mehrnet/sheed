@@ -63,6 +63,7 @@ toml = "0.8"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "fmt"] }
 ulid = { version = "1", features = ["serde"] }
+x509-parser = { version = "0.18", features = ["verify"] }
 zeroize = "1"
 zstd = "0.13"
 

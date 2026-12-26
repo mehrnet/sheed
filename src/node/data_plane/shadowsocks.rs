@@ -32,6 +32,8 @@ pub(super) fn render_shadowsocks(
         let server_psk = settings
             .get("server_psk")
             .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
             .with_context(|| format!("Shadowsocks inbound {} needs server_psk", inbound.id))?;
         let mtu = settings
             .get("mtu")
@@ -279,9 +281,10 @@ impl Projection {
             .filter(|group| group.inbound_id == inbound.id)
             .cloned()
             .collect();
+        let aux_ports = super::plan::allocate_shadowsocks_aux_ports(self)?;
         let mut next = BTreeMap::new();
         let mut kicks = Vec::new();
-        for (index, group) in groups.into_iter().enumerate() {
+        for group in groups {
             let users = self.group_users(inbound, &group);
             if users.is_empty() {
                 continue;
@@ -296,7 +299,13 @@ impl Projection {
                 group.port
             ));
             let map_path = users_path.with_extension("map.json");
-            let api = stats_address(&self.shadowsocks_api, index);
+            let api = aux_ports
+                .get(&format!(
+                    "{}\u{0}{}\u{0}{}",
+                    inbound.id, group.outbound_id, group.port
+                ))
+                .map(|ports| ports.api.clone())
+                .unwrap_or_else(|| self.shadowsocks_api.clone());
             let rendered = render_shadowsocks_group(
                 inbound,
                 &group,

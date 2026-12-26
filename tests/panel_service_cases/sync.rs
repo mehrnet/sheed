@@ -446,12 +446,12 @@ async fn node_policy_blackholes_routes_outside_access_group(pool: sqlx::PgPool) 
                 id: None,
                 name: "wg".into(),
                 protocol: "wireguard".into(),
-                settings: serde_json::json!({"interface": {"private_key": "key"}}),
+                settings: serde_json::json!({"interface": {"private_key": "LHDhK3oGRvkiefQnx7OOczTY5Tic/xZ6HcMOc/gmtoM="}}),
                 enabled: true,
                 nodes: vec![node_a().to_string()],
                 users: vec![InboundUserInput {
                     subscription_id: SUB,
-                    credentials: serde_json::json!({"public_key": "peer"}),
+                    credentials: serde_json::json!({"public_key": "L/wdBjh++Lt6NDErbGw/aRVQaEUIw85+44iTdaGNb6A="}),
                     enabled: true,
                 }],
             },
@@ -555,12 +555,12 @@ async fn assignment_changes_emit_fresh_policy(pool: sqlx::PgPool) {
                 id: None,
                 name: "wg".into(),
                 protocol: "wireguard".into(),
-                settings: serde_json::json!({"interface": {"private_key": "key", "listen_port": 51820}}),
+                settings: serde_json::json!({"interface": {"private_key": "LHDhK3oGRvkiefQnx7OOczTY5Tic/xZ6HcMOc/gmtoM=", "listen_port": 51820}}),
                 enabled: true,
                 nodes: vec![node_a().to_string()],
                 users: vec![InboundUserInput {
                     subscription_id: SUB,
-                    credentials: serde_json::json!({"public_key": "peer"}),
+                    credentials: serde_json::json!({"public_key": "L/wdBjh++Lt6NDErbGw/aRVQaEUIw85+44iTdaGNb6A="}),
                     enabled: true,
                 }],
             },
@@ -697,18 +697,18 @@ async fn node_policy_only_sends_users_for_subscriptions_assigned_to_that_node(po
                 id: None,
                 name: "shared".into(),
                 protocol: "wireguard".into(),
-                settings: serde_json::json!({"interface": {"private_key": "key", "listen_port": 51820}}),
+                settings: serde_json::json!({"interface": {"private_key": "LHDhK3oGRvkiefQnx7OOczTY5Tic/xZ6HcMOc/gmtoM=", "listen_port": 51820}}),
                 enabled: true,
                 nodes: vec![node_a().to_string(), node_b().to_string()],
                 users: vec![
                     InboundUserInput {
                         subscription_id: SUB,
-                        credentials: serde_json::json!({"public_key": "peer-a"}),
+                        credentials: serde_json::json!({"public_key": "vblMc9U8RAI6cVopcKEMTVT6lVC3D9nTTMSwot5d3L4="}),
                         enabled: true,
                     },
                     InboundUserInput {
                         subscription_id: 43,
-                        credentials: serde_json::json!({"public_key": "peer-b"}),
+                        credentials: serde_json::json!({"public_key": "AvldyrZ12Pf90jzf3AXmhPwg3UcI+jtJHfbpBlupvko="}),
                         enabled: true,
                     },
                 ],
@@ -796,8 +796,16 @@ async fn node_policy_only_sends_users_for_subscriptions_assigned_to_that_node(po
         .users;
     assert_eq!(users.len(), 1, "{users:?}");
     assert_eq!(users[0].subscription_id, SUB);
-    assert!(users[0].credentials.contains("peer-a"));
-    assert!(!users[0].credentials.contains("peer-b"));
+    assert!(
+        users[0]
+            .credentials
+            .contains("vblMc9U8RAI6cVopcKEMTVT6lVC3D9nTTMSwot5d3L4=")
+    );
+    assert!(
+        !users[0]
+            .credentials
+            .contains("AvldyrZ12Pf90jzf3AXmhPwg3UcI+jtJHfbpBlupvko=")
+    );
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -1156,7 +1164,7 @@ async fn concurrent_policy_reconciliation_serializes_listener_groups(pool: sqlx:
                 protocol: "wireguard".into(),
                 settings: serde_json::json!({
                     "interface": {
-                        "private_key": "key",
+                        "private_key": "LHDhK3oGRvkiefQnx7OOczTY5Tic/xZ6HcMOc/gmtoM=",
                         "address": "10.66.0.1/24",
                         "listen_port": 51820
                     }
@@ -1166,7 +1174,7 @@ async fn concurrent_policy_reconciliation_serializes_listener_groups(pool: sqlx:
                 users: vec![InboundUserInput {
                     subscription_id: SUB,
                     credentials: serde_json::json!({
-                        "public_key": "peer",
+                        "public_key": "L/wdBjh++Lt6NDErbGw/aRVQaEUIw85+44iTdaGNb6A=",
                         "allowed_ips": "10.66.0.2/32"
                     }),
                     enabled: true,

@@ -226,7 +226,7 @@ async fn protocol_bounds_and_render_safety_are_enforced(pool: sqlx::PgPool) {
     let user = json!({
         "subscription_id": 1,
         "credentials": {
-            "public_key": "peer-public",
+            "public_key": "6aiKIUZzUMkebMVh01v5vLwv2FJE26jowfoVziFNk7E=",
             "allowed_ips": "10.66.0.2/32"
         },
         "enabled": true
@@ -262,7 +262,7 @@ async fn protocol_bounds_and_render_safety_are_enforced(pool: sqlx::PgPool) {
     let huge_credentials = json!({
         "subscription_id": 1,
         "credentials": {
-            "public_key": "peer-public",
+            "public_key": "6aiKIUZzUMkebMVh01v5vLwv2FJE26jowfoVziFNk7E=",
             "allowed_ips": "10.66.0.2/32",
             "pad": "x".repeat(5000)
         },
@@ -358,7 +358,7 @@ async fn protocol_bounds_and_render_safety_are_enforced(pool: sqlx::PgPool) {
             "protocol": "wireguard",
             "settings": {
                 "device": "../escape",
-                "interface": {"private_key": "egress"}
+                "interface": {"private_key": "owg2h+4RGRL32vLQv7NkfHpOyQoFmEy966xCAwNqlzU="}
             },
             "node_ids": [NODE_ID]
         }),
@@ -592,10 +592,10 @@ async fn render_safety_is_enforced_for_strongswan_hysteria2_and_outbounds(pool: 
             "protocol": "wireguard",
             "settings": {
                 "device": "wg0",
-                "private_key": "egress",
+                "private_key": "owg2h+4RGRL32vLQv7NkfHpOyQoFmEy966xCAwNqlzU=",
                 "address": "10.30.0.2/32",
                 "peers": [{
-                    "public_key": "peer",
+                    "public_key": "L/wdBjh++Lt6NDErbGw/aRVQaEUIw85+44iTdaGNb6A=",
                     "endpoint": "vpn.test:51820",
                     "allowed_ips": "0.0.0.0/0"
                 }]
@@ -613,7 +613,7 @@ async fn render_safety_is_enforced_for_strongswan_hysteria2_and_outbounds(pool: 
         json!({
             "name": "spaced-device",
             "protocol": "wireguard",
-            "settings": {"device": "wg0 ", "private_key": "egress"},
+            "settings": {"device": "wg0 ", "private_key": "owg2h+4RGRL32vLQv7NkfHpOyQoFmEy966xCAwNqlzU="},
             "node_ids": [NODE_ID]
         }),
     )

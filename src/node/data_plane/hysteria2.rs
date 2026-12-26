@@ -184,6 +184,27 @@ impl Projection {
                 });
             }
             for group in groups {
+                if !group.outbound_id.is_empty()
+                    && !self.outbounds.iter().any(|outbound| {
+                        outbound.id == group.outbound_id && outbound.protocol == "direct"
+                    })
+                {
+                    // Hysteria 2 cannot pin dialer traffic to a kernel mark.
+                    // Never let a grouped Hysteria listener bypass an outbound
+                    // policy: stop any previous process for this group.
+                    let key = group_key(&group);
+                    if let Some(mut previous) = self.hysteria2_groups.remove(&key) {
+                        if let Some(process) = &mut previous.process {
+                            process.stop()?;
+                        }
+                        let _ = fs::remove_file(&previous.config_path);
+                    }
+                    eprintln!(
+                        "hysteria2 inbound {}: refusing non-direct grouped outbound {}",
+                        inbound.id, group.outbound_id
+                    );
+                    continue;
+                }
                 let users: Vec<&crate::control::InboundUser> = if group.outbound_id.is_empty() {
                     inbound.users.iter().filter(|user| user.enabled).collect()
                 } else {

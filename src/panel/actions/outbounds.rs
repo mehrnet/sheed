@@ -1,6 +1,8 @@
 //! Outbounds action specs and handlers.
 
-use super::validate::validate_amneziawg_fields;
+use super::validate::{
+    validate_amneziawg_fields, validate_wireguard_cidrs, validate_wireguard_key,
+};
 use super::*;
 use crate::control::{MAX_OUTBOUND_SETTINGS_BYTES, MAX_OUTBOUNDS_PER_SET, MAX_STRING_BYTES};
 
@@ -172,24 +174,56 @@ pub(super) fn validate_outbound(protocol: &str, settings: &Value) -> Result<(), 
                         "{protocol} outbound settings need `private_key`"
                     ))
                 })?;
-            if key.chars().any(char::is_control) {
-                return Err(ActionError::bad_request(format!(
-                    "{protocol} outbound `private_key` must not contain control characters"
-                )));
-            }
-            for field in ["address", "dns"] {
-                if let Some(value) = settings.get(field) {
+            validate_wireguard_key(key, &format!("{protocol} outbound `private_key`"))?;
+            let validate_interface = |container: &Value, label: &str| -> Result<(), ActionError> {
+                if let Some(value) = container.get("address") {
+                    match value {
+                        Value::String(text) => {
+                            validate_wireguard_cidrs(text, &format!("{label} `address`"), true)?;
+                        }
+                        Value::Array(items) => {
+                            for item in items {
+                                let text = item.as_str().ok_or_else(|| {
+                                    ActionError::bad_request(format!(
+                                        "{label} `address` entries must be strings"
+                                    ))
+                                })?;
+                                validate_wireguard_cidrs(
+                                    text,
+                                    &format!("{label} `address`"),
+                                    false,
+                                )?;
+                            }
+                        }
+                        _ => {
+                            return Err(ActionError::bad_request(format!(
+                                "{label} `address` must be a CIDR string or array"
+                            )));
+                        }
+                    }
+                }
+                if let Some(value) = container.get("dns") {
                     let text = value.as_str().ok_or_else(|| {
-                        ActionError::bad_request(format!(
-                            "{protocol} outbound `{field}` must be a string"
-                        ))
+                        ActionError::bad_request(format!("{label} `dns` must be a string"))
                     })?;
                     if text.chars().any(char::is_control) {
                         return Err(ActionError::bad_request(format!(
-                            "{protocol} outbound `{field}` must not contain control characters"
+                            "{label} `dns` must not contain control characters"
                         )));
                     }
                 }
+                if let Some(private) = container
+                    .get("private_key")
+                    .and_then(Value::as_str)
+                    .filter(|value| !value.trim().is_empty())
+                {
+                    validate_wireguard_key(private, &format!("{label} `private_key`"))?;
+                }
+                Ok(())
+            };
+            validate_interface(settings, &format!("{protocol} outbound"))?;
+            if let Some(interface) = settings.get("interface") {
+                validate_interface(interface, &format!("{protocol} outbound interface"))?;
             }
             for field in ["listen_port", "mtu"] {
                 if let Some(value) = settings.get(field)
@@ -215,14 +249,44 @@ pub(super) fn validate_outbound(protocol: &str, settings: &Value) -> Result<(), 
                             "{protocol} outbound `peers` entries must be objects"
                         ))
                     })?;
-                    for field in ["public_key", "endpoint", "allowed_ips", "preshared_key"] {
-                        if let Some(text) = peer.get(field).and_then(Value::as_str)
-                            && text.chars().any(char::is_control)
-                        {
-                            return Err(ActionError::bad_request(format!(
-                                "{protocol} outbound peer `{field}` must not contain control characters"
-                            )));
-                        }
+                    let public_key = peer
+                        .get("public_key")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                        .ok_or_else(|| {
+                            ActionError::bad_request(format!(
+                                "{protocol} outbound peer needs `public_key`"
+                            ))
+                        })?;
+                    validate_wireguard_key(
+                        public_key,
+                        &format!("{protocol} outbound peer `public_key`"),
+                    )?;
+                    if let Some(endpoint) = peer.get("endpoint").and_then(Value::as_str)
+                        && endpoint.chars().any(char::is_control)
+                    {
+                        return Err(ActionError::bad_request(format!(
+                            "{protocol} outbound peer `endpoint` must not contain control characters"
+                        )));
+                    }
+                    if let Some(allowed) = peer.get("allowed_ips").and_then(Value::as_str) {
+                        validate_wireguard_cidrs(
+                            allowed,
+                            &format!("{protocol} outbound peer `allowed_ips`"),
+                            true,
+                        )?;
+                    }
+                    if let Some(preshared) = peer
+                        .get("preshared_key")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                    {
+                        validate_wireguard_key(
+                            preshared,
+                            &format!("{protocol} outbound peer `preshared_key`"),
+                        )?;
                     }
                 }
             }
@@ -452,4 +516,46 @@ pub(super) async fn delete_outbound(
     let id = input.get_str("outbound_id")?;
     state.store.delete_outbound(id).await.map_err(store_error)?;
     Ok(json!({ "outbound_id": id, "deleted": true }))
+}
+
+#[cfg(test)]
+mod validation_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn wireguard_outbounds_validate_keys_and_cidrs_in_flat_and_nested_settings() {
+        let key = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=";
+        let peer_key = "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=";
+        let valid = json!({
+            "device": "wg0",
+            "private_key": key,
+            "address": "10.99.0.1/24",
+            "peers": [{ "public_key": peer_key, "allowed_ips": "0.0.0.0/0" }]
+        });
+        assert!(validate_outbound("wireguard", &valid).is_ok());
+
+        let nested = json!({
+            "device": "wg0",
+            "interface": { "private_key": key, "address": "10.99.0.1/24" },
+            "peers": [{ "public_key": peer_key, "allowed_ips": "0.0.0.0/0" }]
+        });
+        assert!(validate_outbound("wireguard", &nested).is_ok());
+
+        let mut bad_key = valid.clone();
+        bad_key["private_key"] = json!("short");
+        assert!(validate_outbound("wireguard", &bad_key).is_err());
+        let mut bad_cidr = valid.clone();
+        bad_cidr["address"] = json!("10.99.0.1/33");
+        assert!(validate_outbound("wireguard", &bad_cidr).is_err());
+        let mut bad_nested = nested.clone();
+        bad_nested["interface"]["address"] = json!("not-a-cidr");
+        assert!(validate_outbound("wireguard", &bad_nested).is_err());
+        let mut bad_peer = valid.clone();
+        bad_peer["peers"][0]["public_key"] = json!("bad");
+        assert!(validate_outbound("wireguard", &bad_peer).is_err());
+        let mut bad_peer_cidr = valid;
+        bad_peer_cidr["peers"][0]["allowed_ips"] = json!("10.0.0.1/99");
+        assert!(validate_outbound("wireguard", &bad_peer_cidr).is_err());
+    }
 }

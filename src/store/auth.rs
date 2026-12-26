@@ -43,7 +43,8 @@ impl PgStore {
         password: &str,
     ) -> Result<Option<PanelPrincipal>, StoreError> {
         let row = sqlx::query(
-            "SELECT id, password_hash, role, disabled, permissions, own_permissions
+            "SELECT id, password_hash, role, disabled, permissions, own_permissions,
+                    password_changed_at
              FROM panel_users WHERE username = $1",
         )
         .bind(username)
@@ -68,13 +69,16 @@ impl PgStore {
         let own_permissions: serde_json::Value = row.try_get("own_permissions")?;
         let own_permissions: Vec<String> = serde_json::from_value(own_permissions)
             .map_err(|_| StoreError::Corrupt("panel own permissions are not a string array"))?;
-        Ok(Some(principal(
+        let mut principal = principal(
             u64_from_i64(id)?,
             username.to_owned(),
             &role,
             permissions,
             own_permissions,
-        )))
+        );
+        let password_changed_at: Option<i64> = row.try_get("password_changed_at")?;
+        principal.password_changed_at = password_changed_at.map(u64_from_i64).transpose()?;
+        Ok(Some(principal))
     }
     /// Change a panel user's password after verifying the current one.
     pub async fn change_password(
@@ -84,11 +88,15 @@ impl PgStore {
         new_password: &str,
         now: u64,
     ) -> Result<(), StoreError> {
-        let row =
-            sqlx::query("SELECT password_hash FROM panel_users WHERE id = $1 AND NOT disabled")
-                .bind(id_i64(user_id)?)
-                .fetch_optional(&self.pool)
-                .await?;
+        let mut tx = self.pool.begin().await?;
+        let row = sqlx::query(
+            "SELECT password_hash FROM panel_users
+             WHERE id = $1 AND NOT disabled
+             FOR UPDATE",
+        )
+        .bind(id_i64(user_id)?)
+        .fetch_optional(&mut *tx)
+        .await?;
         let Some(row) = row else {
             return Err(StoreError::Auth("account is not available".into()));
         };
@@ -105,8 +113,9 @@ impl PgStore {
         .bind(new_hash)
         .bind(now_i64(now)?)
         .bind(id_i64(user_id)?)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(())
     }
     /// When the signed-in panel account last changed its password.

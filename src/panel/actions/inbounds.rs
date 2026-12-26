@@ -206,6 +206,7 @@ pub(super) async fn import_inbound(
     if let Some(id) = &inbound_id {
         validate_inbound_id(id)?;
     }
+    let protocol = input.get_str("protocol")?;
     ensure_node_inbound_capacity(state, &nodes, inbound_id.as_deref()).await?;
     let users = parse_inbound_users(input)?;
     if users.len() > MAX_USERS_PER_INBOUND {
@@ -235,7 +236,6 @@ pub(super) async fn import_inbound(
             )));
         }
     }
-    let protocol = input.get_str("protocol")?;
     // The panel owns the OpenVPN trust domain: create the CA on first use,
     // issue the server certificate, and issue any missing client certificates.
     let (settings, users) = if protocol == "openvpn" {
@@ -250,6 +250,8 @@ pub(super) async fn import_inbound(
     validate_inbound_settings_size(&settings)?;
     validate_inbound_users_size(&users)?;
     validate_inbound(protocol, &settings, &users)?;
+    ensure_node_protocol_uniqueness(state, &nodes, protocol, &settings, inbound_id.as_deref())
+        .await?;
     let inbound = state
         .store
         .upsert_inbound(
@@ -339,6 +341,49 @@ async fn ensure_node_inbound_capacity(
     }
     Ok(())
 }
+fn singleton_protocol_group(protocol: &str, settings: &Value) -> Option<&'static str> {
+    match protocol {
+        "wireguard" => Some("wireguard"),
+        "amneziawg" => Some("amneziawg"),
+        "openvpn" => Some("openvpn"),
+        "l2tp" | "l2tp-ipsec" => Some("l2tp"),
+        "ikev2" => Some("ikev2"),
+        "shadowsocks" => {
+            if crate::control::ws_transport(settings).is_some() {
+                None
+            } else {
+                Some("shadowsocks")
+            }
+        }
+        _ => None,
+    }
+}
+
+async fn ensure_node_protocol_uniqueness(
+    state: &ApiState,
+    nodes: &[String],
+    protocol: &str,
+    settings: &Value,
+    replacing: Option<&str>,
+) -> Result<(), ActionError> {
+    let Some(group) = singleton_protocol_group(protocol, settings) else {
+        return Ok(());
+    };
+    let inbounds = state.store.list_inbounds().await.map_err(store_error)?;
+    for inbound in inbounds {
+        if Some(inbound.id.as_str()) == replacing
+            || !inbound.nodes.iter().any(|node| nodes.contains(node))
+        {
+            continue;
+        }
+        if singleton_protocol_group(&inbound.protocol, &inbound.settings) == Some(group) {
+            return Err(ActionError::bad_request(format!(
+                "a node may only have one {group} inbound"
+            )));
+        }
+    }
+    Ok(())
+}
 pub(super) async fn assign_inbound(
     state: &ApiState,
     input: &Map<String, Value>,
@@ -352,6 +397,23 @@ pub(super) async fn assign_inbound(
         .collect();
     ensure_known_nodes(state, &nodes).await?;
     ensure_node_inbound_capacity(state, &nodes, Some(&id)).await?;
+    if let Some(current) = state
+        .store
+        .list_inbounds()
+        .await
+        .map_err(store_error)?
+        .into_iter()
+        .find(|inbound| inbound.id == id)
+    {
+        ensure_node_protocol_uniqueness(
+            state,
+            &nodes,
+            &current.protocol,
+            &current.settings,
+            Some(&id),
+        )
+        .await?;
+    }
     let inbound = state
         .store
         .set_inbound_nodes(&id, &nodes, now)
@@ -452,6 +514,7 @@ pub(super) fn ensure_openvpn_certificates(
     name: &str,
 ) -> Result<Value, ActionError> {
     let mode = crate::panel::openvpn::AuthMode::from_settings(&settings);
+    let panel_owned_ca = crate::panel::openvpn::ca_is_panel_owned(&state.certs_dir, &settings);
     let object = settings
         .as_object_mut()
         .ok_or_else(|| ActionError::bad_request("`settings` must be a JSON object"))?;
@@ -461,31 +524,69 @@ pub(super) fn ensure_openvpn_certificates(
         // Backward compatible default for inbounds that predate auth_mode.
         object.entry("client_cert").or_insert(json!(true));
     }
-    if object
+    let tls_crypt_key = object
         .get("tls_crypt_key")
         .and_then(Value::as_str)
-        .is_none_or(|value| value.trim().is_empty())
-    {
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if tls_crypt_key.is_none() {
+        if object
+            .get("tls_crypt")
+            .and_then(Value::as_str)
+            .is_some_and(|value| !value.trim().is_empty())
+        {
+            return Err(ActionError::bad_request(
+                "OpenVPN `tls_crypt` is a node-local path; provide a publishable `tls_crypt_key` instead",
+            ));
+        }
         object.insert(
             "tls_crypt_key".into(),
             json!(crate::panel::openvpn::generate_tls_crypt_key()),
         );
     }
-    if object
-        .get("ca_pem")
-        .and_then(Value::as_str)
-        .is_some_and(|value| !value.trim().is_empty())
-    {
+    if !panel_owned_ca {
+        // A custom CA owns its trust domain: the panel must never issue a
+        // server certificate from its own CA, which would not verify against
+        // the configured CA. Require the caller's embedded cert/key pair.
+        for field in ["cert_pem", "key_pem"] {
+            if object
+                .get(field)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .is_none()
+            {
+                return Err(ActionError::bad_request(format!(
+                    "OpenVPN with a custom `ca_pem` requires embedded `{field}`"
+                )));
+            }
+        }
         return Ok(settings);
     }
     let ca = crate::panel::openvpn::OpenVpnCa::load_or_generate(&state.certs_dir)
         .map_err(|error| ActionError::unavailable(format!("loading the OpenVPN CA: {error:#}")))?;
-    let server = ca.issue_server(name).map_err(|error| {
-        ActionError::unavailable(format!("issuing the OpenVPN server certificate: {error:#}"))
-    })?;
+    let current_cert = object
+        .get("cert_pem")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let current_key = object
+        .get("key_pem")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let same_name = current_cert.is_some()
+        && crate::panel::openvpn::certificate_common_name(current_cert.unwrap_or_default())
+            .as_deref()
+            == Some(name);
+    if !same_name || current_key.is_none() {
+        let server = ca.issue_server(name).map_err(|error| {
+            ActionError::unavailable(format!("issuing the OpenVPN server certificate: {error:#}"))
+        })?;
+        object.insert("cert_pem".into(), json!(server.cert_pem));
+        object.insert("key_pem".into(), json!(server.key_pem));
+    }
     object.insert("ca_pem".into(), json!(ca.cert_pem()));
-    object.insert("cert_pem".into(), json!(server.cert_pem));
-    object.insert("key_pem".into(), json!(server.key_pem));
     Ok(settings)
 }
 /// Issue panel-owned client certificates for OpenVPN users that need one.
@@ -498,8 +599,16 @@ pub(super) fn ensure_openvpn_user_certificates(
     if !mode.needs_client_cert() {
         return Ok(users);
     }
-    let ca = crate::panel::openvpn::OpenVpnCa::load_or_generate(&state.certs_dir)
-        .map_err(|error| ActionError::unavailable(format!("loading the OpenVPN CA: {error:#}")))?;
+    let panel_owned = crate::panel::openvpn::ca_is_panel_owned(&state.certs_dir, settings);
+    let ca = if panel_owned {
+        Some(
+            crate::panel::openvpn::OpenVpnCa::load_or_generate(&state.certs_dir).map_err(
+                |error| ActionError::unavailable(format!("loading the OpenVPN CA: {error:#}")),
+            )?,
+        )
+    } else {
+        None
+    };
     let mut out = Vec::with_capacity(users.len());
     for mut user in users {
         let username = user
@@ -526,6 +635,11 @@ pub(super) fn ensure_openvpn_user_certificates(
             .and_then(Value::as_str)
             .is_some_and(|value| !value.trim().is_empty());
         if !(has_cert && has_key) {
+            let Some(ca) = &ca else {
+                return Err(ActionError::bad_request(format!(
+                    "OpenVPN user {username} needs `client_cert_pem` and `client_key_pem` when using a custom CA"
+                )));
+            };
             let cert = ca.issue_client(&username).map_err(|error| {
                 ActionError::unavailable(format!(
                     "issuing the OpenVPN client certificate for {username}: {error:#}"

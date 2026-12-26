@@ -157,6 +157,16 @@ pub trait LogSink {
         Vec::new()
     }
 
+    /// Peek one legacy batch without acknowledging it. Durable sinks return
+    /// the highest sequence in the batch so the runtime can acknowledge only
+    /// after the frame is written.
+    fn peek_legacy_batch(&mut self, _max_entries: usize) -> (Vec<NodeLogEntry>, Option<u64>) {
+        (self.drain(), None)
+    }
+
+    /// Acknowledge a legacy batch after its frame reached the socket.
+    fn ack_legacy_batch(&mut self, _through_seq: u64) {}
+
     /// Reset any in-flight batch before a new control session.
     fn begin_session(&mut self) {}
 

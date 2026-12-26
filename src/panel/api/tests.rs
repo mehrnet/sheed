@@ -45,3 +45,19 @@ fn otpauth_and_public_subscription_paths_are_redacted() {
         "/api/v1/manifest"
     );
 }
+
+#[test]
+fn forwarded_https_requires_trusted_proxy_header() {
+    use super::forwarded_https;
+    use axum::http::{HeaderMap, HeaderValue};
+    let mut headers = HeaderMap::new();
+    assert!(!forwarded_https(&headers, true));
+    assert!(!forwarded_https(&headers, false));
+    headers.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+    assert!(forwarded_https(&headers, true));
+    assert!(!forwarded_https(&headers, false));
+    headers.insert("x-forwarded-proto", HeaderValue::from_static("http"));
+    assert!(!forwarded_https(&headers, true));
+    headers.insert("x-forwarded-proto", HeaderValue::from_static("HTTPS"));
+    assert!(forwarded_https(&headers, true));
+}

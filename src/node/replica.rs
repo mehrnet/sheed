@@ -62,6 +62,12 @@ pub(crate) struct ReplicaStore {
     contract: ReplicaContract,
 }
 
+impl Drop for ReplicaStore {
+    fn drop(&mut self) {
+        self.discard_pending();
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) enum ReplicaResponse {
     Html(String),
@@ -97,11 +103,21 @@ impl ReplicaHandle {
     }
 
     pub(crate) fn begin(&self, manifest: &ReplicaManifest) -> bool {
-        self.lock().begin_v1(manifest).is_ok()
+        let mut store = self.lock();
+        if store.begin_v1(manifest).is_ok() {
+            return true;
+        }
+        store.discard_pending();
+        false
     }
 
     pub(crate) fn begin_v2(&self, manifest: &ReplicaManifestV2) -> bool {
-        self.lock().begin_v2(manifest).is_ok()
+        let mut store = self.lock();
+        if store.begin_v2(manifest).is_ok() {
+            return true;
+        }
+        store.discard_pending();
+        false
     }
 
     pub(crate) fn chunk(&self, chunk: &ReplicaChunk) -> ReplicaChunkOutcome {
@@ -110,9 +126,7 @@ impl ReplicaHandle {
             Ok(true) => ReplicaChunkOutcome::Complete,
             Ok(false) => ReplicaChunkOutcome::Partial,
             Err(_) => {
-                if let Some(pending) = store.pending.take() {
-                    let _ = fs::remove_file(pending.path);
-                }
+                store.discard_pending();
                 ReplicaChunkOutcome::Rejected
             }
         }
@@ -184,11 +198,26 @@ fn set_meta_tx(conn: &Connection, key: &str, value: &str) -> Result<()> {
 }
 
 impl ReplicaStore {
+    fn discard_pending(&mut self) {
+        if let Some(pending) = self.pending.take() {
+            let _ = fs::remove_file(pending.path);
+        }
+    }
+
     fn open(path: &PathBuf, temp_dir: PathBuf) -> Result<Self> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
         fs::create_dir_all(&temp_dir)?;
+        if let Ok(entries) = fs::read_dir(&temp_dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                if name.starts_with("replica-snapshot-") && name.ends_with(".tmp") {
+                    let _ = fs::remove_file(entry.path());
+                }
+            }
+        }
         let conn = Connection::open(path)
             .with_context(|| format!("opening replica store {}", path.display()))?;
         conn.busy_timeout(Duration::from_secs(5))?;
@@ -398,8 +427,11 @@ impl ReplicaStore {
             anyhow::bail!("replica snapshot checksum mismatch");
         }
         let file = File::open(&pending.path)?;
-        self.apply_snapshot(file, &pending)?;
+        let applied = self.apply_snapshot(file, &pending);
+        // Whether the snapshot applies or fails, never leave the partial
+        // staging file behind.
         let _ = fs::remove_file(&pending.path);
+        applied?;
         Ok(true)
     }
 
@@ -887,7 +919,7 @@ fn canonical_redirect_query(query: &str) -> Result<String, ()> {
             continue;
         }
         let (raw_key, raw_value) = part.split_once('=').unwrap_or((part, ""));
-        let Some(key) = crate::url_util::percent_decode(raw_key) else {
+        let Some(key) = crate::url_util::decode_query(raw_key) else {
             return Err(());
         };
         if !matches!(key.as_str(), "format" | "inbound" | "node" | "scheme") {
@@ -896,7 +928,7 @@ fn canonical_redirect_query(query: &str) -> Result<String, ()> {
         if !seen.insert(key.clone()) {
             return Err(());
         }
-        let Some(value) = crate::url_util::percent_decode(raw_value) else {
+        let Some(value) = crate::url_util::decode_query(raw_value) else {
             return Err(());
         };
         if value.is_empty()
