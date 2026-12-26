@@ -857,3 +857,91 @@ async fn assignment_actions_reject_revoked_and_missing_nodes(pool: sqlx::PgPool)
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn assignments_reject_nodes_whose_capabilities_lack_the_protocol(pool: sqlx::PgPool) {
+    let (app, token) = owner_app(&pool).await;
+    let _ = create_empty_subscription(&app, &token, 1).await;
+    let _ = provision_node(&app, &token, NODE_ID, "11".repeat(32)).await;
+    let _ = provision_node(&app, &token, SECOND_NODE_ID, "22".repeat(32)).await;
+
+    let store = sheed::store::PgStore::from_pool(pool.clone());
+    let reported = sheed::control::NodeCapabilities {
+        protocol_version: sheed::control::PROTOCOL_VERSION,
+        os: "linux".into(),
+        arch: "x86_64".into(),
+        kernel_release: "6.8".into(),
+        features: Vec::new(),
+        cores: vec![sheed::control::CoreCapability {
+            core: "wireguard".into(),
+            available: false,
+            version: None,
+        }],
+    };
+    store
+        .record_node_capabilities(sheed::id::parse(NODE_ID).unwrap(), &reported, 1)
+        .await
+        .unwrap();
+
+    let wireguard = json!({
+        "name": "wg-main",
+        "protocol": "wireguard",
+        "settings": {
+            "interface": {
+                "private_key": "uuKBsUS35DUq8UjvUr3wfI95WuMUOiOw1JojLMG94+I=",
+                "address": "10.66.0.1/24",
+                "listen_port": 51820
+            }
+        },
+        "node_ids": [NODE_ID],
+        "users": [{
+            "subscription_id": 1,
+            "credentials": {
+                "public_key": "jyQ/ZmS3QfKwCNHdEa6HZzzqZmtX0Io52qkfsGF7fEU=",
+                "allowed_ips": "10.66.0.2/32"
+            },
+            "enabled": true
+        }],
+        "enabled": true
+    });
+    let (status, error) = action(&app, &token, "inbounds.import", wireguard.clone()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("does not support")),
+        "{error}"
+    );
+
+    let mut supported = wireguard.clone();
+    supported["node_ids"] = json!([SECOND_NODE_ID]);
+    let value = import_inbound(&app, &token, supported).await;
+    let inbound_id = value["inbound_id"].as_str().unwrap().to_owned();
+    let (status, error) = action(
+        &app,
+        &token,
+        "inbounds.assign",
+        json!({ "inbound_id": inbound_id, "node_ids": [NODE_ID] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+
+    let (status, error) = action(
+        &app,
+        &token,
+        "outbounds.import",
+        json!({
+            "name": "wg-egress",
+            "protocol": "wireguard",
+            "settings": {
+                "device": "wg0",
+                "private_key": "uuKBsUS35DUq8UjvUr3wfI95WuMUOiOw1JojLMG94+I=",
+                "address": "10.30.0.2/32"
+            },
+            "node_ids": [NODE_ID],
+            "enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+}

@@ -679,21 +679,35 @@ async fn begin_idempotent_action(
     meta: &RequestMeta,
     action_id: &str,
     key: Option<&str>,
+    allow_stale_takeover: bool,
 ) -> Result<Option<Json<Value>>, ApiFailure> {
     let Some(key) = key else {
         return Ok(None);
     };
-    match state
-        .store
-        .begin_idempotent(
-            key,
-            action_id,
-            Some(&principal.username),
-            meta.request_id(),
-            now_secs(),
-        )
-        .await
-    {
+    let state = if allow_stale_takeover {
+        state
+            .store
+            .begin_idempotent(
+                key,
+                action_id,
+                Some(&principal.username),
+                meta.request_id(),
+                now_secs(),
+            )
+            .await
+    } else {
+        state
+            .store
+            .begin_idempotent_no_takeover(
+                key,
+                action_id,
+                Some(&principal.username),
+                meta.request_id(),
+                now_secs(),
+            )
+            .await
+    };
+    match state {
         Ok(IdempotencyState::Started) => Ok(None),
         Ok(IdempotencyState::InProgress) => Err(ApiFailure::conflict(
             "an identical request is already in progress",
@@ -947,6 +961,7 @@ async fn run_action(
         &meta,
         &action_id,
         idempotency_key.as_deref(),
+        spec.safe || action_id == "vouchers.redeem",
     )
     .await?
     {

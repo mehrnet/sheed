@@ -359,6 +359,9 @@ pub struct NodePolicyData {
     pub entitlements: BTreeMap<u64, SubscriptionEntitlement>,
     pub assigned_marks: Vec<AssignedMark>,
     pub persisted: Vec<PersistedSubscription>,
+    /// Last reported node capabilities, read in the same node-locked
+    /// repeatable-read transaction as the policy source rows.
+    pub node_capabilities: Option<serde_json::Value>,
 }
 
 /// Repeatable-read, node-locked transaction for policy generation and
@@ -424,12 +427,19 @@ impl NodePolicyTransaction<'_> {
             .map(|assigned| assigned.subscription_id)
             .collect();
         let persisted = ledger::load_subscriptions_tx(&mut self.tx, &ids).await?;
+        let node_capabilities: Option<serde_json::Value> =
+            sqlx::query_scalar("SELECT capabilities FROM nodes WHERE id = $1")
+                .bind(&target)
+                .fetch_optional(&mut *self.tx)
+                .await?
+                .flatten();
         Ok(NodePolicyData {
             inbound_records,
             outbound_records,
             entitlements,
             assigned_marks,
             persisted,
+            node_capabilities,
         })
     }
 

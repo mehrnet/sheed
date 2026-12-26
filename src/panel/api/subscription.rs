@@ -1032,6 +1032,14 @@ fn wireguard_config(
         let Some(outbound) = access.open_outbound(&inbound.id) else {
             continue;
         };
+        let Some(outbound_protocol) = catalog
+            .outbounds
+            .iter()
+            .find(|item| item.id == outbound)
+            .map(|item| item.protocol.as_str())
+        else {
+            continue;
+        };
         let interface = inbound.settings.get("interface");
         let Some(interface_object) = interface.and_then(Value::as_object) else {
             continue;
@@ -1089,6 +1097,13 @@ fn wireguard_config(
         else {
             continue;
         };
+        let supports_outbound = catalog
+            .nodes
+            .iter()
+            .any(|node| node.id == node_id && node.supports_outbound_protocol(outbound_protocol));
+        if !supports_outbound {
+            continue;
+        }
         let Some(address) = crate::url_util::format_host(&address).ok() else {
             continue;
         };
@@ -1194,9 +1209,17 @@ fn subscription_custom_outbound(
         if inbound_filter.is_some_and(|filter| filter != inbound.id.as_str()) {
             continue;
         }
-        if access.open_outbound(&inbound.id).is_none() {
+        let Some(route) = access.open_outbound(&inbound.id) else {
             continue;
-        }
+        };
+        let Some(outbound_protocol) = catalog
+            .outbounds
+            .iter()
+            .find(|item| item.id == route)
+            .map(|item| item.protocol.as_str())
+        else {
+            continue;
+        };
         for node_id in &inbound.nodes {
             if node_filter.is_some_and(|filter| filter != node_id.as_str()) {
                 continue;
@@ -1208,6 +1231,7 @@ fn subscription_custom_outbound(
                 !node.revoked
                     && node.id.to_string() == *node_id
                     && node.supports_protocol(&inbound.protocol)
+                    && node.supports_outbound_protocol(outbound_protocol)
             }) else {
                 continue;
             };

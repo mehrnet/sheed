@@ -46,69 +46,80 @@ impl PgStore {
         now: u64,
         generator: Option<&redemption::CredentialGenerator<'_>>,
     ) -> Result<SubscriptionAccess, StoreError> {
-        let mut tx = self.pool.begin().await?;
-        match access_groups::lock_access_group_tx(&mut tx, access_group_id).await? {
-            None => return Err(StoreError::Conflict("access group not found")),
-            Some(false) => return Err(StoreError::Conflict("access group is disabled")),
-            Some(true) => {}
-        }
-        let old_group: Option<String> =
-            sqlx::query_scalar("SELECT access_group_id FROM subscriptions WHERE id = $1")
-                .bind(id_i64(subscription_id)?)
-                .fetch_optional(&mut *tx)
-                .await?
-                .flatten();
-        let mut extra_inbounds = Vec::new();
-        if let Some(old_group) = old_group.as_deref()
-            && old_group != access_group_id
-        {
-            extra_inbounds = access_groups::access_group_inbound_ids_tx(&mut tx, old_group).await?;
-        }
-        access_groups::lock_access_group_scope_tx(
-            &mut tx,
-            access_group_id,
-            &extra_inbounds,
-            &[subscription_id],
-        )
-        .await?;
-        let exists: Option<i64> =
-            sqlx::query_scalar("SELECT id FROM subscriptions WHERE id = $1 FOR UPDATE")
-                .bind(id_i64(subscription_id)?)
-                .fetch_optional(&mut *tx)
-                .await?;
-        if exists.is_none() {
-            return Err(StoreError::UnknownSubscription(subscription_id));
-        }
-        sqlx::query(
-            "UPDATE subscriptions
-             SET access_group_id = $2,
-                 subscription_token = COALESCE(subscription_token, $3),
-                 updated_at = $4
-             WHERE id = $1",
-        )
-        .bind(id_i64(subscription_id)?)
-        .bind(access_group_id)
-        .bind(token)
-        .bind(now_i64(now)?)
-        .execute(&mut *tx)
-        .await?;
-        sync_subscription_access_group_tx(&mut tx, subscription_id, access_group_id, now).await?;
-        if let Some(generator) = generator {
-            redemption::provision_access_group_tx(
+        loop {
+            let mut tx = self.pool.begin().await?;
+            match access_groups::lock_access_group_tx(&mut tx, access_group_id).await? {
+                None => return Err(StoreError::Conflict("access group not found")),
+                Some(false) => return Err(StoreError::Conflict("access group is disabled")),
+                Some(true) => {}
+            }
+            let old_group: Option<String> =
+                sqlx::query_scalar("SELECT access_group_id FROM subscriptions WHERE id = $1")
+                    .bind(id_i64(subscription_id)?)
+                    .fetch_optional(&mut *tx)
+                    .await?
+                    .flatten();
+            let mut extra_inbounds = Vec::new();
+            if let Some(old_group) = old_group.as_deref()
+                && old_group != access_group_id
+            {
+                extra_inbounds =
+                    access_groups::access_group_inbound_ids_tx(&mut tx, old_group).await?;
+            }
+            access_groups::lock_access_group_scope_tx(
                 &mut tx,
-                subscription_id,
                 access_group_id,
-                now,
-                Some(generator),
+                &extra_inbounds,
+                &[subscription_id],
             )
             .await?;
+            // The initial old-group read happened before the subscription
+            // row lock. Re-read it now that the subscription is locked; a
+            // concurrent group change means the old group's inbounds/nodes
+            // were not included in the lock scope, so retry with fresh state.
+            let locked_group: Option<String> = sqlx::query_scalar(
+                "SELECT access_group_id FROM subscriptions WHERE id = $1 FOR UPDATE",
+            )
+            .bind(id_i64(subscription_id)?)
+            .fetch_optional(&mut *tx)
+            .await?
+            .flatten();
+            if locked_group != old_group {
+                tx.rollback().await?;
+                continue;
+            }
+            sqlx::query(
+                "UPDATE subscriptions
+                 SET access_group_id = $2,
+                     subscription_token = COALESCE(subscription_token, $3),
+                     updated_at = $4
+                 WHERE id = $1",
+            )
+            .bind(id_i64(subscription_id)?)
+            .bind(access_group_id)
+            .bind(token)
+            .bind(now_i64(now)?)
+            .execute(&mut *tx)
+            .await?;
+            sync_subscription_access_group_tx(&mut tx, subscription_id, access_group_id, now)
+                .await?;
+            if let Some(generator) = generator {
+                redemption::provision_access_group_tx(
+                    &mut tx,
+                    subscription_id,
+                    access_group_id,
+                    now,
+                    Some(generator),
+                )
+                .await?;
+            }
+            let mut entitlements = subscription_entitlements_tx(&mut tx).await?;
+            let access = entitlements
+                .remove(&subscription_id)
+                .ok_or(StoreError::UnknownSubscription(subscription_id))?;
+            tx.commit().await?;
+            return Ok(access);
         }
-        let mut entitlements = subscription_entitlements_tx(&mut tx).await?;
-        let access = entitlements
-            .remove(&subscription_id)
-            .ok_or(StoreError::UnknownSubscription(subscription_id))?;
-        tx.commit().await?;
-        Ok(access)
     }
 
     /// Apply a provisioning preset to a subscription. A subscription may own

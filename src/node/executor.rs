@@ -635,10 +635,17 @@ impl ThrottleSink for NodeExecutor {
     }
 
     fn metrics_uploaded(&mut self, through_minute: u64) {
-        if let Some(store) = &mut self.metrics
-            && let Err(error) = store.mark_uploaded(through_minute)
-        {
-            eprintln!("recording metrics upload watermark: {error:#}");
+        if let Some(store) = &mut self.metrics {
+            match store.mark_uploaded(through_minute) {
+                Ok(()) => {
+                    if let Err(error) = store.prune(through_minute.saturating_add(1)) {
+                        eprintln!("pruning uploaded node metrics: {error:#}");
+                    }
+                }
+                Err(error) => {
+                    eprintln!("recording metrics upload watermark: {error:#}");
+                }
+            }
         }
         if self
             .metrics_cursor

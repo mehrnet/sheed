@@ -446,6 +446,60 @@ pub(super) async fn ensure_known_nodes(
     ensure_known(ids, &known, "node")
 }
 
+pub(super) async fn ensure_nodes_support_inbound_protocol(
+    state: &ApiState,
+    ids: &[String],
+    protocol: &str,
+) -> Result<(), ActionError> {
+    ensure_node_protocol_support(state, ids, protocol, false).await
+}
+
+pub(super) async fn ensure_nodes_support_outbound_protocol(
+    state: &ApiState,
+    ids: &[String],
+    protocol: &str,
+) -> Result<(), ActionError> {
+    ensure_node_protocol_support(state, ids, protocol, true).await
+}
+
+async fn ensure_node_protocol_support(
+    state: &ApiState,
+    ids: &[String],
+    protocol: &str,
+    outbound: bool,
+) -> Result<(), ActionError> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let nodes: std::collections::BTreeMap<String, crate::store::NodeSummary> = state
+        .store
+        .list_nodes()
+        .await
+        .map_err(store_error)?
+        .into_iter()
+        .map(|node| (node.id.to_string(), node))
+        .collect();
+    let kind = if outbound { "outbound" } else { "inbound" };
+    for id in ids {
+        let Some(node) = nodes.get(id) else {
+            return Err(ActionError::bad_request(format!(
+                "node {id} does not exist"
+            )));
+        };
+        let supported = if outbound {
+            node.supports_outbound_protocol(protocol)
+        } else {
+            node.supports_protocol(protocol)
+        };
+        if !supported {
+            return Err(ActionError::bad_request(format!(
+                "node {id} does not support {kind} protocol `{protocol}`"
+            )));
+        }
+    }
+    Ok(())
+}
+
 async fn ensure_assignable_node(
     state: &ApiState,
     node_id: crate::id::Id,

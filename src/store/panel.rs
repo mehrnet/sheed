@@ -148,13 +148,31 @@ impl PgStore {
         Ok(true)
     }
 
-    /// Delete a non-owner panel admin. Tokens are removed by the foreign-key
-    /// cascade.
+    /// Delete a non-owner panel admin and explicitly remove its tokens in one
+    /// transaction. Foreign-key cascades also cover tokens, but the explicit
+    /// cleanup keeps the credential invalidation in the same committed unit.
     pub async fn delete_panel_admin(&self, admin_id: u64) -> Result<bool, StoreError> {
-        let result = sqlx::query("DELETE FROM panel_users WHERE id = $1 AND role <> 'owner'")
-            .bind(id_i64(admin_id)?)
-            .execute(&self.pool)
+        let admin_id = id_i64(admin_id)?;
+        let mut tx = self.pool.begin().await?;
+        let target: Option<i64> = sqlx::query_scalar(
+            "SELECT id FROM panel_users WHERE id = $1 AND role <> 'owner' FOR UPDATE",
+        )
+        .bind(admin_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if target.is_none() {
+            tx.commit().await?;
+            return Ok(false);
+        }
+        sqlx::query("DELETE FROM api_tokens WHERE user_id = $1")
+            .bind(admin_id)
+            .execute(&mut *tx)
             .await?;
+        let result = sqlx::query("DELETE FROM panel_users WHERE id = $1 AND role <> 'owner'")
+            .bind(admin_id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
         Ok(result.rows_affected() > 0)
     }
 }

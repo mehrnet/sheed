@@ -519,6 +519,36 @@ impl PgStore {
         request_id: Option<&str>,
         now: u64,
     ) -> Result<IdempotencyState, StoreError> {
+        self.begin_idempotent_inner(key, action_id, actor, request_id, now, true)
+            .await
+    }
+
+    /// Like [`Self::begin_idempotent`], but an `in_progress` row that has
+    /// exceeded the stale timeout is never taken over. Use this for actions
+    /// whose mutation and idempotency completion are not committed in the same
+    /// database transaction: a crash after commit must fail closed rather than
+    /// re-running a non-idempotent action.
+    pub async fn begin_idempotent_no_takeover(
+        &self,
+        key: &str,
+        action_id: &str,
+        actor: Option<&str>,
+        request_id: Option<&str>,
+        now: u64,
+    ) -> Result<IdempotencyState, StoreError> {
+        self.begin_idempotent_inner(key, action_id, actor, request_id, now, false)
+            .await
+    }
+
+    async fn begin_idempotent_inner(
+        &self,
+        key: &str,
+        action_id: &str,
+        actor: Option<&str>,
+        request_id: Option<&str>,
+        now: u64,
+        allow_stale_takeover: bool,
+    ) -> Result<IdempotencyState, StoreError> {
         const STALE_IN_PROGRESS_SECS: u64 = 300;
         let now_i = now_i64(now)?;
         let mut tx = self.pool.begin().await?;
@@ -540,26 +570,28 @@ impl PgStore {
             tx.commit().await?;
             return Ok(IdempotencyState::Started);
         }
-        let stale_before =
-            i64::try_from(now.saturating_sub(STALE_IN_PROGRESS_SECS)).unwrap_or(i64::MIN);
-        let claimed = sqlx::query(
-            "UPDATE idempotency_keys
-             SET request_id = COALESCE($4, request_id), updated_at = $5
-             WHERE key = $1 AND action_id = $2 AND actor IS NOT DISTINCT FROM $3
-               AND status = 'in_progress' AND updated_at <= $6
-             RETURNING key",
-        )
-        .bind(key)
-        .bind(action_id)
-        .bind(actor)
-        .bind(request_id)
-        .bind(now_i)
-        .bind(stale_before)
-        .fetch_optional(&mut *tx)
-        .await?;
-        if claimed.is_some() {
-            tx.commit().await?;
-            return Ok(IdempotencyState::Started);
+        if allow_stale_takeover {
+            let stale_before =
+                i64::try_from(now.saturating_sub(STALE_IN_PROGRESS_SECS)).unwrap_or(i64::MIN);
+            let claimed = sqlx::query(
+                "UPDATE idempotency_keys
+                 SET request_id = COALESCE($4, request_id), updated_at = $5
+                 WHERE key = $1 AND action_id = $2 AND actor IS NOT DISTINCT FROM $3
+                   AND status = 'in_progress' AND updated_at <= $6
+                 RETURNING key",
+            )
+            .bind(key)
+            .bind(action_id)
+            .bind(actor)
+            .bind(request_id)
+            .bind(now_i)
+            .bind(stale_before)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if claimed.is_some() {
+                tx.commit().await?;
+                return Ok(IdempotencyState::Started);
+            }
         }
         let row = sqlx::query(
             "SELECT action_id, actor, status, response_status, response_body, error_code,

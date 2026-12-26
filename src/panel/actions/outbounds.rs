@@ -446,6 +446,7 @@ pub(super) async fn import_outbound(
         .map(|id| id.to_string())
         .collect();
     ensure_known_nodes(state, &nodes).await?;
+    ensure_nodes_support_outbound_protocol(state, &nodes, protocol).await?;
     let outbound_id = input.get_optional_string("outbound_id")?;
     if let Some(id) = outbound_id.as_deref() {
         crate::id::validate_storage_ident(id)
@@ -484,6 +485,16 @@ pub(super) async fn assign_outbound(
         .map(|id| id.to_string())
         .collect();
     ensure_known_nodes(state, &nodes).await?;
+    if let Some(current) = state
+        .store
+        .list_outbounds()
+        .await
+        .map_err(store_error)?
+        .into_iter()
+        .find(|outbound| outbound.id == id)
+    {
+        ensure_nodes_support_outbound_protocol(state, &nodes, &current.protocol).await?;
+    }
     ensure_node_outbound_capacity(state, &nodes, Some(&id)).await?;
     let outbound = state
         .store

@@ -23,6 +23,16 @@ use crate::control::protocol::{
 const CONNECT_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(30);
 const CONTROL_READ_TIMEOUT: Duration = Duration::from_secs(600);
 
+/// Abort the reader task even when the connection future is cancelled by a
+/// `select!` or preemption. Cleanup after `.await` would be skipped on drop.
+struct ReaderTaskGuard(tokio::task::JoinHandle<()>);
+
+impl Drop for ReaderTaskGuard {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 /// Current Unix time in milliseconds.
 pub fn unix_time_ms() -> u64 {
     SystemTime::now()
@@ -98,7 +108,7 @@ where
     write_message(&mut writer, &session.hello(), max_frame_bytes).await?;
 
     let (incoming_tx, mut incoming_rx) = mpsc::channel::<Result<Message, ProtocolError>>(64);
-    let reader_task = tokio::spawn(async move {
+    let _reader_task_guard = ReaderTaskGuard(tokio::spawn(async move {
         loop {
             match timeout(
                 CONTROL_READ_TIMEOUT,
@@ -119,7 +129,7 @@ where
                 Err(_) => break,
             }
         }
-    });
+    }));
 
     let tick_interval = Duration::from_millis(u64::from(session.tick_interval_ms()));
     let mut ticker = tokio::time::interval(tick_interval);
@@ -207,7 +217,6 @@ where
     if !session.is_syncing() {
         state.save_now(&session.export_state(unix_time_ms()));
     }
-    reader_task.abort();
     result
 }
 

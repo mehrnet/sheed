@@ -4,9 +4,23 @@ impl Projection {
     /// Create a projection when the node is configured for a data plane.
     /// `None` means the node stays control-only.
     pub fn new(instance: &NodeInstance, node_id: crate::id::Id) -> Result<Option<Self>> {
-        Self::with_paths(
+        let kinds = instance.config.data_plane.effective_kinds();
+        let apply = instance.config.data_plane.apply;
+        // Render-only nodes (`apply = false`) intentionally do not need the
+        // real binaries, so availability enforcement only applies when the
+        // node is actually executing cores.
+        let available_kinds = if apply {
+            kinds
+                .iter()
+                .copied()
+                .filter(|kind| crate::node::state::kind_available(instance, *kind))
+                .collect()
+        } else {
+            kinds.clone()
+        };
+        Self::with_paths_availability(
             node_id,
-            instance.config.data_plane.effective_kinds(),
+            kinds,
             ProjectionPaths {
                 desired_state: instance.desired_state_path(),
                 wireguard_config: instance.wireguard_config_path(),
@@ -50,10 +64,12 @@ impl Projection {
                 trojan_api: instance.config.data_plane.trojan_api.clone(),
                 trojan_api_token: instance.config.data_plane.trojan_api_token.clone(),
             },
-            instance.config.data_plane.apply,
+            apply,
+            available_kinds,
         )
     }
 
+    #[cfg(test)]
     pub(super) fn with_paths(
         node_id: crate::id::Id,
         kinds: Vec<DataPlaneKind>,
@@ -61,9 +77,25 @@ impl Projection {
         commands: CoreCommands,
         apply: bool,
     ) -> Result<Option<Self>> {
+        let available_kinds = kinds.clone();
+        Self::with_paths_availability(node_id, kinds, paths, commands, apply, available_kinds)
+    }
+
+    fn with_paths_availability(
+        node_id: crate::id::Id,
+        kinds: Vec<DataPlaneKind>,
+        paths: ProjectionPaths,
+        commands: CoreCommands,
+        apply: bool,
+        available_kinds: Vec<DataPlaneKind>,
+    ) -> Result<Option<Self>> {
         let Some(kinds) = normalize_kinds(kinds)? else {
             return Ok(None);
         };
+        let available_kinds: Vec<DataPlaneKind> = available_kinds
+            .into_iter()
+            .filter(|kind| kinds.contains(kind))
+            .collect();
         let last_good = load_last_good_state(node_id, &paths.desired_state);
         let generation = last_good.as_ref().map_or(0, |state| state.generation);
         let processes = build_projection_processes(&kinds, &paths, &commands, apply)?;
@@ -120,6 +152,7 @@ impl Projection {
         let mut projection = Self {
             node_id: node_id.to_string(),
             kinds: kinds.clone(),
+            available_kinds,
             desired_state_path,
             wireguard_config_path,
             amneziawg_config_path,

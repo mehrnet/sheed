@@ -876,3 +876,67 @@ async fn notification_hooks_insert_transactional_outbox_and_retry(pool: sqlx::Pg
     assert_eq!(notifications, 1);
     assert_eq!(outbox, 1);
 }
+
+#[sqlx::test]
+async fn fail_closed_idempotency_never_takes_over_a_stale_attempt(pool: sqlx::PgPool) {
+    use sheed::store::IdempotencyState;
+
+    let store = PgStore::from_pool(pool);
+    assert!(matches!(
+        store
+            .begin_idempotent_no_takeover(
+                "fail-closed-key",
+                "subscriptions.activate_quota",
+                Some("root"),
+                Some("r1"),
+                NOW,
+            )
+            .await
+            .unwrap(),
+        IdempotencyState::Started
+    ));
+    // Even far past the stale timeout, non-atomic admin actions must not be
+    // replayed by taking the key over.
+    assert!(matches!(
+        store
+            .begin_idempotent_no_takeover(
+                "fail-closed-key",
+                "subscriptions.activate_quota",
+                Some("root"),
+                Some("r2"),
+                NOW + 86_400,
+            )
+            .await
+            .unwrap(),
+        IdempotencyState::InProgress
+    ));
+    let body = json!({"ok": true});
+    store
+        .complete_idempotent(
+            "fail-closed-key",
+            "completed",
+            200,
+            Some(&body),
+            None,
+            None,
+            NOW + 86_401,
+        )
+        .await
+        .unwrap();
+    match store
+        .begin_idempotent_no_takeover(
+            "fail-closed-key",
+            "subscriptions.activate_quota",
+            Some("root"),
+            Some("r3"),
+            NOW + 86_402,
+        )
+        .await
+        .unwrap()
+    {
+        IdempotencyState::Completed { response_body, .. } => {
+            assert_eq!(response_body, Some(body));
+        }
+        other => panic!("expected completed state, got {other:?}"),
+    }
+}

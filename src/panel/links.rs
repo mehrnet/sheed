@@ -33,6 +33,13 @@ pub(crate) fn grouped_listener_protocol(protocol: &str, settings: &Value) -> boo
     }
 }
 
+/// Whether a protocol can safely share an egress listener group with the
+/// selected outbound. Hysteria 2 has no dialer mark support, so only direct
+/// egress is safe; every other grouped protocol pins sockets by mark.
+pub(crate) fn grouped_egress_supported(protocol: &str, outbound_protocol: Option<&str>) -> bool {
+    protocol != "hysteria2" || outbound_protocol == Some("direct")
+}
+
 /// Port and optional client subnet for a shared-port egress group.
 #[derive(Debug, Clone, Copy)]
 pub struct GroupEndpoint<'a> {
@@ -222,9 +229,12 @@ pub fn shadowsocks_link_with_group(
     }
     let method = inbound.settings.get("method")?.as_str()?.trim();
     let ws = crate::control::ws_transport(&inbound.settings);
+    // WebSocket links dial the public/CDN endpoint, never the node's
+    // listener-group origin port. `group.port` only belongs to the server
+    // listener that sits behind the WebSocket reverse proxy.
     let port = match (&ws, group) {
-        (_, Some(group)) => u64::from(group.port),
-        (Some(ws), None) => u64::from(ws.client_port),
+        (Some(ws), _) => u64::from(ws.client_port),
+        (None, Some(group)) => u64::from(group.port),
         (None, None) => inbound.settings.get("port")?.as_u64()?,
     };
     if !(1..=u16::MAX as u64).contains(&port) {

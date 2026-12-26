@@ -134,4 +134,15 @@ fn metrics_batch_cursor_pages_through_a_full_minute() {
     assert_eq!(second.samples[0].key, format!("key-{MAX_METRICS_BATCH:05}"));
     executor.metrics_uploaded(1);
     assert!(executor.metrics_batch(120_000).is_none());
+    // Acknowledged minute rollups are pruned from the local SQLite buffer so
+    // metrics.db stays bounded across long-running nodes.
+    assert!(
+        executor
+            .metrics
+            .as_ref()
+            .unwrap()
+            .pending(0, 10)
+            .unwrap()
+            .is_empty()
+    );
 }
