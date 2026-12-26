@@ -147,7 +147,7 @@ impl Projection {
         let inbounds: Vec<_> = set
             .inbounds
             .iter()
-            .filter(|inbound| inbound.protocol == "hysteria2")
+            .filter(|inbound| inbound.enabled && inbound.protocol == "hysteria2")
             .cloned()
             .collect();
         if inbounds.is_empty() {

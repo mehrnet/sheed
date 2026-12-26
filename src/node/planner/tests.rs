@@ -545,3 +545,112 @@ fn ipv4_network_normalizes_masks_and_rejects_invalid_input() {
     assert_eq!(ipv4_network("10.8.0.0 255.0.255.0"), None);
     assert_eq!(ipv4_network(""), None);
 }
+
+#[test]
+fn grouped_wireguard_sources_use_the_remapped_group_address() {
+    let mut next = policy();
+    next.inbounds[0].settings = json!({"interface": {"address": "10.66.0.1/24"}}).to_string();
+    next.routes = vec![PolicyRoute {
+        subscription_id: 42,
+        fwmark: 1_000_000,
+        inbound_id: Some("inbound-1".into()),
+        outbound_id: "wg-eu".into(),
+        blackhole: false,
+    }];
+    next.groups.push(crate::control::ListenerGroup {
+        inbound_id: "inbound-1".into(),
+        outbound_id: "wg-eu".into(),
+        port: 51820,
+        address: "10.66.7.1/24".into(),
+        fwmark: 10_000_000 + 51820,
+    });
+    let desired = kernel_desired(&next).unwrap();
+    assert!(
+        desired.sources.iter().any(|source| {
+            source.fwmark == 10_000_000 + 51820 && source.address.to_string() == "10.66.7.2"
+        }),
+        "{:?}",
+        desired.sources
+    );
+    assert!(
+        !desired
+            .sources
+            .iter()
+            .any(|source| source.address.to_string() == "10.66.0.2")
+    );
+}
+
+#[test]
+fn grouped_openvpn_sources_use_the_remapped_group_address() {
+    let mut next = policy();
+    let mut inbound = ovpn_inbound(
+        "ovpn-1",
+        json!({
+            "dev": "tun0",
+            "server": "10.8.0.0 255.255.255.0"
+        }),
+    );
+    inbound.users.push(InboundUser {
+        subscription_id: 42,
+        enabled: true,
+        credentials: json!({"ip": "10.8.0.2"}).to_string(),
+    });
+    next.inbounds[0] = inbound;
+    next.routes = vec![PolicyRoute {
+        subscription_id: 42,
+        fwmark: 1_000_000,
+        inbound_id: Some("ovpn-1".into()),
+        outbound_id: "wg-eu".into(),
+        blackhole: false,
+    }];
+    next.groups.push(crate::control::ListenerGroup {
+        inbound_id: "ovpn-1".into(),
+        outbound_id: "wg-eu".into(),
+        port: 1194,
+        address: "10.8.3.0/24".into(),
+        fwmark: 10_000_000 + 1194,
+    });
+    let desired = kernel_desired(&next).unwrap();
+    assert!(
+        desired.sources.iter().any(|source| {
+            source.fwmark == 10_000_000 + 1194 && source.address.to_string() == "10.8.3.2"
+        }),
+        "{:?}",
+        desired.sources
+    );
+    assert!(
+        !desired
+            .sources
+            .iter()
+            .any(|source| source.address.to_string() == "10.8.0.2")
+    );
+}
+
+#[test]
+fn disabled_grouped_users_use_the_remapped_group_address() {
+    let mut next = policy();
+    next.inbounds[0].settings = json!({"interface": {"address": "10.66.0.1/24"}}).to_string();
+    next.inbounds[0].users[0].enabled = false;
+    next.routes = vec![PolicyRoute {
+        subscription_id: 42,
+        fwmark: 1_000_000,
+        inbound_id: Some("inbound-1".into()),
+        outbound_id: "wg-eu".into(),
+        blackhole: false,
+    }];
+    next.groups.push(crate::control::ListenerGroup {
+        inbound_id: "inbound-1".into(),
+        outbound_id: "wg-eu".into(),
+        port: 51820,
+        address: "10.66.7.1/24".into(),
+        fwmark: 10_000_000 + 51820,
+    });
+    let desired = kernel_desired(&next).unwrap();
+    assert_eq!(
+        desired.sources,
+        vec![SourceMark {
+            address: "10.66.7.2".parse().unwrap(),
+            fwmark: DISABLED_MARK,
+        }]
+    );
+}

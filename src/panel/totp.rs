@@ -56,7 +56,7 @@ pub fn verify(secret: &str, code: &str, now: u64, last_step: Option<u64>) -> Res
 
 /// Enrollment URI for authenticator apps.
 pub fn otpauth_url(secret: &str, account: &str) -> String {
-    let account = account.replace(' ', "%20");
+    let account = crate::url_util::percent_encode(account);
     format!(
         "otpauth://totp/sheed:{account}?secret={secret}&issuer=sheed&algorithm=SHA1&digits={DIGITS}&period={STEP_SECONDS}"
     )
@@ -82,6 +82,14 @@ mod tests {
         let step = verify(&secret, &code, now, None).unwrap();
         assert_eq!(step, Some(now / STEP_SECONDS));
         assert_eq!(verify(&secret, &code, now, step).unwrap(), None);
+    }
+
+    #[test]
+    fn otpauth_url_encodes_the_account_label() {
+        let url = otpauth_url("SECRET", "a&x=1?y#z/ü");
+        assert!(url.contains("sheed:a%26x%3D1%3Fy%23z%2F%C3%BC?"), "{url}");
+        assert_eq!(url.matches("secret=").count(), 1);
+        assert_eq!(url.matches("issuer=").count(), 1);
     }
 
     #[test]

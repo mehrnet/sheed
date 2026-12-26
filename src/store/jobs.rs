@@ -263,7 +263,7 @@ impl PgStore {
             let outcome: Result<Option<serde_json::Value>, StoreError> = match kind.as_str() {
                 "assignment.set" => match parse_assignment_payload(&payload) {
                     Ok((subscription_id, desired)) => {
-                        let result = apply_assignment_diff(
+                        match apply_assignment_diff(
                             &mut tx,
                             subscription_id,
                             &desired,
@@ -271,8 +271,18 @@ impl PgStore {
                             request_id.as_deref(),
                             now,
                         )
-                        .await?;
-                        Ok(Some(result))
+                        .await
+                        {
+                            Ok(result) => Ok(Some(result)),
+                            Err(
+                                error @ (StoreError::UnknownSubscription(_)
+                                | StoreError::Conflict(_)),
+                            ) => {
+                                finish_job_failed(&mut tx, job_id, &error.to_string(), now).await?;
+                                Ok(None)
+                            }
+                            Err(error) => Err(error),
+                        }
                     }
                     Err(error) => {
                         finish_job_failed(&mut tx, job_id, &error, now).await?;

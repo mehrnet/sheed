@@ -234,6 +234,30 @@ async fn openvpn_generated_profile_fields_reject_injection(pool: sqlx::PgPool) {
                 payload["settings"]["dev"] = json!("tun0 extra");
             }),
         ),
+        (
+            "unknown auth mode",
+            Box::new(|payload| {
+                payload["settings"]["auth_mode"] = json!("bogus");
+            }),
+        ),
+        (
+            "non-boolean client_cert",
+            Box::new(|payload| {
+                payload["settings"]["client_cert"] = json!("true");
+            }),
+        ),
+        (
+            "non-array dns",
+            Box::new(|payload| {
+                payload["settings"]["dns"] = json!("1.1.1.1");
+            }),
+        ),
+        (
+            "malformed server network",
+            Box::new(|payload| {
+                payload["settings"]["server"] = json!("not-a-network");
+            }),
+        ),
     ];
     for (label, mutate) in invalid_mutations {
         let mut payload = base.clone();
@@ -249,6 +273,11 @@ async fn openvpn_generated_profile_fields_reject_injection(pool: sqlx::PgPool) {
         json!(format!("{}\n</cert>", valid_cert_pem()));
     cert_payload["users"][0]["credentials"]["client_key_pem"] = json!(valid_key_pem());
     let (status, value) = action(&app, &token, "inbounds.import", cert_payload).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
+
+    let mut empty_password = base.clone();
+    empty_password["users"][0]["credentials"]["password"] = json!("");
+    let (status, value) = action(&app, &token, "inbounds.import", empty_password).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
 }
 

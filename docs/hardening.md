@@ -87,7 +87,7 @@ rollback copy. The node binary name remains `sheed-node`.
 
 ### Upgrade compatibility notes
 
-- Migrations `0048`–`0054` are applied by `sheed-panel` startup. They add Access
+- Migrations `0048`–`0055` are applied by `sheed-panel` startup. They add Access
   Groups/Provisioning Templates, move subscriptions to one Access Group and
   one public token, preserve old `/sub/{package_id}/{token}` paths as
   data-only aliases in `subscriptions.subscription_token`, drop package tables,
@@ -125,20 +125,44 @@ rollback copy. The node binary name remains `sheed-node`.
   run in one row-locked transaction and notify affected subscription nodes.
 - Listener-group allocation and node policy generation share one node-locked
   repeatable-read transaction with a unique per-node non-empty subnet index.
-  Snapshot and policy dispatch are revision-coupled per node, and every control
-  tick reconciles connected sessions against durable assignment versions,
-  policy checksums, and node credentials/revocation so missed `LISTEN/NOTIFY`
-  events self-heal. Node handshake/replay uses one snapshot, rechecks
-  credentials after registration, and validates report/heartbeat sessions
-  without relying on notifications.
+  Policy generations are durable and content-versioned in
+  `node_policy_versions`: they only change when policy content changes and
+  never decrease when an inbound/outbound row is deleted. Snapshot and policy
+  dispatch are revision-coupled per node, and every control tick reconciles
+  connected sessions against durable assignment versions, policy checksums,
+  and node credentials/revocation so missed `LISTEN/NOTIFY` events self-heal.
+  Node handshake/replay uses one snapshot, rechecks credentials after
+  registration, and validates report/heartbeat sessions without relying on
+  notifications. Grouped WireGuard/OpenVPN source marks use the same remapped
+  group addresses that the node renders into configs. Disabled OpenVPN,
+  Hysteria2, L2TP, and IKEv2 inbounds stop instead of serving stale users.
+- Replica revisions are allocated through one locked counter in
+  `replica_revision_state`, so revision order matches commit order and a
+  late-committing change cannot be skipped by a reader. Access Group metadata
+  edits trigger a replica resync because group names/descriptions are part of
+  the projection. Inbound/outbound node-link changes prune listener groups for
+  removed nodes, group allocation rejects unassigned pairs, and inbound
+  deletes remove inbound-specific routes and notify affected subscriptions.
+  Re-importing an inbound preserves `provisioned_by` provenance. Failed
+  expected assignment jobs are marked failed instead of poisoning the job
+  queue.
 - Node-side apply validates incoming policy settings and credentials for
   control characters, type/range constraints, and embedded OpenVPN TLS/PEM
   material in addition to panel import validation; invalid legacy rows fail
   closed without rendering unsafe configuration. WireGuard/AmneziaWG/OpenVPN
   generated-profile fields and response header titles reject control
   characters and config/PEM injection; public URL paths reject decoded
-  control/query/fragment separators and traversal segments, and subscription
-  tokens reject backslashes.
+  control/query/fragment separators, traversal segments, and unbracketed IPv6
+  authorities, and subscription tokens reject backslashes. OpenVPN/AmneziaWG
+  profile/link rendering mirrors uppercase obfuscation aliases, preshared keys,
+  keepalives, server certificate verification names, and the server's default
+  `auth SHA256`; empty passwords and malformed OpenVPN mode/boolean/server
+  values are rejected on import.
+- Template rendering is bounded while writing rather than after allocation,
+  subscription audit paths redact `/sub/<token>`, TOTP enrollment URLs are
+  percent-encoded and their `otpauth_url` is redacted from journals, protocol
+  ingest sequences cannot overflow or exceed storage bounds, and empty metric
+  boot ids are rejected.
 - Replica snapshot encoding and decoding enforce compressed, decompressed,
   record-count, and projection-count budgets; clone/direct-send snapshot data
   reads subscription and assignment targets from one repeatable-read snapshot.
@@ -156,11 +180,12 @@ rollback copy. The node binary name remains `sheed-node`.
 
 - Both `systemctl is-active sheed-panel sheed-node` report `active`.
 - `GET /readyz` returns `ready`.
-- `_sqlx_migrations` has successful rows through `0054`; `packages` and
+- `_sqlx_migrations` has successful rows through `0055`; `packages` and
   `subscription_inbounds` are gone; `access_groups`, `provisioning_templates`,
   `voucher_products`, `redemptions.id`, `redemptions.token_hash`,
-  `voucher_rate_limits`, and `inbound_listener_groups_address` exist, and
-  legacy `redemptions.token` rows are `NULL`.
+  `voucher_rate_limits`, `inbound_listener_groups_address`,
+  `node_policy_versions`, and `replica_revision_state` exist, and legacy
+  `redemptions.token` rows are `NULL`.
 - `scripts/check-db-invariants.sh` passes against the upgraded database.
 - The panel manifest contains `access_groups.*`, `provisioning_templates.*`,
   `subscriptions.apply_template`, `subscriptions.rotate_token`,

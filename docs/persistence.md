@@ -13,7 +13,10 @@ Access Group/template provisioning locks the group and affected inbound rows
 before allocating credentials so concurrent subscriptions cannot receive the
 same address. Listener-group allocation and node-policy generation run in one
 node-locked repeatable-read transaction, with a unique partial index on
-non-empty tunnel subnets per node. Node handshake/replay data comes from one
+non-empty tunnel subnets per node. `node_policy_versions` stores each node's
+content hash and monotonic policy generation, so route/entitlement/group
+changes and row deletions advance the generation without depending on row
+generations. Node handshake/replay data comes from one
 repeatable-read snapshot, the handshake rechecks node credentials after
 registration, and report/heartbeat handlers revalidate durable credentials and
 revocation. Replica snapshot decoding enforces decoded-byte and record-count
@@ -430,7 +433,10 @@ records sent in 256 KiB chunks. The node writes chunks to a temp file, verifies
 the manifest SHA-256, and applies the stream through SQLite one record at a
 time. A reconnect can resume an incomplete stream from its byte offset. Deltas
 are driven by a revision table whose triggers ignore usage-only subscription
-updates.
+updates and allocate revisions through the locked `replica_revision_state`
+counter, so revision order matches commit order. Access Group metadata changes
+emit a reset change because group names and descriptions are projected to
+replicas.
 
 Snapshot encoding uses a bounded writer that aborts as soon as compressed
 output would exceed `MAX_SNAPSHOT_BYTES`, so the master does not materialize an

@@ -554,3 +554,111 @@ async fn missed_notifications_are_reconciled_from_durable_state(pool: sqlx::PgPo
     }));
     assert_eq!(service.connection_for(node_a()), None);
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn policy_generations_increase_for_content_changes_and_stay_stable(pool: sqlx::PgPool) {
+    let mut service = make_service(pool.clone(), key());
+    service
+        .store()
+        .upsert_node(node_a(), "token", [5u8; 32], T0)
+        .await
+        .unwrap();
+    service.insert_empty_subscription(SUB, T0).await.unwrap();
+    service.activate(SUB, quota(10, 720, 0), T0).await.unwrap();
+    service.assign(node_a(), SUB, T0).await.unwrap();
+
+    let conn = service.connect();
+    let initial = service
+        .handle(conn, hello(node_a(), EPOCH_A), T0)
+        .await
+        .unwrap();
+    let first = initial
+        .iter()
+        .find_map(|(_, message)| match message {
+            Message::Policy(policy) => Some(policy.as_ref().clone()),
+            _ => None,
+        })
+        .expect("initial policy");
+
+    let unchanged = service
+        .handle_event(ServiceEvent::NodeSync(node_a()), T0 + 1)
+        .await
+        .unwrap();
+    let same = unchanged
+        .iter()
+        .find_map(|(_, message)| match message {
+            Message::Policy(policy) => Some(policy.as_ref().clone()),
+            _ => None,
+        })
+        .expect("replayed policy");
+    assert_eq!(
+        same.generation, first.generation,
+        "unchanged policy content must reuse its generation"
+    );
+
+    let mut second_inbound = None;
+    for (index, name) in ["policy-a", "policy-b"].into_iter().enumerate() {
+        let inbound = service
+            .store()
+            .upsert_inbound(
+                InboundInput {
+                    id: Some(name.into()),
+                    name: name.into(),
+                    protocol: "wireguard".into(),
+                    settings: serde_json::json!({
+                        "interface": {
+                            "private_key": "key",
+                            "address": format!("10.{}.0.1/24", 66 + index),
+                            "listen_port": 51820
+                        }
+                    }),
+                    enabled: true,
+                    nodes: vec![node_a().to_string()],
+                    users: vec![],
+                },
+                T0 + 2 + index as u64,
+            )
+            .await
+            .unwrap();
+        second_inbound = Some(inbound.id);
+    }
+    let before_sync = first.generation;
+    let changed = service
+        .handle_event(ServiceEvent::NodeSync(node_a()), T0 + 5)
+        .await
+        .unwrap();
+    let next = changed
+        .iter()
+        .find_map(|(_, message)| match message {
+            Message::Policy(policy) => Some(policy.as_ref().clone()),
+            _ => None,
+        })
+        .expect("changed policy");
+    assert!(
+        next.generation > before_sync,
+        "content change must increase generation: {} -> {}",
+        before_sync,
+        next.generation
+    );
+
+    service.store().delete_inbound("policy-a").await.unwrap();
+    if let Some(id) = second_inbound {
+        service.store().delete_inbound(&id).await.unwrap();
+    }
+    let deleted = service
+        .handle_event(ServiceEvent::NodeSync(node_a()), T0 + 6)
+        .await
+        .unwrap();
+    let empty = deleted
+        .iter()
+        .find_map(|(_, message)| match message {
+            Message::Policy(policy) => Some(policy.as_ref().clone()),
+            _ => None,
+        })
+        .expect("empty policy");
+    assert!(empty.inbounds.is_empty());
+    assert!(
+        empty.generation > next.generation,
+        "deleting rows must not decrease the policy generation"
+    );
+}

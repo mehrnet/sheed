@@ -372,3 +372,75 @@ fn replica_messages_enforce_bounds_and_generations() {
         .is_err()
     );
 }
+
+#[test]
+fn node_ingest_sequence_bounds_and_empty_metric_boot_ids_are_rejected() {
+    let entry = NodeLogEntry {
+        level: "info".into(),
+        message: "hello".into(),
+        context: None,
+    };
+    let valid = Message::NodeIngest(NodeIngestBatch {
+        node_id: crate::id::Id::from(7u128),
+        boot_id: "spool-1".into(),
+        first_seq: 1,
+        last_seq: 1,
+        entries: vec![entry.clone()],
+    });
+    assert!(valid.validate().is_ok());
+
+    let overflow = Message::NodeIngest(NodeIngestBatch {
+        node_id: crate::id::Id::from(7u128),
+        boot_id: "spool-1".into(),
+        first_seq: u64::MAX,
+        last_seq: u64::MAX,
+        entries: vec![entry.clone()],
+    });
+    assert!(overflow.validate().is_err());
+
+    let too_large = Message::NodeIngest(NodeIngestBatch {
+        node_id: crate::id::Id::from(7u128),
+        boot_id: "spool-1".into(),
+        first_seq: 1,
+        last_seq: (i64::MAX as u64) + 1,
+        entries: vec![entry],
+    });
+    assert!(too_large.validate().is_err());
+
+    let metrics = Message::MetricsBatch(Box::new(MetricsBatch {
+        node_id: crate::id::Id::from(7u128),
+        boot_id: String::new(),
+        samples: vec![MetricRollup {
+            minute: 1,
+            scope: "route".into(),
+            key: "1".into(),
+            metric: "rx_bytes".into(),
+            value: 1,
+        }],
+    }));
+    assert!(metrics.validate().is_err());
+}
+
+#[test]
+fn empty_policy_checksum_at_generation_zero_is_valid() {
+    let state = NodeStateReport {
+        node_id: crate::id::Id::from(7u128),
+        epoch: 11,
+        sampled_at: 1,
+        applied_policy_generation: 0,
+        applied_inbound_generation: 0,
+        policy_checksum: 0x1234,
+        last_error: None,
+        apply_ms: 0,
+        blackholed_routes: 0,
+        capabilities: NodeCapabilities {
+            protocol_version: PROTOCOL_VERSION,
+            os: "linux".into(),
+            arch: "x86_64".into(),
+            kernel_release: "6.8.0".into(),
+            features: vec![],
+            cores: vec![],
+        },
+    };
+    assert!(Message::NodeState(Box::new(state)).validate().is_ok());
+}

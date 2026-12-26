@@ -1251,3 +1251,93 @@ async fn concurrent_policy_reconciliation_serializes_listener_groups(pool: sqlx:
     assert_eq!(groups[0].inbound_id, inbound.id);
     assert_eq!(groups[0].outbound_id, outbound.id);
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn replica_revisions_are_commit_ordered_and_include_access_group_metadata(
+    pool: sqlx::PgPool,
+) {
+    let store = PgStore::from_pool(pool.clone());
+    store
+        .insert_subscription_named(
+            &sheed::billing::Subscription::new(1),
+            Some("Initial"),
+            1,
+            T0,
+        )
+        .await
+        .unwrap();
+    store
+        .insert_subscription_named(&sheed::billing::Subscription::new(2), Some("Other"), 1, T0)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO access_groups
+            (access_group_id, name, description, enabled, created_at, updated_at)
+         VALUES ('ag-replica', 'Original', 'Desc', TRUE, 1, 1)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE subscriptions
+         SET subscription_token = 'replica-token', access_group_id = 'ag-replica'
+         WHERE id = 1",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let before = store.replica_generation().await.unwrap();
+    sqlx::query("UPDATE access_groups SET name = 'Renamed' WHERE access_group_id = 'ag-replica'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let after = store.replica_generation().await.unwrap();
+    assert!(after > before, "{before} -> {after}");
+    let refresh = store.replica_refresh(before).await.unwrap();
+    assert!(
+        matches!(refresh, sheed::store::ReplicaRefresh::Snapshot),
+        "access group metadata changes must force a replica snapshot: {refresh:?}"
+    );
+    let projection = store.replica_projection().await.unwrap();
+    assert_eq!(projection.subscriptions.len(), 1);
+    assert_eq!(projection.subscriptions[0].access_group_name, "Renamed");
+
+    // Hold the first change uncommitted while a second writer tries to update.
+    // The second writer must wait for the first transaction's revision holder,
+    // so a reader can never persist a revision that skips the first change.
+    let mut first_tx = pool.begin().await.unwrap();
+    sqlx::query("UPDATE subscriptions SET name = 'First' WHERE id = 1")
+        .execute(&mut *first_tx)
+        .await
+        .unwrap();
+    let second_pool = pool.clone();
+    let mut second_task = tokio::spawn(async move {
+        let mut tx = second_pool.begin().await.unwrap();
+        sqlx::query("UPDATE subscriptions SET name = 'Second' WHERE id = 2")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    });
+    assert!(
+        tokio::time::timeout(Duration::from_millis(150), &mut second_task)
+            .await
+            .is_err(),
+        "second revision writer must wait for the first transaction to commit"
+    );
+    first_tx.commit().await.unwrap();
+    second_task.await.unwrap();
+
+    let rows: Vec<(i64, String)> =
+        sqlx::query_as("SELECT revision, key FROM replica_changes ORDER BY revision")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert!(
+        rows.windows(2).all(|pair| pair[0].0 < pair[1].0),
+        "replica revisions must be strictly ordered: {rows:?}"
+    );
+    assert!(rows.iter().any(|(_, key)| key == "1"));
+    assert!(store.replica_generation().await.unwrap() >= rows.last().unwrap().0 as u64);
+}

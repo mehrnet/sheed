@@ -16,9 +16,16 @@ pub(super) fn validate_trojan(
             "Trojan settings need `transport` = `websocket`",
         ));
     }
-    let ws = settings
+    let ws_value = settings
         .get("ws")
-        .and_then(Value::as_object)
+        .ok_or_else(|| ActionError::bad_request("Trojan settings need a `ws` object"))?;
+    let ws_transport: crate::control::WsTransport = serde_json::from_value(ws_value.clone())
+        .map_err(|error| {
+            ActionError::bad_request(format!("invalid Trojan `ws` settings: {error}"))
+        })?;
+    ws_transport.validate().map_err(ActionError::bad_request)?;
+    let ws = ws_value
+        .as_object()
         .ok_or_else(|| ActionError::bad_request("Trojan settings need a `ws` object"))?;
     let host = ws
         .get("host")
@@ -62,14 +69,17 @@ pub(super) fn validate_trojan(
         let fallback = fallback
             .as_object()
             .ok_or_else(|| ActionError::bad_request("Trojan fallback must be an object"))?;
-        if fallback
+        let fallback_host = fallback
             .get("host")
             .and_then(Value::as_str)
             .map(str::trim)
-            .is_none_or(|value| value.is_empty())
-        {
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                ActionError::bad_request("Trojan fallback.host is required when fallback is set")
+            })?;
+        if fallback_host.chars().any(char::is_control) {
             return Err(ActionError::bad_request(
-                "Trojan fallback.host is required when fallback is set",
+                "Trojan fallback.host must not contain control characters",
             ));
         }
         if fallback

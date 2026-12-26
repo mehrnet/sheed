@@ -47,6 +47,11 @@ fn l2tp_ipsec_writes_strongswan_transport_config() {
     set.inbounds[0].protocol = "l2tp".into();
     projection.apply_inbounds(&set).unwrap();
     assert!(!dir.path().join("state/swanctl.conf").exists());
+    assert!(dir.path().join("state/l2tp.conf").exists());
+    set.inbounds[0].enabled = false;
+    projection.apply_inbounds(&set).unwrap();
+    assert!(!dir.path().join("state/l2tp.conf").exists());
+    assert!(!dir.path().join("state/l2tp-secrets.conf").exists());
 }
 
 #[test]

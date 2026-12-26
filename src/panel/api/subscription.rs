@@ -4,6 +4,11 @@ use super::*;
 use crate::panel::subscription_links::SubscriptionCatalog;
 use crate::subscription_render::{PageTemplateRef, SubscriptionLivePage, SubscriptionPageContext};
 
+fn subscription_internal(context: &'static str, error: impl std::fmt::Display) -> ApiFailure {
+    tracing::error!(%error, context, "subscription request failed");
+    ApiFailure::internal("subscription service unavailable")
+}
+
 /// Public per-subscription endpoint.
 ///
 /// The complete path token is the bearer secret. Unknown, rotated, and cleared
@@ -248,52 +253,53 @@ pub(super) async fn subscription_token(
             "invalid subscription query parameter",
         ));
     }
-    let mut snapshot =
-        state.store.read_snapshot().await.map_err(|error| {
-            ApiFailure::internal(format!("reading subscription snapshot: {error}"))
-        })?;
+    let mut snapshot = state
+        .store
+        .read_snapshot()
+        .await
+        .map_err(|error| subscription_internal("reading subscription snapshot", error))?;
     let Some(subscription_id) = snapshot
         .subscription_id_for_token(&token)
         .await
-        .map_err(|error| ApiFailure::internal(format!("reading subscription: {error}")))?
+        .map_err(|error| subscription_internal("reading subscription", error))?
     else {
         return Err(ApiFailure::not_found("unknown subscription"));
     };
     let Some(persisted) = snapshot
         .load_subscription(subscription_id)
         .await
-        .map_err(|error| ApiFailure::internal(format!("reading subscription: {error}")))?
+        .map_err(|error| subscription_internal("reading subscription", error))?
     else {
         return Err(ApiFailure::not_found("unknown subscription"));
     };
     let subscription_name = snapshot
         .subscription_name(subscription_id)
         .await
-        .map_err(|error| ApiFailure::internal(format!("reading subscription name: {error}")))?;
+        .map_err(|error| subscription_internal("reading subscription name", error))?;
     let user_id = snapshot
         .user_id_for_subscription(subscription_id)
         .await
-        .map_err(|error| ApiFailure::internal(format!("reading user: {error}")))?
+        .map_err(|error| subscription_internal("reading subscription user", error))?
         .unwrap_or(subscription_id);
     let resolved = crate::panel::subscription_page::resolve_from(&mut snapshot, user_id)
         .await
-        .map_err(|error| ApiFailure::internal(format!("reading subscription page: {error}")))?;
+        .map_err(|error| subscription_internal("reading subscription page", error))?;
     let mut entitlements = snapshot
         .subscription_entitlements()
         .await
-        .map_err(|error| ApiFailure::internal(format!("reading access: {error}")))?;
+        .map_err(|error| subscription_internal("reading subscription access", error))?;
     let current_access = entitlements
         .remove(&subscription_id)
         .ok_or_else(|| ApiFailure::internal("subscription entitlement missing"))?;
     let overage = snapshot
         .quota_overage(subscription_id)
         .await
-        .map_err(|error| ApiFailure::internal(format!("reading quota overage: {error}")))?;
+        .map_err(|error| subscription_internal("reading quota overage", error))?;
     let catalog = crate::panel::subscription_links::load_catalog_from(&mut snapshot).await?;
     snapshot
         .finish()
         .await
-        .map_err(|error| ApiFailure::internal(format!("finishing snapshot: {error}")))?;
+        .map_err(|error| subscription_internal("finishing subscription snapshot", error))?;
     let now = now_secs();
     enforce_subscription_devices(
         &state,
@@ -335,9 +341,7 @@ pub(super) async fn subscription_token(
     .await;
     match rendered {
         Ok(Ok(result)) => result,
-        Ok(Err(error)) => Err(ApiFailure::internal(format!(
-            "subscription render task failed: {error}"
-        ))),
+        Ok(Err(error)) => Err(subscription_internal("subscription render task", error)),
         Err(_) => Err(ApiFailure::internal("subscription render timed out")),
     }
 }
@@ -594,9 +598,7 @@ async fn enforce_subscription_devices(
                 now,
             )
             .await
-            .map_err(|error| {
-                ApiFailure::internal(format!("updating subscription devices: {error}"))
-            })?;
+            .map_err(|error| subscription_internal("updating subscription devices", error))?;
         if !admitted {
             return Err(ApiFailure::forbidden(
                 "device limit reached for this subscription",
@@ -1094,6 +1096,17 @@ fn wireguard_config(
             None => allowed.to_owned(),
         };
         let endpoint = format!("{address}:{port}");
+        let preshared_key = user
+            .credentials
+            .get("preshared_key")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty() && safe_line(value));
+        let keepalive = user
+            .credentials
+            .get("persistent_keepalive")
+            .and_then(Value::as_u64)
+            .filter(|value| *value > 0)
+            .unwrap_or(25);
         // AmneziaWG clients need the same obfuscation parameters as the server.
         let mut extra = String::new();
         if inbound.protocol == "amneziawg" {
@@ -1108,7 +1121,10 @@ fn wireguard_config(
                 ("h3", "H3"),
                 ("h4", "H4"),
             ] {
-                if let Some(value) = interface_object.get(key) {
+                if let Some(value) = interface_object
+                    .get(key)
+                    .or_else(|| interface_object.get(label))
+                {
                     match value {
                         Value::Number(number) => extra.push_str(&format!("{label} = {number}\n")),
                         Value::String(text)
@@ -1126,9 +1142,13 @@ fn wireguard_config(
             .and_then(|interface| interface.get("mtu"))
             .and_then(Value::as_u64)
             .unwrap_or(1280);
-        return Ok(format!(
-            "[Interface]\nPrivateKey = {client_private}\nAddress = {client_address}\nMTU = {mtu}\nDNS = 1.1.1.1\n{extra}\n[Peer]\nPublicKey = {server_public}\nEndpoint = {endpoint}\nAllowedIPs = 0.0.0.0/0, ::/0\nPersistentKeepalive = 25\n"
-        ));
+        let mut profile = format!(
+            "[Interface]\nPrivateKey = {client_private}\nAddress = {client_address}\nMTU = {mtu}\nDNS = 1.1.1.1\n{extra}\n[Peer]\nPublicKey = {server_public}\nEndpoint = {endpoint}\nAllowedIPs = 0.0.0.0/0, ::/0\nPersistentKeepalive = {keepalive}\n"
+        );
+        if let Some(preshared_key) = preshared_key {
+            profile.push_str(&format!("PresharedKey = {preshared_key}\n"));
+        }
+        return Ok(profile);
     }
     Err(ApiFailure::not_found(
         "no public WireGuard node serves this subscription",

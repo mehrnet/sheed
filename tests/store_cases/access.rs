@@ -742,3 +742,183 @@ async fn direct_assignments_validate_nodes_and_subscriptions(pool: sqlx::PgPool)
     assert!(store.save_assignment(node, 1).await.is_err());
     assert!(store.assignments_for(node).await.unwrap().is_empty());
 }
+
+#[sqlx::test]
+async fn inbound_node_changes_clean_listener_groups_and_delete_removes_routes(pool: sqlx::PgPool) {
+    let store = PgStore::from_pool(pool.clone());
+    let node = nid(5);
+    store
+        .upsert_node(node, "token", [5u8; 32], NOW)
+        .await
+        .unwrap();
+    store
+        .insert_subscription(&Subscription::new(1), 1, NOW)
+        .await
+        .unwrap();
+    let outbound = store
+        .upsert_outbound(
+            OutboundInput {
+                id: Some("direct".into()),
+                name: "direct".into(),
+                protocol: "direct".into(),
+                settings: json!({}),
+                enabled: true,
+                nodes: vec![node.to_string()],
+            },
+            NOW,
+        )
+        .await
+        .unwrap();
+    let inbound = store
+        .upsert_inbound(
+            InboundInput {
+                id: Some("wg-cleanup".into()),
+                name: "wg".into(),
+                protocol: "wireguard".into(),
+                settings: json!({
+                    "interface": {
+                        "private_key": "key",
+                        "address": "10.66.0.1/24",
+                        "listen_port": 51820
+                    }
+                }),
+                enabled: true,
+                nodes: vec![node.to_string()],
+                users: vec![],
+            },
+            NOW,
+        )
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO subscription_routes
+            (subscription_id, inbound_id, outbound_id, updated_at)
+         VALUES (1, $1, $2, $3)",
+    )
+    .bind(&inbound.id)
+    .bind(&outbound.id)
+    .bind(NOW as i64)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let desired = vec![ListenerGroupInput {
+        inbound_id: inbound.id.clone(),
+        outbound_id: outbound.id.clone(),
+        base_port: 51820,
+        base_address: Some("10.66.0.0/24".into()),
+    }];
+    assert_eq!(
+        store
+            .ensure_listener_groups(node, &desired, NOW)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+
+    store
+        .set_inbound_nodes(&inbound.id, &[], NOW + 1)
+        .await
+        .unwrap();
+    assert!(store.list_listener_groups().await.unwrap().is_empty());
+    store
+        .set_inbound_nodes(&inbound.id, &[node.to_string()], NOW + 2)
+        .await
+        .unwrap();
+    store
+        .set_outbound_nodes(&outbound.id, &[], NOW + 3)
+        .await
+        .unwrap();
+    assert!(
+        store
+            .ensure_listener_groups(node, &desired, NOW + 4)
+            .await
+            .is_err(),
+        "unassigned inbound/outbound pairs must not allocate a listener group"
+    );
+    store
+        .set_outbound_nodes(&outbound.id, &[node.to_string()], NOW + 5)
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .ensure_listener_groups(node, &desired, NOW + 6)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    store.delete_inbound(&inbound.id).await.unwrap();
+    let routes: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM subscription_routes WHERE inbound_id = $1")
+            .bind(&inbound.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(routes, 0, "deleting an inbound must prune its routes");
+    assert!(store.list_listener_groups().await.unwrap().is_empty());
+}
+
+#[sqlx::test]
+async fn inbound_reimport_preserves_provisioned_by(pool: sqlx::PgPool) {
+    let store = PgStore::from_pool(pool);
+    store
+        .insert_subscription(&Subscription::new(1), 1, NOW)
+        .await
+        .unwrap();
+    let inbound = store
+        .upsert_inbound(
+            InboundInput {
+                id: Some("wg-provenance".into()),
+                name: "wg".into(),
+                protocol: "wireguard".into(),
+                settings: json!({"interface": {"private_key": "key"}}),
+                enabled: true,
+                nodes: vec![],
+                users: vec![],
+            },
+            NOW,
+        )
+        .await
+        .unwrap();
+    assert!(
+        store
+            .ensure_inbound_user(
+                &inbound.id,
+                1,
+                &json!({"public_key": "peer", "allowed_ips": "10.66.0.2/32"}),
+                "group-a",
+                NOW + 1,
+            )
+            .await
+            .unwrap()
+    );
+    store
+        .upsert_inbound(
+            InboundInput {
+                id: Some(inbound.id.clone()),
+                name: "wg".into(),
+                protocol: "wireguard".into(),
+                settings: json!({"interface": {"private_key": "key"}}),
+                enabled: true,
+                nodes: vec![],
+                users: vec![InboundUserInput {
+                    subscription_id: 1,
+                    credentials: json!({"public_key": "peer", "allowed_ips": "10.66.0.2/32"}),
+                    enabled: true,
+                }],
+            },
+            NOW + 2,
+        )
+        .await
+        .unwrap();
+    let provisioned_by: Option<String> = sqlx::query_scalar(
+        "SELECT provisioned_by FROM inbound_users
+         WHERE inbound_id = $1 AND subscription_id = 1",
+    )
+    .bind(&inbound.id)
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(provisioned_by.as_deref(), Some("group-a"));
+}

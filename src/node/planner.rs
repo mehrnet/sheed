@@ -457,24 +457,21 @@ fn source_marks(
             let Some(route) = route else {
                 continue;
             };
+            let group = policy.groups.iter().find(|group| {
+                group.inbound_id == inbound.id && group.outbound_id == route.outbound_id
+            });
             let group_mark = if route.blackhole {
                 None
             } else {
-                policy
-                    .groups
-                    .iter()
-                    .find(|group| {
-                        group.fwmark != 0
-                            && group.inbound_id == inbound.id
-                            && group.outbound_id == route.outbound_id
-                    })
+                group
+                    .filter(|group| group.fwmark != 0)
                     .map(|group| group.fwmark)
             };
             let mut mark = group_mark.unwrap_or(route.fwmark);
             if !mark_targets.contains_key(&mark) {
                 mark = DISABLED_MARK;
             }
-            for address in credential_addresses(&user.credentials)? {
+            for address in credential_addresses(&user.credentials, inbound, group)? {
                 match seen.get(&address) {
                     Some(existing) if *existing != mark => bail!(
                         "tunnel address {address} maps to conflicting marks {existing} and {mark}"
@@ -491,6 +488,11 @@ fn source_marks(
     // route are fail-closed to the reserved disabled mark. This keeps an
     // existing tunnel session from falling through to the main table.
     for inbound in &policy.inbounds {
+        let groups: Vec<_> = policy
+            .groups
+            .iter()
+            .filter(|group| group.inbound_id == inbound.id)
+            .collect();
         for user in &inbound.users {
             let route = specific
                 .get(&(inbound.id.as_str(), user.subscription_id))
@@ -499,8 +501,16 @@ fn source_marks(
             if inbound.enabled && user.enabled && route.is_some() {
                 continue;
             }
-            for address in credential_addresses(&user.credentials)? {
-                seen.entry(address).or_insert(DISABLED_MARK);
+            if groups.is_empty() {
+                for address in credential_addresses(&user.credentials, inbound, None)? {
+                    seen.entry(address).or_insert(DISABLED_MARK);
+                }
+            } else {
+                for group in &groups {
+                    for address in credential_addresses(&user.credentials, inbound, Some(group))? {
+                        seen.entry(address).or_insert(DISABLED_MARK);
+                    }
+                }
             }
         }
     }
@@ -562,7 +572,46 @@ pub(crate) fn merge_retired_sources(
     }
 }
 
-fn credential_addresses(credentials: &str) -> Result<BTreeSet<IpAddr>> {
+fn remap_credential_entry(
+    inbound: &crate::control::InboundSpec,
+    group: Option<&crate::control::ListenerGroup>,
+    entry: &str,
+) -> String {
+    let Some(group) = group.filter(|group| !group.address.trim().is_empty()) else {
+        return entry.to_owned();
+    };
+    let Ok(settings) = serde_json::from_str::<TunnelSettings>(&inbound.settings) else {
+        return entry.to_owned();
+    };
+    match inbound.protocol.as_str() {
+        "wireguard" | "amneziawg" => {
+            let base = settings.interface.address.trim();
+            if base.is_empty() {
+                return entry.to_owned();
+            }
+            crate::address::remap_allowed_ips(entry, base, &group.address)
+        }
+        "openvpn" => {
+            let base = settings.server.trim();
+            if base.is_empty() {
+                return entry.to_owned();
+            }
+            if let Some((host, prefix)) = entry.split_once('/') {
+                let remapped = crate::address::remap_ipv4_host(host, base, &group.address);
+                format!("{remapped}/{prefix}")
+            } else {
+                crate::address::remap_ipv4_host(entry, base, &group.address)
+            }
+        }
+        _ => entry.to_owned(),
+    }
+}
+
+fn credential_addresses(
+    credentials: &str,
+    inbound: &crate::control::InboundSpec,
+    group: Option<&crate::control::ListenerGroup>,
+) -> Result<BTreeSet<IpAddr>> {
     let value: serde_json::Value =
         serde_json::from_str(credentials).context("parsing user credentials")?;
     let mut addresses = BTreeSet::new();
@@ -575,7 +624,8 @@ fn credential_addresses(credentials: &str) -> Result<BTreeSet<IpAddr>> {
             if entry.is_empty() {
                 continue;
             }
-            let address = entry.split('/').next().unwrap_or(entry);
+            let remapped = remap_credential_entry(inbound, group, entry);
+            let address = remapped.split('/').next().unwrap_or(&remapped);
             if let Ok(address) = address.parse::<IpAddr>() {
                 addresses.insert(address);
             }

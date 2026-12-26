@@ -202,7 +202,7 @@ async fn request_context(mut request: Request, next: Next) -> Response {
     };
     let request_id = inbound_request_id.unwrap_or_else(generate_request_id);
     let method = request.method().as_str().to_owned();
-    let path = request.uri().path().to_owned();
+    let path = audit_request_path(request.uri().path());
     let forwarded_ip = headers
         .get("x-forwarded-for")
         .and_then(|value| value.to_str().ok())
@@ -255,6 +255,14 @@ async fn request_context(mut request: Request, next: Next) -> Response {
         response.headers_mut().insert("x-request-id", value);
     }
     response
+}
+
+fn audit_request_path(path: &str) -> String {
+    if path.starts_with("/sub/") {
+        "/sub/[redacted]".to_owned()
+    } else {
+        path.to_owned()
+    }
 }
 
 fn trust_proxy_headers() -> bool {
@@ -1150,6 +1158,7 @@ fn elapsed_ms(started: Instant) -> u64 {
 fn sensitive_key(key: &str) -> bool {
     let lower = key.to_ascii_lowercase();
     lower.contains("token")
+        || lower.contains("otpauth")
         || lower.contains("subscription_url")
         || lower.contains("secret")
         || lower.contains("password")
@@ -1293,7 +1302,7 @@ async fn spa_fallback(
             Some("not_found"),
             Some("bearer"),
             &meta,
-            json!({ "method": method.as_str(), "path": uri.path() }),
+            json!({ "method": method.as_str(), "path": audit_request_path(uri.path()) }),
         )
         .await;
         ApiFailure::not_found("route not found").into_response()

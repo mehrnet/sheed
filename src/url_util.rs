@@ -205,6 +205,8 @@ pub fn validate_public_url(value: &str) -> Result<String, &'static str> {
             )
         };
         (host, port)
+    } else if authority.matches(':').count() > 1 {
+        return Err("public URL IPv6 hosts must be enclosed in brackets");
     } else if let Some((host, port)) = authority.rsplit_once(':') {
         (host, Some(port))
     } else {
@@ -296,6 +298,9 @@ mod tests {
             validate_public_url("http://[2001:db8::1]:54330").unwrap(),
             "http://[2001:db8::1]:54330"
         );
+        assert!(validate_public_url("http://::1:80").is_err());
+        assert!(validate_public_url("http://2001:db8::1:443").is_err());
+        assert!(validate_public_url("http://[2001:db8::1]:443").is_ok());
         assert!(validate_public_url("ftp://panel.example").is_err());
         assert!(validate_public_url("https://user@panel.example").is_err());
         assert!(validate_public_url("https://panel.example/?x=1").is_err());
