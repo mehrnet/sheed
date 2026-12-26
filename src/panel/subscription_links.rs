@@ -34,6 +34,43 @@ impl SubscriptionCatalog {
             .iter()
             .any(|group| group.inbound_id == inbound_id)
     }
+
+    /// One shared eligibility predicate for metadata and every public renderer.
+    /// A node is renderable for an inbound route only when it is active, has an
+    /// enabled core for both the inbound and outbound protocols, supports the
+    /// protocol's egress semantics, and (once listener grouping is active) has
+    /// the matching listener group.
+    pub(crate) fn renderable_node<'a>(
+        &'a self,
+        inbound: &InboundRecord,
+        outbound_id: &str,
+        node_id: &str,
+    ) -> Option<&'a NodeSummary> {
+        let node = self.nodes.iter().find(|node| {
+            !node.revoked
+                && node.id.to_string() == node_id
+                && node.supports_protocol(&inbound.protocol)
+        })?;
+        let outbound = self.outbounds.iter().find(|item| item.id == outbound_id)?;
+        if !node.supports_outbound_protocol(&outbound.protocol)
+            || !crate::panel::links::grouped_egress_supported(
+                &inbound.protocol,
+                Some(outbound.protocol.as_str()),
+            )
+        {
+            return None;
+        }
+        if crate::panel::links::grouped_listener_protocol(&inbound.protocol, &inbound.settings)
+            && self.has_listener_groups(node_id, &inbound.id)
+            && !self
+                .groups_for_node(node_id)
+                .iter()
+                .any(|group| group.inbound_id == inbound.id && group.outbound_id == outbound_id)
+        {
+            return None;
+        }
+        Some(node)
+    }
 }
 
 /// Load the catalog from an already pinned read snapshot.
@@ -248,31 +285,19 @@ pub(crate) fn openvpn_profile(
             continue;
         };
         let outbound = render_outbound;
-        let Some(outbound_protocol) = catalog
-            .outbounds
-            .iter()
-            .find(|item| item.id == outbound)
-            .map(|item| item.protocol.as_str())
-        else {
-            continue;
-        };
-        let supports_outbound = catalog
-            .nodes
-            .iter()
-            .any(|node| node.id == node_id && node.supports_outbound_protocol(outbound_protocol));
-        if !supports_outbound {
+        if catalog
+            .renderable_node(inbound, outbound, &node_id.to_string())
+            .is_none()
+        {
             continue;
         }
         let Some(address) = crate::url_util::format_host(&address).ok() else {
             continue;
         };
-        let groups = catalog.groups_for_node(&node_id.to_string());
-        let matching = groups
+        let matching = catalog
+            .groups_for_node(&node_id.to_string())
             .iter()
             .find(|group| group.inbound_id == inbound.id && group.outbound_id == outbound);
-        if catalog.has_listener_groups(&node_id.to_string(), &inbound.id) && matching.is_none() {
-            continue;
-        }
         let port = matching.map(|group| u64::from(group.port)).unwrap_or(port);
         let proto = settings
             .get("proto")
@@ -377,20 +402,6 @@ pub(crate) fn subscription_links(
         let Some(outbound) = access.open_outbound(&inbound.id) else {
             continue;
         };
-        let Some(outbound_protocol) = catalog
-            .outbounds
-            .iter()
-            .find(|item| item.id == outbound)
-            .map(|item| item.protocol.as_str())
-        else {
-            continue;
-        };
-        if !crate::panel::links::grouped_egress_supported(
-            &inbound.protocol,
-            Some(outbound_protocol),
-        ) {
-            continue;
-        }
         for node_id in &inbound.nodes {
             if node_filter.is_some_and(|filter| filter != node_id.as_str()) {
                 continue;
@@ -398,12 +409,7 @@ pub(crate) fn subscription_links(
             if !access.assigned_to_node(node_id) {
                 continue;
             }
-            let Some(node) = catalog.nodes.iter().find(|node| {
-                !node.revoked
-                    && node.id.to_string() == *node_id
-                    && node.supports_protocol(&inbound.protocol)
-                    && node.supports_outbound_protocol(outbound_protocol)
-            }) else {
+            let Some(node) = catalog.renderable_node(inbound, outbound, node_id) else {
                 continue;
             };
             let Some(address) = node
@@ -425,20 +431,14 @@ pub(crate) fn subscription_links(
                 plan.as_deref(),
                 &crate::panel::subscription_names::city_name(node),
             );
-            let groups = catalog.groups_for_node(&node.id.to_string());
-            let endpoint = groups
+            let endpoint = catalog
+                .groups_for_node(&node.id.to_string())
                 .iter()
                 .find(|group| group.inbound_id == inbound.id && group.outbound_id == outbound)
                 .map(|group| crate::panel::links::GroupEndpoint {
                     port: group.port,
                     address: (!group.address.trim().is_empty()).then_some(group.address.as_str()),
                 });
-            if crate::panel::links::grouped_listener_protocol(&inbound.protocol, &inbound.settings)
-                && catalog.has_listener_groups(&node.id.to_string(), &inbound.id)
-                && endpoint.is_none()
-            {
-                continue;
-            }
             if let Some(link) = crate::panel::links::wireguard_link_with_group(
                 inbound,
                 access.subscription_id,

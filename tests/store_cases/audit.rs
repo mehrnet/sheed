@@ -895,8 +895,7 @@ async fn fail_closed_idempotency_never_takes_over_a_stale_attempt(pool: sqlx::Pg
             .unwrap(),
         IdempotencyState::Started
     ));
-    // Even far past the stale timeout, non-atomic admin actions must not be
-    // replayed by taking the key over.
+    // While the attempt is still fresh it remains in progress.
     assert!(matches!(
         store
             .begin_idempotent_no_takeover(
@@ -904,39 +903,64 @@ async fn fail_closed_idempotency_never_takes_over_a_stale_attempt(pool: sqlx::Pg
                 "subscriptions.activate_quota",
                 Some("root"),
                 Some("r2"),
-                NOW + 86_400,
+                NOW + 1,
             )
             .await
             .unwrap(),
         IdempotencyState::InProgress
     ));
-    let body = json!({"ok": true});
-    store
-        .complete_idempotent(
-            "fail-closed-key",
-            "completed",
-            200,
-            Some(&body),
-            None,
-            None,
-            NOW + 86_401,
-        )
-        .await
-        .unwrap();
+    // Far past the stale timeout, the non-atomic action is never replayed. It
+    // is finalized as an explicit expired failure instead of staying stuck.
     match store
         .begin_idempotent_no_takeover(
             "fail-closed-key",
             "subscriptions.activate_quota",
             Some("root"),
             Some("r3"),
-            NOW + 86_402,
+            NOW + 86_400,
         )
         .await
         .unwrap()
     {
-        IdempotencyState::Completed { response_body, .. } => {
-            assert_eq!(response_body, Some(body));
+        IdempotencyState::Completed {
+            response_status,
+            response_body,
+            error_code,
+            ..
+        } => {
+            assert_eq!(response_status, 409);
+            assert_eq!(response_body, None);
+            assert_eq!(error_code.as_deref(), Some("idempotency_expired"));
         }
-        other => panic!("expected completed state, got {other:?}"),
+        other => panic!("expected expired completed state, got {other:?}"),
     }
+    // Repeated retries with the same key return the same terminal outcome.
+    assert!(matches!(
+        store
+            .begin_idempotent_no_takeover(
+                "fail-closed-key",
+                "subscriptions.activate_quota",
+                Some("root"),
+                Some("r4"),
+                NOW + 86_402,
+            )
+            .await
+            .unwrap(),
+        IdempotencyState::Completed { error_code: Some(ref code), .. }
+            if code == "idempotency_expired"
+    ));
+    // A fresh key is required for an explicit new attempt.
+    assert!(matches!(
+        store
+            .begin_idempotent_no_takeover(
+                "fail-closed-key-2",
+                "subscriptions.activate_quota",
+                Some("root"),
+                Some("r5"),
+                NOW + 86_403,
+            )
+            .await
+            .unwrap(),
+        IdempotencyState::Started
+    ));
 }

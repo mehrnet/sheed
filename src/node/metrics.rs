@@ -11,6 +11,11 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use rusqlite::{Connection, params};
 
+/// Local metrics are an offline buffer, not an archive. Older unacknowledged
+/// samples are discarded after this window (30 days) so an unreachable panel
+/// cannot grow the node's SQLite database without bound.
+pub(super) const METRICS_RETENTION_MINUTES: u64 = 30 * 24 * 60;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MetricSample {
     /// `node`, `core`, `route`, or `inbound`.
@@ -115,6 +120,11 @@ impl MetricsStore {
                 ])?;
             }
         }
+        let cutoff = minute.saturating_sub(METRICS_RETENTION_MINUTES);
+        tx.execute(
+            "DELETE FROM samples WHERE minute < ?1",
+            params![i64::try_from(cutoff).unwrap_or(i64::MAX)],
+        )?;
         tx.commit()?;
         Ok(())
     }
@@ -369,5 +379,23 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn bounding_unacknowledged_retention_runs_on_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = MetricsStore::open(&dir.path().join("state/metrics.db")).unwrap();
+        let old_minute = 100_000u64;
+        store
+            .record(old_minute * 60, &[sample("rx_bytes", 1)])
+            .unwrap();
+        let new_minute = old_minute + METRICS_RETENTION_MINUTES + 1;
+        store
+            .record(new_minute * 60, &[sample("rx_bytes", 2)])
+            .unwrap();
+        let pending = store.pending(0, 10).unwrap();
+        assert_eq!(pending.len(), 1, "{pending:?}");
+        assert_eq!(pending[0].minute, new_minute);
+        assert_eq!(pending[0].value, 2);
     }
 }

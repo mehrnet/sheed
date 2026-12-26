@@ -643,6 +643,7 @@ fn load_subscription_catalog(
         .inbounds
         .iter()
         .map(|inbound| {
+            let route = access.open_outbound(&inbound.id);
             let endpoints = inbound
                 .nodes
                 .iter()
@@ -650,11 +651,7 @@ fn load_subscription_catalog(
                     if !access.assigned_to_node(node_id) {
                         return None;
                     }
-                    let node = catalog.nodes.iter().find(|node| {
-                        !node.revoked
-                            && node.id.to_string() == *node_id
-                            && node.supports_protocol(&inbound.protocol)
-                    })?;
+                    let node = catalog.renderable_node(inbound, route?, node_id)?;
                     let address = node
                         .address
                         .clone()
@@ -1032,14 +1029,6 @@ fn wireguard_config(
         let Some(outbound) = access.open_outbound(&inbound.id) else {
             continue;
         };
-        let Some(outbound_protocol) = catalog
-            .outbounds
-            .iter()
-            .find(|item| item.id == outbound)
-            .map(|item| item.protocol.as_str())
-        else {
-            continue;
-        };
         let interface = inbound.settings.get("interface");
         let Some(interface_object) = interface.and_then(Value::as_object) else {
             continue;
@@ -1097,23 +1086,19 @@ fn wireguard_config(
         else {
             continue;
         };
-        let supports_outbound = catalog
-            .nodes
-            .iter()
-            .any(|node| node.id == node_id && node.supports_outbound_protocol(outbound_protocol));
-        if !supports_outbound {
+        if catalog
+            .renderable_node(inbound, outbound, &node_id.to_string())
+            .is_none()
+        {
             continue;
         }
         let Some(address) = crate::url_util::format_host(&address).ok() else {
             continue;
         };
-        let groups = catalog.groups_for_node(&node_id.to_string());
-        let group = groups
+        let group = catalog
+            .groups_for_node(&node_id.to_string())
             .iter()
             .find(|group| group.inbound_id == inbound.id && group.outbound_id == outbound);
-        if catalog.has_listener_groups(&node_id.to_string(), &inbound.id) && group.is_none() {
-            continue;
-        }
         let port = group.map(|group| u64::from(group.port)).unwrap_or(port);
         let client_address = match group
             .and_then(|group| (!group.address.trim().is_empty()).then_some(group.address.as_str()))
@@ -1212,14 +1197,6 @@ fn subscription_custom_outbound(
         let Some(route) = access.open_outbound(&inbound.id) else {
             continue;
         };
-        let Some(outbound_protocol) = catalog
-            .outbounds
-            .iter()
-            .find(|item| item.id == route)
-            .map(|item| item.protocol.as_str())
-        else {
-            continue;
-        };
         for node_id in &inbound.nodes {
             if node_filter.is_some_and(|filter| filter != node_id.as_str()) {
                 continue;
@@ -1227,12 +1204,7 @@ fn subscription_custom_outbound(
             if !access.assigned_to_node(node_id) {
                 continue;
             }
-            let Some(node) = catalog.nodes.iter().find(|node| {
-                !node.revoked
-                    && node.id.to_string() == *node_id
-                    && node.supports_protocol(&inbound.protocol)
-                    && node.supports_outbound_protocol(outbound_protocol)
-            }) else {
+            let Some(node) = catalog.renderable_node(inbound, route, node_id) else {
                 continue;
             };
             let remark = match node.display_name.as_deref().map(str::trim) {
@@ -1251,4 +1223,141 @@ fn subscription_custom_outbound(
     Err(ApiFailure::not_found(
         "this subscription has no v2rayNG-compatible Shadowsocks WebSocket inbound",
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::{
+        InboundRecord, ListenerGroupRecord, NodeSummary, OutboundRecord, SubscriptionEntitlement,
+        SubscriptionRoute,
+    };
+    use serde_json::json;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    fn renderable_catalog(
+        capabilities: Value,
+        inbound: &InboundRecord,
+        outbound_protocol: &str,
+        groups: Vec<ListenerGroupRecord>,
+    ) -> (SubscriptionCatalog, SubscriptionEntitlement) {
+        let node_id = crate::id::Id::from_parts(1, 0);
+        let catalog = SubscriptionCatalog {
+            inbounds: vec![inbound.clone()],
+            nodes: vec![NodeSummary {
+                id: node_id,
+                revoked: false,
+                created_at: 0,
+                last_seen_at: None,
+                cert_fingerprint: "00".repeat(32),
+                address: Some("vpn.example.test".into()),
+                display_name: Some("Frankfurt".into()),
+                country: Some("DE".into()),
+                country_name: Some("Germany".into()),
+                capabilities: Some(capabilities),
+            }],
+            outbounds: vec![OutboundRecord {
+                id: "egress".into(),
+                name: "Egress".into(),
+                protocol: outbound_protocol.into(),
+                settings: json!({}),
+                enabled: true,
+                generation: 1,
+                nodes: vec![node_id.to_string()],
+                created_at: 0,
+                updated_at: 0,
+            }],
+            listener_groups: BTreeMap::from([(node_id.to_string(), groups)]),
+        };
+        let access = SubscriptionEntitlement {
+            subscription_id: 7,
+            fwmark: 1000,
+            access_group_id: Some("group".into()),
+            access_group_name: Some("Group".into()),
+            access_group_description: String::new(),
+            access_enabled: true,
+            inbound_ids: vec![inbound.id.clone()],
+            outbound_ids: vec!["egress".into()],
+            routes: vec![SubscriptionRoute {
+                inbound_id: None,
+                outbound_id: "egress".into(),
+                fwmark: 1000,
+            }],
+            enabled_inbound_ids: vec![inbound.id.clone()],
+            users_by_inbound: BTreeMap::new(),
+            open_routes: BTreeMap::from([(inbound.id.clone(), "egress".into())]),
+            assigned_node_ids: BTreeSet::from([node_id.to_string()]),
+        };
+        (catalog, access)
+    }
+
+    #[test]
+    fn metadata_endpoints_follow_render_eligibility() {
+        let node_id = crate::id::Id::from_parts(1, 0);
+        let inbound = InboundRecord {
+            id: "wg".into(),
+            name: "WG".into(),
+            protocol: "wireguard".into(),
+            settings: json!({}),
+            enabled: true,
+            generation: 1,
+            nodes: vec![node_id.to_string()],
+            users: Vec::new(),
+            created_at: 0,
+            updated_at: 0,
+        };
+        let capabilities = json!({
+            "cores": [
+                { "core": "wireguard", "available": true },
+                { "core": "openvpn", "available": false }
+            ]
+        });
+
+        // Outbound protocol is unavailable on the node: metadata must not
+        // advertise an endpoint the renderers would reject/omit.
+        let (catalog, access) =
+            renderable_catalog(capabilities.clone(), &inbound, "openvpn", Vec::new());
+        let (inbounds, _) = load_subscription_catalog(&catalog, &access);
+        assert!(
+            inbounds[0]["nodes"].as_array().unwrap().is_empty(),
+            "{inbounds:?}"
+        );
+
+        // Direct outbound is supported, but active grouping for this inbound
+        // without a matching route group must also hide the endpoint.
+        let mismatched_group = ListenerGroupRecord {
+            node_id: node_id.to_string(),
+            inbound_id: inbound.id.clone(),
+            outbound_id: "other".into(),
+            port: 51999,
+            address: String::new(),
+        };
+        let (catalog, access) = renderable_catalog(
+            capabilities.clone(),
+            &inbound,
+            "direct",
+            vec![mismatched_group],
+        );
+        let (inbounds, _) = load_subscription_catalog(&catalog, &access);
+        assert!(
+            inbounds[0]["nodes"].as_array().unwrap().is_empty(),
+            "{inbounds:?}"
+        );
+
+        let matching_group = ListenerGroupRecord {
+            node_id: node_id.to_string(),
+            inbound_id: inbound.id.clone(),
+            outbound_id: "egress".into(),
+            port: 51999,
+            address: String::new(),
+        };
+        let (catalog, access) =
+            renderable_catalog(capabilities, &inbound, "direct", vec![matching_group]);
+        let (inbounds, _) = load_subscription_catalog(&catalog, &access);
+        assert_eq!(
+            inbounds[0]["nodes"].as_array().unwrap().len(),
+            1,
+            "{inbounds:?}"
+        );
+    }
 }

@@ -527,7 +527,9 @@ impl PgStore {
     /// exceeded the stale timeout is never taken over. Use this for actions
     /// whose mutation and idempotency completion are not committed in the same
     /// database transaction: a crash after commit must fail closed rather than
-    /// re-running a non-idempotent action.
+    /// re-running a non-idempotent action. The stale row is finalized as an
+    /// `idempotency_expired` failure so clients get a stable outcome and the
+    /// key no longer remains indefinitely `in_progress`.
     pub async fn begin_idempotent_no_takeover(
         &self,
         key: &str,
@@ -592,6 +594,27 @@ impl PgStore {
                 tx.commit().await?;
                 return Ok(IdempotencyState::Started);
             }
+        } else {
+            let stale_before =
+                i64::try_from(now.saturating_sub(STALE_IN_PROGRESS_SECS)).unwrap_or(i64::MIN);
+            sqlx::query(
+                "UPDATE idempotency_keys
+                 SET status = 'expired',
+                     response_status = 409,
+                     response_body = NULL,
+                     error_code = 'idempotency_expired',
+                     error_message = 'previous attempt did not complete; use a new idempotency key',
+                     updated_at = $5
+                 WHERE key = $1 AND action_id = $2 AND actor IS NOT DISTINCT FROM $3
+                   AND status = 'in_progress' AND updated_at <= $4",
+            )
+            .bind(key)
+            .bind(action_id)
+            .bind(actor)
+            .bind(stale_before)
+            .bind(now_i)
+            .execute(&mut *tx)
+            .await?;
         }
         let row = sqlx::query(
             "SELECT action_id, actor, status, response_status, response_body, error_code,
