@@ -243,6 +243,12 @@ async fn openvpn_generated_profile_fields_reject_injection(pool: sqlx::PgPool) {
         (
             "non-boolean client_cert",
             Box::new(|payload| {
+                // Without auth_mode the panel preserves the caller's type
+                // instead of deriving client_cert from auth_mode.
+                payload["settings"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("auth_mode");
                 payload["settings"]["client_cert"] = json!("true");
             }),
         ),
