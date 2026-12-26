@@ -692,6 +692,8 @@ async fn stale_admin_action_idempotency_key_fails_closed_without_double_apply(po
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::CONFLICT);
+    let error = body(response).await;
+    assert_eq!(error["error"]["code"], "idempotency_expired", "{error}");
     let (_, subscription) = action(
         &app,
         &token,

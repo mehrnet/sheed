@@ -77,34 +77,19 @@ pub(crate) fn xray_required(
         let Some(route) = access.open_outbound(&inbound.id) else {
             continue;
         };
-        let Some(outbound_protocol) = catalog
-            .outbounds
-            .iter()
-            .find(|item| item.id == route)
-            .map(|item| item.protocol.as_str())
-        else {
-            continue;
-        };
-        if !crate::panel::links::grouped_egress_supported(
-            &inbound.protocol,
-            Some(outbound_protocol),
-        ) || !access.has_enabled_user(&inbound.id)
-        {
+        if !access.has_enabled_user(&inbound.id) {
             continue;
         }
         let has_node = inbound.nodes.iter().any(|node_id| {
             node_filter.is_none_or(|filter| filter == node_id)
                 && access.assigned_to_node(node_id)
-                && catalog.nodes.iter().any(|node| {
-                    !node.revoked
-                        && node.id.to_string() == *node_id
-                        && node.supports_protocol(&inbound.protocol)
-                        && node.supports_outbound_protocol(outbound_protocol)
-                        && node
-                            .address
+                && catalog
+                    .renderable_node(inbound, route, node_id)
+                    .is_some_and(|node| {
+                        node.address
                             .as_deref()
                             .is_some_and(|address| !address.trim().is_empty())
-                })
+                    })
         });
         if has_node {
             return true;
@@ -135,20 +120,6 @@ pub(crate) fn subscription_xray_configs(
         let Some(route) = access.open_outbound(&inbound.id) else {
             continue;
         };
-        let Some(outbound_protocol) = catalog
-            .outbounds
-            .iter()
-            .find(|item| item.id == route)
-            .map(|item| item.protocol.as_str())
-        else {
-            continue;
-        };
-        if !crate::panel::links::grouped_egress_supported(
-            &inbound.protocol,
-            Some(outbound_protocol),
-        ) {
-            continue;
-        }
         if !access.has_enabled_user(&inbound.id) {
             continue;
         }
@@ -159,12 +130,7 @@ pub(crate) fn subscription_xray_configs(
             if !access.assigned_to_node(node_id) {
                 continue;
             }
-            let Some(node) = catalog.nodes.iter().find(|node| {
-                !node.revoked
-                    && node.id.to_string() == *node_id
-                    && node.supports_protocol(&inbound.protocol)
-                    && node.supports_outbound_protocol(outbound_protocol)
-            }) else {
+            let Some(node) = catalog.renderable_node(inbound, route, node_id) else {
                 continue;
             };
             let Some(node_address) = node
@@ -192,19 +158,10 @@ pub(crate) fn subscription_xray_configs(
                 plan.as_deref(),
                 &crate::panel::subscription_names::city_name(node),
             );
-            let groups = catalog.groups_for_node(&node.id.to_string());
-            let group = groups
+            let group = catalog
+                .groups_for_node(&node.id.to_string())
                 .iter()
                 .find(|group| group.inbound_id == inbound.id && group.outbound_id == route);
-            if catalog.has_listener_groups(&node.id.to_string(), &inbound.id)
-                && group.is_none()
-                && crate::panel::links::grouped_listener_protocol(
-                    &inbound.protocol,
-                    &inbound.settings,
-                )
-            {
-                continue;
-            }
             let group_port = group.map(|group| group.port);
             let group_address = group.and_then(|group| {
                 (!group.address.trim().is_empty()).then_some(group.address.as_str())
