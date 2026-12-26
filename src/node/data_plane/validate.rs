@@ -251,6 +251,14 @@ fn validate_amnezia(container: &serde_json::Map<String, Value>, label: &str) -> 
     Ok(())
 }
 
+fn wireguard_key(value: &str, label: &str) -> Result<()> {
+    crate::validation::wireguard_key(value, label).map_err(anyhow::Error::msg)
+}
+
+fn wireguard_cidrs(value: &str, label: &str, allow_list: bool) -> Result<()> {
+    crate::validation::wireguard_cidrs(value, label, allow_list).map_err(anyhow::Error::msg)
+}
+
 fn credentials(user: &crate::control::InboundUser, label: &str) -> Result<Value> {
     let value: Value = serde_json::from_str(&user.credentials).with_context(|| {
         format!(
@@ -273,17 +281,26 @@ fn validate_wireguard(
         .get("interface")
         .and_then(Value::as_object)
         .with_context(|| format!("{label} needs an `interface` object"))?;
-    for field in ["private_key", "address"] {
-        let value = interface
-            .get(field)
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .with_context(|| format!("{label} needs interface.{field}"))?;
-        if value.chars().any(char::is_control) {
-            bail!("{label} interface.{field} must not contain control characters");
-        }
+    let private_key = interface
+        .get("private_key")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .with_context(|| format!("{label} needs interface.private_key"))?;
+    if private_key.chars().any(char::is_control) {
+        bail!("{label} interface.private_key must not contain control characters");
     }
+    wireguard_key(private_key, &format!("{label} interface.private_key"))?;
+    let address = interface
+        .get("address")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .with_context(|| format!("{label} needs interface.address"))?;
+    if address.chars().any(char::is_control) {
+        bail!("{label} interface.address must not contain control characters");
+    }
+    wireguard_cidrs(address, &format!("{label} interface.address"), false)?;
     if let Some(port_value) = interface.get("listen_port")
         && port_value
             .as_u64()
@@ -310,28 +327,65 @@ fn validate_wireguard(
     validate_amnezia(interface, &format!("{label} interface"))?;
     for user in users {
         let value = credentials(user, label)?;
-        for field in ["public_key", "allowed_ips"] {
-            if value
-                .get(field)
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|text| !text.is_empty())
-                .is_none()
-            {
+        let public_key = value
+            .get("public_key")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .with_context(|| {
+                format!(
+                    "{label} user {} needs credentials.public_key",
+                    user.subscription_id
+                )
+            })?;
+        wireguard_key(
+            public_key,
+            &format!("{label} user {} public_key", user.subscription_id),
+        )?;
+        if let Some(private_key) = value
+            .get("private_key")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+        {
+            wireguard_key(
+                private_key,
+                &format!("{label} user {} private_key", user.subscription_id),
+            )?;
+        }
+        let allowed_ips = value
+            .get("allowed_ips")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .with_context(|| {
+                format!(
+                    "{label} user {} needs credentials.allowed_ips",
+                    user.subscription_id
+                )
+            })?;
+        wireguard_cidrs(
+            allowed_ips,
+            &format!("{label} user {} allowed_ips", user.subscription_id),
+            true,
+        )?;
+        if let Some(value) = value.get("preshared_key") {
+            if !value.is_null() && value.as_str().is_none() {
                 bail!(
-                    "{label} user {} needs credentials.{field}",
+                    "{label} user {} credentials.preshared_key must be a string",
                     user.subscription_id
                 );
             }
-        }
-        if let Some(value) = value.get("preshared_key")
-            && !value.is_null()
-            && value.as_str().is_none()
-        {
-            bail!(
-                "{label} user {} credentials.preshared_key must be a string",
-                user.subscription_id
-            );
+            if let Some(preshared) = value
+                .as_str()
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+            {
+                wireguard_key(
+                    preshared,
+                    &format!("{label} user {} preshared_key", user.subscription_id),
+                )?;
+            }
         }
     }
     Ok(())
@@ -420,9 +474,13 @@ fn validate_hysteria2(
             .and_then(Value::as_str)
             .is_some_and(|value| !value.trim().is_empty())
     };
-    let pem_pair = present("cert_pem") && present("key_pem");
-    let path_pair = present("cert") && present("key");
-    if !pem_pair && !path_pair {
+    if (present("cert_pem") || present("key_pem")) && !(present("cert_pem") && present("key_pem")) {
+        bail!("{label} cert_pem and key_pem must be set together");
+    }
+    if (present("cert") || present("key")) && !(present("cert") && present("key")) {
+        bail!("{label} cert and key must be set together");
+    }
+    if !(present("cert_pem") && present("key_pem")) && !(present("cert") && present("key")) {
         bail!("{label} needs cert_pem/key_pem or cert/key");
     }
     for (field, field_label) in [("cert_pem", "certificate"), ("key_pem", "private key")] {
@@ -441,6 +499,21 @@ fn validate_hysteria2(
             }
         }
     }
+    if let Some(insecure) = settings.get("insecure")
+        && !insecure.is_boolean()
+    {
+        bail!("{label} insecure must be a boolean");
+    }
+    if let Some(pin) = settings.get("pin_sha256") {
+        let pin = pin
+            .as_str()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .with_context(|| format!("{label} pin_sha256 must be a string"))?;
+        if pin.len() != 64 || !pin.chars().all(|ch| ch.is_ascii_hexdigit()) {
+            bail!("{label} pin_sha256 must be 64 hexadecimal characters");
+        }
+    }
     if let Some(obfs) = optional_string(settings, "obfs", label)? {
         if !obfs.eq_ignore_ascii_case("salamander") {
             bail!("{label} obfs must be salamander");
@@ -453,6 +526,12 @@ fn validate_hysteria2(
         {
             bail!("{label} salamander obfs needs obfs_password");
         }
+    } else if settings
+        .get("obfs_password")
+        .and_then(Value::as_str)
+        .is_some_and(|value| !value.trim().is_empty())
+    {
+        bail!("{label} obfs_password requires obfs");
     }
     let mut names = BTreeSet::new();
     for user in users {
@@ -1038,9 +1117,36 @@ fn validate_outbound(outbound: &OutboundSpec) -> Result<()> {
                         .filter(|value| !value.trim().is_empty())
                 })
                 .with_context(|| format!("{label} needs private_key"))?;
-            if private.chars().any(char::is_control) {
-                bail!("{label} private_key contains control characters");
-            }
+            wireguard_key(private, &format!("{label} private_key"))?;
+            let validate_interface = |value: &Value, prefix: &str| -> Result<()> {
+                if let Some(interface) = value.as_object() {
+                    if let Some(address) = interface.get("address") {
+                        match address {
+                            Value::String(text) => {
+                                wireguard_cidrs(text, &format!("{prefix} address"), true)?;
+                            }
+                            Value::Array(items) => {
+                                for item in items {
+                                    let text = item.as_str().with_context(|| {
+                                        format!("{prefix} address entries must be strings")
+                                    })?;
+                                    wireguard_cidrs(text, &format!("{prefix} address"), false)?;
+                                }
+                            }
+                            _ => bail!("{prefix} address must be a CIDR string or array"),
+                        }
+                    }
+                    if let Some(private) = interface
+                        .get("private_key")
+                        .and_then(Value::as_str)
+                        .filter(|value| !value.trim().is_empty())
+                    {
+                        wireguard_key(private, &format!("{prefix} private_key"))?;
+                    }
+                }
+                Ok(())
+            };
+            validate_interface(&settings, &label)?;
             validate_amnezia(map, &label)?;
             if let Some(interface) = map.get("interface").and_then(Value::as_object) {
                 validate_amnezia(interface, &format!("{label} interface"))?;
@@ -1053,14 +1159,28 @@ fn validate_outbound(outbound: &OutboundSpec) -> Result<()> {
                     let peer = peer
                         .as_object()
                         .with_context(|| format!("{label} peer entries must be objects"))?;
-                    for field in ["public_key", "endpoint", "allowed_ips", "preshared_key"] {
-                        if let Some(value) = peer.get(field)
-                            && value
-                                .as_str()
-                                .is_none_or(|text| text.chars().any(char::is_control))
-                        {
-                            bail!("{label} peer `{field}` is invalid");
-                        }
+                    let public_key = peer
+                        .get("public_key")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                        .with_context(|| format!("{label} peer needs public_key"))?;
+                    wireguard_key(public_key, &format!("{label} peer public_key"))?;
+                    if let Some(endpoint) = peer.get("endpoint").and_then(Value::as_str)
+                        && endpoint.chars().any(char::is_control)
+                    {
+                        bail!("{label} peer `endpoint` is invalid");
+                    }
+                    if let Some(allowed) = peer.get("allowed_ips").and_then(Value::as_str) {
+                        wireguard_cidrs(allowed, &format!("{label} peer allowed_ips"), true)?;
+                    }
+                    if let Some(preshared) = peer
+                        .get("preshared_key")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                    {
+                        wireguard_key(preshared, &format!("{label} peer preshared_key"))?;
                     }
                     if let Some(keepalive) = peer.get("persistent_keepalive")
                         && keepalive
@@ -1107,7 +1227,7 @@ fn validate_outbound(outbound: &OutboundSpec) -> Result<()> {
     Ok(())
 }
 
-fn inbound_matches_kind(kind: DataPlaneKind, protocol: &str) -> bool {
+pub(super) fn inbound_matches_kind(kind: DataPlaneKind, protocol: &str) -> bool {
     match kind {
         DataPlaneKind::None => false,
         DataPlaneKind::Wireguard => protocol == "wireguard",
@@ -1132,12 +1252,52 @@ pub(super) fn validate_kind(projection: &Projection, kind: DataPlaneKind) -> Res
         bail!("inbound set exceeds protocol limit");
     }
     let mut ids = BTreeSet::new();
+    let mut singleton = BTreeSet::new();
     for inbound in &set.inbounds {
         if !ids.insert(inbound.id.as_str()) {
             bail!("duplicate inbound id {}", inbound.id);
         }
+        if !matches!(
+            inbound.protocol.as_str(),
+            "wireguard"
+                | "amneziawg"
+                | "openvpn"
+                | "l2tp"
+                | "l2tp-ipsec"
+                | "ikev2"
+                | "shadowsocks"
+                | "hysteria2"
+                | "trojan"
+                | "socks"
+                | "http"
+                | "mixed"
+        ) {
+            bail!(
+                "inbound {} uses unsupported protocol {}",
+                inbound.id,
+                inbound.protocol
+            );
+        }
         if inbound_matches_kind(kind, &inbound.protocol) {
             validate_inbound(inbound)?;
+            let settings: Value = serde_json::from_str(&inbound.settings)
+                .with_context(|| format!("parsing inbound {} settings", inbound.id))?;
+            let group = match inbound.protocol.as_str() {
+                "wireguard" => Some("wireguard"),
+                "amneziawg" => Some("amneziawg"),
+                "openvpn" => Some("openvpn"),
+                "l2tp" | "l2tp-ipsec" => Some("l2tp"),
+                "ikev2" => Some("ikev2"),
+                "shadowsocks" if crate::control::ws_transport(&settings).is_none() => {
+                    Some("shadowsocks")
+                }
+                _ => None,
+            };
+            if let Some(group) = group
+                && !singleton.insert(group)
+            {
+                bail!("node policy has more than one {group} inbound");
+            }
         }
     }
     Ok(())

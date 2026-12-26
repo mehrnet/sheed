@@ -159,6 +159,138 @@ fn outcome_name(outcome: crate::store::RedeemOutcome) -> &'static str {
     }
 }
 
+fn public_redemption_response(
+    public_url: &str,
+    allow_already_redeemed: bool,
+    result: &crate::store::RedeemResult,
+) -> Option<Value> {
+    if result.outcome == crate::store::RedeemOutcome::AlreadyRedeemed && !allow_already_redeemed {
+        return None;
+    }
+    let subscription_url = result
+        .subscription_token
+        .as_deref()
+        .map(|token| crate::subscription_token::url(public_url, token))
+        .unwrap_or_default();
+    Some(json!({
+        "outcome": outcome_name(result.outcome),
+        "subscription_id": result.subscription_id,
+        "subscription_url": subscription_url,
+    }))
+}
+
+enum PublicIdempotencyCheck {
+    Proceed { started: bool },
+    Replay(Value),
+    Reject(ApiFailure),
+}
+
+async fn begin_public_idempotency(
+    state: &ApiState,
+    meta: &RequestMeta,
+    actor: Option<&str>,
+    key: Option<&str>,
+    now: u64,
+) -> PublicIdempotencyCheck {
+    let Some(key) = key else {
+        return PublicIdempotencyCheck::Proceed { started: false };
+    };
+    match state
+        .store
+        .begin_idempotent(key, PUBLIC_ACTION, actor, Some(&meta.request_id), now)
+        .await
+    {
+        Ok(IdempotencyState::Started) => PublicIdempotencyCheck::Proceed { started: true },
+        Ok(IdempotencyState::InProgress) => {
+            audit_public_voucher(
+                state,
+                meta,
+                actor,
+                "Public voucher idempotency conflict",
+                "warn",
+                "failure",
+                Some("conflict"),
+                json!({ "outcome": "in_progress" }),
+            )
+            .await;
+            PublicIdempotencyCheck::Reject(ApiFailure::stored(
+                StatusCode::CONFLICT.as_u16(),
+                "conflict".into(),
+                "an identical request is already in progress".into(),
+            ))
+        }
+        Ok(IdempotencyState::Conflict { .. }) => {
+            audit_public_voucher(
+                state,
+                meta,
+                actor,
+                "Public voucher idempotency conflict",
+                "warn",
+                "failure",
+                Some("conflict"),
+                json!({ "outcome": "key_conflict" }),
+            )
+            .await;
+            PublicIdempotencyCheck::Reject(ApiFailure::stored(
+                StatusCode::CONFLICT.as_u16(),
+                "conflict".into(),
+                "idempotency key was used for another request".into(),
+            ))
+        }
+        Ok(IdempotencyState::Completed {
+            response_body: Some(replayed),
+            ..
+        }) => {
+            audit_public_voucher(
+                state,
+                meta,
+                actor,
+                "Public voucher idempotent replay",
+                "info",
+                "success",
+                None,
+                json!({
+                    "outcome": replayed.get("outcome"),
+                    "subscription_id": replayed.get("subscription_id"),
+                    "idempotent_replay": true,
+                }),
+            )
+            .await;
+            PublicIdempotencyCheck::Replay(replayed)
+        }
+        Ok(IdempotencyState::Completed {
+            response_status,
+            error_code,
+            error_message,
+            ..
+        }) => {
+            let status = u16::try_from(response_status).unwrap_or(500);
+            let code = error_code.unwrap_or_else(|| "voucher_rejected".into());
+            let message = error_message.unwrap_or_else(|| "voucher could not be redeemed".into());
+            audit_public_voucher(
+                state,
+                meta,
+                actor,
+                "Public voucher idempotent replay",
+                "warn",
+                "failure",
+                Some(&code),
+                json!({
+                    "outcome": "rejected",
+                    "status": status,
+                    "idempotent_replay": true,
+                }),
+            )
+            .await;
+            PublicIdempotencyCheck::Reject(ApiFailure::stored(status, code, message))
+        }
+        Err(error) => {
+            tracing::error!(%error, "public voucher idempotency lookup failed");
+            PublicIdempotencyCheck::Reject(ApiFailure::internal("voucher service unavailable"))
+        }
+    }
+}
+
 pub(super) async fn public_redeem(
     State(state): State<ApiState>,
     Extension(meta): Extension<RequestMeta>,
@@ -237,6 +369,12 @@ pub(super) async fn public_redeem(
         PublicAuth::Anonymous => crate::store::RedeemTarget::Bootstrap,
         PublicAuth::Subscription(id) => crate::store::RedeemTarget::TopUp(id),
     };
+    let expected_subscription_token = match auth {
+        PublicAuth::Anonymous => None,
+        PublicAuth::Subscription(_) => authorization
+            .as_deref()
+            .and_then(|value| value.strip_prefix("Bearer ")),
+    };
     let Some(voucher_token) = parse_voucher_token(&body) else {
         audit_public_voucher(
             &state,
@@ -255,103 +393,18 @@ pub(super) async fn public_redeem(
         return Err(public_rejected());
     };
     let idempotency_key = public_idempotency_key(&headers, auth, &voucher_token);
-    let mut idempotency_started = false;
-    if let Some(key) = idempotency_key.as_deref() {
-        match state
-            .store
-            .begin_idempotent(key, PUBLIC_ACTION, actor, Some(&meta.request_id), now)
-            .await
+    let (idempotency_started, replay) =
+        match begin_public_idempotency(&state, &meta, actor, idempotency_key.as_deref(), now).await
         {
-            Ok(IdempotencyState::Started) => idempotency_started = true,
-            Ok(IdempotencyState::InProgress) => {
-                audit_public_voucher(
-                    &state,
-                    &meta,
-                    actor,
-                    "Public voucher idempotency conflict",
-                    "warn",
-                    "failure",
-                    Some("conflict"),
-                    json!({ "outcome": "in_progress" }),
-                )
-                .await;
-                return Err(ApiFailure::stored(
-                    StatusCode::CONFLICT.as_u16(),
-                    "conflict".into(),
-                    "an identical request is already in progress".into(),
-                ));
-            }
-            Ok(IdempotencyState::Conflict { .. }) => {
-                audit_public_voucher(
-                    &state,
-                    &meta,
-                    actor,
-                    "Public voucher idempotency conflict",
-                    "warn",
-                    "failure",
-                    Some("conflict"),
-                    json!({ "outcome": "key_conflict" }),
-                )
-                .await;
-                return Err(ApiFailure::stored(
-                    StatusCode::CONFLICT.as_u16(),
-                    "conflict".into(),
-                    "idempotency key was used for another request".into(),
-                ));
-            }
-            Ok(IdempotencyState::Completed {
-                response_body: Some(replayed),
-                ..
-            }) => {
+            PublicIdempotencyCheck::Proceed { started } => (started, None),
+            PublicIdempotencyCheck::Replay(replayed) => {
                 clear_voucher_keys(&state, &keys).await;
-                audit_public_voucher(
-                    &state,
-                    &meta,
-                    actor,
-                    "Public voucher idempotent replay",
-                    "info",
-                    "success",
-                    None,
-                    json!({
-                        "outcome": replayed.get("outcome"),
-                        "subscription_id": replayed.get("subscription_id"),
-                        "idempotent_replay": true,
-                    }),
-                )
-                .await;
-                return Ok(Json(replayed));
+                (false, Some(replayed))
             }
-            Ok(IdempotencyState::Completed {
-                response_status,
-                error_code,
-                error_message,
-                ..
-            }) => {
-                let status = u16::try_from(response_status).unwrap_or(500);
-                let code = error_code.unwrap_or_else(|| "voucher_rejected".into());
-                let message =
-                    error_message.unwrap_or_else(|| "voucher could not be redeemed".into());
-                audit_public_voucher(
-                    &state,
-                    &meta,
-                    actor,
-                    "Public voucher idempotent replay",
-                    "warn",
-                    "failure",
-                    Some(&code),
-                    json!({
-                        "outcome": "rejected",
-                        "status": status,
-                        "idempotent_replay": true,
-                    }),
-                )
-                .await;
-                return Err(ApiFailure::stored(status, code, message));
-            }
-            Err(error) => {
-                tracing::warn!(%error, "public voucher idempotency lookup failed; proceeding");
-            }
-        }
+            PublicIdempotencyCheck::Reject(failure) => return Err(failure),
+        };
+    if let Some(replayed) = replay {
+        return Ok(Json(replayed));
     }
     let generator = |subscription_id: u64,
                      protocol: &str,
@@ -367,9 +420,31 @@ pub(super) async fn public_redeem(
             existing_private,
         )
     };
+    let completion_key = if idempotency_started {
+        idempotency_key.as_deref()
+    } else {
+        None
+    };
+    let allow_already_redeemed = !matches!(auth, PublicAuth::Anonymous);
     let redeemed = state
         .store
-        .redeem_with_generator(&state.key, &voucher_token, target, now, Some(&generator))
+        .redeem_with_generator_checked_idempotent(
+            &state.key,
+            &voucher_token,
+            target,
+            now,
+            Some(&generator),
+            expected_subscription_token,
+            completion_key,
+            now,
+            |result| {
+                public_redemption_response(
+                    state.public_url.as_str(),
+                    allow_already_redeemed,
+                    result,
+                )
+            },
+        )
         .await;
     // Anonymous replays must not reveal an existing subscription URL: a
     // redeemed voucher is only idempotent through the scoped idempotency cache
@@ -386,16 +461,10 @@ pub(super) async fn public_redeem(
     match redeemed {
         Ok(result) => {
             let outcome = outcome_name(result.outcome);
-            let subscription_url = result
-                .subscription_token
-                .as_deref()
-                .map(|token| crate::subscription_token::url(state.public_url.as_str(), token))
-                .unwrap_or_default();
-            let value = json!({
-                "outcome": outcome,
-                "subscription_id": result.subscription_id,
-                "subscription_url": subscription_url,
-            });
+            let Some(value) = public_redemption_response(state.public_url.as_str(), true, &result)
+            else {
+                return Err(public_rejected());
+            };
             clear_voucher_keys(&state, &keys).await;
             audit_public_voucher(
                 &state,
@@ -413,20 +482,6 @@ pub(super) async fn public_redeem(
                 }),
             )
             .await;
-            if idempotency_started && let Some(key) = idempotency_key.as_deref() {
-                let _ = state
-                    .store
-                    .complete_idempotent(
-                        key,
-                        "completed",
-                        StatusCode::OK.as_u16() as i32,
-                        Some(&value),
-                        None,
-                        None,
-                        now,
-                    )
-                    .await;
-            }
             Ok(Json(value))
         }
         Err(error) => {
@@ -445,21 +500,56 @@ pub(super) async fn public_redeem(
                 }),
             )
             .await;
-            if idempotency_started && let Some(key) = idempotency_key.as_deref() {
-                let _ = state
-                    .store
-                    .complete_idempotent(
-                        key,
-                        "failed",
-                        StatusCode::BAD_REQUEST.as_u16() as i32,
-                        None,
-                        Some("voucher_rejected"),
-                        Some("voucher could not be redeemed"),
-                        now,
-                    )
-                    .await;
+            if idempotency_started
+                && let Some(key) = idempotency_key.as_deref()
+                && let Err(error) = complete_public_idempotency(
+                    &state.store,
+                    key,
+                    "failed",
+                    StatusCode::BAD_REQUEST.as_u16() as i32,
+                    None,
+                    Some("voucher_rejected"),
+                    Some("voucher could not be redeemed"),
+                    now,
+                )
+                .await
+            {
+                tracing::error!(%error, "public voucher idempotency completion failed");
+                return Err(ApiFailure::internal("voucher service unavailable"));
             }
             Err(public_rejected())
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn complete_public_idempotency(
+    store: &PgStore,
+    key: &str,
+    status: &str,
+    response_status: i32,
+    response_body: Option<&Value>,
+    error_code: Option<&str>,
+    error_message: Option<&str>,
+    now: u64,
+) -> Result<(), StoreError> {
+    let mut last_error = None;
+    for _ in 0..3 {
+        match store
+            .complete_idempotent(
+                key,
+                status,
+                response_status,
+                response_body,
+                error_code,
+                error_message,
+                now,
+            )
+            .await
+        {
+            Ok(()) => return Ok(()),
+            Err(error) => last_error = Some(error),
+        }
+    }
+    Err(last_error.unwrap_or(StoreError::Conflict("idempotency completion failed")))
 }

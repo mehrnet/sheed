@@ -58,9 +58,30 @@ impl PgStore {
         input: NodeIngestInput,
         max_rows: i64,
     ) -> Result<bool, StoreError> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext('sheed_node_ingest')::bigint)")
+            .execute(&mut *tx)
+            .await?;
+        if !input.boot_id.is_empty() {
+            let duplicate: bool = sqlx::query_scalar(
+                "SELECT EXISTS(
+                    SELECT 1 FROM node_ingest
+                    WHERE node_id = $1 AND boot_id = $2 AND first_seq = $3
+                 )",
+            )
+            .bind(&input.node_id)
+            .bind(&input.boot_id)
+            .bind(id_i64(input.first_seq)?)
+            .fetch_one(&mut *tx)
+            .await?;
+            if duplicate {
+                tx.commit().await?;
+                return Ok(false);
+            }
+        }
         let pending: i64 =
             sqlx::query_scalar("SELECT count(*) FROM node_ingest WHERE processed_at IS NULL")
-                .fetch_one(&self.pool)
+                .fetch_one(&mut *tx)
                 .await?;
         if pending >= max_rows {
             return Err(StoreError::Backpressure("node ingest queue is full".into()));
@@ -79,9 +100,10 @@ impl PgStore {
         .bind(&input.payload)
         .bind(i64::try_from(input.records).unwrap_or(i64::MAX))
         .bind(now_i64(input.received_at)?)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(map_conflict("node ingest batch already exists"))?;
+        tx.commit().await?;
         Ok(result.rows_affected() > 0)
     }
 
@@ -102,6 +124,13 @@ impl PgStore {
     ) -> Result<NodeIngestProcessed, StoreError> {
         let max_batches = max_batches.clamp(1, 256);
         let mut tx = self.pool.begin().await?;
+        // Processed batches are kept for a bounded dedup window then pruned
+        // so the queue table cannot grow without limit.
+        let prune_before = i64::try_from(now.saturating_sub(86_400)).unwrap_or(i64::MIN);
+        sqlx::query("DELETE FROM node_ingest WHERE processed_at IS NOT NULL AND processed_at < $1")
+            .bind(prune_before)
+            .execute(&mut *tx)
+            .await?;
         let rows = sqlx::query(
             "SELECT id, kind, payload, records
              FROM node_ingest

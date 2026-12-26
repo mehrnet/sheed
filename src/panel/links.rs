@@ -22,6 +22,17 @@ use sha2::{Digest, Sha256};
 /// 1420, and the rendered `.conf` uses the same default.
 const DEFAULT_MTU: u64 = 1280;
 
+/// Whether this protocol's node renderer expects a panel-allocated listener
+/// group for every open egress route once grouping is active.
+pub(crate) fn grouped_listener_protocol(protocol: &str, settings: &Value) -> bool {
+    match protocol {
+        "wireguard" | "amneziawg" | "openvpn" | "hysteria2" | "trojan" | "socks" | "http"
+        | "mixed" => true,
+        "shadowsocks" => crate::control::ws_transport(settings).is_none(),
+        _ => false,
+    }
+}
+
 /// Port and optional client subnet for a shared-port egress group.
 #[derive(Debug, Clone, Copy)]
 pub struct GroupEndpoint<'a> {
@@ -209,14 +220,12 @@ pub fn shadowsocks_link_with_group(
     if host.is_empty() {
         return None;
     }
-    let method = inbound.settings.get("method")?.as_str()?;
+    let method = inbound.settings.get("method")?.as_str()?.trim();
     let ws = crate::control::ws_transport(&inbound.settings);
-    let port = match &ws {
-        Some(ws) => u64::from(ws.client_port),
-        None => match group {
-            Some(group) => u64::from(group.port),
-            None => inbound.settings.get("port")?.as_u64()?,
-        },
+    let port = match (&ws, group) {
+        (_, Some(group)) => u64::from(group.port),
+        (Some(ws), None) => u64::from(ws.client_port),
+        (None, None) => inbound.settings.get("port")?.as_u64()?,
     };
     if !(1..=u16::MAX as u64).contains(&port) {
         return None;
@@ -228,12 +237,12 @@ pub fn shadowsocks_link_with_group(
         .as_ref()
         .map_or_else(|| host.trim(), crate::control::WsTransport::link_host);
     let host = crate::url_util::format_host(host).ok()?;
-    let server_psk = inbound.settings.get("server_psk")?.as_str()?;
+    let server_psk = inbound.settings.get("server_psk")?.as_str()?.trim();
     let user = inbound
         .users
         .iter()
         .find(|user| user.subscription_id == subscription_id && user.enabled)?;
-    let u_psk = user.credentials.get("u_psk")?.as_str()?;
+    let u_psk = user.credentials.get("u_psk")?.as_str()?.trim();
     let userinfo = format!(
         "{}:{}:{}",
         percent_encode(method),
@@ -264,13 +273,13 @@ pub fn shadowsocks_v2rayng_outbound(
     }
     let ws = crate::control::ws_transport(&inbound.settings)?;
     ws.validate().ok()?;
-    let method = inbound.settings.get("method")?.as_str()?;
-    let server_psk = inbound.settings.get("server_psk")?.as_str()?;
+    let method = inbound.settings.get("method")?.as_str()?.trim();
+    let server_psk = inbound.settings.get("server_psk")?.as_str()?.trim();
     let user = inbound
         .users
         .iter()
         .find(|user| user.subscription_id == subscription_id && user.enabled)?;
-    let u_psk = user.credentials.get("u_psk")?.as_str()?;
+    let u_psk = user.credentials.get("u_psk")?.as_str()?.trim();
     let mut stream = serde_json::json!({
         "network": "ws",
         "security": if ws.tls { "tls" } else { "none" },
@@ -432,12 +441,10 @@ fn cert_pin_sha256(settings: &Value) -> Option<String> {
         .map(str::trim)
         .filter(|value| !value.is_empty())
     {
-        return Some(
-            pin.chars()
-                .filter(|ch| ch.is_ascii_hexdigit())
-                .collect::<String>()
-                .to_ascii_lowercase(),
-        );
+        if pin.len() != 64 || !pin.chars().all(|ch| ch.is_ascii_hexdigit()) {
+            return None;
+        }
+        return Some(pin.to_ascii_lowercase());
     }
     let pem = settings.get("cert_pem").and_then(Value::as_str)?;
     let body = pem
@@ -647,7 +654,16 @@ pub fn hysteria2_link_with_group(
     // Hysteria 2 is always TLS, but Xray-style clients such as v2rayN only
     // enable their TLS block when a `security=tls` parameter is present.
     params.push("security=tls".into());
-    if let Some(pin) = cert_pin_sha256(&inbound.settings) {
+    if inbound
+        .settings
+        .get("pin_sha256")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .is_some_and(|value| !value.is_empty())
+    {
+        let pin = cert_pin_sha256(&inbound.settings)?;
+        params.push(format!("pinSHA256={}", percent_encode(&pin)));
+    } else if let Some(pin) = cert_pin_sha256(&inbound.settings) {
         params.push(format!("pinSHA256={}", percent_encode(&pin)));
     }
     if let Some(obfs) = inbound
@@ -657,7 +673,10 @@ pub fn hysteria2_link_with_group(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     {
-        params.push(format!("obfs={}", percent_encode(obfs)));
+        params.push(format!(
+            "obfs={}",
+            percent_encode(&obfs.to_ascii_lowercase())
+        ));
         if let Some(password) = inbound
             .settings
             .get("obfs_password")

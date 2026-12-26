@@ -36,6 +36,20 @@ impl PgStore {
         crate::id::validate_storage_ident(access_group_id)
             .map_err(|_| StoreError::Conflict("invalid access group id"))?;
         let mut tx = self.pool.begin().await?;
+        // Lock the mapping row before the Access Group so this write shares
+        // redemption's `voucher_products -> access_groups` lock order. A
+        // concurrent redemption holds the mapping row FOR SHARE while it reads
+        // the group, so taking the group first could deadlock.
+        let existing: Option<String> = sqlx::query_scalar(
+            "SELECT access_group_id FROM voucher_products
+             WHERE provider_id = $1 AND product_id = $2
+             FOR UPDATE",
+        )
+        .bind(i32::from(provider_id))
+        .bind(i32::from(product_id))
+        .fetch_optional(&mut *tx)
+        .await?;
+        let _ = existing;
         match access_groups::lock_access_group_tx(&mut tx, access_group_id).await? {
             None => return Err(StoreError::Conflict("access group not found")),
             Some(false) => return Err(StoreError::Conflict("access group is disabled")),
@@ -73,6 +87,15 @@ impl PgStore {
         product_id: u16,
     ) -> Result<bool, StoreError> {
         let mut tx = self.pool.begin().await?;
+        let _ = sqlx::query(
+            "SELECT access_group_id FROM voucher_products
+             WHERE provider_id = $1 AND product_id = $2
+             FOR UPDATE",
+        )
+        .bind(i32::from(provider_id))
+        .bind(i32::from(product_id))
+        .fetch_optional(&mut *tx)
+        .await?;
         let result =
             sqlx::query("DELETE FROM voucher_products WHERE provider_id = $1 AND product_id = $2")
                 .bind(i32::from(provider_id))

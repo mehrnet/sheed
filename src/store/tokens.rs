@@ -76,19 +76,58 @@ impl PgStore {
         name: &str,
         now: u64,
     ) -> Result<String, StoreError> {
+        self.create_panel_session_if_unchanged(user_id, name, now, None)
+            .await
+    }
+
+    /// Issue a browser session token only if the account is still enabled and
+    /// its password has not been reset since `expected_password_changed_at`.
+    /// The panel_users row lock serializes this with disable/reset, so a reset
+    /// can never race a login into minting a token after revocation.
+    pub async fn create_panel_session_if_unchanged(
+        &self,
+        user_id: u64,
+        name: &str,
+        now: u64,
+        expected_password_changed_at: Option<u64>,
+    ) -> Result<String, StoreError> {
         let expires_at = unix_now().saturating_add(30 * 24 * 3600);
-        let (token, _) = self
-            .insert_token(
-                user_id,
-                name,
-                "",
-                now,
-                Some(expires_at),
-                "session",
-                None,
-                &[],
-            )
-            .await?;
+        let mut tx = self.pool.begin().await?;
+        let row = sqlx::query(
+            "SELECT disabled, password_changed_at FROM panel_users WHERE id = $1 FOR UPDATE",
+        )
+        .bind(id_i64(user_id)?)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(row) = row else {
+            return Err(StoreError::Auth("account is not available".into()));
+        };
+        let disabled: bool = row.try_get("disabled")?;
+        let current: Option<i64> = row.try_get("password_changed_at")?;
+        let current = current.map(u64_from_i64).transpose()?;
+        if disabled {
+            return Err(StoreError::Auth("account is not available".into()));
+        }
+        if let Some(expected) = expected_password_changed_at
+            && current != Some(expected)
+        {
+            return Err(StoreError::Auth(
+                "account credentials changed during login".into(),
+            ));
+        }
+        let (token, _) = insert_token_tx(
+            &mut tx,
+            user_id,
+            name,
+            "",
+            now,
+            Some(expires_at),
+            "session",
+            None,
+            &[],
+        )
+        .await?;
+        tx.commit().await?;
         Ok(token)
     }
 
@@ -104,36 +143,21 @@ impl PgStore {
         permissions: Option<&[String]>,
         own_permissions: &[String],
     ) -> Result<(String, i64), StoreError> {
-        use rand::RngCore;
-        let mut bytes = [0u8; 32];
-        rand::rngs::OsRng.fill_bytes(&mut bytes);
-        let token = hex::encode(bytes);
-        let hash = sha256(token.as_bytes());
-        let permissions = permissions
-            .map(serde_json::to_value)
-            .transpose()
-            .map_err(|_| StoreError::Corrupt("API-key permissions are not JSON"))?;
-        let own_permissions = serde_json::to_value(own_permissions)
-            .map_err(|_| StoreError::Corrupt("API-key own permissions are not JSON"))?;
-        let id: i64 = sqlx::query_scalar(
-            "INSERT INTO api_tokens
-                 (user_id, token_hash, name, description, kind, permissions, own_permissions,
-                  created_at, updated_at, expires_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9)
-             RETURNING id",
+        let mut tx = self.pool.begin().await?;
+        let created = insert_token_tx(
+            &mut tx,
+            user_id,
+            name,
+            description,
+            now,
+            expires_at,
+            kind,
+            permissions,
+            own_permissions,
         )
-        .bind(id_i64(user_id)?)
-        .bind(&hash[..])
-        .bind(name)
-        .bind(description)
-        .bind(kind)
-        .bind(permissions)
-        .bind(own_permissions)
-        .bind(now_i64(now)?)
-        .bind(expires_at.map(now_i64).transpose()?)
-        .fetch_one(&self.pool)
         .await?;
-        Ok((token, id))
+        tx.commit().await?;
+        Ok(created)
     }
 
     /// Update an API key. `None` leaves a field unchanged; permissions and
@@ -283,6 +307,50 @@ impl PgStore {
             .await?;
         Ok(result.rows_affected() > 0)
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn insert_token_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    user_id: u64,
+    name: &str,
+    description: &str,
+    now: u64,
+    expires_at: Option<u64>,
+    kind: &str,
+    permissions: Option<&[String]>,
+    own_permissions: &[String],
+) -> Result<(String, i64), StoreError> {
+    use rand::RngCore;
+    let mut bytes = [0u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    let token = hex::encode(bytes);
+    let hash = sha256(token.as_bytes());
+    let permissions = permissions
+        .map(serde_json::to_value)
+        .transpose()
+        .map_err(|_| StoreError::Corrupt("API-key permissions are not JSON"))?;
+    let own_permissions = serde_json::to_value(own_permissions)
+        .map_err(|_| StoreError::Corrupt("API-key own permissions are not JSON"))?;
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO api_tokens
+             (user_id, token_hash, name, description, kind, permissions, own_permissions,
+              created_at, updated_at, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9)
+         RETURNING id",
+    )
+    .bind(id_i64(user_id)?)
+    .bind(&hash[..])
+    .bind(name)
+    .bind(description)
+    .bind(kind)
+    .bind(permissions)
+    .bind(own_permissions)
+    .bind(now_i64(now)?)
+    .bind(expires_at.map(now_i64).transpose()?)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok((token, id))
 }
 
 /// Combine an owning admin's ranges with an API key's ranges. A key can only

@@ -1,5 +1,6 @@
 use super::super::validate::{
     validate_amneziawg_fields, validate_config_token, validate_embedded_pem,
+    validate_wireguard_cidrs, validate_wireguard_key,
 };
 use super::*;
 
@@ -32,21 +33,30 @@ pub(super) fn validate_wireguard(
         .get("interface")
         .and_then(Value::as_object)
         .ok_or_else(|| ActionError::bad_request("WireGuard settings need an `interface` object"))?;
-    for field in ["private_key", "address"] {
-        let value = interface
-            .get(field)
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| {
-                ActionError::bad_request(format!("WireGuard settings need interface.{field}"))
-            })?;
-        if value.chars().any(char::is_control) {
-            return Err(ActionError::bad_request(format!(
-                "WireGuard interface.{field} must not contain control characters"
-            )));
-        }
+    let private_key = interface
+        .get("private_key")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| ActionError::bad_request("WireGuard settings need interface.private_key"))?;
+    if private_key.chars().any(char::is_control) {
+        return Err(ActionError::bad_request(
+            "WireGuard interface.private_key must not contain control characters",
+        ));
     }
+    validate_wireguard_key(private_key, "WireGuard interface.private_key")?;
+    let address = interface
+        .get("address")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| ActionError::bad_request("WireGuard settings need interface.address"))?;
+    if address.chars().any(char::is_control) {
+        return Err(ActionError::bad_request(
+            "WireGuard interface.address must not contain control characters",
+        ));
+    }
+    validate_wireguard_cidrs(address, "WireGuard interface.address", false)?;
     if let Some(port) = interface.get("listen_port") {
         port.as_u64()
             .filter(|port| (1..=u64::from(u16::MAX)).contains(port))
@@ -102,21 +112,63 @@ pub(super) fn validate_wireguard(
                 )));
             }
         }
-        for field in ["public_key", "allowed_ips"] {
-            if user
-                .credentials
-                .get(field)
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .is_none()
-            {
-                return Err(ActionError::bad_request(format!(
-                    "WireGuard user {} needs credentials.{field}",
+        let public_key = user
+            .credentials
+            .get("public_key")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                ActionError::bad_request(format!(
+                    "WireGuard user {} needs credentials.public_key",
                     user.subscription_id
-                )));
-            }
+                ))
+            })?;
+        validate_wireguard_key(
+            public_key,
+            &format!("WireGuard user {} public_key", user.subscription_id),
+        )?;
+        if let Some(private_key) = user
+            .credentials
+            .get("private_key")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            validate_wireguard_key(
+                private_key,
+                &format!("WireGuard user {} private_key", user.subscription_id),
+            )?;
         }
+        if let Some(preshared) = user
+            .credentials
+            .get("preshared_key")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            validate_wireguard_key(
+                preshared,
+                &format!("WireGuard user {} preshared_key", user.subscription_id),
+            )?;
+        }
+        let allowed_ips = user
+            .credentials
+            .get("allowed_ips")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                ActionError::bad_request(format!(
+                    "WireGuard user {} needs credentials.allowed_ips",
+                    user.subscription_id
+                ))
+            })?;
+        validate_wireguard_cidrs(
+            allowed_ips,
+            &format!("WireGuard user {} allowed_ips", user.subscription_id),
+            true,
+        )?;
     }
     Ok(())
 }
@@ -231,6 +283,39 @@ pub(super) fn validate_openvpn(
             .ok_or_else(|| ActionError::bad_request("OpenVPN `tls_crypt_key` must be a string"))?;
         if !key.trim().is_empty() {
             validate_embedded_pem(key, "OpenVPN Static key V1", "OpenVPN `tls_crypt_key`")?;
+        }
+    }
+    let has_tls_crypt_key = settings
+        .get("tls_crypt_key")
+        .and_then(Value::as_str)
+        .is_some_and(|value| !value.trim().is_empty());
+    if settings
+        .get("tls_crypt")
+        .and_then(Value::as_str)
+        .is_some_and(|value| !value.trim().is_empty())
+        && !has_tls_crypt_key
+    {
+        return Err(ActionError::bad_request(
+            "OpenVPN `tls_crypt` paths are node-local; provide `tls_crypt_key` so client profiles can match the server",
+        ));
+    }
+    if settings
+        .get("ca_pem")
+        .and_then(Value::as_str)
+        .is_some_and(|value| !value.trim().is_empty())
+    {
+        for field in ["cert_pem", "key_pem"] {
+            if settings
+                .get(field)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .is_none()
+            {
+                return Err(ActionError::bad_request(format!(
+                    "OpenVPN with `ca_pem` needs embedded `{field}` so client profiles match the server"
+                )));
+            }
         }
     }
     let mode = crate::panel::openvpn::AuthMode::from_settings(settings);
@@ -640,6 +725,7 @@ pub(super) fn validate_proxy(
                 .credentials
                 .get("password")
                 .and_then(Value::as_str)
+                .map(str::trim)
                 .ok_or_else(|| {
                     ActionError::bad_request(format!(
                         "proxy user {username} needs credentials.password"
@@ -662,18 +748,58 @@ pub(super) fn validate_hysteria2(
             .map(str::trim)
             .is_some_and(|value| !value.is_empty())
     };
-    let has_pem = present("cert_pem") && present("key_pem");
-    let has_path = present("cert") && present("key");
-    if !has_pem && !has_path {
+    let pem_fields = present("cert_pem") || present("key_pem");
+    let path_fields = present("cert") || present("key");
+    if pem_fields && !(present("cert_pem") && present("key_pem")) {
+        return Err(ActionError::bad_request(
+            "Hysteria 2 `cert_pem` and `key_pem` must be set together",
+        ));
+    }
+    if path_fields && !(present("cert") && present("key")) {
+        return Err(ActionError::bad_request(
+            "Hysteria 2 `cert` and `key` must be set together",
+        ));
+    }
+    if !pem_fields && !path_fields {
         return Err(ActionError::bad_request(
             "Hysteria 2 settings need cert_pem/key_pem or cert/key",
         ));
+    }
+    for (field, marker) in [("cert_pem", "CERTIFICATE"), ("key_pem", "PRIVATE KEY")] {
+        if let Some(value) = settings.get(field) {
+            let text = value.as_str().ok_or_else(|| {
+                ActionError::bad_request(format!("Hysteria 2 `{field}` must be a string"))
+            })?;
+            if !text.trim().is_empty() && (text.contains("-----BEGIN") || text.contains("-----END"))
+            {
+                validate_embedded_pem(text, marker, &format!("Hysteria 2 `{field}`"))?;
+            }
+        }
     }
     validate_optional_text_fields(
         settings,
         &["cert", "key", "sni", "obfs_password", "up", "down"],
         "Hysteria 2",
     )?;
+    if let Some(insecure) = settings.get("insecure")
+        && !insecure.is_boolean()
+    {
+        return Err(ActionError::bad_request(
+            "Hysteria 2 `insecure` must be a boolean",
+        ));
+    }
+    if let Some(pin) = settings.get("pin_sha256") {
+        let pin = pin
+            .as_str()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| ActionError::bad_request("Hysteria 2 `pin_sha256` must be a string"))?;
+        if pin.len() != 64 || !pin.chars().all(|ch| ch.is_ascii_hexdigit()) {
+            return Err(ActionError::bad_request(
+                "Hysteria 2 `pin_sha256` must be 64 hexadecimal characters",
+            ));
+        }
+    }
     if let Some(obfs) = settings.get("obfs") {
         let obfs = obfs
             .as_str()
@@ -693,6 +819,14 @@ pub(super) fn validate_hysteria2(
                 "Hysteria 2 salamander needs `obfs_password`",
             ));
         }
+    } else if settings
+        .get("obfs_password")
+        .and_then(Value::as_str)
+        .is_some_and(|value| !value.trim().is_empty())
+    {
+        return Err(ActionError::bad_request(
+            "Hysteria 2 `obfs_password` requires `obfs`",
+        ));
     }
     let mut usernames = std::collections::BTreeSet::new();
     for user in users {
@@ -728,4 +862,69 @@ pub(super) fn validate_hysteria2(
         validate_password_text(password, "Hysteria 2", username)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod validation_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn settings(extra: Value) -> Value {
+        let mut base = json!({
+            "port": 1194,
+            "server": "10.8.0.0 255.255.255.0",
+            "ca": "certs/ca.crt",
+            "cert": "certs/server.crt",
+            "key": "certs/server.key"
+        });
+        if let (Some(base), Some(extra)) = (base.as_object_mut(), extra.as_object()) {
+            for (key, value) in extra {
+                base.insert(key.clone(), value.clone());
+            }
+        }
+        base
+    }
+
+    #[test]
+    fn openvpn_requires_matching_embedded_and_tls_crypt_material() {
+        assert!(validate_openvpn(&settings(json!({})), &[]).is_ok());
+        let path_only = settings(json!({ "tls_crypt": "certs/ta.key" }));
+        let error = validate_openvpn(&path_only, &[]).unwrap_err();
+        assert!(error.message.contains("tls_crypt"), "{}", error.message);
+        let with_key = settings(json!({
+            "tls_crypt": "certs/ta.key",
+            "tls_crypt_key": crate::panel::openvpn::generate_tls_crypt_key()
+        }));
+        assert!(validate_openvpn(&with_key, &[]).is_ok());
+        let custom_ca = settings(json!({
+            "ca_pem": "-----BEGIN CERTIFICATE-----\nQ0E=\n-----END CERTIFICATE-----"
+        }));
+        let error = validate_openvpn(&custom_ca, &[]).unwrap_err();
+        assert!(error.message.contains("cert_pem"), "{}", error.message);
+    }
+
+    #[test]
+    fn hysteria2_requires_tls_pairs_valid_pin_and_obfs_password() {
+        let value = |extra: Value| {
+            let mut base = json!({ "port": 443, "cert": "certs/cert.pem", "key": "certs/key.pem" });
+            if let (Some(base), Some(extra)) = (base.as_object_mut(), extra.as_object()) {
+                for (key, value) in extra {
+                    base.insert(key.clone(), value.clone());
+                }
+            }
+            base
+        };
+        assert!(validate_hysteria2(&value(json!({})), &[]).is_ok());
+        assert!(validate_hysteria2(&value(json!({ "cert": "" })), &[]).is_err());
+        assert!(validate_hysteria2(&value(json!({ "pin_sha256": "abcd" })), &[]).is_err());
+        assert!(validate_hysteria2(&value(json!({ "pin_sha256": "A".repeat(64) })), &[]).is_ok());
+        assert!(validate_hysteria2(&value(json!({ "obfs": "salamander" })), &[]).is_err());
+        assert!(
+            validate_hysteria2(
+                &value(json!({ "obfs": "salamander", "obfs_password": "secret" })),
+                &[]
+            )
+            .is_ok()
+        );
+    }
 }

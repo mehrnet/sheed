@@ -65,7 +65,7 @@ fn inbound_set(generation: u64) -> InboundSet {
             enabled: true,
             settings: json!({
                 "interface": {
-                    "private_key": "private-key",
+                    "private_key": "uuKBsUS35DUq8UjvUr3wfI95WuMUOiOw1JojLMG94+I=",
                     "address": "10.66.0.1/24",
                     "listen_port": 51820
                 }
@@ -76,7 +76,7 @@ fn inbound_set(generation: u64) -> InboundSet {
                     subscription_id: 1,
                     enabled: true,
                     credentials: json!({
-                        "public_key": "peer-one",
+                        "public_key": "jyQ/ZmS3QfKwCNHdEa6HZzzqZmtX0Io52qkfsGF7fEU=",
                         "allowed_ips": "10.66.0.2/32"
                     })
                     .to_string(),
@@ -85,7 +85,7 @@ fn inbound_set(generation: u64) -> InboundSet {
                     subscription_id: 2,
                     enabled: false,
                     credentials: json!({
-                        "public_key": "peer-two",
+                        "public_key": "aJITDNOz/rUQk9WC7pe81dygt8U7YKFe04irSWpCA4s=",
                         "allowed_ips": "10.66.0.3/32"
                     })
                     .to_string(),
@@ -315,7 +315,7 @@ fn node_rejects_unsafe_legacy_settings_and_credentials() {
     let mut control = inbound_set(1);
     control.inbounds[0].settings = json!({
         "interface": {
-            "private_key": "private-key",
+            "private_key": "uuKBsUS35DUq8UjvUr3wfI95WuMUOiOw1JojLMG94+I=",
             "address": "10.66.0.1/24",
             "post_up": "echo one\necho two"
         }
@@ -326,7 +326,7 @@ fn node_rejects_unsafe_legacy_settings_and_credentials() {
     let mut bad_port = inbound_set(1);
     bad_port.inbounds[0].settings = json!({
         "interface": {
-            "private_key": "private-key",
+            "private_key": "uuKBsUS35DUq8UjvUr3wfI95WuMUOiOw1JojLMG94+I=",
             "address": "10.66.0.1/24",
             "listen_port": "51820\n[Peer]"
         }
@@ -373,7 +373,7 @@ fn node_rejects_unsafe_legacy_settings_and_credentials() {
             enabled: true,
             settings: json!({
                 "device": "wg0 ",
-                "private_key": "private",
+                "private_key": "cV3ISTw2V5pbEWmVEA9jXjVy/fhwPnCO8aCNlDs2d04=",
                 "address": "10.30.0.2/32",
                 "peers": []
             })

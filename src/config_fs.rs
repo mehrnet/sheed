@@ -104,25 +104,61 @@ fn write_private_inner(path: &Path, bytes: &[u8], trailing_newline: bool) -> Res
         std::fs::create_dir_all(parent)
             .with_context(|| format!("creating {}", parent.display()))?;
     }
+    if let Ok(metadata) = std::fs::symlink_metadata(path) {
+        if metadata.file_type().is_symlink() {
+            anyhow::bail!(
+                "refusing to write private file through symlink {}",
+                path.display()
+            );
+        }
+        if metadata.is_dir() {
+            anyhow::bail!("private file path is a directory: {}", path.display());
+        }
+    }
     #[cfg(unix)]
     {
         use std::io::Write as _;
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .mode(0o600)
-            .open(path)
-            .with_context(|| format!("writing {}", path.display()))?;
-        file.write_all(bytes)?;
-        if trailing_newline {
-            file.write_all(b"\n")?;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+        let file_name = path
+            .file_name()
+            .ok_or_else(|| anyhow::anyhow!("private file path has no file name"))?;
+        let parent = path.parent().unwrap_or_else(|| Path::new("."));
+        let sequence = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let tmp = parent.join(format!(
+            ".{}.{}.{}.tmp",
+            file_name.to_string_lossy(),
+            std::process::id(),
+            sequence
+        ));
+        let result = (|| -> Result<()> {
+            let mut file = std::fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(&tmp)
+                .with_context(|| format!("writing {}", tmp.display()))?;
+            file.write_all(bytes)?;
+            if trailing_newline {
+                file.write_all(b"\n")?;
+            }
+            file.sync_all()
+                .with_context(|| format!("syncing {}", tmp.display()))?;
+            drop(file);
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))
+                .with_context(|| format!("restricting {}", tmp.display()))?;
+            std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))?;
+            if let Ok(directory) = std::fs::File::open(parent) {
+                let _ = directory.sync_all();
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(&tmp);
         }
-        file.sync_all()
-            .with_context(|| format!("syncing {}", path.display()))?;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-            .with_context(|| format!("restricting {}", path.display()))?;
+        result
     }
     #[cfg(not(unix))]
     {
@@ -131,8 +167,8 @@ fn write_private_inner(path: &Path, bytes: &[u8], trailing_newline: bool) -> Res
             data.push(b'\n');
         }
         std::fs::write(path, data).with_context(|| format!("writing {}", path.display()))?;
+        Ok(())
     }
-    Ok(())
 }
 
 /// Read a secret file, trimming trailing whitespace.
@@ -195,5 +231,45 @@ mod tests {
             assert_eq!(mode & 0o777, 0o600);
         }
         assert_eq!(read_secret(&dir.path().join("missing")).unwrap(), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_writes_replace_atomically_and_refuse_symlinks() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("token");
+        write_private_line(&path, b"first").unwrap();
+        write_private_line(&path, b"second").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "second
+"
+        );
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty());
+
+        let outside = dir.path().join("outside");
+        std::fs::write(&outside, "keep").unwrap();
+        let link = dir.path().join("linked-token");
+        symlink(&outside, &link).unwrap();
+        let error = write_private_line(&link, b"attacked").unwrap_err();
+        assert!(error.to_string().contains("symlink"), "{error:#}");
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep");
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
     }
 }

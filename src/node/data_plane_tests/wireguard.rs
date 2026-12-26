@@ -9,7 +9,7 @@ fn renders_mtu_and_post_up() {
         enabled: true,
         settings: json!({
             "interface": {
-                "private_key": "private-key",
+                "private_key": "uuKBsUS35DUq8UjvUr3wfI95WuMUOiOw1JojLMG94+I=",
                 "address": "10.66.0.1/24",
                 "mtu": 1280,
                 "post_up": "nft insert rule ip filter FORWARD iifname \"amneziawg\" accept"
@@ -51,9 +51,9 @@ fn inbound_set_writes_state_and_wireguard_config() {
     assert_eq!(state.inbounds[0].users.len(), 2);
 
     let config = fs::read_to_string(dir.path().join("state/wireguard.conf")).unwrap();
-    assert!(config.contains("PrivateKey = private-key"));
-    assert!(config.contains("PublicKey = peer-one"));
-    assert!(!config.contains("PublicKey = peer-two"));
+    assert!(config.contains("PrivateKey = uuKBsUS35DUq8UjvUr3wfI95WuMUOiOw1JojLMG94+I="));
+    assert!(config.contains("PublicKey = jyQ/ZmS3QfKwCNHdEa6HZzzqZmtX0Io52qkfsGF7fEU="));
+    assert!(!config.contains("PublicKey = aJITDNOz/rUQk9WC7pe81dygt8U7YKFe04irSWpCA4s="));
 }
 
 #[test]
@@ -134,7 +134,7 @@ fn wireguard_groups_render_one_interface_per_outbound() {
             enabled: true,
             settings: json!({
                 "interface": {
-                    "private_key": "private-key",
+                    "private_key": "uuKBsUS35DUq8UjvUr3wfI95WuMUOiOw1JojLMG94+I=",
                     "address": "10.66.0.1/24",
                     "listen_port": 51820
                 }
@@ -145,7 +145,7 @@ fn wireguard_groups_render_one_interface_per_outbound() {
                     subscription_id: 1,
                     enabled: true,
                     credentials: json!({
-                        "public_key": "peer-one",
+                        "public_key": "jyQ/ZmS3QfKwCNHdEa6HZzzqZmtX0Io52qkfsGF7fEU=",
                         "allowed_ips": "10.66.0.2/32"
                     })
                     .to_string(),
@@ -154,7 +154,7 @@ fn wireguard_groups_render_one_interface_per_outbound() {
                     subscription_id: 2,
                     enabled: true,
                     credentials: json!({
-                        "public_key": "peer-two",
+                        "public_key": "aJITDNOz/rUQk9WC7pe81dygt8U7YKFe04irSWpCA4s=",
                         "allowed_ips": "10.66.0.3/32"
                     })
                     .to_string(),
@@ -217,15 +217,27 @@ fn wireguard_groups_render_one_interface_per_outbound() {
     let eu = fs::read_to_string(dir.path().join("state/sheedwg51820.conf")).unwrap();
     assert!(eu.contains("Address = 10.66.0.1/24"), "{eu}");
     assert!(eu.contains("ListenPort = 51820"), "{eu}");
-    assert!(eu.contains("PublicKey = peer-one"), "{eu}");
-    assert!(!eu.contains("peer-two"), "{eu}");
+    assert!(
+        eu.contains("PublicKey = jyQ/ZmS3QfKwCNHdEa6HZzzqZmtX0Io52qkfsGF7fEU="),
+        "{eu}"
+    );
+    assert!(
+        !eu.contains("aJITDNOz/rUQk9WC7pe81dygt8U7YKFe04irSWpCA4s="),
+        "{eu}"
+    );
     assert!(eu.contains("AllowedIPs = 10.66.0.2/32"), "{eu}");
 
     let us = fs::read_to_string(dir.path().join("state/sheedwg51821.conf")).unwrap();
     assert!(us.contains("Address = 10.66.1.1/24"), "{us}");
     assert!(us.contains("ListenPort = 51821"), "{us}");
-    assert!(us.contains("PublicKey = peer-two"), "{us}");
-    assert!(!us.contains("peer-one"), "{us}");
+    assert!(
+        us.contains("PublicKey = aJITDNOz/rUQk9WC7pe81dygt8U7YKFe04irSWpCA4s="),
+        "{us}"
+    );
+    assert!(
+        !us.contains("jyQ/ZmS3QfKwCNHdEa6HZzzqZmtX0Io52qkfsGF7fEU="),
+        "{us}"
+    );
     assert!(us.contains("AllowedIPs = 10.66.1.3/32"), "{us}");
 }
 
@@ -261,7 +273,7 @@ fn amneziawg_inbound_writes_awg_parameters() {
             enabled: true,
             settings: json!({
                 "interface": {
-                    "private_key": "awg-private",
+                    "private_key": "BE1t2oHdrTJIcsGqVabkK6KqYK9XC5ySIs+4Jld9IEU=",
                     "address": "10.77.0.1/24",
                     "listen_port": 51820,
                     "Jc": 4,
@@ -277,7 +289,7 @@ fn amneziawg_inbound_writes_awg_parameters() {
                 subscription_id: 1,
                 enabled: true,
                 credentials: json!({
-                    "public_key": "awg-peer",
+                    "public_key": "un9+vyQtO6snnX1H/wiWdTS49NSgepbXAKtXcET2oZM=",
                     "allowed_ips": "10.77.0.2/32"
                 })
                 .to_string(),
@@ -286,14 +298,14 @@ fn amneziawg_inbound_writes_awg_parameters() {
     };
     projection.apply_inbounds(&set).unwrap();
     let config = fs::read_to_string(dir.path().join("state/amneziawg.conf")).unwrap();
-    assert!(config.contains("PrivateKey = awg-private"));
+    assert!(config.contains("PrivateKey = BE1t2oHdrTJIcsGqVabkK6KqYK9XC5ySIs+4Jld9IEU="));
     assert!(config.contains("Jc = 4"));
     assert!(config.contains("Jmin = 50"));
     assert!(config.contains("Jmax = 1000"));
     assert!(config.contains("S1 = 30"));
     assert!(config.contains("S2 = 40"));
     assert!(config.contains("H1 = 123456"));
-    assert!(config.contains("PublicKey = awg-peer"));
+    assert!(config.contains("PublicKey = un9+vyQtO6snnX1H/wiWdTS49NSgepbXAKtXcET2oZM="));
 }
 
 #[test]
@@ -313,10 +325,10 @@ fn outbound_wireguard_tunnels_are_rendered_from_policy() {
                 enabled: true,
                 settings: json!({
                     "device": "sheedwg0",
-                    "private_key": "private",
+                    "private_key": "cV3ISTw2V5pbEWmVEA9jXjVy/fhwPnCO8aCNlDs2d04=",
                     "address": "10.30.0.2/32",
                     "peers": [{
-                        "public_key": "peer-public",
+                        "public_key": "6aiKIUZzUMkebMVh01v5vLwv2FJE26jowfoVziFNk7E=",
                         "endpoint": "vpn.example.com:51820",
                         "allowed_ips": "0.0.0.0/0",
                         "persistent_keepalive": 25
@@ -338,9 +350,9 @@ fn outbound_wireguard_tunnels_are_rendered_from_policy() {
     };
     projection.apply_policy(&policy).unwrap();
     let config = fs::read_to_string(dir.path().join("state/outbounds/sheedwg0.conf")).unwrap();
-    assert!(config.contains("PrivateKey = private"));
+    assert!(config.contains("PrivateKey = cV3ISTw2V5pbEWmVEA9jXjVy/fhwPnCO8aCNlDs2d04="));
     assert!(config.contains("Address = 10.30.0.2/32"));
-    assert!(config.contains("PublicKey = peer-public"));
+    assert!(config.contains("PublicKey = 6aiKIUZzUMkebMVh01v5vLwv2FJE26jowfoVziFNk7E="));
     assert!(config.contains("Endpoint = vpn.example.com:51820"));
     assert!(config.contains("AllowedIPs = 0.0.0.0/0"));
 }
@@ -349,12 +361,12 @@ fn outbound_wireguard_tunnels_are_rendered_from_policy() {
 fn outbound_amneziawg_tunnels_include_obfuscation_fields() {
     let settings = OutboundTunnelSettings {
         device: "awg0".into(),
-        private_key: "private".into(),
+        private_key: "cV3ISTw2V5pbEWmVEA9jXjVy/fhwPnCO8aCNlDs2d04=".into(),
         address: "10.30.0.2/32".into(),
         jc: Some(json!(4)),
         h1: Some(json!(1234)),
         peers: vec![OutboundTunnelPeer {
-            public_key: "peer".into(),
+            public_key: "L/wdBjh++Lt6NDErbGw/aRVQaEUIw85+44iTdaGNb6A=".into(),
             endpoint: "vpn.example.com:51820".into(),
             allowed_ips: "0.0.0.0/0".into(),
             ..OutboundTunnelPeer::default()
@@ -420,7 +432,7 @@ fn policy_amneziawg_omits_users_without_an_open_route() {
             enabled: true,
             settings: json!({
                 "interface": {
-                    "private_key": "awg-private",
+                    "private_key": "BE1t2oHdrTJIcsGqVabkK6KqYK9XC5ySIs+4Jld9IEU=",
                     "address": "10.77.0.1/24"
                 }
             })
@@ -429,14 +441,14 @@ fn policy_amneziawg_omits_users_without_an_open_route() {
                 protocol_user(
                     1,
                     json!({
-                        "public_key": "allowed-peer",
+                        "public_key": "6ALBWv5s02bvOa+1GEivjWFG1pdAkKHrOSvLYxXPs/g=",
                         "allowed_ips": "10.77.0.2/32"
                     }),
                 ),
                 protocol_user(
                     2,
                     json!({
-                        "public_key": "blocked-peer",
+                        "public_key": "lRJNztkRq8JXm7JQq9eQFyM/ZcL/qG0HdpbUIuS1Lec=",
                         "allowed_ips": "10.77.0.3/32"
                     }),
                 ),
@@ -445,6 +457,12 @@ fn policy_amneziawg_omits_users_without_an_open_route() {
     };
     projection.apply_policy(&test_policy(set, &[1])).unwrap();
     let config = fs::read_to_string(dir.path().join("state/amneziawg.conf")).unwrap();
-    assert!(config.contains("allowed-peer"), "{config}");
-    assert!(!config.contains("blocked-peer"), "{config}");
+    assert!(
+        config.contains("6ALBWv5s02bvOa+1GEivjWFG1pdAkKHrOSvLYxXPs/g="),
+        "{config}"
+    );
+    assert!(
+        !config.contains("lRJNztkRq8JXm7JQq9eQFyM/ZcL/qG0HdpbUIuS1Lec="),
+        "{config}"
+    );
 }

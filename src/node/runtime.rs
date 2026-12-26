@@ -299,6 +299,44 @@ pub async fn run(instance: NodeInstance) -> Result<()> {
     result
 }
 
+fn spawn_accepted_panel(
+    accepted: std::io::Result<(tokio::net::TcpStream, std::net::SocketAddr)>,
+    acceptor: &TlsAcceptor,
+    token: &str,
+    ready_tx: &tokio::sync::mpsc::Sender<(std::net::SocketAddr, ChannelStream)>,
+    handshake_limit: &Arc<tokio::sync::Semaphore>,
+) {
+    match accepted {
+        Ok((tcp, peer)) => match handshake_limit.clone().try_acquire_owned() {
+            Ok(permit) => spawn_handshake(
+                tcp,
+                peer,
+                acceptor.clone(),
+                token.to_owned(),
+                ready_tx.clone(),
+                permit,
+            ),
+            Err(_) => {
+                eprintln!("dropping panel connection from {peer}: too many pending handshakes")
+            }
+        },
+        Err(error) => eprintln!("accepting panel connection: {error}"),
+    }
+}
+
+fn drain_latest_ready(
+    first: (std::net::SocketAddr, ChannelStream),
+    ready_rx: &mut tokio::sync::mpsc::Receiver<(std::net::SocketAddr, ChannelStream)>,
+) -> (std::net::SocketAddr, ChannelStream) {
+    let mut latest = first;
+    while let Ok(next) = ready_rx.try_recv() {
+        // Dropping the older stream closes its socket instead of leaving a
+        // half-open handshake behind.
+        latest = next;
+    }
+    latest
+}
+
 async fn run_reverse_listener<M: Meter + Send + 'static>(
     instance: NodeInstance,
     node_id: crate::id::Id,
@@ -340,31 +378,13 @@ async fn run_reverse_listener<M: Meter + Send + 'static>(
     ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
 
     loop {
-        // Wait for a session that finished its handshake, accepting and
-        // spawning new handshakes meanwhile.
         if pending.is_none() {
             tokio::select! {
                 accepted = listener.accept() => {
-                    match accepted {
-                        Ok((tcp, peer)) => match handshake_limit.clone().try_acquire_owned() {
-                            Ok(permit) => spawn_handshake(
-                                tcp,
-                                peer,
-                                acceptor.clone(),
-                                token.clone(),
-                                ready_tx.clone(),
-                                permit,
-                            ),
-                            Err(_) => eprintln!(
-                                "dropping panel connection from {peer}: too many pending handshakes"
-                            ),
-                        },
-                        Err(error) => eprintln!("accepting panel connection: {error}"),
-                    }
-                    continue;
+                    spawn_accepted_panel(accepted, &acceptor, &token, &ready_tx, &handshake_limit);
                 }
                 ready = ready_rx.recv() => match ready {
-                    Some(value) => pending = Some(value),
+                    Some(value) => pending = Some(drain_latest_ready(value, &mut ready_rx)),
                     None => break,
                 },
                 _ = ticker.tick() => {
@@ -374,8 +394,8 @@ async fn run_reverse_listener<M: Meter + Send + 'static>(
                 }
                 _ = &mut shutdown => break,
             }
+            continue;
         }
-
         let Some((peer, stream)) = pending.take() else {
             continue;
         };
@@ -387,23 +407,38 @@ async fn run_reverse_listener<M: Meter + Send + 'static>(
         let epoch = session.epoch().wrapping_add(1);
         session.begin_session(epoch, unix_time_ms());
         let mut replaced = None;
+        let mut channel_closed = false;
+        let mut shutdown_requested = false;
         let result = {
             let running =
                 run_node_connection_with_state(stream, session, meter, sink, logs, session_store);
             tokio::pin!(running);
-            tokio::select! {
-                result = &mut running => result,
-                ready = ready_rx.recv() => {
-                    // A newer panel connection supersedes this one. The old
-                    // session may be half-open behind a proxy that never
-                    // forwards the peer's close, so replacing it is the only
-                    // way a reconnecting panel can make progress.
-                    replaced = ready;
-                    Ok(())
+            loop {
+                tokio::select! {
+                    result = &mut running => break result,
+                    ready = ready_rx.recv() => {
+                        // A newer panel connection supersedes this one. Keep
+                        // accepting while active so a reconnecting panel can
+                        // preempt a half-open session behind a proxy.
+                        match ready {
+                            Some(value) => replaced = Some(value),
+                            None => channel_closed = true,
+                        }
+                        break Ok(());
+                    }
+                    accepted = listener.accept(), if replaced.is_none() && !shutdown_requested => {
+                        spawn_accepted_panel(accepted, &acceptor, &token, &ready_tx, &handshake_limit);
+                    }
+                    _ = &mut shutdown => {
+                        shutdown_requested = true;
+                        break Ok(());
+                    }
                 }
-                _ = &mut shutdown => break,
             }
         };
+        // Cancelling the running future on preemption skips its own cleanup;
+        // flush any deferred data-plane writes and persist local state.
+        crate::control::ThrottleSink::assignments_end(sink);
         if let Some((peer, _)) = &replaced {
             logs.log(
                 "info",
@@ -419,7 +454,12 @@ async fn run_reverse_listener<M: Meter + Send + 'static>(
             );
         }
         session_store.save(&session.export_state(unix_time_ms()));
-        pending = replaced;
+        if let Some(next) = replaced {
+            pending = Some(drain_latest_ready(next, &mut ready_rx));
+        }
+        if channel_closed || shutdown_requested {
+            break;
+        }
     }
     Ok(())
 }
@@ -436,7 +476,6 @@ fn spawn_handshake(
     permit: tokio::sync::OwnedSemaphorePermit,
 ) {
     tokio::spawn(async move {
-        let _permit = permit;
         let tls = match timeout(Duration::from_secs(10), acceptor.accept(tcp)).await {
             Ok(Ok(stream)) => stream,
             Ok(Err(error)) => {
@@ -478,6 +517,9 @@ fn spawn_handshake(
                 return;
             }
         };
+        // Handshake complete: release the handshake slot before waiting for
+        // room in the ready queue or starting the long-lived session.
+        drop(permit);
         let _ = ready_tx.send((peer, websocket_bridge(ws))).await;
     });
 }

@@ -16,6 +16,19 @@ fn hashed_limit_keys(keys: &[String]) -> Vec<Vec<u8>> {
     hashes
 }
 
+async fn lock_voucher_limit_keys_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    hashes: &[Vec<u8>],
+) -> Result<(), StoreError> {
+    for hash in hashes {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(format!("sheed_voucher_limit:{}", hex::encode(hash)))
+            .execute(&mut **tx)
+            .await?;
+    }
+    Ok(())
+}
+
 impl PgStore {
     /// Longest remaining block in seconds across the supplied keys.
     pub async fn voucher_rate_limit_wait(
@@ -72,12 +85,7 @@ impl PgStore {
         let mut tx = self.pool.begin().await?;
         // Serialize admission per key even before the first row exists:
         // row-level SELECT FOR UPDATE cannot lock an absent row.
-        for hash in &hashes {
-            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-                .bind(format!("sheed_voucher_limit:{}", hex::encode(hash)))
-                .execute(&mut *tx)
-                .await?;
-        }
+        lock_voucher_limit_keys_tx(&mut tx, &hashes).await?;
         for hash in &hashes {
             sqlx::query(
                 "INSERT INTO voucher_rate_limits
@@ -197,14 +205,19 @@ impl PgStore {
         let block_i = i64::try_from(block_secs.max(1)).unwrap_or(i64::MAX);
         let max_attempts = i32::try_from(max_attempts.max(1)).unwrap_or(i32::MAX);
         let stale_before = now_i.saturating_sub(window_i.saturating_add(block_i).max(86_400));
-        let mut tx = self.pool.begin().await?;
+        // Stale-row cleanup runs in its own short transaction so it cannot
+        // interleave its arbitrary row locks with per-key advisory ordering.
+        let mut cleanup = self.pool.begin().await?;
         sqlx::query(
             "DELETE FROM voucher_rate_limits
              WHERE scope = 'voucher' AND updated_at < $1",
         )
         .bind(stale_before)
-        .execute(&mut *tx)
+        .execute(&mut *cleanup)
         .await?;
+        cleanup.commit().await?;
+        let mut tx = self.pool.begin().await?;
+        lock_voucher_limit_keys_tx(&mut tx, &hashes).await?;
         for hash in hashes {
             let row = sqlx::query(
                 "SELECT window_started_at, failures, blocked_until
@@ -268,13 +281,16 @@ impl PgStore {
             return Ok(());
         }
         let hashes = hashed_limit_keys(keys);
+        let mut tx = self.pool.begin().await?;
+        lock_voucher_limit_keys_tx(&mut tx, &hashes).await?;
         sqlx::query(
             "DELETE FROM voucher_rate_limits
              WHERE scope = 'voucher' AND key_hash = ANY($1)",
         )
         .bind(&hashes)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(())
     }
 }

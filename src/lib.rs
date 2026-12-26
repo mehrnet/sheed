@@ -14,6 +14,7 @@ pub mod subscription_token;
 mod sync;
 pub mod transport;
 pub mod url_util;
+mod validation;
 
 #[cfg(feature = "panel")]
 pub mod client;

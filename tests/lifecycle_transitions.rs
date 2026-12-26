@@ -105,6 +105,7 @@ async fn import_wireguard(
     app: &axum::Router,
     token: &str,
     name: &str,
+    protocol: &str,
     address: &str,
     listen_port: u16,
 ) -> String {
@@ -113,7 +114,7 @@ async fn import_wireguard(
         token,
         json!({
             "name": name,
-            "protocol": "wireguard",
+            "protocol": protocol,
             "settings": {
                 "interface": {
                     "private_key": SERVER_KEY,
@@ -243,8 +244,10 @@ async fn access_group_grant_revoke_regrant_reconciles_every_projection(pool: sql
 
     let outbound_one = import_direct(&app, &token, "one").await;
     let outbound_two = import_direct(&app, &token, "two").await;
-    let inbound_one = import_wireguard(&app, &token, "wg-one", "10.66.0.1/24", 51820).await;
-    let inbound_two = import_wireguard(&app, &token, "wg-two", "10.77.0.1/24", 51821).await;
+    let inbound_one =
+        import_wireguard(&app, &token, "wg-one", "wireguard", "10.66.0.1/24", 51820).await;
+    let inbound_two =
+        import_wireguard(&app, &token, "awg-two", "amneziawg", "10.77.0.1/24", 51821).await;
     let (template_one, _) = create_template(&app, &token, "One", &inbound_one, &outbound_one).await;
     let (_, group_two) = create_template(&app, &token, "Two", &inbound_two, &outbound_two).await;
 
@@ -340,7 +343,7 @@ async fn node_revocation_and_credential_rotation_refresh_sessions_and_policy(poo
     .await;
     assert_eq!(status, StatusCode::OK);
     let outbound = import_direct(&app, &token, "direct").await;
-    let inbound = import_wireguard(&app, &token, "wg", "10.66.0.1/24", 51820).await;
+    let inbound = import_wireguard(&app, &token, "wg", "wireguard", "10.66.0.1/24", 51820).await;
     let (template, _) = create_template(&app, &token, "WG", &inbound, &outbound).await;
     let (status, granted) = action(
         &app,

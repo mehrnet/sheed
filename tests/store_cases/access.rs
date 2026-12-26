@@ -494,14 +494,14 @@ async fn inbounds_roundtrip_and_reassign(pool: sqlx::PgPool) {
                 name: "wg-main".into(),
                 protocol: "wireguard".into(),
                 settings: serde_json::json!({
-                    "interface": { "private_key": "key", "address": "10.66.0.1/24" }
+                    "interface": { "private_key": "LHDhK3oGRvkiefQnx7OOczTY5Tic/xZ6HcMOc/gmtoM=", "address": "10.66.0.1/24" }
                 }),
                 enabled: true,
                 nodes: vec![nid(5).to_string()],
                 users: vec![InboundUserInput {
                     subscription_id: 1,
                     credentials: serde_json::json!({
-                        "public_key": "peer",
+                        "public_key": "L/wdBjh++Lt6NDErbGw/aRVQaEUIw85+44iTdaGNb6A=",
                         "allowed_ips": "10.66.0.2/32"
                     }),
                     enabled: true,
@@ -555,7 +555,7 @@ async fn outbounds_packages_and_subscription_routes_roundtrip(pool: sqlx::PgPool
                 id: None,
                 name: "wg-main".into(),
                 protocol: "wireguard".into(),
-                settings: serde_json::json!({"interface": {"private_key": "key"}}),
+                settings: serde_json::json!({"interface": {"private_key": "LHDhK3oGRvkiefQnx7OOczTY5Tic/xZ6HcMOc/gmtoM="}}),
                 enabled: true,
                 nodes: vec![nid(5).to_string()],
                 users: vec![],
@@ -585,7 +585,7 @@ async fn outbounds_packages_and_subscription_routes_roundtrip(pool: sqlx::PgPool
                 id: None,
                 name: "wg-eu".into(),
                 protocol: "wireguard".into(),
-                settings: serde_json::json!({"interface": {"private_key": "egress"}}),
+                settings: serde_json::json!({"interface": {"private_key": "owg2h+4RGRL32vLQv7NkfHpOyQoFmEy966xCAwNqlzU="}}),
                 enabled: true,
                 nodes: vec![nid(5).to_string()],
             },
@@ -777,7 +777,7 @@ async fn inbound_node_changes_clean_listener_groups_and_delete_removes_routes(po
                 protocol: "wireguard".into(),
                 settings: json!({
                     "interface": {
-                        "private_key": "key",
+                        "private_key": "LHDhK3oGRvkiefQnx7OOczTY5Tic/xZ6HcMOc/gmtoM=",
                         "address": "10.66.0.1/24",
                         "listen_port": 51820
                     }
@@ -872,7 +872,7 @@ async fn inbound_reimport_preserves_provisioned_by(pool: sqlx::PgPool) {
                 id: Some("wg-provenance".into()),
                 name: "wg".into(),
                 protocol: "wireguard".into(),
-                settings: json!({"interface": {"private_key": "key"}}),
+                settings: json!({"interface": {"private_key": "LHDhK3oGRvkiefQnx7OOczTY5Tic/xZ6HcMOc/gmtoM="}}),
                 enabled: true,
                 nodes: vec![],
                 users: vec![],
@@ -886,7 +886,7 @@ async fn inbound_reimport_preserves_provisioned_by(pool: sqlx::PgPool) {
             .ensure_inbound_user(
                 &inbound.id,
                 1,
-                &json!({"public_key": "peer", "allowed_ips": "10.66.0.2/32"}),
+                &json!({"public_key": "L/wdBjh++Lt6NDErbGw/aRVQaEUIw85+44iTdaGNb6A=", "allowed_ips": "10.66.0.2/32"}),
                 "group-a",
                 NOW + 1,
             )
@@ -899,12 +899,12 @@ async fn inbound_reimport_preserves_provisioned_by(pool: sqlx::PgPool) {
                 id: Some(inbound.id.clone()),
                 name: "wg".into(),
                 protocol: "wireguard".into(),
-                settings: json!({"interface": {"private_key": "key"}}),
+                settings: json!({"interface": {"private_key": "LHDhK3oGRvkiefQnx7OOczTY5Tic/xZ6HcMOc/gmtoM="}}),
                 enabled: true,
                 nodes: vec![],
                 users: vec![InboundUserInput {
                     subscription_id: 1,
-                    credentials: json!({"public_key": "peer", "allowed_ips": "10.66.0.2/32"}),
+                    credentials: json!({"public_key": "L/wdBjh++Lt6NDErbGw/aRVQaEUIw85+44iTdaGNb6A=", "allowed_ips": "10.66.0.2/32"}),
                     enabled: true,
                 }],
             },
@@ -921,4 +921,105 @@ async fn inbound_reimport_preserves_provisioned_by(pool: sqlx::PgPool) {
     .await
     .unwrap();
     assert_eq!(provisioned_by.as_deref(), Some("group-a"));
+}
+
+#[sqlx::test]
+async fn access_group_reconciliation_preserves_manual_assignments(pool: sqlx::PgPool) {
+    let store = PgStore::from_pool(pool.clone());
+    for node in [5u128, 6, 7] {
+        store
+            .upsert_node(nid(node), "token", [node as u8; 32], NOW)
+            .await
+            .unwrap();
+    }
+    store
+        .insert_subscription(&Subscription::new(1), 1, NOW)
+        .await
+        .unwrap();
+    let inbound = store
+        .upsert_inbound(
+            InboundInput {
+                id: Some("prov-in".into()),
+                name: "wg".into(),
+                protocol: "wireguard".into(),
+                settings: json!({
+                    "interface": {
+                        "private_key": "LHDhK3oGRvkiefQnx7OOczTY5Tic/xZ6HcMOc/gmtoM=",
+                        "address": "10.66.0.1/24",
+                        "listen_port": 51820
+                    }
+                }),
+                enabled: true,
+                nodes: vec![nid(5).to_string(), nid(6).to_string(), nid(7).to_string()],
+                users: Vec::new(),
+            },
+            NOW,
+        )
+        .await
+        .unwrap();
+    // Node 5 is manual before the group is applied.
+    store.save_assignment(nid(5), 1).await.unwrap();
+    let group = store
+        .upsert_access_group(
+            AccessGroupInput {
+                access_group_id: Some("group-prov".into()),
+                name: "Provisioned".into(),
+                description: String::new(),
+                enabled: true,
+                inbound_ids: vec![inbound.id.clone()],
+                outbound_ids: Vec::new(),
+            },
+            NOW + 1,
+        )
+        .await
+        .unwrap();
+    store
+        .set_subscription_access_group(1, &group.access_group_id, None, NOW + 2)
+        .await
+        .unwrap();
+    // Node 7's auto assignment is then taken over manually.
+    store.save_assignment(nid(7), 1).await.unwrap();
+
+    let rows: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT node_id, provisioned_by FROM assignments
+         WHERE subscription_id = 1 ORDER BY node_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    assert_eq!(
+        rows[0].1, None,
+        "pre-existing manual assignment stays manual"
+    );
+    assert_eq!(rows[1].1.as_deref(), Some("group-prov"));
+    assert_eq!(
+        rows[2].1, None,
+        "explicit assignment clears auto provenance"
+    );
+
+    store
+        .upsert_access_group(
+            AccessGroupInput {
+                access_group_id: Some(group.access_group_id.clone()),
+                name: "Provisioned".into(),
+                description: String::new(),
+                enabled: true,
+                inbound_ids: Vec::new(),
+                outbound_ids: Vec::new(),
+            },
+            NOW + 3,
+        )
+        .await
+        .unwrap();
+    assert_eq!(store.assignments_for(nid(5)).await.unwrap(), vec![1]);
+    assert!(
+        store.assignments_for(nid(6)).await.unwrap().is_empty(),
+        "auto assignment is removed"
+    );
+    assert_eq!(
+        store.assignments_for(nid(7)).await.unwrap(),
+        vec![1],
+        "manual takeover survives group reconciliation"
+    );
 }

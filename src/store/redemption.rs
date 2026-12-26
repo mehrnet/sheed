@@ -39,40 +39,128 @@ impl PgStore {
         now: u64,
         generator: Option<&CredentialGenerator<'_>>,
     ) -> Result<RedeemResult, StoreError> {
+        self.redeem_with_generator_checked(key, token, target, now, generator, None)
+            .await
+    }
+
+    /// Like [`Self::redeem_with_generator`], but for a top-up authenticated by
+    /// a subscription token it verifies the token still matches the row after
+    /// locking the subscription, so a concurrent token rotation cannot let an
+    /// old URL redeem another voucher.
+    pub async fn redeem_with_generator_checked(
+        &self,
+        key: &MasterKey,
+        token: &str,
+        target: RedeemTarget,
+        now: u64,
+        generator: Option<&CredentialGenerator<'_>>,
+        expected_subscription_token: Option<&str>,
+    ) -> Result<RedeemResult, StoreError> {
+        self.redeem_with_generator_internal(
+            key,
+            token,
+            target,
+            now,
+            generator,
+            expected_subscription_token,
+            None,
+            now,
+        )
+        .await
+    }
+
+    /// Redeem and, when an idempotency key is supplied, complete that key in
+    /// the same transaction as the redemption result. A crash can then never
+    /// leave a committed redemption with an in-progress idempotency key. The
+    /// response closure returns `None` when this outcome must be treated as a
+    /// failure by the caller (for example an anonymous replay).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn redeem_with_generator_checked_idempotent<F>(
+        &self,
+        key: &MasterKey,
+        token: &str,
+        target: RedeemTarget,
+        now: u64,
+        generator: Option<&CredentialGenerator<'_>>,
+        expected_subscription_token: Option<&str>,
+        idempotency_key: Option<&str>,
+        idempotency_now: u64,
+        response: F,
+    ) -> Result<RedeemResult, StoreError>
+    where
+        F: Fn(&RedeemResult) -> Option<serde_json::Value> + Send + Sync,
+    {
+        let response_ref: &(dyn Fn(&RedeemResult) -> Option<serde_json::Value> + Send + Sync) =
+            &response;
+        let completion = idempotency_key.map(|key| (key, response_ref));
+        self.redeem_with_generator_internal(
+            key,
+            token,
+            target,
+            now,
+            generator,
+            expected_subscription_token,
+            completion,
+            idempotency_now,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn redeem_with_generator_internal(
+        &self,
+        key: &MasterKey,
+        token: &str,
+        target: RedeemTarget,
+        now: u64,
+        generator: Option<&CredentialGenerator<'_>>,
+        expected_subscription_token: Option<&str>,
+        idempotency: Option<(
+            &str,
+            &(dyn Fn(&RedeemResult) -> Option<serde_json::Value> + Send + Sync),
+        )>,
+        idempotency_now: u64,
+    ) -> Result<RedeemResult, StoreError> {
         let verified = verify_claim(key, token)?;
         let order = verified.order();
         let now_i = now_i64(now)?;
         let mut tx = self.pool.begin().await?;
 
         if let Some(existing) = get_redemption_tx(&mut tx, order).await? {
-            return finish_existing(tx, existing, target, &verified, generator, now).await;
+            return finish_existing(
+                tx,
+                existing,
+                target,
+                &verified,
+                generator,
+                expected_subscription_token,
+                idempotency,
+                idempotency_now,
+                now,
+            )
+            .await;
         }
 
         verified.verify_time(now)?;
-        let product = sqlx::query(
-            "SELECT vp.access_group_id, COALESCE(ag.enabled, FALSE) AS access_group_enabled
-             FROM voucher_products vp
-             LEFT JOIN access_groups ag ON ag.access_group_id = vp.access_group_id
-             WHERE vp.provider_id = $1 AND vp.product_id = $2",
+        let access_group_id: Option<String> = sqlx::query_scalar(
+            "SELECT access_group_id FROM voucher_products
+             WHERE provider_id = $1 AND product_id = $2
+             FOR SHARE",
         )
         .bind(i32::from(verified.provider_id))
         .bind(i32::from(verified.product_id))
         .fetch_optional(&mut *tx)
-        .await?
-        .ok_or(StoreError::VoucherProductUnmapped {
+        .await?;
+        let access_group_id = access_group_id.ok_or(StoreError::VoucherProductUnmapped {
             provider_id: verified.provider_id,
             product_id: verified.product_id,
         })?;
-        let access_group_id: String = product.try_get("access_group_id")?;
-        let access_group_enabled: bool = product.try_get("access_group_enabled")?;
-        if !access_group_enabled {
-            return Err(StoreError::Conflict("access group is disabled"));
-        }
         match access_groups::lock_access_group_tx(&mut tx, &access_group_id).await? {
             Some(true) => {}
             None => return Err(StoreError::Conflict("access group not found")),
             Some(false) => return Err(StoreError::Conflict("access group is disabled")),
         }
+        access_groups::lock_access_group_scope_tx(&mut tx, &access_group_id, &[], &[]).await?;
 
         let (subscription_id, bootstrap, managed_by) = match target {
             RedeemTarget::Bootstrap | RedeemTarget::BootstrapFor(_) => {
@@ -87,7 +175,8 @@ impl PgStore {
             }
             RedeemTarget::TopUp(id) => {
                 let row = sqlx::query(
-                    "SELECT access_group_id FROM subscriptions WHERE id = $1 FOR UPDATE",
+                    "SELECT access_group_id, subscription_token
+                     FROM subscriptions WHERE id = $1 FOR UPDATE",
                 )
                 .bind(id_i64(id)?)
                 .fetch_optional(&mut *tx)
@@ -95,6 +184,12 @@ impl PgStore {
                 let Some(row) = row else {
                     return Err(StoreError::NoSuchAccount(id));
                 };
+                let current_token: Option<String> = row.try_get("subscription_token")?;
+                if let Some(expected) = expected_subscription_token
+                    && current_token.as_deref() != Some(expected)
+                {
+                    return Err(StoreError::NoSuchAccount(id));
+                }
                 let existing_group: Option<String> = row.try_get("access_group_id")?;
                 if let Some(existing) = &existing_group
                     && existing != &access_group_id
@@ -128,7 +223,18 @@ impl PgStore {
             let existing = get_redemption_tx(&mut tx, order)
                 .await?
                 .ok_or(StoreError::Corrupt("redemption disappeared"))?;
-            return finish_existing(tx, existing, target, &verified, generator, now).await;
+            return finish_existing(
+                tx,
+                existing,
+                target,
+                &verified,
+                generator,
+                expected_subscription_token,
+                idempotency,
+                idempotency_now,
+                now,
+            )
+            .await;
         }
 
         let persisted = load_subscription_tx(&mut tx, subscription_id, true).await?;
@@ -175,9 +281,7 @@ impl PgStore {
                 .execute(&mut *tx)
                 .await?;
         }
-        tx.commit().await?;
-
-        Ok(RedeemResult {
+        let result = RedeemResult {
             outcome: if bootstrap {
                 RedeemOutcome::Bootstrapped
             } else {
@@ -188,7 +292,10 @@ impl PgStore {
             control_version: item.control_version,
             access_group_id: Some(access_group_id),
             subscription_token: Some(subscription_token),
-        })
+        };
+        record_redeem_idempotency_tx(&mut tx, idempotency, &result, idempotency_now).await?;
+        tx.commit().await?;
+        Ok(result)
     }
     /// List redeemed voucher orders newest-first without returning tokens.
     pub async fn list_redemptions(
@@ -277,6 +384,25 @@ fn default_credentials(
 /// Provision credentials and a default route for an Access Group inside the
 /// caller's transaction. Existing users and routes are left untouched, so the
 /// helper is safe for replays and repairs.
+pub(super) async fn record_redeem_idempotency_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    idempotency: Option<(
+        &str,
+        &(dyn Fn(&RedeemResult) -> Option<serde_json::Value> + Send + Sync),
+    )>,
+    result: &RedeemResult,
+    now: u64,
+) -> Result<(), StoreError> {
+    let Some((key, response)) = idempotency else {
+        return Ok(());
+    };
+    let Some(body) = response(result) else {
+        return Ok(());
+    };
+    super::journal::complete_idempotent_tx(tx, key, "completed", 200, Some(&body), None, None, now)
+        .await
+}
+
 pub(super) async fn provision_access_group_tx(
     tx: &mut Transaction<'_, Postgres>,
     subscription_id: u64,

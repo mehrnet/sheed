@@ -320,17 +320,36 @@ impl MasterService {
         hello: crate::replica::ReplicaHello,
         now: u64,
     ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
-        let Some(session) = self.sessions.get(&connection_id) else {
+        let Some((replica_ready, previous_job)) = self
+            .sessions
+            .get(&connection_id)
+            .map(|session| (session.replica_ready, session.replica_job))
+        else {
             return Ok(vec![(
                 connection_id,
                 Message::error(ErrorCode::NotRegistered, "send Hello first"),
             )]);
         };
-        if !session.replica_ready {
+        if !replica_ready {
             return Ok(vec![(
                 connection_id,
                 Message::error(ErrorCode::UnexpectedMessage, "replica role not negotiated"),
             )]);
+        }
+        if let Some(invalidated) = self.revalidate_session(connection_id, now).await? {
+            return Ok(invalidated);
+        }
+        if let Some(session) = self.sessions.get_mut(&connection_id) {
+            session.replica_job = None;
+            // A new hello supersedes any in-flight snapshot stream or worker;
+            // drop the partial stream and cancel the stale worker so repeated
+            // hellos cannot accumulate background snapshot jobs.
+            session.replica_stream = None;
+        }
+        if let Some(job) = previous_job
+            && let Some(task) = self.replica_tasks.remove(&job)
+        {
+            task.abort();
         }
         let generation = self.store.replica_generation().await?;
         if hello.resume_generation == generation && hello.resume_offset > 0 {
@@ -407,6 +426,11 @@ impl MasterService {
         let Some(session) = self.sessions.get_mut(&connection_id) else {
             return Vec::new();
         };
+        if let Some(previous) = session.replica_job.take()
+            && let Some(task) = self.replica_tasks.remove(&previous)
+        {
+            task.abort();
+        }
         let job_id = self.next_replica_snapshot_job;
         self.next_replica_snapshot_job = self.next_replica_snapshot_job.saturating_add(1);
         session.replica_job = Some(job_id);
@@ -415,7 +439,7 @@ impl MasterService {
         let store = self.store.clone();
         let limit = self.replica_snapshot_limit.clone();
         let sender = self.replica_snapshot_tx.clone();
-        tokio::spawn(async move {
+        let handle = tokio::spawn(async move {
             let encoded = match limit.acquire_owned().await {
                 Ok(_permit) => {
                     let projection = match store.replica_projection().await {
@@ -478,6 +502,7 @@ impl MasterService {
                 })
                 .await;
         });
+        self.replica_tasks.insert(job_id, handle.abort_handle());
         Vec::new()
     }
 
@@ -485,7 +510,10 @@ impl MasterService {
         let mut out = Vec::new();
         loop {
             match self.replica_snapshot_rx.try_recv() {
-                Ok(job) => out.extend(self.finish_replica_job(job, now)),
+                Ok(job) => {
+                    self.replica_tasks.remove(&job.job_id);
+                    out.extend(self.finish_replica_job(job, now));
+                }
                 Err(tokio::sync::mpsc::error::TryRecvError::Empty) => break,
                 Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => break,
             }
@@ -585,17 +613,23 @@ impl MasterService {
         out
     }
 
-    pub(super) fn on_replica_ack(
+    pub(super) async fn on_replica_ack(
         &mut self,
         connection_id: ConnectionId,
         ack: crate::replica::ReplicaAck,
         now: u64,
     ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
-        let Some(session) = self.sessions.get_mut(&connection_id) else {
+        if !self.sessions.contains_key(&connection_id) {
             return Ok(vec![(
                 connection_id,
                 Message::error(ErrorCode::NotRegistered, "send Hello first"),
             )]);
+        }
+        if let Some(invalidated) = self.revalidate_session(connection_id, now).await? {
+            return Ok(invalidated);
+        }
+        let Some(session) = self.sessions.get_mut(&connection_id) else {
+            return Ok(Vec::new());
         };
         let Some(stream) = &session.replica_stream else {
             return Ok(Vec::new());

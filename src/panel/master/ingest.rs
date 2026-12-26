@@ -56,31 +56,63 @@ impl MasterService {
             ),
         )]))
     }
-    pub(super) fn on_node_metrics(
+    pub(super) async fn on_node_metrics(
         &mut self,
         connection_id: ConnectionId,
         metrics: NodeMetrics,
         now: u64,
-    ) -> Result<(), ServiceError> {
+    ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
         if self.node_connections.get(&metrics.node_id) != Some(&connection_id) {
-            return Ok(());
+            return Ok(Vec::new());
         }
-        self.live.publish(metrics.clone(), now);
-        self.node_metrics.insert(metrics.node_id, metrics);
-        Ok(())
+        if let Some(invalidated) = self.revalidate_session(connection_id, now).await? {
+            return Ok(invalidated);
+        }
+        let Some(session) = self.sessions.get(&connection_id).cloned() else {
+            return Ok(Vec::new());
+        };
+        if metrics.epoch != session.epoch {
+            return Ok(vec![(
+                connection_id,
+                Message::error(
+                    ErrorCode::StaleEpoch,
+                    "metrics epoch does not match session",
+                ),
+            )]);
+        }
+        if self.live.publish(metrics.clone(), now) {
+            self.node_metrics.insert(metrics.node_id, metrics);
+        }
+        Ok(Vec::new())
     }
 
-    pub(super) fn on_node_state(
+    pub(super) async fn on_node_state(
         &mut self,
         connection_id: ConnectionId,
         state: NodeStateReport,
         now: u64,
-    ) {
+    ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
         if self.node_connections.get(&state.node_id) != Some(&connection_id) {
-            return;
+            return Ok(Vec::new());
         }
+        if let Some(invalidated) = self.revalidate_session(connection_id, now).await? {
+            return Ok(invalidated);
+        }
+        let Some(session) = self.sessions.get(&connection_id).cloned() else {
+            return Ok(Vec::new());
+        };
+        if state.epoch != session.epoch {
+            return Ok(vec![(
+                connection_id,
+                Message::error(ErrorCode::StaleEpoch, "state epoch does not match session"),
+            )]);
+        }
+        self.store
+            .record_node_capabilities(state.node_id, &state.capabilities, now)
+            .await?;
         self.live.publish_state(state.clone(), now);
         self.node_state.insert(state.node_id, state);
+        Ok(Vec::new())
     }
 
     pub(super) async fn on_metrics_batch(
@@ -91,6 +123,9 @@ impl MasterService {
     ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
         if self.node_connections.get(&batch.node_id) != Some(&connection_id) {
             return Ok(Vec::new());
+        }
+        if let Some(invalidated) = self.revalidate_session(connection_id, now).await? {
+            return Ok(invalidated);
         }
         let max_minute = batch
             .samples
@@ -327,6 +362,9 @@ impl MasterService {
                 Message::error(ErrorCode::NotRegistered, "send Hello first"),
             )]);
         };
+        if let Some(invalidated) = self.revalidate_session(connection_id, now).await? {
+            return Ok(invalidated);
+        }
         let entries = node_log_journal_entries(session.node_id, &batch.entries, now);
         let payload = serde_json::to_vec(&entries)
             .map_err(|_| ServiceError::Corrupt("encoding node log batch"))?;
@@ -364,6 +402,9 @@ impl MasterService {
                 connection_id,
                 Message::error(ErrorCode::Unauthorized, "node id does not match session"),
             )]);
+        }
+        if let Some(invalidated) = self.revalidate_session(connection_id, now).await? {
+            return Ok(invalidated);
         }
         let entries = node_log_journal_entries(session.node_id, &batch.entries, now);
         let payload = serde_json::to_vec(&entries)

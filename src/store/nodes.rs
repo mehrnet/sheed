@@ -16,24 +16,22 @@ impl PgStore {
     ) -> Result<(), StoreError> {
         let token_hash = sha256(token.as_bytes());
         let mut tx = self.pool.begin().await?;
-        let existed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM nodes WHERE id = $1)")
-            .bind(node_id.to_string())
-            .fetch_one(&mut *tx)
-            .await?;
-        sqlx::query(
+        let row = sqlx::query(
             "INSERT INTO nodes (id, token_hash, cert_fingerprint, revoked, created_at, last_seen_at)
              VALUES ($1, $2, $3, FALSE, $4, NULL)
              ON CONFLICT (id) DO UPDATE SET
                 token_hash = EXCLUDED.token_hash,
                 cert_fingerprint = EXCLUDED.cert_fingerprint,
-                revoked = FALSE",
+                revoked = FALSE
+             RETURNING (xmax <> 0) AS existed",
         )
         .bind(node_id.to_string())
         .bind(&token_hash[..])
         .bind(&cert_fingerprint[..])
         .bind(now_i64(now)?)
-        .execute(&mut *tx)
+        .fetch_one(&mut *tx)
         .await?;
+        let existed: bool = row.try_get("existed")?;
         if existed {
             notify(&mut tx, NODE_SESSION_CHANNEL, &node_id.to_string()).await?;
         }
@@ -169,6 +167,29 @@ impl PgStore {
                     .ct_eq(stored_fingerprint.as_slice()),
         ))
     }
+    /// Persist the last capability report from a node so panel rendering can
+    /// avoid publishing protocols the node cannot run.
+    pub async fn record_node_capabilities(
+        &self,
+        node_id: Id,
+        capabilities: &crate::control::NodeCapabilities,
+        now: u64,
+    ) -> Result<(), StoreError> {
+        let value = serde_json::to_value(capabilities)
+            .map_err(|_| StoreError::Corrupt("node capabilities are not JSON"))?;
+        sqlx::query(
+            "UPDATE nodes
+             SET capabilities = $2, capabilities_at = $3
+             WHERE id = $1
+               AND (capabilities IS DISTINCT FROM $2 OR capabilities_at IS NULL)",
+        )
+        .bind(node_id.to_string())
+        .bind(value)
+        .bind(now_i64(now)?)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
     /// Record a successful node authentication for presence/audit.
     pub async fn touch_node(&self, node_id: Id, now: u64) -> Result<(), StoreError> {
         sqlx::query("UPDATE nodes SET last_seen_at = $2 WHERE id = $1")
@@ -262,7 +283,7 @@ pub(super) async fn list_nodes_tx(
 ) -> Result<Vec<NodeSummary>, StoreError> {
     let rows = sqlx::query(
         "SELECT id, revoked, created_at, last_seen_at, cert_fingerprint, address,
-                    display_name, country, country_name
+                    display_name, country, country_name, capabilities
              FROM nodes ORDER BY id",
     )
     .fetch_all(&mut **tx)
@@ -284,6 +305,7 @@ pub(super) async fn list_nodes_tx(
                 display_name: row.try_get("display_name")?,
                 country: row.try_get("country")?,
                 country_name: row.try_get("country_name")?,
+                capabilities: row.try_get("capabilities")?,
             })
         })
         .collect()

@@ -123,6 +123,7 @@ pub async fn execute(command: ClientCommand, options: ClientOptions) -> Result<(
 struct ApiClient {
     http: HttpClient,
     base: String,
+    base_url: reqwest::Url,
     token: Option<String>,
     options: ClientOptions,
 }
@@ -133,6 +134,13 @@ impl ApiClient {
         if base.is_empty() {
             bail!("no API URL; pass --api-url or set SHEED_API_URL");
         }
+        let base_url = reqwest::Url::parse(&base).context("API URL is not a valid URL")?;
+        if !matches!(base_url.scheme(), "http" | "https") {
+            bail!("API URL must use http or https");
+        }
+        if base_url.query().is_some() || base_url.fragment().is_some() {
+            bail!("API URL must not contain a query or fragment");
+        }
         let mut headers = HeaderMap::new();
         headers.insert("x-sheed-client", HeaderValue::from_static("cli"));
         headers.insert(
@@ -142,9 +150,11 @@ impl ApiClient {
         Ok(Self {
             http: HttpClient::builder()
                 .timeout(Duration::from_secs(30))
+                .redirect(reqwest::redirect::Policy::none())
                 .default_headers(headers)
                 .build()?,
             base,
+            base_url,
             token,
             options: ClientOptions::default(),
         })
@@ -157,12 +167,18 @@ impl ApiClient {
         self
     }
 
-    fn url(&self, path: &str) -> String {
-        format!("{}{}", self.base, path)
+    fn url(&self, path: &str) -> Result<String> {
+        validate_local_api_path(path)?;
+        let joined = reqwest::Url::parse(&format!("{}{}", self.base, path))
+            .context("resolved API path is not a valid URL")?;
+        if joined.origin() != self.base_url.origin() || joined.scheme() != self.base_url.scheme() {
+            bail!("refusing to send credentials outside the API origin");
+        }
+        Ok(joined.to_string())
     }
 
     async fn get(&self, path: &str) -> Result<Value> {
-        let mut request = self.http.get(self.url(path));
+        let mut request = self.http.get(self.url(path)?);
         if let Some(token) = &self.token {
             request = request.bearer_auth(token);
         }
@@ -170,7 +186,7 @@ impl ApiClient {
     }
 
     async fn post(&self, path: &str, body: &Value) -> Result<Value> {
-        let mut request = self.http.post(self.url(path)).json(body);
+        let mut request = self.http.post(self.url(path)?).json(body);
         if let Some(token) = &self.token {
             request = request.bearer_auth(token);
         }
@@ -178,7 +194,7 @@ impl ApiClient {
     }
 
     async fn post_public(&self, path: &str, body: &Value) -> Result<Value> {
-        self.finish(self.http.post(self.url(path)).json(body).send().await?)
+        self.finish(self.http.post(self.url(path)?).json(body).send().await?)
             .await
     }
 
@@ -221,13 +237,23 @@ impl ApiClient {
     async fn manifest(&self) -> Result<Manifest> {
         let client = self.clone_authenticated().await?;
         let value = client.get("/api/v1/manifest").await?;
-        serde_json::from_value(value).context("manifest response was not a valid manifest")
+        let manifest: Manifest =
+            serde_json::from_value(value).context("manifest response was not a valid manifest")?;
+        for action in &manifest.actions {
+            validate_local_api_path(&action.path)
+                .with_context(|| format!("manifest action `{}` has an unsafe path", action.id))?;
+            client.url(&action.path).with_context(|| {
+                format!("manifest action `{}` escapes the API origin", action.id)
+            })?;
+        }
+        Ok(manifest)
     }
 
     async fn clone_authenticated(&self) -> Result<Self> {
         Self {
             http: self.http.clone(),
             base: self.base.clone(),
+            base_url: self.base_url.clone(),
             token: self.token.clone(),
             options: self.options.clone(),
         }
@@ -261,6 +287,27 @@ fn save_token(value: &Value, path: Option<&PathBuf>) -> Result<()> {
 
 fn read_password() -> String {
     rpassword::prompt_password("Password: ").unwrap_or_default()
+}
+
+fn validate_local_api_path(path: &str) -> Result<()> {
+    if !path.starts_with('/') || path.starts_with("//") {
+        bail!("API path must be a single leading-slash local path");
+    }
+    if path.contains("://")
+        || path.contains('\\')
+        || path.contains('?')
+        || path.contains('#')
+        || path.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+    {
+        bail!("API path contains unsafe URL characters");
+    }
+    if path
+        .split('/')
+        .any(|segment| segment == ".." || segment == ".")
+    {
+        bail!("API path must not contain dot segments");
+    }
+    Ok(())
 }
 
 /// Find an action in a manifest.

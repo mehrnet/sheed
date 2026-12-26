@@ -189,7 +189,7 @@ async fn one_access_group_per_subscription_and_stacked_quotas(pool: sqlx::PgPool
             "protocol": "wireguard",
             "settings": {
                 "interface": {
-                    "private_key": "server-private-economy",
+                    "private_key": "50qZN7gs4oOBwKN2FKEc2G4SH+cto7gAYLWOCup3PNM=",
                     "address": "10.66.0.1/24",
                     "listen_port": 51820
                 }
@@ -206,11 +206,11 @@ async fn one_access_group_per_subscription_and_stacked_quotas(pool: sqlx::PgPool
         &app,
         &token,
         json!({
-            "name": "vip-wg",
-            "protocol": "wireguard",
+            "name": "vip-awg",
+            "protocol": "amneziawg",
             "settings": {
                 "interface": {
-                    "private_key": "server-private-vip",
+                    "private_key": "782xZEpP0w/CATnszvrfwRdLqoLrq2I3NyNP7e4pGRw=",
                     "address": "10.67.0.1/24",
                     "listen_port": 51821
                 }
@@ -478,7 +478,7 @@ async fn direct_outbound_profiles_use_each_nodes_location(pool: sqlx::PgPool) {
             "protocol": "wireguard",
             "settings": {
                 "interface": {
-                    "private_key": "server-private",
+                    "private_key": "xsN00mH5HkgmIK3DAjk/BFwtlC8HN6vUqC5IXpuYjno=",
                     "address": "10.66.0.1/24",
                     "listen_port": 51820
                 }
@@ -487,7 +487,7 @@ async fn direct_outbound_profiles_use_each_nodes_location(pool: sqlx::PgPool) {
             "users": [{
                 "subscription_id": 1,
                 "credentials": {
-                    "public_key": "client-public",
+                    "public_key": "gWhOGhX2MA7Lryn2UzEQvh6bqOL+KyD9gGG80JhkcnU=",
                     "allowed_ips": "10.66.0.2/32"
                 },
                 "enabled": true

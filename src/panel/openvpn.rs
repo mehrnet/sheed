@@ -123,6 +123,57 @@ impl OpenVpnCa {
     }
 }
 
+/// Whether the inbound's CA is the panel-owned CA (or absent, in which case
+/// the panel owns and creates the trust domain).
+pub fn ca_is_panel_owned(certs_dir: &Path, settings: &Value) -> bool {
+    let Some(ca_pem) = settings
+        .get("ca_pem")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return true;
+    };
+    let Ok(panel_ca) = fs::read_to_string(certs_dir.join("openvpn-ca.crt")) else {
+        return false;
+    };
+    panel_ca.trim() == ca_pem
+}
+
+fn decode_pem_der(pem: &str, marker: &str) -> Option<Vec<u8>> {
+    use base64::Engine;
+    let begin = format!("-----BEGIN {marker}-----");
+    let end = format!("-----END {marker}-----");
+    let body = pem.split(&begin).nth(1)?.split(&end).next()?;
+    base64::engine::general_purpose::STANDARD
+        .decode(body.split_whitespace().collect::<String>())
+        .ok()
+}
+
+/// Common Name from a PEM X.509 certificate, when it parses.
+pub fn certificate_common_name(pem: &str) -> Option<String> {
+    let der = decode_pem_der(pem, "CERTIFICATE")?;
+    let (_, cert) = x509_parser::parse_x509_certificate(&der).ok()?;
+    cert.subject()
+        .iter_common_name()
+        .next()
+        .and_then(|name| name.as_str().ok())
+        .map(str::to_owned)
+}
+
+/// Whether a server certificate's issuer matches the configured CA subject.
+/// Returns `None` when either PEM cannot be parsed (legacy test material).
+pub fn certificate_matches_ca(cert_pem: &str, ca_pem: &str) -> Option<bool> {
+    let cert_der = decode_pem_der(cert_pem, "CERTIFICATE")?;
+    let ca_der = decode_pem_der(ca_pem, "CERTIFICATE")?;
+    let (_, cert) = x509_parser::parse_x509_certificate(&cert_der).ok()?;
+    let (_, ca) = x509_parser::parse_x509_certificate(&ca_der).ok()?;
+    Some(
+        cert.issuer().as_raw() == ca.subject().as_raw()
+            && cert.verify_signature(Some(ca.public_key())).is_ok(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -172,6 +223,49 @@ mod tests {
         assert!(!AuthMode::Cert.needs_user_pass());
         assert!(!AuthMode::None.needs_user_pass());
         assert!(!AuthMode::None.needs_client_cert());
+    }
+
+    #[test]
+    fn distinguishes_panel_owned_and_custom_cas() {
+        use serde_json::json;
+
+        let dir = tempfile::tempdir().unwrap();
+        let certs = dir.path();
+        let ca = OpenVpnCa::load_or_generate(certs).unwrap();
+        let server = ca.issue_server("vpn.example.test").unwrap();
+
+        assert!(ca_is_panel_owned(certs, &json!({})));
+        assert!(ca_is_panel_owned(
+            certs,
+            &json!({ "ca_pem": ca.cert_pem() })
+        ));
+        assert!(!ca_is_panel_owned(
+            certs,
+            &json!({ "ca_pem": "-----BEGIN CERTIFICATE-----\nQ0E=\n-----END CERTIFICATE-----" })
+        ));
+        assert_eq!(
+            certificate_common_name(&server.cert_pem).as_deref(),
+            Some("vpn.example.test")
+        );
+        assert_eq!(
+            certificate_matches_ca(&server.cert_pem, ca.cert_pem()),
+            Some(true)
+        );
+
+        let other = OpenVpnCa::load_or_generate(&dir.path().join("other")).unwrap();
+        let other_server = other.issue_server("other.example.test").unwrap();
+        assert_eq!(
+            certificate_matches_ca(&server.cert_pem, other.cert_pem()),
+            Some(false)
+        );
+        assert_eq!(
+            certificate_matches_ca(&other_server.cert_pem, other.cert_pem()),
+            Some(true)
+        );
+        assert_eq!(
+            certificate_matches_ca("not a certificate", ca.cert_pem()),
+            None
+        );
     }
 
     #[test]

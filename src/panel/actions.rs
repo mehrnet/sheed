@@ -40,6 +40,7 @@ mod subscriptions;
 mod templates;
 mod trojan;
 pub(crate) mod validate;
+pub use self::validate::validate_panel_username;
 
 use self::access_groups::*;
 use self::inbounds::*;
@@ -492,6 +493,12 @@ fn openvpn_credentials(
         credentials["password"] = json!(format!("{}{}", crate::id::new(), crate::id::new()));
     }
     if mode.needs_client_cert() {
+        if !crate::panel::openvpn::ca_is_panel_owned(&state.certs_dir, settings) {
+            return CredentialOutcome::Failed(
+                "OpenVPN inbound uses a custom CA; add client_cert_pem and client_key_pem manually"
+                    .into(),
+            );
+        }
         let ca = match crate::panel::openvpn::OpenVpnCa::load_or_generate(&state.certs_dir) {
             Ok(ca) => ca,
             Err(error) => {

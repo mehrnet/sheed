@@ -223,7 +223,7 @@ pub(crate) async fn create(
         .await
         .map_err(store_error)?;
     let mut subscription = Subscription::new(id);
-    let quota_id = match starter_gb {
+    let starter_quota_id = match starter_gb {
         Some(_) => Some(
             subscription
                 .activate(data_quota(&quota_input)?, now)
@@ -232,31 +232,48 @@ pub(crate) async fn create(
         None => None,
     };
 
-    state
+    let generator = |subscription_id: u64,
+                     protocol: &str,
+                     settings: &Value,
+                     used: &[Value],
+                     existing_private: Option<&str>| {
+        generate_group_credentials(
+            state,
+            subscription_id,
+            protocol,
+            settings,
+            used,
+            existing_private,
+        )
+    };
+    let token = template_id
+        .as_ref()
+        .map(|_| format!("{}{}", crate::id::new(), crate::id::new()));
+    let applied = state
         .store
-        .insert_subscription_named(&subscription, name.as_deref(), 1, now)
+        .create_subscription_with_template(
+            &subscription,
+            name.as_deref(),
+            1,
+            principal.user_id,
+            1,
+            template_id.as_deref(),
+            token.as_deref(),
+            now,
+            Some(&generator),
+        )
         .await
         .map_err(store_error)?;
-    state
-        .store
-        .set_subscription_manager(id, principal.user_id)
-        .await
-        .map_err(store_error)?;
-    let mut access_group_id = None;
-    let mut subscription_url_value = None;
-    let mut quota_id = quota_id;
-    if let Some(template_id) = &template_id {
-        let applied = match apply_template_for_subscription(state, id, template_id, now).await {
-            Ok(applied) => applied,
-            Err(error) => {
-                let _ = state.store.batch_delete_subscriptions(&[id], now).await;
-                return Err(error);
-            }
-        };
-        access_group_id = applied["access_group_id"].as_str().map(str::to_owned);
-        quota_id = applied["quota_id"].as_u64().or(quota_id);
-        subscription_url_value = applied["subscription_url"].as_str().map(str::to_owned);
-    }
+    let access_group_id = applied
+        .as_ref()
+        .map(|applied| applied.access_group_id.clone());
+    let quota_id = applied
+        .as_ref()
+        .and_then(|applied| applied.quota_id)
+        .or(starter_quota_id);
+    let subscription_url_value = applied
+        .as_ref()
+        .map(|applied| subscription_url(state, &applied.subscription_token));
     notify_subscription(
         state,
         id,

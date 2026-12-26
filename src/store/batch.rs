@@ -82,6 +82,75 @@ impl PgStore {
         Ok(created)
     }
 
+    /// Atomically insert a subscription with its owning admin and, when given,
+    /// apply a provisioning template in the same transaction. A failure in
+    /// template validation, credential generation, or assignment writes rolls
+    /// the subscription row back as well.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_subscription_with_template(
+        &self,
+        subscription: &Subscription,
+        name: Option<&str>,
+        user_id: u64,
+        manager_id: u64,
+        control_version: i64,
+        template_id: Option<&str>,
+        token: Option<&str>,
+        now: u64,
+        generator: Option<&redemption::CredentialGenerator<'_>>,
+    ) -> Result<Option<super::AppliedTemplate>, StoreError> {
+        let mut tx = self.pool.begin().await?;
+        let template = match template_id {
+            Some(template_id) => Some(load_template_for_apply_tx(&mut tx, template_id).await?),
+            None => None,
+        };
+        let mut applied = None;
+        if let Some(template) = template {
+            let access_group_id = template.access_group_id.clone();
+            match super::access_groups::lock_access_group_tx(&mut tx, &access_group_id).await? {
+                Some(true) => {}
+                _ => return Err(StoreError::Conflict("access group is disabled")),
+            }
+            super::access_groups::lock_access_group_scope_tx(&mut tx, &access_group_id, &[], &[])
+                .await?;
+            insert_subscription_tx(
+                &mut tx,
+                subscription,
+                name,
+                user_id,
+                Some(manager_id),
+                control_version,
+                now,
+            )
+            .await?;
+            applied = Some(
+                super::access::apply_template_body_tx(
+                    &mut tx,
+                    subscription.id(),
+                    &access_group_id,
+                    template.quota_terms,
+                    token.unwrap_or_default(),
+                    now,
+                    generator,
+                )
+                .await?,
+            );
+        } else {
+            insert_subscription_tx(
+                &mut tx,
+                subscription,
+                name,
+                user_id,
+                Some(manager_id),
+                control_version,
+                now,
+            )
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(applied)
+    }
+
     /// Delete subscriptions and every row that depends on them in one
     /// transaction. Voucher redemption history is intentionally retained so a
     /// deleted account cannot make its voucher reusable.
@@ -99,20 +168,23 @@ impl PgStore {
             .map(|id| id_i64(*id))
             .collect::<Result<Vec<_>, _>>()?;
         let mut tx = self.pool.begin().await?;
-        let rows = sqlx::query("SELECT id FROM subscriptions WHERE id = ANY($1) FOR UPDATE")
-            .bind(&sql_ids)
-            .fetch_all(&mut *tx)
-            .await?;
-        ensure_all_present(&ids, &rows)?;
-
-        let node_ids: Vec<String> = sqlx::query_scalar(
-            "SELECT DISTINCT node_id FROM assignments WHERE subscription_id = ANY($1)",
+        let inbound_ids: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT inbound_id FROM inbound_users
+             WHERE subscription_id = ANY($1) ORDER BY inbound_id",
         )
         .bind(&sql_ids)
         .fetch_all(&mut *tx)
         .await?;
-        let inbound_ids: Vec<String> = sqlx::query_scalar(
-            "SELECT DISTINCT inbound_id FROM inbound_users WHERE subscription_id = ANY($1)",
+        guards::lock_inbounds_update_tx(&mut tx, &inbound_ids).await?;
+        let rows =
+            sqlx::query("SELECT id FROM subscriptions WHERE id = ANY($1) ORDER BY id FOR UPDATE")
+                .bind(&sql_ids)
+                .fetch_all(&mut *tx)
+                .await?;
+        ensure_all_present(&ids, &rows)?;
+
+        let node_ids: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT node_id FROM assignments WHERE subscription_id = ANY($1)",
         )
         .bind(&sql_ids)
         .fetch_all(&mut *tx)
@@ -198,6 +270,8 @@ impl PgStore {
         }
         let (inbound_ids, outbound_ids) =
             template_access_lists_tx(&mut tx, &access_group_id).await?;
+        super::access_groups::lock_access_group_scope_tx(&mut tx, &access_group_id, &[], &ids)
+            .await?;
 
         let rows = sqlx::query(
             "SELECT id, control_version, state, next_event_at, access_group_id

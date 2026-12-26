@@ -253,7 +253,13 @@ fn hysteria2_user_changes_update_auth_without_rewriting_the_config() {
             .to_string(),
             users: vec![user(1, "u1", "p1"), user(2, "u2", "p2")],
         }],
-        outbounds: Vec::new(),
+        outbounds: vec![crate::control::OutboundSpec {
+            id: "direct".into(),
+            name: "Direct".into(),
+            protocol: "direct".into(),
+            enabled: true,
+            settings: "{}".into(),
+        }],
         routes: vec![
             PolicyRoute {
                 subscription_id: 1,
@@ -406,5 +412,74 @@ fn disabled_hysteria2_inbound_stops_listeners() {
     policy.inbounds[0].enabled = false;
     projection.apply_policy(&policy).unwrap();
     assert!(!dir.path().join("state/hysteria2-443.yaml").exists());
+    assert!(projection.hysteria2_groups.is_empty());
+}
+
+#[test]
+fn hysteria2_non_direct_group_fails_closed() {
+    let dir = tempdir().unwrap();
+    let mut projection = hysteria2_projection(dir.path(), crate::id::Id::from(7u128));
+    let policy = NodePolicy {
+        node_id: crate::id::Id::from(7u128),
+        epoch: 1,
+        generation: 1,
+        inbounds: vec![InboundSpec {
+            id: "01HY2000000000000000000000".into(),
+            name: "hy2".into(),
+            protocol: "hysteria2".into(),
+            enabled: true,
+            settings: json!({
+                "port": 443,
+                "cert_pem": "CERT",
+                "key_pem": "KEY"
+            })
+            .to_string(),
+            users: vec![crate::control::InboundUser {
+                subscription_id: 1,
+                enabled: true,
+                credentials: json!({
+                    "username": "u1",
+                    "password": "p1"
+                })
+                .to_string(),
+            }],
+        }],
+        outbounds: vec![crate::control::OutboundSpec {
+            id: "wg-exit".into(),
+            name: "WG exit".into(),
+            protocol: "wireguard".into(),
+            enabled: true,
+            settings: json!({
+                "device": "wg0",
+                "private_key": "uuKBsUS35DUq8UjvUr3wfI95WuMUOiOw1JojLMG94+I=",
+                "address": "10.99.0.1/24",
+                "peers": [{
+                    "public_key": "jyQ/ZmS3QfKwCNHdEa6HZzzqZmtX0Io52qkfsGF7fEU=",
+                    "endpoint": "198.51.100.1:51820",
+                    "allowed_ips": "0.0.0.0/0"
+                }]
+            })
+            .to_string(),
+        }],
+        routes: vec![PolicyRoute {
+            subscription_id: 1,
+            fwmark: 1_000,
+            inbound_id: None,
+            outbound_id: "wg-exit".into(),
+            blackhole: false,
+        }],
+        groups: vec![crate::control::ListenerGroup {
+            inbound_id: "01HY2000000000000000000000".into(),
+            outbound_id: "wg-exit".into(),
+            port: 443,
+            address: String::new(),
+            fwmark: 0,
+        }],
+    };
+    projection.apply_policy(&policy).unwrap();
+    assert!(
+        !dir.path().join("state/hysteria2-443.yaml").exists(),
+        "non-direct Hysteria 2 group must not render"
+    );
     assert!(projection.hysteria2_groups.is_empty());
 }

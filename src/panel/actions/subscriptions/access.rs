@@ -1,9 +1,30 @@
 use super::*;
 
+fn redemption_action_response(state: &ApiState, result: &crate::store::RedeemResult) -> Value {
+    let outcome = match result.outcome {
+        RedeemOutcome::Bootstrapped => "bootstrapped",
+        RedeemOutcome::ToppedUp => "topped_up",
+        RedeemOutcome::AlreadyRedeemed => "already_redeemed",
+    };
+    json!({
+        "outcome": outcome,
+        "subscription_id": result.subscription_id,
+        "access_group_id": result.access_group_id,
+        "subscription_url": result
+            .subscription_token
+            .as_deref()
+            .map(|token| subscription_url(state, token))
+            .unwrap_or_default(),
+        "control_version": result.control_version,
+        "summary": subscription_json(&result.subscription, result.control_version),
+    })
+}
+
 pub(crate) async fn redeem(
     state: &ApiState,
     principal: &Principal,
     input: &Map<String, Value>,
+    idempotency_key: Option<&str>,
     now: u64,
 ) -> Result<Value, ActionError> {
     let token = input.get_str("token")?;
@@ -42,29 +63,23 @@ pub(crate) async fn redeem(
     };
     let result = state
         .store
-        .redeem_with_generator(&state.key, token, target, now, Some(&generator))
+        .redeem_with_generator_checked_idempotent(
+            &state.key,
+            token,
+            target,
+            now,
+            Some(&generator),
+            subscription_token.as_deref(),
+            idempotency_key,
+            now,
+            |result| Some(redemption_action_response(state, result)),
+        )
         .await
         .map_err(|error| match error {
             StoreError::Billing(error) => action_billing_error(error),
             other => store_error(other),
         })?;
-    let outcome = match result.outcome {
-        RedeemOutcome::Bootstrapped => "bootstrapped",
-        RedeemOutcome::ToppedUp => "topped_up",
-        RedeemOutcome::AlreadyRedeemed => "already_redeemed",
-    };
-    Ok(json!({
-        "outcome": outcome,
-        "subscription_id": result.subscription_id,
-        "access_group_id": result.access_group_id,
-        "subscription_url": result
-            .subscription_token
-            .as_deref()
-            .map(|token| subscription_url(state, token))
-            .unwrap_or_default(),
-        "control_version": result.control_version,
-        "summary": subscription_json(&result.subscription, result.control_version),
-    }))
+    Ok(redemption_action_response(state, &result))
 }
 pub(crate) async fn get_subscription_access(
     state: &ApiState,

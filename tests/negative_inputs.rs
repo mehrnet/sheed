@@ -88,7 +88,7 @@ async fn invalid_inputs_return_clean_errors_and_leave_no_partial_writes(pool: sq
     let user = json!({
         "subscription_id": 1,
         "credentials": {
-            "public_key": "peer-public",
+            "public_key": "6aiKIUZzUMkebMVh01v5vLwv2FJE26jowfoVziFNk7E=",
             "allowed_ips": "10.66.0.2/32"
         },
         "enabled": true
@@ -105,7 +105,7 @@ async fn invalid_inputs_return_clean_errors_and_leave_no_partial_writes(pool: sq
     payload["users"] = json!([{
         "subscription_id": 999,
         "credentials": {
-            "public_key": "peer-unknown",
+            "public_key": "8igCEWThU0iZN8FZjIuBQ/K6sXSWAAnChEz1DBcDtJM=",
             "allowed_ips": "10.66.0.3/32"
         },
         "enabled": true

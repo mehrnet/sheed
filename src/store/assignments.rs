@@ -49,8 +49,11 @@ impl PgStore {
         guards::lock_subscriptions_tx(&mut tx, &[subscription_id]).await?;
         guards::lock_nodes_tx(&mut tx, &[node_id.to_string()], true).await?;
         let inserted = sqlx::query(
-            "INSERT INTO assignments (node_id, subscription_id) VALUES ($1, $2)
-             ON CONFLICT (node_id, subscription_id) DO NOTHING",
+            "INSERT INTO assignments (node_id, subscription_id, provisioned_by)
+             VALUES ($1, $2, NULL)
+             ON CONFLICT (node_id, subscription_id) DO UPDATE
+             SET provisioned_by = NULL
+             WHERE assignments.provisioned_by IS NOT NULL",
         )
         .bind(node_id.to_string())
         .bind(id_i64(subscription_id)?)
@@ -88,8 +91,11 @@ impl PgStore {
         let mut applied = 0usize;
         for subscription_id in ids {
             let result = sqlx::query(
-                "INSERT INTO assignments (node_id, subscription_id) VALUES ($1, $2)
-                 ON CONFLICT (node_id, subscription_id) DO NOTHING",
+                "INSERT INTO assignments (node_id, subscription_id, provisioned_by)
+                 VALUES ($1, $2, NULL)
+                 ON CONFLICT (node_id, subscription_id) DO UPDATE
+                 SET provisioned_by = NULL
+                 WHERE assignments.provisioned_by IS NOT NULL",
             )
             .bind(node_id.to_string())
             .bind(id_i64(subscription_id)?)

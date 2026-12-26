@@ -256,7 +256,7 @@ async fn subscription_url_serves_a_page_and_json(pool: sqlx::PgPool) {
                     "users": [{
                         "subscription_id": 1,
                         "credentials": {
-                            "public_key": "client-public",
+                            "public_key": "gWhOGhX2MA7Lryn2UzEQvh6bqOL+KyD9gGG80JhkcnU=",
                             "private_key": "Y2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2M=",
                             "allowed_ips": "10.66.0.2/32"
                         },

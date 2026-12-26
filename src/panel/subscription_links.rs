@@ -25,28 +25,37 @@ impl SubscriptionCatalog {
             .map(Vec::as_slice)
             .unwrap_or(&[])
     }
+
+    /// Whether grouping is active for this inbound on the node. A missing
+    /// matching group must then skip rendering rather than fall back to the
+    /// template port; nodes with no groups yet keep legacy template fallback.
+    pub(crate) fn has_listener_groups(&self, node_id: &str, inbound_id: &str) -> bool {
+        self.groups_for_node(node_id)
+            .iter()
+            .any(|group| group.inbound_id == inbound_id)
+    }
 }
 
 /// Load the catalog from an already pinned read snapshot.
 pub(crate) async fn load_catalog_from(
     snapshot: &mut crate::store::ReadSnapshot<'_>,
 ) -> Result<SubscriptionCatalog, ApiFailure> {
-    let inbounds = snapshot
-        .list_inbounds()
-        .await
-        .map_err(|error| ApiFailure::internal(format!("reading inbounds: {error}")))?;
-    let nodes = snapshot
-        .list_nodes()
-        .await
-        .map_err(|error| ApiFailure::internal(format!("reading nodes: {error}")))?;
-    let outbounds = snapshot
-        .list_outbounds()
-        .await
-        .map_err(|error| ApiFailure::internal(format!("reading outbounds: {error}")))?;
-    let groups = snapshot
-        .list_listener_groups()
-        .await
-        .map_err(|error| ApiFailure::internal(format!("reading listener groups: {error}")))?;
+    let inbounds = snapshot.list_inbounds().await.map_err(|error| {
+        tracing::error!(%error, "subscription catalog inbounds read failed");
+        ApiFailure::internal("subscription service unavailable")
+    })?;
+    let nodes = snapshot.list_nodes().await.map_err(|error| {
+        tracing::error!(%error, "subscription catalog nodes read failed");
+        ApiFailure::internal("subscription service unavailable")
+    })?;
+    let outbounds = snapshot.list_outbounds().await.map_err(|error| {
+        tracing::error!(%error, "subscription catalog outbounds read failed");
+        ApiFailure::internal("subscription service unavailable")
+    })?;
+    let groups = snapshot.list_listener_groups().await.map_err(|error| {
+        tracing::error!(%error, "subscription catalog listener groups read failed");
+        ApiFailure::internal("subscription service unavailable")
+    })?;
     let mut listener_groups: BTreeMap<String, Vec<ListenerGroupRecord>> = BTreeMap::new();
     for group in groups {
         listener_groups
@@ -78,7 +87,11 @@ pub(crate) fn subscription_node(
         }
         nodes
             .iter()
-            .find(|node| !node.revoked && node.id.to_string() == *node_id)
+            .find(|node| {
+                !node.revoked
+                    && node.id.to_string() == *node_id
+                    && node.supports_protocol(&inbound.protocol)
+            })
             .and_then(|node| {
                 node.address
                     .clone()
@@ -134,6 +147,21 @@ pub(crate) fn openvpn_profile(
         else {
             continue;
         };
+        if settings
+            .get("tls_crypt")
+            .and_then(Value::as_str)
+            .is_some_and(|value| !value.trim().is_empty())
+            && settings
+                .get("tls_crypt_key")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .is_none_or(str::is_empty)
+        {
+            // Path-only tls-crypt material cannot be embedded in client
+            // profiles, so a profile would omit tls-crypt while the server
+            // requires it. Skip instead of publishing a mismatched profile.
+            continue;
+        }
         let tls_crypt = match settings.get("tls_crypt_key") {
             Some(value) => {
                 let Some(text) = value.as_str().filter(|value| !value.trim().is_empty()) else {
@@ -146,6 +174,13 @@ pub(crate) fn openvpn_profile(
             }
             None => None,
         };
+        if let (Some(cert_pem), Some(ca_pem)) = (
+            settings.get("cert_pem").and_then(Value::as_str),
+            settings.get("ca_pem").and_then(Value::as_str),
+        ) && crate::panel::openvpn::certificate_matches_ca(cert_pem, ca_pem) == Some(false)
+        {
+            continue;
+        }
         let mode = crate::panel::openvpn::AuthMode::from_settings(settings);
         let (username, password, cert, key) = if mode == crate::panel::openvpn::AuthMode::None {
             (None, None, None, None)
@@ -217,11 +252,13 @@ pub(crate) fn openvpn_profile(
         };
         let outbound = render_outbound;
         let groups = catalog.groups_for_node(&node_id.to_string());
-        let port = groups
+        let matching = groups
             .iter()
-            .find(|group| group.inbound_id == inbound.id && group.outbound_id == outbound)
-            .map(|group| u64::from(group.port))
-            .unwrap_or(port);
+            .find(|group| group.inbound_id == inbound.id && group.outbound_id == outbound);
+        if catalog.has_listener_groups(&node_id.to_string(), &inbound.id) && matching.is_none() {
+            continue;
+        }
+        let port = matching.map(|group| u64::from(group.port)).unwrap_or(port);
         let proto = settings
             .get("proto")
             .and_then(Value::as_str)
@@ -332,11 +369,11 @@ pub(crate) fn subscription_links(
             if !access.assigned_to_node(node_id) {
                 continue;
             }
-            let Some(node) = catalog
-                .nodes
-                .iter()
-                .find(|node| !node.revoked && node.id.to_string() == *node_id)
-            else {
+            let Some(node) = catalog.nodes.iter().find(|node| {
+                !node.revoked
+                    && node.id.to_string() == *node_id
+                    && node.supports_protocol(&inbound.protocol)
+            }) else {
                 continue;
             };
             let Some(address) = node
@@ -366,6 +403,12 @@ pub(crate) fn subscription_links(
                     port: group.port,
                     address: (!group.address.trim().is_empty()).then_some(group.address.as_str()),
                 });
+            if crate::panel::links::grouped_listener_protocol(&inbound.protocol, &inbound.settings)
+                && catalog.has_listener_groups(&node.id.to_string(), &inbound.id)
+                && endpoint.is_none()
+            {
+                continue;
+            }
             if let Some(link) = crate::panel::links::wireguard_link_with_group(
                 inbound,
                 access.subscription_id,
@@ -453,4 +496,265 @@ pub(crate) fn subscription_links(
         .zip(names)
         .map(|((_, link), name)| crate::panel::links::add_remark(&link, &name))
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::{
+        EntitlementUser, InboundUserRecord, ListenerGroupRecord, NodeSummary, OutboundRecord,
+        SubscriptionEntitlement, SubscriptionRoute,
+    };
+    use serde_json::{Value, json};
+
+    fn node_id() -> Id {
+        Id::from_parts(1, 0)
+    }
+
+    fn capabilities(cores: &[(&str, bool)]) -> Value {
+        json!({
+            "protocol_version": 1,
+            "os": "linux",
+            "arch": "x86_64",
+            "kernel_release": "test",
+            "features": [],
+            "cores": cores
+                .iter()
+                .map(|(core, available)| json!({
+                    "core": core,
+                    "available": available,
+                    "version": null
+                }))
+                .collect::<Vec<_>>()
+        })
+    }
+
+    fn node(capabilities: Option<Value>) -> NodeSummary {
+        NodeSummary {
+            id: node_id(),
+            revoked: false,
+            created_at: 0,
+            last_seen_at: None,
+            cert_fingerprint: "00".repeat(32),
+            address: Some("vpn.example.test".into()),
+            display_name: None,
+            country: None,
+            country_name: None,
+            capabilities,
+        }
+    }
+
+    fn direct_outbound() -> OutboundRecord {
+        OutboundRecord {
+            id: "direct".into(),
+            name: "Direct".into(),
+            protocol: "direct".into(),
+            settings: json!({}),
+            enabled: true,
+            generation: 1,
+            nodes: vec![node_id().to_string()],
+            created_at: 0,
+            updated_at: 0,
+        }
+    }
+
+    fn wireguard_inbound() -> InboundRecord {
+        InboundRecord {
+            id: "wg".into(),
+            name: "WG".into(),
+            protocol: "wireguard".into(),
+            settings: json!({
+                "port": 51820,
+                "interface": {
+                    "private_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                    "address": "10.66.0.1/24",
+                    "listen_port": 51820
+                }
+            }),
+            enabled: true,
+            generation: 1,
+            nodes: vec![node_id().to_string()],
+            users: vec![InboundUserRecord {
+                subscription_id: 7,
+                credentials: json!({
+                    "private_key": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+                    "allowed_ips": "10.66.0.2/32"
+                }),
+                enabled: true,
+            }],
+            created_at: 0,
+            updated_at: 0,
+        }
+    }
+
+    fn access(inbound: &InboundRecord) -> SubscriptionEntitlement {
+        SubscriptionEntitlement {
+            subscription_id: 7,
+            fwmark: 1000,
+            access_group_id: Some("group".into()),
+            access_group_name: Some("Group".into()),
+            access_group_description: "test".into(),
+            access_enabled: true,
+            inbound_ids: vec![inbound.id.clone()],
+            outbound_ids: vec!["direct".into()],
+            routes: vec![SubscriptionRoute {
+                inbound_id: None,
+                outbound_id: "direct".into(),
+                fwmark: 1000,
+            }],
+            enabled_inbound_ids: vec![inbound.id.clone()],
+            users_by_inbound: BTreeMap::from([(
+                inbound.id.clone(),
+                vec![EntitlementUser {
+                    subscription_id: 7,
+                    enabled: true,
+                    inbound_enabled: true,
+                }],
+            )]),
+            open_routes: BTreeMap::from([(inbound.id.clone(), "direct".into())]),
+            assigned_node_ids: [node_id().to_string()].into_iter().collect(),
+        }
+    }
+
+    fn catalog(node: NodeSummary, groups: Vec<ListenerGroupRecord>) -> SubscriptionCatalog {
+        SubscriptionCatalog {
+            inbounds: vec![wireguard_inbound()],
+            nodes: vec![node],
+            outbounds: vec![direct_outbound()],
+            listener_groups: BTreeMap::from([(node_id().to_string(), groups)]),
+        }
+    }
+
+    #[test]
+    fn capability_report_filters_unsupported_nodes() {
+        let inbound = wireguard_inbound();
+        let access = access(&inbound);
+        let unsupported = catalog(
+            node(Some(capabilities(&[
+                ("wireguard", false),
+                ("openvpn", true),
+            ]))),
+            Vec::new(),
+        );
+        assert!(
+            subscription_links(&unsupported, &access, None, None)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(subscription_node(&unsupported.nodes, &inbound, &access, None).is_none());
+
+        let supported = catalog(node(Some(capabilities(&[("wireguard", true)]))), Vec::new());
+        assert!(
+            !subscription_links(&supported, &access, None, None)
+                .unwrap()
+                .is_empty()
+        );
+        // Nodes that have never reported capabilities keep legacy rendering.
+        let legacy = catalog(node(None), Vec::new());
+        assert!(
+            !subscription_links(&legacy, &access, None, None)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn missing_group_route_skips_instead_of_template_fallback() {
+        let inbound = wireguard_inbound();
+        let access = access(&inbound);
+        let matching = catalog(
+            node(None),
+            vec![ListenerGroupRecord {
+                node_id: node_id().to_string(),
+                inbound_id: "wg".into(),
+                outbound_id: "direct".into(),
+                port: 51999,
+                address: "10.66.5.1/24".into(),
+            }],
+        );
+        let links = subscription_links(&matching, &access, None, None).unwrap();
+        assert_eq!(links.len(), 1);
+        assert!(links[0].contains(":51999"), "{links:?}");
+        assert!(links[0].contains("10.66.5.2%2F32"), "{links:?}");
+
+        let wrong_outbound = catalog(
+            node(None),
+            vec![ListenerGroupRecord {
+                node_id: node_id().to_string(),
+                inbound_id: "wg".into(),
+                outbound_id: "other".into(),
+                port: 51998,
+                address: "10.66.5.1/24".into(),
+            }],
+        );
+        assert!(
+            subscription_links(&wrong_outbound, &access, None, None)
+                .unwrap()
+                .is_empty()
+        );
+        // No listener groups at all means legacy ungrouped rendering remains.
+        let ungrouped = catalog(node(None), Vec::new());
+        let links = subscription_links(&ungrouped, &access, None, None).unwrap();
+        assert_eq!(links.len(), 1);
+        assert!(links[0].contains(":51820"), "{links:?}");
+    }
+
+    #[test]
+    fn openvpn_profile_rejects_untrusted_certificate_and_path_only_tls_crypt() {
+        let dir = tempfile::tempdir().unwrap();
+        let ca = crate::panel::openvpn::OpenVpnCa::load_or_generate(dir.path()).unwrap();
+        let server = ca.issue_server("vpn.example.test").unwrap();
+        let other_dir = tempfile::tempdir().unwrap();
+        let other = crate::panel::openvpn::OpenVpnCa::load_or_generate(other_dir.path()).unwrap();
+        let other_server = other.issue_server("vpn.example.test").unwrap();
+
+        let inbound = InboundRecord {
+            id: "ovpn".into(),
+            name: "OVPN".into(),
+            protocol: "openvpn".into(),
+            settings: json!({
+                "port": 1194,
+                "proto": "udp",
+                "auth_mode": "none",
+                "ca_pem": ca.cert_pem(),
+                "cert_pem": server.cert_pem,
+                "key_pem": server.key_pem,
+                "tls_crypt_key": crate::panel::openvpn::generate_tls_crypt_key()
+            }),
+            enabled: true,
+            generation: 1,
+            nodes: vec![node_id().to_string()],
+            users: vec![],
+            created_at: 0,
+            updated_at: 0,
+        };
+        let mut catalog = SubscriptionCatalog {
+            inbounds: vec![inbound.clone()],
+            nodes: vec![node(None)],
+            outbounds: vec![direct_outbound()],
+            listener_groups: BTreeMap::new(),
+        };
+        let mut access = access(&inbound);
+        access.users_by_inbound = BTreeMap::new();
+        let profile = openvpn_profile(&catalog, &access, None, None).unwrap();
+        assert!(profile.contains("remote vpn.example.test 1194"));
+        assert!(profile.contains("<tls-crypt>"));
+        assert!(profile.contains("<ca>"));
+
+        let mut mismatched = inbound.clone();
+        mismatched.settings["cert_pem"] = json!(other_server.cert_pem);
+        mismatched.settings["key_pem"] = json!(other_server.key_pem);
+        catalog.inbounds = vec![mismatched];
+        assert!(openvpn_profile(&catalog, &access, None, None).is_err());
+
+        let mut path_only = inbound;
+        path_only
+            .settings
+            .as_object_mut()
+            .unwrap()
+            .remove("tls_crypt_key");
+        path_only.settings["tls_crypt"] = json!("/etc/openvpn/ta.key");
+        catalog.inbounds = vec![path_only];
+        assert!(openvpn_profile(&catalog, &access, None, None).is_err());
+    }
 }

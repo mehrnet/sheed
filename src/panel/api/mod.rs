@@ -80,6 +80,8 @@ pub struct ApiState {
     /// Bounds concurrent action execution so one client cannot exhaust the
     /// panel's database/CPU budget.
     pub action_slots: Arc<Semaphore>,
+    /// Per-process public subscription request limiter.
+    pub public_subscription_limiter: Arc<Mutex<LoginLimiter>>,
     /// Bounds concurrent public subscription renders.
     pub subscription_render_slots: Arc<Semaphore>,
     /// Wall-clock budget for one subscription render on the blocking pool.
@@ -125,6 +127,14 @@ impl ApiState {
                     .filter(|value| *value > 0)
                     .unwrap_or(64),
             )),
+            public_subscription_limiter: Arc::new(Mutex::new(LoginLimiter::from_env_named(
+                "SHEED_PUBLIC_SUBSCRIPTION_WINDOW_SECS",
+                "SHEED_PUBLIC_SUBSCRIPTION_MAX_ATTEMPTS",
+                "SHEED_PUBLIC_SUBSCRIPTION_BLOCK_SECS",
+                60,
+                600,
+                60,
+            ))),
             subscription_render_slots: Arc::new(Semaphore::new(
                 std::env::var("SHEED_SUBSCRIPTION_RENDER_CONCURRENCY")
                     .ok()
@@ -154,6 +164,11 @@ impl ApiState {
 
     pub fn with_voucher_limiter(mut self, limiter: LoginLimiter) -> Self {
         self.voucher_limiter = Arc::new(Mutex::new(limiter));
+        self
+    }
+
+    pub fn with_public_subscription_limiter(mut self, limiter: LoginLimiter) -> Self {
+        self.public_subscription_limiter = Arc::new(Mutex::new(limiter));
         self
     }
 
@@ -368,13 +383,27 @@ pub fn router(state: ApiState) -> Router {
         .with_state(state)
 }
 
+fn forwarded_https(headers: &HeaderMap, trusted: bool) -> bool {
+    trusted
+        && headers
+            .get("x-forwarded-proto")
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.eq_ignore_ascii_case("https"))
+}
+
 async fn security_headers(request: Request, next: Next) -> Response {
-    let https = request
-        .headers()
-        .get("x-forwarded-proto")
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.eq_ignore_ascii_case("https"));
+    let path = request.uri().path().to_owned();
+    let https = forwarded_https(request.headers(), trust_proxy_headers());
     let mut response = next.run(request).await;
+    let sensitive_api = path.starts_with("/api/v1/auth/")
+        || path.starts_with("/api/v1/vouchers/")
+        || path == "/api/v1/events/ticket"
+        || path.starts_with("/api/v1/actions/");
+    if sensitive_api || response.status().is_client_error() || response.status().is_server_error() {
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
     let headers = response.headers_mut();
     headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
@@ -689,8 +718,8 @@ async fn begin_idempotent_action(
             ))
         }
         Err(error) => {
-            tracing::warn!(%error, "idempotency lookup failed; proceeding");
-            Ok(None)
+            tracing::error!(%error, "idempotency lookup failed");
+            Err(ApiFailure::internal("idempotency service unavailable"))
         }
     }
 }
@@ -707,7 +736,7 @@ struct ActionRun<'a> {
 }
 
 impl ActionRun<'_> {
-    async fn complete_success(&self, value: &Value) {
+    async fn complete_success(&self, value: &Value) -> Result<(), ApiFailure> {
         if self.action_id == "vouchers.redeem" {
             record_voucher_success(self.state, self.principal, self.meta).await;
         }
@@ -771,13 +800,24 @@ impl ActionRun<'_> {
             .await;
             self.state.events.publish("action", Some(self.action_id));
         }
-        if let Some(key) = self.idempotency_key {
-            let _ = self
-                .state
-                .store
-                .complete_idempotent(key, "completed", 200, Some(value), None, None, now_secs())
-                .await;
+        if let Some(key) = self.idempotency_key
+            && let Err(error) = complete_action_idempotency(
+                &self.state.store,
+                key,
+                "completed",
+                200,
+                Some(value),
+                None,
+                None,
+            )
+            .await
+        {
+            tracing::error!(%error, "action idempotency completion failed");
+            return Err(ApiFailure::internal(
+                "idempotency record could not be completed",
+            ));
         }
+        Ok(())
     }
 
     async fn complete_failure(&self, error: ActionError) -> ApiFailure {
@@ -844,19 +884,20 @@ impl ActionRun<'_> {
         if let Some(key) = self.idempotency_key {
             let code = error.code.to_owned();
             let message = error.message.clone();
-            let _ = self
-                .state
-                .store
-                .complete_idempotent(
-                    key,
-                    "failed",
-                    i32::from(error.status),
-                    None,
-                    Some(&code),
-                    Some(&message),
-                    now_secs(),
-                )
-                .await;
+            if let Err(store_error) = complete_action_idempotency(
+                &self.state.store,
+                key,
+                "failed",
+                i32::from(error.status),
+                None,
+                Some(&code),
+                Some(&message),
+            )
+            .await
+            {
+                tracing::error!(%store_error, "action idempotency failure record could not be saved");
+                return ApiFailure::internal("idempotency record could not be completed");
+            }
         }
         ApiFailure::from(error)
     }
@@ -965,13 +1006,14 @@ async fn run_action(
             &spec,
             &normalized,
             meta.request_id(),
+            idempotency_key.as_deref(),
             now,
         ),
     )
     .await
     {
         Ok(value) => {
-            run.complete_success(&value).await;
+            run.complete_success(&value).await?;
             Ok(Json(value))
         }
         Err(error) => Err(run.complete_failure(error).await),
@@ -1260,21 +1302,6 @@ async fn authenticate(
     }
 }
 
-fn validate_credentials(credentials: &Credentials) -> Result<(), ApiFailure> {
-    let username = credentials.username.trim();
-    if username.len() < 3 || username.len() > 64 {
-        return Err(ApiFailure::bad_request(
-            "username must be between 3 and 64 characters",
-        ));
-    }
-    if credentials.password.len() < 8 || credentials.password.len() > 256 {
-        return Err(ApiFailure::bad_request(
-            "password must be between 8 and 256 characters",
-        ));
-    }
-    Ok(())
-}
-
 fn to_principal(principal: PanelPrincipal) -> Principal {
     Principal {
         user_id: principal.user_id,
@@ -1420,3 +1447,34 @@ fn now_secs() -> u64 {
 
 #[cfg(test)]
 mod tests;
+
+#[allow(clippy::too_many_arguments)]
+async fn complete_action_idempotency(
+    store: &PgStore,
+    key: &str,
+    status: &str,
+    response_status: i32,
+    response_body: Option<&Value>,
+    error_code: Option<&str>,
+    error_message: Option<&str>,
+) -> Result<(), StoreError> {
+    let mut last_error = None;
+    for _ in 0..3 {
+        match store
+            .complete_idempotent(
+                key,
+                status,
+                response_status,
+                response_body,
+                error_code,
+                error_message,
+                now_secs(),
+            )
+            .await
+        {
+            Ok(()) => return Ok(()),
+            Err(error) => last_error = Some(error),
+        }
+    }
+    Err(last_error.unwrap_or(StoreError::Conflict("idempotency completion failed")))
+}

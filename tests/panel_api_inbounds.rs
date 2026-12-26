@@ -25,7 +25,7 @@ async fn inbounds_are_imported_assigned_and_deleted(pool: sqlx::PgPool) {
             "protocol": "wireguard",
             "settings": {
                 "interface": {
-                    "private_key": "private-key",
+                    "private_key": "uuKBsUS35DUq8UjvUr3wfI95WuMUOiOw1JojLMG94+I=",
                     "address": "10.66.0.1/24",
                     "listen_port": 51820
                 }
@@ -34,7 +34,7 @@ async fn inbounds_are_imported_assigned_and_deleted(pool: sqlx::PgPool) {
             "users": [{
                 "subscription_id": 1,
                 "credentials": {
-                    "public_key": "peer-one",
+                    "public_key": "jyQ/ZmS3QfKwCNHdEa6HZzzqZmtX0Io52qkfsGF7fEU=",
                     "allowed_ips": "10.66.0.2/32"
                 },
                 "enabled": true
@@ -64,7 +64,10 @@ async fn inbounds_are_imported_assigned_and_deleted(pool: sqlx::PgPool) {
     assert_eq!(value["settings"]["interface"]["address"], "10.66.0.1/24");
     assert_eq!(value["nodes"], json!([NODE_ID]));
     assert_eq!(value["users"][0]["subscription_id"], 1);
-    assert_eq!(value["users"][0]["credentials"]["public_key"], "peer-one");
+    assert_eq!(
+        value["users"][0]["credentials"]["public_key"],
+        "jyQ/ZmS3QfKwCNHdEa6HZzzqZmtX0Io52qkfsGF7fEU="
+    );
 
     let (status, value) = action(
         &app,
@@ -114,11 +117,11 @@ async fn outbounds_packages_and_routes_are_validated(pool: sqlx::PgPool) {
         json!({
             "name": "wg-main",
             "protocol": "wireguard",
-            "settings": {"interface": {"private_key": "key", "address": "10.66.0.1/24"}},
+            "settings": {"interface": {"private_key": "LHDhK3oGRvkiefQnx7OOczTY5Tic/xZ6HcMOc/gmtoM=", "address": "10.66.0.1/24"}},
             "node_ids": [NODE_ID],
             "users": [{
                 "subscription_id": 1,
-                "credentials": {"public_key": "peer", "allowed_ips": "10.66.0.2/32"}
+                "credentials": {"public_key": "L/wdBjh++Lt6NDErbGw/aRVQaEUIw85+44iTdaGNb6A=", "allowed_ips": "10.66.0.2/32"}
             }]
         }),
     )
@@ -141,7 +144,7 @@ async fn outbounds_packages_and_routes_are_validated(pool: sqlx::PgPool) {
     let value = import_outbound(&app, &token, json!({
             "name": "wg-eu",
             "protocol": "wireguard",
-            "settings": {"device": "wg0", "gateway": "10.0.0.1", "interface": {"private_key": "egress"}},
+            "settings": {"device": "wg0", "gateway": "10.0.0.1", "interface": {"private_key": "owg2h+4RGRL32vLQv7NkfHpOyQoFmEy966xCAwNqlzU="}},
             "node_ids": [NODE_ID]
         })).await;
     let tunnel_id = value["outbound_id"].as_str().unwrap().to_owned();
@@ -169,7 +172,10 @@ async fn outbounds_packages_and_routes_are_validated(pool: sqlx::PgPool) {
     .await;
     assert_eq!(status, StatusCode::OK, "{value}");
     assert_eq!(value["protocol"], "wireguard");
-    assert_eq!(value["settings"]["interface"]["private_key"], "egress");
+    assert_eq!(
+        value["settings"]["interface"]["private_key"],
+        "owg2h+4RGRL32vLQv7NkfHpOyQoFmEy966xCAwNqlzU="
+    );
 
     let value = import_template_ok(
         &app,
@@ -515,7 +521,7 @@ async fn inbound_and_outbound_imports_validate_nodes_and_users(pool: sqlx::PgPoo
 
     let settings = json!({
         "interface": {
-            "private_key": "key",
+            "private_key": "LHDhK3oGRvkiefQnx7OOczTY5Tic/xZ6HcMOc/gmtoM=",
             "address": "10.66.0.1/24"
         }
     });
@@ -537,7 +543,7 @@ async fn inbound_and_outbound_imports_validate_nodes_and_users(pool: sqlx::PgPoo
     let user = json!({
         "subscription_id": 1,
         "credentials": {
-            "public_key": "peer-one",
+            "public_key": "jyQ/ZmS3QfKwCNHdEa6HZzzqZmtX0Io52qkfsGF7fEU=",
             "allowed_ips": "10.66.0.2/32"
         },
         "enabled": true
@@ -569,7 +575,7 @@ async fn inbound_and_outbound_imports_validate_nodes_and_users(pool: sqlx::PgPoo
             "users": [{
                 "subscription_id": 999,
                 "credentials": {
-                    "public_key": "peer-unknown",
+                    "public_key": "8igCEWThU0iZN8FZjIuBQ/K6sXSWAAnChEz1DBcDtJM=",
                     "allowed_ips": "10.66.0.3/32"
                 }
             }]

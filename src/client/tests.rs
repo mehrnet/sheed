@@ -104,3 +104,29 @@ fn json_body_and_field_override() {
     assert_eq!(body["count"], 2);
     assert_eq!(body["text"], "field");
 }
+
+#[test]
+fn api_paths_stay_within_the_configured_origin() {
+    for valid in ["/api/v1/manifest", "/api/v1/actions/test.echo"] {
+        assert!(validate_local_api_path(valid).is_ok(), "{valid}");
+    }
+    for invalid in [
+        "api/v1/manifest",
+        "//evil.example/manifest",
+        "https://evil.example/manifest",
+        "/api/../manifest",
+        "/api/./manifest",
+        "/api/manifest?x=1",
+        "/api/manifest#fragment",
+        "/api\\evil",
+        "/api/evil path",
+    ] {
+        assert!(validate_local_api_path(invalid).is_err(), "{invalid}");
+    }
+    let client = ApiClient::new("https://panel.example/base".into(), None).unwrap();
+    assert_eq!(
+        client.url("/api/v1/manifest").unwrap(),
+        "https://panel.example/base/api/v1/manifest"
+    );
+    assert!(client.url("//evil.example/api").is_err());
+}

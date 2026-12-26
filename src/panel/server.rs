@@ -43,6 +43,8 @@ const MAX_PENDING_HANDSHAKES: usize = 64;
 const MAX_ACTIVE_CONTROL_CONNECTIONS: usize = 256;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const CONTROL_IDLE_TIMEOUT: Duration = Duration::from_secs(600);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+const ROUTE_TIMEOUT: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LifecycleState {
@@ -305,8 +307,10 @@ async fn run_actor(
                                 reason,
                             });
                             if let Some(sender) = outbound.get(&connection_id)
-                                && sender.send(message).await.is_err()
+                                && sender.try_send(message).is_err()
                             {
+                                // Never block the actor on a slow connection
+                                // during drain; dropping the sender closes it.
                                 outbound.remove(&connection_id);
                             }
                         }
@@ -394,15 +398,28 @@ async fn route(
     outbound: &mut BTreeMap<ConnectionId, mpsc::Sender<Message>>,
     messages: Vec<(ConnectionId, Message)>,
 ) {
+    let deadline = tokio::time::Instant::now() + ROUTE_TIMEOUT;
     for (connection_id, message) in messages {
         let Some(sender) = outbound.get(&connection_id) else {
             continue;
         };
-        // A full assignment replay can be thousands of messages. The
-        // per-connection writer task drains this bounded queue, so waiting for
-        // capacity does not deadlock the actor.
-        if sender.send(message).await.is_err() {
-            outbound.remove(&connection_id);
+        // A full assignment replay can be thousands of messages. Try first so
+        // healthy connections never delay the actor, and wait only for a
+        // bounded budget shared by the whole batch before dropping a slow
+        // connection.
+        match sender.try_send(message) {
+            Ok(()) => {}
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                outbound.remove(&connection_id);
+            }
+            Err(mpsc::error::TrySendError::Full(message)) => {
+                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                if remaining.is_zero()
+                    || !matches!(timeout(remaining, sender.send(message)).await, Ok(Ok(())))
+                {
+                    outbound.remove(&connection_id);
+                }
+            }
         }
     }
 }
@@ -461,10 +478,14 @@ where
     let (writer_done_tx, mut writer_done_rx) = mpsc::channel(1);
     let writer_task = tokio::spawn(async move {
         while let Some(message) = outbound.recv().await {
-            if write_message(&mut writer, &message, MAX_FRAME_BYTES)
-                .await
-                .is_err()
-            {
+            if !matches!(
+                timeout(
+                    WRITE_TIMEOUT,
+                    write_message(&mut writer, &message, MAX_FRAME_BYTES)
+                )
+                .await,
+                Ok(Ok(()))
+            ) {
                 break;
             }
         }
@@ -554,14 +575,16 @@ where
                 let acceptor = acceptor.clone();
                 let handle = handle.clone();
                 tokio::spawn(async move {
-                    let _permit = permit;
-                    let _connection_permit = connection_permit;
-                    if let Ok(Ok((stream, fingerprint))) = timeout(
+                    let handshake = timeout(
                         HANDSHAKE_TIMEOUT,
                         crate::transport::accept_tls(&acceptor, stream),
                     )
-                    .await
-                    {
+                    .await;
+                    // The handshake semaphore only bounds handshakes; release
+                    // it before serving the long-lived connection.
+                    drop(permit);
+                    if let Ok(Ok((stream, fingerprint))) = handshake {
+                        let _connection_permit = connection_permit;
                         let _ = serve_connection_with_peer(
                             stream,
                             handle,
@@ -745,6 +768,25 @@ fn unix_time_secs() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn route_drops_a_slow_connection_and_keeps_delivering_to_others() {
+        let (slow_tx, _slow_rx) = mpsc::channel(1);
+        slow_tx.try_send(Message::AssignmentsComplete).unwrap();
+        let (fast_tx, mut fast_rx) = mpsc::channel(4);
+        let mut outbound = BTreeMap::from([(1, slow_tx), (2, fast_tx)]);
+        route(
+            &mut outbound,
+            vec![
+                (1, Message::AssignmentsComplete),
+                (2, Message::AssignmentsComplete),
+            ],
+        )
+        .await;
+        assert!(!outbound.contains_key(&1));
+        assert!(outbound.contains_key(&2));
+        assert!(fast_rx.recv().await.is_some());
+    }
 
     #[tokio::test]
     async fn route_delivers_every_message_without_dropping_the_connection() {

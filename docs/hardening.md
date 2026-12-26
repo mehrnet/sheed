@@ -87,14 +87,16 @@ rollback copy. The node binary name remains `sheed-node`.
 
 ### Upgrade compatibility notes
 
-- Migrations `0048`–`0055` are applied by `sheed-panel` startup. They add Access
+- Migrations `0048`–`0056` are applied by `sheed-panel` startup. They add Access
   Groups/Provisioning Templates, move subscriptions to one Access Group and
   one public token, preserve old `/sub/{package_id}/{token}` paths as
   data-only aliases in `subscriptions.subscription_token`, drop package tables,
   add `voucher_products`, add a stable `redemptions.id` history cursor,
   enforce unique non-empty listener subnets per node, add the shared
-  `voucher_rate_limits` table, and move `redemptions` to a SHA-256 `token_hash`
-  with legacy raw-token compatibility.
+  `voucher_rate_limits` table, move `redemptions` to a SHA-256 `token_hash`
+  with legacy raw-token compatibility, persist node capability reports, record
+  assignment provenance, add a durable webhook `notification_outbox`, and
+  enforce assignment/notification/redemption ownership with foreign keys.
 - Because `0050_remove_packages.sql` is destructive, rolling back to a pre-`v0.1.0`
   binary after migration requires restoring the pre-upgrade backup.
 - Voucher redemption requires `(provider_id, product_id)` mappings to Access
@@ -180,11 +182,12 @@ rollback copy. The node binary name remains `sheed-node`.
 
 - Both `systemctl is-active sheed-panel sheed-node` report `active`.
 - `GET /readyz` returns `ready`.
-- `_sqlx_migrations` has successful rows through `0055`; `packages` and
+- `_sqlx_migrations` has successful rows through `0056`; `packages` and
   `subscription_inbounds` are gone; `access_groups`, `provisioning_templates`,
   `voucher_products`, `redemptions.id`, `redemptions.token_hash`,
   `voucher_rate_limits`, `inbound_listener_groups_address`,
-  `node_policy_versions`, and `replica_revision_state` exist, and legacy
+  `node_policy_versions`, `replica_revision_state`, `nodes.capabilities`,
+  `assignments.provisioned_by`, and `notification_outbox` exist, and legacy
   `redemptions.token` rows are `NULL`.
 - `scripts/check-db-invariants.sh` passes against the upgraded database.
 - The panel manifest contains `access_groups.*`, `provisioning_templates.*`,
@@ -349,7 +352,9 @@ leaves the panel unready, and the deploy script restores the previous binary.
   `SHEED_LOGIN_MAX_ATTEMPTS` (10), `SHEED_LOGIN_WINDOW_SECS` (300),
   `SHEED_LOGIN_BLOCK_SECS` (900).
 - The panel sends `X-Content-Type-Options`, `X-Frame-Options`, Referrer-Policy,
-  CSP, Permissions-Policy, and HSTS when the edge reports HTTPS.
+  CSP, Permissions-Policy, and HSTS only when the trusted-proxy flag is enabled
+  and the edge reports `X-Forwarded-Proto: https`. Public subscription requests
+  are rate-limited in-process and acquire a bounded render slot before DB reads.
 - The panel API refuses a non-loopback listener unless
   `SHEED_ALLOW_PUBLIC_API=1` is set deliberately. Keep the API on loopback and
   terminate TLS at the edge.

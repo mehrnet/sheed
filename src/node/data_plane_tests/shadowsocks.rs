@@ -416,3 +416,158 @@ fn policy_shadowsocks_without_groups_does_not_start_a_legacy_server() {
     assert!(!dir.path().join("state/shadowsocks.json").exists());
     assert!(projection.shadowsocks_process.is_none());
 }
+
+#[test]
+fn shadowsocks_aux_ports_skip_public_and_reserved_ports() {
+    let dir = tempdir().unwrap();
+    let mut projection = shadowsocks_projection(dir.path(), crate::id::Id::from(7u128));
+    projection.shadowsocks_api = "127.0.0.1:6100".into();
+    projection.hysteria2_stats = "127.0.0.1:6100".into();
+    let policy = NodePolicy {
+        node_id: crate::id::Id::from(7u128),
+        epoch: 1,
+        generation: 1,
+        inbounds: vec![InboundSpec {
+            id: "01SSWS00000000000000000000".into(),
+            name: "ss-ws".into(),
+            protocol: "shadowsocks".into(),
+            enabled: true,
+            settings: json!({
+                "method": "2022-blake3-aes-128-gcm",
+                "port": 8388,
+                "server_psk": "qQln3GlVCZi5iJUObJVNCw==",
+                "transport": "websocket",
+                "ws": {
+                    "host": "test.m2x.ir",
+                    "path": "/api/v1/stream",
+                    "client_port": 443,
+                    "tls": true
+                }
+            })
+            .to_string(),
+            users: vec![crate::control::InboundUser {
+                subscription_id: 1,
+                enabled: true,
+                credentials: json!({
+                    "username": "alice",
+                    "u_psk": "oE/s2z9Q8EWORAB8B3UCxw=="
+                })
+                .to_string(),
+            }],
+        }],
+        outbounds: vec![crate::control::OutboundSpec {
+            id: "direct".into(),
+            name: "Direct".into(),
+            protocol: "direct".into(),
+            enabled: true,
+            settings: "{}".into(),
+        }],
+        routes: vec![PolicyRoute {
+            subscription_id: 1,
+            fwmark: 1_000,
+            inbound_id: None,
+            outbound_id: "direct".into(),
+            blackhole: false,
+        }],
+        groups: vec![crate::control::ListenerGroup {
+            inbound_id: "01SSWS00000000000000000000".into(),
+            outbound_id: "direct".into(),
+            port: 6100,
+            address: String::new(),
+            fwmark: 10_000_000 + 6100,
+        }],
+    };
+    projection.apply_policy(&policy).unwrap();
+    let config: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(dir.path().join("state/shadowsocks-ws-6100.json")).unwrap(),
+    )
+    .unwrap();
+    // Port 6100 is both a public listener and inside the reserved
+    // Hysteria 2 stats range (6100..=6355), so the allocator moves past it.
+    assert_eq!(config["api"]["listeners"][0]["address"], "127.0.0.1:6356");
+    assert_eq!(
+        config["servers"][0]["tcpListeners"][0]["address"],
+        "127.0.0.1:16100"
+    );
+}
+
+#[test]
+fn shadowsocks_ws_explicit_upstream_collision_is_rejected() {
+    let dir = tempdir().unwrap();
+    let mut projection = shadowsocks_projection(dir.path(), crate::id::Id::from(7u128));
+    let ws_inbound = |id: &str, upstream: Option<u16>| {
+        let mut ws = json!({
+            "host": "test.m2x.ir",
+            "path": "/api/v1/stream",
+            "client_port": 443,
+            "tls": true
+        });
+        if let Some(port) = upstream {
+            ws["upstream_port"] = json!(port);
+        }
+        InboundSpec {
+            id: id.into(),
+            name: id.into(),
+            protocol: "shadowsocks".into(),
+            enabled: true,
+            settings: json!({
+                "method": "2022-blake3-aes-128-gcm",
+                "port": 8088,
+                "server_psk": "qQln3GlVCZi5iJUObJVNCw==",
+                "transport": "websocket",
+                "ws": ws
+            })
+            .to_string(),
+            users: vec![crate::control::InboundUser {
+                subscription_id: 1,
+                enabled: true,
+                credentials: json!({
+                    "username": "alice",
+                    "u_psk": "oE/s2z9Q8EWORAB8B3UCxw=="
+                })
+                .to_string(),
+            }],
+        }
+    };
+    let policy = NodePolicy {
+        node_id: crate::id::Id::from(7u128),
+        epoch: 1,
+        generation: 1,
+        inbounds: vec![
+            ws_inbound("01SSWS00000000000000000001", Some(8090)),
+            ws_inbound("01SSWS00000000000000000002", None),
+        ],
+        outbounds: vec![crate::control::OutboundSpec {
+            id: "direct".into(),
+            name: "Direct".into(),
+            protocol: "direct".into(),
+            enabled: true,
+            settings: "{}".into(),
+        }],
+        routes: vec![PolicyRoute {
+            subscription_id: 1,
+            fwmark: 1_000,
+            inbound_id: None,
+            outbound_id: "direct".into(),
+            blackhole: false,
+        }],
+        groups: vec![
+            crate::control::ListenerGroup {
+                inbound_id: "01SSWS00000000000000000001".into(),
+                outbound_id: "direct".into(),
+                port: 8088,
+                address: String::new(),
+                fwmark: 10_000_000 + 8088,
+            },
+            crate::control::ListenerGroup {
+                inbound_id: "01SSWS00000000000000000002".into(),
+                outbound_id: "direct".into(),
+                port: 8090,
+                address: String::new(),
+                fwmark: 10_000_000 + 8090,
+            },
+        ],
+    };
+    let error = projection.apply_policy(&policy).unwrap_err();
+    assert!(format!("{error:#}").contains("collides"), "{error:#}");
+}

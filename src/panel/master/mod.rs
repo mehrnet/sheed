@@ -140,6 +140,7 @@ pub struct MasterService {
     replica_snapshot_tx: tokio::sync::mpsc::Sender<ReplicaSnapshotJob>,
     replica_snapshot_rx: tokio::sync::mpsc::Receiver<ReplicaSnapshotJob>,
     replica_snapshot_limit: Arc<tokio::sync::Semaphore>,
+    replica_tasks: BTreeMap<u64, tokio::task::AbortHandle>,
     next_replica_snapshot_job: u64,
     live: LiveMetrics,
     next_connection_id: ConnectionId,
@@ -176,6 +177,7 @@ impl MasterService {
             replica_snapshot_tx,
             replica_snapshot_rx,
             replica_snapshot_limit: Arc::new(tokio::sync::Semaphore::new(2)),
+            replica_tasks: BTreeMap::new(),
             next_replica_snapshot_job: 1,
             live: LiveMetrics::new(),
             next_connection_id: 1,
@@ -217,6 +219,14 @@ impl MasterService {
         let Some(session) = self.sessions.remove(&connection_id) else {
             return;
         };
+        if let Some(job) = session.replica_job
+            && let Some(task) = self.replica_tasks.remove(&job)
+        {
+            task.abort();
+        }
+        self.node_metrics.remove(&session.node_id);
+        self.node_state.remove(&session.node_id);
+        self.live.clear_node(session.node_id);
         self.acks
             .retain(|(connection, _), _| *connection != connection_id);
         if self.node_connections.get(&session.node_id) == Some(&connection_id) {
@@ -289,15 +299,11 @@ impl MasterService {
             Message::ReplicaHello(hello) => {
                 self.on_replica_hello(connection_id, hello, now).await?
             }
-            Message::ReplicaAck(ack) => self.on_replica_ack(connection_id, ack, now)?,
+            Message::ReplicaAck(ack) => self.on_replica_ack(connection_id, ack, now).await?,
             Message::NodeMetrics(metrics) => {
-                self.on_node_metrics(connection_id, *metrics, now)?;
-                Vec::new()
+                self.on_node_metrics(connection_id, *metrics, now).await?
             }
-            Message::NodeState(state) => {
-                self.on_node_state(connection_id, *state, now);
-                Vec::new()
-            }
+            Message::NodeState(state) => self.on_node_state(connection_id, *state, now).await?,
             Message::MetricsBatch(batch) => {
                 self.on_metrics_batch(connection_id, *batch, now).await?
             }
@@ -364,6 +370,7 @@ impl MasterService {
             }
         }
         out.extend(self.reconcile_sessions(now).await);
+        crate::panel::notifications::spawn_pending(self.store.clone(), now);
         let changed = self.store.tick_due(now, TICK_BATCH).await?;
         if !changed.is_empty() {
             for item in &changed {

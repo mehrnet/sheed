@@ -31,6 +31,15 @@ impl PgStore {
         device: SubscriptionDeviceInput,
         now: u64,
     ) -> Result<(), StoreError> {
+        let mut tx = self.pool.begin().await?;
+        let exists: Option<i64> =
+            sqlx::query_scalar("SELECT id FROM subscriptions WHERE id = $1 FOR UPDATE")
+                .bind(id_i64(subscription_id)?)
+                .fetch_optional(&mut *tx)
+                .await?;
+        if exists.is_none() {
+            return Err(StoreError::UnknownSubscription(subscription_id));
+        }
         sqlx::query(
             "INSERT INTO subscription_devices
                  (subscription_id, hwid, device_os, ver_os, device_model, user_agent,
@@ -41,7 +50,7 @@ impl PgStore {
                  ver_os = COALESCE(NULLIF(EXCLUDED.ver_os, ''), subscription_devices.ver_os),
                  device_model = COALESCE(NULLIF(EXCLUDED.device_model, ''), subscription_devices.device_model),
                  user_agent = COALESCE(NULLIF(EXCLUDED.user_agent, ''), subscription_devices.user_agent),
-                 last_seen_at = EXCLUDED.last_seen_at",
+                 last_seen_at = GREATEST(subscription_devices.last_seen_at, EXCLUDED.last_seen_at)",
         )
         .bind(id_i64(subscription_id)?)
         .bind(device.hwid)
@@ -50,8 +59,9 @@ impl PgStore {
         .bind(device.device_model)
         .bind(device.user_agent)
         .bind(id_i64(now)?)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(())
     }
 

@@ -60,12 +60,12 @@ async fn hello_and_node_sync_send_node_policy(pool: sqlx::PgPool) {
                 id: None,
                 name: "wg-main".into(),
                 protocol: "wireguard".into(),
-                settings: serde_json::json!({"interface": {"private_key": "key"}}),
+                settings: serde_json::json!({"interface": {"private_key": "LHDhK3oGRvkiefQnx7OOczTY5Tic/xZ6HcMOc/gmtoM="}}),
                 enabled: true,
                 nodes: vec![node_a().to_string()],
                 users: vec![InboundUserInput {
                     subscription_id: SUB,
-                    credentials: serde_json::json!({"public_key": "peer"}),
+                    credentials: serde_json::json!({"public_key": "L/wdBjh++Lt6NDErbGw/aRVQaEUIw85+44iTdaGNb6A="}),
                     enabled: true,
                 }],
             },
@@ -193,15 +193,15 @@ async fn node_policy_filters_inbound_users_outside_access_group(pool: sqlx::PgPo
         .unwrap();
 
     let mut inbound_ids = Vec::new();
-    for name in ["allowed", "blocked"] {
+    for (index, name) in ["allowed", "blocked"].into_iter().enumerate() {
         let inbound = service
             .store()
             .upsert_inbound(
                 InboundInput {
                     id: None,
                     name: name.into(),
-                    protocol: "wireguard".into(),
-                    settings: serde_json::json!({"interface": {"private_key": "key"}}),
+                    protocol: if index == 0 { "wireguard" } else { "amneziawg" }.into(),
+                    settings: serde_json::json!({"interface": {"private_key": "LHDhK3oGRvkiefQnx7OOczTY5Tic/xZ6HcMOc/gmtoM="}}),
                     enabled: true,
                     nodes: vec![node_a().to_string()],
                     users: vec![InboundUserInput {
@@ -486,6 +486,11 @@ async fn node_metrics_are_retained_in_memory(pool: sqlx::PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn node_state_is_retained_and_matches_the_sent_policy(pool: sqlx::PgPool) {
     let mut service = make_service(pool.clone(), key());
+    service
+        .store()
+        .upsert_node(node_a(), "token", [5u8; 32], T0)
+        .await
+        .unwrap();
     let conn = service.connect();
     let out = service
         .handle(conn, hello(node_a(), EPOCH_A), T0)
@@ -529,6 +534,20 @@ async fn node_state_is_retained_and_matches_the_sent_policy(pool: sqlx::PgPool) 
     let live = service.live_metrics().node(node_a()).expect("live node");
     assert_eq!(live.policy_matches, Some(true));
     assert_eq!(live.expected_policy_generation, Some(policy.generation));
+    let stored = service
+        .store()
+        .list_nodes()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|node| node.id == node_a())
+        .expect("node row");
+    let capabilities = stored
+        .capabilities
+        .as_ref()
+        .expect("capabilities persisted");
+    assert_eq!(capabilities["features"][0], "nftables");
+    assert!(!stored.supports_protocol("wireguard"));
 }
 
 #[sqlx::test(migrations = "./migrations")]

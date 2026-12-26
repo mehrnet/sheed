@@ -102,10 +102,10 @@ fn tunnel_outbound(id: &str, protocol: &str, device: &str) -> OutboundSpec {
         enabled: true,
         settings: json!({
             "device": device,
-            "private_key": "private",
+            "private_key": "cV3ISTw2V5pbEWmVEA9jXjVy/fhwPnCO8aCNlDs2d04=",
             "address": "10.0.0.2/32",
             "peers": [{
-                "public_key": "server",
+                "public_key": "s+rNM0M7MbUlI1EDLJs+ei56p3ONXezfDdbGJoCFPAY=",
                 "endpoint": "198.51.100.1:51820",
                 "allowed_ips": "0.0.0.0/0"
             }]
@@ -137,7 +137,11 @@ fn tunnel_outbound_plan_sorts_keys_and_renders_configs() {
         vec!["a-awg", "z-wg"]
     );
     assert_eq!(plan["z-wg"].path, dir.join("wg0.conf"));
-    assert!(plan["z-wg"].config.contains("PrivateKey = private"));
+    assert!(
+        plan["z-wg"]
+            .config
+            .contains("PrivateKey = cV3ISTw2V5pbEWmVEA9jXjVy/fhwPnCO8aCNlDs2d04=")
+    );
     assert!(
         plan["z-wg"]
             .config

@@ -122,3 +122,61 @@ fn corrupt_segments_are_skipped_on_load() {
     assert!(restarted.next_ingest_batch(8).is_none());
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn legacy_peek_does_not_ack_until_the_frame_is_written() {
+    let (mut spool, root) = temp_spool();
+    spool.record(entry("one"));
+    spool.record(entry("two"));
+    let (peeked, through) = spool.peek_legacy_batch(2);
+    assert_eq!(peeked.len(), 2);
+    assert_eq!(through, Some(2));
+    let (again, through) = spool.peek_legacy_batch(2);
+    assert_eq!(again.len(), 2);
+    assert_eq!(through, Some(2));
+    spool.ack_legacy_batch(1);
+    let (remaining, through) = spool.peek_legacy_batch(8);
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].message, "two");
+    assert_eq!(through, Some(2));
+    spool.ack_legacy_batch(2);
+    assert!(spool.peek_legacy_batch(8).0.is_empty());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn unacked_records_merge_hot_and_segment_sequences_in_order() {
+    use crate::control::LogSink;
+    let (mut spool, root) = temp_spool();
+    spool.record(entry("segment-one"));
+    {
+        let mut inner = spool.inner.lock().unwrap();
+        inner.rotate_active();
+        inner.next_seq = 2;
+        inner.hot.push_back(StoredRecord {
+            seq: 2,
+            level: "info".into(),
+            message: "overflowed-two".into(),
+            context: None,
+        });
+        inner.next_seq = 3;
+    }
+    spool.record(entry("segment-three"));
+    let (first, _) = spool.peek_legacy_batch(2);
+    assert_eq!(
+        first
+            .iter()
+            .map(|item| item.message.as_str())
+            .collect::<Vec<_>>(),
+        vec!["segment-one", "overflowed-two"]
+    );
+    spool.ack_legacy_batch(2);
+    let (rest, _) = spool.peek_legacy_batch(8);
+    assert_eq!(
+        rest.iter()
+            .map(|item| item.message.as_str())
+            .collect::<Vec<_>>(),
+        vec!["segment-three"]
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}

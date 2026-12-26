@@ -144,12 +144,21 @@ impl LogSink for LogSpool {
         let last = records.last().map(|record| record.seq);
         let entries = records.into_iter().map(StoredRecord::entry).collect();
         if let Some(last) = last {
-            inner.acked_seq = inner.acked_seq.max(last);
-            inner.hot.clear();
-            inner.reclaim();
-            inner.persist_meta();
+            inner.ack_legacy_through(last);
         }
         entries
+    }
+
+    fn peek_legacy_batch(&mut self, max_entries: usize) -> (Vec<NodeLogEntry>, Option<u64>) {
+        let mut inner = lock_or_recover(&self.inner);
+        let records = inner.unacked_records(max_entries.max(1));
+        let last = records.last().map(|record| record.seq);
+        (records.into_iter().map(StoredRecord::entry).collect(), last)
+    }
+
+    fn ack_legacy_batch(&mut self, through_seq: u64) {
+        let mut inner = lock_or_recover(&self.inner);
+        inner.ack_legacy_through(through_seq);
     }
 
     fn begin_session(&mut self) {
@@ -352,8 +361,24 @@ impl SpoolInner {
         self.persist_meta();
     }
 
+    fn ack_legacy_through(&mut self, through_seq: u64) {
+        if through_seq <= self.acked_seq {
+            return;
+        }
+        self.acked_seq = through_seq;
+        while self
+            .hot
+            .front()
+            .is_some_and(|record| record.seq <= self.acked_seq)
+        {
+            self.hot.pop_front();
+        }
+        self.reclaim();
+        self.persist_meta();
+    }
+
     fn unacked_records(&mut self, max_entries: usize) -> Vec<StoredRecord> {
-        let mut out = Vec::new();
+        let mut segment_records = Vec::new();
         for segment in &self.segments {
             if segment.last_seq <= self.acked_seq {
                 continue;
@@ -368,20 +393,43 @@ impl SpoolInner {
                 if record.seq <= self.acked_seq {
                     continue;
                 }
-                out.push(record);
-                if out.len() >= max_entries {
-                    return out;
+                segment_records.push(record);
+                if segment_records.len() >= max_entries {
+                    break;
                 }
             }
+            if segment_records.len() >= max_entries {
+                break;
+            }
         }
-        if out.len() < max_entries {
-            out.extend(
-                self.hot
-                    .iter()
-                    .filter(|record| record.seq > self.acked_seq)
-                    .take(max_entries - out.len())
-                    .cloned(),
-            );
+        let hot_records: Vec<StoredRecord> = self
+            .hot
+            .iter()
+            .filter(|record| record.seq > self.acked_seq)
+            .take(max_entries)
+            .cloned()
+            .collect();
+        // Overflowed records can live in `hot` with older sequence numbers
+        // than records later appended to segments after space was reclaimed.
+        // Merge both ordered runs by sequence so batches never reorder.
+        let mut out =
+            Vec::with_capacity(max_entries.min(segment_records.len() + hot_records.len()));
+        let mut segment_iter = segment_records.into_iter().peekable();
+        let mut hot_iter = hot_records.into_iter().peekable();
+        while out.len() < max_entries {
+            let take_segment = match (segment_iter.peek(), hot_iter.peek()) {
+                (Some(segment), Some(hot)) => segment.seq <= hot.seq,
+                (Some(_), None) => true,
+                (None, Some(_)) => false,
+                (None, None) => break,
+            };
+            if take_segment {
+                if let Some(record) = segment_iter.next() {
+                    out.push(record);
+                }
+            } else if let Some(record) = hot_iter.next() {
+                out.push(record);
+            }
         }
         out
     }

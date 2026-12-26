@@ -275,12 +275,23 @@ where
         }
         return Ok(());
     }
-    let entries = logs.drain();
-    for chunk in entries.chunks(MAX_LOG_ENTRIES_PER_MESSAGE) {
-        let message = Message::NodeLog(NodeLogBatch {
-            entries: chunk.to_vec(),
-        });
-        write_message(writer, &message, max_frame_bytes).await?;
+    loop {
+        let (entries, through_seq) = logs.peek_legacy_batch(MAX_LOG_ENTRIES_PER_MESSAGE);
+        if entries.is_empty() {
+            break;
+        }
+        for chunk in entries.chunks(MAX_LOG_ENTRIES_PER_MESSAGE) {
+            let message = Message::NodeLog(NodeLogBatch {
+                entries: chunk.to_vec(),
+            });
+            write_message(writer, &message, max_frame_bytes).await?;
+        }
+        let Some(through_seq) = through_seq else {
+            // Best-effort sinks that only implement `drain` already removed
+            // the entries when returning them.
+            break;
+        };
+        logs.ack_legacy_batch(through_seq);
     }
     Ok(())
 }

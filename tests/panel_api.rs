@@ -443,6 +443,45 @@ async fn login_is_rate_limited_and_security_headers_are_sent(pool: sqlx::PgPool)
             .and_then(|value| value.to_str().ok())
             .is_some_and(|value| value.contains("frame-ancestors 'none'"))
     );
+    assert!(
+        response
+            .headers()
+            .get(header::STRICT_TRANSPORT_SECURITY)
+            .is_none()
+    );
+
+    // Malformed usernames fail validation before consuming limiter attempts
+    // or writing journal entries.
+    let response = app
+        .clone()
+        .oneshot(
+            request("GET", "/api/v1/manifest")
+                .header("x-forwarded-proto", "https")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        response
+            .headers()
+            .get(header::STRICT_TRANSPORT_SECURITY)
+            .is_none(),
+        "forwarded proto is ignored without trusted-proxy configuration"
+    );
+    let response = app
+        .clone()
+        .oneshot(
+            request("POST", "/api/v1/auth/login")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({"username":"ab\n","password":"wrong password"}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 
     for _ in 0..2 {
         let response = app
@@ -458,6 +497,19 @@ async fn login_is_rate_limited_and_security_headers_are_sent(pool: sqlx::PgPool)
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            response
+                .headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|value| value.to_str().ok()),
+            Some("no-store")
+        );
+        assert!(
+            response
+                .headers()
+                .get(header::STRICT_TRANSPORT_SECURITY)
+                .is_none()
+        );
     }
 
     let response = app

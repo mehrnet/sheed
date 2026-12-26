@@ -228,12 +228,28 @@ fn filter_access_outbounds(
 
 pub(super) async fn subscription_token(
     State(state): State<ApiState>,
+    Extension(meta): Extension<RequestMeta>,
     Path(token): Path<String>,
     Query(query): Query<SubscriptionQuery>,
     headers: HeaderMap,
 ) -> Result<Response, ApiFailure> {
+    let limit_keys = vec![format!(
+        "public-subscription:{}",
+        meta.actor_ip.as_deref().unwrap_or("unknown")
+    )];
+    if let Some(retry_after) = state
+        .public_subscription_limiter
+        .lock()
+        .map_err(|_| subscription_internal("subscription limiter lock", "unavailable"))?
+        .try_acquire(&limit_keys)
+    {
+        let _ = retry_after;
+        return Err(ApiFailure::too_many_requests(
+            "too many subscription requests",
+        ));
+    }
     crate::subscription_token::validate(&token)
-        .map_err(|_| ApiFailure::not_found("unknown subscription"))?;
+        .map_err(|_| ApiFailure::not_found("subscription unavailable"))?;
     if [
         query.format.as_deref(),
         query.inbound.as_deref(),
@@ -253,6 +269,11 @@ pub(super) async fn subscription_token(
             "invalid subscription query parameter",
         ));
     }
+    let permit = state
+        .subscription_render_slots
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| ApiFailure::too_many_requests("too many concurrent subscription renders"))?;
     let mut snapshot = state
         .store
         .read_snapshot()
@@ -263,14 +284,14 @@ pub(super) async fn subscription_token(
         .await
         .map_err(|error| subscription_internal("reading subscription", error))?
     else {
-        return Err(ApiFailure::not_found("unknown subscription"));
+        return Err(ApiFailure::not_found("subscription unavailable"));
     };
     let Some(persisted) = snapshot
         .load_subscription(subscription_id)
         .await
         .map_err(|error| subscription_internal("reading subscription", error))?
     else {
-        return Err(ApiFailure::not_found("unknown subscription"));
+        return Err(ApiFailure::not_found("subscription unavailable"));
     };
     let subscription_name = snapshot
         .subscription_name(subscription_id)
@@ -325,11 +346,6 @@ pub(super) async fn subscription_token(
         now,
         subscription_url,
     };
-    let permit = state
-        .subscription_render_slots
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| ApiFailure::too_many_requests("too many concurrent subscription renders"))?;
     let timeout_duration = state.subscription_render_timeout;
     let rendered = tokio::time::timeout(
         timeout_duration,
@@ -342,7 +358,10 @@ pub(super) async fn subscription_token(
     match rendered {
         Ok(Ok(result)) => result,
         Ok(Err(error)) => Err(subscription_internal("subscription render task", error)),
-        Err(_) => Err(ApiFailure::internal("subscription render timed out")),
+        Err(_) => Err(subscription_internal(
+            "subscription render timed out",
+            "render timeout",
+        )),
     }
 }
 
@@ -631,10 +650,11 @@ fn load_subscription_catalog(
                     if !access.assigned_to_node(node_id) {
                         return None;
                     }
-                    let node = catalog
-                        .nodes
-                        .iter()
-                        .find(|node| !node.revoked && node.id.to_string() == *node_id)?;
+                    let node = catalog.nodes.iter().find(|node| {
+                        !node.revoked
+                            && node.id.to_string() == *node_id
+                            && node.supports_protocol(&inbound.protocol)
+                    })?;
                     let address = node
                         .address
                         .clone()
@@ -1076,6 +1096,9 @@ fn wireguard_config(
         let group = groups
             .iter()
             .find(|group| group.inbound_id == inbound.id && group.outbound_id == outbound);
+        if catalog.has_listener_groups(&node_id.to_string(), &inbound.id) && group.is_none() {
+            continue;
+        }
         let port = group.map(|group| u64::from(group.port)).unwrap_or(port);
         let client_address = match group
             .and_then(|group| (!group.address.trim().is_empty()).then_some(group.address.as_str()))
@@ -1181,11 +1204,11 @@ fn subscription_custom_outbound(
             if !access.assigned_to_node(node_id) {
                 continue;
             }
-            let Some(node) = catalog
-                .nodes
-                .iter()
-                .find(|node| !node.revoked && node.id.to_string() == *node_id)
-            else {
+            let Some(node) = catalog.nodes.iter().find(|node| {
+                !node.revoked
+                    && node.id.to_string() == *node_id
+                    && node.supports_protocol(&inbound.protocol)
+            }) else {
                 continue;
             };
             let remark = match node.display_name.as_deref().map(str::trim) {

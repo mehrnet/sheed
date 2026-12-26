@@ -52,7 +52,7 @@ async fn generated_tunnel_settings_reject_unsafe_values_and_render_all_fields(po
         "users": [{
             "subscription_id": 1,
             "credentials": {
-                "public_key": "client-public",
+                "public_key": "gWhOGhX2MA7Lryn2UzEQvh6bqOL+KyD9gGG80JhkcnU=",
                 "private_key": CLIENT_KEY,
                 "allowed_ips": "10.66.0.2/32"
             },

@@ -105,7 +105,8 @@ Notifications modal (**Hooks**) or the API.
 
 ## Proxy and PII
 
-- `SHEED_TRUST_PROXY_HEADERS=1` trusts `X-Forwarded-For` / `X-Real-IP`.
+- `SHEED_TRUST_PROXY_HEADERS=1` trusts `X-Forwarded-For` / `X-Real-IP` and
+  `X-Forwarded-Proto` (including HSTS emission).
   Otherwise the direct peer address is used.
 - `SHEED_TRUST_INBOUND_REQUEST_ID=1` honors client-supplied `X-Request-ID`.
   Otherwise IDs are server-generated.

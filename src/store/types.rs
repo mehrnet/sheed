@@ -271,6 +271,8 @@ pub struct PanelPrincipal {
     pub permissions: Vec<String>,
     /// Own-data permission scopes.
     pub own_permissions: Vec<String>,
+    /// Password-change generation observed when the password was verified.
+    pub password_changed_at: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -304,6 +306,44 @@ pub struct NodeSummary {
     pub country: Option<String>,
     /// Country name, for example `Finland`.
     pub country_name: Option<String>,
+    /// Last reported node capability document, when the node has connected.
+    pub capabilities: Option<serde_json::Value>,
+}
+
+impl NodeSummary {
+    /// Whether a node's last capability report says it can run `protocol`.
+    ///
+    /// Nodes that have never reported capabilities keep the historical
+    /// behaviour (render them) so old nodes and tests keep working.
+    pub fn supports_protocol(&self, protocol: &str) -> bool {
+        let Some(capabilities) = &self.capabilities else {
+            return true;
+        };
+        let core = match protocol {
+            "wireguard" => "wireguard",
+            "amneziawg" => "amneziawg",
+            "openvpn" => "openvpn",
+            "l2tp" | "l2tp-ipsec" => "l2tp",
+            "ikev2" => "ikev2",
+            "shadowsocks" => "shadowsocks",
+            "hysteria2" => "hysteria2",
+            "trojan" => "trojan",
+            "socks" | "http" | "mixed" => "proxy",
+            _ => return false,
+        };
+        capabilities
+            .get("cores")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|cores| {
+                cores.iter().any(|capability| {
+                    capability.get("core").and_then(serde_json::Value::as_str) == Some(core)
+                        && capability
+                            .get("available")
+                            .and_then(serde_json::Value::as_bool)
+                            == Some(true)
+                })
+            })
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -650,6 +690,15 @@ pub struct AlertState {
     pub status: String,
     pub acknowledged_at: Option<u64>,
     pub acknowledged_by: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct NotificationOutboxEntry {
+    pub id: u64,
+    pub url: String,
+    pub secret: Option<String>,
+    pub payload: serde_json::Value,
+    pub attempts: u32,
 }
 
 #[derive(Debug, Clone)]

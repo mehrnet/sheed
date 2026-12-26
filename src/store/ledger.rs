@@ -207,8 +207,46 @@ impl PgStore {
         states: &[(u64, &Subscription, i64)],
         now: u64,
     ) -> Result<(), StoreError> {
+        if states.is_empty() {
+            return Ok(());
+        }
+        let mut ids: Vec<u64> = states.iter().map(|(id, _, _)| *id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        if ids.len() != states.len() {
+            return Err(StoreError::Conflict(
+                "a subscription appears more than once in the save",
+            ));
+        }
+        let sql_ids = ids
+            .iter()
+            .map(|id| id_i64(*id))
+            .collect::<Result<Vec<_>, _>>()?;
         let mut tx = self.pool.begin().await?;
+        let rows = sqlx::query(
+            "SELECT id, control_version FROM subscriptions
+             WHERE id = ANY($1) ORDER BY id FOR UPDATE",
+        )
+        .bind(&sql_ids)
+        .fetch_all(&mut *tx)
+        .await?;
+        let stored: BTreeMap<u64, i64> = rows
+            .iter()
+            .map(|row| {
+                Ok((
+                    u64_from_i64(row.try_get("id")?)?,
+                    row.try_get("control_version")?,
+                ))
+            })
+            .collect::<Result<_, StoreError>>()?;
         for (id, subscription, control_version) in states {
+            if let Some(current) = stored.get(id)
+                && *current > *control_version
+            {
+                return Err(StoreError::Conflict(
+                    "refusing to overwrite a newer subscription control version",
+                ));
+            }
             let persisted = PersistedSubscription {
                 id: *id,
                 subscription: (*subscription).clone(),

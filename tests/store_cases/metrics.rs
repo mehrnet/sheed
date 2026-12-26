@@ -175,7 +175,7 @@ async fn revoking_a_grant_only_removes_provisioned_users(pool: sqlx::PgPool) {
             2,
             &serde_json::json!({
                 "public_key": "panel-key",
-                "private_key": "panel-secret",
+                "private_key": "FMZgsomRL+NuTKyo6zchBvGantnTet/QPFBGSPqkteQ=",
                 "allowed_ips": "10.88.0.3/32",
             }),
             "grant-1",
@@ -663,10 +663,10 @@ async fn concurrent_listener_group_allocation_is_serialized(pool: sqlx::PgPool) 
                     InboundInput {
                         id: None,
                         name: format!("wg-{index}"),
-                        protocol: "wireguard".into(),
+                        protocol: if index == 0 { "wireguard" } else { "amneziawg" }.into(),
                         settings: json!({
                             "interface": {
-                                "private_key": "key",
+                                "private_key": "LHDhK3oGRvkiefQnx7OOczTY5Tic/xZ6HcMOc/gmtoM=",
                                 "address": format!("10.{}.0.1/24", 70 + index),
                                 "listen_port": 51820
                             }
@@ -726,4 +726,177 @@ async fn concurrent_listener_group_allocation_is_serialized(pool: sqlx::PgPool) 
         groups.iter().map(|group| group.address.as_str()).collect();
     assert_eq!(ports.len(), 2, "{groups:?}");
     assert_eq!(addresses.len(), 2, "{groups:?}");
+}
+
+#[sqlx::test]
+async fn node_capabilities_persist_and_listener_groups_avoid_reserved_ports(pool: sqlx::PgPool) {
+    use sheed::control::{CoreCapability, NodeCapabilities, PROTOCOL_VERSION};
+
+    let store = PgStore::from_pool(pool);
+    let node = nid(9);
+    store
+        .upsert_node(node, "token", [7u8; 32], NOW)
+        .await
+        .unwrap();
+    let capabilities = NodeCapabilities {
+        protocol_version: PROTOCOL_VERSION,
+        os: "linux".into(),
+        arch: "x86_64".into(),
+        kernel_release: "6.8".into(),
+        features: vec![
+            "reserved-port:51820".into(),
+            "reserved-port-range:6100-6102".into(),
+        ],
+        cores: vec![
+            CoreCapability {
+                core: "wireguard".into(),
+                available: true,
+                version: Some("1.0".into()),
+            },
+            CoreCapability {
+                core: "openvpn".into(),
+                available: false,
+                version: None,
+            },
+        ],
+    };
+    store
+        .record_node_capabilities(node, &capabilities, NOW)
+        .await
+        .unwrap();
+    let stored_at: Option<i64> =
+        sqlx::query_scalar("SELECT capabilities_at FROM nodes WHERE id = $1")
+            .bind(node.to_string())
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    assert_eq!(stored_at, Some(NOW as i64));
+    store
+        .record_node_capabilities(node, &capabilities, NOW + 50)
+        .await
+        .unwrap();
+    let stored_at_again: Option<i64> =
+        sqlx::query_scalar("SELECT capabilities_at FROM nodes WHERE id = $1")
+            .bind(node.to_string())
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    assert_eq!(stored_at_again, stored_at);
+
+    let nodes = store.list_nodes().await.unwrap();
+    let summary = nodes.iter().find(|item| item.id == node).unwrap();
+    assert!(summary.supports_protocol("wireguard"));
+    assert!(!summary.supports_protocol("openvpn"));
+    assert!(!summary.supports_protocol("hysteria2"));
+
+    let inbound = store
+        .upsert_inbound(
+            InboundInput {
+                id: Some("wg-reserved".into()),
+                name: "wg".into(),
+                protocol: "wireguard".into(),
+                settings: json!({
+                    "interface": {
+                        "private_key": "LHDhK3oGRvkiefQnx7OOczTY5Tic/xZ6HcMOc/gmtoM=",
+                        "address": "10.66.0.1/24",
+                        "listen_port": 51820
+                    }
+                }),
+                enabled: true,
+                nodes: vec![node.to_string()],
+                users: Vec::new(),
+            },
+            NOW,
+        )
+        .await
+        .unwrap();
+    let direct = store
+        .upsert_outbound(
+            OutboundInput {
+                id: Some("direct".into()),
+                name: "direct".into(),
+                protocol: "direct".into(),
+                settings: json!({}),
+                enabled: true,
+                nodes: vec![node.to_string()],
+            },
+            NOW,
+        )
+        .await
+        .unwrap();
+    let second = store
+        .upsert_outbound(
+            OutboundInput {
+                id: Some("second".into()),
+                name: "second".into(),
+                protocol: "direct".into(),
+                settings: json!({}),
+                enabled: true,
+                nodes: vec![node.to_string()],
+            },
+            NOW,
+        )
+        .await
+        .unwrap();
+    let desired = vec![
+        ListenerGroupInput {
+            inbound_id: inbound.id.clone(),
+            outbound_id: direct.id.clone(),
+            base_port: 6100,
+            base_address: Some("10.66.0.1/24".into()),
+        },
+        ListenerGroupInput {
+            inbound_id: inbound.id.clone(),
+            outbound_id: second.id.clone(),
+            base_port: 6100,
+            base_address: Some("10.66.0.1/24".into()),
+        },
+    ];
+    let first = store
+        .ensure_listener_groups(node, &desired, NOW + 1)
+        .await
+        .unwrap();
+    let primary = first
+        .iter()
+        .find(|group| group.outbound_id == direct.id)
+        .unwrap();
+    let secondary = first
+        .iter()
+        .find(|group| group.outbound_id == second.id)
+        .unwrap();
+    assert_eq!(
+        primary.port, 6103,
+        "reserved range 6100-6102 must be skipped"
+    );
+    assert_eq!(secondary.port, 6104);
+    assert_eq!(primary.address, "10.66.0.1/24");
+    assert_eq!(secondary.address, "10.66.1.1/24");
+
+    // Updating the primary template port/subnet updates the existing primary
+    // row while keeping the other group stable.
+    let updated_desired = vec![
+        ListenerGroupInput {
+            inbound_id: inbound.id.clone(),
+            outbound_id: direct.id.clone(),
+            base_port: 52000,
+            base_address: Some("10.68.0.1/24".into()),
+        },
+        desired[1].clone(),
+    ];
+    let second_pass = store
+        .ensure_listener_groups(node, &updated_desired, NOW + 2)
+        .await
+        .unwrap();
+    let primary = second_pass
+        .iter()
+        .find(|group| group.outbound_id == direct.id)
+        .unwrap();
+    let secondary = second_pass
+        .iter()
+        .find(|group| group.outbound_id == second.id)
+        .unwrap();
+    assert_eq!(primary.port, 52000);
+    assert_eq!(primary.address, "10.68.0.1/24");
+    assert_eq!(secondary.port, 6104);
+    assert_eq!(secondary.address, "10.66.1.1/24");
 }

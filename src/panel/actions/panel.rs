@@ -3,6 +3,7 @@
 use crate::api::{ActionSpec, Choice, Confirm, DangerLevel, Field, FieldKind, Principal};
 use serde_json::{Map, Value, json};
 
+use super::validate::validate_panel_username as validate_username;
 use super::{ActionError, ActionInput, ApiState, store_error};
 use crate::store::PanelAdminSummary;
 
@@ -299,11 +300,7 @@ pub(super) async fn create_admin(
     now: u64,
 ) -> Result<Value, ActionError> {
     let username = input.get_str("username")?.trim();
-    if !(3..=64).contains(&username.len()) {
-        return Err(ActionError::bad_request(
-            "username must be between 3 and 64 characters",
-        ));
-    }
+    validate_username(username).map_err(ActionError::bad_request)?;
     let password = input.get_str("password")?;
     if !(8..=256).contains(&password.len()) {
         return Err(ActionError::bad_request(

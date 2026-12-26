@@ -15,9 +15,8 @@ pub struct ReadSnapshot<'a> {
 
 impl<'a> ReadSnapshot<'a> {
     pub(super) async fn new(pool: &'a PgPool) -> Result<Self, StoreError> {
-        let mut tx = pool.begin().await?;
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-            .execute(&mut *tx)
+        let tx = pool
+            .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             .await?;
         Ok(Self { tx })
     }
