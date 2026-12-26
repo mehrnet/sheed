@@ -6,7 +6,6 @@ pub(super) struct PolicyDispatchData {
 }
 
 struct PolicyDraft {
-    generation: u64,
     inbounds: Vec<InboundSpec>,
     outbounds: Vec<OutboundSpec>,
     routes: Vec<PolicyRoute>,
@@ -272,8 +271,13 @@ impl MasterService {
         let group_records = policy_tx
             .reconcile_listener_groups(&draft.group_inputs, self.now())
             .await?;
+        let mut policy = self.policy_from_draft(node_id, epoch, draft, group_records);
+        let mut content = policy.clone();
+        content.epoch = 0;
+        content.generation = 0;
+        let content_hash = crate::control::policy_checksum(&content);
+        policy.generation = policy_tx.assign_policy_generation(content_hash).await?;
         policy_tx.finish().await?;
-        let policy = self.policy_from_draft(node_id, epoch, draft, group_records);
         Ok((Message::Policy(Box::new(policy)), dispatch))
     }
 
@@ -285,12 +289,6 @@ impl MasterService {
             assigned_marks,
             persisted,
         } = data;
-        let generation = inbound_records
-            .iter()
-            .map(|inbound| inbound.generation)
-            .chain(outbound_records.iter().map(|outbound| outbound.generation))
-            .max()
-            .unwrap_or(0);
         let node_id_key = node_id.to_string();
         let inbounds: Vec<InboundSpec> = inbound_records
             .into_iter()
@@ -500,7 +498,6 @@ impl MasterService {
             }
         }
         PolicyDraft {
-            generation,
             inbounds,
             outbounds,
             routes,
@@ -543,7 +540,9 @@ impl MasterService {
         NodePolicy {
             node_id,
             epoch,
-            generation: draft.generation,
+            // Replaced by the durable content-versioned generation before
+            // the policy is committed/sent.
+            generation: 0,
             inbounds: draft.inbounds,
             outbounds: draft.outbounds,
             routes: draft.routes,

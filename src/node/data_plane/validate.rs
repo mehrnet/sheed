@@ -650,6 +650,20 @@ fn validate_openvpn(
     for field in ["proto", "dev", "client_dev", "cipher", "auth"] {
         token_string(settings, field, label)?;
     }
+    for field in ["keepalive", "ccd_netmask", "dh", "tls_crypt"] {
+        if let Some(value) = optional_string(settings, field, label)?
+            && value.chars().any(char::is_control)
+        {
+            bail!("{label} `{field}` contains control characters");
+        }
+    }
+    for field in ["client_cert", "redirect_gateway"] {
+        if let Some(value) = settings.get(field)
+            && !value.is_boolean()
+        {
+            bail!("{label} `{field}` must be a boolean");
+        }
+    }
     if let Some(extra) = settings.get("extra") {
         let values = extra
             .as_array()

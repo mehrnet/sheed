@@ -178,7 +178,7 @@ async fn hello_and_node_sync_send_node_policy(pool: sqlx::PgPool) {
     assert_eq!(set.routes[0].subscription_id, SUB);
     assert!(set.routes[0].blackhole);
     assert!(set.routes[0].fwmark >= 1000);
-    assert_eq!(set.generation, 0);
+    assert!(set.generation > 0);
 }
 
 #[sqlx::test(migrations = "./migrations")]

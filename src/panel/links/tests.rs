@@ -602,3 +602,58 @@ fn trojan_websocket_link_uses_the_cdn_host_and_path() {
     assert!(link.contains("path=%2Fcdn%2Ftrojan"), "{link}");
     assert!(link.ends_with("#Trojan"), "{link}");
 }
+
+#[test]
+fn amneziawg_link_accepts_uppercase_alias_fields() {
+    let mut record = inbound("amneziawg");
+    let interface = record.settings["interface"].as_object_mut().unwrap();
+    interface.remove("jc");
+    interface.insert("Jc".into(), json!(4));
+    interface.insert("Jmin".into(), json!(40));
+    interface.insert("Jmax".into(), json!(70));
+    interface.insert("S1".into(), json!(15));
+    interface.insert("S2".into(), json!(20));
+    interface.insert("H1".into(), json!("100-200"));
+    interface.insert("H2".into(), json!(300));
+    interface.insert("H3".into(), json!(400));
+    interface.insert("H4".into(), json!(500));
+    let link = wireguard_link(&record, 7, "awg.example.test", "Germany").unwrap();
+    assert!(link.contains("&jc=4&jmin=40&jmax=70&s1=15&s2=20"), "{link}");
+    assert!(link.contains("&h1=100-200&h2=300&h3=400&h4=500"), "{link}");
+}
+
+#[test]
+fn shadowsocks_v2rayng_outbound_normalizes_ipv6_hosts() {
+    let record = InboundRecord {
+        id: "ss-ws".into(),
+        name: "SS WS".into(),
+        protocol: "shadowsocks".into(),
+        settings: json!({
+            "method": "2022-blake3-aes-256-gcm",
+            "port": 8088,
+            "server_psk": "qQln3GlVCZi5iJUObJVNCw==",
+            "transport": "websocket",
+            "ws": {
+                "host": "2001:db8::1",
+                "path": "/ws",
+                "client_port": 443,
+                "tls": true
+            }
+        }),
+        enabled: true,
+        generation: 1,
+        nodes: vec!["node-1".into()],
+        users: vec![InboundUserRecord {
+            subscription_id: 7,
+            credentials: json!({
+                "username": "u123",
+                "u_psk": "oE/s2z9Q8EWORAB8B3UCxw=="
+            }),
+            enabled: true,
+        }],
+        created_at: 0,
+        updated_at: 0,
+    };
+    let outbound = shadowsocks_v2rayng_outbound(&record, 7, "SS WS").unwrap();
+    assert_eq!(outbound["settings"]["address"], "2001:db8::1");
+}

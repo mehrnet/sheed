@@ -352,3 +352,59 @@ fn policy_hysteria2_without_groups_does_not_start_a_legacy_server() {
         None
     );
 }
+
+#[test]
+fn disabled_hysteria2_inbound_stops_listeners() {
+    let dir = tempdir().unwrap();
+    let mut projection = hysteria2_projection(dir.path(), crate::id::Id::from(7u128));
+    let inbound = InboundSpec {
+        id: "hy2-disabled".into(),
+        name: "hy2".into(),
+        protocol: "hysteria2".into(),
+        enabled: true,
+        settings: json!({
+            "port": 443,
+            "cert_pem": "CERT",
+            "key_pem": "KEY"
+        })
+        .to_string(),
+        users: vec![crate::control::InboundUser {
+            subscription_id: 1,
+            enabled: true,
+            credentials: json!({"username": "u1", "password": "p1"}).to_string(),
+        }],
+    };
+    let mut policy = NodePolicy {
+        node_id: crate::id::Id::from(7u128),
+        epoch: 1,
+        generation: 1,
+        inbounds: vec![inbound],
+        outbounds: vec![crate::control::OutboundSpec {
+            id: "direct".into(),
+            name: "Direct".into(),
+            protocol: "direct".into(),
+            enabled: true,
+            settings: "{}".into(),
+        }],
+        routes: vec![PolicyRoute {
+            subscription_id: 1,
+            fwmark: 1_000,
+            inbound_id: Some("hy2-disabled".into()),
+            outbound_id: "direct".into(),
+            blackhole: false,
+        }],
+        groups: vec![crate::control::ListenerGroup {
+            inbound_id: "hy2-disabled".into(),
+            outbound_id: "direct".into(),
+            port: 443,
+            address: String::new(),
+            fwmark: 0,
+        }],
+    };
+    projection.apply_policy(&policy).unwrap();
+    assert!(dir.path().join("state/hysteria2-443.yaml").exists());
+    policy.inbounds[0].enabled = false;
+    projection.apply_policy(&policy).unwrap();
+    assert!(!dir.path().join("state/hysteria2-443.yaml").exists());
+    assert!(projection.hysteria2_groups.is_empty());
+}

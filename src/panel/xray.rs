@@ -474,9 +474,10 @@ fn wireguard_outbound(
         .and_then(Value::as_u64)
         .filter(|mtu| *mtu > 0)
         .unwrap_or(1280);
+    let endpoint_host = crate::url_util::format_host(address).ok()?;
     let mut peer = json!({
         "publicKey": server_public,
-        "endpoint": format!("{address}:{port}"),
+        "endpoint": format!("{endpoint_host}:{port}"),
         "allowedIPs": ["0.0.0.0/0", "::/0"]
     });
     if let Some(preshared_key) = user

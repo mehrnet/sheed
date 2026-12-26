@@ -145,9 +145,51 @@ pub(super) fn validate_openvpn(
             "auth",
             "ccd_netmask",
             "verify_x509_name",
+            "keepalive",
+            "dh",
+            "tls_crypt",
         ],
         "OpenVPN",
     )?;
+    let server = settings["server"]
+        .as_str()
+        .map(str::trim)
+        .unwrap_or_default();
+    let mut server_parts = server.split_whitespace();
+    let valid_server = server_parts
+        .next()
+        .and_then(|value| value.parse::<std::net::Ipv4Addr>().ok())
+        .is_some()
+        && server_parts
+            .next()
+            .and_then(|value| value.parse::<std::net::Ipv4Addr>().ok())
+            .is_some()
+        && server_parts.next().is_none();
+    if !valid_server {
+        return Err(ActionError::bad_request(
+            "OpenVPN `server` must be an IPv4 network and netmask",
+        ));
+    }
+    if let Some(value) = settings.get("auth_mode") {
+        let mode = value
+            .as_str()
+            .ok_or_else(|| ActionError::bad_request("OpenVPN `auth_mode` must be a string"))?;
+        if !matches!(mode, "user_pass" | "cert" | "both" | "none") {
+            return Err(ActionError::bad_request(
+                "OpenVPN `auth_mode` must be user_pass, cert, both, or none",
+            ));
+        }
+    }
+    for field in ["client_cert", "redirect_gateway"] {
+        if let Some(value) = settings.get(field)
+            && !value.is_boolean()
+        {
+            return Err(ActionError::bad_request(format!(
+                "OpenVPN `{field}` must be a boolean"
+            )));
+        }
+    }
+    validate_string_list(settings.get("dns"), "OpenVPN `dns`", false)?;
     validate_string_list(settings.get("extra"), "OpenVPN `extra`", false)?;
     for field in ["proto", "dev", "client_dev", "cipher", "auth"] {
         validate_config_token(settings, field, "OpenVPN")?;
@@ -594,16 +636,16 @@ pub(super) fn validate_proxy(
                     "duplicate proxy username {username}"
                 )));
             }
-            if user
+            let password = user
                 .credentials
                 .get("password")
                 .and_then(Value::as_str)
-                .is_none_or(|value| value.is_empty())
-            {
-                return Err(ActionError::bad_request(format!(
-                    "proxy user {username} needs credentials.password"
-                )));
-            }
+                .ok_or_else(|| {
+                    ActionError::bad_request(format!(
+                        "proxy user {username} needs credentials.password"
+                    ))
+                })?;
+            validate_password_text(password, "proxy", username)?;
         }
     }
     Ok(())

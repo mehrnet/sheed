@@ -112,7 +112,7 @@ pub(super) fn validate_password_text(
     label: &str,
     username: &str,
 ) -> Result<(), ActionError> {
-    if password.len() > 128 || password.chars().any(char::is_control) {
+    if password.is_empty() || password.len() > 128 || password.chars().any(char::is_control) {
         return Err(ActionError::bad_request(format!(
             "{label} password for {username} is invalid"
         )));
@@ -283,4 +283,15 @@ pub(crate) fn validate_amneziawg_fields(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_password_text;
+
+    #[test]
+    fn empty_passwords_are_rejected() {
+        assert!(validate_password_text("", "OpenVPN", "alice").is_err());
+        assert!(validate_password_text("secret", "OpenVPN", "alice").is_ok());
+    }
 }

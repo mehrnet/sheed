@@ -469,11 +469,9 @@ pub(super) fn plan_l2tp(projection: &Projection) -> Result<ProtocolPlan<PlannedL
     let Some(set) = projection.inbounds.as_ref() else {
         return Ok(ProtocolPlan::Keep);
     };
-    let Some(inbound) = set
-        .inbounds
-        .iter()
-        .find(|inbound| inbound.protocol == "l2tp" || inbound.protocol == "l2tp-ipsec")
-    else {
+    let Some(inbound) = set.inbounds.iter().find(|inbound| {
+        inbound.enabled && (inbound.protocol == "l2tp" || inbound.protocol == "l2tp-ipsec")
+    }) else {
         return Ok(ProtocolPlan::Stop);
     };
     let inbound = inbound.clone();
@@ -514,7 +512,7 @@ pub(super) fn plan_ikev2(projection: &Projection) -> Result<ProtocolPlan<Planned
     let Some(inbound) = set
         .inbounds
         .iter()
-        .find(|inbound| inbound.protocol == "ikev2")
+        .find(|inbound| inbound.enabled && inbound.protocol == "ikev2")
     else {
         return Ok(ProtocolPlan::Stop);
     };

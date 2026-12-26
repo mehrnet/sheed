@@ -182,11 +182,19 @@ impl PgStore {
         guards::lock_nodes_tx(&mut tx, &all_nodes, false).await?;
         guards::ensure_inbound_capacity_tx(&mut tx, &input.nodes, &id, MAX_INBOUNDS_PER_SET)
             .await?;
-        let user_ids: Vec<u64> = input
+        let old_user_ids: Vec<i64> =
+            sqlx::query_scalar("SELECT subscription_id FROM inbound_users WHERE inbound_id = $1")
+                .bind(&id)
+                .fetch_all(&mut *tx)
+                .await?;
+        let mut user_ids: Vec<u64> = input
             .users
             .iter()
             .map(|user| user.subscription_id)
             .collect();
+        for old in old_user_ids {
+            user_ids.push(u64_from_i64(old)?);
+        }
         if input.users.len() > MAX_USERS_PER_INBOUND {
             return Err(StoreError::Conflict("inbound has too many users"));
         }
@@ -222,15 +230,35 @@ impl PgStore {
             &input.nodes,
         )
         .await?;
-        sqlx::query("DELETE FROM inbound_users WHERE inbound_id = $1")
-            .bind(&id)
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(
+            "DELETE FROM inbound_listener_groups
+             WHERE inbound_id = $1 AND node_id <> ALL($2::text[])",
+        )
+        .bind(&id)
+        .bind(&input.nodes)
+        .execute(&mut *tx)
+        .await?;
+        let keep_ids: Vec<i64> = input
+            .users
+            .iter()
+            .map(|user| id_i64(user.subscription_id))
+            .collect::<Result<_, _>>()?;
+        sqlx::query(
+            "DELETE FROM inbound_users
+             WHERE inbound_id = $1 AND subscription_id <> ALL($2::bigint[])",
+        )
+        .bind(&id)
+        .bind(&keep_ids)
+        .execute(&mut *tx)
+        .await?;
         for user in &input.users {
             sqlx::query(
                 "INSERT INTO inbound_users
                     (inbound_id, subscription_id, credentials, enabled)
-                 VALUES ($1, $2, $3, $4)",
+                 VALUES ($1, $2, $3, $4)
+                 ON CONFLICT (inbound_id, subscription_id) DO UPDATE SET
+                    credentials = EXCLUDED.credentials,
+                    enabled = EXCLUDED.enabled",
             )
             .bind(&id)
             .bind(id_i64(user.subscription_id)?)
@@ -324,6 +352,14 @@ impl PgStore {
         )
         .await?;
         sqlx::query(
+            "DELETE FROM inbound_listener_groups
+             WHERE inbound_id = $1 AND node_id <> ALL($2::text[])",
+        )
+        .bind(id)
+        .bind(nodes)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
             "UPDATE inbounds SET generation = generation + 1, updated_at = $2 WHERE id = $1",
         )
         .bind(id)
@@ -355,11 +391,19 @@ impl PgStore {
              SELECT DISTINCT iu.subscription_id AS id
              FROM inbound_users iu
              WHERE iu.inbound_id = $1
+             UNION
+             SELECT DISTINCT r.subscription_id AS id
+             FROM subscription_routes r
+             WHERE r.inbound_id = $1
              ORDER BY id",
         )
         .bind(id)
         .fetch_all(&mut *tx)
         .await?;
+        sqlx::query("DELETE FROM subscription_routes WHERE inbound_id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
         sqlx::query("DELETE FROM inbounds WHERE id = $1")
             .bind(id)
             .execute(&mut *tx)
@@ -443,6 +487,23 @@ pub(super) async fn reconcile_listener_groups_tx(
         return Err(StoreError::Conflict("node not found"));
     }
     for group in groups {
+        let assigned: bool = sqlx::query_scalar(
+            "SELECT
+                EXISTS(SELECT 1 FROM inbound_nodes
+                       WHERE node_id = $1 AND inbound_id = $2)
+             AND EXISTS(SELECT 1 FROM outbound_nodes
+                        WHERE node_id = $1 AND outbound_id = $3)",
+        )
+        .bind(node)
+        .bind(&group.inbound_id)
+        .bind(&group.outbound_id)
+        .fetch_one(&mut **tx)
+        .await?;
+        if !assigned {
+            return Err(StoreError::Conflict(
+                "listener group references an inbound or outbound not assigned to the node",
+            ));
+        }
         let existing: Option<i32> = sqlx::query_scalar(
             "SELECT port FROM inbound_listener_groups
              WHERE node_id = $1 AND inbound_id = $2 AND outbound_id = $3",

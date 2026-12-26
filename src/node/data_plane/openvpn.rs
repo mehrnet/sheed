@@ -294,30 +294,7 @@ pub(super) fn openvpn_server_line(address: &str) -> String {
 }
 /// Move a bare client IPv4 host into a group's /24.
 pub(super) fn remap_ipv4_host(ip: &str, base: &str, group: &str) -> String {
-    let Ok(host) = ip.parse::<std::net::Ipv4Addr>() else {
-        return ip.to_owned();
-    };
-    let Some(base_network) = base.split_whitespace().next() else {
-        return ip.to_owned();
-    };
-    let Ok(base_ip) = base_network.parse::<std::net::Ipv4Addr>() else {
-        return ip.to_owned();
-    };
-    let Ok(group_ip) = group
-        .split('/')
-        .next()
-        .unwrap_or(group)
-        .parse::<std::net::Ipv4Addr>()
-    else {
-        return ip.to_owned();
-    };
-    let base = base_ip.octets();
-    let group = group_ip.octets();
-    let host = host.octets();
-    if group[0] != base[0] || group[1] != base[1] {
-        return ip.to_owned();
-    }
-    format!("{}.{}.{}.{}", group[0], group[1], group[2], host[3])
+    crate::address::remap_ipv4_host(ip, base, group)
 }
 pub(super) fn openvpn_arg(value: &str) -> Result<String> {
     validate_no_newlines("OpenVPN argument", value)?;
@@ -438,6 +415,10 @@ impl Projection {
             self.stop_openvpn()?;
             return Ok(());
         };
+        if !inbound.enabled {
+            self.stop_openvpn()?;
+            return Ok(());
+        }
         let helper = openvpn_auth_helper();
         if self
             .groups

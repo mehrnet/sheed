@@ -272,3 +272,19 @@ fn openvpn_user_removal_updates_auth_and_ccd_without_config_restart() {
     assert!(!auth.contains("\"bob\""));
     assert!(!dir.path().join("state/openvpn-ccd/bob").exists());
 }
+
+#[test]
+fn disabled_openvpn_inbound_stops_listener_and_removes_configs() {
+    let dir = tempdir().unwrap();
+    let mut projection = openvpn_projection(dir.path(), crate::id::Id::from(7u128));
+    let mut set = openvpn_set();
+    projection
+        .apply_policy(&test_policy(set.clone(), &[1, 2]))
+        .unwrap();
+    assert!(dir.path().join("state/openvpn.conf").exists());
+    set.inbounds[0].enabled = false;
+    projection.apply_policy(&test_policy(set, &[1, 2])).unwrap();
+    assert!(!dir.path().join("state/openvpn.conf").exists());
+    assert!(!dir.path().join("state/openvpn-auth.json").exists());
+    assert!(!dir.path().join("state/openvpn-ccd").exists());
+}

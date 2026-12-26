@@ -176,12 +176,28 @@ async fn finish_existing(
         return Err(BillingError::RedeemedElsewhere.into());
     }
     // Replays also repair credentials/routes missing from legacy or partially
-    // provisioned redemptions without consuming another voucher.
-    let row =
-        sqlx::query("SELECT access_group_id, subscription_token FROM subscriptions WHERE id = $1")
-            .bind(id_i64(existing.subscription_id)?)
-            .fetch_optional(&mut *tx)
-            .await?;
+    // provisioned redemptions without consuming another voucher. Read the
+    // current group before locking it, then lock the subscription and verify
+    // the group did not change under us; a concurrent group switch retries
+    // instead of provisioning credentials for the stale group.
+    let preview_row = sqlx::query("SELECT access_group_id FROM subscriptions WHERE id = $1")
+        .bind(id_i64(existing.subscription_id)?)
+        .fetch_optional(&mut *tx)
+        .await?;
+    let preview_group: Option<String> = match preview_row {
+        Some(row) => row.try_get("access_group_id")?,
+        None => None,
+    };
+    if let Some(group) = &preview_group {
+        let _ = access_groups::lock_access_group_tx(&mut tx, group).await?;
+    }
+    let row = sqlx::query(
+        "SELECT access_group_id, subscription_token
+         FROM subscriptions WHERE id = $1 FOR UPDATE",
+    )
+    .bind(id_i64(existing.subscription_id)?)
+    .fetch_optional(&mut *tx)
+    .await?;
     let (access_group_id, subscription_token): (Option<String>, Option<String>) = match row {
         Some(row) => (
             row.try_get("access_group_id")?,
@@ -189,6 +205,11 @@ async fn finish_existing(
         ),
         None => (None, None),
     };
+    if preview_group != access_group_id {
+        return Err(StoreError::Conflict(
+            "subscription access group changed during redemption replay",
+        ));
+    }
     if let Some(access_group_id) = &access_group_id
         && access_groups::lock_access_group_tx(&mut tx, access_group_id).await? == Some(true)
     {

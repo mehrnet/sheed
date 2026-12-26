@@ -232,8 +232,13 @@ pub(crate) fn openvpn_profile(
             .get("client_dev")
             .and_then(Value::as_str)
             .unwrap_or("tun");
-        let x509_name: String = inbound
-            .name
+        let x509_source = settings
+            .get("verify_x509_name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or(&inbound.name);
+        let x509_name: String = x509_source
             .chars()
             .filter(|ch| !ch.is_control() && *ch != '"')
             .collect();
@@ -266,9 +271,11 @@ pub(crate) fn openvpn_profile(
         if let Some(cipher) = settings.get("cipher").and_then(Value::as_str) {
             profile.push_str(&format!("data-ciphers {cipher}\n"));
         }
-        if let Some(auth) = settings.get("auth").and_then(Value::as_str) {
-            profile.push_str(&format!("auth {auth}\n"));
-        }
+        let auth = settings
+            .get("auth")
+            .and_then(Value::as_str)
+            .unwrap_or("SHA256");
+        profile.push_str(&format!("auth {auth}\n"));
         if mode.needs_user_pass() {
             profile.push_str("auth-user-pass\n");
         }

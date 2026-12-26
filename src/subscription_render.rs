@@ -3,6 +3,8 @@
 //! The panel and replica nodes both render subscription page templates with
 //! the same escaping rules, size limits, and top-level fields.
 
+use std::io::{self, Write};
+
 use minijinja::{AutoEscape, Environment};
 use serde_json::{Value, json};
 
@@ -43,6 +45,40 @@ pub fn validate_template(content: &str) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
+struct LimitedWriter {
+    buffer: Vec<u8>,
+    limit: usize,
+    exceeded: bool,
+}
+
+impl LimitedWriter {
+    fn new(limit: usize) -> Self {
+        Self {
+            buffer: Vec::new(),
+            limit,
+            exceeded: false,
+        }
+    }
+}
+
+impl Write for LimitedWriter {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        if self.buffer.len().saturating_add(data.len()) > self.limit {
+            self.exceeded = true;
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "rendered template exceeds output limit",
+            ));
+        }
+        self.buffer.extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 pub fn render_template(content: &str, context: &Value) -> Result<String, String> {
     if content.len() > MAX_TEMPLATE_BYTES {
         return Err(format!(
@@ -56,15 +92,16 @@ pub fn render_template(content: &str, context: &Value) -> Result<String, String>
     let template = environment
         .get_template("page.html")
         .map_err(|error| error.to_string())?;
-    let rendered = template
-        .render(context)
-        .map_err(|error| error.to_string())?;
-    if rendered.len() > MAX_RENDERED_BYTES {
-        return Err(format!(
-            "rendered template exceeds {MAX_RENDERED_BYTES} bytes"
-        ));
+    let mut writer = LimitedWriter::new(MAX_RENDERED_BYTES);
+    if let Err(error) = template.render_captured_to(context, &mut writer) {
+        if writer.exceeded {
+            return Err(format!(
+                "rendered template exceeds {MAX_RENDERED_BYTES} bytes"
+            ));
+        }
+        return Err(error.to_string());
     }
-    Ok(rendered)
+    String::from_utf8(writer.buffer).map_err(|error| error.to_string())
 }
 
 pub fn escape_html(value: &str) -> String {
@@ -202,6 +239,13 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.contains("fuel"), "{error}");
+    }
+
+    #[test]
+    fn render_limit_stops_before_allocating_unbounded_output() {
+        let context = json!({ "payload": "x".repeat(MAX_RENDERED_BYTES + 1) });
+        let error = render_template("{{ payload }}", &context).unwrap_err();
+        assert!(error.contains("exceeds"), "{error}");
     }
 
     #[test]

@@ -80,6 +80,14 @@ impl PgStore {
             &input.nodes,
         )
         .await?;
+        sqlx::query(
+            "DELETE FROM inbound_listener_groups
+             WHERE outbound_id = $1 AND node_id <> ALL($2::text[])",
+        )
+        .bind(&id)
+        .bind(&input.nodes)
+        .execute(&mut *tx)
+        .await?;
         notify_node_changes_tx(&mut tx, &old_nodes, &input.nodes).await?;
         let generation = u64_from_i64(row.try_get("generation")?)?;
         let created_at = u64_from_i64(row.try_get("created_at")?)?;
@@ -168,6 +176,14 @@ impl PgStore {
             id,
             nodes,
         )
+        .await?;
+        sqlx::query(
+            "DELETE FROM inbound_listener_groups
+             WHERE outbound_id = $1 AND node_id <> ALL($2::text[])",
+        )
+        .bind(id)
+        .bind(nodes)
+        .execute(&mut *tx)
         .await?;
         sqlx::query(
             "UPDATE outbounds SET generation = generation + 1, updated_at = $2 WHERE id = $1",

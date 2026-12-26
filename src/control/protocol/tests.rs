@@ -372,3 +372,51 @@ fn replica_messages_enforce_bounds_and_generations() {
         .is_err()
     );
 }
+
+#[test]
+fn node_ingest_sequence_bounds_and_empty_metric_boot_ids_are_rejected() {
+    let entry = NodeLogEntry {
+        level: "info".into(),
+        message: "hello".into(),
+        context: None,
+    };
+    let valid = Message::NodeIngest(NodeIngestBatch {
+        node_id: crate::id::Id::from(7u128),
+        boot_id: "spool-1".into(),
+        first_seq: 1,
+        last_seq: 1,
+        entries: vec![entry.clone()],
+    });
+    assert!(valid.validate().is_ok());
+
+    let overflow = Message::NodeIngest(NodeIngestBatch {
+        node_id: crate::id::Id::from(7u128),
+        boot_id: "spool-1".into(),
+        first_seq: u64::MAX,
+        last_seq: u64::MAX,
+        entries: vec![entry.clone()],
+    });
+    assert!(overflow.validate().is_err());
+
+    let too_large = Message::NodeIngest(NodeIngestBatch {
+        node_id: crate::id::Id::from(7u128),
+        boot_id: "spool-1".into(),
+        first_seq: 1,
+        last_seq: (i64::MAX as u64) + 1,
+        entries: vec![entry],
+    });
+    assert!(too_large.validate().is_err());
+
+    let metrics = Message::MetricsBatch(Box::new(MetricsBatch {
+        node_id: crate::id::Id::from(7u128),
+        boot_id: String::new(),
+        samples: vec![MetricRollup {
+            minute: 1,
+            scope: "route".into(),
+            key: "1".into(),
+            metric: "rx_bytes".into(),
+            value: 1,
+        }],
+    }));
+    assert!(metrics.validate().is_err());
+}

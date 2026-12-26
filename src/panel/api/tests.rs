@@ -26,3 +26,22 @@ fn data_plane_secrets_are_redacted_recursively() {
     assert_eq!(redacted["token_hint"], "[redacted]");
     assert_eq!(redacted["subscription_url"], "[redacted]");
 }
+
+#[test]
+fn otpauth_and_public_subscription_paths_are_redacted() {
+    let value = json!({
+        "secret": "SECRET",
+        "otpauth_url": "otpauth://totp/sheed:root?secret=SECRET",
+    });
+    let redacted = redacted_value(&value);
+    assert_eq!(redacted["secret"], "[redacted]");
+    assert_eq!(redacted["otpauth_url"], "[redacted]");
+    assert_eq!(
+        super::audit_request_path("/sub/secret-token"),
+        "/sub/[redacted]"
+    );
+    assert_eq!(
+        super::audit_request_path("/api/v1/manifest"),
+        "/api/v1/manifest"
+    );
+}

@@ -565,3 +565,37 @@ async fn notifications_sort_unread_first_then_newest_with_stable_pagination(pool
         vec![middle.id]
     );
 }
+
+#[sqlx::test]
+async fn failed_assignment_jobs_do_not_block_later_jobs(pool: sqlx::PgPool) {
+    let store = PgStore::from_pool(pool);
+    let bad = store
+        .enqueue_job(
+            "assignment.set",
+            serde_json::json!({
+                "subscription_id": 999,
+                "node_ids": [],
+            }),
+            Some("root"),
+            Some("req-bad"),
+            NOW,
+        )
+        .await
+        .unwrap();
+    let good = store
+        .enqueue_job(
+            "node.sync",
+            serde_json::json!({ "node_id": nid(7).to_string() }),
+            Some("root"),
+            Some("req-good"),
+            NOW,
+        )
+        .await
+        .unwrap();
+    assert_eq!(store.process_jobs(NOW + 1).await.unwrap(), 2);
+    let bad = store.get_job(bad.id).await.unwrap().unwrap();
+    assert_eq!(bad.status, "failed", "{bad:?}");
+    assert!(bad.error.is_some());
+    let good = store.get_job(good.id).await.unwrap().unwrap();
+    assert_eq!(good.status, "applied", "{good:?}");
+}

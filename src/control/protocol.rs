@@ -702,13 +702,15 @@ impl Message {
                 }
             }
             Message::NodeIngest(batch) => {
+                let max_seq = i64::MAX as u64;
                 if batch.entries.is_empty()
                     || batch.entries.len() > MAX_LOG_ENTRIES_PER_MESSAGE
                     || batch.boot_id.is_empty()
                     || batch.boot_id.len() > MAX_STRING_BYTES
+                    || batch.first_seq > max_seq
+                    || batch.last_seq > max_seq
                     || batch.last_seq < batch.first_seq
-                    || batch.last_seq.saturating_sub(batch.first_seq) + 1
-                        != batch.entries.len() as u64
+                    || batch.last_seq - batch.first_seq != batch.entries.len() as u64 - 1
                     || batch.entries.iter().any(node_log_entry_too_large)
                 {
                     Err(ProtocolError::InvalidMessage("invalid node ingest batch"))
@@ -729,7 +731,8 @@ impl Message {
             Message::NodeMetrics(metrics) => validate_node_metrics(metrics),
             Message::NodeState(state) => validate_node_state(state),
             Message::MetricsBatch(batch) => {
-                if batch.boot_id.len() > MAX_STRING_BYTES
+                if batch.boot_id.is_empty()
+                    || batch.boot_id.len() > MAX_STRING_BYTES
                     || batch.samples.len() > MAX_METRICS_BATCH
                     || batch.samples.iter().any(|sample| {
                         sample.scope.len() > MAX_STRING_BYTES

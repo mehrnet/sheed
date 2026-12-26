@@ -119,8 +119,22 @@ pub fn wireguard_link_with_group(
     }
     if inbound.protocol == "amneziawg" {
         // Hiddify's awg:// parser reads the same lowercase keys as .conf.
-        for key in ["jc", "jmin", "jmax", "s1", "s2", "h1", "h2", "h3", "h4"] {
-            if let Some(value) = interface.get(key).and_then(uri_value) {
+        for (key, alias) in [
+            ("jc", "Jc"),
+            ("jmin", "Jmin"),
+            ("jmax", "Jmax"),
+            ("s1", "S1"),
+            ("s2", "S2"),
+            ("h1", "H1"),
+            ("h2", "H2"),
+            ("h3", "H3"),
+            ("h4", "H4"),
+        ] {
+            if let Some(value) = interface
+                .get(key)
+                .or_else(|| interface.get(alias))
+                .and_then(uri_value)
+            {
                 link.push('&');
                 link.push_str(key);
                 link.push('=');
@@ -278,7 +292,7 @@ pub fn shadowsocks_v2rayng_outbound(
             "concurrency": -1
         },
         "settings": {
-            "address": ws.link_host(),
+            "address": crate::url_util::normalize_host(ws.link_host()).ok()?,
             "port": ws.client_port,
             "method": method,
             "password": format!("{server_psk}:{u_psk}"),

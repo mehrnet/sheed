@@ -443,6 +443,54 @@ impl NodePolicyTransaction<'_> {
             .await
     }
 
+    /// Return the node's stable policy generation for this content hash.
+    ///
+    /// Content changes increment the durable generation; identical content
+    /// reuses it. The node-locked transaction serializes concurrent panels.
+    pub async fn assign_policy_generation(&mut self, content_hash: u64) -> Result<u64, StoreError> {
+        let node_id = self.node_id.to_string();
+        let hash = content_hash.to_be_bytes().to_vec();
+        let row = sqlx::query(
+            "SELECT generation, content_hash
+             FROM node_policy_versions
+             WHERE node_id = $1
+             FOR UPDATE",
+        )
+        .bind(&node_id)
+        .fetch_optional(&mut *self.tx)
+        .await?;
+        let Some(row) = row else {
+            sqlx::query(
+                "INSERT INTO node_policy_versions (node_id, generation, content_hash)
+                 VALUES ($1, 1, $2)",
+            )
+            .bind(&node_id)
+            .bind(&hash)
+            .execute(&mut *self.tx)
+            .await?;
+            return Ok(1);
+        };
+        let generation: i64 = row.try_get("generation")?;
+        let existing: Vec<u8> = row.try_get("content_hash")?;
+        if existing.as_slice() == hash.as_slice() {
+            return u64_from_i64(generation);
+        }
+        let next = generation
+            .checked_add(1)
+            .ok_or(StoreError::Corrupt("policy generation overflow"))?;
+        sqlx::query(
+            "UPDATE node_policy_versions
+             SET generation = $2, content_hash = $3
+             WHERE node_id = $1",
+        )
+        .bind(&node_id)
+        .bind(next)
+        .bind(&hash)
+        .execute(&mut *self.tx)
+        .await?;
+        u64_from_i64(next)
+    }
+
     pub async fn finish(self) -> Result<(), StoreError> {
         self.tx.commit().await?;
         Ok(())
