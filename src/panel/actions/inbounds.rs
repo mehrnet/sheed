@@ -207,6 +207,7 @@ pub(super) async fn import_inbound(
         validate_inbound_id(id)?;
     }
     let protocol = input.get_str("protocol")?;
+    ensure_nodes_support_inbound_protocol(state, &nodes, protocol).await?;
     ensure_node_inbound_capacity(state, &nodes, inbound_id.as_deref()).await?;
     let users = parse_inbound_users(input)?;
     if users.len() > MAX_USERS_PER_INBOUND {
@@ -405,6 +406,7 @@ pub(super) async fn assign_inbound(
         .into_iter()
         .find(|inbound| inbound.id == id)
     {
+        ensure_nodes_support_inbound_protocol(state, &nodes, &current.protocol).await?;
         ensure_node_protocol_uniqueness(
             state,
             &nodes,

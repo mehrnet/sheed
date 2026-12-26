@@ -288,10 +288,20 @@ impl MasterService {
             entitlements,
             assigned_marks,
             persisted,
+            node_capabilities,
         } = data;
         let node_id_key = node_id.to_string();
+        // Never send an inbound the node reported it cannot run: the node
+        // rejects an unsupported protocol as a whole-policy failure, and
+        // public rendering already filters the same capability report.
         let inbounds: Vec<InboundSpec> = inbound_records
             .into_iter()
+            .filter(|inbound| {
+                crate::store::capabilities_support_protocol(
+                    node_capabilities.as_ref(),
+                    &inbound.protocol,
+                )
+            })
             .map(|inbound| {
                 let inbound_id = inbound.id.clone();
                 InboundSpec {
@@ -327,6 +337,12 @@ impl MasterService {
             .collect();
         let outbounds: Vec<OutboundSpec> = outbound_records
             .into_iter()
+            .filter(|outbound| {
+                crate::store::capabilities_support_outbound_protocol(
+                    node_capabilities.as_ref(),
+                    &outbound.protocol,
+                )
+            })
             .map(|outbound| OutboundSpec {
                 id: outbound.id,
                 name: outbound.name,
@@ -360,10 +376,15 @@ impl MasterService {
                 .copied()
                 .unwrap_or(0)
                 == 0;
-            let blackhole = |outbound_id: &str| {
+            let blackhole = |inbound_id: Option<&str>, outbound_id: &str| {
                 exhausted
                     || !entitlement.allows_outbound(outbound_id)
                     || !outbound_ids.contains(outbound_id)
+                    || inbound_id
+                        .and_then(|id| inbounds.iter().find(|inbound| inbound.id == id))
+                        .is_some_and(|inbound| {
+                            !group_egress_supported(&inbound.protocol, outbound_id, &outbounds)
+                        })
             };
             let specific_ids: BTreeSet<&str> = entitlement
                 .routes
@@ -391,7 +412,7 @@ impl MasterService {
                     subscription_id: assigned.subscription_id,
                     fwmark: route.fwmark,
                     inbound_id: route.inbound_id.clone(),
-                    blackhole: blackhole(&route.outbound_id),
+                    blackhole: blackhole(Some(inbound_id), &route.outbound_id),
                     outbound_id: route.outbound_id.clone(),
                 });
             }
@@ -410,7 +431,7 @@ impl MasterService {
                             subscription_id: assigned.subscription_id,
                             fwmark: route.fwmark,
                             inbound_id: Some(inbound_id.clone()),
-                            blackhole: blackhole(&route.outbound_id),
+                            blackhole: blackhole(Some(inbound_id.as_str()), &route.outbound_id),
                             outbound_id: route.outbound_id.clone(),
                         });
                     }
@@ -420,7 +441,7 @@ impl MasterService {
                         subscription_id: assigned.subscription_id,
                         fwmark: route.fwmark,
                         inbound_id: None,
-                        blackhole: blackhole(&route.outbound_id),
+                        blackhole: blackhole(None, &route.outbound_id),
                         outbound_id: route.outbound_id.clone(),
                     });
                 }
@@ -777,10 +798,11 @@ impl MasterService {
 /// bypass traffic. Hysteria 2 cannot pin dialer traffic to a kernel mark, so
 /// only direct grouped egress is safe.
 fn group_egress_supported(protocol: &str, outbound_id: &str, outbounds: &[OutboundSpec]) -> bool {
-    protocol != "hysteria2"
-        || outbounds
-            .iter()
-            .any(|outbound| outbound.id == outbound_id && outbound.protocol == "direct")
+    let outbound_protocol = outbounds
+        .iter()
+        .find(|outbound| outbound.id == outbound_id)
+        .map(|outbound| outbound.protocol.as_str());
+    crate::panel::links::grouped_egress_supported(protocol, outbound_protocol)
 }
 
 fn listener_base_port(inbound: &InboundSpec) -> Option<u16> {

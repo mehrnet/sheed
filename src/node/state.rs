@@ -79,7 +79,7 @@ pub fn detect(instance: &NodeInstance) -> NodeCapabilities {
     let mut cores = Vec::new();
     for kind in data_plane.effective_kinds() {
         let binary = core_binary(kind, instance);
-        let available = binary_available(binary);
+        let available = kind == DataPlaneKind::Proxy || binary_available(binary);
         cores.push(crate::control::CoreCapability {
             core: kind.as_str().to_owned(),
             available,
@@ -101,6 +101,15 @@ pub fn detect(instance: &NodeInstance) -> NodeCapabilities {
         features,
         cores,
     }
+}
+
+/// Whether a configured core can actually run in this process. The native
+/// proxy runs in-process and needs no external binary.
+pub(crate) fn kind_available(instance: &NodeInstance, kind: DataPlaneKind) -> bool {
+    if kind == DataPlaneKind::None {
+        return false;
+    }
+    kind == DataPlaneKind::Proxy || binary_available(core_binary(kind, instance))
 }
 
 fn core_binary(kind: DataPlaneKind, instance: &NodeInstance) -> &str {

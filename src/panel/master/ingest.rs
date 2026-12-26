@@ -107,11 +107,30 @@ impl MasterService {
                 Message::error(ErrorCode::StaleEpoch, "state epoch does not match session"),
             )]);
         }
-        self.store
-            .record_node_capabilities(state.node_id, &state.capabilities, now)
+        let node_id = state.node_id;
+        let capabilities_changed = self
+            .store
+            .record_node_capabilities(node_id, &state.capabilities, now)
             .await?;
         self.live.publish_state(state.clone(), now);
-        self.node_state.insert(state.node_id, state);
+        self.node_state.insert(node_id, state);
+        if !capabilities_changed {
+            return Ok(Vec::new());
+        }
+        // Capability changes change which inbounds/outbounds are policy-eligible.
+        // Re-plan immediately instead of waiting for the next tick.
+        let previous = self
+            .live
+            .expected_policy(node_id)
+            .map(|(_, checksum)| checksum);
+        let policy = self.policy_message(node_id, session.epoch).await?;
+        let checksum = match &policy {
+            Message::Policy(policy) => crate::control::policy_checksum(policy),
+            _ => 0,
+        };
+        if previous != Some(checksum) {
+            return Ok(vec![(connection_id, policy)]);
+        }
         Ok(Vec::new())
     }
 

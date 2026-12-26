@@ -48,10 +48,23 @@ async fn after_create(store: &PgStore, events: &EventHub, notification: &Notific
     spawn_pending(store.clone(), notification.created_at);
 }
 
+/// Process-wide single-flight gate for outbox deliveries. Multiple master
+/// ticks and notification-creation callbacks skip while one delivery task is
+/// already running, so HTTP timeouts cannot accumulate unbounded tasks.
+static OUTBOX_DRAIN_SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+
+fn try_outbox_drain_permit() -> Option<tokio::sync::SemaphorePermit<'static>> {
+    OUTBOX_DRAIN_SLOT.try_acquire().ok()
+}
+
 /// Trigger a non-blocking outbox drain. The master tick calls this so failed
 /// or delayed deliveries are retried across panel processes and restarts.
 pub fn spawn_pending(store: PgStore, now: u64) {
+    let Some(permit) = try_outbox_drain_permit() else {
+        return;
+    };
     tokio::spawn(async move {
+        let _permit = permit;
         if let Err(error) = deliver_pending(&store, now).await {
             eprintln!("notification outbox drain failed: {error}");
         }
@@ -104,5 +117,18 @@ async fn deliver(entry: &NotificationOutboxEntry) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!("webhook returned HTTP {}", response.status()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn outbox_drain_is_single_flight() {
+        let first = try_outbox_drain_permit().expect("outbox slot should start free");
+        assert!(try_outbox_drain_permit().is_none());
+        drop(first);
+        assert!(try_outbox_drain_permit().is_some());
     }
 }

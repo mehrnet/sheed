@@ -167,28 +167,44 @@ impl PgStore {
                     .ct_eq(stored_fingerprint.as_slice()),
         ))
     }
-    /// Persist the last capability report from a node so panel rendering can
-    /// avoid publishing protocols the node cannot run.
+    /// Persist the last capability report from a node so panel rendering and
+    /// policy projection can avoid protocols the node cannot run. Returns
+    /// whether the capability document actually changed.
     pub async fn record_node_capabilities(
         &self,
         node_id: Id,
         capabilities: &crate::control::NodeCapabilities,
         now: u64,
-    ) -> Result<(), StoreError> {
+    ) -> Result<bool, StoreError> {
         let value = serde_json::to_value(capabilities)
             .map_err(|_| StoreError::Corrupt("node capabilities are not JSON"))?;
-        sqlx::query(
-            "UPDATE nodes
-             SET capabilities = $2, capabilities_at = $3
-             WHERE id = $1
-               AND (capabilities IS DISTINCT FROM $2 OR capabilities_at IS NULL)",
-        )
-        .bind(node_id.to_string())
-        .bind(value)
-        .bind(now_i64(now)?)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
+        let mut tx = self.pool.begin().await?;
+        let row =
+            sqlx::query("SELECT capabilities, capabilities_at FROM nodes WHERE id = $1 FOR UPDATE")
+                .bind(node_id.to_string())
+                .fetch_optional(&mut *tx)
+                .await?;
+        let Some(row) = row else {
+            tx.commit().await?;
+            return Ok(false);
+        };
+        let previous: Option<serde_json::Value> = row.try_get("capabilities")?;
+        let previous_at: Option<i64> = row.try_get("capabilities_at")?;
+        let changed = previous.as_ref() != Some(&value);
+        if changed || previous_at.is_none() {
+            sqlx::query(
+                "UPDATE nodes
+                 SET capabilities = $2, capabilities_at = $3
+                 WHERE id = $1",
+            )
+            .bind(node_id.to_string())
+            .bind(&value)
+            .bind(now_i64(now)?)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(changed)
     }
     /// Record a successful node authentication for presence/audit.
     pub async fn touch_node(&self, node_id: Id, now: u64) -> Result<(), StoreError> {

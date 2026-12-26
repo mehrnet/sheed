@@ -647,3 +647,60 @@ async fn notifications_are_read_acknowledged_and_can_open_logs(pool: sqlx::PgPoo
     assert_eq!(status, StatusCode::OK);
     assert_eq!(entry["entry"]["log_id"], log_id);
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn stale_admin_action_idempotency_key_fails_closed_without_double_apply(pool: sqlx::PgPool) {
+    let (app, token) = owner_app(&pool).await;
+    let (status, created) = action(&app, &token, "subscriptions.create", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let subscription_id = created["subscription_id"].as_u64().unwrap();
+
+    // Simulate an admin request that committed/failed without completing its
+    // idempotency row (e.g. process death after the mutation transaction).
+    let store = PgStore::from_pool(pool.clone());
+    assert!(matches!(
+        store
+            .begin_idempotent(
+                "stale-admin-action",
+                "subscriptions.activate_quota",
+                Some("root"),
+                Some("request-that-died"),
+                1,
+            )
+            .await
+            .unwrap(),
+        sheed::store::IdempotencyState::Started
+    ));
+
+    let response = app
+        .clone()
+        .oneshot(
+            request("POST", "/api/v1/actions/subscriptions.activate_quota")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header("idempotency-key", "stale-admin-action")
+                .body(Body::from(
+                    json!({
+                        "subscription_id": subscription_id,
+                        "gb": 5,
+                        "duration_h": 24,
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let (_, subscription) = action(
+        &app,
+        &token,
+        "subscriptions.get",
+        json!({ "subscription_id": subscription_id }),
+    )
+    .await;
+    assert_eq!(
+        subscription["summary"]["quotas"], 0,
+        "stale idempotency key must not re-run the mutation: {subscription}"
+    );
+}

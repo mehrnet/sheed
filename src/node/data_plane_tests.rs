@@ -384,3 +384,14 @@ fn node_rejects_unsafe_legacy_settings_and_credentials() {
     };
     assert!(projection.apply_policy(&policy).is_err());
 }
+
+#[test]
+fn configured_but_unavailable_core_rejects_policy_inbound() {
+    let dir = tempdir().unwrap();
+    let mut projection = projection_with_id(dir.path(), crate::id::Id::from(7u128));
+    projection.available_kinds.clear();
+    let error = projection
+        .apply_policy(&test_policy(inbound_set(1), &[1]))
+        .expect_err("unavailable configured core must reject the inbound");
+    assert!(format!("{error:#}").contains("unavailable"), "{error:#}");
+}

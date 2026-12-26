@@ -316,34 +316,76 @@ impl NodeSummary {
     /// Nodes that have never reported capabilities keep the historical
     /// behaviour (render them) so old nodes and tests keep working.
     pub fn supports_protocol(&self, protocol: &str) -> bool {
-        let Some(capabilities) = &self.capabilities else {
-            return true;
-        };
-        let core = match protocol {
-            "wireguard" => "wireguard",
-            "amneziawg" => "amneziawg",
-            "openvpn" => "openvpn",
-            "l2tp" | "l2tp-ipsec" => "l2tp",
-            "ikev2" => "ikev2",
-            "shadowsocks" => "shadowsocks",
-            "hysteria2" => "hysteria2",
-            "trojan" => "trojan",
-            "socks" | "http" | "mixed" => "proxy",
-            _ => return false,
-        };
-        capabilities
-            .get("cores")
-            .and_then(serde_json::Value::as_array)
-            .is_some_and(|cores| {
-                cores.iter().any(|capability| {
-                    capability.get("core").and_then(serde_json::Value::as_str) == Some(core)
-                        && capability
-                            .get("available")
-                            .and_then(serde_json::Value::as_bool)
-                            == Some(true)
-                })
-            })
+        capabilities_support_protocol(self.capabilities.as_ref(), protocol)
     }
+
+    /// Whether the node can run an outbound protocol's egress core. Direct
+    /// egress is always available.
+    pub fn supports_outbound_protocol(&self, protocol: &str) -> bool {
+        capabilities_support_outbound_protocol(self.capabilities.as_ref(), protocol)
+    }
+}
+
+fn inbound_core(protocol: &str) -> Option<&'static str> {
+    match protocol {
+        "wireguard" => Some("wireguard"),
+        "amneziawg" => Some("amneziawg"),
+        "openvpn" => Some("openvpn"),
+        "l2tp" | "l2tp-ipsec" => Some("l2tp"),
+        "ikev2" => Some("ikev2"),
+        "shadowsocks" => Some("shadowsocks"),
+        "hysteria2" => Some("hysteria2"),
+        "trojan" => Some("trojan"),
+        "socks" | "http" | "mixed" => Some("proxy"),
+        _ => None,
+    }
+}
+
+fn core_available(capabilities: &serde_json::Value, core: &str) -> bool {
+    capabilities
+        .get("cores")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|cores| {
+            cores.iter().any(|capability| {
+                capability.get("core").and_then(serde_json::Value::as_str) == Some(core)
+                    && capability
+                        .get("available")
+                        .and_then(serde_json::Value::as_bool)
+                        == Some(true)
+            })
+        })
+}
+
+/// Capability check shared by node policy projection and public rendering.
+/// Unknown node capabilities preserve legacy rendering for old nodes.
+pub fn capabilities_support_protocol(
+    capabilities: Option<&serde_json::Value>,
+    protocol: &str,
+) -> bool {
+    let Some(capabilities) = capabilities else {
+        return true;
+    };
+    let Some(core) = inbound_core(protocol) else {
+        return false;
+    };
+    core_available(capabilities, core)
+}
+
+/// Capability check for outbound egress protocols. `direct` needs no core.
+pub fn capabilities_support_outbound_protocol(
+    capabilities: Option<&serde_json::Value>,
+    protocol: &str,
+) -> bool {
+    let Some(capabilities) = capabilities else {
+        return true;
+    };
+    if protocol == "direct" {
+        return true;
+    }
+    let Some(core) = inbound_core(protocol) else {
+        return false;
+    };
+    core_available(capabilities, core)
 }
 
 #[derive(Debug, Clone)]

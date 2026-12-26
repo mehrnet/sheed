@@ -166,6 +166,13 @@ async fn panel_admin_lifecycle_and_owner_protection(pool: sqlx::PgPool) {
 
     assert!(store.delete_panel_admin(admin.admin_id).await.unwrap());
     assert!(store.panel_admin(admin.admin_id).await.unwrap().is_none());
+    let remaining_tokens: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM api_tokens WHERE user_id = $1")
+            .bind(admin.admin_id as i64)
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    assert_eq!(remaining_tokens, 0);
 }
 
 #[sqlx::test]

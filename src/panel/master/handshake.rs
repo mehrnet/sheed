@@ -441,7 +441,7 @@ impl MasterService {
         let sender = self.replica_snapshot_tx.clone();
         let handle = tokio::spawn(async move {
             let encoded = match limit.acquire_owned().await {
-                Ok(_permit) => {
+                Ok(permit) => {
                     let projection = match store.replica_projection().await {
                         Ok(projection) => projection,
                         Err(error) => {
@@ -460,7 +460,7 @@ impl MasterService {
                     };
                     let generation = projection.generation;
                     let contract = (version >= 2).then(crate::replica::ReplicaContract::panel_only);
-                    let payload = tokio::task::spawn_blocking(move || {
+                    let payload = encode_replica_payload_with_permit(permit, move || {
                         match contract {
                             Some(contract) => {
                                 crate::replica::encode_snapshot_v2(&projection, contract)
@@ -471,7 +471,7 @@ impl MasterService {
                     })
                     .await;
                     match payload {
-                        Ok(Ok(payload)) => {
+                        Ok(payload) => {
                             match crate::replica::validate_snapshot_size(payload.len() as u64) {
                                 Ok(()) => {
                                     let sha256 = crate::replica::sha256_hex(&payload);
@@ -485,8 +485,7 @@ impl MasterService {
                                 Err(error) => Err(error.to_string()),
                             }
                         }
-                        Ok(Err(error)) => Err(error),
-                        Err(error) => Err(format!("replica snapshot worker failed: {error}")),
+                        Err(error) => Err(error),
                     }
                 }
                 Err(error) => Err(format!("replica snapshot workers stopped: {error}")),
@@ -683,5 +682,59 @@ impl MasterService {
         };
         stream.next_offset = end;
         vec![(connection_id, Message::ReplicaChunk(chunk))]
+    }
+}
+
+/// Run snapshot encoding on the blocking pool while keeping the concurrency
+/// permit inside the blocking closure. Cancelling the outer async task then
+/// drops the result receiver, but the CPU-bound encode still owns the permit
+/// until it actually finishes, so hello/disconnect churn stays bounded.
+async fn encode_replica_payload_with_permit<F>(
+    permit: tokio::sync::OwnedSemaphorePermit,
+    encode: F,
+) -> Result<Vec<u8>, String>
+where
+    F: FnOnce() -> Result<Vec<u8>, String> + Send + 'static,
+{
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        encode()
+    })
+    .await
+    .map_err(|error| format!("replica snapshot worker failed: {error}"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn snapshot_permit_stays_held_until_the_blocking_encode_finishes() {
+        let limit = Arc::new(tokio::sync::Semaphore::new(1));
+        let permit = limit.clone().acquire_owned().await.unwrap();
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let task = tokio::spawn(encode_replica_payload_with_permit(permit, move || {
+            let _ = started_tx.send(());
+            let _ = release_rx.recv();
+            Ok(vec![1, 2, 3])
+        }));
+        started_rx.await.unwrap();
+        task.abort();
+        let _ = task.await;
+        assert_eq!(
+            limit.available_permits(),
+            0,
+            "cancelled snapshot job released its encode permit early"
+        );
+        assert!(limit.clone().try_acquire_owned().is_err());
+        release_tx.send(()).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while limit.available_permits() == 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("blocking encode never released its permit");
     }
 }

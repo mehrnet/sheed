@@ -432,3 +432,97 @@ async fn a_hanging_connect_does_not_stop_offline_ticks() {
         "session state must be persisted while a connect attempt hangs"
     );
 }
+
+struct DropTrackedStream {
+    inner: tokio::io::DuplexStream,
+    dropped: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl tokio::io::AsyncRead for DropTrackedStream {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl tokio::io::AsyncWrite for DropTrackedStream {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+impl Drop for DropTrackedStream {
+    fn drop(&mut self) {
+        self.dropped
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+#[tokio::test]
+async fn cancelling_a_connection_aborts_its_reader_task_and_releases_the_stream() {
+    let (node_side, mut master_side) = tokio::io::duplex(64 * 1024);
+    let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stream = DropTrackedStream {
+        inner: node_side,
+        dropped: dropped.clone(),
+    };
+    let meter = AtomicMeter(Arc::new(AtomicU64::new(0)));
+    let sink = RecordingSink(Arc::new(Mutex::new((0, false))));
+    let mut session = NodeSession::new(config(), 7).unwrap();
+    let mut logs = RecordingLogSink::default();
+    let mut state = ();
+    let node_task = tokio::spawn(async move {
+        let mut meter = meter;
+        let mut sink = sink;
+        run_node_connection_with_state(
+            stream,
+            &mut session,
+            &mut meter,
+            &mut sink,
+            &mut logs,
+            &mut state,
+        )
+        .await
+    });
+
+    let hello = timeout(
+        Duration::from_secs(2),
+        read_message(&mut master_side, 1 << 20),
+    )
+    .await
+    .expect("hello timed out")
+    .unwrap()
+    .unwrap();
+    assert!(matches!(hello, Message::Hello(_)));
+
+    node_task.abort();
+    let _ = node_task.await;
+    timeout(Duration::from_secs(1), async {
+        while !dropped.load(std::sync::atomic::Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("cancelled connection leaked its reader task and stream");
+}

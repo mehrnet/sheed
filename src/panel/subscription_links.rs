@@ -247,10 +247,25 @@ pub(crate) fn openvpn_profile(
         else {
             continue;
         };
+        let outbound = render_outbound;
+        let Some(outbound_protocol) = catalog
+            .outbounds
+            .iter()
+            .find(|item| item.id == outbound)
+            .map(|item| item.protocol.as_str())
+        else {
+            continue;
+        };
+        let supports_outbound = catalog
+            .nodes
+            .iter()
+            .any(|node| node.id == node_id && node.supports_outbound_protocol(outbound_protocol));
+        if !supports_outbound {
+            continue;
+        }
         let Some(address) = crate::url_util::format_host(&address).ok() else {
             continue;
         };
-        let outbound = render_outbound;
         let groups = catalog.groups_for_node(&node_id.to_string());
         let matching = groups
             .iter()
@@ -362,6 +377,20 @@ pub(crate) fn subscription_links(
         let Some(outbound) = access.open_outbound(&inbound.id) else {
             continue;
         };
+        let Some(outbound_protocol) = catalog
+            .outbounds
+            .iter()
+            .find(|item| item.id == outbound)
+            .map(|item| item.protocol.as_str())
+        else {
+            continue;
+        };
+        if !crate::panel::links::grouped_egress_supported(
+            &inbound.protocol,
+            Some(outbound_protocol),
+        ) {
+            continue;
+        }
         for node_id in &inbound.nodes {
             if node_filter.is_some_and(|filter| filter != node_id.as_str()) {
                 continue;
@@ -373,6 +402,7 @@ pub(crate) fn subscription_links(
                 !node.revoked
                     && node.id.to_string() == *node_id
                     && node.supports_protocol(&inbound.protocol)
+                    && node.supports_outbound_protocol(outbound_protocol)
             }) else {
                 continue;
             };
@@ -756,5 +786,70 @@ mod tests {
         path_only.settings["tls_crypt"] = json!("/etc/openvpn/ta.key");
         catalog.inbounds = vec![path_only];
         assert!(openvpn_profile(&catalog, &access, None, None).is_err());
+    }
+    #[test]
+    fn hysteria2_non_direct_routes_do_not_render_dead_links() {
+        let inbound = InboundRecord {
+            id: "hy2".into(),
+            name: "HY2".into(),
+            protocol: "hysteria2".into(),
+            settings: json!({
+                "port": 443,
+                "sni": "hy.example.test"
+            }),
+            enabled: true,
+            generation: 1,
+            nodes: vec![node_id().to_string()],
+            users: vec![InboundUserRecord {
+                subscription_id: 7,
+                credentials: json!({ "username": "u1", "password": "p1" }),
+                enabled: true,
+            }],
+            created_at: 0,
+            updated_at: 0,
+        };
+        let mut wg_outbound = direct_outbound();
+        wg_outbound.id = "wg".into();
+        wg_outbound.protocol = "wireguard".into();
+        let inbound_access = |outbound_id: &str| SubscriptionEntitlement {
+            subscription_id: 7,
+            fwmark: 1000,
+            access_group_id: Some("group".into()),
+            access_group_name: Some("Group".into()),
+            access_group_description: "test".into(),
+            access_enabled: true,
+            inbound_ids: vec![inbound.id.clone()],
+            outbound_ids: vec!["direct".into(), "wg".into()],
+            routes: vec![SubscriptionRoute {
+                inbound_id: None,
+                outbound_id: outbound_id.into(),
+                fwmark: 1000,
+            }],
+            enabled_inbound_ids: vec![inbound.id.clone()],
+            users_by_inbound: BTreeMap::from([(
+                inbound.id.clone(),
+                vec![EntitlementUser {
+                    subscription_id: 7,
+                    enabled: true,
+                    inbound_enabled: true,
+                }],
+            )]),
+            open_routes: BTreeMap::from([(inbound.id.clone(), outbound_id.to_owned())]),
+            assigned_node_ids: [node_id().to_string()].into_iter().collect(),
+        };
+        let catalog = SubscriptionCatalog {
+            inbounds: vec![inbound.clone()],
+            nodes: vec![node(None)],
+            outbounds: vec![direct_outbound(), wg_outbound],
+            listener_groups: BTreeMap::from([(node_id().to_string(), Vec::new())]),
+        };
+        let non_direct = subscription_links(&catalog, &inbound_access("wg"), None, None).unwrap();
+        assert!(
+            non_direct.is_empty(),
+            "non-direct Hysteria2 must not fall back to a dead link: {non_direct:?}"
+        );
+        let direct = subscription_links(&catalog, &inbound_access("direct"), None, None).unwrap();
+        assert_eq!(direct.len(), 1, "{direct:?}");
+        assert!(direct[0].starts_with("hysteria2://"), "{direct:?}");
     }
 }

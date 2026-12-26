@@ -74,15 +74,20 @@ impl Projection {
         let mut failures = Vec::new();
         if let Some(set) = self.inbounds.as_ref() {
             for inbound in &set.inbounds {
-                if !self
-                    .kinds
-                    .iter()
-                    .any(|kind| super::validate::inbound_matches_kind(*kind, &inbound.protocol))
-                {
-                    failures.push(format!(
+                let configured =
+                    self.kinds.iter().copied().find(|kind| {
+                        super::validate::inbound_matches_kind(*kind, &inbound.protocol)
+                    });
+                match configured {
+                    None => failures.push(format!(
                         "{}: node does not run a core for protocol {}",
                         inbound.id, inbound.protocol
-                    ));
+                    )),
+                    Some(kind) if !self.available_kinds.contains(&kind) => failures.push(format!(
+                        "{}: node core for protocol {} is unavailable",
+                        inbound.id, inbound.protocol
+                    )),
+                    Some(_) => {}
                 }
             }
         }

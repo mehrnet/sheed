@@ -254,6 +254,7 @@ struct CoreCommands {
 pub struct Projection {
     node_id: String,
     kinds: Vec<DataPlaneKind>,
+    available_kinds: Vec<DataPlaneKind>,
     desired_state_path: PathBuf,
     wireguard_config_path: PathBuf,
     amneziawg_config_path: PathBuf,

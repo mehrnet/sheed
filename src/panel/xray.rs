@@ -74,7 +74,22 @@ pub(crate) fn xray_required(
         if !custom && !shadowsocks_ws {
             continue;
         }
-        if access.open_outbound(&inbound.id).is_none() || !access.has_enabled_user(&inbound.id) {
+        let Some(route) = access.open_outbound(&inbound.id) else {
+            continue;
+        };
+        let Some(outbound_protocol) = catalog
+            .outbounds
+            .iter()
+            .find(|item| item.id == route)
+            .map(|item| item.protocol.as_str())
+        else {
+            continue;
+        };
+        if !crate::panel::links::grouped_egress_supported(
+            &inbound.protocol,
+            Some(outbound_protocol),
+        ) || !access.has_enabled_user(&inbound.id)
+        {
             continue;
         }
         let has_node = inbound.nodes.iter().any(|node_id| {
@@ -84,6 +99,7 @@ pub(crate) fn xray_required(
                     !node.revoked
                         && node.id.to_string() == *node_id
                         && node.supports_protocol(&inbound.protocol)
+                        && node.supports_outbound_protocol(outbound_protocol)
                         && node
                             .address
                             .as_deref()
@@ -119,6 +135,20 @@ pub(crate) fn subscription_xray_configs(
         let Some(route) = access.open_outbound(&inbound.id) else {
             continue;
         };
+        let Some(outbound_protocol) = catalog
+            .outbounds
+            .iter()
+            .find(|item| item.id == route)
+            .map(|item| item.protocol.as_str())
+        else {
+            continue;
+        };
+        if !crate::panel::links::grouped_egress_supported(
+            &inbound.protocol,
+            Some(outbound_protocol),
+        ) {
+            continue;
+        }
         if !access.has_enabled_user(&inbound.id) {
             continue;
         }
@@ -133,6 +163,7 @@ pub(crate) fn subscription_xray_configs(
                 !node.revoked
                     && node.id.to_string() == *node_id
                     && node.supports_protocol(&inbound.protocol)
+                    && node.supports_outbound_protocol(outbound_protocol)
             }) else {
                 continue;
             };
@@ -189,9 +220,9 @@ pub(crate) fn subscription_xray_configs(
                 None => node_address,
             };
             let port = match &ws {
-                Some(ws) => group_port
-                    .map(u64::from)
-                    .unwrap_or(u64::from(ws.client_port)),
+                // WebSocket clients dial the public/CDN endpoint, never the
+                // listener-group origin port allocated on the node.
+                Some(ws) => u64::from(ws.client_port),
                 None => group_port
                     .map(u64::from)
                     .or_else(|| inbound.settings.get("port").and_then(Value::as_u64))

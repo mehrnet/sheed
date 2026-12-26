@@ -1349,3 +1349,281 @@ async fn replica_revisions_are_commit_ordered_and_include_access_group_metadata(
     assert!(rows.iter().any(|(_, key)| key == "1"));
     assert!(store.replica_generation().await.unwrap() >= rows.last().unwrap().0 as u64);
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn hysteria2_non_direct_policy_route_is_blackholed_without_a_group(pool: sqlx::PgPool) {
+    let mut service = make_service(pool, key());
+    service.insert_empty_subscription(SUB, T0).await.unwrap();
+    service.activate(SUB, quota(1, 24, 0), T0).await.unwrap();
+    service
+        .store()
+        .upsert_node(node_a(), "token", [5u8; 32], T0)
+        .await
+        .unwrap();
+    let inbound = service
+        .store()
+        .upsert_inbound(
+            InboundInput {
+                id: None,
+                name: "hy2".into(),
+                protocol: "hysteria2".into(),
+                settings: serde_json::json!({"port": 443, "sni": "hy.example.test"}),
+                enabled: true,
+                nodes: vec![node_a().to_string()],
+                users: vec![InboundUserInput {
+                    subscription_id: SUB,
+                    credentials: serde_json::json!({"username": "u1", "password": "p1"}),
+                    enabled: true,
+                }],
+            },
+            T0,
+        )
+        .await
+        .unwrap();
+    let outbound = service
+        .store()
+        .upsert_outbound(
+            OutboundInput {
+                id: None,
+                name: "wg-egress".into(),
+                protocol: "wireguard".into(),
+                settings: serde_json::json!({}),
+                enabled: true,
+                nodes: vec![node_a().to_string()],
+            },
+            T0,
+        )
+        .await
+        .unwrap();
+    let group = service
+        .store()
+        .upsert_access_group(
+            AccessGroupInput {
+                access_group_id: None,
+                name: "hy2 access".into(),
+                description: String::new(),
+                enabled: true,
+                inbound_ids: vec![inbound.id.clone()],
+                outbound_ids: vec![outbound.id.clone()],
+            },
+            T0,
+        )
+        .await
+        .unwrap();
+    service
+        .store()
+        .set_subscription_access_group(SUB, &group.access_group_id, None, T0)
+        .await
+        .unwrap();
+    service
+        .store()
+        .set_subscription_route(SUB, None, &outbound.id, T0)
+        .await
+        .unwrap();
+    service.assign(node_a(), SUB, T0).await.unwrap();
+
+    let conn = service.connect();
+    let out = service
+        .handle(conn, hello(node_a(), EPOCH_A), T0)
+        .await
+        .unwrap();
+    let policy = out
+        .iter()
+        .find_map(|(_, message)| match message {
+            Message::Policy(policy) => Some(policy.as_ref().clone()),
+            _ => None,
+        })
+        .expect("policy");
+    let route = policy
+        .routes
+        .iter()
+        .find(|route| route.subscription_id == SUB)
+        .expect("route");
+    assert!(route.blackhole, "{route:?}");
+    assert_eq!(route.outbound_id, outbound.id);
+    assert!(
+        policy
+            .groups
+            .iter()
+            .all(|group| group.inbound_id != inbound.id),
+        "non-direct Hysteria2 route must not allocate a listener group: {:?}",
+        policy.groups
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn capability_changes_filter_policy_and_trigger_immediate_replan(pool: sqlx::PgPool) {
+    let mut service = make_service(pool, key());
+    service.insert_empty_subscription(SUB, T0).await.unwrap();
+    service.activate(SUB, quota(1, 24, 0), T0).await.unwrap();
+    service
+        .store()
+        .upsert_node(node_a(), "token", [5u8; 32], T0)
+        .await
+        .unwrap();
+    let inbound = service
+        .store()
+        .upsert_inbound(
+            InboundInput {
+                id: None,
+                name: "wg".into(),
+                protocol: "wireguard".into(),
+                settings: serde_json::json!({
+                    "interface": {
+                        "private_key": "LHDhK3oGRvkiefQnx7OOczTY5Tic/xZ6HcMOc/gmtoM=",
+                        "listen_port": 51820
+                    }
+                }),
+                enabled: true,
+                nodes: vec![node_a().to_string()],
+                users: vec![InboundUserInput {
+                    subscription_id: SUB,
+                    credentials: serde_json::json!({
+                        "public_key": "L/wdBjh++Lt6NDErbGw/aRVQaEUIw85+44iTdaGNb6A=",
+                        "allowed_ips": "10.66.0.2/32"
+                    }),
+                    enabled: true,
+                }],
+            },
+            T0,
+        )
+        .await
+        .unwrap();
+    let outbound = service
+        .store()
+        .upsert_outbound(
+            OutboundInput {
+                id: None,
+                name: "direct".into(),
+                protocol: "direct".into(),
+                settings: serde_json::json!({}),
+                enabled: true,
+                nodes: vec![node_a().to_string()],
+            },
+            T0,
+        )
+        .await
+        .unwrap();
+    let group = service
+        .store()
+        .upsert_access_group(
+            AccessGroupInput {
+                access_group_id: None,
+                name: "access".into(),
+                description: String::new(),
+                enabled: true,
+                inbound_ids: vec![inbound.id.clone()],
+                outbound_ids: vec![outbound.id.clone()],
+            },
+            T0,
+        )
+        .await
+        .unwrap();
+    service
+        .store()
+        .set_subscription_access_group(SUB, &group.access_group_id, None, T0)
+        .await
+        .unwrap();
+    service
+        .store()
+        .set_subscription_route(SUB, None, &outbound.id, T0)
+        .await
+        .unwrap();
+    service.assign(node_a(), SUB, T0).await.unwrap();
+
+    let conn = service.connect();
+    let out = service
+        .handle(conn, hello(node_a(), EPOCH_A), T0)
+        .await
+        .unwrap();
+    let legacy_policy = out
+        .iter()
+        .find_map(|(_, message)| match message {
+            Message::Policy(policy) => Some(policy.as_ref().clone()),
+            _ => None,
+        })
+        .expect("legacy policy");
+    assert_eq!(legacy_policy.inbounds.len(), 1);
+
+    let state = |applied_generation: u64, checksum: u64, wireguard_available: bool| {
+        Message::NodeState(Box::new(NodeStateReport {
+            node_id: node_a(),
+            epoch: EPOCH_A,
+            sampled_at: T0,
+            applied_policy_generation: applied_generation,
+            applied_inbound_generation: 0,
+            policy_checksum: checksum,
+            last_error: None,
+            apply_ms: 0,
+            blackholed_routes: 0,
+            capabilities: NodeCapabilities {
+                protocol_version: PROTOCOL_VERSION,
+                os: "linux".into(),
+                arch: "x86_64".into(),
+                kernel_release: "6.8".into(),
+                features: Vec::new(),
+                cores: vec![sheed::control::CoreCapability {
+                    core: "wireguard".into(),
+                    available: wireguard_available,
+                    version: None,
+                }],
+            },
+        }))
+    };
+
+    let out = service
+        .handle(
+            conn,
+            state(
+                legacy_policy.generation,
+                sheed::control::policy_checksum(&legacy_policy),
+                false,
+            ),
+            T0 + 1,
+        )
+        .await
+        .unwrap();
+    let filtered = out
+        .iter()
+        .find_map(|(_, message)| match message {
+            Message::Policy(policy) => Some(policy.as_ref().clone()),
+            _ => None,
+        })
+        .expect("capability change must emit a fresh policy immediately");
+    assert!(filtered.inbounds.is_empty(), "{filtered:?}");
+    assert!(
+        filtered
+            .groups
+            .iter()
+            .all(|group| group.inbound_id != inbound.id),
+        "{filtered:?}"
+    );
+
+    let out = service
+        .handle(
+            conn,
+            state(
+                filtered.generation,
+                sheed::control::policy_checksum(&filtered),
+                true,
+            ),
+            T0 + 2,
+        )
+        .await
+        .unwrap();
+    let restored = out
+        .iter()
+        .find_map(|(_, message)| match message {
+            Message::Policy(policy) => Some(policy.as_ref().clone()),
+            _ => None,
+        })
+        .expect("capability restoration must emit a fresh policy immediately");
+    assert_eq!(restored.inbounds.len(), 1, "{restored:?}");
+    assert!(
+        restored
+            .groups
+            .iter()
+            .any(|group| group.inbound_id == inbound.id),
+        "{restored:?}"
+    );
+}

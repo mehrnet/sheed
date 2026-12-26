@@ -370,6 +370,54 @@ fn shadowsocks_websocket_link_adds_v2ray_plugin_options() {
 }
 
 #[test]
+fn shadowsocks_websocket_group_keeps_the_public_client_port() {
+    let record = InboundRecord {
+        id: "ss-ws".into(),
+        name: "SS WS".into(),
+        protocol: "shadowsocks".into(),
+        settings: json!({
+            "method": "2022-blake3-aes-256-gcm",
+            "port": 8088,
+            "server_psk": "qQln3GlVCZi5iJUObJVNCw==",
+            "transport": "websocket",
+            "ws": {
+                "host": "test.m2x.ir",
+                "path": "/api/v1/stream",
+                "client_host": "edge.example.test",
+                "client_port": 443,
+                "tls": true
+            }
+        }),
+        enabled: true,
+        generation: 1,
+        nodes: vec!["node-1".into()],
+        users: vec![InboundUserRecord {
+            subscription_id: 7,
+            credentials: json!({
+                "username": "u123",
+                "u_psk": "oE/s2z9Q8EWORAB8B3UCxw=="
+            }),
+            enabled: true,
+        }],
+        created_at: 0,
+        updated_at: 0,
+    };
+    let link = shadowsocks_link_with_group(
+        &record,
+        7,
+        "origin.example.test",
+        "SS WS",
+        Some(GroupEndpoint {
+            port: 8389,
+            address: None,
+        }),
+    )
+    .unwrap();
+    assert!(link.contains("@edge.example.test:443?"), "{link}");
+    assert!(!link.contains("8389"), "{link}");
+}
+
+#[test]
 fn shadowsocks_websocket_link_can_use_a_client_host_override() {
     let mut record = InboundRecord {
         id: "ss-ws".into(),
