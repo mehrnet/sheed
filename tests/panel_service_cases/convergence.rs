@@ -121,11 +121,33 @@ async fn a_reconnected_node_replaces_its_old_session(pool: sqlx::PgPool) {
         .handle(first, hello(node_a(), EPOCH_A), T0)
         .await
         .unwrap();
+    service
+        .handle(
+            first,
+            Message::NodeMetrics(Box::new(NodeMetrics {
+                node_id: node_a(),
+                epoch: EPOCH_A,
+                boot_id: "old-boot".into(),
+                seq: 1,
+                sampled_at: T0,
+                health: NodeHealth::default(),
+                cores: Vec::new(),
+                routes: Vec::new(),
+            })),
+            T0,
+        )
+        .await
+        .unwrap();
+    assert!(service.node_metrics(node_a()).is_some());
     let second = service.connect();
     let out = service
         .handle(second, hello(node_a(), EPOCH_B), T0 + 1)
         .await
         .unwrap();
+    assert!(
+        service.node_metrics(node_a()).is_none(),
+        "replacing a session must clear stale per-node live state"
+    );
     assert!(
         out.iter()
             .any(|(target, message)| *target == first && matches!(message, Message::Error(_)))
