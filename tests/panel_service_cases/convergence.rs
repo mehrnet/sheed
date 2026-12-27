@@ -175,6 +175,24 @@ async fn revoking_a_node_invalidates_its_active_session(pool: sqlx::PgPool) {
             .any(|(_, message)| matches!(message, Message::Welcome(_)))
     );
     assert_eq!(service.connection_for(node_a()), Some(conn));
+    service
+        .handle(
+            conn,
+            Message::NodeMetrics(Box::new(NodeMetrics {
+                node_id: node_a(),
+                epoch: EPOCH_A,
+                boot_id: "revoked-boot".into(),
+                seq: 1,
+                sampled_at: T0,
+                health: NodeHealth::default(),
+                cores: Vec::new(),
+                routes: Vec::new(),
+            })),
+            T0,
+        )
+        .await
+        .unwrap();
+    assert!(service.node_metrics(node_a()).is_some());
 
     service
         .store()
@@ -193,6 +211,10 @@ async fn revoking_a_node_invalidates_its_active_session(pool: sqlx::PgPool) {
             )
     }));
     assert_eq!(service.connection_for(node_a()), None);
+    assert!(
+        service.node_metrics(node_a()).is_none(),
+        "session invalidation must clear stale per-node live state"
+    );
 
     // Revoked nodes cannot reconnect even when node authentication is off.
     let next = service.connect();
@@ -244,6 +266,79 @@ async fn stale_node_session_invalidation_keeps_a_reconnected_session(pool: sqlx:
         .unwrap();
     assert!(out.is_empty());
     assert_eq!(service.connection_for(node_a()), Some(new));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn revalidating_a_rotated_node_session_clears_live_state(pool: sqlx::PgPool) {
+    let key = key();
+    let store = PgStore::from_pool(pool);
+    let fingerprint = [7u8; 32];
+    store
+        .upsert_node(node_a(), "old-secret", fingerprint, T0)
+        .await
+        .unwrap();
+    let mut service = MasterService::with_store(store.clone(), key, auth_config());
+    let conn = service.connect_peer(PeerIdentity::Certificate(fingerprint));
+    let out = service
+        .handle(conn, hello_token(node_a(), EPOCH_A, "old-secret"), T0)
+        .await
+        .unwrap();
+    assert!(
+        out.iter()
+            .any(|(_, message)| matches!(message, Message::Welcome(_)))
+    );
+    service
+        .handle(
+            conn,
+            Message::NodeMetrics(Box::new(NodeMetrics {
+                node_id: node_a(),
+                epoch: EPOCH_A,
+                boot_id: "rotated-boot".into(),
+                seq: 1,
+                sampled_at: T0,
+                health: NodeHealth::default(),
+                cores: Vec::new(),
+                routes: Vec::new(),
+            })),
+            T0,
+        )
+        .await
+        .unwrap();
+    assert!(service.node_metrics(node_a()).is_some());
+
+    store
+        .upsert_node(node_a(), "new-secret", fingerprint, T0 + 1)
+        .await
+        .unwrap();
+    let out = service
+        .handle(
+            conn,
+            Message::NodeMetrics(Box::new(NodeMetrics {
+                node_id: node_a(),
+                epoch: EPOCH_A,
+                boot_id: "rotated-boot".into(),
+                seq: 2,
+                sampled_at: T0 + 1,
+                health: NodeHealth::default(),
+                cores: Vec::new(),
+                routes: Vec::new(),
+            })),
+            T0 + 1,
+        )
+        .await
+        .unwrap();
+    assert!(out.iter().any(|(target, message)| {
+        *target == conn
+            && matches!(
+                message,
+                Message::Error(error) if error.code == ErrorCode::Unauthorized
+            )
+    }));
+    assert_eq!(service.connection_for(node_a()), None);
+    assert!(
+        service.node_metrics(node_a()).is_none(),
+        "revalidation must clear stale per-node live state"
+    );
 }
 
 #[sqlx::test(migrations = "./migrations")]

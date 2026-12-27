@@ -120,18 +120,7 @@ impl MasterService {
 
         let mut out = Vec::new();
         if let Some(old_connection) = self.node_connections.remove(&hello.node_id) {
-            if let Some(old_session) = self.sessions.remove(&old_connection) {
-                if let Some(job) = old_session.replica_job
-                    && let Some(task) = self.replica_tasks.remove(&job)
-                {
-                    task.abort();
-                }
-                self.node_metrics.remove(&old_session.node_id);
-                self.node_state.remove(&old_session.node_id);
-                self.live.clear_node(old_session.node_id);
-            }
-            self.acks
-                .retain(|(connection, _), _| *connection != old_connection);
+            self.drop_session(old_connection);
             if old_connection != connection_id {
                 self.close_requests.insert(old_connection);
                 self.audit(

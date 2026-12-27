@@ -214,11 +214,11 @@ impl MasterService {
         id
     }
 
-    pub fn disconnect(&mut self, connection_id: ConnectionId) {
-        self.peers.remove(&connection_id);
-        let Some(session) = self.sessions.remove(&connection_id) else {
-            return;
-        };
+    /// Remove a session and every in-memory resource tied to its connection.
+    /// Used by disconnect, session invalidation, revocation checks, and
+    /// reconnect replacement so stale replica work or live state cannot leak.
+    fn drop_session(&mut self, connection_id: ConnectionId) -> Option<Session> {
+        let session = self.sessions.remove(&connection_id)?;
         if let Some(job) = session.replica_job
             && let Some(task) = self.replica_tasks.remove(&job)
         {
@@ -232,6 +232,14 @@ impl MasterService {
         if self.node_connections.get(&session.node_id) == Some(&connection_id) {
             self.node_connections.remove(&session.node_id);
         }
+        Some(session)
+    }
+
+    pub fn disconnect(&mut self, connection_id: ConnectionId) {
+        self.peers.remove(&connection_id);
+        let Some(session) = self.drop_session(connection_id) else {
+            return;
+        };
         let store = self.store.clone();
         let node_id = session.node_id;
         tokio::spawn(async move {
