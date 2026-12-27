@@ -90,6 +90,39 @@ fn old_snapshot_without_generation_still_loads() {
 }
 
 #[test]
+fn torn_journal_tail_is_discarded_before_future_appends() {
+    let dir = std::env::temp_dir().join(format!("sheed-session-{}", crate::id::new()));
+    let path = dir.join("session.json");
+    let mut store = SessionStore::open(path.clone());
+    store.save(&state(1, 0));
+    let mut usage = state(1, 10);
+    store.last_write = Instant::now() - Duration::from_secs(10);
+    store.save(&usage);
+
+    // Simulate a write torn mid-record at the end of the journal.
+    {
+        let mut file = OpenOptions::new()
+            .append(true)
+            .open(journal_path(&path))
+            .unwrap();
+        file.write_all(b"{\"generation\":3,\"subscription_id\":42")
+            .unwrap();
+        file.sync_data().unwrap();
+    }
+
+    let mut store = SessionStore::open(path.clone());
+    assert_eq!(store.loaded().unwrap().subscriptions[0].last_sample, 10);
+    // A later append must survive a restart rather than sitting behind the
+    // unrepaired torn line.
+    usage.subscriptions[0].last_sample = 20;
+    store.last_write = Instant::now() - Duration::from_secs(10);
+    store.save(&usage);
+    let loaded = SessionStore::open(path);
+    assert_eq!(loaded.loaded().unwrap().subscriptions[0].last_sample, 20);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn compaction_clears_the_journal() {
     let dir = std::env::temp_dir().join(format!("sheed-session-{}", crate::id::new()));
     let path = dir.join("session.json");
