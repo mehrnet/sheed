@@ -1504,6 +1504,21 @@ async fn capability_changes_filter_policy_and_trigger_immediate_replan(pool: sql
         )
         .await
         .unwrap();
+    let unsupported_outbound = service
+        .store()
+        .upsert_outbound(
+            OutboundInput {
+                id: None,
+                name: "openvpn-egress".into(),
+                protocol: "openvpn".into(),
+                settings: serde_json::json!({}),
+                enabled: true,
+                nodes: vec![node_a().to_string()],
+            },
+            T0,
+        )
+        .await
+        .unwrap();
     let group = service
         .store()
         .upsert_access_group(
@@ -1513,7 +1528,7 @@ async fn capability_changes_filter_policy_and_trigger_immediate_replan(pool: sql
                 description: String::new(),
                 enabled: true,
                 inbound_ids: vec![inbound.id.clone()],
-                outbound_ids: vec![outbound.id.clone()],
+                outbound_ids: vec![outbound.id.clone(), unsupported_outbound.id.clone()],
             },
             T0,
         )
@@ -1625,5 +1640,45 @@ async fn capability_changes_filter_policy_and_trigger_immediate_replan(pool: sql
             .iter()
             .any(|group| group.inbound_id == inbound.id),
         "{restored:?}"
+    );
+
+    // A route to an outbound whose protocol this node cannot run must be
+    // blackholed and omitted from the policy, while keeping the policy valid
+    // for the node (non-blackhole routes may not reference unknown outbounds).
+    service
+        .store()
+        .set_subscription_route(SUB, None, &unsupported_outbound.id, T0 + 3)
+        .await
+        .unwrap();
+    let out = service
+        .handle_event(ServiceEvent::NodeSync(node_a()), T0 + 3)
+        .await
+        .unwrap();
+    let filtered_outbound = out
+        .iter()
+        .find_map(|(_, message)| match message {
+            Message::Policy(policy) => Some(policy.as_ref().clone()),
+            _ => None,
+        })
+        .expect("policy after outbound capability filter");
+    assert!(
+        filtered_outbound
+            .outbounds
+            .iter()
+            .all(|outbound| outbound.id != unsupported_outbound.id),
+        "{filtered_outbound:?}"
+    );
+    let route = filtered_outbound
+        .routes
+        .iter()
+        .find(|route| route.subscription_id == SUB)
+        .expect("filtered route");
+    assert!(route.blackhole, "{route:?}");
+    assert_eq!(route.outbound_id, unsupported_outbound.id);
+    assert!(
+        Message::Policy(Box::new(filtered_outbound.clone()))
+            .validate()
+            .is_ok(),
+        "filtered policy must still validate"
     );
 }

@@ -4,7 +4,6 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
-use crate::id::Id;
 use crate::panel::api::ApiFailure;
 use crate::store::{
     InboundRecord, ListenerGroupRecord, NodeSummary, OutboundRecord, SubscriptionAccess,
@@ -71,6 +70,29 @@ impl SubscriptionCatalog {
         }
         Some(node)
     }
+
+    pub(crate) fn first_renderable_node<'a>(
+        &'a self,
+        inbound: &InboundRecord,
+        outbound_id: &str,
+        access: &SubscriptionAccess,
+        node_filter: Option<&str>,
+    ) -> Option<&'a NodeSummary> {
+        inbound.nodes.iter().find_map(|node_id| {
+            if node_filter.is_some_and(|filter| filter != node_id.as_str()) {
+                return None;
+            }
+            if !access.assigned_to_node(node_id) {
+                return None;
+            }
+            let node = self.renderable_node(inbound, outbound_id, node_id)?;
+            node.address
+                .as_deref()
+                .map(str::trim)
+                .filter(|address| !address.is_empty())?;
+            Some(node)
+        })
+    }
 }
 
 /// Load the catalog from an already pinned read snapshot.
@@ -105,36 +127,6 @@ pub(crate) async fn load_catalog_from(
         nodes,
         outbounds,
         listener_groups,
-    })
-}
-
-/// Pick the first enabled public node assigned to a subscription's inbound.
-pub(crate) fn subscription_node(
-    nodes: &[NodeSummary],
-    inbound: &InboundRecord,
-    access: &SubscriptionAccess,
-    node_filter: Option<&str>,
-) -> Option<(Id, String)> {
-    inbound.nodes.iter().find_map(|node_id| {
-        if node_filter.is_some_and(|filter| filter != node_id.as_str()) {
-            return None;
-        }
-        if !access.assigned_to_node(node_id) {
-            return None;
-        }
-        nodes
-            .iter()
-            .find(|node| {
-                !node.revoked
-                    && node.id.to_string() == *node_id
-                    && node.supports_protocol(&inbound.protocol)
-            })
-            .and_then(|node| {
-                node.address
-                    .clone()
-                    .filter(|address| !address.trim().is_empty())
-                    .map(|address| (node.id, address))
-            })
     })
 }
 
@@ -279,19 +271,15 @@ pub(crate) fn openvpn_profile(
             }
             (username, password, cert, key)
         };
-        let Some((node_id, address)) =
-            subscription_node(&catalog.nodes, inbound, access, node_filter)
+        let outbound = render_outbound;
+        let Some(node) = catalog.first_renderable_node(inbound, outbound, access, node_filter)
         else {
             continue;
         };
-        let outbound = render_outbound;
-        if catalog
-            .renderable_node(inbound, outbound, &node_id.to_string())
-            .is_none()
-        {
-            continue;
-        }
-        let Some(address) = crate::url_util::format_host(&address).ok() else {
+        let node_id = node.id;
+        let Some(address) =
+            crate::url_util::format_host(node.address.as_deref().unwrap_or_default()).ok()
+        else {
             continue;
         };
         let matching = catalog
@@ -531,6 +519,7 @@ pub(crate) fn subscription_links(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::id::Id;
     use crate::store::{
         EntitlementUser, InboundUserRecord, ListenerGroupRecord, NodeSummary, OutboundRecord,
         SubscriptionEntitlement, SubscriptionRoute,
@@ -671,7 +660,11 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
-        assert!(subscription_node(&unsupported.nodes, &inbound, &access, None).is_none());
+        assert!(
+            unsupported
+                .first_renderable_node(&inbound, "direct", &access, None)
+                .is_none()
+        );
 
         let supported = catalog(node(Some(capabilities(&[("wireguard", true)]))), Vec::new());
         assert!(
@@ -685,6 +678,57 @@ mod tests {
             !subscription_links(&legacy, &access, None, None)
                 .unwrap()
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn first_renderable_node_skips_nodes_without_outbound_support() {
+        let mut inbound = wireguard_inbound();
+        let second_id = Id::from_parts(2, 0);
+        inbound.nodes = vec![Id::from_parts(1, 0).to_string(), second_id.to_string()];
+        let mut first = node(Some(capabilities(&[("wireguard", true)])));
+        first.id = Id::from_parts(1, 0);
+        let mut second = first.clone();
+        second.id = second_id;
+        second.address = Some("second.example.test".into());
+        let catalog = SubscriptionCatalog {
+            inbounds: vec![inbound.clone()],
+            nodes: vec![first, second],
+            outbounds: vec![OutboundRecord {
+                id: "ovpn".into(),
+                name: "OVPN".into(),
+                protocol: "openvpn".into(),
+                settings: json!({}),
+                enabled: true,
+                generation: 1,
+                nodes: vec![Id::from_parts(1, 0).to_string(), second_id.to_string()],
+                created_at: 0,
+                updated_at: 0,
+            }],
+            listener_groups: BTreeMap::new(),
+        };
+        let mut access = access(&inbound);
+        access.open_routes = BTreeMap::from([(inbound.id.clone(), "ovpn".into())]);
+        access.assigned_node_ids = [Id::from_parts(1, 0).to_string(), second_id.to_string()]
+            .into_iter()
+            .collect();
+        assert!(
+            catalog
+                .first_renderable_node(&inbound, "ovpn", &access, None)
+                .is_none(),
+            "inbound-capable node without outbound capability must not be selected"
+        );
+        // Add the outbound core capability and the second node becomes usable.
+        let mut second_with_outbound = catalog.nodes[1].clone();
+        second_with_outbound.capabilities =
+            Some(capabilities(&[("wireguard", true), ("openvpn", true)]));
+        let mut catalog = catalog;
+        catalog.nodes[1] = second_with_outbound;
+        assert_eq!(
+            catalog
+                .first_renderable_node(&inbound, "ovpn", &access, None)
+                .map(|node| node.id),
+            Some(second_id)
         );
     }
 

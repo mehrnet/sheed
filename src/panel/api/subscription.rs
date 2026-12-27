@@ -1081,18 +1081,14 @@ fn wireguard_config(
         else {
             continue;
         };
-        let Some((node_id, address)) =
-            subscription_node(&catalog.nodes, inbound, access, node_filter)
+        let Some(node) = catalog.first_renderable_node(inbound, outbound, access, node_filter)
         else {
             continue;
         };
-        if catalog
-            .renderable_node(inbound, outbound, &node_id.to_string())
-            .is_none()
-        {
-            continue;
-        }
-        let Some(address) = crate::url_util::format_host(&address).ok() else {
+        let node_id = node.id;
+        let Some(address) =
+            crate::url_util::format_host(node.address.as_deref().unwrap_or_default()).ok()
+        else {
             continue;
         };
         let group = catalog
@@ -1358,6 +1354,99 @@ mod tests {
             inbounds[0]["nodes"].as_array().unwrap().len(),
             1,
             "{inbounds:?}"
+        );
+    }
+
+    #[test]
+    fn wireguard_config_picks_a_renderable_node_not_just_the_first_inbound_node() {
+        let first_id = crate::id::Id::from_parts(1, 0);
+        let second_id = crate::id::Id::from_parts(2, 0);
+        let inbound = InboundRecord {
+            id: "wg".into(),
+            name: "WG".into(),
+            protocol: "wireguard".into(),
+            settings: json!({
+                "interface": {
+                    "private_key": "LHDhK3oGRvkiefQnx7OOczTY5Tic/xZ6HcMOc/gmtoM=",
+                    "address": "10.66.0.1/24",
+                    "listen_port": 51820
+                }
+            }),
+            enabled: true,
+            generation: 1,
+            nodes: vec![first_id.to_string(), second_id.to_string()],
+            users: vec![crate::store::InboundUserRecord {
+                subscription_id: 7,
+                credentials: json!({
+                    "private_key": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+                    "allowed_ips": "10.66.0.2/32"
+                }),
+                enabled: true,
+            }],
+            created_at: 0,
+            updated_at: 0,
+        };
+        let first = NodeSummary {
+            id: first_id,
+            revoked: false,
+            created_at: 0,
+            last_seen_at: None,
+            cert_fingerprint: "00".repeat(32),
+            address: Some("first.example.test".into()),
+            display_name: None,
+            country: None,
+            country_name: None,
+            capabilities: Some(json!({"cores": [{"core": "wireguard", "available": true}]})),
+        };
+        let second = NodeSummary {
+            id: second_id,
+            address: Some("second.example.test".into()),
+            capabilities: Some(
+                json!({"cores": [{"core": "wireguard", "available": true}, {"core": "openvpn", "available": true}]}),
+            ),
+            ..first.clone()
+        };
+        let catalog = SubscriptionCatalog {
+            inbounds: vec![inbound.clone()],
+            nodes: vec![first, second],
+            outbounds: vec![OutboundRecord {
+                id: "egress".into(),
+                name: "Egress".into(),
+                protocol: "openvpn".into(),
+                settings: json!({}),
+                enabled: true,
+                generation: 1,
+                nodes: vec![first_id.to_string(), second_id.to_string()],
+                created_at: 0,
+                updated_at: 0,
+            }],
+            listener_groups: BTreeMap::new(),
+        };
+        let access = SubscriptionEntitlement {
+            subscription_id: 7,
+            fwmark: 1000,
+            access_group_id: Some("group".into()),
+            access_group_name: Some("Group".into()),
+            access_group_description: String::new(),
+            access_enabled: true,
+            inbound_ids: vec![inbound.id.clone()],
+            outbound_ids: vec!["egress".into()],
+            routes: vec![SubscriptionRoute {
+                inbound_id: None,
+                outbound_id: "egress".into(),
+                fwmark: 1000,
+            }],
+            enabled_inbound_ids: vec![inbound.id.clone()],
+            users_by_inbound: BTreeMap::new(),
+            open_routes: BTreeMap::from([(inbound.id.clone(), "egress".into())]),
+            assigned_node_ids: [first_id.to_string(), second_id.to_string()]
+                .into_iter()
+                .collect(),
+        };
+        let profile = wireguard_config(&catalog, &access, None, None).unwrap();
+        assert!(
+            profile.contains("Endpoint = second.example.test:51820"),
+            "{profile}"
         );
     }
 }
