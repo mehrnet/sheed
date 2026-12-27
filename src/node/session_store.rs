@@ -290,13 +290,10 @@ fn read_journal(
     if valid_bytes < bytes.len() {
         // Drop any torn trailing record before future appends so it cannot
         // swallow records written after the next restart.
-        let repair = OpenOptions::new()
-            .write(true)
-            .open(path)
-            .and_then(|file| {
-                file.set_len(valid_bytes as u64)?;
-                file.sync_data()
-            });
+        let repair = OpenOptions::new().write(true).open(path).and_then(|file| {
+            file.set_len(valid_bytes as u64)?;
+            file.sync_data()
+        });
         if let Err(error) = repair {
             eprintln!("repairing node session journal {}: {error}", path.display());
         }
