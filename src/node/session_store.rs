@@ -245,15 +245,21 @@ fn read_journal(
         Err(error) => return Err(error.into()),
     };
     let mut records = 0;
-    for line in bytes.split(|byte| *byte == b'\n') {
-        if line.is_empty() {
-            continue;
-        }
-        let Ok(record) = serde_json::from_slice::<JournalRecord>(line) else {
+    let mut valid_bytes = 0usize;
+    for raw in bytes.split_inclusive(|byte| *byte == b'\n') {
+        let Some(line) = raw.strip_suffix(b"\n") else {
             // A torn final append must not invalidate the compacted state.
             break;
         };
+        if line.is_empty() {
+            valid_bytes += raw.len();
+            continue;
+        }
+        let Ok(record) = serde_json::from_slice::<JournalRecord>(line) else {
+            break;
+        };
         if record.generation <= *generation {
+            valid_bytes += raw.len();
             continue;
         }
         let Some(current) = state.as_mut() else {
@@ -279,8 +285,20 @@ fn read_journal(
         }
         *generation = record.generation;
         records += 1;
+        valid_bytes += raw.len();
     }
-    Ok((state, bytes.len() as u64, records))
+    if valid_bytes < bytes.len() {
+        // Drop any torn trailing record before future appends so it cannot
+        // swallow records written after the next restart.
+        let repair = OpenOptions::new().write(true).open(path).and_then(|file| {
+            file.set_len(valid_bytes as u64)?;
+            file.sync_data()
+        });
+        if let Err(error) = repair {
+            eprintln!("repairing node session journal {}: {error}", path.display());
+        }
+    }
+    Ok((state, valid_bytes as u64, records))
 }
 
 fn diff(previous: &NodeSessionState, next: &NodeSessionState) -> Vec<JournalRecord> {
