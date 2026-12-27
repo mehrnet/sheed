@@ -427,6 +427,9 @@ impl Projection {
         {
             return self.refresh_openvpn_groups(&inbound, &helper);
         }
+        // A policy that no longer routes any subscription through a group must
+        // not leave old per-group servers and CCD files running.
+        self.stop_openvpn_groups()?;
         let inbound = materialize_openvpn_pems(&inbound, &self.openvpn_config_path)?;
         let users: Vec<&crate::control::InboundUser> = inbound
             .users
@@ -478,6 +481,10 @@ impl Projection {
         let _ = fs::remove_dir_all(&self.openvpn_ccd_path);
         self.last_openvpn_signature = None;
         self.last_openvpn_users.clear();
+        self.stop_openvpn_groups()
+    }
+
+    fn stop_openvpn_groups(&mut self) -> Result<()> {
         for (_, mut group) in std::mem::take(&mut self.openvpn_groups) {
             if let Some(process) = &mut group.process {
                 process.stop()?;
@@ -594,14 +601,7 @@ impl Projection {
             entry.last_signature = Some(rendered.signature);
             next.insert(key, entry);
         }
-        for (_, mut entry) in std::mem::take(&mut self.openvpn_groups) {
-            if let Some(process) = &mut entry.process {
-                process.stop()?;
-            }
-            let _ = fs::remove_file(&entry.config_path);
-            let _ = fs::remove_file(&entry.auth_path);
-            let _ = fs::remove_dir_all(&entry.ccd_path);
-        }
+        self.stop_openvpn_groups()?;
         self.openvpn_groups = next;
         Ok(())
     }

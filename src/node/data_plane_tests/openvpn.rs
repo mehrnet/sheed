@@ -104,7 +104,7 @@ fn openvpn_groups_render_one_server_per_outbound() {
     let dir = tempdir().unwrap();
     let mut projection = openvpn_projection(dir.path(), crate::id::Id::from(7u128));
     let inbound = openvpn_set().inbounds.into_iter().next().unwrap();
-    let policy = NodePolicy {
+    let mut policy = NodePolicy {
         node_id: crate::id::Id::from(7u128),
         epoch: 1,
         generation: 1,
@@ -175,6 +175,22 @@ fn openvpn_groups_render_one_server_per_outbound() {
     let bob = fs::read_to_string(dir.path().join("state/openvpn-ccd-1195/bob")).unwrap();
     assert_eq!(bob, "ifconfig-push 10.8.1.3 255.255.255.0\n");
     assert!(!dir.path().join("state/openvpn-ccd-1195/alice").exists());
+    assert_eq!(projection.openvpn_groups.len(), 2);
+
+    // Falling back to the single listener must stop and remove every grouped
+    // server so blackholed/unassigned users cannot keep using old ports.
+    policy
+        .routes
+        .iter_mut()
+        .for_each(|route| route.blackhole = true);
+    policy.groups.clear();
+    projection.apply_policy(&policy).unwrap();
+    assert!(projection.openvpn_groups.is_empty());
+    assert!(!dir.path().join("state/openvpn-1194.conf").exists());
+    assert!(!dir.path().join("state/openvpn-1195.conf").exists());
+    assert!(!dir.path().join("state/openvpn-ccd-1194").exists());
+    assert!(!dir.path().join("state/openvpn-ccd-1195").exists());
+    assert!(dir.path().join("state/openvpn.conf").exists());
 }
 
 #[test]

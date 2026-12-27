@@ -94,6 +94,61 @@ fn data_plane_failure_still_applies_kernel_routes_without_fail_closed() {
 }
 
 #[test]
+fn reconnect_replays_the_unacknowledged_metrics_batch() {
+    use crate::control::node::ThrottleSink;
+    use crate::node::metrics::{MetricSample, MetricsStore};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = Config::default();
+    config.data_plane.kinds = vec![DataPlaneKind::Wireguard];
+    config.data_plane.apply = false;
+    let instance = NodeInstance {
+        root: dir.path().to_path_buf(),
+        config_path: dir.path().join("sheed-node.toml"),
+        config,
+    };
+    let mut executor = NodeExecutor::new(&instance, crate::id::Id::from(7u128))
+        .unwrap()
+        .unwrap();
+    let mut store = MetricsStore::open(&dir.path().join("state/metrics.db")).unwrap();
+    store
+        .record(
+            60,
+            &[MetricSample {
+                scope: "route".into(),
+                key: "first".into(),
+                metric: "rx_bytes".into(),
+                value: 1,
+            }],
+        )
+        .unwrap();
+    store
+        .record(
+            120,
+            &[MetricSample {
+                scope: "route".into(),
+                key: "second".into(),
+                metric: "rx_bytes".into(),
+                value: 2,
+            }],
+        )
+        .unwrap();
+    executor.metrics = Some(store);
+
+    let first = executor.metrics_batch(180_000).expect("first batch");
+    assert_eq!(first.samples.len(), 2);
+    // The connection drops before MetricsAck. A new control session must
+    // replay the entire unacknowledged range, not just the last cursor row.
+    executor.begin_control_session();
+    let replay = executor.metrics_batch(180_000).expect("replayed batch");
+    assert_eq!(replay.samples.len(), 2, "{replay:?}");
+    assert_eq!(replay.samples[0].key, "first");
+    assert_eq!(replay.samples[1].key, "second");
+    executor.metrics_uploaded(2);
+    assert!(executor.metrics_batch(180_000).is_none());
+}
+
+#[test]
 fn metrics_batch_cursor_pages_through_a_full_minute() {
     use crate::control::MAX_METRICS_BATCH;
     use crate::node::metrics::{MetricSample, MetricsStore};

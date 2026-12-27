@@ -32,9 +32,13 @@ impl ThrottleSink for RecordingSink {
 }
 
 #[derive(Clone, Default)]
-struct CountingSink(Arc<AtomicU64>);
+struct CountingSink(Arc<AtomicU64>, Arc<AtomicU64>);
 
 impl ThrottleSink for CountingSink {
+    fn begin_control_session(&mut self) {
+        self.1.fetch_add(1, Ordering::Relaxed);
+    }
+
     fn apply(&mut self, _subscription_id: u64, _rate_bps: u64, _enabled: bool) {}
 
     fn metrics(&mut self, _now_ms: u64) -> Option<crate::control::protocol::NodeMetrics> {
@@ -477,6 +481,30 @@ impl Drop for DropTrackedStream {
         self.dropped
             .store(true, std::sync::atomic::Ordering::SeqCst);
     }
+}
+
+#[tokio::test]
+async fn connection_start_notifies_the_sink_to_reset_session_progress() {
+    let (node_side, mut master_side) = tokio::io::duplex(64 * 1024);
+    let sink = CountingSink::default();
+    let resets = sink.1.clone();
+    let mut sink = sink;
+    let mut meter = AtomicMeter(Arc::new(AtomicU64::new(0)));
+    let mut session = NodeSession::new(config(), 7).unwrap();
+    let node_task = tokio::spawn(async move {
+        let _ = run_node_connection(node_side, &mut session, &mut meter, &mut sink).await;
+    });
+    let hello = timeout(
+        Duration::from_secs(2),
+        read_message(&mut master_side, 1 << 20),
+    )
+    .await
+    .expect("hello timed out")
+    .unwrap()
+    .unwrap();
+    assert!(matches!(hello, Message::Hello(_)));
+    assert_eq!(resets.load(Ordering::Relaxed), 1);
+    node_task.abort();
 }
 
 #[tokio::test]

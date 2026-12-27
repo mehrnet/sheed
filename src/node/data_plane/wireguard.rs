@@ -342,17 +342,22 @@ impl Projection {
         }
     }
 
+    fn stop_wireguard_groups(&mut self) {
+        for (_, mut group) in std::mem::take(&mut self.wireguard_groups) {
+            if let Some(applier) = &mut group.applier {
+                let _ = applier.down(&group.path);
+            }
+            let _ = fs::remove_file(&group.path);
+        }
+    }
+
     fn apply_wireguard_listener(&mut self, planned: PlannedWireGuard) -> Result<()> {
         let PlannedWireGuard { path, config } = planned;
-        if self.wireguard_config_path.exists() {
-            if let Some(applier) = &mut self.applier {
-                applier.down(&self.wireguard_config_path)?;
-            }
-            fs::remove_file(&self.wireguard_config_path)
-                .with_context(|| format!("removing {}", self.wireguard_config_path.display()))?;
-        }
-        self.last_wireguard_config = None;
-        if self.last_wireguard_config.as_deref() != Some(config.as_str()) {
+        // Leaving group mode must retire every per-egress interface; otherwise
+        // old peers would keep listening after the subscription/route that
+        // justified their group disappeared.
+        self.stop_wireguard_groups();
+        if self.last_wireguard_config.as_deref() != Some(config.as_str()) || !path.exists() {
             let previous = self.last_wireguard_config.clone();
             write_atomic(&path, config.as_bytes(), true)?;
             if let Some(applier) = &mut self.applier {
@@ -374,12 +379,7 @@ impl Projection {
                 .with_context(|| format!("removing {}", self.wireguard_config_path.display()))?;
         }
         self.last_wireguard_config = None;
-        for (_, mut group) in std::mem::take(&mut self.wireguard_groups) {
-            if let Some(applier) = &mut group.applier {
-                let _ = applier.down(&group.path);
-            }
-            let _ = fs::remove_file(&group.path);
-        }
+        self.stop_wireguard_groups();
         Ok(())
     }
 
@@ -435,12 +435,7 @@ impl Projection {
             }
             next.insert(key, entry);
         }
-        for (_, mut entry) in std::mem::take(&mut self.wireguard_groups) {
-            if let Some(applier) = &mut entry.applier {
-                let _ = applier.down(&entry.path);
-            }
-            let _ = fs::remove_file(&entry.path);
-        }
+        self.stop_wireguard_groups();
         self.wireguard_groups = next;
         Ok(())
     }
