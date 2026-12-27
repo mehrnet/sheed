@@ -331,10 +331,6 @@ impl MasterService {
                 }
             })
             .collect();
-        let outbound_ids: BTreeSet<String> = outbound_records
-            .iter()
-            .map(|outbound| outbound.id.clone())
-            .collect();
         let outbounds: Vec<OutboundSpec> = outbound_records
             .into_iter()
             .filter(|outbound| {
@@ -350,6 +346,14 @@ impl MasterService {
                 enabled: outbound.enabled,
                 settings: outbound.settings.to_string(),
             })
+            .collect();
+        // Derive route validation from the filtered outbounds the node will
+        // actually receive. Using the pre-filter records leaves routes
+        // non-blackholed while referencing an outbound absent from the policy,
+        // which fails protocol validation on the node.
+        let outbound_ids: BTreeSet<String> = outbounds
+            .iter()
+            .map(|outbound| outbound.id.clone())
             .collect();
         let remaining = persisted
             .iter()
