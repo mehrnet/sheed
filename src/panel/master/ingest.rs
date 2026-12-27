@@ -25,12 +25,7 @@ impl MasterService {
         if valid {
             return Ok(None);
         }
-        if self.node_connections.get(&session.node_id) == Some(&connection_id) {
-            self.node_connections.remove(&session.node_id);
-        }
-        self.sessions.remove(&connection_id);
-        self.acks
-            .retain(|(connection, _), _| *connection != connection_id);
+        self.drop_session(connection_id);
         self.close_requests.insert(connection_id);
         self.audit(
             "security",
@@ -220,9 +215,7 @@ impl MasterService {
             return Ok(Vec::new());
         }
         self.node_connections.remove(&node_id);
-        self.sessions.remove(&connection_id);
-        self.acks
-            .retain(|(connection, _), _| *connection != connection_id);
+        self.drop_session(connection_id);
         self.close_requests.insert(connection_id);
         self.audit(
             "security",
