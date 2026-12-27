@@ -58,6 +58,10 @@ pub trait ThrottleSink {
     /// final zero-rate [`Self::apply`], so projections can remove it last.
     fn unassigned(&mut self, _subscription_id: SubscriptionId) {}
 
+    /// A new control connection has started. Sinks with transport-scoped
+    /// upload progress must discard it so unacknowledged data is replayed.
+    fn begin_control_session(&mut self) {}
+
     /// The master is about to replay the authoritative assignment set. Sinks
     /// may defer expensive data-plane writes until [`Self::assignments_end`].
     fn assignments_begin(&mut self) {}

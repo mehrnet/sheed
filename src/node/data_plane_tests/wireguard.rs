@@ -123,7 +123,7 @@ fn removing_the_wireguard_inbound_removes_the_config() {
 fn wireguard_groups_render_one_interface_per_outbound() {
     let dir = tempdir().unwrap();
     let mut projection = projection_with_id(dir.path(), crate::id::Id::from(7u128));
-    let policy = NodePolicy {
+    let mut policy = NodePolicy {
         node_id: crate::id::Id::from(7u128),
         epoch: 1,
         generation: 1,
@@ -239,6 +239,21 @@ fn wireguard_groups_render_one_interface_per_outbound() {
         "{us}"
     );
     assert!(us.contains("AllowedIPs = 10.66.1.3/32"), "{us}");
+    assert_eq!(projection.wireguard_groups.len(), 2);
+
+    // Once no route uses the groups, the old group interfaces and files must
+    // be retired instead of staying live alongside the fallback listener.
+    policy
+        .routes
+        .iter_mut()
+        .for_each(|route| route.blackhole = true);
+    policy.groups.clear();
+    projection.apply_policy(&policy).unwrap();
+    assert!(projection.wireguard_groups.is_empty());
+    assert!(!dir.path().join("state/sheedwg51820.conf").exists());
+    assert!(!dir.path().join("state/sheedwg51821.conf").exists());
+    let fallback = fs::read_to_string(dir.path().join("state/wireguard.conf")).unwrap();
+    assert!(!fallback.contains("[Peer]"), "{fallback}");
 }
 
 #[test]

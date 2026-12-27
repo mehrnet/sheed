@@ -574,6 +574,12 @@ impl LoggingSink {
 }
 
 impl ThrottleSink for LoggingSink {
+    fn begin_control_session(&mut self) {
+        if let Some(executor) = &mut self.executor {
+            executor.begin_control_session();
+        }
+    }
+
     fn apply(&mut self, subscription_id: u64, rate_bps: u64, enabled: bool) {
         let next = (rate_bps, enabled);
         if self.last.get(&subscription_id) != Some(&next) {

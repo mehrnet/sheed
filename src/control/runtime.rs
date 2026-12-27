@@ -104,6 +104,7 @@ where
     let (mut reader, mut writer) = tokio::io::split(stream);
     let max_frame_bytes = session.max_frame_bytes();
     logs.begin_session();
+    sink.begin_control_session();
 
     write_message(&mut writer, &session.hello(), max_frame_bytes).await?;
 

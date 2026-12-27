@@ -519,6 +519,14 @@ impl NodeExecutor {
 }
 
 impl ThrottleSink for NodeExecutor {
+    fn begin_control_session(&mut self) {
+        // Metrics batches are acknowledged by the active control connection.
+        // A new connection must replay everything after the durable upload
+        // watermark instead of resuming from a cursor the old peer never
+        // acknowledged.
+        self.metrics_cursor = None;
+    }
+
     fn apply(&mut self, subscription_id: u64, rate_bps: u64, enabled: bool) {
         if let Some(projection) = &mut self.projection {
             projection.apply(subscription_id, rate_bps, enabled);
