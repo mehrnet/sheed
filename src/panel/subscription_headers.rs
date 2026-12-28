@@ -218,16 +218,27 @@ fn userinfo(
     let mut total = 0u64;
     let mut remaining = 0u64;
     let mut extra = 0u64;
+    let mut actual_used = 0u64;
+    let mut unlimited = false;
     let mut expires_at: Option<u64> = None;
     if let Some(persisted) = persisted {
         for quota in persisted.subscription.quotas() {
             if quota.burned() {
                 continue;
             }
-            total = total.saturating_add(quota.terms().quota_bytes());
-            let expiry = (!quota.queued()).then_some(quota.expires_at());
+            actual_used = actual_used.saturating_add(quota.used_bytes());
+            match quota.terms().bytes {
+                Some(limit) => total = total.saturating_add(limit),
+                None => unlimited = true,
+            }
+            let expiry = quota.expires_at();
             if expiry.is_none_or(|expiry| expiry > now) {
-                remaining = remaining.saturating_add(quota.remaining_bytes());
+                match quota.remaining_bytes() {
+                    Some(remaining_bytes) => {
+                        remaining = remaining.saturating_add(remaining_bytes);
+                    }
+                    None => unlimited = true,
+                }
             }
             if let Some(expiry) = expiry {
                 expires_at = Some(expires_at.map_or(expiry, |current| current.max(expiry)));
@@ -235,9 +246,13 @@ fn userinfo(
             extra = extra.saturating_add(overage.get(&quota.id()).copied().unwrap_or(0));
         }
     }
-    let used = total.saturating_sub(remaining).saturating_add(extra);
+    let (total_field, used) = if unlimited {
+        (0, actual_used.saturating_add(extra))
+    } else {
+        (total, total.saturating_sub(remaining).saturating_add(extra))
+    };
     format!(
-        "upload=0; download={used}; total={total}; expire={}",
+        "upload=0; download={used}; total={total_field}; expire={}",
         expires_at.unwrap_or(0)
     )
 }

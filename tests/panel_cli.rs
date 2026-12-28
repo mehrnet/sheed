@@ -139,7 +139,8 @@ fn curated_commands_are_listed_and_expose_catalog_flags() {
         .success()
         .stdout(predicate::str::contains("--name"))
         .stdout(predicate::str::contains("--template-id"))
-        .stdout(predicate::str::contains("--duration-h"));
+        .stdout(predicate::str::contains("--bytes"))
+        .stdout(predicate::str::contains("--expires-at"));
 
     sheed()
         .args(["nodes", "update", "--help"])

@@ -224,9 +224,12 @@ pub(super) async fn routing_graph(state: &ApiState, now: u64) -> Result<Value, A
         if assigned.is_empty() {
             unassigned += 1;
         }
+        let has_remaining = subscription
+            .remaining_bytes
+            .is_none_or(|remaining| remaining > 0);
         let status = if assigned.is_empty() {
             "warning"
-        } else if subscription.active_quota_id.is_some() && subscription.remaining_bytes > 0 {
+        } else if subscription.active_quota_id.is_some() && has_remaining {
             "success"
         } else {
             "warning"
@@ -243,7 +246,13 @@ pub(super) async fn routing_graph(state: &ApiState, now: u64) -> Result<Value, A
             "icon": "users",
             "column": 0,
             "metrics": [
-                {"label": "Remaining", "value": human_bytes(subscription.remaining_bytes)},
+                {
+                    "label": "Remaining",
+                    "value": subscription
+                        .remaining_bytes
+                        .map(human_bytes)
+                        .unwrap_or_else(|| "Unlimited".to_owned()),
+                },
                 {"label": "Access group", "value": subscription.access_group_id.clone().unwrap_or_else(|| "none".into())},
                 {"label": "Quotas", "value": subscription.quotas.to_string()},
             ],

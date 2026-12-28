@@ -13,6 +13,7 @@
 //! See `docs/billing.md` for the full specification.
 
 pub mod error;
+pub mod legacy;
 pub mod node;
 pub mod quota;
 pub mod redemption;
@@ -22,6 +23,7 @@ pub mod throttle;
 pub mod time;
 
 pub use error::BillingError;
+pub use legacy::LegacyQuotaV1;
 pub use node::{NodeEstimate, NodeReport, SoftSnapshot};
 pub use quota::{CONTRACT_ID, GB, MAX_DURATION_HOURS, ORDER_OPTS_LEN, Quota};
 pub use redemption::{

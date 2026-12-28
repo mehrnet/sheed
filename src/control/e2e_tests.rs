@@ -48,9 +48,9 @@ impl ThrottleSink for FakeSink {
 
 fn quota(gb: u32, hours: u16, priority: u8) -> Quota {
     Quota {
-        gb,
+        bytes: Some(u64::from(gb) * GB),
+        expires_at: Some(T0 + u64::from(hours) * 3600),
         schedule: None,
-        duration_h: hours,
         priority,
         burnable: true,
     }
@@ -58,14 +58,14 @@ fn quota(gb: u32, hours: u16, priority: u8) -> Quota {
 
 fn nightly(gb: u32, hours: u16, priority: u8) -> Quota {
     Quota {
-        gb,
+        bytes: Some(u64::from(gb) * GB),
+        expires_at: Some(T0 + u64::from(hours) * 3600),
         schedule: Some(Schedule {
             tz_offset_15m: 14,
             days: 0x7f,
             start_slot: 8,
             end_slot: 28,
         }),
-        duration_h: hours,
         priority,
         burnable: true,
     }
@@ -195,7 +195,7 @@ fn node_and_master_agree_on_usage_and_ack() {
             .active()
             .unwrap()
             .remaining_bytes(),
-        10 * GB - 100
+        Some(10 * GB - 100)
     );
 }
 

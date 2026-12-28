@@ -255,7 +255,10 @@ async fn apply_reports_conserves_and_overdraws_exactly(pool: sqlx::PgPool) {
     match &result[0] {
         ReportApply::Applied(applied) => {
             assert_eq!(applied.charge.total_bytes(), 100);
-            assert_eq!(applied.subscription.estimated_remaining_bytes(), GB - 100);
+            assert_eq!(
+                applied.subscription.estimated_remaining_bytes(),
+                Some(GB - 100)
+            );
             assert_eq!(applied.control_version, 2);
         }
         other => panic!("unexpected: {other:?}"),
@@ -275,7 +278,7 @@ async fn apply_reports_conserves_and_overdraws_exactly(pool: sqlx::PgPool) {
         ReportApply::Applied(applied) => {
             assert_eq!(applied.charge.total_bytes(), GB - 100);
             assert_eq!(applied.charge.unconsumed, 2 * GB - (GB - 100));
-            assert_eq!(applied.subscription.estimated_remaining_bytes(), 0);
+            assert_eq!(applied.subscription.estimated_remaining_bytes(), Some(0));
             assert!(applied.subscription.active().is_none());
         }
         other => panic!("unexpected: {other:?}"),
@@ -298,7 +301,7 @@ async fn apply_reports_conserves_and_overdraws_exactly(pool: sqlx::PgPool) {
     assert_eq!(overage.get(&0), Some(&(GB + 600)));
 
     let loaded = store.load_subscription(1).await.unwrap().unwrap();
-    assert_eq!(loaded.subscription.estimated_remaining_bytes(), 0);
+    assert_eq!(loaded.subscription.estimated_remaining_bytes(), Some(0));
     assert_eq!(
         store.subscription_last_usage(1).await.unwrap(),
         Some(NOW + 3)
@@ -345,7 +348,10 @@ async fn tick_due_advances_only_due_subscriptions(pool: sqlx::PgPool) {
     let changed = store.tick_due(open, 10).await.unwrap();
     assert_eq!(changed.len(), 1);
     assert!(changed[0].subscription.active().is_some());
-    assert_eq!(changed[0].subscription.estimated_remaining_bytes(), 10 * GB);
+    assert_eq!(
+        changed[0].subscription.estimated_remaining_bytes(),
+        Some(10 * GB)
+    );
     assert_eq!(changed[0].control_version, 2);
 
     // The next event is the window close; it is not due yet.

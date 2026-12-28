@@ -5,7 +5,9 @@
 //! than mirrored.
 
 use proptest::prelude::*;
-use sheed::billing::{GB, InMemoryRedemptionStore, Quota, Schedule, Subscription, claim};
+use sheed::billing::{
+    GB, InMemoryRedemptionStore, LegacyQuotaV1, Quota, Schedule, Subscription, claim,
+};
 
 const T0: u64 = 1_800_000_000;
 const SLOT: u64 = 900;
@@ -30,26 +32,45 @@ fn arb_schedule() -> impl Strategy<Value = Schedule> {
 
 fn arb_quota() -> impl Strategy<Value = Quota> {
     (
+        1u64..=256 * GB,
+        prop::option::of(0u64..=8_760),
+        prop::option::of(arb_schedule()),
+        any::<u8>(),
+        any::<bool>(),
+    )
+        .prop_map(|(bytes, duration_h, schedule, priority, burnable)| Quota {
+            bytes: Some(bytes),
+            expires_at: duration_h.map(|hours| T0 + hours * 3600),
+            schedule,
+            priority,
+            burnable,
+        })
+}
+
+fn arb_legacy_quota() -> impl Strategy<Value = LegacyQuotaV1> {
+    (
         1u32..=u32::MAX,
         prop::option::of(arb_schedule()),
         1u16..=8_760,
         any::<u8>(),
         any::<bool>(),
     )
-        .prop_map(|(gb, schedule, duration_h, priority, burnable)| Quota {
-            gb,
-            schedule,
-            duration_h,
-            priority,
-            burnable,
-        })
+        .prop_map(
+            |(gb, schedule, duration_h, priority, burnable)| LegacyQuotaV1 {
+                gb,
+                schedule,
+                duration_h,
+                priority,
+                burnable,
+            },
+        )
 }
 
 fn quota(gb: u32, hours: u16, priority: u8) -> Quota {
     Quota {
-        gb,
+        bytes: Some(u64::from(gb) * GB),
+        expires_at: Some(T0 + u64::from(hours) * 3600),
         schedule: None,
-        duration_h: hours,
         priority,
         burnable: true,
     }
@@ -135,25 +156,25 @@ proptest! {
 }
 
 // ---------------------------------------------------------------------------
-// Quota codec
+// Legacy quota codec
 // ---------------------------------------------------------------------------
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(512))]
 
     #[test]
-    fn quota_codec_roundtrips(p in arb_quota()) {
+    fn legacy_quota_codec_roundtrips(p in arb_legacy_quota()) {
         let encoded = p.encode().unwrap();
-        prop_assert_eq!(Quota::decode(1, &encoded).unwrap(), p);
+        prop_assert_eq!(LegacyQuotaV1::decode(1, &encoded).unwrap(), p);
     }
 
     #[test]
-    fn decoded_bytes_are_canonical(
+    fn decoded_legacy_bytes_are_canonical(
         contract in any::<u8>(),
         bytes in prop::collection::vec(any::<u8>(), 16..=16),
     ) {
         let bytes: [u8; 16] = bytes.try_into().unwrap();
-        if let Ok(p) = Quota::decode(contract, &bytes) {
+        if let Ok(p) = LegacyQuotaV1::decode(contract, &bytes) {
             let mut canonical = bytes;
             canonical[5] = 0;
             prop_assert_eq!(p.encode().unwrap(), canonical);
@@ -161,15 +182,11 @@ proptest! {
     }
 
     #[test]
-    fn valid_quotas_survive_validation(p in arb_quota()) {
-        let encoded = p.encode().unwrap();
-        let decoded = Quota::decode(1, &encoded).unwrap();
-        prop_assert!(decoded.validate().is_ok());
-        prop_assert!(decoded.gb >= 1);
-        prop_assert!((1..=8_760).contains(&decoded.duration_h));
-        if let Some(s) = decoded.schedule {
-            prop_assert!(s.validate());
-        }
+    fn legacy_quotas_convert_to_current_bytes_and_expiry(p in arb_legacy_quota(), now in any::<u64>()) {
+        let quota = p.to_quota(now).unwrap();
+        prop_assert_eq!(quota.bytes, Some(u64::from(p.gb) * GB));
+        prop_assert_eq!(quota.expires_at, Some(now.saturating_add(u64::from(p.duration_h) * 3600)));
+        prop_assert!(quota.validate().is_ok());
     }
 }
 
@@ -194,14 +211,20 @@ proptest! {
             .quotas()
             .iter()
             .filter(|p| p.is_eligible(now))
-            .min_by_key(|p| (p.terms().priority, p.expires_at(), p.activation_seq()))
+            .min_by_key(|p| {
+                (
+                    p.terms().priority,
+                    p.expires_at().unwrap_or(u64::MAX),
+                    p.activation_seq(),
+                )
+            })
             .map(|p| p.id());
         let actual = s.select(now).map(|i| s.quotas()[i].id());
         prop_assert_eq!(actual, expected);
 
         // Crossing a quota's expiry can never resurrect it.
         for p in s.quotas() {
-            if now >= p.expires_at() {
+            if p.expires_at().is_some_and(|expires_at| now >= expires_at) {
                 prop_assert!(!p.is_eligible(now));
             }
         }
@@ -221,8 +244,16 @@ proptest! {
             let chosen = &s.quotas()[index];
             for other in s.quotas() {
                 if other.is_eligible(now) {
-                    let chosen_key = (chosen.terms().priority, chosen.expires_at(), chosen.activation_seq());
-                    let other_key = (other.terms().priority, other.expires_at(), other.activation_seq());
+                    let chosen_key = (
+                        chosen.terms().priority,
+                        chosen.expires_at().unwrap_or(u64::MAX),
+                        chosen.activation_seq(),
+                    );
+                    let other_key = (
+                        other.terms().priority,
+                        other.expires_at().unwrap_or(u64::MAX),
+                        other.activation_seq(),
+                    );
                     prop_assert!(chosen_key <= other_key);
                 }
             }
@@ -263,14 +294,18 @@ proptest! {
             unconsumed += report.unconsumed;
         }
 
-        let remaining: u64 = s.quotas().iter().map(|p| p.remaining_bytes()).sum();
+        let remaining: u64 = s
+            .quotas()
+            .iter()
+            .map(|p| p.remaining_bytes().unwrap())
+            .sum();
         prop_assert_eq!(remaining + charged, total_quota);
         prop_assert_eq!(charged + unconsumed, wanted);
         for (p, gb) in s.quotas().iter().zip(&quotas) {
-            prop_assert!(p.remaining_bytes() <= u64::from(*gb) * GB);
+            prop_assert!(p.remaining_bytes().unwrap() <= u64::from(*gb) * GB);
+            prop_assert_eq!(p.used_bytes() + p.remaining_bytes().unwrap(), u64::from(*gb) * GB);
         }
     }
-
 }
 
 // ---------------------------------------------------------------------------
@@ -282,7 +317,7 @@ fn voucher_token(payload: &sheed::muv::VoucherPayload) -> String {
 }
 
 fn quota_opts() -> [u8; 16] {
-    Quota {
+    LegacyQuotaV1 {
         gb: 10,
         schedule: None,
         duration_h: 720,

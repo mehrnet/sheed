@@ -22,9 +22,9 @@ fn key() -> MasterKey {
 
 fn quota(gb: u32, hours: u16) -> Quota {
     Quota {
-        gb,
+        bytes: Some(u64::from(gb) * GB),
+        expires_at: Some(T0 + u64::from(hours) * 3600),
         schedule: None,
-        duration_h: hours,
         priority: 0,
         burnable: true,
     }
@@ -175,7 +175,7 @@ async fn a_second_process_receives_the_notification(pool: sqlx::PgPool) {
     let mut green = MasterService::with_store(PgStore::from_pool(pool.clone()), key(), config());
     let mut listener = green.store().listener().await.unwrap();
 
-    blue.activate(SUB, quota(11, 1), T0 + 1).await.unwrap();
+    blue.activate(SUB, quota(11, 2000), T0 + 1).await.unwrap();
 
     let notification = timeout(Duration::from_secs(2), listener.recv())
         .await
@@ -201,8 +201,8 @@ async fn a_second_process_receives_the_notification(pool: sqlx::PgPool) {
             _ => None,
         })
         .unwrap();
-    // The 11 GiB top-up is queued behind the active 10 GiB quota, so the
-    // snapshot still reports the active quota's remaining allowance.
+    // The 11 GiB top-up expires later than the active 10 GiB quota, so the
+    // snapshot still reports the earlier-expiring active allowance.
     assert_eq!(snapshot.remaining_bytes, 10 * GB);
 }
 

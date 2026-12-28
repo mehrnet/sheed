@@ -155,7 +155,11 @@ async fn lease_tracks_the_active_schedule_window(pool: sqlx::PgPool) {
     let active = item.subscription.active().expect("active quota");
     let close = schedule.next_transition(open).expect("window closes again");
     assert_eq!(active.terms().schedule, Some(schedule));
-    assert!(active.expires_at() > close);
+    assert!(
+        active
+            .expires_at()
+            .is_some_and(|expires_at| expires_at > close)
+    );
 
     let conn = service.connect();
     let out = service

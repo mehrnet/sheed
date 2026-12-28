@@ -179,9 +179,9 @@ async fn billing_notifications_carry_request_ids(pool: sqlx::PgPool) {
         store.activate(
             1,
             sheed::billing::Quota {
-                gb: 1,
+                bytes: Some(1_073_741_824),
+                expires_at: Some(NOW + 3600),
                 schedule: None,
-                duration_h: 1,
                 priority: 0,
                 burnable: false,
             },

@@ -1,7 +1,8 @@
 use super::*;
+use crate::billing::legacy::LegacyQuotaV1;
 
-fn nightly() -> Quota {
-    Quota {
+fn nightly() -> LegacyQuotaV1 {
+    LegacyQuotaV1 {
         gb: 100,
         schedule: Some(Schedule {
             tz_offset_15m: 14,
@@ -25,12 +26,23 @@ fn nightly_golden_encoding() {
             0x00, 0x00
         ]
     );
-    assert_eq!(Quota::decode(1, &enc).unwrap(), nightly());
+    assert_eq!(LegacyQuotaV1::decode(1, &enc).unwrap(), nightly());
+}
+
+#[test]
+fn legacy_decodes_to_current_bytes_and_absolute_expiry() {
+    let quota = nightly().to_quota(1_800_000_000).unwrap();
+    assert_eq!(quota.bytes, Some(100 * GB));
+    assert_eq!(quota.expires_at, Some(1_800_000_000 + 720 * 3600));
+    assert_eq!(quota.schedule, nightly().schedule);
+    assert_eq!(quota.priority, 1);
+    assert!(!quota.burnable);
+    assert!(quota.validate().is_ok());
 }
 
 #[test]
 fn all_day_golden_encoding() {
-    let p = Quota {
+    let p = LegacyQuotaV1 {
         gb: 100,
         schedule: None,
         duration_h: 720,
@@ -45,7 +57,7 @@ fn all_day_golden_encoding() {
             0x00, 0x00
         ]
     );
-    assert_eq!(Quota::decode(1, &enc).unwrap(), p);
+    assert_eq!(LegacyQuotaV1::decode(1, &enc).unwrap(), p);
 }
 
 #[test]
@@ -56,7 +68,7 @@ fn rejects_roaming_tokens() {
         0x00,
     ];
     assert_eq!(
-        Quota::decode(1, &enc),
+        LegacyQuotaV1::decode(1, &enc),
         Err(BillingError::InvalidOrderOpts(
             "roaming vouchers are no longer supported"
         ))
@@ -67,15 +79,15 @@ fn rejects_roaming_tokens() {
 fn rejects_reserved_bits_and_bytes() {
     let mut enc = nightly().encode().unwrap();
     enc[0] |= 0x08;
-    assert!(Quota::decode(1, &enc).is_err());
+    assert!(LegacyQuotaV1::decode(1, &enc).is_err());
     let mut enc = nightly().encode().unwrap();
     enc[15] = 1;
-    assert!(Quota::decode(1, &enc).is_err());
+    assert!(LegacyQuotaV1::decode(1, &enc).is_err());
 }
 
 #[test]
 fn rejects_non_canonical_schedule_bytes() {
-    let mut enc = Quota {
+    let mut enc = LegacyQuotaV1 {
         gb: 1,
         schedule: None,
         duration_h: 1,
@@ -85,11 +97,11 @@ fn rejects_non_canonical_schedule_bytes() {
     .encode()
     .unwrap();
     enc[2] = 1;
-    assert!(Quota::decode(1, &enc).is_err());
+    assert!(LegacyQuotaV1::decode(1, &enc).is_err());
 }
 
 #[test]
-fn rejects_invalid_ranges() {
+fn rejects_invalid_legacy_ranges() {
     let mut p = nightly();
     p.duration_h = 0;
     assert!(p.validate().is_err());
@@ -110,7 +122,7 @@ fn rejects_invalid_ranges() {
 fn rejects_other_contract_versions() {
     let enc = nightly().encode().unwrap();
     assert_eq!(
-        Quota::decode(2, &enc),
+        LegacyQuotaV1::decode(2, &enc),
         Err(BillingError::UnsupportedContract(2))
     );
 }
@@ -138,6 +150,61 @@ fn rejects_out_of_range_days_and_offsets() {
 fn legacy_reserved_byte_is_ignored_but_reencoded_as_zero() {
     let mut enc = nightly().encode().unwrap();
     enc[5] = 7;
-    assert_eq!(Quota::decode(1, &enc).unwrap(), nightly());
-    assert_eq!(Quota::decode(1, &enc).unwrap().encode().unwrap()[5], 0);
+    assert_eq!(LegacyQuotaV1::decode(1, &enc).unwrap(), nightly());
+    assert_eq!(
+        LegacyQuotaV1::decode(1, &enc).unwrap().encode().unwrap()[5],
+        0
+    );
+}
+
+#[test]
+fn current_quota_accepts_arbitrary_bytes_and_unlimited_fields() {
+    let quota = Quota {
+        bytes: Some(123_456_789),
+        expires_at: Some(1_800_000_000),
+        schedule: None,
+        priority: 3,
+        burnable: true,
+    };
+    assert!(quota.validate().is_ok());
+
+    let unlimited = Quota {
+        bytes: None,
+        expires_at: None,
+        schedule: None,
+        priority: 0,
+        burnable: false,
+    };
+    assert!(unlimited.validate().is_ok());
+    assert!(unlimited.is_unlimited_bytes());
+    assert!(unlimited.is_unlimited_expiry());
+}
+
+#[test]
+fn current_quota_rejects_zero_sentinels_and_bad_schedule() {
+    let mut quota = Quota {
+        bytes: Some(0),
+        expires_at: None,
+        schedule: None,
+        priority: 0,
+        burnable: false,
+    };
+    assert_eq!(
+        quota.validate(),
+        Err(BillingError::InvalidOrderOpts("quota is zero"))
+    );
+    quota.bytes = Some(1);
+    quota.expires_at = Some(0);
+    assert_eq!(
+        quota.validate(),
+        Err(BillingError::InvalidOrderOpts("expiry is zero"))
+    );
+    quota.expires_at = Some(10);
+    quota.schedule = Some(Schedule {
+        tz_offset_15m: 14,
+        days: 0,
+        start_slot: 8,
+        end_slot: 28,
+    });
+    assert_eq!(quota.validate(), Err(BillingError::InvalidSchedule));
 }

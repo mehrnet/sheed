@@ -177,9 +177,9 @@ target/debug/sheed-panel -C /tmp/sheed1 serve
 # Curated CLI commands (the static catalog also drives --help).
 target/debug/sheed-panel -C /tmp/sheed1 users list
 target/debug/sheed-panel -C /tmp/sheed1 users create \
-  --name alice --quota-gb 10 --duration-h 720 --yes
+  --name alice --bytes 10737418240 --yes
 target/debug/sheed-panel -C /tmp/sheed1 users quota-add \
-  --subscription-id 1 --gb 10 --duration-h 720 --yes
+  --subscription-id 1 --bytes 10737418240 --yes
 target/debug/sheed-panel -C /tmp/sheed1 nodes list --json
 target/debug/sheed-panel -C /tmp/sheed1 tui
 
@@ -241,12 +241,13 @@ current scope.
 
 * Quotas are self-describing. The master has no product catalog and no price
   tag; `product_id` is reporting metadata only.
-* Selection is exactly `(priority, expires_at, activation_seq)`, with `0` as
-  the highest priority. Activation is immediate; there is no queue or stacking.
-* Calendar validity starts at activation. Consumption happens only inside the
-  quota's one daily window, in 15-minute slots, with a per-quota fixed UTC
-  offset and no DST.
-* A quota ends at validity or quota exhaustion. There is no roaming pass,
+* Every quota has an arbitrary byte allowance (or unlimited data) and an
+  absolute Unix expiry (or never expires). Selection is exactly
+  `(priority, expires_at, activation_seq)`, with `0` as the highest priority
+  and unlimited expiry sorting after finite expiry.
+* Consumption happens only inside the quota's one daily window, in 15-minute
+  slots, with a per-quota fixed UTC offset and no DST.
+* A quota ends at its absolute expiry or quota exhaustion. There is no roaming pass,
   wallet, or monetary balance.
 * Vouchers are offline-minted with a shared 512-bit key. `(provider_id,
   order_id)` is the replay key; `provider_id = 0` is the master/panel channel.
@@ -272,7 +273,7 @@ src/
   replica.rs                subscription-page replica protocol
 
   billing/                  billing core
-    quota.rs                order_opts v1 codec
+    quota.rs                quota terms + legacy voucher v1 codec
     time.rs                 schedule/window arithmetic
     state.rs                subscription, selection, charging
     redemption.rs           claim, uniqueness, idempotent replay

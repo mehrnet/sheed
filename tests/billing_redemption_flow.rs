@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use sheed::billing::{
-    BillingError, GB, InMemoryRedemptionStore, ProviderOrder, Quota, Subscription, claim,
+    BillingError, GB, InMemoryRedemptionStore, LegacyQuotaV1, ProviderOrder, Subscription, claim,
 };
 
 const HOUR: u64 = 3600;
@@ -127,8 +127,8 @@ impl Master {
     }
 }
 
-fn quota(gb: u32, hours: u16, priority: u8) -> Quota {
-    Quota {
+fn quota(gb: u32, hours: u16, priority: u8) -> LegacyQuotaV1 {
+    LegacyQuotaV1 {
         gb,
         schedule: None,
         duration_h: hours,
@@ -159,7 +159,13 @@ fn issue_token(
     sheed::muv::issue(key, &payload).unwrap()
 }
 
-fn token(key: &sheed::muv::MasterKey, now: u64, provider: u16, order: u32, pkg: &Quota) -> String {
+fn token(
+    key: &sheed::muv::MasterKey,
+    now: u64,
+    provider: u16,
+    order: u32,
+    pkg: &LegacyQuotaV1,
+) -> String {
     issue_token(key, now, 24, provider, order, 1, pkg.encode().unwrap())
 }
 
@@ -213,7 +219,7 @@ fn bootstrap_then_top_up() {
     let report = account.charge(10 * GB);
     assert_eq!(report.total_bytes(), 10 * GB);
     assert_eq!(account.active().unwrap().terms().priority, 1);
-    assert_eq!(account.active().unwrap().remaining_bytes(), 5 * GB);
+    assert_eq!(account.active().unwrap().remaining_bytes(), Some(5 * GB));
 }
 
 #[test]
@@ -466,30 +472,29 @@ fn a_redeemed_token_replays_after_its_claim_window() {
 }
 
 #[test]
-fn a_top_up_queues_until_the_active_quota_ends() {
+fn a_top_up_gets_an_absolute_expiry_from_its_redemption_time() {
     let t = now();
     let mut master = Master::new();
     let key = master.key.clone();
     let base = token(&key, t, 0, 1, &quota(10, 720, 5));
     master.redeem(&base, Target::Bootstrap, t).unwrap();
 
-    // A shorter top-up joins the queue; it does not preempt the active
-    // quota and its validity clock does not start yet.
-    let short = token(&key, t, 0, 2, &quota(1, 1, 5));
-    master.redeem(&short, Target::TopUp(0), t + DAY).unwrap();
+    // The top-up is redeemed a day later, so its absolute expiry is later
+    // than the base quota's expiry and it waits until the base ends.
+    let later = token(&key, t, 0, 2, &quota(1, 2000, 5));
+    master.redeem(&later, Target::TopUp(0), t + DAY).unwrap();
     let account = master.account(0).unwrap();
     assert_eq!(account.quotas().len(), 2);
-    assert_eq!(account.active().unwrap().terms().duration_h, 720);
-    assert!(
-        account
-            .quotas()
-            .iter()
-            .any(|quota| quota.terms().duration_h == 1 && quota.queued())
-    );
+    assert_eq!(account.active().unwrap().remaining_bytes(), Some(10 * GB));
+    let later_quota = account
+        .quotas()
+        .iter()
+        .find(|quota| quota.terms().bytes == Some(GB))
+        .unwrap();
+    assert_eq!(later_quota.expires_at(), Some(t + DAY + 2000 * HOUR));
 
-    // Once the base quota expires, the queued top-up starts its clock.
+    // Once the base quota expires, the later-expiring top-up is selected.
     let account = master.accounts.get_mut(&0).unwrap();
     account.advance(t + 720 * HOUR, 0).unwrap();
-    assert_eq!(account.active().unwrap().terms().duration_h, 1);
-    assert!(account.active().unwrap().started());
+    assert_eq!(account.active().unwrap().terms().bytes, Some(GB));
 }

@@ -163,9 +163,13 @@ pub(crate) async fn get_subscription(
     let mut summary = subscription_json(&persisted.subscription, persisted.control_version);
     summary["access_group_id"] = json!(access.access_group_id);
     summary["overage_bytes"] = json!(overage_bytes);
-    summary["net_remaining_bytes"] = json!(
-        i128::from(summary["remaining_bytes"].as_u64().unwrap_or(0)) - i128::from(overage_bytes)
-    );
+    summary["net_remaining_bytes"] = match persisted.subscription.estimated_remaining_bytes() {
+        Some(remaining) => {
+            let net = i128::from(remaining) - i128::from(overage_bytes);
+            json!(net.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64)
+        }
+        None => Value::Null,
+    };
     Ok(json!({
         "subscription_id": id,
         "user_id": user_id,
@@ -212,16 +216,21 @@ pub(crate) async fn create(
         }
         snapshot.finish().await.map_err(store_error)?;
     }
-    let starter_gb = match input.get("gb") {
-        None | Some(Value::Null) => None,
-        Some(_) => Some(input.get_u64("gb")?),
+    let starter = match input.get("bytes") {
+        None | Some(Value::Null) => false,
+        Some(_) => true,
     };
-    let starter_gb = starter_gb.filter(|gb| *gb > 0 && template_id.is_none());
+    let starter = starter && template_id.is_none();
+    if !starter
+        && template_id.is_none()
+        && input.get("expires_at").and_then(Value::as_u64).unwrap_or(0) > 0
+    {
+        return Err(ActionError::bad_request(
+            "`bytes` is required when `expires_at` is set",
+        ));
+    }
 
     let mut quota_input = input.clone();
-    quota_input
-        .entry("duration_h".to_owned())
-        .or_insert_with(|| json!(720));
     quota_input
         .entry("priority".to_owned())
         .or_insert_with(|| json!(10));
@@ -232,13 +241,14 @@ pub(crate) async fn create(
         .await
         .map_err(store_error)?;
     let mut subscription = Subscription::new(id);
-    let starter_quota_id = match starter_gb {
-        Some(_) => Some(
+    let starter_quota_id = if starter {
+        Some(
             subscription
                 .activate(data_quota(&quota_input)?, now)
                 .map_err(billing_action_error)?,
-        ),
-        None => None,
+        )
+    } else {
+        None
     };
 
     let generator = |subscription_id: u64,

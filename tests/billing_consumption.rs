@@ -19,7 +19,9 @@ fn nightly_lifecycle_first_and_last_partial_windows() {
     let mut s = Subscription::new(1);
     // 2026-11-05 03:00 Iran = 2026-11-04 23:30 UTC.
     let activation = utc(2026, 11, 4, 23, 30, 0);
-    let id = s.activate(nightly(100, 720), activation).unwrap();
+    let mut plan = nightly(100, 720);
+    plan.expires_at = Some(activation + 720 * 3600);
+    let id = s.activate(plan, activation).unwrap();
     assert_eq!(s.active().unwrap().id(), id);
 
     // 06:00 Iran, still inside.
@@ -43,7 +45,7 @@ fn nightly_lifecycle_first_and_last_partial_windows() {
     assert!(s.active().is_some());
     let r = s.advance(next_open + 60, 2 * GB).unwrap();
     assert_eq!(r.total_bytes(), 2 * GB);
-    assert_eq!(s.quota(id).unwrap().remaining_bytes(), 87 * GB);
+    assert_eq!(s.quota(id).unwrap().remaining_bytes(), Some(87 * GB));
 
     // Final window on 2026-12-04: 02:00-03:00 Iran is the remainder before
     // validity ends at 03:00 on 2026-12-05.
@@ -67,8 +69,8 @@ fn quota_spills_to_the_next_lowest_priority_quota() {
     assert_eq!(r.unconsumed, 0);
     assert_eq!(r.total_bytes(), GB + 10);
     assert_eq!(r.entries.len(), 2);
-    assert_eq!(s.quota(first).unwrap().remaining_bytes(), 0);
-    assert_eq!(s.quota(second).unwrap().remaining_bytes(), GB - 10);
+    assert_eq!(s.quota(first).unwrap().remaining_bytes(), Some(0));
+    assert_eq!(s.quota(second).unwrap().remaining_bytes(), Some(GB - 10));
     assert_eq!(s.active().unwrap().id(), second);
 }
 
@@ -78,13 +80,13 @@ fn priority_preemption_mid_consumption_settles_the_old_quota() {
     let slow = s.activate(quota(10, 720, 10), 1_800_000_000).unwrap();
     let first = s.advance(1_800_000_000 + 60, GB).unwrap();
     assert_eq!(first.entries[0].quota_id, slow);
-    assert_eq!(s.quota(slow).unwrap().remaining_bytes(), 9 * GB);
+    assert_eq!(s.quota(slow).unwrap().remaining_bytes(), Some(9 * GB));
 
     let flash = s.activate(quota(10, 10, 0), 1_800_000_000 + 61).unwrap();
     let second = s.advance(1_800_000_000 + 121, GB).unwrap();
     assert_eq!(second.entries[0].quota_id, flash);
-    assert_eq!(s.quota(flash).unwrap().remaining_bytes(), 9 * GB);
-    assert_eq!(s.quota(slow).unwrap().remaining_bytes(), 9 * GB);
+    assert_eq!(s.quota(flash).unwrap().remaining_bytes(), Some(9 * GB));
+    assert_eq!(s.quota(slow).unwrap().remaining_bytes(), Some(9 * GB));
 
     // Flash expires; the untouched slow quota resumes.
     s.advance(1_800_000_000 + 61 + 10 * 3600, 0).unwrap();
@@ -113,7 +115,7 @@ fn validity_end_settles_then_stops() {
     let r = s.advance(1_800_000_000 + 3600, GB).unwrap();
     assert_eq!(r.total_bytes(), GB);
     assert!(s.active().is_none());
-    assert_eq!(s.quota(id).unwrap().remaining_bytes(), 8 * GB);
+    assert_eq!(s.quota(id).unwrap().remaining_bytes(), Some(8 * GB));
 }
 
 #[test]
@@ -134,7 +136,11 @@ fn conservation_of_bytes() {
         unconsumed += r.unconsumed;
     }
 
-    let remaining: u64 = s.quotas().iter().map(|q| q.remaining_bytes()).sum();
+    let remaining: u64 = s
+        .quotas()
+        .iter()
+        .map(|q| q.remaining_bytes().unwrap())
+        .sum();
     assert_eq!(remaining + charged_bytes, 12 * GB);
     assert_eq!(
         charged_bytes + unconsumed,

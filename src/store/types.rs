@@ -550,10 +550,11 @@ pub struct ProvisioningTemplateRecord {
     pub name: String,
     pub description: String,
     pub enabled: bool,
-    /// Default data allowance in GiB; 0 means access-only.
-    pub quota_gb: u64,
-    /// Default validity in hours; 0 means no default duration.
-    pub duration_h: u16,
+    /// Default data allowance in bytes; `None` = access-only, `Some(0)` =
+    /// unlimited data.
+    pub quota_bytes: Option<u64>,
+    /// Default validity from application in seconds; `None` = never expires.
+    pub validity_seconds: Option<u64>,
     pub burnable: bool,
     pub created_at: u64,
     pub updated_at: u64,
@@ -566,8 +567,8 @@ pub struct ProvisioningTemplateInput {
     pub name: String,
     pub description: String,
     pub enabled: bool,
-    pub quota_gb: u64,
-    pub duration_h: u16,
+    pub quota_bytes: Option<u64>,
+    pub validity_seconds: Option<u64>,
     pub burnable: bool,
 }
 
@@ -742,9 +743,9 @@ pub struct SubscriptionSummary {
     pub control_version: i64,
     pub access_group_id: Option<String>,
     pub active_quota_id: Option<u64>,
-    pub remaining_bytes: u64,
+    pub remaining_bytes: Option<u64>,
     pub overage_bytes: u64,
-    pub net_remaining_bytes: i64,
+    pub net_remaining_bytes: Option<i64>,
     pub quotas: usize,
     pub last_event_at: u64,
     pub last_usage_at: Option<u64>,

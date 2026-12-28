@@ -9,7 +9,7 @@ use axum::body::Body;
 use axum::http::{StatusCode, header};
 use common::*;
 use serde_json::{Value, json};
-use sheed::billing::Quota;
+use sheed::billing::LegacyQuotaV1;
 use sheed::muv::MasterKey;
 use sheed::panel::api::router;
 use sheed::panel::ratelimit::LoginLimiter;
@@ -20,7 +20,7 @@ async fn voucher(key: &MasterKey, product_id: u16, order_id: u32, gb: u32) -> St
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs();
-    let quota = Quota {
+    let quota = LegacyQuotaV1 {
         gb,
         schedule: None,
         duration_h: 720,

@@ -12,9 +12,9 @@ fn backwards_clock_steps_are_clamped() {
     hub.activate(
         42,
         crate::billing::Quota {
-            gb: 10,
+            bytes: Some(10 * crate::billing::GB),
+            expires_at: Some(1_800_000_000 + 720 * 3600),
             schedule: None,
-            duration_h: 720,
             priority: 0,
             burnable: true,
         },
@@ -75,6 +75,6 @@ fn backwards_clock_steps_are_clamped() {
             .active()
             .unwrap()
             .remaining_bytes(),
-        10 * crate::billing::GB - 200
+        Some(10 * crate::billing::GB - 200)
     );
 }

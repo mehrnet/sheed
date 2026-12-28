@@ -37,12 +37,16 @@ pub(super) fn provisioning_templates_specs() -> Vec<ActionSpec> {
                 Field::new("access_group_id", "Access group ID", FieldKind::String).required(),
                 Field::new("name", "Name", FieldKind::String).required(),
                 Field::new("description", "Description", FieldKind::Text),
-                Field::new("quota_gb", "Quota (GiB)", FieldKind::Integer)
-                    .default_value(0)
-                    .description("Data allowance in GiB; 0 means access-only."),
-                Field::new("duration_h", "Validity (hours)", FieldKind::Integer)
-                    .default_value(0)
-                    .description("Default validity in hours; 0 means no default."),
+                Field::new("quota_bytes", "Quota (bytes)", FieldKind::Integer)
+                    .min(0)
+                    .description(
+                        "Optional default data allowance in bytes. Omit for access-only; 0 means unlimited.",
+                    ),
+                Field::new("validity_seconds", "Validity (seconds from creation)", FieldKind::Integer)
+                    .min(0)
+                    .description(
+                        "Optional validity applied to the created quota in seconds; 0 or omitted means never.",
+                    ),
                 Field::new("burnable", "Burnable", FieldKind::Boolean)
                     .default_value(false)
                     .description("Allow the holder to burn the allowance early."),
@@ -87,8 +91,8 @@ pub(super) fn provisioning_template_json(
         "name": template.name,
         "description": template.description,
         "enabled": template.enabled,
-        "quota_gb": template.quota_gb,
-        "duration_h": template.duration_h,
+        "quota_bytes": template.quota_bytes,
+        "validity_seconds": template.validity_seconds,
         "burnable": template.burnable,
         "created_at": template.created_at,
         "updated_at": template.updated_at,
@@ -160,19 +164,17 @@ pub(super) async fn import_provisioning_template(
             "template description must be at most 1024 characters",
         ));
     }
-    let quota_gb = input.get("quota_gb").and_then(Value::as_u64).unwrap_or(0);
-    if quota_gb > u64::from(u32::MAX) {
-        return Err(ActionError::bad_request(
-            "`quota_gb` must be at most 4294967295",
-        ));
-    }
-    let duration_h = u16::try_from(input.get("duration_h").and_then(Value::as_u64).unwrap_or(0))
-        .map_err(|_| ActionError::bad_request("duration_h is out of range"))?;
-    if duration_h > crate::billing::MAX_DURATION_HOURS {
-        return Err(ActionError::bad_request(
-            "`duration_h` must be 0 or at most 8760",
-        ));
-    }
+    let quota_bytes = match input.get("quota_bytes") {
+        None | Some(Value::Null) => None,
+        Some(_) => Some(input.get_u64("quota_bytes")?),
+    };
+    let validity_seconds = match input.get("validity_seconds") {
+        None | Some(Value::Null) => None,
+        Some(_) => {
+            let seconds = input.get_u64("validity_seconds")?;
+            (seconds > 0).then_some(seconds)
+        }
+    };
     let template_id = input.get_optional_string("template_id")?;
     if let Some(id) = template_id.as_deref() {
         validate_provisioning_template_id(id)?;
@@ -189,8 +191,8 @@ pub(super) async fn import_provisioning_template(
                     .get("enabled")
                     .and_then(Value::as_bool)
                     .unwrap_or(true),
-                quota_gb,
-                duration_h,
+                quota_bytes,
+                validity_seconds,
                 burnable: input
                     .get("burnable")
                     .and_then(Value::as_bool)

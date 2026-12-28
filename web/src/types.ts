@@ -213,8 +213,10 @@ export interface ProvisioningTemplateSummary {
   name: string;
   description: string | null;
   enabled: boolean;
-  quota_gb: number;
-  duration_h: number;
+  /// null = access-only, 0 = unlimited data, >0 = bytes.
+  quota_bytes: number | null;
+  /// null = never expires, >0 = seconds from creation.
+  validity_seconds: number | null;
   burnable: boolean;
   created_at: number;
   updated_at: number;
@@ -250,9 +252,9 @@ export interface SubscriptionSummary {
   control_version: number;
   access_group_id: string | null;
   active_quota_id: number | null;
-  remaining_bytes: number;
+  remaining_bytes: number | null;
   overage_bytes: number;
-  net_remaining_bytes: number;
+  net_remaining_bytes: number | null;
   quotas: number;
   last_event_at: number;
   last_usage_at: number | null;
@@ -266,9 +268,9 @@ export interface SubscriptionChannel {
   outbound_ids: string[];
   quotas: number;
   active_quota_id: number | null;
-  remaining_bytes: number;
+  remaining_bytes: number | null;
   overage_bytes: number;
-  net_remaining_bytes: number;
+  net_remaining_bytes: number | null;
   subscription_url: string;
 }
 
@@ -289,18 +291,17 @@ export interface SubscriptionPage {
 export interface QuotaSnapshot {
   id: number;
   terms: {
-    gb: number;
+    bytes: number | null;
+    expires_at: number | null;
     schedule: unknown;
-    duration_h: number;
     priority: number;
     burnable: boolean;
   };
-  activated_at: number;
-  expires_at: number;
   activation_seq: number;
-  remaining_bytes: number;
+  remaining_bytes: number | null;
+  used_bytes: number;
   overage_bytes?: number;
-  net_remaining_bytes?: number;
+  net_remaining_bytes?: number | null;
   burned: boolean;
   exhausted: boolean;
 }
@@ -617,9 +618,8 @@ export interface SubscriptionQuotaView {
   remaining_bytes: number | null;
   overage_bytes?: number;
   net_remaining_bytes?: number | null;
-  used_bytes: number | null;
+  used_bytes: number;
   expires_at: number | null;
-  queued: boolean;
   burned: boolean;
   exhausted: boolean;
   expired: boolean;
@@ -657,10 +657,10 @@ export interface SubscriptionView {
   subscription_url: string;
   settings: Record<string, unknown>;
   page_template: { id: string | null; name: string | null } | null;
-  total_bytes: number;
-  remaining_bytes: number;
+  total_bytes: number | null;
+  remaining_bytes: number | null;
   overage_bytes?: number;
-  net_remaining_bytes?: number;
+  net_remaining_bytes?: number | null;
   used_bytes: number;
   expires_at: number | null;
   active: boolean;

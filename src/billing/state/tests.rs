@@ -7,26 +7,26 @@ const T0: u64 = 1_800_000_000;
 
 fn quota(gb: u32, hours: u16, priority: u8) -> Quota {
     Quota {
-        gb,
+        bytes: Some(u64::from(gb) * GB),
+        expires_at: Some(T0 + u64::from(hours) * H),
         schedule: None,
-        duration_h: hours,
         priority,
         burnable: true,
     }
 }
 
 #[test]
-fn selection_priority_then_activation_order() {
+fn selection_priority_then_earliest_expiry_then_sequence() {
     let mut s = Subscription::new(1);
-    let a = s.activate(quota(10, 30, 5), T0).unwrap();
-    let b = s.activate(quota(10, 10, 5), T0).unwrap();
-    let c = s.activate(quota(10, 20, 0), T0).unwrap();
-    assert_eq!(s.active().unwrap().id(), c);
-    s.burn(c, T0).unwrap();
-    // a was already started, b is still queued with no expiry.
-    assert_eq!(s.active().unwrap().id(), a);
-    s.burn(a, T0).unwrap();
-    assert_eq!(s.active().unwrap().id(), b);
+    let later = s.activate(quota(10, 30, 5), T0).unwrap();
+    let earlier = s.activate(quota(10, 10, 5), T0).unwrap();
+    let urgent = s.activate(quota(10, 20, 0), T0).unwrap();
+    assert_eq!(s.active().unwrap().id(), urgent);
+    s.burn(urgent, T0).unwrap();
+    // Same priority: the quota with the earlier absolute expiry is consumed first.
+    assert_eq!(s.active().unwrap().id(), earlier);
+    s.burn(earlier, T0).unwrap();
+    assert_eq!(s.active().unwrap().id(), later);
 }
 
 #[test]
@@ -47,9 +47,37 @@ fn quota_spills_to_next_quota() {
     let r = s.charge(GB + 10);
     assert_eq!(r.unconsumed, 0);
     assert_eq!(r.total_bytes(), GB + 10);
-    assert_eq!(s.quota(a).unwrap().remaining_bytes(), 0);
-    assert_eq!(s.quota(b).unwrap().remaining_bytes(), GB - 10);
+    assert_eq!(s.quota(a).unwrap().remaining_bytes(), Some(0));
+    assert_eq!(s.quota(a).unwrap().used_bytes(), GB);
+    assert_eq!(s.quota(b).unwrap().remaining_bytes(), Some(GB - 10));
     assert_eq!(s.active().unwrap().id(), b);
+}
+
+#[test]
+fn unlimited_data_never_exhausts_and_tracks_usage() {
+    let mut s = Subscription::new(1);
+    let quota = Quota {
+        bytes: None,
+        expires_at: None,
+        schedule: None,
+        priority: 0,
+        burnable: false,
+    };
+    let id = s.activate(quota, T0).unwrap();
+    let report = s.charge(GB * 100 + 77);
+    assert_eq!(report.unconsumed, 0);
+    assert_eq!(report.total_bytes(), GB * 100 + 77);
+    let state = s.quota(id).unwrap();
+    assert_eq!(state.remaining_bytes(), None);
+    assert_eq!(state.used_bytes(), GB * 100 + 77);
+    assert!(!state.exhausted());
+    assert_eq!(s.estimated_remaining_bytes(), None);
+    assert_eq!(s.control_remaining_bytes(), u64::MAX);
+
+    let restored = Subscription::from_snapshot(s.snapshot()).unwrap();
+    assert_eq!(restored.quota(id).unwrap().remaining_bytes(), None);
+    assert_eq!(restored.quota(id).unwrap().used_bytes(), GB * 100 + 77);
+    assert_eq!(restored.estimated_remaining_bytes(), None);
 }
 
 #[test]
@@ -63,9 +91,9 @@ fn windows_pause_and_resume() {
     };
     let mut s = Subscription::new(1);
     let p = Quota {
-        gb: 10,
+        bytes: Some(10 * GB),
+        expires_at: Some(T0 + 720 * H),
         schedule: Some(sched),
-        duration_h: 720,
         priority: 0,
         burnable: false,
     };
@@ -96,15 +124,15 @@ fn validity_is_calendar_and_ends_mid_window() {
         start_slot: 8,
         end_slot: 28,
     };
-    let mut s = Subscription::new(1);
+    let start = T0 + 15 * H; // inside the window
     let p = Quota {
-        gb: 10,
+        bytes: Some(10 * GB),
+        expires_at: Some(start + H),
         schedule: Some(sched),
-        duration_h: 1,
         priority: 0,
         burnable: false,
     };
-    let start = T0 + 15 * H; // inside the window
+    let mut s = Subscription::new(1);
     s.activate(p, start).unwrap();
     assert!(s.active().is_some());
     let report = s.advance(start + H, 10).unwrap();
@@ -146,7 +174,7 @@ fn burning_an_unknown_quota_is_a_no_op() {
 fn a_rejected_activation_does_not_consume_ids_or_sequence() {
     let mut s = Subscription::new(1);
     let mut bad = quota(10, 10, 0);
-    bad.duration_h = 0;
+    bad.bytes = Some(0);
     assert!(s.activate(bad, T0).is_err());
     assert_eq!(s.quotas().len(), 0);
 
@@ -165,7 +193,11 @@ fn spills_across_more_than_sixty_four_quotas() {
     assert_eq!(report.unconsumed, 0);
     assert_eq!(report.total_bytes(), 100 * GB);
     assert_eq!(report.entries.len(), 100);
-    assert!(s.quotas().iter().all(|p| p.remaining_bytes() == 0));
+    assert!(
+        s.quotas()
+            .iter()
+            .all(|p| p.remaining_bytes() == Some(0) && p.used_bytes() == GB)
+    );
     assert!(s.active().is_none());
 }
 
@@ -197,4 +229,20 @@ fn clock_errors_do_not_mutate_state() {
 
     assert_eq!(s.burn(id, T0 - 1), Err(BillingError::ClockWentBackwards));
     assert!(!s.quota(id).unwrap().burned());
+}
+
+#[test]
+fn no_expiry_quota_stays_eligible() {
+    let mut s = Subscription::new(1);
+    let p = Quota {
+        bytes: Some(GB),
+        expires_at: None,
+        schedule: None,
+        priority: 0,
+        burnable: false,
+    };
+    let id = s.activate(p, T0).unwrap();
+    s.advance(T0 + 10 * 365 * 24 * H, 10).unwrap();
+    assert_eq!(s.active().unwrap().id(), id);
+    assert_eq!(s.quota(id).unwrap().remaining_bytes(), Some(GB - 10));
 }

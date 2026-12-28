@@ -8,7 +8,7 @@ use axum::body::Body;
 use axum::http::{StatusCode, header};
 use common::*;
 use serde_json::json;
-use sheed::billing::Quota;
+use sheed::billing::LegacyQuotaV1;
 use sheed::control::{Hello, MasterConfig, Message, PROTOCOL_VERSION};
 use sheed::muv::MasterKey;
 use sheed::panel::MasterService;
@@ -23,7 +23,7 @@ fn now_secs() -> u64 {
 }
 
 fn voucher(key: &MasterKey, provider_id: u16, product_id: u16, order_id: u32, gb: u32) -> String {
-    let quota = Quota {
+    let quota = LegacyQuotaV1 {
         gb,
         schedule: None,
         duration_h: 720,
@@ -551,8 +551,8 @@ async fn failed_provisioning_rolls_back_redemption_and_actions(pool: sqlx::PgPoo
             "access_group_id": group_id,
             "name": "Atomic template",
             "description": "",
-            "quota_gb": 10,
-            "duration_h": 720,
+            "quota_bytes": 10737418240u64,
+            "validity_seconds": 2592000,
             "burnable": false,
             "enabled": true,
         }),
@@ -983,8 +983,8 @@ async fn batch_template_provisions_credentials_inside_transaction(pool: sqlx::Pg
             "access_group_id": group_id,
             "name": "Batch atomic",
             "description": "",
-            "quota_gb": 5,
-            "duration_h": 720,
+            "quota_bytes": 5368709120u64,
+            "validity_seconds": 2592000,
             "burnable": false,
             "enabled": true,
         }),

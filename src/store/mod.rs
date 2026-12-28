@@ -386,8 +386,8 @@ fn decode_subscription(row: &sqlx::postgres::PgRow) -> Result<PersistedSubscript
         .first()
         .ok_or(StoreError::Corrupt("empty subscription snapshot"))?;
     let snapshot: SubscriptionSnapshot = match version {
-        2 | 3 => crate::store::legacy_snapshot::decode(&state)?,
-        4 => postcard::from_bytes(&state)?,
+        2..=4 => crate::store::legacy_snapshot::decode(&state)?,
+        5 => postcard::from_bytes(&state)?,
         1 => {
             return Err(StoreError::Corrupt(
                 "subscription snapshot version 1 is no longer supported",
@@ -1133,7 +1133,7 @@ fn next_event_at(subscription: &Subscription) -> Result<Option<i64>, StoreError>
         .transpose()
 }
 
-fn fingerprint(subscription: &Subscription) -> (Option<u64>, u64) {
+fn fingerprint(subscription: &Subscription) -> (Option<u64>, Option<u64>) {
     (
         subscription.active().map(|quota| quota.id()),
         subscription.estimated_remaining_bytes(),

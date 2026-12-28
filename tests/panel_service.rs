@@ -81,8 +81,14 @@ async fn provisioning_template(
                 name: name.to_owned(),
                 description: String::new(),
                 enabled: true,
-                quota_gb,
-                duration_h,
+                quota_bytes: (quota_gb > 0).then_some(quota_gb * 1_073_741_824),
+                validity_seconds: (quota_gb > 0).then_some(
+                    if duration_h == 0 {
+                        720
+                    } else {
+                        u64::from(duration_h)
+                    } * 3600,
+                ),
                 burnable,
             },
             now,

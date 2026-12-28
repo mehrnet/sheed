@@ -45,8 +45,8 @@ async fn create_template(app: &axum::Router, token: &str, name: &str, inbound: &
         json!({
             "name": name,
             "description": "",
-            "quota_gb": 10,
-            "duration_h": 720,
+            "quota_bytes": 10737418240u64,
+            "validity_seconds": 2592000,
             "burnable": false,
             "inbound_ids": [inbound],
             "outbound_ids": [],

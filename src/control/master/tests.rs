@@ -21,9 +21,9 @@ fn hub() -> MasterHub {
 
 fn quota(gb: u32, hours: u16, priority: u8) -> Quota {
     Quota {
-        gb,
+        bytes: Some(u64::from(gb) * GB),
+        expires_at: Some(T0 + u64::from(hours) * 3600),
         schedule: None,
-        duration_h: hours,
         priority,
         burnable: true,
     }
@@ -31,14 +31,14 @@ fn quota(gb: u32, hours: u16, priority: u8) -> Quota {
 
 fn nightly(gb: u32, hours: u16, priority: u8) -> Quota {
     Quota {
-        gb,
+        bytes: Some(u64::from(gb) * GB),
+        expires_at: Some(T0 + u64::from(hours) * 3600),
         schedule: Some(Schedule {
             tz_offset_15m: 14,
             days: 0x7f,
             start_slot: 8, // 02:00 Iran
             end_slot: 28,  // 07:00 Iran
         }),
-        duration_h: hours,
         priority,
         burnable: true,
     }
@@ -135,7 +135,7 @@ fn report_applies_and_returns_an_acknowledging_snapshot() {
             .active()
             .unwrap()
             .remaining_bytes(),
-        10 * GB - 100
+        Some(10 * GB - 100)
     );
 }
 
@@ -162,7 +162,7 @@ fn sequence_gap_triggers_resync() {
             .subscription(SUB)
             .unwrap()
             .estimated_remaining_bytes(),
-        10 * GB
+        Some(10 * GB)
     );
 
     let out = hub.handle(conn, report(EPOCH, SUB, 1, 100), T0 + 2);
@@ -220,7 +220,7 @@ fn two_nodes_overdraw_and_everyone_is_corrected() {
             .subscription(SUB)
             .unwrap()
             .estimated_remaining_bytes(),
-        0
+        Some(0)
     );
     assert!(hub.registry().subscription(SUB).unwrap().active().is_none());
 }
@@ -248,7 +248,7 @@ fn registry_never_charges_beyond_the_ledger() {
             .subscription(SUB)
             .unwrap()
             .estimated_remaining_bytes(),
-        0
+        Some(0)
     );
 }
 

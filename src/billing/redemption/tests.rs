@@ -1,12 +1,13 @@
 use super::*;
+use crate::billing::legacy::LegacyQuotaV1;
 use std::sync::Arc;
 
 fn key() -> crate::muv::MasterKey {
     crate::muv::MasterKey::from_bytes(core::array::from_fn(|i| i as u8))
 }
 
-fn quota() -> Quota {
-    Quota {
+fn quota() -> LegacyQuotaV1 {
+    LegacyQuotaV1 {
         gb: 10,
         schedule: None,
         duration_h: 720,
@@ -15,7 +16,7 @@ fn quota() -> Quota {
     }
 }
 
-fn token(now: u64, provider: u16, order: u32, pkg: &Quota, expiry_hr: u16) -> String {
+fn token(now: u64, provider: u16, order: u32, pkg: &LegacyQuotaV1, expiry_hr: u16) -> String {
     let payload = VoucherPayload {
         contract_id: CONTRACT_ID,
         created_ts: crate::muv::created_ts_at(now).unwrap(),
@@ -36,7 +37,7 @@ fn claims_once_and_is_idempotent_for_the_same_subscription() {
 
     let a = claim(&store, &key(), &t, now, 100).unwrap();
     assert!(!a.already_redeemed);
-    assert_eq!(a.quota, quota());
+    assert_eq!(a.quota, quota().to_quota(now).unwrap());
     assert_eq!(a.provider_id, 7);
 
     let b = claim(&store, &key(), &t, now + 1, 100).unwrap();
@@ -95,7 +96,8 @@ fn an_already_redeemed_token_stays_idempotent_after_its_claim_window() {
     // owner must not lose the account or activate anything twice.
     let replay = claim(&store, &key(), &t, now + 2 * 3600, 100).unwrap();
     assert!(replay.already_redeemed);
-    assert_eq!(replay.quota, first.quota);
+    assert_eq!(replay.quota.bytes, first.quota.bytes);
+    assert_eq!(replay.quota.priority, first.quota.priority);
 
     // It is still bound to that one subscription.
     assert_eq!(

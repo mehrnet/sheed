@@ -309,26 +309,24 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
   }
 
   function templateChoices(templates: ProvisioningTemplateSummary[]) {
+    const quotaText = (value: number | null) =>
+      value === null ? "Access only" : value === 0 ? t("catalog.unlimited") : bytes(value);
+    const validityText = (value: number | null) =>
+      value
+        ? `${Math.max(1, Math.round(value / 86_400))}d`
+        : t("catalog.neverExpires");
     return templates
       .filter((template) => template.enabled)
       .sort(
         (left, right) =>
           left.name.localeCompare(right.name) ||
-          left.quota_gb - right.quota_gb ||
-          left.duration_h - right.duration_h,
+          (left.quota_bytes ?? -1) - (right.quota_bytes ?? -1) ||
+          (left.validity_seconds ?? -1) - (right.validity_seconds ?? -1),
       )
-      .map((template) => {
-        const quota =
-          template.quota_gb > 0 ? `${template.quota_gb} GiB` : "Access only";
-        const duration =
-          template.duration_h > 0
-            ? `${Math.round(template.duration_h / 24)}d`
-            : "no expiry";
-        return {
-          value: template.template_id,
-          label: `${template.name} · ${quota} · ${duration}`,
-        };
-      });
+      .map((template) => ({
+        value: template.template_id,
+        label: `${template.name} · ${quotaText(template.quota_bytes)} · ${validityText(template.validity_seconds)}`,
+      }));
   }
 
   function openBatch(action: ActionSpec) {
@@ -596,10 +594,12 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
                           data-label={t("subscriptions.colRemaining")}
                           classList={{
                             "negative-value":
-                              (item.net_remaining_bytes ?? item.remaining_bytes) < 0,
+                              (item.net_remaining_bytes ?? item.remaining_bytes ?? 0) < 0,
                           }}
                         >
-                          {bytes(item.net_remaining_bytes ?? item.remaining_bytes)}
+                          {item.net_remaining_bytes === null && item.remaining_bytes === null
+                            ? t("common.unlimited")
+                            : bytes(item.net_remaining_bytes ?? item.remaining_bytes ?? 0)}
                         </td>
                         <td data-label={t("subscriptions.colAccessGroup")}>
                           <Show when={item.access_group_id} fallback={<span class="muted">—</span>}>

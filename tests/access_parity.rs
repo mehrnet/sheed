@@ -459,8 +459,8 @@ impl Fixture {
                     name: "Parity template".into(),
                     description: String::new(),
                     enabled: true,
-                    quota_gb: 10,
-                    duration_h: 720,
+                    quota_bytes: Some(10 * 1_073_741_824),
+                    validity_seconds: Some(720 * 3600),
                     burnable: true,
                 },
                 now,
@@ -1091,9 +1091,9 @@ async fn eligibility_rows_agree_across_public_policy_node_and_kernel(pool: sqlx:
         .activate(
             1,
             Quota {
-                gb: 1,
+                bytes: Some(1_073_741_824),
+                expires_at: Some(base_now + 720 * 3600),
                 schedule: None,
-                duration_h: 720,
                 priority: 0,
                 burnable: true,
             },
