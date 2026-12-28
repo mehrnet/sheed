@@ -271,7 +271,7 @@ Infrastructure identifiers (`node_id`) are machine-appointed ULIDs: 26-character
 | `subscriptions.get` | `subscriptions.read` | `subscription_id` | Full persisted snapshot plus the Access Group, quota list, assignment list, subscription URL, summary, and bounded `observations` evidence. Safe. |
 | `subscriptions.create` | `subscriptions.write` | `name`, `template_id` (optional), starter quota fields | Creates a subscription and optionally applies a provisioning template. |
 | `subscriptions.create_empty` | `subscriptions.write` | `subscription_id` | Compatibility/import path; fails with `409` if it already exists. |
-| `subscriptions.activate_quota` | `subscriptions.write` | `subscription_id`, `gb`, `duration_h` (default 720), `priority` (default 10), `burnable` (default false), `schedule` (advanced JSON) | Stacks a quota on the subscription. `priority` `0` is highest. |
+| `subscriptions.activate_quota` | `subscriptions.write` | `subscription_id`, `bytes` (0 = unlimited), `expires_at` (Unix seconds; 0/omitted = never), `priority` (default 10), `burnable` (default false), `schedule` (advanced JSON) | Stacks a quota on the subscription. Expiry is absolute; `priority` `0` is highest. |
 | `subscriptions.burn_quota` | `subscriptions.write` | `subscription_id`, `quota_id` | Danger; forfeits the quota. |
 | `subscriptions.assign` | `subscriptions.write` | `node_id` (ULID), `subscription_id` | Idempotent. Missing subscription is `404`. |
 | `subscriptions.set_assignments` | `subscriptions.write` | `subscription_id`, `node_ids` (JSON array of ULIDs) | Queues the authoritative node set as a fleet job. An empty array removes all assignments. |
@@ -317,7 +317,7 @@ Infrastructure identifiers (`node_id`) are machine-appointed ULIDs: 26-character
 | `access_groups.delete` | `subscriptions.write` | `access_group_id` | Danger; only unused groups can be deleted. |
 | `provisioning_templates.list` | `subscriptions.read` | — | Provisioning presets with an access group and default quota terms. Safe. |
 | `provisioning_templates.get` | `subscriptions.read` | `template_id` | One provisioning template. Safe. |
-| `provisioning_templates.import` | `subscriptions.write` | `template_id` (advanced), `access_group_id`, `name`, `description`, `quota_gb`, `duration_h`, `burnable`, `enabled` | Creates or fully replaces a provisioning template. `quota_gb = 0` means access-only. |
+| `provisioning_templates.import` | `subscriptions.write` | `template_id` (advanced), `access_group_id`, `name`, `description`, `quota_bytes`, `validity_seconds`, `burnable`, `enabled` | Creates or fully replaces a provisioning template. Omit `quota_bytes` for access-only; `0` means unlimited. `validity_seconds` is relative to application; 0/omitted means never. |
 | `provisioning_templates.delete` | `subscriptions.write` | `template_id` | Danger; new subscriptions can no longer be provisioned from it. Existing subscriptions keep their Access Group. |
 | `nodes.revoke` | `nodes.write` | `node_id` (ULID), `revoked` (default true) | Danger. Missing node is `404`. |
 | `nodes.drain` | `nodes.write`, `system.write` | `deadline_seconds` (default 30, 1–3600), `reason` (`upgrade`/`shutdown`/`maintenance`) | Danger. `503` if no control server is attached. |
@@ -349,7 +349,7 @@ Infrastructure identifiers (`node_id`) are machine-appointed ULIDs: 26-character
 curl -sS http://127.0.0.1:54330/api/v1/actions/subscriptions.activate_quota \
   -H "Authorization: Bearer $SHEED_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"subscription_id":1,"gb":10,"duration_h":720}'
+  -d '{"subscription_id":1,"bytes":10737418240,"expires_at":0}'
 ```
 
 ```json
@@ -376,7 +376,7 @@ Every API error uses the same envelope:
 {
   "error": {
     "code": "bad_request",
-    "message": "`gb` is required"
+    "message": "`bytes` is required"
   }
 }
 ```
@@ -430,7 +430,7 @@ Actions with `previewable: true` accept a non-mutating preview request:
 curl -sS http://127.0.0.1:54330/api/v1/actions/subscriptions.activate_quota/preview \
   -H "Authorization: Bearer $SHEED_TOKEN" \
   -H "content-type: application/json" \
-  -d '{"subscription_id": 1, "gb": 5, "duration_h": 720}'
+  -d '{"subscription_id": 1, "bytes": 5368709120, "expires_at": 0}'
 ```
 
 The response is a preview document, not the action result:
@@ -714,7 +714,7 @@ They receive these top-level values:
 | `subscription_id`, `user_id` | Subscription and parent user ids |
 | `access_group_id`, `access_group_name` | Access Group that governs the subscription |
 | `subscription_url` | Canonical subscription URL |
-| `total_bytes`, `remaining_bytes`, `used_bytes`, `expires_at`, `active` | Aggregated quota summary (live panel render only) |
+| `total_bytes`, `remaining_bytes`, `used_bytes`, `expires_at`, `active` | Aggregated quota summary (live panel render only); `total_bytes`/`remaining_bytes` are null for unlimited data |
 | `quotas` | Stacked quota views for the subscription (live panel render only; empty on replicas) |
 | `profiles` | Reachable endpoints grouped by egress and node (live panel render only; empty on replicas) |
 | `observations` | Bounded usage and source-IP access windows (live panel render only; `null` on replicas) |
@@ -810,7 +810,7 @@ sheed-panel -C /tmp/sheed1 manifest
 # Typed fields are parsed from the manifest.
 sheed-panel -C /tmp/sheed1 run subscriptions.create --yes
 sheed-panel -C /tmp/sheed1 run subscriptions.activate_quota \
-  --field subscription_id=1 --field gb=10 --yes
+  --field subscription_id=1 --field bytes=10737418240 --yes
 
 # Or send a full JSON object.
 sheed-panel -C /tmp/sheed1 run nodes.provision --json \
@@ -1010,7 +1010,7 @@ and reverse proxies cannot normalize a token URL outside `/sub/`. Old
 
 * A valid token returns the subscription's Access Group access, stacked quotas,
   profiles, and canonical subscription URL.
-* Quotas belong directly to the subscription; top-ups stack on the same list.
+* Quotas belong directly to the subscription; each has byte capacity (or unlimited data), an absolute Unix expiry (or never), and optional window/priority/burnable settings. Top-ups stack on the same list; there is no queued clock-start delay.
 * An unknown token and a rotated or cleared token all return the same `404`, so
   the route cannot be used to enumerate subscriptions.
 * New tokens are generated when a subscription is first assigned an Access Group

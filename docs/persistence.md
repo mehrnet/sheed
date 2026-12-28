@@ -40,17 +40,21 @@ versions, policy checksums, and node credentials.
 
 ## 2. Snapshot format
 
-`sheed-billing::snapshot::SubscriptionSnapshot` (schema version **4**) is a
+`sheed-billing::snapshot::SubscriptionSnapshot` (schema version **5**) is a
 postcard-serialized blob containing:
 
 * subscription id and `last_event_at`;
 * next quota id and next activation sequence;
-* every quota: terms, activation/expiry, activation sequence, remaining bytes,
-  burned/exhausted flags.
+* every quota: byte allowance (or unlimited), absolute expiry (or never),
+  schedule/priority/burnable, activation sequence, remaining bytes (or none),
+  used bytes, and burned/exhausted flags.
 
-Version 3 and version 2 blobs are converted on read. Version 2 conversion is
-refused if it has a non-zero balance, roaming remainder, or roaming quota.
-Any unsupported state is rejected instead of silently discarding value.
+Version 4, 3, and 2 blobs are converted on read. Version 4 GiB quotas become
+bytes; started quotas keep their absolute expiry, queued quotas get an absolute
+expiry measured from the last event, and used bytes are derived from capacity
+minus remaining. Version 2 conversion is refused if it has a non-zero balance,
+roaming remainder, or roaming quota. Any unsupported state is rejected instead
+of silently discarding value.
 
 `Subscription::from_snapshot` validates every invariant before accepting the
 state. Corrupt state is rejected, not normalized (except a quota persisted at
@@ -64,7 +68,9 @@ stored outside the billing snapshot:
   (`outbounds`, `outbound_nodes`);
 * access groups (`access_groups`, `access_group_inbounds`,
   `access_group_outbounds`) and provisioning templates
-  (`provisioning_templates` with `access_group_id` and default quota terms);
+  (`provisioning_templates` with `access_group_id`, `quota_bytes`, and
+  `validity_seconds`; template validity is converted to absolute quota expiry
+  when applied);
 * the subscription's single `access_group_id` and opaque public
   `subscription_token` (may contain `/` or other URL-safe path characters for
   custom aliases);

@@ -162,12 +162,12 @@
           "path": "name"
         },
         {
-          "label": "QUOTA GB",
-          "path": "quota_gb"
+          "label": "QUOTA BYTES",
+          "path": "quota_bytes"
         },
         {
-          "label": "HOURS",
-          "path": "duration_h"
+          "label": "VALIDITY S",
+          "path": "validity_seconds"
         },
         {
           "label": "ENABLED",
@@ -4303,27 +4303,27 @@
           "advanced": false
         },
         {
-          "name": "quota_gb",
-          "label": "Quota (GiB)",
-          "description": "Data allowance in GiB; 0 means access-only.",
+          "name": "quota_bytes",
+          "label": "Quota (bytes)",
+          "description": "Optional default data allowance in bytes. Omit for access-only; 0 means unlimited.",
           "type": "integer",
           "required": false,
-          "default": 0,
+          "default": null,
           "choices": [],
-          "min": null,
+          "min": 0,
           "max": null,
           "placeholder": null,
           "advanced": false
         },
         {
-          "name": "duration_h",
-          "label": "Validity (hours)",
-          "description": "Default validity in hours; 0 means no default.",
+          "name": "validity_seconds",
+          "label": "Validity (seconds from creation)",
+          "description": "Optional validity applied to the created quota in seconds; 0 or omitted means never.",
           "type": "integer",
           "required": false,
-          "default": 0,
+          "default": null,
           "choices": [],
-          "min": null,
+          "min": 0,
           "max": null,
           "placeholder": null,
           "advanced": false
@@ -4838,28 +4838,28 @@
           "advanced": false
         },
         {
-          "name": "gb",
-          "label": "Quota (GiB)",
-          "description": "",
+          "name": "bytes",
+          "label": "Quota (bytes)",
+          "description": "Data allowance in bytes; 0 means unlimited.",
           "type": "integer",
           "required": true,
           "default": null,
           "choices": [],
-          "min": 1,
-          "max": 4294967295,
+          "min": 0,
+          "max": null,
           "placeholder": null,
           "advanced": false
         },
         {
-          "name": "duration_h",
-          "label": "Validity (hours)",
-          "description": "",
+          "name": "expires_at",
+          "label": "Expiry (Unix seconds)",
+          "description": "Absolute Unix expiry; 0 or omitted means never expires.",
           "type": "integer",
           "required": false,
-          "default": 720,
+          "default": null,
           "choices": [],
-          "min": 1,
-          "max": 8760,
+          "min": 0,
+          "max": null,
           "placeholder": null,
           "advanced": false
         },
@@ -5020,28 +5020,28 @@
           "advanced": true
         },
         {
-          "name": "gb",
-          "label": "Quota (GiB)",
-          "description": "",
+          "name": "bytes",
+          "label": "Quota (bytes)",
+          "description": "Data allowance in bytes; 0 means unlimited.",
           "type": "integer",
           "required": true,
           "default": null,
           "choices": [],
-          "min": 1,
-          "max": 4294967295,
+          "min": 0,
+          "max": null,
           "placeholder": null,
           "advanced": false
         },
         {
-          "name": "duration_h",
-          "label": "Validity (hours)",
-          "description": "",
+          "name": "expires_at",
+          "label": "Expiry (Unix seconds)",
+          "description": "Absolute Unix expiry; 0 or omitted means never expires.",
           "type": "integer",
           "required": false,
-          "default": 720,
+          "default": null,
           "choices": [],
-          "min": 1,
-          "max": 8760,
+          "min": 0,
+          "max": null,
           "placeholder": null,
           "advanced": false
         },
@@ -5436,9 +5436,9 @@
           "advanced": false
         },
         {
-          "name": "gb",
-          "label": "Starter data (GiB)",
-          "description": "Optional starter quota. Leave empty for no quota.",
+          "name": "bytes",
+          "label": "Starter data (bytes)",
+          "description": "Optional starter quota in bytes. 0 means unlimited data; omit for no quota.",
           "type": "integer",
           "required": false,
           "default": null,
@@ -5449,15 +5449,15 @@
           "advanced": false
         },
         {
-          "name": "duration_h",
-          "label": "Starter validity (hours)",
-          "description": "",
+          "name": "expires_at",
+          "label": "Starter expiry (Unix seconds)",
+          "description": "Absolute Unix expiry for the starter quota. 0 or omitted means never.",
           "type": "integer",
           "required": false,
-          "default": 720,
+          "default": null,
           "choices": [],
-          "min": 1,
-          "max": 8760,
+          "min": 0,
+          "max": null,
           "placeholder": null,
           "advanced": false
         },

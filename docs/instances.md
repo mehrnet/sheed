@@ -262,7 +262,7 @@ sheed-panel -C /srv/sheed/one login --username root
 sheed-panel -C /srv/sheed/one actions
 sheed-panel -C /srv/sheed/one show subscriptions.activate_quota
 sheed-panel -C /srv/sheed/one run subscriptions.activate_quota \
-  --field subscription_id=1 --field gb=10 --yes
+  --field subscription_id=1 --field bytes=10737418240 --yes
 sheed-panel -C /srv/sheed/one status
 ```
 

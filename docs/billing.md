@@ -1,4 +1,4 @@
-# sheed billing specification — contract v1 (roaming retired)
+# sheed billing specification — snapshot v5 (legacy voucher v1 frozen)
 
 Status: **frozen for implementation**. This document is normative for
 `src/billing` and `src/muv.rs`. Any semantic change requires a new
@@ -16,10 +16,10 @@ is.
 
 In scope:
 
-* voucher envelope and redemption (`muv` + `sheed-billing::redemption`);
-* self-describing quotas carried in the token (`order_opts` v1);
+* voucher envelope and legacy v1 voucher redemption (`muv` + `sheed-billing::redemption`);
+* quota terms with arbitrary byte allowances, absolute expiry, or unlimited;
 * activation, priority selection, calendar windows, validity;
-* quota consumption and validity;
+* quota consumption, absolute expiry, and unlimited data;
 * burn, throttling;
 * soft multi-node accounting.
 
@@ -46,36 +46,29 @@ Out of scope:
 
 ---
 
-## 3. Quota (`order_opts` v1)
+## 3. Quota model (snapshot v5)
 
-A quota is 16 bytes inside the voucher payload. `contract_id` **must** be
-`1`. `muv` treats these bytes as opaque; `sheed-billing` gives them meaning.
+A current quota is:
 
-| Byte(s) | Field | Encoding | Validation |
-|---|---|---|---|
-| 0 | `flags` | bit 0: kind (`0` quota; `1` is retired roaming and rejected); bit 1: has schedule; bit 2: burnable; bits 3–7 reserved | reserved bits must be zero |
-| 1 | `tz_offset_15m` | `i8` | `-48..=56` if a schedule is present; `0` otherwise |
-| 2 | `days` | `u8` bitmask | bits 0–6 only, at least one bit; `0` otherwise |
-| 3 | `start_slot` | `u8` | `0..=95`; `0` otherwise |
-| 4 | `end_slot` | `u8` | `1..=96`; `0` otherwise |
-| 5 | reserved | `u8` | written as `0`; legacy values are ignored on decode |
-| 6–7 | `duration_h` | `u16` big-endian | `1..=8760` (one year) |
-| 8–11 | `amount` | `u32` big-endian | quota GiB, `>=1` |
-| 12 | `priority` | `u8` | `0` = highest |
-| 13–15 | reserved | zero | must be zero |
+```rust
+struct Quota {
+    bytes: Option<u64>,        // None = unlimited data; Some(n) = n bytes, n >= 1
+    expires_at: Option<u64>,   // None = never expires; Some(unix seconds)
+    schedule: Option<Schedule>,
+    priority: u8,              // 0 = highest
+    burnable: bool,
+}
+```
 
-Rules:
-
-* If the schedule flag is clear, bytes 1–4 **must** be zero. Non-canonical
-  encodings are rejected.
-* `Quota::encode` validates before writing; `Quota::decode` validates
-  after reading. A decoded quota re-encodes canonically with reserved byte 5
-  written as zero; a legacy non-zero byte 5 is accepted and ignored.
-* Quota is stored in **GiB**; `1 GiB = 2^30` bytes.
-* `product_id` is reporting metadata only. The master has no catalog and no
-  price tag.
-
----
+* `bytes = Some(0)` and `expires_at = Some(0)` are invalid.
+* Quota state tracks `remaining_bytes: Option<u64>` (`None` only for unlimited
+  data), explicit `used_bytes: u64`, `burned`, and `exhausted`.
+* There is no relative `duration_h` field in current quotas. Callers that accept
+  relative validity (templates, legacy vouchers) convert it to an absolute
+  `expires_at` at creation/redemption time.
+* The legacy voucher token codec (`order_opts` v1) is frozen in
+  `src/billing/legacy.rs`; see §14. It still encodes GiB + hours and is decoded
+  only for backward-compatible redemption.
 
 ## 4. Schedule semantics
 
@@ -112,16 +105,19 @@ The slot oracle in `tests/properties.rs` verifies these rules by scanning every
 
 ## 5. Activation and validity
 
-* Activation is **immediate**. There is no queue and no stacking delay.
-* `activated_at = now`; `expires_at = activated_at + duration_h * 3600`.
-* Validity is the half-open interval `[activated_at, expires_at)`.
+* Activation is **immediate**. There is no queue, no stacking delay, and no
+  clock-start on selection.
+* Validity is the half-open interval `(-inf, expires_at)` for a quota with an
+  absolute expiry; a quota with `expires_at = None` never expires.
 * The quota may be activated outside its daily window; it becomes usable at
-  the next window opening, and its calendar validity is already running. A
-  quota whose validity ends before its next window opens is simply never
-  usable; choosing a compatible duration/offset is the minter's job.
-* A quota ends at the first of: validity end or quota exhaustion.
+  the next window opening. A quota whose expiry ends before its next window
+  opens is simply never usable.
+* A quota ends at the first of: absolute expiry or quota exhaustion. Unlimited
+  data (`bytes = None`) never exhausts from charging.
 * Activating a quota does not retroactively charge bytes; the caller must
   settle bytes up to `now` first.
+* Legacy v1 vouchers carry relative hours; redemption computes
+  `expires_at = redemption_time + duration_h * 3600`.
 
 ---
 
@@ -130,14 +126,14 @@ The slot oracle in `tests/properties.rs` verifies these rules by scanning every
 A quota is **eligible** at `now` when all hold:
 
 1. not burned and not exhausted;
-2. `activated_at <= now < expires_at`;
+2. `expires_at` is `None` or `now < expires_at`;
 3. if a schedule exists, the window is open;
-4. `remaining_bytes > 0`.
+4. `remaining_bytes` is `None` (unlimited) or `Some(n)` with `n > 0`.
 
 Among eligible quotas, choose the minimum key:
 
 ```text
-(priority, expires_at, activation_seq)
+(priority, expires_at.unwrap_or(u64::MAX), activation_seq)
 ```
 
 * `priority` is an explicit minter field; `0` is highest.
@@ -189,9 +185,12 @@ sum(report.entries.bytes) + report.unconsumed == requested_bytes
 
 ## 8. Quota sizing
 
-* `quota_bytes = amount_gb * 2^30`.
-* A charge takes `min(requested, remaining)` bytes exactly; no rounding.
-* At zero, the quota is marked exhausted and the engine spills.
+* Current quotas carry byte allowances directly (`bytes: Option<u64>`), or
+  `None` for unlimited data. There is no whole-GiB quantization.
+* A charge takes `min(requested, remaining)` bytes exactly, or all requested
+  bytes from an unlimited quota; no rounding.
+* At zero, a finite quota is marked exhausted and the engine spills.
+* `used_bytes` tracks all bytes charged to the quota.
 * No per-hour or per-second pricing exists.
 
 ---
@@ -205,10 +204,12 @@ has only prepaid data quotas.
 * There is no credit, debit, wallet, or low-balance state.
 * `order_opts` kind bit `1` is rejected with
   `InvalidOrderOpts("roaming vouchers are no longer supported")`.
-* Snapshot schema version 4 drops legacy concurrency fields; version 3 and
-  version 2 snapshots are converted on read. The store converts version 2 rows
-  only when the balance and roaming fields are zero and every quota is a data
-  quota; otherwise loading fails explicitly.
+* Snapshot schema version 5 stores bytes, absolute/unlimited expiry, and used
+  bytes. Version 4, 3, and 2 snapshots are converted on read; version 4 GiB
+  quotas become bytes and its queued quotas get an expiry measured from
+  `last_event_at`. The store converts version 2 rows only when the balance and
+  roaming fields are zero and every quota is a data quota; otherwise loading
+  fails explicitly.
 
 ## 10. Burn
 
@@ -252,7 +253,7 @@ Snapshot delivered per node:
 
 ```rust
 SoftSnapshot {
-    remaining_bytes,    // per subscription, authoritative at `version`
+    remaining_bytes,    // per subscription; u64::MAX = unlimited data
     version,            // monotonic per subscription
     acked_report_seq,   // this node's highest applied report
 }
@@ -302,6 +303,9 @@ at `acked_report_seq + 1`.
   characters (`0-9a-zA-Z`), zero-padded.
 * Payload: `contract_id u8 | created_ts u32 | expiry_hr u16 | provider_id u16
   | product_id u16 | order_id u32 | order_opts [u8;16]`, all big-endian.
+* Contract v1 (`contract_id = 1`) remains frozen for existing tokens: its
+  16-byte `order_opts` encodes GiB + relative hours and converts to current
+  byte/absolute-expiry quota terms at redemption time.
 * `created_ts` is seconds since `FIXED_EPOCH = 1_790_022_600`.
 * Claim window: `created_at + expiry_hr * 3600`, valid at the exact boundary,
   expired one second later. `expiry_hr = 0` means never expires.
@@ -411,8 +415,9 @@ warnings`, and `cargo test --all-targets`.
 ## 17. Versioning
 
 * `contract_id = 1` is frozen. Any change to the `order_opts` layout or
-  semantics requires a new `contract_id`.
-* Durable state uses `SubscriptionSnapshot` schema version 4; see
+  semantics requires a new `contract_id`; current quotas no longer use this
+  encoding directly.
+* Durable state uses `SubscriptionSnapshot` schema version 5; see
   [`persistence.md`](persistence.md). The roaming removal retired contract v1
   kind bit `1`; older snapshot schemas are converted on read.
 * Reserved flag bits and bytes 13–15 must stay zero in v1 and are rejected if

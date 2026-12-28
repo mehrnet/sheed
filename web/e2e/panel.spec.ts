@@ -153,8 +153,8 @@ test("custom subscription template renders and runs sandboxed scripts", async ({
     name: `template-${suffix}`,
     description: "e2e",
     access_group_id: accessGroup.access_group_id,
-    quota_gb: 1,
-    duration_h: 24,
+    quota_bytes: 1_073_741_824,
+    validity_seconds: 86_400,
     burnable: false,
     enabled: true,
   });
@@ -221,8 +221,8 @@ test("batch create, apply template, and delete from the users table", async ({
     name: `batch-template-${suffix}`,
     description: "e2e batch",
     access_group_id: accessGroup.access_group_id,
-    quota_gb: 10,
-    duration_h: 24,
+    quota_bytes: 10_737_418_240,
+    validity_seconds: 86_400,
     burnable: false,
     enabled: true,
   });
