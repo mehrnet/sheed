@@ -38,7 +38,7 @@ async fn raw(
     path: &str,
     token: Option<&str>,
     content_type: Option<&str>,
-    body: String,
+    payload: String,
 ) -> (StatusCode, Value) {
     let mut builder = request(method, path);
     if let Some(token) = token {
@@ -49,7 +49,7 @@ async fn raw(
     }
     let response = app
         .clone()
-        .oneshot(builder.body(Body::from(body)).unwrap())
+        .oneshot(builder.body(Body::from(payload)).unwrap())
         .await
         .unwrap();
     let status = response.status();
