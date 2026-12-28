@@ -267,10 +267,10 @@ impl TuiApp {
             }
             KeyCode::Down => {
                 let count = self.palette_indices().len();
-                if let Some(palette) = self.palette.as_mut() {
-                    if count > 0 {
-                        palette.selected = (palette.selected + 1).min(count - 1);
-                    }
+                if let Some(palette) = self.palette.as_mut()
+                    && count > 0
+                {
+                    palette.selected = (palette.selected + 1).min(count - 1);
                 }
             }
             KeyCode::Enter => {
@@ -751,8 +751,7 @@ fn draw_form(frame: &mut ratatui::Frame<'_>, area: Rect, app: &TuiApp, form: &Fo
     let start = selected.saturating_sub(available / 2);
     let end = (start + available).min(action.fields.len());
     let mut lines = Vec::new();
-    for index in start..end {
-        let field = &action.fields[index];
+    for (index, field) in action.fields.iter().enumerate().take(end).skip(start) {
         let value = if form.editing.is_some() && form.selected == index {
             format!("{}█", form.editing.clone().unwrap_or_default())
         } else {

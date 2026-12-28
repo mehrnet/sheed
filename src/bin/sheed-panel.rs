@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
-use clap::{CommandFactory, Parser, Subcommand};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use serde_json::json;
 use sheed::client::{ClientCommand, ClientOptions};
 
@@ -248,7 +248,7 @@ fn parse_cli() -> Cli {
         command = command.after_help(catalog.help_overview());
     }
     let matches = command.get_matches();
-    <Cli as Parser>::from_arg_matches(&matches).unwrap_or_else(|error| error.exit())
+    <Cli as FromArgMatches>::from_arg_matches(&matches).unwrap_or_else(|error| error.exit())
 }
 
 async fn run() -> Result<()> {
