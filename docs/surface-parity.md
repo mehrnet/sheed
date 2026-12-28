@@ -18,9 +18,9 @@ SHEED_UPDATE_SURFACE_PARITY=1 cargo test --test surface_parity
 
 | Surface | Actions covered | Actions missing | Fields covered | Fields missing |
 |---|---:|---:|---:|---:|
-| CLI | 109 / 109 | 0 | 272 / 272 | 0 |
-| TUI | 109 / 109 | 0 | 272 / 272 | 0 |
-| WEB | 109 / 109 | 0 | 272 / 272 | 0 |
+| CLI | 109 / 109 | 0 | 274 / 274 | 0 |
+| TUI | 109 / 109 | 0 | 274 / 274 | 0 |
+| WEB | 109 / 109 | 0 | 274 / 274 | 0 |
 
 ## CLI
 
