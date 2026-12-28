@@ -178,7 +178,7 @@ async fn billing_notifications_carry_request_ids(pool: sqlx::PgPool) {
         },
         store.activate(
             1,
-            crate::billing::Quota {
+            sheed::billing::Quota {
                 gb: 1,
                 schedule: None,
                 duration_h: 1,

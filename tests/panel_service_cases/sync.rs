@@ -1744,7 +1744,7 @@ async fn observation_batches_are_negotiated_and_acknowledged_after_queueing(pool
     assert_eq!(summary.ip_access_windows.len(), 1);
     assert_eq!(
         summary.ip_access_windows[0].ip,
-        "198.51.100.7".parse().unwrap()
+        "198.51.100.7".parse::<std::net::IpAddr>().unwrap()
     );
     assert_eq!(summary.ip_access_windows[0].bytes, 42);
 }
