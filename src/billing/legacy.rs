@@ -5,9 +5,7 @@
 //! use the byte-based, absolute-expiry [`crate::billing::Quota`] directly.
 
 use crate::billing::error::BillingError;
-use crate::billing::quota::{
-    CONTRACT_ID, GB, MAX_DURATION_HOURS, ORDER_OPTS_LEN, Quota,
-};
+use crate::billing::quota::{CONTRACT_ID, GB, MAX_DURATION_HOURS, ORDER_OPTS_LEN, Quota};
 use crate::billing::time::Schedule;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

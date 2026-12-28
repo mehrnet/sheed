@@ -159,7 +159,13 @@ fn issue_token(
     sheed::muv::issue(key, &payload).unwrap()
 }
 
-fn token(key: &sheed::muv::MasterKey, now: u64, provider: u16, order: u32, pkg: &LegacyQuotaV1) -> String {
+fn token(
+    key: &sheed::muv::MasterKey,
+    now: u64,
+    provider: u16,
+    order: u32,
+    pkg: &LegacyQuotaV1,
+) -> String {
     issue_token(key, now, 24, provider, order, 1, pkg.encode().unwrap())
 }
 

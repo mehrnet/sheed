@@ -255,7 +255,10 @@ async fn apply_reports_conserves_and_overdraws_exactly(pool: sqlx::PgPool) {
     match &result[0] {
         ReportApply::Applied(applied) => {
             assert_eq!(applied.charge.total_bytes(), 100);
-            assert_eq!(applied.subscription.estimated_remaining_bytes(), Some(GB - 100));
+            assert_eq!(
+                applied.subscription.estimated_remaining_bytes(),
+                Some(GB - 100)
+            );
             assert_eq!(applied.control_version, 2);
         }
         other => panic!("unexpected: {other:?}"),
@@ -345,7 +348,10 @@ async fn tick_due_advances_only_due_subscriptions(pool: sqlx::PgPool) {
     let changed = store.tick_due(open, 10).await.unwrap();
     assert_eq!(changed.len(), 1);
     assert!(changed[0].subscription.active().is_some());
-    assert_eq!(changed[0].subscription.estimated_remaining_bytes(), Some(10 * GB));
+    assert_eq!(
+        changed[0].subscription.estimated_remaining_bytes(),
+        Some(10 * GB)
+    );
     assert_eq!(changed[0].control_version, 2);
 
     // The next event is the window close; it is not due yet.

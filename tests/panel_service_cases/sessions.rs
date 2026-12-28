@@ -697,7 +697,10 @@ async fn a_window_tick_is_durable(pool: sqlx::PgPool) {
         .unwrap()
         .unwrap();
     assert!(persisted.subscription.active().is_some());
-    assert_eq!(persisted.subscription.estimated_remaining_bytes(), Some(10 * GB));
+    assert_eq!(
+        persisted.subscription.estimated_remaining_bytes(),
+        Some(10 * GB)
+    );
 
     let conn = service.connect();
     let out = service

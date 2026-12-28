@@ -9,7 +9,10 @@ pub(super) struct AppliedTemplateTerms {
     pub quota_terms: Option<Quota>,
 }
 
-fn decode_optional_u64(row: &sqlx::postgres::PgRow, column: &str) -> Result<Option<u64>, StoreError> {
+fn decode_optional_u64(
+    row: &sqlx::postgres::PgRow,
+    column: &str,
+) -> Result<Option<u64>, StoreError> {
     let value: Option<i64> = row.try_get(column)?;
     value.map(u64_from_i64).transpose()
 }

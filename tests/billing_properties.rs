@@ -55,13 +55,15 @@ fn arb_legacy_quota() -> impl Strategy<Value = LegacyQuotaV1> {
         any::<u8>(),
         any::<bool>(),
     )
-        .prop_map(|(gb, schedule, duration_h, priority, burnable)| LegacyQuotaV1 {
-            gb,
-            schedule,
-            duration_h,
-            priority,
-            burnable,
-        })
+        .prop_map(
+            |(gb, schedule, duration_h, priority, burnable)| LegacyQuotaV1 {
+                gb,
+                schedule,
+                duration_h,
+                priority,
+                burnable,
+            },
+        )
 }
 
 fn quota(gb: u32, hours: u16, priority: u8) -> Quota {

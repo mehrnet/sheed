@@ -249,10 +249,7 @@ fn userinfo(
     let (total_field, used) = if unlimited {
         (0, actual_used.saturating_add(extra))
     } else {
-        (
-            total,
-            total.saturating_sub(remaining).saturating_add(extra),
-        )
+        (total, total.saturating_sub(remaining).saturating_add(extra))
     };
     format!(
         "upload=0; download={used}; total={total_field}; expire={}",

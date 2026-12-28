@@ -437,19 +437,18 @@ mod tests {
         assert!(snapshot.quotas[0].terms.burnable);
         let subscription = Subscription::from_snapshot(snapshot).unwrap();
         assert_eq!(subscription.id(), 7);
-        assert_eq!(subscription.quota(0).unwrap().remaining_bytes(), Some(2 * GB));
+        assert_eq!(
+            subscription.quota(0).unwrap().remaining_bytes(),
+            Some(2 * GB)
+        );
     }
 
     #[test]
     fn converts_a_v4_started_snapshot() {
-        let snapshot: SubscriptionSnapshot =
-            legacy_v4(50, 50 + 24 * 3600).try_into().unwrap();
+        let snapshot: SubscriptionSnapshot = legacy_v4(50, 50 + 24 * 3600).try_into().unwrap();
         assert_eq!(snapshot.version, SNAPSHOT_VERSION);
         assert_eq!(snapshot.quotas[0].terms.bytes, Some(2 * GB));
-        assert_eq!(
-            snapshot.quotas[0].terms.expires_at,
-            Some(50 + 24 * 3600)
-        );
+        assert_eq!(snapshot.quotas[0].terms.expires_at, Some(50 + 24 * 3600));
         assert_eq!(snapshot.quotas[0].remaining_bytes, Some(GB));
         assert_eq!(snapshot.quotas[0].used_bytes, GB);
         let subscription = Subscription::from_snapshot(snapshot).unwrap();
@@ -459,10 +458,7 @@ mod tests {
     #[test]
     fn converts_a_v4_queued_snapshot_from_last_event() {
         let snapshot: SubscriptionSnapshot = legacy_v4(0, u64::MAX).try_into().unwrap();
-        assert_eq!(
-            snapshot.quotas[0].terms.expires_at,
-            Some(100 + 24 * 3600)
-        );
+        assert_eq!(snapshot.quotas[0].terms.expires_at, Some(100 + 24 * 3600));
     }
 
     #[test]

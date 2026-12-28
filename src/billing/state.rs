@@ -91,7 +91,11 @@ impl QuotaState {
         if self.burned || self.exhausted {
             return false;
         }
-        if self.terms.expires_at.is_some_and(|expires_at| now >= expires_at) {
+        if self
+            .terms
+            .expires_at
+            .is_some_and(|expires_at| now >= expires_at)
+        {
             return false;
         }
         if let Some(s) = &self.terms.schedule
@@ -107,7 +111,11 @@ impl QuotaState {
         if self.burned || self.exhausted {
             return None;
         }
-        if self.terms.expires_at.is_some_and(|expires_at| now >= expires_at) {
+        if self
+            .terms
+            .expires_at
+            .is_some_and(|expires_at| now >= expires_at)
+        {
             return None;
         }
         let mut next = self.terms.expires_at.filter(|expires_at| *expires_at > now);
