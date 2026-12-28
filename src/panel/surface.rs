@@ -16,6 +16,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::panel::actions;
 
+pub mod cli;
+pub mod tui;
+
 pub const CLI_CATALOG: &str = include_str!("surface/cli.json");
 pub const TUI_CATALOG: &str = include_str!("surface/tui.json");
 pub const WEB_CATALOG: &str = include_str!("../../web/src/surface.json");
@@ -36,7 +39,12 @@ pub struct SurfaceAction {
     pub entries: Vec<String>,
     /// API field names explicitly represented by this surface design.
     #[serde(default)]
-    pub fields: Vec<String>,
+    pub fields: Vec<SurfaceFieldRef>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SurfaceFieldRef {
+    pub name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -127,15 +135,16 @@ pub fn validate_catalogs(api: &[ApiAction], catalogs: &SurfaceCatalogs) -> Resul
             let api_fields: BTreeSet<&str> = action.fields.iter().map(String::as_str).collect();
             let mut seen_fields = BTreeSet::new();
             for field in &entry.fields {
-                if !api_fields.contains(field.as_str()) {
+                let name = field.name.as_str();
+                if !api_fields.contains(name) {
                     errors.push(format!(
-                        "{surface}: `{}` lists unknown field `{field}`",
+                        "{surface}: `{}` lists unknown field `{name}`",
                         entry.action
                     ));
                 }
-                if !seen_fields.insert(field.as_str()) {
+                if !seen_fields.insert(name) {
                     errors.push(format!(
-                        "{surface}: `{}` lists field `{field}` more than once",
+                        "{surface}: `{}` lists field `{name}` more than once",
                         entry.action
                     ));
                 }
@@ -172,7 +181,11 @@ pub fn compute_gaps(api: &[ApiAction], catalogs: &SurfaceCatalogs) -> SurfaceGap
                 missing_actions.push(action.id.clone());
                 continue;
             };
-            let covered: BTreeSet<&str> = entry.fields.iter().map(String::as_str).collect();
+            let covered: BTreeSet<&str> = entry
+                .fields
+                .iter()
+                .map(|field| field.name.as_str())
+                .collect();
             let mut fields: Vec<String> = action
                 .fields
                 .iter()
@@ -251,7 +264,11 @@ pub fn report_markdown(
             .iter()
             .filter_map(|action| {
                 entries.get(action.id.as_str()).map(|entry| {
-                    let covered: BTreeSet<&str> = entry.fields.iter().map(String::as_str).collect();
+                    let covered: BTreeSet<&str> = entry
+                        .fields
+                        .iter()
+                        .map(|field| field.name.as_str())
+                        .collect();
                     action
                         .fields
                         .iter()

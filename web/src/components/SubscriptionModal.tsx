@@ -748,6 +748,20 @@ export function SubscriptionModal(props: {
                                   <Icon name="trash" size={15} />
                                 </button>
                               </Show>
+                              <Show when={!quota.burned ? action("subscriptions.void_quota") : undefined}>
+                                {(voidAction) => (
+                                  <button
+                                    class="icon-button danger-hover"
+                                    onClick={() =>
+                                      openAction(voidAction(), { quota_id: quota.id })
+                                    }
+                                    title={t("subscription.voidQuota")}
+                                    aria-label={t("subscription.voidQuota")}
+                                  >
+                                    <Icon name="shield-off" size={15} />
+                                  </button>
+                                )}
+                              </Show>
                             </div>
                           </div>
                         );

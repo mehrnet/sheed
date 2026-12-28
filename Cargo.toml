@@ -31,7 +31,8 @@ anyhow = "1"
 argon2 = "0.5"
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
-clap = { version = "4", features = ["derive", "env"] }
+clap = { version = "4", features = ["derive", "env", "string"] }
+crossterm = "0.28"
 curve25519-dalek = "5.1"
 data-encoding = "2"
 futures-util = "0.3"
@@ -42,6 +43,7 @@ libc = "0.2"
 minijinja = { version = "2", features = ["json", "fuel"] }
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 rand = "0.8"
+ratatui = { version = "0.29", default-features = false, features = ["crossterm"] }
 rcgen = { version = "0.14", features = ["pem", "x509-parser"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 rpassword = "7"

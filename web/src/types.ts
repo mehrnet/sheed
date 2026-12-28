@@ -81,6 +81,7 @@ export interface ActionSpec {
   result: string;
   safe: boolean;
   previewable: boolean;
+  audit_read?: boolean;
 }
 
 export interface PreviewChange {
