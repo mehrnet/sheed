@@ -386,7 +386,7 @@ fn decode_subscription(row: &sqlx::postgres::PgRow) -> Result<PersistedSubscript
         .first()
         .ok_or(StoreError::Corrupt("empty subscription snapshot"))?;
     let snapshot: SubscriptionSnapshot = match version {
-        2 | 3 | 4 => crate::store::legacy_snapshot::decode(&state)?,
+        2..=4 => crate::store::legacy_snapshot::decode(&state)?,
         5 => postcard::from_bytes(&state)?,
         1 => {
             return Err(StoreError::Corrupt(
