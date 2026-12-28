@@ -268,21 +268,23 @@ Infrastructure identifiers (`node_id`) are machine-appointed ULIDs: 26-character
 | `journal.get` | `audit.read` | `id` | Read one journal entry (hot or archived). Safe. |
 | `system.backup` | `backups.write` | `label` | Run `pg_dump` into `SHEED_BACKUP_DIR` and journal the result. |
 | `subscriptions.list` | `subscriptions.read` | `query`, `limit` (default 50, 1–1000), `cursor` | Search by id and keyset-paginate. Returns `subscriptions`, `total`, and `next_cursor`. Safe. |
-| `subscriptions.get` | `subscriptions.read` | `subscription_id` | Full persisted snapshot plus the Access Group, quota list, assignment list, subscription URL, summary, and bounded `observations` evidence. Safe. |
-| `subscriptions.create` | `subscriptions.write` | `name`, `template_id` (optional), starter quota fields | Creates a subscription and optionally applies a provisioning template. |
-| `subscriptions.create_empty` | `subscriptions.write` | `subscription_id` | Compatibility/import path; fails with `409` if it already exists. |
-| `subscriptions.activate_quota` | `subscriptions.write` | `subscription_id`, `bytes` (0 = unlimited), `expires_at` (Unix seconds; 0/omitted = never), `priority` (default 10), `burnable` (default false), `schedule` (advanced JSON) | Stacks a quota on the subscription. Expiry is absolute; `priority` `0` is highest. |
+| `subscriptions.get` | `subscriptions.read` | `subscription_id` | Full persisted snapshot plus the Access Group, billing mode, quota list, assignment list, subscription URL, summary, and bounded `observations` evidence. Safe. |
+| `subscriptions.create` | `subscriptions.write` | optional `name`, optional `billing_mode` (`stacked` default/`fixed`), optional `template_id`, optional starter quota fields | Creates a subscription and optionally applies a provisioning template. Fixed billing starts with at most quota #0. |
+| `subscriptions.create_empty` | `subscriptions.write` | `subscription_id`, optional `user_id`, optional `name`, optional `billing_mode` (`stacked` default/`fixed`) | Compatibility/import path; fails with `409` if it already exists. |
+| `subscriptions.activate_quota` | `subscriptions.write` | `subscription_id`, `bytes` (0 = unlimited), `expires_at` (Unix seconds; 0/omitted = never), `priority` (default 10), `burnable` (default false), `schedule` (advanced JSON) | Stacks a quota on a stacked-billing subscription. Fixed-billing users reject stacking with `409`; use `subscriptions.update_quota`. Expiry is absolute; `priority` `0` is highest. |
+| `subscriptions.update_quota` | `subscriptions.write` | `subscription_id`, optional `bytes` (0 = unlimited), optional `expires_at` (Unix seconds; 0 = never) | Mutates fixed-billing quota #0 in place (creating it when absent), preserving used bytes. Rejects stacked subscriptions (`409`) and burned quota #0. |
+| `subscriptions.set_billing_mode` | `subscriptions.write` | `subscription_id`, `billing_mode` (`stacked`/`fixed`) | Switches billing mode. Switching to fixed requires an empty quota set or only quota #0; switching to stacked keeps the quota list. |
 | `subscriptions.burn_quota` | `subscriptions.write` | `subscription_id`, `quota_id` | Danger; forfeits the quota. |
 | `subscriptions.assign` | `subscriptions.write` | `node_id` (ULID), `subscription_id` | Idempotent. Missing subscription is `404`. |
 | `subscriptions.set_assignments` | `subscriptions.write` | `subscription_id`, `node_ids` (JSON array of ULIDs) | Queues the authoritative node set as a fleet job. An empty array removes all assignments. |
 | `subscriptions.unassign` | `subscriptions.write` | `node_id` (ULID), `subscription_id` | Returns `unassigned: true/false`. |
-| `subscriptions.batch_activate_quota` | `subscriptions.write` | `subscriptions`, quota fields | Adds the same quota to every selected subscription atomically. |
+| `subscriptions.batch_activate_quota` | `subscriptions.write` | `subscriptions`, quota fields | Adds the same quota to every selected stacked-billing subscription atomically; fixed-billing selections reject the batch. |
 | `subscriptions.batch_assign` / `batch_unassign` | `subscriptions.write` | `subscriptions`, `node_id` (ULID) | Assigns or removes the whole selection from one node. |
-| `subscriptions.batch_create` | `subscriptions.write` | `users` (JSON array, 1–1000 objects) | Creates users atomically. Each object accepts `name`; the caller becomes `managed_by`. |
+| `subscriptions.batch_create` | `subscriptions.write` | `users` (JSON array, 1–1000 objects) | Creates users atomically. Each object accepts optional `name` and optional `billing_mode` (`stacked` default/`fixed`); the caller becomes `managed_by`. |
 | `subscriptions.batch_delete` | `subscriptions.write` | `subscriptions` (JSON array, 1–1000 ids) | Danger; deletes users and cascades assignments, credentials, routes, notifications, and page overrides in one transaction. |
-| `subscriptions.batch_apply_template` | `subscriptions.write` | `subscriptions`, `template_id` | Applies the same provisioning template to every selected user atomically, including Access Group, default quota, routes, generated credentials, and auto-assignment to serving nodes. |
+| `subscriptions.batch_apply_template` | `subscriptions.write` | `subscriptions`, `template_id` | Applies the same provisioning template to every selected user atomically, including Access Group, default quota, routes, generated credentials, and auto-assignment to serving nodes. Fixed-billing users with an existing quota reject a quota-bearing template (`409`). |
 | `subscriptions.access` | `subscriptions.read` | `subscription_id` | Stable fwmark, Access Group, quotas, allowed inbounds/outbounds, and route plan. Safe. |
-| `subscriptions.apply_template` | `subscriptions.write` | `subscription_id`, `template_id` | Applies a provisioning template. Rejects a different Access Group; re-applying the same Access Group stacks its default quota. Returns the subscription URL. |
+| `subscriptions.apply_template` | `subscriptions.write` | `subscription_id`, `template_id` | Applies a provisioning template. Rejects a different Access Group; stacked billing re-applies the same Access Group by stacking its default quota, while fixed billing rejects a quota-bearing template once quota #0 exists. Returns the subscription URL. |
 | `subscriptions.set_access_group` | `subscriptions.write` | `subscription_id`, `access_group_id` | Sets the subscription's single Access Group and reconciles credentials, assignments, and routes. |
 | `subscriptions.rotate_token` | `subscriptions.write` | `subscription_id` | Rotates the subscription bearer token and returns the new public URL. The old URL is invalid immediately. |
 | `subscriptions.set_route` | `subscriptions.write` | `subscription_id`, `outbound_id`, `inbound_id` (advanced) | Selects the route; omitted `inbound_id` is the subscription-wide default. The outbound and optional inbound must already be allowed. |
@@ -290,7 +292,7 @@ Infrastructure identifiers (`node_id`) are machine-appointed ULIDs: 26-character
 | `vouchers.redemptions.list` | `subscriptions.read` | optional `provider_id`, `subscription_id`, `limit` (1–200), `cursor` | List redeemed voucher orders newest first without returning voucher tokens. Own-data admins see only redemptions for subscriptions they manage. Safe. |
 | `vouchers.products.set` | `vouchers.write` | `provider_id`, `product_id`, `access_group_id`, optional `quota_bytes`, optional `validity_seconds` | Map a voucher product to the Access Group and quota plan it may bootstrap or top up. `quota_bytes = 0` means unlimited data; omit for legacy token-carried quota only. `validity_seconds` is measured from redemption; 0/omitted means never. |
 | `vouchers.products.delete` | `vouchers.write` | `provider_id`, `product_id` | Remove a voucher product mapping. |
-| `vouchers.redeem` | `vouchers.write` | `token` (secret), optional `subscription_token` (secret) | Admin-only and previewable. Omit `subscription_token` to bootstrap; provide it to top up that subscription. Atomic and single-use; rejects mismatched Access Groups. Failed attempts are rate limited per admin and actor IP. |
+| `vouchers.redeem` | `vouchers.write` | `token` (secret), optional `subscription_token` (secret) | Admin-only and previewable. Omit `subscription_token` to bootstrap (stacked billing); provide it to top up a stacked subscription. Fixed-billing subscriptions reject top-ups (`409`). Atomic and single-use; rejects mismatched Access Groups. Failed attempts are rate limited per admin and actor IP. |
 | `nodes.list` | `nodes.read` | — | Safe. |
 | `nodes.set_address` | `nodes.write` | `node_id`, `address` | Public host clients dial in generated configs. Empty clears it. |
 | `nodes.provision` | `nodes.write` | `node_id` (ULID), `token` (secret), `cert_fingerprint` (64 hex) | Rotates token/cert and clears revocation. |
@@ -359,6 +361,7 @@ curl -sS http://127.0.0.1:54330/api/v1/actions/subscriptions.activate_quota \
   "control_version": 2,
   "summary": {
     "subscription_id": 1,
+    "billing_mode": "stacked",
     "control_version": 2,
     "active_quota_id": 0,
     "remaining_bytes": 10737418240,
@@ -553,7 +556,7 @@ result instead of creating duplicates.
 
 Typical migration flow:
 
-1. `subscriptions.batch_create` with a `users` array of `{name}`.
+1. `subscriptions.batch_create` with a `users` array of `{name}` (optionally `billing_mode`).
 2. `subscriptions.batch_apply_template` per template, with the returned ids.
 3. `subscriptions.batch_delete` for cleanup.
 
@@ -1008,9 +1011,10 @@ and reverse proxies cannot normalize a token URL outside `/sub/`. Old
 `/sub/{package_id}/{token}` paths work as data-only aliases when stored in
 `subscriptions.subscription_token`.
 
-* A valid token returns the subscription's Access Group access, stacked quotas,
-  profiles, and canonical subscription URL.
-* Quotas belong directly to the subscription; each has byte capacity (or unlimited data), an absolute Unix expiry (or never), and optional window/priority/burnable settings. Top-ups stack on the same list; there is no queued clock-start delay.
+* A valid token returns the subscription's Access Group access, quotas,
+  profiles, and canonical subscription URL. Stacked billing may expose several
+  quotas; fixed billing exposes only mutable quota #0.
+* Quotas belong directly to the subscription; each has byte capacity (or unlimited data), an absolute Unix expiry (or never), and optional window/priority/burnable settings. Stacked billing top-ups add to the same list with no queued clock-start delay; fixed billing mutates quota #0 in place and rejects stacking.
 * An unknown token and a rotated or cleared token all return the same `404`, so
   the route cannot be used to enumerate subscriptions.
 * New tokens are generated when a subscription is first assigned an Access Group

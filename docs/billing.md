@@ -5,6 +5,12 @@ Status: **frozen for implementation**. This document is normative for
 contract/version field or an explicit migration note; silently changing a
 rule here is a billing bug.
 
+Migration note (fixed billing mode): migration `0061_fixed_billing_mode.sql`
+adds the subscription-scoped `subscriptions.billing_mode` column
+(`stacked` default, `fixed`). The snapshot v5 encoding is unchanged;
+`Subscription::set_fixed_quota` provides the fixed-quota mutation rules in
+§3.1.
+
 The crate is a pure, deterministic library. It does not read the clock, open
 sockets, or touch a database. Callers supply Unix timestamps and byte counts;
 the library decides which quota is charged and when the next decision boundary
@@ -26,8 +32,9 @@ In scope:
 Out of scope:
 
 * account/panel UI, databases, HTTP, WireGuard/OpenVPN plumbing;
-* a product catalog or price list — the token *is* the quota;
-* per-hour pricing, proration, refunds, currency conversion;
+* per-hour pricing, proration, refunds, currency conversion, or a general
+  monetary price list (product-plan vouchers only resolve a fixed quota plan);
+
 * DST or more than one daily window per quota;
 * strict single-node quota leases.
 
@@ -69,6 +76,36 @@ struct Quota {
 * The legacy voucher token codec (`order_opts` v1) is frozen in
   `src/billing/legacy.rs`; see §14. It still encodes GiB + hours and is decoded
   only for backward-compatible redemption.
+
+### 3.1 Billing modes (fixed quota #0)
+
+A subscription row carries a `billing_mode` (`stacked` default, or `fixed`).
+The mode is master/store metadata outside the postcard snapshot.
+
+* **Stacked** keeps the additive quota-list behavior described in this
+  document. Activation appends a quota; templates and voucher top-ups may add
+  more.
+* **Fixed** exposes one mutable quota with id `#0` only. Stacked activation
+  (`subscriptions.activate_quota`, batch activation), a provisioning-template
+  quota when quota #0 already exists, and voucher top-ups are rejected with
+  `FixedBillingNoStacking`. Switching a subscription from stacked to fixed is
+  allowed only when its quota list is empty or contains only quota #0;
+  otherwise it is rejected with `FixedQuotaInvariant`. Switching from fixed
+  back to stacked is always allowed and keeps the existing quota #0.
+* `Subscription::set_fixed_quota(bytes, expires_at, now)` creates quota #0 when
+  the list is empty, or mutates quota #0 in place:
+  * `None` leaves that field unchanged;
+  * `Some(None)` sets unlimited data (`bytes`) or never-expires (`expires_at`);
+  * `Some(Some(n))` sets the byte allowance or absolute Unix expiry.
+  * `used_bytes` is preserved. A new byte limit recomputes
+    `remaining_bytes = limit.saturating_sub(used_bytes)` and
+    `exhausted = remaining_bytes == 0`; increasing the limit revives an
+    exhausted quota. Unlimited data has `remaining_bytes = None` and is not
+    exhausted.
+  * A burned fixed quota cannot be edited (`FixedQuotaBurned`). Clock
+    monotonicity still applies.
+* Store-only callers and actions must not bypass these rules with a generic
+  `activate` on a fixed subscription.
 
 ## 4. Schedule semantics
 
@@ -409,6 +446,7 @@ The test suite enforces these:
 | Priority/expiry/sequence selection | `src/state.rs`, `tests/selection.rs`, `tests/properties.rs` |
 | Quota spill and conservation | `src/state.rs`, `tests/consumption.rs`, `tests/properties.rs` |
 | Burn | `src/state.rs`, `tests/selection.rs` |
+| Fixed billing mode / quota #0 mutation | `src/billing/state.rs`, `tests/store.rs`, `tests/panel_fixed_billing.rs` |
 | Redemption/replay/concurrency | `src/redemption.rs`, `tests/redemption_flow.rs`, `tests/properties.rs` |
 | Throttle tiers | `src/throttle.rs`, `tests/soft_accounting.rs` |
 | Soft multi-node accounting | `src/node.rs`, `tests/soft_accounting.rs` |
@@ -430,5 +468,8 @@ warnings`, and `cargo test --all-targets`.
   set. Byte 5 is reserved and written as zero; legacy values are ignored on
   decode for token compatibility.
 * Old tokens remain redeemable only while their contract version is
-  implemented. The current implementation supports contract 1 only.
+  implemented. The current implementation supports contract 1 (legacy) and
+  contract 2 (product-plan).
 * `priority` is assigned by the minter; the master never invents a priority.
+* Billing mode is stored in `subscriptions.billing_mode` and does not alter
+  the snapshot v5 byte layout.
