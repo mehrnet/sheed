@@ -172,9 +172,14 @@ pub(crate) fn generate_group_credentials(
     }
 }
 
-pub(super) fn subscription_json(subscription: &Subscription, control_version: i64) -> Value {
+pub(super) fn subscription_json(
+    subscription: &Subscription,
+    control_version: i64,
+    billing_mode: BillingMode,
+) -> Value {
     json!({
         "subscription_id": subscription.id(),
+        "billing_mode": billing_mode.as_str(),
         "control_version": control_version,
         "active_quota_id": subscription.active().map(|quota| quota.id()),
         "remaining_bytes": subscription.estimated_remaining_bytes(),

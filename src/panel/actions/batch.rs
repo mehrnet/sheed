@@ -1,6 +1,7 @@
 //! Atomic subscription batch actions.
 
 use crate::api::{ActionSpec, Confirm, DangerLevel, Field, FieldKind, Principal};
+use crate::billing::BillingMode;
 use crate::store::{BatchTemplateEntry, NewSubscriptionInput};
 use serde_json::{Map, Value, json};
 
@@ -14,14 +15,14 @@ pub(super) fn specs() -> Vec<ActionSpec> {
         ActionSpec::new(
             "subscriptions.batch_create",
             "Batch create users",
-            "Create up to 1000 users atomically from a JSON array. Each item accepts `name`.",
+            "Create up to 1000 users atomically from a JSON array. Each item accepts optional `name` and `billing_mode` (`stacked` default or `fixed`).",
             "subscriptions",
             vec!["subscriptions.write".into()],
             vec![
                 Field::new("users", "Users (JSON)", FieldKind::Json)
                     .required()
                     .description(
-                        "JSON array, for example [{\"name\":\"alice\"},{\"name\":\"bob\"}]. Maximum 1000 users per request.",
+                        "JSON array of objects with optional `name` and `billing_mode` (`stacked` or `fixed`), for example [{\"name\":\"alice\"},{\"name\":\"bob\",\"billing_mode\":\"fixed\"}]. Maximum 1000 users per request.",
                     ),
             ],
         )
@@ -96,6 +97,7 @@ pub(super) async fn create(
             .map(|item| json!({
                 "subscription_id": item.subscription_id,
                 "name": item.name,
+                "billing_mode": item.billing_mode.as_str(),
             }))
             .collect::<Vec<_>>(),
     }))
@@ -222,7 +224,7 @@ fn parse_users(input: &Map<String, Value>) -> Result<Vec<NewSubscriptionInput>, 
             .as_object()
             .ok_or_else(|| ActionError::bad_request(format!("user {number} must be an object")))?;
         for key in object.keys() {
-            if key != "name" {
+            if !matches!(key.as_str(), "name" | "billing_mode") {
                 return Err(ActionError::bad_request(format!(
                     "user {number} has unknown field `{key}`"
                 )));
@@ -240,7 +242,17 @@ fn parse_users(input: &Map<String, Value>) -> Result<Vec<NewSubscriptionInput>, 
                 )));
             }
         };
-        users.push(NewSubscriptionInput { name });
+        let billing_mode = match object.get("billing_mode") {
+            None | Some(Value::Null) => BillingMode::Stacked,
+            Some(Value::String(value)) => BillingMode::parse(value)
+                .map_err(|reason| ActionError::bad_request(format!("user {number} {reason}")))?,
+            Some(_) => {
+                return Err(ActionError::bad_request(format!(
+                    "user {number} `billing_mode` must be a string"
+                )));
+            }
+        };
+        users.push(NewSubscriptionInput { name, billing_mode });
     }
     Ok(users)
 }

@@ -8,7 +8,7 @@ use crate::api::{
     ActionSpec, Confirm, DangerLevel, Field, FieldKind, MANIFEST_VERSION, Manifest, NavItem,
     Principal,
 };
-use crate::billing::{Quota, Schedule, Subscription};
+use crate::billing::{BillingMode, Quota, Schedule, Subscription};
 use crate::control::DrainReason;
 use crate::store::{
     InboundInput, InboundUserInput, Job, JobLog, JournalAppend, JournalEntry, JournalFilter,
@@ -140,6 +140,22 @@ fn schedule_field() -> Field {
              Omit for an all-day quota.",
         )
         .advanced()
+}
+
+fn parse_billing_mode_value(value: &str) -> Result<BillingMode, ActionError> {
+    BillingMode::parse(value).map_err(|reason| ActionError::bad_request(reason))
+}
+
+fn optional_billing_mode(input: &Map<String, Value>) -> Result<BillingMode, ActionError> {
+    match input.get("billing_mode") {
+        None | Some(Value::Null) => Ok(BillingMode::Stacked),
+        Some(Value::String(value)) => parse_billing_mode_value(value),
+        Some(_) => Err(ActionError::bad_request("`billing_mode` must be a string")),
+    }
+}
+
+fn required_billing_mode(input: &Map<String, Value>) -> Result<BillingMode, ActionError> {
+    parse_billing_mode_value(input.get_str("billing_mode")?)
 }
 
 fn parse_expires_at(input: &Map<String, Value>) -> Result<Option<u64>, ActionError> {
@@ -691,6 +707,13 @@ fn billing_action_error(error: crate::billing::BillingError) -> ActionError {
     use crate::billing::BillingError;
     match error {
         BillingError::NotBurnable => ActionError::conflict("quota is not burnable"),
+        BillingError::FixedBillingNoStacking => {
+            ActionError::conflict("fixed billing cannot stack quotas; update quota #0 instead")
+        }
+        BillingError::FixedQuotaInvariant => {
+            ActionError::conflict("fixed billing requires quota #0 only")
+        }
+        BillingError::FixedQuotaBurned => ActionError::conflict("fixed quota #0 is burned"),
         BillingError::ClockWentBackwards => ActionError::conflict("clock moved backwards"),
         BillingError::Overflow => ActionError::bad_request("arithmetic overflow"),
         other => ActionError::bad_request(format!("billing error: {other}")),

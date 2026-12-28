@@ -233,6 +233,57 @@ impl Subscription {
         Ok(id)
     }
 
+    /// Update the single fixed-billing quota (#0), or create quota #0 when
+    /// none exists yet. Passing `None` for a field leaves it unchanged.
+    ///
+    /// Data capacity changes preserve `used_bytes`; expiry changes are
+    /// absolute. A fixed quota that has been burned cannot be edited.
+    pub fn set_fixed_quota(
+        &mut self,
+        bytes: Option<Option<u64>>,
+        expires_at: Option<Option<u64>>,
+        now: u64,
+    ) -> Result<u64, BillingError> {
+        if now < self.last_event_at {
+            return Err(BillingError::ClockWentBackwards);
+        }
+        if self.quotas.is_empty() {
+            if self.next_quota_id != 0 {
+                return Err(BillingError::FixedQuotaInvariant);
+            }
+            let terms = Quota {
+                bytes: bytes.unwrap_or(None),
+                expires_at: expires_at.unwrap_or(None),
+                schedule: None,
+                priority: 0,
+                burnable: false,
+            };
+            return self.activate(terms, now);
+        }
+        if self.quotas.len() != 1 || self.quotas[0].id != 0 {
+            return Err(BillingError::FixedQuotaInvariant);
+        }
+        let quota = &mut self.quotas[0];
+        if quota.burned {
+            return Err(BillingError::FixedQuotaBurned);
+        }
+        let new_terms = Quota {
+            bytes: bytes.unwrap_or(quota.terms.bytes),
+            expires_at: expires_at.unwrap_or(quota.terms.expires_at),
+            ..quota.terms
+        };
+        new_terms.validate()?;
+        let remaining_bytes = new_terms
+            .bytes
+            .map(|limit| limit.saturating_sub(quota.used_bytes));
+        let exhausted = matches!((new_terms.bytes, remaining_bytes), (Some(_), Some(0)));
+        quota.terms = new_terms;
+        quota.remaining_bytes = remaining_bytes;
+        quota.exhausted = exhausted;
+        self.on_event(now)?;
+        Ok(0)
+    }
+
     /// Burn a quota. Remaining quota is forfeited.
     ///
     /// A quota whose minter did not set the `burnable` flag cannot be

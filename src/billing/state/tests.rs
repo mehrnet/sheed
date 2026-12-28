@@ -246,3 +246,78 @@ fn no_expiry_quota_stays_eligible() {
     assert_eq!(s.active().unwrap().id(), id);
     assert_eq!(s.quota(id).unwrap().remaining_bytes(), Some(GB - 10));
 }
+
+#[test]
+fn fixed_quota_updates_preserve_used_bytes_and_mutate_terms_in_place() {
+    let mut s = Subscription::new(1);
+    let first = s
+        .set_fixed_quota(Some(Some(1000)), Some(Some(T0 + 100)), T0)
+        .unwrap();
+    assert_eq!(first, 0);
+    s.charge(400);
+    assert_eq!(s.quota(0).unwrap().used_bytes(), 400);
+    assert_eq!(s.quota(0).unwrap().remaining_bytes(), Some(600));
+
+    s.set_fixed_quota(Some(Some(800)), None, T0 + 1).unwrap();
+    let q = s.quota(0).unwrap();
+    assert_eq!(q.terms().bytes, Some(800));
+    assert_eq!(q.terms().expires_at, Some(T0 + 100));
+    assert_eq!(q.used_bytes(), 400);
+    assert_eq!(q.remaining_bytes(), Some(400));
+    assert!(!q.exhausted());
+
+    s.set_fixed_quota(Some(Some(300)), None, T0 + 2).unwrap();
+    let q = s.quota(0).unwrap();
+    assert_eq!(q.terms().bytes, Some(300));
+    assert_eq!(q.used_bytes(), 400);
+    assert_eq!(q.remaining_bytes(), Some(0));
+    assert!(q.exhausted());
+    assert!(s.active().is_none());
+
+    s.set_fixed_quota(Some(Some(1000)), Some(None), T0 + 3)
+        .unwrap();
+    let q = s.quota(0).unwrap();
+    assert_eq!(q.terms().bytes, Some(1000));
+    assert_eq!(q.terms().expires_at, None);
+    assert_eq!(q.remaining_bytes(), Some(600));
+    assert!(!q.exhausted());
+    assert_eq!(s.active().unwrap().id(), 0);
+
+    s.set_fixed_quota(Some(None), None, T0 + 4).unwrap();
+    let q = s.quota(0).unwrap();
+    assert_eq!(q.terms().bytes, None);
+    assert_eq!(q.remaining_bytes(), None);
+    assert_eq!(q.used_bytes(), 400);
+    assert!(!q.exhausted());
+    assert_eq!(s.quotas().len(), 1);
+}
+
+#[test]
+fn fixed_quota_creation_burn_and_invariant_checks() {
+    let mut empty = Subscription::new(1);
+    let id = empty.set_fixed_quota(None, None, T0).unwrap();
+    assert_eq!(id, 0);
+    assert_eq!(empty.quotas().len(), 1);
+    assert_eq!(empty.quota(0).unwrap().terms().bytes, None);
+    assert_eq!(empty.quota(0).unwrap().terms().expires_at, None);
+
+    empty
+        .set_fixed_quota(Some(Some(500)), None, T0 + 1)
+        .unwrap();
+    assert_eq!(empty.quotas().len(), 1);
+    assert_eq!(empty.quota(0).unwrap().terms().bytes, Some(500));
+
+    empty.void_quota(0, T0 + 2).unwrap();
+    assert_eq!(
+        empty.set_fixed_quota(Some(Some(100)), None, T0 + 3),
+        Err(BillingError::FixedQuotaBurned)
+    );
+
+    let mut stacked = Subscription::new(2);
+    stacked.activate(quota(1, 10, 0), T0).unwrap();
+    stacked.activate(quota(1, 10, 1), T0).unwrap();
+    assert_eq!(
+        stacked.set_fixed_quota(Some(Some(100)), None, T0),
+        Err(BillingError::FixedQuotaInvariant)
+    );
+}

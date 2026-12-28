@@ -113,6 +113,8 @@ export function actionIcon(id: string): string {
     case "subscriptions.get": return "eye";
     case "subscriptions.create_empty": return "user-plus";
     case "subscriptions.activate_quota": return "quota-plus";
+    case "subscriptions.update_quota": return "template";
+    case "subscriptions.set_billing_mode": return "wallet";
     case "subscriptions.burn_quota": return "flame";
     case "subscriptions.void_quota": return "shield-off";
     case "subscriptions.apply_template": return "quota-plus";
