@@ -13,6 +13,11 @@ pub async fn execute(
     crate::panel::policy::authorize(state, principal, spec, input).await?;
     match action_id {
         "server.status" => server_status(state, now).await,
+        "panel.update.check" => updates::check_panel_update(state, now).await,
+        "panel.update.set_mirror" => updates::set_update_mirror(state, input, now).await,
+        "panel.update.start" => {
+            updates::start_panel_update(state, principal, request_id, now).await
+        }
         "jobs.list" => list_jobs(state, input).await,
         "jobs.get" => get_job(state, input).await,
         "jobs.replay" => replay_job(state, principal, input, now).await,
@@ -72,6 +77,9 @@ pub async fn execute(
         "nodes.provision" => provision_node(state, input, now).await,
         "nodes.enroll" => enroll_node(state, input, now).await,
         "nodes.sync" => sync_node(state, principal, input, request_id, now).await,
+        "nodes.update" => {
+            updates::start_node_update(state, principal, input, request_id, now).await
+        }
         "nodes.set_address" => set_node_address(state, input).await,
         "nodes.set_location" => set_node_location(state, input).await,
         "nodes.revoke" => revoke_node(state, input).await,

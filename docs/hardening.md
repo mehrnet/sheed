@@ -69,6 +69,42 @@ first.
    rollout because the replica snapshot/delta format changes together.
 7. Run the post-upgrade checks below.
 
+### Self-updates from the panel and node CLI
+
+The Overview page shows the running panel version, checks the latest official
+`mehrnet/sheed` GitHub release, and can run a background panel update job with
+visible progress. The job downloads the platform asset
+(`sheed-panel-linux-{amd64,arm64}`), verifies its SHA-256 checksum, validates
+the binary with `--version`, stages it under the writable instance `updates/`
+directory, and chain-execs it. On every later service start the original
+`ExecStart` binary sees the persistent pending marker and chains into the same
+verified staged binary, so panel updates do not need write access to
+`/usr/local/bin`.
+
+The **Mirror URL** setting is optional and only rewrites asset downloads; GitHub
+release metadata remains authoritative. Set a base URL replacing
+`https://github.com/mehrnet/sheed/releases/download` (the final path is
+`<tag>/<asset>`), or use a template containing `{tag}`, `{version}`, and/or
+`{asset}`. Both the binary and `SHA256SUMS-linux-{arch}` are fetched from the
+configured source unless the release asset carries an official GitHub SHA-256
+digest.
+
+Nodes can be updated from the master Nodes page (dashboard action `nodes.update`)
+only when the node is online and advertises the `+update1` control feature, or
+locally on the node server with:
+
+```bash
+sheed-node -C /etc/sheed-node update --check
+sheed-node -C /etc/sheed-node update --yes
+# optional: --version v0.1.5 --mirror https://mirror.example/sheed/releases/download
+```
+
+The node CLI and dashboard path both verify the checksum, run the staged binary
+`--version` and `-C <node> check` preflight, and atomically activate the staged
+binary with rollback retry accounting. Nodes never accept update requests over
+any public HTTP endpoint; dashboard updates are delivered only over the
+authenticated node control session.
+
 ### Upgrading from the legacy `sheed` binary name
 
 Through `v0.1.0` the panel binary was named `sheed`; from `v0.1.0` onward it is
@@ -87,7 +123,10 @@ rollback copy. The node binary name remains `sheed-node`.
 
 ### Upgrade compatibility notes
 
-- Migrations `0048`–`0056` are applied by `sheed-panel` startup. They add Access
+- Migrations `0048`–`0058` are applied by `sheed-panel` startup. `0058` adds
+  node software-version reporting, cached update settings, and background
+  panel/node update jobs.
+- Migrations `0048`–`0056` add Access
   Groups/Provisioning Templates, move subscriptions to one Access Group and
   one public token, preserve old `/sub/{package_id}/{token}` paths as
   data-only aliases in `subscriptions.subscription_token`, drop package tables,

@@ -1,29 +1,100 @@
-import { createEffect, createSignal, Show } from "solid-js";
+import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 import { errorMessage, runAction } from "../api";
-import type { Manifest } from "../types";
+import type { Manifest, PanelUpdateStatus, ServerStatus, UpdateJob } from "../types";
 import { navigate } from "../router";
-import type { ServerStatus } from "../types";
 import { ExtraActions } from "../components/ExtraActions";
+import { ActionModalHost } from "../components/ActionPage";
+import { createActionState } from "../actionPage";
 import { Icon } from "../components/Icon";
 import { PageHeader } from "../components/PageHeader";
 import { ErrorPanel, Loading } from "../components/ui";
+import { UpdateProgress } from "../components/UpdateProgress";
 import { dateTime, elapsed, num, t, tOr } from "../i18n";
+import { showToast } from "../toast";
+
+const ACTIVE_UPDATE_STATUSES = new Set(["queued", "preparing", "downloading", "verifying", "installing", "restarting"]);
+
+function jobIsActive(job: UpdateJob | null | undefined): boolean {
+  return !!job && ACTIVE_UPDATE_STATUSES.has(job.status);
+}
 
 export function Overview(props: { refresh: number; manifest: Manifest }) {
+  const actions = createActionState(() => props.manifest);
   const [data, setData] = createSignal<ServerStatus | null>(null);
   const [error, setError] = createSignal<string | null>(null);
   const [loading, setLoading] = createSignal(true);
+  const [busy, setBusy] = createSignal<string | null>(null);
+  const [mirrorUrl, setMirrorUrl] = createSignal("");
+  let mirrorDirty = false;
+  let pollTimer: number | undefined;
 
-  async function load() {
-    setLoading(true);
-    setError(null);
-    setData(null);
+  function clearPoll() {
+    if (pollTimer !== undefined) {
+      window.clearTimeout(pollTimer);
+      pollTimer = undefined;
+    }
+  }
+
+  function schedulePoll(job: UpdateJob | null | undefined, delay = 1500) {
+    clearPoll();
+    if (jobIsActive(job)) {
+      pollTimer = window.setTimeout(() => void load(true), delay);
+    }
+  }
+
+  function applyUpdate(status: PanelUpdateStatus) {
+    setData((current) => (current ? { ...current, update: status } : current));
+    if (!mirrorDirty) setMirrorUrl(status.mirror_url ?? "");
+    schedulePoll(status.job);
+  }
+
+  async function load(quiet = false) {
+    if (!quiet) {
+      setLoading(true);
+      setError(null);
+      setData(null);
+    }
     try {
-      setData(await runAction<ServerStatus>("server.status", {}));
+      const next = await runAction<ServerStatus>("server.status", {});
+      setData(next);
+      setError(null);
+      if (!mirrorDirty) setMirrorUrl(next.update.mirror_url ?? "");
+      schedulePoll(next.update.job);
     } catch (cause) {
-      setError(errorMessage(cause));
+      if (!quiet || !data()) setError(errorMessage(cause));
+      const currentJob = data()?.update.job;
+      if (jobIsActive(currentJob)) schedulePoll(currentJob, 2000);
     } finally {
-      setLoading(false);
+      if (!quiet) setLoading(false);
+    }
+  }
+
+  async function checkUpdate() {
+    setBusy("check");
+    try {
+      const status = await runAction<PanelUpdateStatus>("panel.update.check", {});
+      applyUpdate(status);
+      setError(null);
+    } catch (cause) {
+      showToast(errorMessage(cause), { tone: "danger", duration: 5_000 });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function saveMirror() {
+    setBusy("mirror");
+    try {
+      const status = await runAction<PanelUpdateStatus>("panel.update.set_mirror", {
+        mirror_url: mirrorUrl().trim(),
+      });
+      mirrorDirty = false;
+      applyUpdate(status);
+      showToast(t("updates.mirrorSaved"), { duration: 2_500 });
+    } catch (cause) {
+      showToast(errorMessage(cause), { tone: "danger", duration: 5_000 });
+    } finally {
+      setBusy(null);
     }
   }
 
@@ -31,6 +102,7 @@ export function Overview(props: { refresh: number; manifest: Manifest }) {
     props.refresh;
     void load();
   });
+  onCleanup(clearPoll);
 
   return (
     <div class="stack">
@@ -38,7 +110,7 @@ export function Overview(props: { refresh: number; manifest: Manifest }) {
         <ExtraActions
           manifest={props.manifest}
           ids={["notifications.send"]}
-          onExecuted={() => void load()}
+          onExecuted={() => void load(true)}
         />
       </PageHeader>
 
@@ -97,9 +169,95 @@ export function Overview(props: { refresh: number; manifest: Manifest }) {
                 </div>
               </div>
             </section>
+
+            <section class="card update-card">
+              <div class="card-head">
+                <div>
+                  <h2>{t("updates.title")}</h2>
+                  <p class="muted">{t("updates.subtitle")}</p>
+                </div>
+                <div class="row-actions">
+                  <button class="secondary compact" disabled={busy() !== null} onClick={() => void checkUpdate()}>
+                    <Icon name="refresh" size={15} /> {busy() === "check" ? t("updates.checking") : t("updates.check")}
+                  </button>
+                  <Show when={status().update.update_available && actions.action("panel.update.start")}>
+                    {(action) => (
+                      <button class="primary compact" disabled={busy() !== null || jobIsActive(status().update.job)} onClick={() => actions.open(action())}>
+                        <Icon name="download" size={15} /> {t("updates.updatePanel")}
+                      </button>
+                    )}
+                  </Show>
+                </div>
+              </div>
+
+              <dl class="detail-list">
+                <div><dt>{t("updates.currentVersion")}</dt><dd>v{status().update.current_version}</dd></div>
+                <div>
+                  <dt>{t("updates.latestVersion")}</dt>
+                  <dd>
+                    <Show when={status().update.latest_version} fallback={<span class="muted">{t("updates.notChecked")}</span>}>
+                      {(version) => (
+                        <>
+                          v{version()}
+                          <Show when={status().update.release_url}>
+                            {" · "}
+                            <a href={status().update.release_url!} target="_blank" rel="noreferrer">{t("updates.releasePage")}</a>
+                          </Show>
+                        </>
+                      )}
+                    </Show>
+                  </dd>
+                </div>
+                <div><dt>{t("updates.lastChecked")}</dt><dd>{status().update.checked_at ? dateTime(status().update.checked_at!) : "—"}</dd></div>
+              </dl>
+
+              <Show when={!status().update.latest_version}>
+                <p class="muted small update-hint">{t("updates.neverChecked")}</p>
+              </Show>
+              <Show when={status().update.latest_version && status().update.update_available}>
+                <p class="update-available"><Icon name="arrow-up" size={14} /> {t("updates.availableHint", { version: status().update.latest_version! })}</p>
+              </Show>
+              <Show when={status().update.latest_version && !status().update.update_available}>
+                <p class="muted small update-hint"><Icon name="check" size={14} /> {t("updates.upToDate")}</p>
+              </Show>
+
+              <div class="update-mirror">
+                <label for="update-mirror-url">{t("updates.mirror")}</label>
+                <div class="update-mirror-row">
+                  <input
+                    id="update-mirror-url"
+                    type="text"
+                    value={mirrorUrl()}
+                    placeholder={t("updates.mirrorPlaceholder")}
+                    onInput={(event) => {
+                      mirrorDirty = true;
+                      setMirrorUrl(event.currentTarget.value);
+                    }}
+                  />
+                  <button class="secondary compact" disabled={busy() !== null} onClick={() => void saveMirror()}>
+                    {t("updates.saveMirror")}
+                  </button>
+                </div>
+                <p class="muted small">{t("updates.mirrorHint")}</p>
+              </div>
+
+              <Show when={status().update.job}>
+                {(job) => <UpdateProgress job={job()} />}
+              </Show>
+            </section>
           </>
         )}
       </Show>
+
+      <ActionModalHost
+        action={actions.selectedAction()}
+        initial={actions.initial()}
+        onClose={actions.close}
+        onExecuted={() => {
+          actions.close();
+          void load(true);
+        }}
+      />
     </div>
   );
 }

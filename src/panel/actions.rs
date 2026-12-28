@@ -39,6 +39,7 @@ mod subscription_pages;
 mod subscriptions;
 mod templates;
 mod trojan;
+mod updates;
 pub(crate) mod validate;
 pub use self::validate::validate_panel_username;
 
@@ -333,6 +334,7 @@ pub fn known_ownable_permission_scope(id: &str) -> bool {
 pub fn specs() -> Vec<ActionSpec> {
     let mut specs = Vec::new();
     specs.extend(overview_specs());
+    specs.extend(updates::specs());
     specs.extend(logs_specs_1());
     specs.extend(logs_specs_2());
     specs.extend(subscriptions_specs_1());

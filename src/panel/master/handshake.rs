@@ -14,6 +14,26 @@ impl MasterService {
             .map_err(|_| ServiceError::Corrupt("invalid master public URL"))
     }
 
+    async fn record_node_software(
+        &self,
+        node_id: NodeId,
+        software_version: &str,
+        now: u64,
+    ) -> Result<(), ServiceError> {
+        let _ = self
+            .store
+            .record_node_software_version(node_id, software_version, now)
+            .await?;
+        if let Some(version) = crate::update::parse_software_version(software_version, "sheed-node")
+        {
+            let _ = self
+                .store
+                .complete_node_update_jobs_for_version(node_id, Some(&version), now)
+                .await?;
+        }
+        Ok(())
+    }
+
     pub(super) async fn on_hello(
         &mut self,
         connection_id: ConnectionId,
@@ -166,6 +186,9 @@ impl MasterService {
         let observation_ready = hello
             .software_version
             .contains(crate::control::OBSERVATION_FEATURE);
+        let update_ready = hello
+            .software_version
+            .contains(crate::control::UPDATE_FEATURE);
 
         self.sessions.insert(
             connection_id,
@@ -175,6 +198,7 @@ impl MasterService {
                 assignments: BTreeSet::new(),
                 sent_versions: BTreeMap::new(),
                 lease_ready,
+                update_ready,
                 replica_ready,
                 replica_version,
                 replica_generation: 0,
@@ -232,6 +256,8 @@ impl MasterService {
                 return Err(error);
             }
         };
+        self.record_node_software(hello.node_id, &hello.software_version, now)
+            .await?;
         let assignments: BTreeSet<SubscriptionId> = data
             .assigned_marks
             .iter()
@@ -274,6 +300,9 @@ impl MasterService {
         }
         if observation_ready {
             out.push((connection_id, Message::ObservationReady));
+        }
+        if update_ready {
+            out.push((connection_id, Message::UpdateReady));
         }
         out.push((
             connection_id,

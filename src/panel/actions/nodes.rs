@@ -78,6 +78,28 @@ pub(super) fn nodes_specs() -> Vec<ActionSpec> {
         )
         .result("Queued node sync job."),
         ActionSpec::new(
+            "nodes.update",
+            "Update node",
+            "Send the latest official sheed-node release to an online node. The node downloads, checksum-verifies, and restarts itself.",
+            "nodes",
+            vec!["nodes.write".into()],
+            vec![
+                Field::new("node_id", "Node ID", FieldKind::String)
+                    .required()
+                    .description("Machine-appointed 26-character node ULID."),
+            ],
+        )
+        .confirm(
+            Confirm::new(
+                "Update this node?",
+                "The node downloads the release from GitHub or the configured mirror, verifies its checksum, and restarts. Data-plane processes reconnect after restart.",
+            )
+            .confirm_label("Update")
+            .danger(DangerLevel::Warning),
+        )
+        .danger(DangerLevel::Warning)
+        .result("Node update job."),
+        ActionSpec::new(
             "nodes.set_address",
             "Set node address",
             "Set the public host clients dial for configs generated from this node.",
@@ -262,12 +284,39 @@ pub(super) async fn list_nodes(state: &ApiState) -> Result<Value, ActionError> {
         .into_iter()
         .map(|node| (node.node_id, node))
         .collect();
+    let settings = state.store.update_settings().await.map_err(store_error)?;
+    let update_jobs = state
+        .store
+        .latest_node_update_jobs()
+        .await
+        .map_err(store_error)?;
+    let latest_version = settings
+        .latest
+        .as_ref()
+        .map(|release| release.version.clone());
     Ok(json!({
+        "update": {
+            "latest_version": latest_version.clone(),
+            "latest_tag": settings.latest.as_ref().map(|release| release.tag.clone()),
+            "checked_at": settings.checked_at,
+            "mirror_url": settings.mirror_url,
+        },
         "nodes": nodes.into_iter().map(|node| {
             let live = live.get(&node.id);
             let applied = live.and_then(|node| node.state.as_ref());
+            let node_id = node.id.to_string();
+            let version = node.software_version.as_deref().and_then(|raw| {
+                crate::update::parse_software_version(raw, crate::update::NODE_COMPONENT)
+            });
+            let update_supported = crate::panel::updater::node_update_supported(&node);
+            let update_available = version
+                .as_deref()
+                .zip(latest_version.as_deref())
+                .is_some_and(|(current, latest)| {
+                    crate::update::update_available(current, latest)
+                });
             json!({
-                "node_id": node.id.to_string(),
+                "node_id": node_id.clone(),
                 "revoked": node.revoked,
                 "created_at": node.created_at,
                 "last_seen_at": node.last_seen_at,
@@ -287,6 +336,11 @@ pub(super) async fn list_nodes(state: &ApiState) -> Result<Value, ActionError> {
                 "cores": applied.map(|state| state.capabilities.cores.clone()).unwrap_or_default(),
                 "core_health": live.map(|node| node.cores.clone()).unwrap_or_default(),
                 "features": applied.map(|state| state.capabilities.features.clone()).unwrap_or_default(),
+                "software_version": node.software_version,
+                "version": version,
+                "update_supported": update_supported,
+                "update_available": update_available,
+                "update_job": update_jobs.get(&node_id).map(crate::panel::updater::update_job_json),
             })
         }).collect::<Vec<_>>()
     }))

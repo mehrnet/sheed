@@ -560,6 +560,8 @@ mod tests {
             country: None,
             country_name: None,
             capabilities,
+            software_version: None,
+            software_version_at: None,
         }
     }
 

@@ -133,6 +133,10 @@ export function actionIcon(id: string): string {
     case "nodes.revoke": return "shield-off";
     case "nodes.drain": return "power";
     case "nodes.sync": return "refresh";
+    case "nodes.update": return "download";
+    case "panel.update.check": return "refresh";
+    case "panel.update.set_mirror": return "link";
+    case "panel.update.start": return "download";
     case "inbounds.list": return "globe";
     case "inbounds.get": return "eye";
     case "inbounds.import": return "plus";

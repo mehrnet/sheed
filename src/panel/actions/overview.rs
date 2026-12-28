@@ -327,6 +327,12 @@ pub(super) async fn server_status(state: &ApiState, now: u64) -> Result<Value, A
         .map_err(store_error)?;
     let nodes = state.store.count_nodes().await.map_err(store_error)?;
     let jobs = state.store.job_counts().await.map_err(store_error)?;
+    let update_settings = state.store.update_settings().await.map_err(store_error)?;
+    let update_job = state
+        .store
+        .latest_update_job("panel", None)
+        .await
+        .map_err(store_error)?;
     Ok(json!({
         "ready": lifecycle == crate::panel::server::LifecycleState::Serving && db_ok,
         "lifecycle": format!("{lifecycle:?}"),
@@ -340,6 +346,7 @@ pub(super) async fn server_status(state: &ApiState, now: u64) -> Result<Value, A
         },
         "started_at": state.started_at,
         "now": now,
-        "version": env!("CARGO_PKG_VERSION"),
+        "version": crate::update::VERSION,
+        "update": crate::panel::updater::panel_update_status(&update_settings, update_job.as_ref()),
     }))
 }

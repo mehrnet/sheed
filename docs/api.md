@@ -1,6 +1,6 @@
 # Action-manifest API, CLI, and web shell
 
-<!-- api-contract: 6423e24c30b563380d2c4857c034d2ee717401e32581e5bb86b7078ae2ddf099 -->
+<!-- api-contract: 33d974a436fdc31d7d5b5391865aa753ee0460c4884b10e631831dcca96a9282 -->
 
 The hash above pins this document to the content-addressed contract in
 [`api-contract.json`](api-contract.json). The contract covers actions, fields,
@@ -241,7 +241,10 @@ Infrastructure identifiers (`node_id`) are machine-appointed ULIDs: 26-character
 
 | Action | Permissions | Fields | Notes |
 |---|---|---|---|
-| `server.status` | `system.read` | — | Lifecycle, DB reachability, counts, version. Safe. |
+| `server.status` | `system.read` | — | Lifecycle, DB reachability, counts, version, and panel update status. Safe. |
+| `panel.update.check` | `system.write` | — | Fetch and cache the latest official GitHub release metadata. Safe. |
+| `panel.update.set_mirror` | `system.write` | optional `mirror_url` | Configure an optional asset download base URL or `{tag}`/`{version}`/`{asset}` template; empty clears it. |
+| `panel.update.start` | `system.write` | — | Start a background job that downloads, verifies, stages, and restarts the panel on the latest release. |
 | `jobs.list` | `system.read` | `status`, `limit` (default 50, 1–200), `cursor` | Newest-first jobs plus pending/applied/failed counts. Safe. |
 | `jobs.get` | `system.read` | `job_id` | Job payload, result, timestamps, ordered log entries, and the request trace (`system`/`node` journal rows sharing the job request id). Safe. |
 | `jobs.replay` | `system.write` | `job_id` | Resets an applied or failed job to pending and runs it again. |
@@ -293,6 +296,7 @@ Infrastructure identifiers (`node_id`) are machine-appointed ULIDs: 26-character
 | `nodes.provision` | `nodes.write` | `node_id` (ULID), `token` (secret), `cert_fingerprint` (64 hex) | Rotates token/cert and clears revocation. |
 | `nodes.enroll` | `nodes.write` | `name`, `address`, `dns_names` | Issues a certificate from the panel CA, registers the node, and writes a one-time bundle under `certs/issued/node-<id>/`. The result contains paths and the fingerprint, never the token or key. |
 | `nodes.sync` | `nodes.write` | `node_id` (ULID) | Queues a full assignment/snapshot replay for one node. |
+| `nodes.update` | `nodes.write` | `node_id` (ULID) | Queue a dashboard-triggered update for an online node advertising `+update1`. The node downloads, verifies, stages, and restarts itself; progress is reported on the session and visible in `nodes.list`. |
 | `inbounds.list` | `nodes.read` | — | Panel-owned inbounds with protocol, enabled state, assigned nodes, and user counts. Safe. |
 | `inbounds.get` | `nodes.write` | `inbound_id` | One inbound with its settings, assigned nodes, and per-user credentials. Safe. |
 | `inbounds.import` | `nodes.write` | `inbound_id` (advanced), `name`, `protocol` (`wireguard`/`amneziawg`/`openvpn`/`shadowsocks`/`hysteria2`/`socks`/`http`/`mixed`/`l2tp`/`ikev2`), `settings` (JSON), `node_ids` (JSON), `users` (JSON), `enabled` | Creates or fully replaces an inbound and its user credentials, then syncs assigned nodes. |

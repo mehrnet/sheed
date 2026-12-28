@@ -40,6 +40,7 @@ mod subscription_names;
 pub mod subscription_page;
 pub mod telemetry;
 pub mod totp;
+pub mod updater;
 pub mod xray;
 
 use crate::billing::BillingError;
@@ -51,8 +52,8 @@ pub use master::{MasterService, PeerIdentity, ServiceEvent};
 pub use api::{ApiState, router as api_router, serve_api};
 pub use server::{
     DEFAULT_CONTROL_ADDR, DEFAULT_DRAIN_TIMEOUT, DEFAULT_HTTP_ADDR, DRAIN_JITTER_MS,
-    LifecycleState, ServerError, ServerHandle, serve_connection, serve_connection_with_peer,
-    serve_health, serve_listener_with_shutdown, serve_tcp_insecure,
+    LifecycleState, NodeUpdateSendError, ServerError, ServerHandle, serve_connection,
+    serve_connection_with_peer, serve_health, serve_listener_with_shutdown, serve_tcp_insecure,
     serve_tcp_insecure_with_shutdown, serve_tls_with_shutdown, shutdown_signal,
 };
 

@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::control::protocol::{
-    ConnectionId, DrainReason, MAX_FRAME_BYTES, Message, ProtocolError,
+    ConnectionId, DrainReason, MAX_FRAME_BYTES, Message, NodeId, NodeUpdateCommand, ProtocolError,
 };
 use crate::control::{Drain, read_message, write_message};
 use crate::store::{JournalAppend, PgStore};
@@ -51,6 +51,18 @@ pub enum LifecycleState {
     Serving,
     Draining,
     Failed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum NodeUpdateSendError {
+    #[error("node is offline")]
+    Offline,
+    #[error("node does not support dashboard-triggered updates")]
+    Unsupported,
+    #[error("node control queue is busy")]
+    Busy,
+    #[error("control actor stopped")]
+    Stopped,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -89,6 +101,11 @@ enum Command {
         deadline: u64,
         reason: DrainReason,
         reply: oneshot::Sender<()>,
+    },
+    SendNodeUpdate {
+        node_id: NodeId,
+        command: NodeUpdateCommand,
+        reply: oneshot::Sender<Result<(), NodeUpdateSendError>>,
     },
 }
 
@@ -131,6 +148,24 @@ impl ServerHandle {
         // still a completed drain.
         let _ = response.await;
         Ok(())
+    }
+
+    /// Send one dashboard-triggered update command to a connected node.
+    pub async fn send_node_update(
+        &self,
+        node_id: NodeId,
+        command: NodeUpdateCommand,
+    ) -> Result<(), NodeUpdateSendError> {
+        let (reply, response) = oneshot::channel();
+        self.commands
+            .send(Command::SendNodeUpdate {
+                node_id,
+                command,
+                reply,
+            })
+            .await
+            .map_err(|_| NodeUpdateSendError::Stopped)?;
+        response.await.map_err(|_| NodeUpdateSendError::Stopped)?
     }
 
     async fn register(
@@ -273,6 +308,10 @@ async fn run_actor(
                         break Ok(());
                     }
                 }
+                Some(Command::SendNodeUpdate { node_id, command, reply }) => {
+                    let result = send_node_update(&service, &mut outbound, node_id, command).await;
+                    let _ = reply.send(result);
+                }
                 Some(Command::Drain { deadline, reason, reply }) => {
                     if !draining {
                         draining = true;
@@ -384,6 +423,38 @@ async fn run_actor(
     outbound.clear();
     listener_task.abort();
     result
+}
+
+async fn send_node_update(
+    service: &MasterService,
+    outbound: &mut BTreeMap<ConnectionId, mpsc::Sender<Message>>,
+    node_id: NodeId,
+    command: NodeUpdateCommand,
+) -> Result<(), NodeUpdateSendError> {
+    let Some(connection_id) = service.connection_for(node_id) else {
+        return Err(NodeUpdateSendError::Offline);
+    };
+    if !service.node_update_ready(node_id).unwrap_or(false) {
+        return Err(NodeUpdateSendError::Unsupported);
+    }
+    let result = {
+        let Some(sender) = outbound.get_mut(&connection_id) else {
+            return Err(NodeUpdateSendError::Offline);
+        };
+        timeout(
+            Duration::from_secs(1),
+            sender.send(Message::NodeUpdate(command)),
+        )
+        .await
+    };
+    match result {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(_)) => {
+            outbound.remove(&connection_id);
+            Err(NodeUpdateSendError::Offline)
+        }
+        Err(_) => Err(NodeUpdateSendError::Busy),
+    }
 }
 
 async fn journal_actor_failure(service: &MasterService, detail: &str) {

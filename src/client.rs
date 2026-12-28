@@ -145,7 +145,7 @@ impl ApiClient {
         headers.insert("x-sheed-client", HeaderValue::from_static("cli"));
         headers.insert(
             "x-sheed-client-version",
-            HeaderValue::from_static(env!("CARGO_PKG_VERSION")),
+            HeaderValue::from_static(crate::update::VERSION),
         );
         Ok(Self {
             http: HttpClient::builder()

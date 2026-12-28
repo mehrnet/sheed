@@ -33,6 +33,7 @@ use crate::node::replica::ReplicaHandle;
 use crate::node::session_store::SessionStore;
 use crate::node::shadowsocks_stats::SharedUsage;
 use crate::node::state::{NodeStateTracker, detect};
+use crate::node::updater::{self, NodeUpdateRuntime};
 
 /// Select the executor-owned usage maps that feed the billing meter.
 ///
@@ -64,6 +65,8 @@ fn executor_usage(
 
 pub async fn run(instance: NodeInstance) -> Result<()> {
     instance.config.subscription_replica.validate()?;
+    updater::startup_exec_if_pending(&instance).await?;
+    updater::spawn_confirm_running(instance.clone());
     let node = instance.config.node.clone();
     let node_id = node
         .id
@@ -88,11 +91,12 @@ pub async fn run(instance: NodeInstance) -> Result<()> {
     config.report_interval_ms = node.report_interval_ms;
     config.heartbeat_interval_ms = node.heartbeat_interval_ms;
     config.software_version = format!(
-        "sheed-node/{}{}{}{}",
-        env!("CARGO_PKG_VERSION"),
+        "sheed-node/{}{}{}{}{}",
+        crate::update::VERSION,
         crate::control::LOG_INGEST_FEATURE,
         crate::control::LEASE_FEATURE,
-        crate::control::OBSERVATION_FEATURE
+        crate::control::OBSERVATION_FEATURE,
+        crate::control::UPDATE_FEATURE
     );
     if instance.config.subscription_replica.enabled {
         config
@@ -202,7 +206,14 @@ pub async fn run(instance: NodeInstance) -> Result<()> {
         );
     }
     let state = NodeStateTracker::new(node_id, detect(&instance));
-    let mut sink = LoggingSink::new(logs.clone(), executor, state, replica.clone());
+    let update_runtime = NodeUpdateRuntime::new(&instance);
+    let mut sink = LoggingSink::new(
+        logs.clone(),
+        executor,
+        state,
+        replica.clone(),
+        Some(update_runtime),
+    );
     if let Some(replica) = replica.clone() {
         let listen = instance.config.subscription_replica.listen.clone();
         logs.log(
@@ -559,6 +570,7 @@ struct LoggingSink {
     executor: Option<NodeExecutor>,
     state: NodeStateTracker,
     replica: Option<ReplicaHandle>,
+    update: Option<NodeUpdateRuntime>,
 }
 
 impl LoggingSink {
@@ -567,6 +579,7 @@ impl LoggingSink {
         executor: Option<NodeExecutor>,
         state: NodeStateTracker,
         replica: Option<ReplicaHandle>,
+        update: Option<NodeUpdateRuntime>,
     ) -> Self {
         Self {
             last: BTreeMap::new(),
@@ -574,6 +587,7 @@ impl LoggingSink {
             executor,
             state,
             replica,
+            update,
         }
     }
 }
@@ -842,6 +856,19 @@ impl ThrottleSink for LoggingSink {
 
     fn replica_resume(&self) -> Option<(u64, u64)> {
         self.replica.as_ref().and_then(ReplicaHandle::resume)
+    }
+
+    fn update_command(&mut self, command: &crate::control::NodeUpdateCommand) -> bool {
+        self.update
+            .as_ref()
+            .is_some_and(|runtime| runtime.start(command))
+    }
+
+    fn poll_update_messages(&mut self) -> Vec<crate::control::Message> {
+        self.update
+            .as_mut()
+            .map(NodeUpdateRuntime::take_messages)
+            .unwrap_or_default()
     }
 }
 

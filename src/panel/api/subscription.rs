@@ -1194,6 +1194,8 @@ mod tests {
                 country: Some("DE".into()),
                 country_name: Some("Germany".into()),
                 capabilities: Some(capabilities),
+                software_version: None,
+                software_version_at: None,
             }],
             outbounds: vec![OutboundRecord {
                 id: "egress".into(),
@@ -1340,6 +1342,8 @@ mod tests {
             country: None,
             country_name: None,
             capabilities: Some(json!({"cores": [{"core": "wireguard", "available": true}]})),
+            software_version: None,
+            software_version_at: None,
         };
         let second = NodeSummary {
             id: second_id,

@@ -77,10 +77,18 @@ pub async fn serve(instance: Instance, options: ServeOptions) -> Result<()> {
     }
 
     instance.ensure_layout()?;
+    let updates_dir = instance.root.join("updates");
+    std::fs::create_dir_all(&updates_dir)
+        .with_context(|| format!("creating {}", updates_dir.display()))?;
+    crate::panel::updater::startup_exec_if_pending(&updates_dir).await?;
     let service = MasterService::open(&database_url, key.clone(), master_config)
         .await
         .context("opening Postgres store")?;
     let store = service.store().clone();
+    crate::panel::updater::reconcile_startup(&store, &updates_dir, now_secs())
+        .await
+        .context("reconciling pending panel update")?;
+    crate::panel::updater::spawn_confirm_running(updates_dir.clone());
 
     let api_listener = TcpListener::bind(&config.api.listen)
         .await
@@ -144,7 +152,8 @@ pub async fn serve(instance: Instance, options: ServeOptions) -> Result<()> {
     }
     let api_state = ApiState::new(store, key, handle.state(), Some(handle.clone()))
         .with_public_url(Some(public_url.clone()))
-        .with_certs_dir(instance.certs_dir());
+        .with_certs_dir(instance.certs_dir())
+        .with_updates_dir(updates_dir);
     let _pid = PidGuard::create(&instance)?;
 
     let api_display = if config.api.public_url.is_some() {

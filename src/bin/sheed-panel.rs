@@ -18,7 +18,7 @@ use sheed::store::{PgStore, StoreError};
 #[derive(Debug, Parser)]
 #[command(
     name = "sheed-panel",
-    version,
+    version = sheed::VERSION,
     about = "Directory-scoped sheed panel and CLI"
 )]
 struct Cli {

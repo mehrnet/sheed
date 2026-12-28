@@ -308,6 +308,77 @@ pub struct NodeSummary {
     pub country_name: Option<String>,
     /// Last reported node capability document, when the node has connected.
     pub capabilities: Option<serde_json::Value>,
+    /// Raw node software version advertised in Hello.
+    pub software_version: Option<String>,
+    /// When the software version was last reported.
+    pub software_version_at: Option<u64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct UpdateSettings {
+    pub mirror_url: Option<String>,
+    pub latest: Option<crate::update::ReleaseInfo>,
+    pub checked_at: Option<u64>,
+    pub updated_at: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct UpdateJob {
+    pub id: u64,
+    pub target: String,
+    pub node_id: Option<String>,
+    pub from_version: Option<String>,
+    pub target_version: String,
+    pub status: String,
+    pub progress: u8,
+    pub message: Option<String>,
+    pub error: Option<String>,
+    pub asset_name: Option<String>,
+    pub source_url: Option<String>,
+    pub bytes_total: Option<u64>,
+    pub bytes_downloaded: u64,
+    pub requested_by: Option<String>,
+    pub request_id: Option<String>,
+    pub created_at: u64,
+    pub started_at: Option<u64>,
+    pub finished_at: Option<u64>,
+    pub updated_at: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct NewUpdateJob {
+    pub target: String,
+    pub node_id: Option<String>,
+    pub from_version: Option<String>,
+    pub target_version: String,
+    pub asset_name: String,
+    pub source_url: String,
+    pub requested_by: Option<String>,
+    pub request_id: Option<String>,
+}
+
+pub struct NodeUpdateProgressInput<'a> {
+    pub node_id: Id,
+    pub job_id: u64,
+    pub status: &'a str,
+    pub progress: u8,
+    pub message: Option<&'a str>,
+    pub error: Option<&'a str>,
+    pub bytes_downloaded: u64,
+    pub bytes_total: Option<u64>,
+    pub now: u64,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct UpdateJobPatch<'a> {
+    pub status: Option<&'a str>,
+    pub progress: Option<u8>,
+    pub message: Option<&'a str>,
+    pub error: Option<&'a str>,
+    pub bytes_total: Option<u64>,
+    pub bytes_downloaded: Option<u64>,
+    pub started: bool,
+    pub finished: bool,
 }
 
 impl NodeSummary {

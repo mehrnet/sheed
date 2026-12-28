@@ -1,10 +1,11 @@
-import { For, Show } from "solid-js";
+import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import { errorMessage, runAction } from "../api";
-import type { Job, Manifest, NodeSummary } from "../types";
+import type { Job, Manifest, NodeSummary, NodesUpdateSummary } from "../types";
 import { Icon } from "../components/Icon";
 import { ExtraActions } from "../components/ExtraActions";
 import { Menu } from "../components/Menu";
 import { ActionModalHost, ResourceTable, RowActionButton } from "../components/ActionPage";
+import { UpdateProgress } from "../components/UpdateProgress";
 import { createActionList, createActionState } from "../actionPage";
 import { relative } from "../components/ui";
 import { PageHeader } from "../components/PageHeader";
@@ -14,12 +15,18 @@ import { showToast } from "../toast";
 import { copyText } from "../clipboard";
 import { locationLabel } from "../location";
 
+const ACTIVE_UPDATE_STATUSES = new Set(["queued", "preparing", "downloading", "verifying", "installing", "restarting"]);
+
 export function Nodes(props: { manifest: Manifest; refresh: number }) {
   const actions = createActionState(() => props.manifest);
   const { selectedAction, initial, open, close } = actions;
+  const [updateInfo, setUpdateInfo] = createSignal<NodesUpdateSummary | null>(null);
   const { items: nodes, loading, error, setError, load } = createActionList<NodeSummary>({
-    fetchItems: async () =>
-      (await runAction<{ nodes: NodeSummary[] }>("nodes.list", {})).nodes,
+    fetchItems: async () => {
+      const response = await runAction<{ nodes: NodeSummary[]; update: NodesUpdateSummary }>("nodes.list", {});
+      setUpdateInfo(response.update);
+      return response.nodes;
+    },
     key: (node) => node.node_id,
     refresh: () => props.refresh,
   });
@@ -29,6 +36,24 @@ export function Nodes(props: { manifest: Manifest; refresh: number }) {
   const drainAction = () => actions.action("nodes.drain");
   const revokeAction = () => actions.action("nodes.revoke");
   const syncAction = () => actions.action("nodes.sync");
+  const updateAction = () => actions.action("nodes.update");
+
+  let pollTimer: number | undefined;
+  createEffect(() => {
+    const active = nodes().some(
+      (node) => node.update_job && ACTIVE_UPDATE_STATUSES.has(node.update_job.status),
+    );
+    if (pollTimer !== undefined) {
+      window.clearTimeout(pollTimer);
+      pollTimer = undefined;
+    }
+    if (active) {
+      pollTimer = window.setTimeout(() => void load(), 1500);
+    }
+  });
+  onCleanup(() => {
+    if (pollTimer !== undefined) window.clearTimeout(pollTimer);
+  });
 
   async function syncNode(node: NodeSummary) {
     if (!syncAction()) return;
@@ -66,6 +91,11 @@ export function Nodes(props: { manifest: Manifest; refresh: number }) {
           ids={["nodes.set_address", "nodes.set_location"]}
           onExecuted={() => void load()}
         />
+        <Show when={updateInfo()?.latest_version}>
+          <span class="latest-version-chip">
+            {t("updates.latestVersion")}: <strong class="mono">v{updateInfo()!.latest_version}</strong>
+          </span>
+        </Show>
         <Menu title={t("common.moreActions")}>
           <Show when={enrollAction()}>
             {(action) => (
@@ -106,6 +136,7 @@ export function Nodes(props: { manifest: Manifest; refresh: number }) {
                   <tr>
                     <th class="sticky-identity">{t("nodes.colNode")}</th>
                     <th>{t("nodes.colStatus")}</th>
+                    <th>{t("nodes.colVersion")}</th>
                     <th>{t("nodes.colConvergence")}</th>
                     <th>{t("nodes.colLastSeen")}</th>
                     <th>{t("nodes.colCreated")}</th>
@@ -140,6 +171,19 @@ export function Nodes(props: { manifest: Manifest; refresh: number }) {
                             {node.revoked ? t("nodes.revoked") : t("nodes.active")}
                           </span>
                         </td>
+                        <td data-label={t("nodes.colVersion")}>
+                          <div class="node-version">
+                            <span class="mono">
+                              {node.version ? `v${node.version}` : t("nodes.versionUnknown")}
+                            </span>
+                            <Show when={node.update_available}>
+                              <span class="update-badge">{t("nodes.updateAvailable")}</span>
+                            </Show>
+                            <Show when={node.update_job}>
+                              {(job) => <UpdateProgress job={job()} compact />}
+                            </Show>
+                          </div>
+                        </td>
                         <td data-label={t("nodes.colConvergence")}>
                           <Convergence node={node} />
                         </td>
@@ -162,6 +206,16 @@ export function Nodes(props: { manifest: Manifest; refresh: number }) {
                         </td>
                         <td class="row-action">
                           <div class="row-actions">
+                            <Show when={updateAction() && node.update_supported && node.online}>
+                              <RowActionButton
+                                icon="download"
+                                label={t("nodes.update")}
+                                loading={!!node.update_job && ACTIVE_UPDATE_STATUSES.has(node.update_job.status)}
+                                onClick={() => open(updateAction(), { node_id: node.node_id })}
+                              >
+                                <span class="action-label">{t("nodes.updateShort")}</span>
+                              </RowActionButton>
+                            </Show>
                             <Show when={syncAction()}>
                               <RowActionButton
                                 icon="refresh"
