@@ -114,7 +114,7 @@ impl ObservationTracker {
                 state.active
                     && now >= state.ended_at
                     && now.saturating_sub(state.ended_at) <= IDLE_GAP_SECS
-                    && now.saturating_sub(state.started_at) <= MAX_WINDOW_SECS
+                    && now.saturating_sub(existing_key.started_at) <= MAX_WINDOW_SECS
             });
             if continue_window {
                 if let Some(state) = inner.windows.get_mut(&existing_key) {
