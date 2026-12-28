@@ -197,5 +197,4 @@ fn clock_errors_do_not_mutate_state() {
 
     assert_eq!(s.burn(id, T0 - 1), Err(BillingError::ClockWentBackwards));
     assert!(!s.quota(id).unwrap().burned());
-
 }

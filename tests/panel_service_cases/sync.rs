@@ -1720,11 +1720,7 @@ async fn observation_batches_are_negotiated_and_acknowledged_after_queueing(pool
         }],
     };
     let out = service
-        .handle(
-            conn,
-            Message::AccessObservations(Box::new(batch)),
-            T0 + 6,
-        )
+        .handle(conn, Message::AccessObservations(Box::new(batch)), T0 + 6)
         .await
         .unwrap();
     let ack = out

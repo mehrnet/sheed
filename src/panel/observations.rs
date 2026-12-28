@@ -25,7 +25,8 @@ pub fn retention_cutoff(now: u64) -> u64 {
 /// management user modal. Only direct observations are included; the panel
 /// never infers identity or pairs subscription fetches to inbound sessions.
 pub fn summary_json(summary: &ObservationSummary, now: u64, include_node: bool) -> Value {
-    let mut usage_windows: Vec<&crate::store::UsageWindowRow> = summary.usage_windows.iter().collect();
+    let mut usage_windows: Vec<&crate::store::UsageWindowRow> =
+        summary.usage_windows.iter().collect();
     usage_windows.sort_by_key(|window| window.started_at);
     let quota_usage_windows: Vec<Value> = usage_windows
         .into_iter()

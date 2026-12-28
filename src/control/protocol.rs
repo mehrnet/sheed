@@ -835,14 +835,18 @@ impl Message {
                             ))
                     })
                 {
-                    Err(ProtocolError::InvalidMessage("invalid access observation batch"))
+                    Err(ProtocolError::InvalidMessage(
+                        "invalid access observation batch",
+                    ))
                 } else {
                     Ok(())
                 }
             }
             Message::AccessObservationAck(ack) => {
                 if ack.retry_after_ms > MAX_INGEST_RETRY_MS {
-                    Err(ProtocolError::InvalidMessage("invalid access observation ack"))
+                    Err(ProtocolError::InvalidMessage(
+                        "invalid access observation ack",
+                    ))
                 } else {
                     Ok(())
                 }

@@ -127,9 +127,7 @@ fn parse_openvpn_endpoint(value: &str) -> Option<IpAddr> {
 
 /// Parse one client row from an OpenVPN status file, including the observed
 /// real client address when present.
-pub(super) fn openvpn_client_observation(
-    line: &str,
-) -> Option<(&str, Option<IpAddr>, u64, u64)> {
+pub(super) fn openvpn_client_observation(line: &str) -> Option<(&str, Option<IpAddr>, u64, u64)> {
     if let Some(rest) = line.strip_prefix("CLIENT_LIST,") {
         // CLIENT_LIST,Common Name,Real Address,Virtual Address,
         // Virtual IPv6 Address,Bytes Received,Bytes Sent,...
@@ -139,12 +137,7 @@ pub(super) fn openvpn_client_observation(
         }
         let rx = fields[4].trim().parse::<u64>().ok()?;
         let tx = fields[5].trim().parse::<u64>().ok()?;
-        return Some((
-            fields[0].trim(),
-            parse_openvpn_endpoint(fields[1]),
-            rx,
-            tx,
-        ));
+        return Some((fields[0].trim(), parse_openvpn_endpoint(fields[1]), rx, tx));
     }
     // Version 1: Common Name,Real Address,Bytes Received,Bytes Sent,...
     let fields: Vec<&str> = line.split(',').collect();
@@ -157,12 +150,7 @@ pub(super) fn openvpn_client_observation(
     }
     let rx = fields[2].trim().parse::<u64>().ok()?;
     let tx = fields[3].trim().parse::<u64>().ok()?;
-    Some((
-        username,
-        parse_openvpn_endpoint(fields[1]),
-        rx,
-        tx,
-    ))
+    Some((username, parse_openvpn_endpoint(fields[1]), rx, tx))
 }
 
 /// Parse one client row from an OpenVPN status file.
@@ -326,43 +314,19 @@ impl Projection {
             true,
         );
         for (subscription_id, ip) in &wireguard_endpoints {
-            let bytes = wireguard_deltas
-                .get(subscription_id)
-                .copied()
-                .unwrap_or(0);
-            self.observation_tracker.observe(
-                *subscription_id,
-                "wireguard",
-                *ip,
-                bytes,
-                now,
-            );
+            let bytes = wireguard_deltas.get(subscription_id).copied().unwrap_or(0);
+            self.observation_tracker
+                .observe(*subscription_id, "wireguard", *ip, bytes, now);
         }
         for (subscription_id, ip) in &amneziawg_endpoints {
-            let bytes = amneziawg_deltas
-                .get(subscription_id)
-                .copied()
-                .unwrap_or(0);
-            self.observation_tracker.observe(
-                *subscription_id,
-                "amneziawg",
-                *ip,
-                bytes,
-                now,
-            );
+            let bytes = amneziawg_deltas.get(subscription_id).copied().unwrap_or(0);
+            self.observation_tracker
+                .observe(*subscription_id, "amneziawg", *ip, bytes, now);
         }
         for (subscription_id, ip) in &openvpn_endpoints {
-            let bytes = openvpn_deltas
-                .get(subscription_id)
-                .copied()
-                .unwrap_or(0);
-            self.observation_tracker.observe(
-                *subscription_id,
-                "openvpn",
-                *ip,
-                bytes,
-                now,
-            );
+            let bytes = openvpn_deltas.get(subscription_id).copied().unwrap_or(0);
+            self.observation_tracker
+                .observe(*subscription_id, "openvpn", *ip, bytes, now);
         }
         if let Ok(mut shared) = self.tunnel_usage.lock() {
             *shared = self.tunnel_totals.clone();

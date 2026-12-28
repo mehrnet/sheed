@@ -316,7 +316,8 @@ impl MasterService {
                 self.on_metrics_batch(connection_id, *batch, now).await?
             }
             Message::AccessObservations(batch) => {
-                self.on_access_observations(connection_id, *batch, now).await?
+                self.on_access_observations(connection_id, *batch, now)
+                    .await?
             }
             Message::Error(_) => Vec::new(),
             other => vec![(
@@ -591,7 +592,6 @@ impl MasterService {
             None => Ok(Vec::new()),
         }
     }
-
 }
 
 fn unix_now() -> u64 {

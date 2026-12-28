@@ -110,15 +110,12 @@ impl ObservationTracker {
             .insert((subscription_id, protocol.to_owned()), (ip, now));
         let base = (subscription_id, protocol.to_owned(), ip);
         if let Some(existing_key) = inner.current.get(&base).cloned() {
-            let continue_window = inner
-                .windows
-                .get(&existing_key)
-                .is_some_and(|state| {
-                    state.active
-                        && now >= state.ended_at
-                        && now.saturating_sub(state.ended_at) <= IDLE_GAP_SECS
-                        && now.saturating_sub(state.started_at) <= MAX_WINDOW_SECS
-                });
+            let continue_window = inner.windows.get(&existing_key).is_some_and(|state| {
+                state.active
+                    && now >= state.ended_at
+                    && now.saturating_sub(state.ended_at) <= IDLE_GAP_SECS
+                    && now.saturating_sub(state.started_at) <= MAX_WINDOW_SECS
+            });
             if continue_window {
                 if let Some(state) = inner.windows.get_mut(&existing_key) {
                     state.ended_at = state.ended_at.max(now);
@@ -370,10 +367,8 @@ impl ObservationStore {
              ON CONFLICT (key) DO UPDATE SET value = excluded.value",
             params![self.next_batch_id.to_string()],
         )?;
-        let keys: Vec<(WindowKey, u64)> = rows
-            .iter()
-            .map(|row| (row.key(), row.revision))
-            .collect();
+        let keys: Vec<(WindowKey, u64)> =
+            rows.iter().map(|row| (row.key(), row.revision)).collect();
         let rows = rows
             .into_iter()
             .map(|row| AccessObservationRow {
@@ -385,7 +380,10 @@ impl ObservationStore {
                 bytes: row.bytes,
             })
             .collect();
-        self.in_flight = Some(InFlightBatch { batch_id, rows: keys });
+        self.in_flight = Some(InFlightBatch {
+            batch_id,
+            rows: keys,
+        });
         Ok(Some(AccessObservationBatch {
             node_id,
             batch_id,
@@ -538,7 +536,12 @@ mod tests {
             retry_after_ms: 0,
         };
         store.acknowledge(&ack).unwrap();
-        assert!(store.next_batch(crate::id::Id::from(7u128), 120).unwrap().is_none());
+        assert!(
+            store
+                .next_batch(crate::id::Id::from(7u128), 120)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]

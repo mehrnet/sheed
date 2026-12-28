@@ -504,7 +504,7 @@ mod tests {
         );
         for action in [
             "subscriptions.get",
-                            "subscriptions.apply_template",
+            "subscriptions.apply_template",
             "subscriptions.rotate_token",
             "subscriptions.set_access_group",
         ] {

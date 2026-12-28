@@ -269,10 +269,9 @@ mod tests {
 
     #[test]
     fn converts_a_v2_data_snapshot() {
-        let snapshot: SubscriptionSnapshot =
-            legacy_v2(LegacyAmount::Quota { gb: 1 }, 0, 0)
-                .try_into()
-                .unwrap();
+        let snapshot: SubscriptionSnapshot = legacy_v2(LegacyAmount::Quota { gb: 1 }, 0, 0)
+            .try_into()
+            .unwrap();
         assert_eq!(snapshot.version, SNAPSHOT_VERSION);
         assert_eq!(snapshot.quotas[0].terms.gb, 1);
         let subscription = Subscription::from_snapshot(snapshot).unwrap();
@@ -295,12 +294,7 @@ mod tests {
     #[test]
     fn refuses_to_discard_a_legacy_balance() {
         assert!(
-            SubscriptionSnapshot::try_from(legacy_v2(
-                LegacyAmount::Quota { gb: 1 },
-                1,
-                0
-            ))
-            .is_err()
+            SubscriptionSnapshot::try_from(legacy_v2(LegacyAmount::Quota { gb: 1 }, 1, 0)).is_err()
         );
     }
 
@@ -319,12 +313,7 @@ mod tests {
     #[test]
     fn refuses_a_legacy_roaming_remainder() {
         assert!(
-            SubscriptionSnapshot::try_from(legacy_v2(
-                LegacyAmount::Quota { gb: 1 },
-                0,
-                1
-            ))
-            .is_err()
+            SubscriptionSnapshot::try_from(legacy_v2(LegacyAmount::Quota { gb: 1 }, 0, 1)).is_err()
         );
     }
 }

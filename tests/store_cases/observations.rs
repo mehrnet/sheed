@@ -5,9 +5,7 @@ use sheed::control::{AccessObservationBatch, AccessObservationRow, CompactIp};
 async fn reports_aggregate_into_hourly_usage_windows(pool: sqlx::PgPool) {
     let store = PgStore::from_pool(pool);
     let mut subscription = Subscription::new(1);
-    subscription
-        .activate(quota(10, 720, 0), NOW + 1)
-        .unwrap();
+    subscription.activate(quota(10, 720, 0), NOW + 1).unwrap();
     store
         .save_subscription(&subscription, 1, NOW + 1)
         .await
@@ -66,14 +64,10 @@ async fn reports_aggregate_into_hourly_usage_windows(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test]
-async fn node_observation_batches_upsert_ipv4_and_ipv6_windows_idempotently(
-    pool: sqlx::PgPool,
-) {
+async fn node_observation_batches_upsert_ipv4_and_ipv6_windows_idempotently(pool: sqlx::PgPool) {
     let store = PgStore::from_pool(pool);
     let mut subscription = Subscription::new(1);
-    subscription
-        .activate(quota(10, 720, 0), NOW + 1)
-        .unwrap();
+    subscription.activate(quota(10, 720, 0), NOW + 1).unwrap();
     store
         .save_subscription(&subscription, 1, NOW + 1)
         .await

@@ -228,10 +228,7 @@ impl MasterService {
             },
             Err(error) => return Err(error.into()),
         };
-        Ok(vec![(
-            connection_id,
-            Message::AccessObservationAck(ack),
-        )])
+        Ok(vec![(connection_id, Message::AccessObservationAck(ack))])
     }
 
     pub(super) async fn on_node_session_invalidated(

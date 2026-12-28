@@ -56,15 +56,15 @@ impl Hysteria2Auth {
         URL_SAFE_NO_PAD.encode(&digest[..16])
     }
 
-    pub fn set_observations(&mut self, observations: crate::node::observations::ObservationTracker) {
+    pub fn set_observations(
+        &mut self,
+        observations: crate::node::observations::ObservationTracker,
+    ) {
         self.observations = Some(observations);
     }
 
     /// Replace the complete group -> username -> (password, subscription id) map.
-    pub fn set_groups(
-        &self,
-        groups: BTreeMap<String, BTreeMap<String, Hysteria2AuthUser>>,
-    ) {
+    pub fn set_groups(&self, groups: BTreeMap<String, BTreeMap<String, Hysteria2AuthUser>>) {
         if let Ok(mut current) = self.groups.lock() {
             *current = groups;
         }
@@ -75,12 +75,7 @@ impl Hysteria2Auth {
         self.authorize(token, auth, None)
     }
 
-    pub(crate) fn authorize(
-        &self,
-        token: &str,
-        auth: &str,
-        addr: Option<&str>,
-    ) -> Option<String> {
+    pub(crate) fn authorize(&self, token: &str, auth: &str, addr: Option<&str>) -> Option<String> {
         let (username, password) = auth.split_once(':')?;
         let groups = self.groups.lock().ok()?;
         let users = groups.get(token)?;
@@ -88,10 +83,7 @@ impl Hysteria2Auth {
         if expected != password {
             return None;
         }
-        if let (Some(tracker), Some(ip)) = (
-            &self.observations,
-            addr.and_then(parse_remote_ip),
-        ) {
+        if let (Some(tracker), Some(ip)) = (&self.observations, addr.and_then(parse_remote_ip)) {
             tracker.observe(
                 *subscription_id,
                 "hysteria2",

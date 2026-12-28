@@ -157,7 +157,9 @@ pub(super) async fn list_ip_windows_tx(
             Ok(IpAccessWindowRow {
                 node_id: row.try_get("node_id")?,
                 protocol: row.try_get("protocol")?,
-                ip: ip.parse().map_err(|_| StoreError::Corrupt("invalid observed ip"))?,
+                ip: ip
+                    .parse()
+                    .map_err(|_| StoreError::Corrupt("invalid observed ip"))?,
                 started_at: u64_from_i64(row.try_get("started_at")?)?,
                 ended_at: u64_from_i64(row.try_get("ended_at")?)?,
                 bytes: u64_from_i64(row.try_get("bytes")?)?,

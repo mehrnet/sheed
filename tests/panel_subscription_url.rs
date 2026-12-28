@@ -652,7 +652,19 @@ async fn subscription_page_and_admin_modal_expose_honest_observations(pool: sqlx
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{detail}");
-    assert_eq!(detail["observations"]["quota_usage_windows"].as_array().unwrap().len(), 1);
-    assert_eq!(detail["observations"]["ip_access_windows"][0]["ip"], "2001:db8::44");
-    assert_eq!(detail["observations"]["ip_access_windows"][0]["node_id"], NODE_ID);
+    assert_eq!(
+        detail["observations"]["quota_usage_windows"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        detail["observations"]["ip_access_windows"][0]["ip"],
+        "2001:db8::44"
+    );
+    assert_eq!(
+        detail["observations"]["ip_access_windows"][0]["node_id"],
+        NODE_ID
+    );
 }
