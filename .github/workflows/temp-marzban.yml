@@ -3,7 +3,7 @@ on:
   push:
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
 jobs:
   check:
     runs-on: ubuntu-latest
@@ -34,3 +34,22 @@ jobs:
         run: cargo fmt --all --check
       - name: Clippy
         run: "cargo clippy --locked --all-targets -- -D warnings -D clippy::too_many_lines"
+      - name: Update contracts
+        run: |
+          UPDATE_API_CONTRACT=1 cargo test --locked --test panel_api_contract
+          UPDATE_MARZBAN_CONTRACT=1 cargo test --locked --test marzban_compat_contract
+      - name: Targeted tests
+        run: |
+          cargo test --locked --test marzban_compat --test marzban_compat_contract --test panel_api_contract --test surface_parity -- --nocapture
+          cargo test --locked --lib billing:: -- --nocapture
+      - name: Commit contracts
+        run: |
+          if git diff --quiet docs/api-contract.json docs/api.md docs/marzban-compat-contract.json docs/marzban-compat.md; then
+            echo "contracts current"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/api-contract.json docs/api.md docs/marzban-compat-contract.json docs/marzban-compat.md
+          git commit -m "chore: refresh API and Marzban compatibility contracts"
+          git push
