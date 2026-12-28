@@ -306,6 +306,12 @@ at `acked_report_seq + 1`.
 * Contract v1 (`contract_id = 1`) remains frozen for existing tokens: its
   16-byte `order_opts` encodes GiB + relative hours and converts to current
   byte/absolute-expiry quota terms at redemption time.
+* Contract v2 (`contract_id = 2`) is product-plan based: `order_opts` must be
+  all zero, and the panel resolves the Access Group and quota plan
+  (`quota_bytes`, `validity_seconds`) from its `voucher_products` mapping at
+  redemption time. `quota_bytes = 0` means unlimited data; omitted plan means
+  the token is rejected. The resulting quota expiry is
+  `redemption_time + validity_seconds` (or never when absent).
 * `created_ts` is seconds since `FIXED_EPOCH = 1_790_022_600`.
 * Claim window: `created_at + expiry_hr * 3600`, valid at the exact boundary,
   expired one second later. `expiry_hr = 0` means never expires.

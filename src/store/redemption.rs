@@ -1,6 +1,7 @@
 //! Redemption store methods.
 
 use super::*;
+use crate::billing::Quota;
 
 /// Generates credentials for one inbound while a redemption transaction is open.
 ///
@@ -142,8 +143,9 @@ impl PgStore {
         }
 
         verified.verify_time(now)?;
-        let access_group_id: Option<String> = sqlx::query_scalar(
-            "SELECT access_group_id FROM voucher_products
+        let product = sqlx::query(
+            "SELECT access_group_id, quota_bytes, validity_seconds
+             FROM voucher_products
              WHERE provider_id = $1 AND product_id = $2
              FOR SHARE",
         )
@@ -151,10 +153,23 @@ impl PgStore {
         .bind(i32::from(verified.product_id))
         .fetch_optional(&mut *tx)
         .await?;
-        let access_group_id = access_group_id.ok_or(StoreError::VoucherProductUnmapped {
-            provider_id: verified.provider_id,
-            product_id: verified.product_id,
-        })?;
+        let Some(product) = product else {
+            return Err(StoreError::VoucherProductUnmapped {
+                provider_id: verified.provider_id,
+                product_id: verified.product_id,
+            });
+        };
+        let access_group_id: String = product.try_get("access_group_id")?;
+        let product_quota_bytes: Option<i64> = product.try_get("quota_bytes")?;
+        let product_quota_bytes = product_quota_bytes.map(u64_from_i64).transpose()?;
+        let product_validity_seconds: Option<i64> = product.try_get("validity_seconds")?;
+        let product_validity_seconds = product_validity_seconds.map(u64_from_i64).transpose()?;
+        if verified.is_product_plan() && product_quota_bytes.is_none() {
+            return Err(StoreError::VoucherProductPlanMissing {
+                provider_id: verified.provider_id,
+                product_id: verified.product_id,
+            });
+        }
         match access_groups::lock_access_group_tx(&mut tx, &access_group_id).await? {
             Some(true) => {}
             None => return Err(StoreError::Conflict("access group not found")),
@@ -245,7 +260,17 @@ impl PgStore {
         };
         let effective = now.max(subscription.last_event_at());
         subscription.advance(effective, 0)?;
-        subscription.activate(verified.quota_at(effective)?, effective)?;
+        let quota = match verified.legacy_quota {
+            Some(legacy) => legacy.to_quota(effective)?,
+            None => {
+                let bytes = product_quota_bytes.ok_or(StoreError::VoucherProductPlanMissing {
+                    provider_id: verified.provider_id,
+                    product_id: verified.product_id,
+                })?;
+                Quota::from_product_plan(bytes, product_validity_seconds, effective)
+            }
+        };
+        subscription.activate(quota, effective)?;
         control_version = control_version.saturating_add(1);
 
         let item = PersistedSubscription {

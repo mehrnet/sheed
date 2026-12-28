@@ -195,6 +195,8 @@ export interface VoucherProductSummary {
   provider_id: number;
   product_id: number;
   access_group_id: string;
+  quota_bytes: number | null;
+  validity_seconds: number | null;
   created_at: number;
   updated_at: number;
 }

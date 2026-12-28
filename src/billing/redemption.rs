@@ -9,7 +9,7 @@ use std::sync::Mutex;
 
 use crate::billing::error::BillingError;
 use crate::billing::legacy::LegacyQuotaV1;
-use crate::billing::quota::{CONTRACT_ID, ORDER_OPTS_LEN, Quota};
+use crate::billing::quota::{CONTRACT_ID, ORDER_OPTS_LEN, PRODUCT_PLAN_CONTRACT_ID, Quota};
 use crate::muv::VoucherPayload;
 use crate::sync::lock_or_recover;
 
@@ -99,7 +99,8 @@ impl RedemptionStore for InMemoryRedemptionStore {
 /// before creating a new claim.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedVoucher {
-    pub legacy_quota: LegacyQuotaV1,
+    /// Present for legacy contract-v1 tokens; absent for product-plan tokens.
+    pub legacy_quota: Option<LegacyQuotaV1>,
     pub provider_id: u16,
     pub product_id: u16,
     pub order_id: u32,
@@ -120,10 +121,23 @@ impl VerifiedVoucher {
         Ok(())
     }
 
-    /// Convert the legacy relative-validity token into a current quota whose
-    /// expiry starts at `now`.
+    pub fn contract_id(&self) -> u8 {
+        self.payload.contract_id
+    }
+
+    pub fn is_product_plan(&self) -> bool {
+        self.legacy_quota.is_none()
+    }
+
+    /// Convert a legacy relative-validity token into a current quota whose
+    /// expiry starts at `now`. Product-plan tokens must be resolved from the
+    /// voucher product catalog instead.
     pub fn quota_at(&self, now: u64) -> Result<Quota, BillingError> {
-        self.legacy_quota.to_quota(now)
+        let legacy = self
+            .legacy_quota
+            .as_ref()
+            .ok_or(BillingError::ProductPlanRequired)?;
+        legacy.to_quota(now)
     }
 }
 
@@ -134,7 +148,14 @@ pub fn verify_claim(
 ) -> Result<VerifiedVoucher, BillingError> {
     let payload: VoucherPayload = crate::muv::verify(key, token)?;
     validate_payload(&payload)?;
-    let legacy_quota = LegacyQuotaV1::decode(payload.contract_id, &payload.order_opts)?;
+    let legacy_quota = match payload.contract_id {
+        CONTRACT_ID => Some(LegacyQuotaV1::decode(
+            payload.contract_id,
+            &payload.order_opts,
+        )?),
+        PRODUCT_PLAN_CONTRACT_ID => None,
+        other => return Err(BillingError::UnsupportedContract(other)),
+    };
     token_bytes(token)?;
     Ok(VerifiedVoucher {
         legacy_quota,
@@ -183,8 +204,10 @@ pub fn claim<S: RedemptionStore + ?Sized>(
     }
 
     // A new claim must be inside its claim window and not unreasonably far in
-    // the future.
+    // the future. Resolve the quota before inserting so an unsupported token
+    // never consumes a redemption slot.
     verified.verify_time(now)?;
+    let quota = verified.quota_at(now)?;
 
     let record = RedemptionRecord {
         key: order,
@@ -195,7 +218,7 @@ pub fn claim<S: RedemptionStore + ?Sized>(
 
     match store.insert_if_absent(record) {
         StoreResult::Inserted => Ok(ClaimedQuota {
-            quota: verified.quota_at(now)?,
+            quota,
             provider_id: verified.provider_id,
             product_id: verified.product_id,
             order_id: verified.order_id,
@@ -228,16 +251,22 @@ fn reconcile(
 }
 
 fn validate_payload(payload: &VoucherPayload) -> Result<(), BillingError> {
-    if payload.contract_id != CONTRACT_ID {
+    if !matches!(payload.contract_id, CONTRACT_ID | PRODUCT_PLAN_CONTRACT_ID) {
         return Err(BillingError::UnsupportedContract(payload.contract_id));
     }
     if payload.expiry_hr > MAX_CLAIM_WINDOW_HOURS {
-        // The claim window is capped at one year, same bound as quota
-        // validity, to keep outstanding voucher liability finite.
+        // The claim window is capped at one year, to keep outstanding voucher
+        // liability finite.
         return Err(BillingError::ClaimWindowTooLong);
     }
     if payload.order_opts.len() != ORDER_OPTS_LEN {
         return Err(BillingError::InvalidOrderOpts("wrong order_opts length"));
+    }
+    if payload.contract_id == PRODUCT_PLAN_CONTRACT_ID && payload.order_opts != [0; ORDER_OPTS_LEN]
+    {
+        return Err(BillingError::InvalidOrderOpts(
+            "product-plan vouchers must use zero order_opts",
+        ));
     }
     Ok(())
 }

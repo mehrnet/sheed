@@ -738,7 +738,7 @@ async fn redemption_updates_store_and_broadcasts(pool: sqlx::PgPool) {
         .unwrap();
     service
         .store()
-        .set_voucher_product(0, 1, &group.access_group_id, T0)
+        .set_voucher_product(0, 1, &group.access_group_id, None, None, T0)
         .await
         .unwrap();
 

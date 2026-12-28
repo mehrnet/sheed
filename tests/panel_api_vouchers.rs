@@ -325,3 +325,174 @@ async fn disabled_access_groups_are_rejected_by_vouchers(pool: sqlx::PgPool) {
     assert_eq!(status, StatusCode::OK, "{redeemed}");
     assert_eq!(redeemed["access_group_id"], group);
 }
+
+fn product_plan_voucher(
+    key: &MasterKey,
+    provider_id: u16,
+    product_id: u16,
+    order_id: u32,
+) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let payload = VoucherPayload {
+        contract_id: sheed::billing::PRODUCT_PLAN_CONTRACT_ID,
+        created_ts: created_ts_at(now).unwrap(),
+        expiry_hr: 24,
+        provider_id,
+        product_id,
+        order_id,
+        order_opts: [0u8; 16],
+    };
+    issue(key, &payload).unwrap()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn product_plan_vouchers_resolve_quota_from_the_catalog(pool: sqlx::PgPool) {
+    let (app, token) = owner_app(&pool).await;
+    let key = key();
+    let group = create_group(&app, &token, "Plan group").await;
+    let (status, mapped) = action(
+        &app,
+        &token,
+        "vouchers.products.set",
+        json!({
+            "provider_id": 0,
+            "product_id": 7,
+            "access_group_id": group,
+            "quota_bytes": 123_456_789u64,
+            "validity_seconds": 3600,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{mapped}");
+    assert_eq!(mapped["quota_bytes"], 123_456_789u64);
+    assert_eq!(mapped["validity_seconds"], 3600);
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let voucher = product_plan_voucher(&key, 0, 7, 1);
+    let (status, preview) =
+        preview(&app, &token, "vouchers.redeem", json!({ "token": voucher })).await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert_eq!(preview["details"]["quota"]["bytes"], 123_456_789u64);
+    let preview_expiry = preview["details"]["quota"]["expires_at"].as_u64().unwrap();
+    assert!(preview_expiry >= now + 3600);
+    assert!(preview_expiry <= now + 3600 + 30);
+
+    let (status, redeemed) = action(
+        &app,
+        &token,
+        "vouchers.redeem",
+        json!({ "token": product_plan_voucher(&key, 0, 7, 2) }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{redeemed}");
+    let subscription_id = redeemed["subscription_id"].as_u64().unwrap();
+    let (status, detail) = action(
+        &app,
+        &token,
+        "subscriptions.get",
+        json!({ "subscription_id": subscription_id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    let quota = &detail["snapshot"]["quotas"][0];
+    assert_eq!(quota["terms"]["bytes"], 123_456_789u64);
+    assert_eq!(quota["remaining_bytes"], 123_456_789u64);
+    assert_eq!(quota["used_bytes"], 0);
+    let expiry = quota["terms"]["expires_at"].as_u64().unwrap();
+    assert!(expiry >= now + 3600);
+    assert!(expiry <= now + 3600 + 30);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn product_plan_supports_unlimited_and_never_expires(pool: sqlx::PgPool) {
+    let (app, token) = owner_app(&pool).await;
+    let key = key();
+    let group = create_group(&app, &token, "Unlimited group").await;
+    let (status, mapped) = action(
+        &app,
+        &token,
+        "vouchers.products.set",
+        json!({
+            "provider_id": 0,
+            "product_id": 8,
+            "access_group_id": group,
+            "quota_bytes": 0,
+            "validity_seconds": 0,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{mapped}");
+    assert_eq!(mapped["quota_bytes"], 0);
+    assert!(mapped["validity_seconds"].is_null());
+
+    let (status, redeemed) = action(
+        &app,
+        &token,
+        "vouchers.redeem",
+        json!({ "token": product_plan_voucher(&key, 0, 8, 3) }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{redeemed}");
+    let subscription_id = redeemed["subscription_id"].as_u64().unwrap();
+    let (status, detail) = action(
+        &app,
+        &token,
+        "subscriptions.get",
+        json!({ "subscription_id": subscription_id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    let quota = &detail["snapshot"]["quotas"][0];
+    assert!(quota["terms"]["bytes"].is_null());
+    assert!(quota["remaining_bytes"].is_null());
+    assert!(quota["terms"]["expires_at"].is_null());
+    assert_eq!(
+        detail["summary"]["remaining_bytes"],
+        serde_json::Value::Null
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn product_plan_voucher_requires_a_configured_plan(pool: sqlx::PgPool) {
+    let (app, token) = owner_app(&pool).await;
+    let key = key();
+    let group = create_group(&app, &token, "Legacy-only group").await;
+    let (status, mapped) = action(
+        &app,
+        &token,
+        "vouchers.products.set",
+        json!({
+            "provider_id": 0,
+            "product_id": 9,
+            "access_group_id": group,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{mapped}");
+    assert!(mapped["quota_bytes"].is_null());
+
+    let voucher = product_plan_voucher(&key, 0, 9, 4);
+    let (status, preview_error) = preview(
+        &app,
+        &token,
+        "vouchers.redeem",
+        json!({ "token": voucher.clone() }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{preview_error}");
+    let (status, redeem_error) =
+        action(&app, &token, "vouchers.redeem", json!({ "token": voucher })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{redeem_error}");
+    assert!(
+        redeem_error["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("no quota plan")
+    );
+}

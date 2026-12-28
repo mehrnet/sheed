@@ -6200,7 +6200,7 @@
       "category": "vouchers",
       "confirm": null,
       "danger": "normal",
-      "description": "List voucher (provider, product) mappings to Access Groups.",
+      "description": "List voucher (provider, product) mappings to Access Groups and quota plans.",
       "fields": [],
       "id": "vouchers.products.list",
       "method": "POST",
@@ -6217,13 +6217,13 @@
       "audit_read": false,
       "category": "vouchers",
       "confirm": {
-        "body": "Vouchers with this provider and product id can only bootstrap or top up this Access Group.",
+        "body": "Vouchers with this provider and product id can only bootstrap or top up this Access Group using this plan.",
         "confirm_label": "Save mapping",
         "danger": "warning",
         "title": "Map this voucher product?"
       },
       "danger": "warning",
-      "description": "Map a voucher (provider_id, product_id) pair to the Access Group it may bootstrap or top up.",
+      "description": "Map a voucher (provider_id, product_id) pair to the Access Group and quota plan it may bootstrap or top up.",
       "fields": [
         {
           "advanced": false,
@@ -6263,6 +6263,32 @@
           "placeholder": null,
           "required": true,
           "type": "string"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "Optional product-plan allowance in bytes for new product-plan vouchers; 0 means unlimited. Omit to keep access-only legacy tokens.",
+          "label": "Plan data (bytes)",
+          "max": null,
+          "min": 0,
+          "name": "quota_bytes",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "advanced": true,
+          "choices": [],
+          "default": null,
+          "description": "Validity from redemption of new product-plan vouchers; 0 or omitted means never expires.",
+          "label": "Plan validity (seconds)",
+          "max": null,
+          "min": 0,
+          "name": "validity_seconds",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
         }
       ],
       "id": "vouchers.products.set",

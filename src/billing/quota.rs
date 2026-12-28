@@ -11,6 +11,9 @@ use crate::billing::error::BillingError;
 use crate::billing::time::Schedule;
 
 pub const CONTRACT_ID: u8 = 1;
+/// Product-plan voucher contract: order_opts is reserved/zero and the quota
+/// comes from the panel's voucher product catalog.
+pub const PRODUCT_PLAN_CONTRACT_ID: u8 = 2;
 pub const ORDER_OPTS_LEN: usize = 16;
 /// 1 GiB, retained for legacy voucher conversion.
 pub const GB: u64 = 1 << 30;
@@ -53,6 +56,21 @@ impl Quota {
 
     pub fn is_unlimited_expiry(&self) -> bool {
         self.expires_at.is_none()
+    }
+
+    /// Build a quota from a product-plan mapping at redemption time.
+    /// `bytes = 0` means unlimited data. `validity_seconds = None` or `0`
+    /// means the quota never expires.
+    pub fn from_product_plan(bytes: u64, validity_seconds: Option<u64>, now: u64) -> Self {
+        Self {
+            bytes: (bytes > 0).then_some(bytes),
+            expires_at: validity_seconds
+                .filter(|seconds| *seconds > 0)
+                .map(|seconds| now.saturating_add(seconds)),
+            schedule: None,
+            priority: 0,
+            burnable: false,
+        }
     }
 }
 

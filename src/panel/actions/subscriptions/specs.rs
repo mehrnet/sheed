@@ -378,7 +378,7 @@ pub(crate) fn vouchers_specs() -> Vec<ActionSpec> {
         ActionSpec::new(
             "vouchers.products.list",
             "List voucher products",
-            "List voucher (provider, product) mappings to Access Groups.",
+            "List voucher (provider, product) mappings to Access Groups and quota plans.",
             "vouchers",
             vec!["subscriptions.read".into()],
             vec![],
@@ -410,7 +410,7 @@ pub(crate) fn vouchers_specs() -> Vec<ActionSpec> {
         ActionSpec::new(
             "vouchers.products.set",
             "Set voucher product",
-            "Map a voucher (provider_id, product_id) pair to the Access Group it may bootstrap or top up.",
+            "Map a voucher (provider_id, product_id) pair to the Access Group and quota plan it may bootstrap or top up.",
             "vouchers",
             vec!["vouchers.write".into()],
             vec![
@@ -423,12 +423,23 @@ pub(crate) fn vouchers_specs() -> Vec<ActionSpec> {
                     .min(0)
                     .max(65535),
                 Field::new("access_group_id", "Access group ID", FieldKind::String).required(),
+                Field::new("quota_bytes", "Plan data (bytes)", FieldKind::Integer)
+                    .min(0)
+                    .description(
+                        "Optional product-plan allowance in bytes for new product-plan vouchers; 0 means unlimited. Omit to keep access-only legacy tokens.",
+                    ),
+                Field::new("validity_seconds", "Plan validity (seconds)", FieldKind::Integer)
+                    .min(0)
+                    .advanced()
+                    .description(
+                        "Validity from redemption of new product-plan vouchers; 0 or omitted means never expires.",
+                    ),
             ],
         )
         .confirm(
             Confirm::new(
                 "Map this voucher product?",
-                "Vouchers with this provider and product id can only bootstrap or top up this Access Group.",
+                "Vouchers with this provider and product id can only bootstrap or top up this Access Group using this plan.",
             )
             .confirm_label("Save mapping")
             .danger(DangerLevel::Warning),

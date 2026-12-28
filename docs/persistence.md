@@ -75,7 +75,9 @@ stored outside the billing snapshot:
   `subscription_token` (may contain `/` or other URL-safe path characters for
   custom aliases);
 * voucher product mappings (`voucher_products`) from `(provider_id, product_id)`
-  to an Access Group;
+  to an Access Group and optional quota plan (`quota_bytes`, `validity_seconds`);
+  legacy v1 tokens still carry their own quota terms, while contract v2 tokens
+  resolve the quota from this mapping at redemption time;
 * subscription routes (`subscription_routes`), validated against the
   subscription's Access Group;
 * a stable per-subscription `fwmark` in `subscriptions` for kernel policy

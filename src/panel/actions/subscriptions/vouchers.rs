@@ -5,6 +5,8 @@ pub(crate) fn voucher_product_json(product: crate::store::VoucherProductRecord) 
         "provider_id": product.provider_id,
         "product_id": product.product_id,
         "access_group_id": product.access_group_id,
+        "quota_bytes": product.quota_bytes,
+        "validity_seconds": product.validity_seconds,
         "created_at": product.created_at,
         "updated_at": product.updated_at,
     })
@@ -41,9 +43,27 @@ pub(crate) async fn set_voucher_product(
     let access_group_id = input.get_str("access_group_id")?;
     crate::id::validate_storage_ident(access_group_id)
         .map_err(|reason| ActionError::bad_request(format!("invalid access_group_id: {reason}")))?;
+    let quota_bytes = match input.get("quota_bytes") {
+        None | Some(Value::Null) => None,
+        Some(_) => Some(input.get_u64("quota_bytes")?),
+    };
+    let validity_seconds = match input.get("validity_seconds") {
+        None | Some(Value::Null) => None,
+        Some(_) => {
+            let seconds = input.get_u64("validity_seconds")?;
+            (seconds > 0).then_some(seconds)
+        }
+    };
     let product = state
         .store
-        .set_voucher_product(provider_id, product_id, access_group_id, now)
+        .set_voucher_product(
+            provider_id,
+            product_id,
+            access_group_id,
+            quota_bytes,
+            validity_seconds,
+            now,
+        )
         .await
         .map_err(store_error)?;
     Ok(voucher_product_json(product))

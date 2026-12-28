@@ -160,3 +160,47 @@ fn concurrent_redemption_has_exactly_one_winner() {
     assert_eq!(idempotent, 15);
     assert_eq!(store.len(), 1);
 }
+
+#[test]
+fn verifies_product_plan_tokens_without_legacy_order_opts() {
+    let now = crate::muv::FIXED_EPOCH + 1000;
+    let payload = VoucherPayload {
+        contract_id: crate::billing::PRODUCT_PLAN_CONTRACT_ID,
+        created_ts: crate::muv::created_ts_at(now).unwrap(),
+        expiry_hr: 24,
+        provider_id: 7,
+        product_id: 9,
+        order_id: 12,
+        order_opts: [0u8; 16],
+    };
+    let token = crate::muv::issue(&key(), &payload).unwrap();
+    let verified = verify_claim(&key(), &token).unwrap();
+    assert!(verified.is_product_plan());
+    assert_eq!(
+        verified.contract_id(),
+        crate::billing::PRODUCT_PLAN_CONTRACT_ID
+    );
+    assert_eq!(
+        verified.quota_at(now),
+        Err(BillingError::ProductPlanRequired)
+    );
+
+    let store = InMemoryRedemptionStore::new();
+    assert_eq!(
+        claim(&store, &key(), &token, now, 1),
+        Err(BillingError::ProductPlanRequired)
+    );
+    assert!(store.is_empty());
+
+    let bad_opts = VoucherPayload {
+        order_opts: [1u8; 16],
+        ..payload
+    };
+    let bad_token = crate::muv::issue(&key(), &bad_opts).unwrap();
+    assert_eq!(
+        verify_claim(&key(), &bad_token),
+        Err(BillingError::InvalidOrderOpts(
+            "product-plan vouchers must use zero order_opts"
+        ))
+    );
+}
