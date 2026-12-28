@@ -22,7 +22,7 @@ use axum::{
     http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
-    routing::{get, post},
+    routing::{delete, get, post, put},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -383,12 +383,10 @@ pub fn router(state: ApiState) -> Router {
         .route("/api/system", get(marzban::system_stats))
         .route("/api/inbounds", get(marzban::inbounds))
         .route("/api/core", get(marzban::core_stats))
-        .route(
-            "/api/user/{username}",
-            get(marzban::get_user)
-                .put(marzban::modify_user)
-                .delete(marzban::delete_user),
-        )
+        .route("/api/user", post(marzban::create_user))
+        .route("/api/user/{username}", get(marzban::get_user))
+        .route("/api/user/{username}", put(marzban::modify_user))
+        .route("/api/user/{username}", delete(marzban::delete_user))
         .route(
             "/api/user/{username}/reset",
             post(marzban::reset_user_usage),
@@ -404,15 +402,13 @@ pub fn router(state: ApiState) -> Router {
         )
         .route(
             "/api/user/{username}/set-owner",
-            axum::routing::put(marzban::set_user_owner),
+            put(marzban::set_user_owner),
         )
         .route("/api/users", get(marzban::get_users))
         .route("/api/users/reset", post(marzban::reset_all_users_usage))
         .route("/api/users/usage", get(marzban::get_users_usage))
-        .route(
-            "/api/users/expired",
-            get(marzban::get_expired_users).delete(marzban::delete_expired_users),
-        )
+        .route("/api/users/expired", get(marzban::get_expired_users))
+        .route("/api/users/expired", delete(marzban::delete_expired_users))
         .route("/api/v1/events/ticket", post(event_ticket))
         .route("/api/v1/events", get(events_socket))
         .route("/api/v1/events/poll", get(events_poll))

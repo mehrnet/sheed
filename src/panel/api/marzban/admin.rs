@@ -52,7 +52,7 @@ pub(crate) async fn get_current_admin(
     let usage = records
         .iter()
         .filter(|record| super::can_read_record(&principal, record))
-        .map(|record| used_traffic(record))
+        .map(used_traffic)
         .fold(0u64, u64::saturating_add);
     Ok(axum::Json(admin_response(
         &principal.username,
