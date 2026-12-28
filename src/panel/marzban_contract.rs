@@ -33,7 +33,7 @@ pub const ENDPOINTS: &[(&str, &str, &str, &str)] = &[
         "GET",
         "/api/inbounds",
         "bearer",
-        "List sheed inbounds mapped onto Marzban proxy protocols.",
+        "List enabled sheed access groups as synthetic Marzban inbounds.",
     ),
     (
         "GET",
@@ -158,7 +158,25 @@ pub fn contract() -> Value {
         "facade": FACADE_VERSION,
         "base_path": "/api",
         "endpoints": endpoints,
+        "mappings": mappings(),
         "schemas": schemas(),
+    })
+}
+
+fn mappings() -> Value {
+    json!({
+        "access_group_inbound": {
+            "tag": "access_group_id; a unique enabled group name is also accepted as a selector alias",
+            "protocols": ["vmess", "vless", "trojan", "shadowsocks"],
+            "listing": "GET /api/inbounds lists every enabled access group under each supported Marzban protocol with the access_group_id as tag.",
+            "selection": "Selected non-empty user inbounds tags must all resolve to one enabled access group; the subscription access group is then set and credentials/routes are reconciled. Unknown or disabled tags are rejected with 422 and selections spanning multiple access groups are rejected with 409.",
+            "empty_selection": "When no tags are selected, the access group is left unset or unchanged."
+        },
+        "user": {
+            "identity": "username maps 1:1 to one fixed-billing sheed subscription and one mutable quota #0.",
+            "quota": "data_limit/expire map to quota #0 capacity and absolute expiry; 0/null input means unlimited/never and responses use null.",
+            "proxies": "Stored as opaque adapter metadata; sheed node access is governed by the mapped Access Group."
+        }
     })
 }
 

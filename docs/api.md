@@ -1,6 +1,6 @@
 # Action-manifest API, CLI, and web shell
 
-<!-- api-contract: 1a2f2d8cba53c54383d5c15c8fdc5f98a2745464ac087ec629bb7093faa4862d -->
+<!-- api-contract: f714a497b24fd59e7144b5a8e1a5cba32cf6358f3ac32ee037273e676dfec8b6 -->
 
 The hash above pins this document to the content-addressed contract in
 [`api-contract.json`](api-contract.json). The contract covers actions, fields,
@@ -1018,9 +1018,15 @@ pinned in [`marzban-compat.md`](marzban-compat.md).
   revoke subscription, active-next, set-owner, usage, and expired-user listing
   and deletion. Read-only `GET /api/system`, `GET /api/inbounds`, and
   `GET /api/core` metadata endpoints are also included.
+* `GET /api/inbounds` exposes each enabled sheed Access Group as a synthetic
+  inbound under every Marzban proxy protocol key, with the Access Group ID as
+  `tag`. User `inbounds` tags resolve to one enabled Access Group (ID or unique
+  name) and assign it to the subscription, reconciling credentials/routes;
+  unknown/disabled tags are rejected and selections spanning multiple groups
+  conflict with `409`.
 * Errors use `{"detail": "..."}` with Marzban-style status codes. The facade
-  keeps proxy settings opaque for API compatibility; assign Access Groups
-  through the native subscription API for actual node data-plane access.
+  keeps proxy settings opaque for API compatibility while Access Group
+  selection drives the actual sheed data-plane access.
 * Unsupported Marzban admin CRUD, nodes, hosts, core config/logs, and
   user-template endpoints are outside this frozen contract. See
   [`marzban-compat.md`](marzban-compat.md) for limits and mappings.

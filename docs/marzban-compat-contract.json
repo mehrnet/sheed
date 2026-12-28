@@ -28,7 +28,7 @@
     },
     {
       "auth": "bearer",
-      "description": "List sheed inbounds mapped onto Marzban proxy protocols.",
+      "description": "List enabled sheed access groups as synthetic Marzban inbounds.",
       "method": "GET",
       "path": "/api/inbounds"
     },
@@ -118,6 +118,25 @@
     }
   ],
   "facade": "sheed-marzban-compat-v1",
+  "mappings": {
+    "access_group_inbound": {
+      "empty_selection": "When no tags are selected, the access group is left unset or unchanged.",
+      "listing": "GET /api/inbounds lists every enabled access group under each supported Marzban protocol with the access_group_id as tag.",
+      "protocols": [
+        "vmess",
+        "vless",
+        "trojan",
+        "shadowsocks"
+      ],
+      "selection": "Selected non-empty user inbounds tags must all resolve to one enabled access group; the subscription access group is then set and credentials/routes are reconciled. Unknown or disabled tags are rejected with 422 and selections spanning multiple access groups are rejected with 409.",
+      "tag": "access_group_id; a unique enabled group name is also accepted as a selector alias"
+    },
+    "user": {
+      "identity": "username maps 1:1 to one fixed-billing sheed subscription and one mutable quota #0.",
+      "proxies": "Stored as opaque adapter metadata; sheed node access is governed by the mapped Access Group.",
+      "quota": "data_limit/expire map to quota #0 capacity and absolute expiry; 0/null input means unlimited/never and responses use null."
+    }
+  },
   "schemas": {
     "Admin": {
       "discord_webhook": "string|null",

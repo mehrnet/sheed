@@ -233,6 +233,112 @@ pub(super) fn query_all<'a>(query: &'a [(String, String)], name: &str) -> Vec<&'
         .collect()
 }
 
+fn selected_tags(inbounds: Option<&Value>) -> Vec<String> {
+    let mut tags = Vec::new();
+    let Some(object) = inbounds.and_then(Value::as_object) else {
+        return tags;
+    };
+    for list in object.values() {
+        let Some(list) = list.as_array() else {
+            continue;
+        };
+        for tag in list {
+            if let Some(tag) = tag.as_str().filter(|tag| !tag.is_empty())
+                && !tags.iter().any(|existing| existing == tag)
+            {
+                tags.push(tag.to_owned());
+            }
+        }
+    }
+    tags
+}
+
+pub(super) async fn resolve_access_group(
+    state: &ApiState,
+    inbounds: Option<&Value>,
+) -> Result<Option<String>, MarzbanError> {
+    let tags = selected_tags(inbounds);
+    if tags.is_empty() {
+        return Ok(None);
+    }
+    let groups = state
+        .store
+        .list_access_groups()
+        .await
+        .map_err(store_error)?;
+    let mut resolved = std::collections::BTreeSet::new();
+    for tag in tags {
+        let exact = groups
+            .iter()
+            .filter(|group| group.access_group_id == tag)
+            .collect::<Vec<_>>();
+        let matches = if exact.is_empty() {
+            groups
+                .iter()
+                .filter(|group| group.name == tag)
+                .collect::<Vec<_>>()
+        } else {
+            exact
+        };
+        let Some(group) = matches.first() else {
+            return Err(MarzbanError::unprocessable(format!(
+                "Inbound {tag} doesn't exist"
+            )));
+        };
+        if matches.len() > 1 {
+            return Err(MarzbanError::conflict(format!(
+                "Inbound tag {tag} is ambiguous"
+            )));
+        }
+        if !group.enabled {
+            return Err(MarzbanError::unprocessable(format!(
+                "Inbound {tag} is disabled"
+            )));
+        }
+        resolved.insert(group.access_group_id.clone());
+    }
+    if resolved.len() > 1 {
+        return Err(MarzbanError::conflict(
+            "selected inbounds must belong to one access group",
+        ));
+    }
+    Ok(resolved.into_iter().next())
+}
+
+pub(super) async fn assign_access_group(
+    state: &ApiState,
+    subscription_id: u64,
+    access_group_id: &str,
+    now: u64,
+) -> Result<(), MarzbanError> {
+    let generator = |subscription_id: u64,
+                     protocol: &str,
+                     settings: &Value,
+                     used: &[Value],
+                     existing_private: Option<&str>| {
+        crate::panel::actions::generate_group_credentials(
+            state,
+            subscription_id,
+            protocol,
+            settings,
+            used,
+            existing_private,
+        )
+    };
+    state
+        .store
+        .set_subscription_access_group_with_generator(
+            subscription_id,
+            access_group_id,
+            None,
+            now,
+            Some(&generator),
+        )
+        .await
+        .map_err(store_error)?;
+    Ok(())
+}
+
 pub(super) fn now() -> u64 {
     super::now_secs()
 }

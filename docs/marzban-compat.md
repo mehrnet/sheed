@@ -1,6 +1,6 @@
 # Marzban v0.8.4 compatibility facade
 
-<!-- marzban-contract: cc02dabbf27f8f215365fe6ca952c21e74eab0f5866fc8494bc62dd8c4ff1484 -->
+<!-- marzban-contract: d6275e1976ee19df40776512e09b2a5e4fdda52250b65bc3aad9615f44337101 -->
 
 Status: **frozen**. The facade in `src/panel/api/marzban` implements a bounded
 subset of the Marzban v0.8.4 HTTP API and does not silently track newer Marzban
@@ -60,10 +60,20 @@ Migration `0062_marzban_compat.sql` adds `marzban_users`:
 * `status` in response is derived: stored `disabled`/`on_hold` wins, otherwise
   an elapsed expiry returns `expired`, an exhausted quota returns `limited`,
   and the rest return `active`.
-* `proxies` and `inbounds` are stored as JSON for API compatibility. They are
-  not used by the sheed data plane; assign an Access Group through the native
-  `subscriptions.set_access_group` action to make a subscription usable by
-  nodes. `links` is always `[]`, and `subscription_url` is the native sheed
+* `GET /api/inbounds` exposes every enabled sheed Access Group as a synthetic
+  Marzban inbound under each supported proxy protocol (`vmess`, `vless`,
+  `trojan`, `shadowsocks`). The stable `tag` is the Access Group ID; each entry
+  has `network: "tcp"`, `tls: "none"`, and `port: 443`.
+* User `inbounds` tags select the Access Group: non-empty tags across the
+  requested protocols must resolve to one enabled group (`access_group_id`, or
+  a unique group name as an alias). Creation/update then assigns the
+  subscription's single Access Group and reconciles credentials, assignments,
+  and routes through the native store path. Unknown or disabled tags return
+  `422`; tags spanning two Access Groups return `409`. An empty selection
+  leaves the existing Access Group unchanged (and unset on creation).
+* `proxies` and `inbounds` values are still stored as JSON for API
+  compatibility and echoed back; `proxies` is opaque adapter metadata.
+  `links` is always `[]`, and `subscription_url` is the native sheed
   `/sub/<token>` URL.
 * `data_limit_reset_strategy` is stored and returned, but automatic calendar
   resets are not scheduled by this facade; use the explicit reset endpoints.
@@ -99,8 +109,9 @@ endpoints are intentionally outside this frozen facade. Unknown routes return
 `404` in the normal sheed error envelope; use the native sheed API or the
 facade contract above for supported operations.
 
-`GET /api/inbounds` exposes sheed `shadowsocks` and `trojan` inbounds under the
-corresponding Marzban proxy protocol with the sheed inbound ID as `tag`.
+`GET /api/inbounds` lists enabled sheed Access Groups as synthetic inbounds
+under all four supported Marzban proxy protocol keys; group selection in user
+creation/update maps directly to the subscription's single Access Group.
 `GET /api/core` reports the sheed core version and compatibility metadata.
 `GET /api/system` reports real host memory/CPU-core data and compatibility/user
 status counts, with bandwidth fields reserved at `0`.

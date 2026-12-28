@@ -92,13 +92,7 @@ fn memory_usage() -> (u64, u64) {
     (total, total.saturating_sub(available))
 }
 
-fn mapped_protocol(protocol: &str) -> Option<&'static str> {
-    match protocol {
-        "shadowsocks" => Some("shadowsocks"),
-        "trojan" => Some("trojan"),
-        _ => None,
-    }
-}
+const MARZBAN_PROXY_PROTOCOLS: [&str; 4] = ["vmess", "vless", "trojan", "shadowsocks"];
 
 pub(crate) async fn inbounds(
     State(state): State<ApiState>,
@@ -106,41 +100,27 @@ pub(crate) async fn inbounds(
     headers: HeaderMap,
 ) -> Result<axum::Json<Value>, MarzbanError> {
     let _principal = authenticate_marzban(&state, &headers, &meta).await?;
-    let inbounds = state.store.list_inbounds().await.map_err(store_error)?;
+    let groups = state
+        .store
+        .list_access_groups()
+        .await
+        .map_err(store_error)?;
     let mut grouped: BTreeMap<String, Vec<Value>> = BTreeMap::new();
-    for inbound in inbounds {
-        let Some(protocol) = mapped_protocol(&inbound.protocol) else {
-            continue;
-        };
-        let port = inbound
-            .settings
-            .get("port")
-            .or_else(|| inbound.settings.get("listen_port"))
-            .or_else(|| {
-                inbound
-                    .settings
-                    .get("interface")
-                    .and_then(|value| value.get("listen_port"))
+    for protocol in MARZBAN_PROXY_PROTOCOLS {
+        let entries = groups
+            .iter()
+            .filter(|group| group.enabled)
+            .map(|group| {
+                json!({
+                    "tag": group.access_group_id,
+                    "protocol": protocol,
+                    "network": "tcp",
+                    "tls": "none",
+                    "port": 443,
+                })
             })
-            .cloned()
-            .unwrap_or_else(|| json!(0));
-        let network = inbound
-            .settings
-            .get("network")
-            .and_then(Value::as_str)
-            .unwrap_or("tcp");
-        let tls = if inbound.protocol == "trojan" || inbound.settings.get("tls").is_some() {
-            "tls"
-        } else {
-            "none"
-        };
-        grouped.entry(protocol.to_owned()).or_default().push(json!({
-            "tag": inbound.id,
-            "protocol": protocol,
-            "network": network,
-            "tls": tls,
-            "port": port,
-        }));
+            .collect::<Vec<_>>();
+        grouped.insert(protocol.to_owned(), entries);
     }
     Ok(axum::Json(json!(grouped)))
 }

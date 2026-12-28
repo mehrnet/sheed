@@ -12,9 +12,9 @@ use crate::store::{MarzbanUserRecord, MarzbanUserUpdate, NewMarzbanUser};
 
 use super::model;
 use super::{
-    MarzbanError, authenticate_marzban, can_read_all, can_read_record, can_write_record,
-    json_object, now, parse_query, query_all, query_first, require_permission, require_sudo,
-    store_error,
+    MarzbanError, assign_access_group, authenticate_marzban, can_read_all, can_read_record,
+    can_write_record, json_object, now, parse_query, query_all, query_first, require_permission,
+    require_sudo, resolve_access_group, store_error,
 };
 use crate::panel::api::{ApiState, RequestMeta};
 
@@ -78,6 +78,7 @@ pub(crate) async fn create_user(
     require_permission(&principal, "subscriptions.write")?;
     let object = json_object(&body)?;
     let parsed = model::parse_user_create(&object)?;
+    let access_group_id = resolve_access_group(&state, Some(&parsed.inbounds)).await?;
     let now = now();
     let id = state
         .store
@@ -108,6 +109,20 @@ pub(crate) async fn create_user(
         })
         .await
         .map_err(store_error)?;
+    let record = if let Some(access_group_id) = access_group_id.as_deref() {
+        if let Err(error) =
+            assign_access_group(&state, record.persisted.id, access_group_id, now).await
+        {
+            let _ = state
+                .store
+                .batch_delete_subscriptions(&[record.persisted.id], now)
+                .await;
+            return Err(error);
+        }
+        load_user(&state, &record.username).await?
+    } else {
+        record
+    };
     Ok(axum::Json(model::user_response(
         state.public_url.as_str(),
         &record,
@@ -273,6 +288,7 @@ pub(crate) async fn modify_user(
     ensure_write(&principal, &record)?;
     let object = json_object(&body)?;
     let modify = model::parse_user_modify(&object)?;
+    let requested_group = resolve_access_group(&state, modify.inbounds.as_ref()).await?;
     let update = model::build_update(&record, modify)?;
     let now = now();
     let Some(updated) = state
@@ -282,6 +298,14 @@ pub(crate) async fn modify_user(
         .map_err(store_error)?
     else {
         return Err(MarzbanError::not_found("User not found"));
+    };
+    let updated = if let Some(group_id) = requested_group
+        && record.access_group_id.as_deref() != Some(group_id.as_str())
+    {
+        assign_access_group(&state, updated.persisted.id, &group_id, now).await?;
+        load_user(&state, &username).await?
+    } else {
+        updated
     };
     Ok(axum::Json(model::user_response(
         state.public_url.as_str(),
