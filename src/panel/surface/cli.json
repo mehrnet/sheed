@@ -5405,7 +5405,7 @@
         "quota-add"
       ],
       "summary": "Add quota",
-      "description": "Activate an all-day or windowed prepaid quota on this subscription.",
+      "description": "Activate an all-day or windowed prepaid quota on this stacked-billing subscription.",
       "danger": "normal",
       "confirm": null,
       "fields": [
@@ -5492,6 +5492,128 @@
           "placeholder": null,
           "advanced": true,
           "flag": "schedule"
+        }
+      ],
+      "output": {
+        "type": "json"
+      }
+    },
+    {
+      "action": "subscriptions.set_billing_mode",
+      "entries": [
+        "sheed-panel users set-billing-mode"
+      ],
+      "command": [
+        "users",
+        "set-billing-mode"
+      ],
+      "summary": "Set billing mode",
+      "description": "Switch a subscription between stacked quotas and fixed single-quota #0 billing.",
+      "danger": "normal",
+      "confirm": {
+        "body": "Switching to fixed requires an empty quota set or only quota #0. Switching to stacked keeps existing quotas.",
+        "confirm_label": "Set billing mode",
+        "danger": "warning",
+        "title": "Change this billing mode?"
+      },
+      "fields": [
+        {
+          "name": "subscription_id",
+          "label": "User ID",
+          "description": "",
+          "type": "integer",
+          "required": true,
+          "default": null,
+          "choices": [],
+          "min": 0,
+          "max": null,
+          "placeholder": null,
+          "advanced": false,
+          "flag": "subscription-id"
+        },
+        {
+          "name": "billing_mode",
+          "label": "Billing mode",
+          "description": "Stacked adds quotas; fixed allows only one mutable quota #0 and rejects stacking.",
+          "type": "select",
+          "required": true,
+          "default": null,
+          "choices": [
+            {
+              "label": "Stacked quotas",
+              "value": "stacked"
+            },
+            {
+              "label": "Fixed quota #0",
+              "value": "fixed"
+            }
+          ],
+          "min": null,
+          "max": null,
+          "placeholder": null,
+          "advanced": false,
+          "flag": "billing-mode"
+        }
+      ],
+      "output": {
+        "type": "json"
+      }
+    },
+    {
+      "action": "subscriptions.update_quota",
+      "entries": [
+        "sheed-panel users quota-update"
+      ],
+      "command": [
+        "users",
+        "quota-update"
+      ],
+      "summary": "Update fixed quota",
+      "description": "Update the data allowance or expiry of a fixed-billing user's quota #0 in place, preserving used bytes.",
+      "danger": "normal",
+      "confirm": null,
+      "fields": [
+        {
+          "name": "subscription_id",
+          "label": "User ID",
+          "description": "",
+          "type": "integer",
+          "required": true,
+          "default": null,
+          "choices": [],
+          "min": 0,
+          "max": null,
+          "placeholder": null,
+          "advanced": false,
+          "flag": "subscription-id"
+        },
+        {
+          "name": "bytes",
+          "label": "Quota (bytes)",
+          "description": "New data allowance in bytes; 0 means unlimited. Omit to keep unchanged.",
+          "type": "integer",
+          "required": false,
+          "default": null,
+          "choices": [],
+          "min": 0,
+          "max": null,
+          "placeholder": null,
+          "advanced": false,
+          "flag": "bytes"
+        },
+        {
+          "name": "expires_at",
+          "label": "Expiry (Unix seconds)",
+          "description": "New absolute Unix expiry; 0 means never expires. Omit to keep unchanged.",
+          "type": "integer",
+          "required": false,
+          "default": null,
+          "choices": [],
+          "min": 0,
+          "max": null,
+          "placeholder": null,
+          "advanced": false,
+          "flag": "expires-at"
         }
       ],
       "output": {
@@ -5819,7 +5941,7 @@
         "batch-create"
       ],
       "summary": "Batch create users",
-      "description": "Create up to 1000 users atomically from a JSON array. Each item accepts `name`.",
+      "description": "Create up to 1000 users atomically from a JSON array. Each item accepts optional `name` and `billing_mode` (`stacked` default or `fixed`).",
       "danger": "warning",
       "confirm": {
         "body": "Every user is inserted in one transaction. If any item is invalid, nothing is created.",
@@ -5831,7 +5953,7 @@
         {
           "name": "users",
           "label": "Users (JSON)",
-          "description": "JSON array, for example [{\"name\":\"alice\"},{\"name\":\"bob\"}]. Maximum 1000 users per request.",
+          "description": "JSON array of objects with optional `name` and `billing_mode` (`stacked` or `fixed`), for example [{\"name\":\"alice\"},{\"name\":\"bob\",\"billing_mode\":\"fixed\"}]. Maximum 1000 users per request.",
           "type": "json",
           "required": true,
           "default": null,
@@ -6079,7 +6201,7 @@
         "create"
       ],
       "summary": "Create user",
-      "description": "Create a user with an optional name, starter quota, or provisioning template.",
+      "description": "Create a user with an optional name, billing mode, starter quota, or provisioning template.",
       "danger": "normal",
       "confirm": null,
       "fields": [
@@ -6096,6 +6218,29 @@
           "placeholder": null,
           "advanced": false,
           "flag": "name"
+        },
+        {
+          "name": "billing_mode",
+          "label": "Billing mode",
+          "description": "Stacked adds quotas; fixed allows only one mutable quota #0 and rejects stacking.",
+          "type": "select",
+          "required": false,
+          "default": "stacked",
+          "choices": [
+            {
+              "label": "Stacked quotas",
+              "value": "stacked"
+            },
+            {
+              "label": "Fixed quota #0",
+              "value": "fixed"
+            }
+          ],
+          "min": null,
+          "max": null,
+          "placeholder": null,
+          "advanced": false,
+          "flag": "billing-mode"
         },
         {
           "name": "template_id",
@@ -6168,7 +6313,7 @@
         "create-empty"
       ],
       "summary": "Create empty user",
-      "description": "Create a user with no access group or quotas.",
+      "description": "Create a user with no access group or quotas in stacked or fixed billing mode.",
       "danger": "normal",
       "confirm": null,
       "fields": [
@@ -6213,6 +6358,29 @@
           "placeholder": null,
           "advanced": false,
           "flag": "name"
+        },
+        {
+          "name": "billing_mode",
+          "label": "Billing mode",
+          "description": "Stacked adds quotas; fixed allows only one mutable quota #0 and rejects stacking.",
+          "type": "select",
+          "required": false,
+          "default": "stacked",
+          "choices": [
+            {
+              "label": "Stacked quotas",
+              "value": "stacked"
+            },
+            {
+              "label": "Fixed quota #0",
+              "value": "fixed"
+            }
+          ],
+          "min": null,
+          "max": null,
+          "placeholder": null,
+          "advanced": false,
+          "flag": "billing-mode"
         }
       ],
       "output": {
@@ -6775,7 +6943,7 @@
         "products-list"
       ],
       "summary": "List voucher products",
-      "description": "List voucher (provider, product) mappings to Access Groups.",
+      "description": "List voucher (provider, product) mappings to Access Groups and quota plans.",
       "danger": "normal",
       "confirm": null,
       "fields": [],
@@ -6808,10 +6976,10 @@
         "product-set"
       ],
       "summary": "Set voucher product",
-      "description": "Map a voucher (provider_id, product_id) pair to the Access Group it may bootstrap or top up.",
+      "description": "Map a voucher (provider_id, product_id) pair to the Access Group and quota plan it may bootstrap or top up.",
       "danger": "warning",
       "confirm": {
-        "body": "Vouchers with this provider and product id can only bootstrap or top up this Access Group.",
+        "body": "Vouchers with this provider and product id can only bootstrap or top up this Access Group using this plan.",
         "confirm_label": "Save mapping",
         "danger": "warning",
         "title": "Map this voucher product?"

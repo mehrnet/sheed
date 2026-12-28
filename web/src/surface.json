@@ -5331,7 +5331,7 @@
       ],
       "screen": "subscriptions",
       "title": "Add quota",
-      "description": "Activate an all-day or windowed prepaid quota on this subscription.",
+      "description": "Activate an all-day or windowed prepaid quota on this stacked-billing subscription.",
       "category": "subscriptions",
       "method": "POST",
       "path": "/api/v1/actions/subscriptions.activate_quota",
@@ -5423,6 +5423,131 @@
       "result": "JSON object",
       "safe": false,
       "previewable": true,
+      "audit_read": false
+    },
+    {
+      "action": "subscriptions.set_billing_mode",
+      "entries": [
+        "web/src/components/SubscriptionModal.tsx"
+      ],
+      "screen": "subscriptions",
+      "title": "Set billing mode",
+      "description": "Switch a subscription between stacked quotas and fixed single-quota #0 billing.",
+      "category": "subscriptions",
+      "method": "POST",
+      "path": "/api/v1/actions/subscriptions.set_billing_mode",
+      "permissions": [
+        "subscriptions.write"
+      ],
+      "fields": [
+        {
+          "name": "subscription_id",
+          "label": "User ID",
+          "description": "",
+          "type": "integer",
+          "required": true,
+          "default": null,
+          "choices": [],
+          "min": 0,
+          "max": null,
+          "placeholder": null,
+          "advanced": false
+        },
+        {
+          "name": "billing_mode",
+          "label": "Billing mode",
+          "description": "Stacked adds quotas; fixed allows only one mutable quota #0 and rejects stacking.",
+          "type": "select",
+          "required": true,
+          "default": null,
+          "choices": [
+            {
+              "label": "Stacked quotas",
+              "value": "stacked"
+            },
+            {
+              "label": "Fixed quota #0",
+              "value": "fixed"
+            }
+          ],
+          "min": null,
+          "max": null,
+          "placeholder": null,
+          "advanced": false
+        }
+      ],
+      "confirm": {
+        "body": "Switching to fixed requires an empty quota set or only quota #0. Switching to stacked keeps existing quotas.",
+        "confirm_label": "Set billing mode",
+        "danger": "warning",
+        "title": "Change this billing mode?"
+      },
+      "danger": "normal",
+      "result": "Updated billing mode and snapshot summary.",
+      "safe": false,
+      "previewable": false,
+      "audit_read": false
+    },
+    {
+      "action": "subscriptions.update_quota",
+      "entries": [
+        "web/src/components/SubscriptionModal.tsx"
+      ],
+      "screen": "subscriptions",
+      "title": "Update fixed quota",
+      "description": "Update the data allowance or expiry of a fixed-billing user's quota #0 in place, preserving used bytes.",
+      "category": "subscriptions",
+      "method": "POST",
+      "path": "/api/v1/actions/subscriptions.update_quota",
+      "permissions": [
+        "subscriptions.write"
+      ],
+      "fields": [
+        {
+          "name": "subscription_id",
+          "label": "User ID",
+          "description": "",
+          "type": "integer",
+          "required": true,
+          "default": null,
+          "choices": [],
+          "min": 0,
+          "max": null,
+          "placeholder": null,
+          "advanced": false
+        },
+        {
+          "name": "bytes",
+          "label": "Quota (bytes)",
+          "description": "New data allowance in bytes; 0 means unlimited. Omit to keep unchanged.",
+          "type": "integer",
+          "required": false,
+          "default": null,
+          "choices": [],
+          "min": 0,
+          "max": null,
+          "placeholder": null,
+          "advanced": false
+        },
+        {
+          "name": "expires_at",
+          "label": "Expiry (Unix seconds)",
+          "description": "New absolute Unix expiry; 0 means never expires. Omit to keep unchanged.",
+          "type": "integer",
+          "required": false,
+          "default": null,
+          "choices": [],
+          "min": 0,
+          "max": null,
+          "placeholder": null,
+          "advanced": false
+        }
+      ],
+      "confirm": null,
+      "danger": "normal",
+      "result": "Updated quota #0 and snapshot summary.",
+      "safe": false,
+      "previewable": false,
       "audit_read": false
     },
     {
@@ -5749,7 +5874,7 @@
       ],
       "screen": "subscriptions",
       "title": "Batch create users",
-      "description": "Create up to 1000 users atomically from a JSON array. Each item accepts `name`.",
+      "description": "Create up to 1000 users atomically from a JSON array. Each item accepts optional `name` and `billing_mode` (`stacked` default or `fixed`).",
       "category": "subscriptions",
       "method": "POST",
       "path": "/api/v1/actions/subscriptions.batch_create",
@@ -5760,7 +5885,7 @@
         {
           "name": "users",
           "label": "Users (JSON)",
-          "description": "JSON array, for example [{\"name\":\"alice\"},{\"name\":\"bob\"}]. Maximum 1000 users per request.",
+          "description": "JSON array of objects with optional `name` and `billing_mode` (`stacked` or `fixed`), for example [{\"name\":\"alice\"},{\"name\":\"bob\",\"billing_mode\":\"fixed\"}]. Maximum 1000 users per request.",
           "type": "json",
           "required": true,
           "default": null,
@@ -6024,7 +6149,7 @@
       ],
       "screen": "subscriptions",
       "title": "Create user",
-      "description": "Create a user with an optional name, starter quota, or provisioning template.",
+      "description": "Create a user with an optional name, billing mode, starter quota, or provisioning template.",
       "category": "subscriptions",
       "method": "POST",
       "path": "/api/v1/actions/subscriptions.create",
@@ -6040,6 +6165,28 @@
           "required": false,
           "default": null,
           "choices": [],
+          "min": null,
+          "max": null,
+          "placeholder": null,
+          "advanced": false
+        },
+        {
+          "name": "billing_mode",
+          "label": "Billing mode",
+          "description": "Stacked adds quotas; fixed allows only one mutable quota #0 and rejects stacking.",
+          "type": "select",
+          "required": false,
+          "default": "stacked",
+          "choices": [
+            {
+              "label": "Stacked quotas",
+              "value": "stacked"
+            },
+            {
+              "label": "Fixed quota #0",
+              "value": "fixed"
+            }
+          ],
           "min": null,
           "max": null,
           "placeholder": null,
@@ -6112,7 +6259,7 @@
       ],
       "screen": "subscriptions",
       "title": "Create empty user",
-      "description": "Create a user with no access group or quotas.",
+      "description": "Create a user with no access group or quotas in stacked or fixed billing mode.",
       "category": "subscriptions",
       "method": "POST",
       "path": "/api/v1/actions/subscriptions.create_empty",
@@ -6154,6 +6301,28 @@
           "required": false,
           "default": null,
           "choices": [],
+          "min": null,
+          "max": null,
+          "placeholder": null,
+          "advanced": false
+        },
+        {
+          "name": "billing_mode",
+          "label": "Billing mode",
+          "description": "Stacked adds quotas; fixed allows only one mutable quota #0 and rejects stacking.",
+          "type": "select",
+          "required": false,
+          "default": "stacked",
+          "choices": [
+            {
+              "label": "Stacked quotas",
+              "value": "stacked"
+            },
+            {
+              "label": "Fixed quota #0",
+              "value": "fixed"
+            }
+          ],
           "min": null,
           "max": null,
           "placeholder": null,
