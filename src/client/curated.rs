@@ -182,10 +182,9 @@ fn build_body(action: &CliAction, matches: &clap::ArgMatches) -> Result<Map<Stri
         };
         let value = parse_field_value(&field.field, raw)
             .with_context(|| format!("invalid --{}", field.flag()))?;
-        field
-            .field
-            .validate(&value)
-            .with_context(|| format!("invalid --{}", field.flag()))?;
+        if let Err(error) = field.field.validate(&value) {
+            bail!("invalid --{}: {error}", field.flag());
+        }
         body.insert(field.field.name.clone(), value);
     }
     Ok(body)
