@@ -451,24 +451,34 @@ fn render_subscription_response(input: SubscriptionRenderInput) -> Result<Respon
     let active_quota_id = persisted.subscription.active().map(|quota| quota.id());
     let quotas = persisted.subscription.quotas();
     let mut quota_views = Vec::with_capacity(quotas.len());
-    let mut total_bytes = 0u64;
-    let mut remaining_bytes = 0u64;
+    let mut total_bytes: Option<u64> = Some(0);
+    let mut remaining_bytes: Option<u64> = Some(0);
+    let mut used_bytes = 0u64;
     let mut overage_bytes = 0u64;
     let mut expires_at: Option<u64> = None;
     for quota in quotas {
-        let total = quota.terms().quota_bytes();
+        let total = quota.terms().bytes;
         let remaining = quota.remaining_bytes();
         let over = overage.get(&quota.id()).copied().unwrap_or(0);
         overage_bytes = overage_bytes.saturating_add(over);
-        let net_remaining = i128::from(remaining) - i128::from(over);
-        let queued = quota.queued();
-        let expires = (!queued).then_some(quota.expires_at());
+        let net_remaining = remaining.map(|remaining| {
+            let net = i128::from(remaining) - i128::from(over);
+            net.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
+        });
+        let expires = quota.expires_at();
         let expired = expires.is_some_and(|expiry| expiry <= now);
         let active = Some(quota.id()) == active_quota_id;
         if !quota.burned() {
-            total_bytes = total_bytes.saturating_add(total);
+            total_bytes = match (total_bytes, total) {
+                (Some(accumulated), Some(limit)) => Some(accumulated.saturating_add(limit)),
+                _ => None,
+            };
+            used_bytes = used_bytes.saturating_add(quota.used_bytes());
             if !expired {
-                remaining_bytes = remaining_bytes.saturating_add(remaining);
+                remaining_bytes = match (remaining_bytes, remaining) {
+                    (Some(accumulated), Some(value)) => Some(accumulated.saturating_add(value)),
+                    _ => None,
+                };
             }
         }
         if let Some(expiry) = expires {
@@ -479,11 +489,9 @@ fn render_subscription_response(input: SubscriptionRenderInput) -> Result<Respon
             "total_bytes": total,
             "remaining_bytes": remaining,
             "overage_bytes": over,
-            "net_remaining_bytes": net_remaining
-                .clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64,
-            "used_bytes": total.saturating_sub(remaining).saturating_add(over),
+            "net_remaining_bytes": net_remaining,
+            "used_bytes": quota.used_bytes().saturating_add(over),
             "expires_at": expires,
-            "queued": queued,
             "burned": quota.burned(),
             "exhausted": quota.exhausted(),
             "expired": expired,
@@ -491,6 +499,10 @@ fn render_subscription_response(input: SubscriptionRenderInput) -> Result<Respon
             "burnable": quota.terms().burnable,
         }));
     }
+    let net_remaining_bytes = remaining_bytes.map(|remaining| {
+        (i128::from(remaining) - i128::from(overage_bytes))
+            .clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
+    });
     let base_path = crate::subscription_token::path(&token);
     let profiles = if serviceable {
         build_profiles(&inbounds, &outbounds, &current_access, &base_path)
@@ -516,12 +528,8 @@ fn render_subscription_response(input: SubscriptionRenderInput) -> Result<Respon
             total_bytes,
             remaining_bytes,
             overage_bytes,
-            net_remaining_bytes: (i128::from(remaining_bytes) - i128::from(overage_bytes))
-                .clamp(i128::from(i64::MIN), i128::from(i64::MAX))
-                as i64,
-            used_bytes: total_bytes
-                .saturating_sub(remaining_bytes)
-                .saturating_add(overage_bytes),
+            net_remaining_bytes,
+            used_bytes: used_bytes.saturating_add(overage_bytes),
             expires_at,
             active,
             quotas: quota_views,

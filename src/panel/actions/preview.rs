@@ -35,7 +35,7 @@ async fn preview_activate(
     let persisted = load_preview_subscription(state, id).await?;
     let snapshot = persisted.subscription.snapshot();
     let next_id = snapshot.next_quota_id;
-    let expires_at = now.saturating_add(u64::from(quota.duration_h) * 3600);
+    let expires_at = quota.expires_at;
     Ok(preview_json(
         "subscriptions.activate_quota",
         &format!("A new data quota will be activated as quota #{next_id}."),
@@ -66,6 +66,7 @@ async fn preview_redeem(
     let token = input.get_str("token")?;
     let verified = crate::billing::verify_claim(&state.key, token).map_err(action_billing_error)?;
     verified.verify_time(now).map_err(action_billing_error)?;
+    let quota = verified.quota_at(now).map_err(action_billing_error)?;
     let subscription_token = input
         .get_optional_string("subscription_token")?
         .map(|value| value.trim().to_owned())
@@ -170,7 +171,7 @@ async fn preview_redeem(
             "access_group_id": product.access_group_id,
             "subscription_id": existing_id,
             "top_up": existing_id.is_some(),
-            "quota": verified.quota,
+            "quota": quota,
         }),
     ))
 }

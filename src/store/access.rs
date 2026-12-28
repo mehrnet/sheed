@@ -155,7 +155,7 @@ impl PgStore {
         generator: Option<&redemption::CredentialGenerator<'_>>,
     ) -> Result<AppliedTemplate, StoreError> {
         let mut tx = self.pool.begin().await?;
-        let template = load_template_for_apply_tx(&mut tx, template_id).await?;
+        let template = load_template_for_apply_tx(&mut tx, template_id, now).await?;
         let access_group_id = template.access_group_id;
         let quota_terms = template.quota_terms;
         match access_groups::lock_access_group_tx(&mut tx, &access_group_id).await? {

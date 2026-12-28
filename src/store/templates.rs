@@ -9,12 +9,39 @@ pub(super) struct AppliedTemplateTerms {
     pub quota_terms: Option<Quota>,
 }
 
+fn decode_optional_u64(row: &sqlx::postgres::PgRow, column: &str) -> Result<Option<u64>, StoreError> {
+    let value: Option<i64> = row.try_get(column)?;
+    value.map(u64_from_i64).transpose()
+}
+
+pub(super) fn decode_template_row(
+    row: &sqlx::postgres::PgRow,
+) -> Result<ProvisioningTemplateRecord, StoreError> {
+    Ok(ProvisioningTemplateRecord {
+        template_id: row.try_get("template_id")?,
+        access_group_id: row.try_get("access_group_id")?,
+        name: row.try_get("name")?,
+        description: row.try_get("description")?,
+        enabled: row.try_get("enabled")?,
+        quota_bytes: decode_optional_u64(row, "quota_bytes")?,
+        validity_seconds: decode_optional_u64(row, "validity_seconds")?,
+        burnable: row.try_get("burnable")?,
+        created_at: u64_from_i64(row.try_get("created_at")?)?,
+        updated_at: u64_from_i64(row.try_get("updated_at")?)?,
+    })
+}
+
 /// Load a provisioning template and resolve its quota terms inside a
 /// transaction. Used by both single and batch application paths so they apply
 /// identical validation and defaults.
+///
+/// `quota_bytes` is NULL for access-only templates, 0 for unlimited data, and
+/// positive for a byte allowance. `validity_seconds` is relative to `now` and
+/// is converted into the quota's absolute expiry timestamp here.
 pub(super) async fn load_template_for_apply_tx(
     tx: &mut Transaction<'_, Postgres>,
     template_id: &str,
+    now: u64,
 ) -> Result<AppliedTemplateTerms, StoreError> {
     let group_id: Option<String> = sqlx::query_scalar(
         "SELECT access_group_id FROM provisioning_templates WHERE template_id = $1",
@@ -29,7 +56,7 @@ pub(super) async fn load_template_for_apply_tx(
         None => return Err(StoreError::Conflict("access group not found")),
     }
     let template = sqlx::query(
-        "SELECT pt.access_group_id, pt.quota_gb, pt.duration_h,
+        "SELECT pt.access_group_id, pt.quota_bytes, pt.validity_seconds,
                 pt.burnable, pt.enabled
          FROM provisioning_templates pt
          WHERE pt.template_id = $1
@@ -49,23 +76,18 @@ pub(super) async fn load_template_for_apply_tx(
     if !enabled {
         return Err(StoreError::Conflict("provisioning template is disabled"));
     }
-    let quota_gb = u64_from_i64(template.try_get("quota_gb")?)?;
-    let duration_h = u16::try_from(template.try_get::<i32, _>("duration_h")?)
-        .map_err(|_| StoreError::Corrupt("template duration out of range"))?;
+    let quota_bytes = decode_optional_u64(&template, "quota_bytes")?;
+    let validity_seconds = decode_optional_u64(&template, "validity_seconds")?;
     let burnable: bool = template.try_get("burnable")?;
-    let quota_terms = if quota_gb > 0 {
-        let gb = u32::try_from(quota_gb)
-            .map_err(|_| StoreError::Corrupt("template quota is too large"))?;
-        Some(Quota {
-            gb,
-            schedule: None,
-            duration_h: if duration_h == 0 { 720 } else { duration_h },
-            priority: 0,
-            burnable,
-        })
-    } else {
-        None
-    };
+    let quota_terms = quota_bytes.map(|bytes| Quota {
+        bytes: (bytes > 0).then_some(bytes),
+        expires_at: validity_seconds
+            .filter(|seconds| *seconds > 0)
+            .map(|seconds| now.saturating_add(seconds)),
+        schedule: None,
+        priority: 0,
+        burnable,
+    });
     Ok(AppliedTemplateTerms {
         access_group_id: locked_group,
         quota_terms,
@@ -102,29 +124,14 @@ pub(super) async fn provisioning_template_tx(
     template_id: &str,
 ) -> Result<Option<ProvisioningTemplateRecord>, StoreError> {
     let row = sqlx::query(
-        "SELECT template_id, access_group_id, name, description, enabled, quota_gb,
-                duration_h, burnable, created_at, updated_at
+        "SELECT template_id, access_group_id, name, description, enabled, quota_bytes,
+                validity_seconds, burnable, created_at, updated_at
          FROM provisioning_templates WHERE template_id = $1",
     )
     .bind(template_id)
     .fetch_optional(&mut **tx)
     .await?;
-    let Some(row) = row else {
-        return Ok(None);
-    };
-    Ok(Some(ProvisioningTemplateRecord {
-        template_id: row.try_get("template_id")?,
-        access_group_id: row.try_get("access_group_id")?,
-        name: row.try_get("name")?,
-        description: row.try_get("description")?,
-        enabled: row.try_get("enabled")?,
-        quota_gb: u64_from_i64(row.try_get("quota_gb")?)?,
-        duration_h: u16::try_from(row.try_get::<i32, _>("duration_h")?)
-            .map_err(|_| StoreError::Corrupt("template duration out of range"))?,
-        burnable: row.try_get("burnable")?,
-        created_at: u64_from_i64(row.try_get("created_at")?)?,
-        updated_at: u64_from_i64(row.try_get("updated_at")?)?,
-    }))
+    row.as_ref().map(decode_template_row).transpose()
 }
 
 impl PgStore {
@@ -132,29 +139,13 @@ impl PgStore {
         &self,
     ) -> Result<Vec<ProvisioningTemplateRecord>, StoreError> {
         let rows = sqlx::query(
-            "SELECT template_id, access_group_id, name, description, enabled, quota_gb,
-                    duration_h, burnable, created_at, updated_at
+            "SELECT template_id, access_group_id, name, description, enabled, quota_bytes,
+                    validity_seconds, burnable, created_at, updated_at
              FROM provisioning_templates ORDER BY created_at, template_id",
         )
         .fetch_all(&self.pool)
         .await?;
-        rows.iter()
-            .map(|row| {
-                Ok(ProvisioningTemplateRecord {
-                    template_id: row.try_get("template_id")?,
-                    access_group_id: row.try_get("access_group_id")?,
-                    name: row.try_get("name")?,
-                    description: row.try_get("description")?,
-                    enabled: row.try_get("enabled")?,
-                    quota_gb: u64_from_i64(row.try_get("quota_gb")?)?,
-                    duration_h: u16::try_from(row.try_get::<i32, _>("duration_h")?)
-                        .map_err(|_| StoreError::Corrupt("template duration out of range"))?,
-                    burnable: row.try_get("burnable")?,
-                    created_at: u64_from_i64(row.try_get("created_at")?)?,
-                    updated_at: u64_from_i64(row.try_get("updated_at")?)?,
-                })
-            })
-            .collect()
+        rows.iter().map(decode_template_row).collect()
     }
 
     pub async fn upsert_provisioning_template(
@@ -180,18 +171,29 @@ impl PgStore {
             return Err(StoreError::Conflict("access group not found"));
         }
         let now = now_i64(now)?;
+        let quota_bytes = input
+            .quota_bytes
+            .map(i64::try_from)
+            .transpose()
+            .map_err(|_| StoreError::Corrupt("template quota out of range"))?;
+        let validity_seconds = input
+            .validity_seconds
+            .filter(|seconds| *seconds > 0)
+            .map(i64::try_from)
+            .transpose()
+            .map_err(|_| StoreError::Corrupt("template validity out of range"))?;
         let row = sqlx::query(
             "INSERT INTO provisioning_templates
-                (template_id, access_group_id, name, description, enabled, quota_gb,
-                 duration_h, burnable, created_at, updated_at)
+                (template_id, access_group_id, name, description, enabled, quota_bytes,
+                 validity_seconds, burnable, created_at, updated_at)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)
              ON CONFLICT (template_id) DO UPDATE SET
                 access_group_id = EXCLUDED.access_group_id,
                 name = EXCLUDED.name,
                 description = EXCLUDED.description,
                 enabled = EXCLUDED.enabled,
-                quota_gb = EXCLUDED.quota_gb,
-                duration_h = EXCLUDED.duration_h,
+                quota_bytes = EXCLUDED.quota_bytes,
+                validity_seconds = EXCLUDED.validity_seconds,
                 burnable = EXCLUDED.burnable,
                 updated_at = EXCLUDED.updated_at
              RETURNING created_at, updated_at",
@@ -201,8 +203,8 @@ impl PgStore {
         .bind(&input.name)
         .bind(&input.description)
         .bind(input.enabled)
-        .bind(i64::try_from(input.quota_gb).unwrap_or(i64::MAX))
-        .bind(i32::from(input.duration_h))
+        .bind(quota_bytes)
+        .bind(validity_seconds)
         .bind(input.burnable)
         .bind(now)
         .fetch_one(&mut *tx)
@@ -214,8 +216,8 @@ impl PgStore {
             name: input.name,
             description: input.description,
             enabled: input.enabled,
-            quota_gb: input.quota_gb,
-            duration_h: input.duration_h,
+            quota_bytes: input.quota_bytes,
+            validity_seconds: input.validity_seconds.filter(|seconds| *seconds > 0),
             burnable: input.burnable,
             created_at: u64_from_i64(row.try_get("created_at")?)?,
             updated_at: u64_from_i64(row.try_get("updated_at")?)?,

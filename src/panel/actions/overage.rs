@@ -16,15 +16,17 @@ pub(super) fn snapshot_with_overage(
         for quota in quotas {
             let quota_id = quota.get("id").and_then(Value::as_u64).unwrap_or(u64::MAX);
             let over = overage.get(&quota_id).copied().unwrap_or(0);
-            let remaining = quota
+            total = total.saturating_add(over);
+            quota["overage_bytes"] = json!(over);
+            let net = quota
                 .get("remaining_bytes")
                 .and_then(Value::as_u64)
-                .unwrap_or(0);
-            total = total.saturating_add(over);
-            let net = i128::from(remaining) - i128::from(over);
-            quota["overage_bytes"] = json!(over);
-            quota["net_remaining_bytes"] =
-                json!(net.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64);
+                .map(|remaining| {
+                    (i128::from(remaining) - i128::from(over))
+                        .clamp(i128::from(i64::MIN), i128::from(i64::MAX))
+                        as i64
+                });
+            quota["net_remaining_bytes"] = json!(net);
         }
     }
     Ok((value, total))

@@ -142,15 +142,24 @@ fn schedule_field() -> Field {
         .advanced()
 }
 
-fn data_quota(input: &Map<String, Value>) -> Result<Quota, ActionError> {
-    let gb = input.get_u64("gb")?;
-    let gb = u32::try_from(gb).map_err(|_| ActionError::bad_request("gb is too large"))?;
-    build_quota(input, gb)
+fn parse_expires_at(input: &Map<String, Value>) -> Result<Option<u64>, ActionError> {
+    match input.get("expires_at") {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => {
+            let raw = value.as_u64().ok_or_else(|| {
+                ActionError::bad_request("`expires_at` must be a non-negative integer")
+            })?;
+            Ok((raw > 0).then_some(raw))
+        }
+    }
 }
 
-fn build_quota(input: &Map<String, Value>, gb: u32) -> Result<Quota, ActionError> {
-    let duration_h = u16::try_from(input.get_u64("duration_h")?)
-        .map_err(|_| ActionError::bad_request("duration_h is too large"))?;
+fn data_quota(input: &Map<String, Value>) -> Result<Quota, ActionError> {
+    let bytes = input.get_u64("bytes")?;
+    build_quota(input, (bytes > 0).then_some(bytes))
+}
+
+fn build_quota(input: &Map<String, Value>, bytes: Option<u64>) -> Result<Quota, ActionError> {
     let priority = u8::try_from(input.get_u64("priority")?)
         .map_err(|_| ActionError::bad_request("priority is too large"))?;
     let burnable = input
@@ -165,9 +174,9 @@ fn build_quota(input: &Map<String, Value>, gb: u32) -> Result<Quota, ActionError
         ),
     };
     Ok(Quota {
-        gb,
+        bytes,
+        expires_at: parse_expires_at(input)?,
         schedule,
-        duration_h,
         priority,
         burnable,
     })

@@ -11,9 +11,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::billing::quota::Quota;
 
-/// Version 4 drops legacy concurrency fields. Older snapshots are converted
-/// by the store, which rejects unsupported roaming balances/quotas.
-pub const SNAPSHOT_VERSION: u16 = 4;
+/// Version 5 stores byte quotas with absolute or unlimited expiry, tracks
+/// explicit used bytes, and removes the old queued/clock-start fields.
+/// Older snapshots are converted by the store.
+pub const SNAPSHOT_VERSION: u16 = 5;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SubscriptionSnapshot {
@@ -29,10 +30,11 @@ pub struct SubscriptionSnapshot {
 pub struct QuotaSnapshot {
     pub id: u64,
     pub terms: Quota,
-    pub activated_at: u64,
-    pub expires_at: u64,
     pub activation_seq: u64,
-    pub remaining_bytes: u64,
+    /// Remaining data allowance in bytes; `None` for an unlimited quota.
+    pub remaining_bytes: Option<u64>,
+    /// Bytes charged to this quota so far.
+    pub used_bytes: u64,
     pub burned: bool,
     pub exhausted: bool,
 }

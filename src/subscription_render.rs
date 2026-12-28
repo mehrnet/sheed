@@ -121,10 +121,13 @@ pub struct PageTemplateRef {
 
 #[derive(Debug, Clone)]
 pub struct SubscriptionLivePage {
-    pub total_bytes: u64,
-    pub remaining_bytes: u64,
+    /// Aggregate data allowance; `None` means unlimited.
+    pub total_bytes: Option<u64>,
+    /// Aggregate remaining allowance; `None` means unlimited.
+    pub remaining_bytes: Option<u64>,
     pub overage_bytes: u64,
-    pub net_remaining_bytes: i64,
+    /// Net remaining allowance; `None` means unlimited.
+    pub net_remaining_bytes: Option<i64>,
     pub used_bytes: u64,
     pub expires_at: Option<u64>,
     pub active: bool,

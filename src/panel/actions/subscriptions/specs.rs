@@ -71,13 +71,16 @@ pub(crate) fn subscriptions_specs_1() -> Vec<ActionSpec> {
                     .description(
                         "Optional provisioning template. It sets the user's Access Group and default quota terms.",
                     ),
-                Field::new("gb", "Starter data (GiB)", FieldKind::Integer)
+                Field::new("bytes", "Starter data (bytes)", FieldKind::Integer)
                     .min(0)
-                    .description("Optional starter quota. Leave empty for no quota."),
-                Field::new("duration_h", "Starter validity (hours)", FieldKind::Integer)
-                    .default_value(720)
-                    .min(1)
-                    .max(8760),
+                    .description(
+                        "Optional starter quota in bytes. 0 means unlimited data; omit for no quota.",
+                    ),
+                Field::new("expires_at", "Starter expiry (Unix seconds)", FieldKind::Integer)
+                    .min(0)
+                    .description(
+                        "Absolute Unix expiry for the starter quota. 0 or omitted means never.",
+                    ),
                 Field::new("burnable", "Starter quota may be burned", FieldKind::Boolean)
                     .default_value(false),
             ],
@@ -91,14 +94,13 @@ pub(crate) fn subscriptions_specs_1() -> Vec<ActionSpec> {
             vec!["subscriptions.write".into()],
             vec![
                 sub_id(),
-                Field::new("gb", "Quota (GiB)", FieldKind::Integer)
+                Field::new("bytes", "Quota (bytes)", FieldKind::Integer)
                     .required()
-                    .min(1)
-                    .max(u32::MAX as i64),
-                Field::new("duration_h", "Validity (hours)", FieldKind::Integer)
-                    .default_value(720)
-                    .min(1)
-                    .max(8760),
+                    .min(0)
+                    .description("Data allowance in bytes; 0 means unlimited."),
+                Field::new("expires_at", "Expiry (Unix seconds)", FieldKind::Integer)
+                    .min(0)
+                    .description("Absolute Unix expiry; 0 or omitted means never expires."),
                 Field::new("priority", "Priority (0 highest)", FieldKind::Integer)
                     .default_value(10)
                     .min(0)
@@ -199,14 +201,13 @@ pub(crate) fn subscriptions_specs_2() -> Vec<ActionSpec> {
             vec!["subscriptions.write".into()],
             vec![
                 multi_sub_id(),
-                Field::new("gb", "Quota (GiB)", FieldKind::Integer)
+                Field::new("bytes", "Quota (bytes)", FieldKind::Integer)
                     .required()
-                    .min(1)
-                    .max(u32::MAX as i64),
-                Field::new("duration_h", "Validity (hours)", FieldKind::Integer)
-                    .default_value(720)
-                    .min(1)
-                    .max(8760),
+                    .min(0)
+                    .description("Data allowance in bytes; 0 means unlimited."),
+                Field::new("expires_at", "Expiry (Unix seconds)", FieldKind::Integer)
+                    .min(0)
+                    .description("Absolute Unix expiry; 0 or omitted means never expires."),
                 Field::new("priority", "Priority (0 highest)", FieldKind::Integer)
                     .default_value(10)
                     .min(0)

@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use crate::billing::error::BillingError;
+use crate::billing::legacy::LegacyQuotaV1;
 use crate::billing::quota::{CONTRACT_ID, ORDER_OPTS_LEN, Quota};
 use crate::muv::VoucherPayload;
 use crate::sync::lock_or_recover;
@@ -98,7 +99,7 @@ impl RedemptionStore for InMemoryRedemptionStore {
 /// before creating a new claim.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedVoucher {
-    pub quota: Quota,
+    pub legacy_quota: LegacyQuotaV1,
     pub provider_id: u16,
     pub product_id: u16,
     pub order_id: u32,
@@ -118,6 +119,12 @@ impl VerifiedVoucher {
         crate::muv::verify_payload_time(&self.payload, now)?;
         Ok(())
     }
+
+    /// Convert the legacy relative-validity token into a current quota whose
+    /// expiry starts at `now`.
+    pub fn quota_at(&self, now: u64) -> Result<Quota, BillingError> {
+        self.legacy_quota.to_quota(now)
+    }
 }
 
 /// Authenticate and decode a voucher without enforcing its claim window.
@@ -127,10 +134,10 @@ pub fn verify_claim(
 ) -> Result<VerifiedVoucher, BillingError> {
     let payload: VoucherPayload = crate::muv::verify(key, token)?;
     validate_payload(&payload)?;
-    let quota = Quota::decode(payload.contract_id, &payload.order_opts)?;
+    let legacy_quota = LegacyQuotaV1::decode(payload.contract_id, &payload.order_opts)?;
     token_bytes(token)?;
     Ok(VerifiedVoucher {
-        quota,
+        legacy_quota,
         provider_id: payload.provider_id,
         product_id: payload.product_id,
         order_id: payload.order_id,
@@ -172,7 +179,7 @@ pub fn claim<S: RedemptionStore + ?Sized>(
 
     // Fast idempotent replay path.
     if let Some(existing) = store.get(&order) {
-        return reconcile(existing, &verified, subscription_id);
+        return reconcile(existing, &verified, subscription_id, now);
     }
 
     // A new claim must be inside its claim window and not unreasonably far in
@@ -188,14 +195,14 @@ pub fn claim<S: RedemptionStore + ?Sized>(
 
     match store.insert_if_absent(record) {
         StoreResult::Inserted => Ok(ClaimedQuota {
-            quota: verified.quota,
+            quota: verified.quota_at(now)?,
             provider_id: verified.provider_id,
             product_id: verified.product_id,
             order_id: verified.order_id,
             already_redeemed: false,
         }),
         // Another claim won the race between `get` and `insert`.
-        StoreResult::Existing(existing) => reconcile(existing, &verified, subscription_id),
+        StoreResult::Existing(existing) => reconcile(existing, &verified, subscription_id, now),
     }
 }
 
@@ -203,6 +210,7 @@ fn reconcile(
     existing: RedemptionRecord,
     verified: &VerifiedVoucher,
     subscription_id: u64,
+    now: u64,
 ) -> Result<ClaimedQuota, BillingError> {
     if existing.token_hash != verified.token_hash {
         return Err(BillingError::TokenMismatch);
@@ -211,7 +219,7 @@ fn reconcile(
         return Err(BillingError::RedeemedElsewhere);
     }
     Ok(ClaimedQuota {
-        quota: verified.quota,
+        quota: verified.quota_at(now)?,
         provider_id: verified.provider_id,
         product_id: verified.product_id,
         order_id: verified.order_id,

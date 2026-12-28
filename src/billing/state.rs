@@ -17,10 +17,9 @@ use crate::billing::snapshot::{QuotaSnapshot, SNAPSHOT_VERSION, SubscriptionSnap
 pub struct QuotaState {
     id: u64,
     terms: Quota,
-    activated_at: u64,
-    expires_at: u64,
     activation_seq: u64,
-    remaining_bytes: u64,
+    remaining_bytes: Option<u64>,
+    used_bytes: u64,
     burned: bool,
     exhausted: bool,
 }
@@ -28,37 +27,15 @@ pub struct QuotaState {
 impl QuotaState {
     fn new(id: u64, terms: Quota, seq: u64) -> Result<Self, BillingError> {
         terms.validate()?;
-        let remaining_bytes = terms.quota_bytes();
         Ok(QuotaState {
             id,
             terms,
-            // Queued quotas have no validity clock until they are selected.
-            activated_at: 0,
-            expires_at: u64::MAX,
             activation_seq: seq,
-            remaining_bytes,
+            remaining_bytes: terms.bytes,
+            used_bytes: 0,
             burned: false,
             exhausted: false,
         })
-    }
-
-    /// Whether this quota is still waiting for its first activation.
-    pub fn queued(&self) -> bool {
-        self.expires_at == u64::MAX
-    }
-
-    pub fn started(&self) -> bool {
-        !self.queued()
-    }
-
-    /// Start the validity clock. No-op for a quota that already started.
-    fn start(&mut self, now: u64) {
-        if !self.queued() {
-            return;
-        }
-        let seconds = u64::from(self.terms.duration_h) * 3600;
-        self.activated_at = now;
-        self.expires_at = now.saturating_add(seconds);
     }
 
     pub fn id(&self) -> u64 {
@@ -69,20 +46,20 @@ impl QuotaState {
         &self.terms
     }
 
-    pub fn activated_at(&self) -> u64 {
-        self.activated_at
-    }
-
-    pub fn expires_at(&self) -> u64 {
-        self.expires_at
+    pub fn expires_at(&self) -> Option<u64> {
+        self.terms.expires_at
     }
 
     pub fn activation_seq(&self) -> u64 {
         self.activation_seq
     }
 
-    pub fn remaining_bytes(&self) -> u64 {
+    pub fn remaining_bytes(&self) -> Option<u64> {
         self.remaining_bytes
+    }
+
+    pub fn used_bytes(&self) -> u64 {
+        self.used_bytes
     }
 
     pub fn burned(&self) -> bool {
@@ -101,10 +78,9 @@ impl QuotaState {
         QuotaSnapshot {
             id: self.id,
             terms: self.terms,
-            activated_at: self.activated_at,
-            expires_at: self.expires_at,
             activation_seq: self.activation_seq,
             remaining_bytes: self.remaining_bytes,
+            used_bytes: self.used_bytes,
             burned: self.burned,
             exhausted: self.exhausted,
         }
@@ -115,7 +91,7 @@ impl QuotaState {
         if self.burned || self.exhausted {
             return false;
         }
-        if self.started() && (now < self.activated_at || now >= self.expires_at) {
+        if self.terms.expires_at.is_some_and(|expires_at| now >= expires_at) {
             return false;
         }
         if let Some(s) = &self.terms.schedule
@@ -123,7 +99,7 @@ impl QuotaState {
         {
             return false;
         }
-        self.remaining_bytes > 0
+        self.remaining_bytes.is_none_or(|remaining| remaining > 0)
     }
 
     /// Next time the selection *could* change because of this quota.
@@ -131,28 +107,22 @@ impl QuotaState {
         if self.burned || self.exhausted {
             return None;
         }
-        if self.queued() {
-            // No validity clock yet. A schedule can still change whether the
-            // quota is eligible to start.
-            return self
-                .terms
-                .schedule
-                .as_ref()
-                .and_then(|schedule| schedule.next_transition(now));
-        }
-        if now >= self.expires_at {
+        if self.terms.expires_at.is_some_and(|expires_at| now >= expires_at) {
             return None;
         }
-        if now < self.activated_at {
-            return Some(self.activated_at);
+        let mut next = self.terms.expires_at.filter(|expires_at| *expires_at > now);
+        if let Some(schedule) = &self.terms.schedule {
+            let transition = match self.terms.expires_at {
+                Some(expires_at) => schedule.next_transition_within(now, expires_at),
+                None => schedule.next_transition(now),
+            };
+            if let Some(transition) = transition
+                && transition > now
+            {
+                next = Some(next.map_or(transition, |current| current.min(transition)));
+            }
         }
-        let mut next = self.expires_at;
-        if let Some(s) = &self.terms.schedule
-            && let Some(t) = s.next_transition_within(now, self.expires_at)
-        {
-            next = next.min(t);
-        }
-        (next > now).then_some(next)
+        next
     }
 }
 
@@ -226,7 +196,8 @@ impl Subscription {
         self.active.and_then(|i| self.quotas.get(i))
     }
 
-    /// Add an already-paid quota at `now`. Validity starts now.
+    /// Add an already-paid quota at `now`. Its absolute expiry is part of the
+    /// quota terms; `None` means it never expires.
     ///
     /// Ordering contract: settle any bytes up to `now` *before* calling this
     /// (see [`Subscription::advance`]); activation must not retroactively
@@ -305,14 +276,20 @@ impl Subscription {
             let Some(p) = self.quotas.get_mut(index) else {
                 break;
             };
-            let take = bytes.min(p.remaining_bytes);
+            let take = match p.remaining_bytes {
+                Some(remaining) => bytes.min(remaining),
+                None => bytes,
+            };
             if take > 0 {
-                p.remaining_bytes -= take;
+                if let Some(remaining) = p.remaining_bytes.as_mut() {
+                    *remaining -= take;
+                    if *remaining == 0 {
+                        p.exhausted = true;
+                    }
+                }
+                p.used_bytes = p.used_bytes.saturating_add(take);
                 bytes -= take;
                 report.add(p.id, take);
-                if p.remaining_bytes == 0 {
-                    p.exhausted = true;
-                }
             } else {
                 p.exhausted = true;
             }
@@ -322,7 +299,7 @@ impl Subscription {
             let old = self.active;
             // Re-select at the interval start. If the selection does not
             // change, no further quota can make progress.
-            self.active = self.select_and_start(self.last_event_at);
+            self.active = self.select(self.last_event_at);
             if self.active == old {
                 break;
             }
@@ -332,7 +309,7 @@ impl Subscription {
         // leave `active` pointing at a quota that was just exhausted.
         // Canonicalize the selection so `active()` is always either an
         // eligible quota or `None`.
-        self.active = self.select_and_start(self.last_event_at);
+        self.active = self.select(self.last_event_at);
         report
     }
 
@@ -353,48 +330,40 @@ impl Subscription {
             return Err(BillingError::ClockWentBackwards);
         }
         self.last_event_at = now;
-        self.active = self.select_and_start(now);
+        self.active = self.select(now);
         Ok(())
     }
 
-    /// Select the next quota and start its validity clock if it was queued.
-    fn select_and_start(&mut self, now: u64) -> Option<usize> {
-        let index = self.select(now)?;
-        if self.quotas[index].queued() {
-            self.quotas[index].start(now);
-        }
-        Some(index)
-    }
-
     /// Highest-priority eligible quota: `(priority, expires_at, activation_seq)`.
-    /// Queued quotas have `expires_at = u64::MAX`, so a started quota is
-    /// preferred; when only queued quotas remain, the oldest one starts.
+    /// Unlimited expiry sorts after any finite expiry at the same priority.
     pub fn select(&self, now: u64) -> Option<usize> {
         self.quotas
             .iter()
             .enumerate()
             .filter(|(_, p)| p.is_eligible(now))
-            .min_by_key(|(_, p)| (p.terms.priority, p.expires_at, p.activation_seq))
+            .min_by_key(|(_, p)| {
+                (
+                    p.terms.priority,
+                    p.terms.expires_at.unwrap_or(u64::MAX),
+                    p.activation_seq,
+                )
+            })
             .map(|(i, _)| i)
     }
 
-    /// Bytes the active quota can still charge. Used by the throttle and by
-    /// lease planning.
-    pub fn quota_remaining_bytes(&self, quota_id: u64) -> Option<u64> {
-        self.quotas
-            .iter()
-            .find(|quota| quota.id == quota_id)
-            .map(|quota| {
-                if quota.burned || quota.exhausted {
-                    0
-                } else {
-                    quota.remaining_bytes
-                }
-            })
+    /// Remaining bytes of the active quota; `None` means unlimited data for
+    /// an active quota, `Some(0)` means no active quota.
+    pub fn estimated_remaining_bytes(&self) -> Option<u64> {
+        match self.active() {
+            Some(quota) => quota.remaining_bytes,
+            None => Some(0),
+        }
     }
 
-    pub fn estimated_remaining_bytes(&self) -> u64 {
-        self.active().map(|p| p.remaining_bytes).unwrap_or(0)
+    /// Remaining bytes encoded for the node control snapshot. Unlimited data
+    /// is represented by `u64::MAX`, which throttling treats as full rate.
+    pub fn control_remaining_bytes(&self) -> u64 {
+        self.estimated_remaining_bytes().unwrap_or(u64::MAX)
     }
 
     /// Earliest time the selection could change due to time (window/validity).
@@ -421,14 +390,11 @@ impl Subscription {
     /// Rebuild the exact engine state from a persisted snapshot.
     ///
     /// Every invariant the engine relies on is checked here. Corrupt or
-    /// tampered state is rejected rather than silently normalized, except for
-    /// the one canonical case of a quota at zero that was persisted without
-    /// the `exhausted` bit.
+    /// tampered state is rejected rather than silently normalized.
     pub fn from_snapshot(snapshot: SubscriptionSnapshot) -> Result<Self, BillingError> {
         if snapshot.version != SNAPSHOT_VERSION {
             return Err(BillingError::UnsupportedSnapshotVersion(snapshot.version));
         }
-
         let mut quotas = Vec::with_capacity(snapshot.quotas.len());
         let mut ids = BTreeSet::new();
         let mut sequences = BTreeSet::new();
@@ -443,56 +409,51 @@ impl Subscription {
                     "duplicate activation sequence",
                 ));
             }
-            let queued = quota.activated_at == 0 || quota.expires_at == u64::MAX;
-            if queued {
-                if quota.activated_at != 0 || quota.expires_at != u64::MAX {
-                    return Err(BillingError::InvalidSnapshot(
-                        "incomplete queued quota state",
-                    ));
-                }
-            } else {
-                if quota.activated_at > snapshot.last_event_at {
-                    return Err(BillingError::InvalidSnapshot(
-                        "quota activated after the last event",
-                    ));
-                }
-                let seconds = u64::from(quota.terms.duration_h) * 3600;
-                let expected = quota
-                    .activated_at
-                    .checked_add(seconds)
-                    .ok_or(BillingError::Overflow)?;
-                if quota.expires_at != expected {
-                    return Err(BillingError::InvalidSnapshot(
-                        "expiry does not match activation plus duration",
-                    ));
-                }
-            }
             if quota.burned && quota.exhausted {
                 return Err(BillingError::InvalidSnapshot(
                     "quota is both burned and exhausted",
                 ));
             }
-
-            let limit = quota.terms.quota_bytes();
-            if quota.remaining_bytes > limit {
-                return Err(BillingError::InvalidSnapshot(
-                    "remaining bytes exceed the quota",
-                ));
-            }
-            if quota.exhausted && quota.remaining_bytes > 0 {
-                return Err(BillingError::InvalidSnapshot(
-                    "exhausted quota still has quota",
-                ));
-            }
-            let exhausted = quota.exhausted || quota.remaining_bytes == 0;
+            let exhausted = match (quota.terms.bytes, quota.remaining_bytes) {
+                (Some(limit), Some(remaining)) => {
+                    if remaining > limit {
+                        return Err(BillingError::InvalidSnapshot(
+                            "remaining bytes exceed the quota",
+                        ));
+                    }
+                    if remaining != limit.saturating_sub(quota.used_bytes) {
+                        return Err(BillingError::InvalidSnapshot(
+                            "remaining and used bytes do not match the quota",
+                        ));
+                    }
+                    if quota.exhausted && remaining > 0 {
+                        return Err(BillingError::InvalidSnapshot(
+                            "exhausted quota still has quota",
+                        ));
+                    }
+                    quota.exhausted || remaining == 0
+                }
+                (None, None) => {
+                    if quota.exhausted {
+                        return Err(BillingError::InvalidSnapshot(
+                            "unlimited quota cannot be exhausted",
+                        ));
+                    }
+                    false
+                }
+                _ => {
+                    return Err(BillingError::InvalidSnapshot(
+                        "quota limit and remaining bytes disagree",
+                    ));
+                }
+            };
 
             quotas.push(QuotaState {
                 id: quota.id,
                 terms: quota.terms,
-                activated_at: quota.activated_at,
-                expires_at: quota.expires_at,
                 activation_seq: quota.activation_seq,
                 remaining_bytes: quota.remaining_bytes,
+                used_bytes: quota.used_bytes,
                 burned: quota.burned,
                 exhausted,
             });
@@ -521,7 +482,7 @@ impl Subscription {
             next_quota_id: snapshot.next_quota_id,
             next_activation_seq: snapshot.next_activation_seq,
         };
-        subscription.active = subscription.select_and_start(subscription.last_event_at);
+        subscription.active = subscription.select(subscription.last_event_at);
         Ok(subscription)
     }
 }

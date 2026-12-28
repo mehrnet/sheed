@@ -1,10 +1,11 @@
 //! Read-only conversion of older subscription snapshots.
 //!
-//! Version 2 kept a shared roaming balance and a per-quota fractional
-//! remainder. Version 3 kept legacy concurrency fields. Both are dropped when
-//! converting to the current snapshot; a non-zero legacy roaming balance or a
-//! roaming quota is rejected instead of being silently discarded.
+//! Versions 2 and 3 kept legacy roaming/concurrency fields. Version 4 stored
+//! GiB quotas and relative validity. All are converted to snapshot version 5
+//! (bytes, absolute expiry, explicit used bytes) on read; malformed legacy
+//! values fail explicitly rather than being silently reinterpreted.
 
+use crate::billing::quota::GB;
 use crate::billing::{Quota, QuotaSnapshot, SNAPSHOT_VERSION, Schedule, SubscriptionSnapshot};
 
 use crate::store::StoreError;
@@ -19,10 +20,63 @@ pub(crate) fn decode(state: &[u8]) -> Result<SubscriptionSnapshot, StoreError> {
             let legacy: LegacyV3SubscriptionSnapshot = postcard::from_bytes(state)?;
             legacy.try_into()
         }
+        Some(4) => {
+            let legacy: LegacyV4SubscriptionSnapshot = postcard::from_bytes(state)?;
+            legacy.try_into()
+        }
         _ => Err(StoreError::Corrupt(
             "unsupported legacy subscription snapshot version",
         )),
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn convert_quota(
+    id: u64,
+    gb: u32,
+    schedule: Option<Schedule>,
+    duration_h: u16,
+    priority: u8,
+    burnable: bool,
+    activated_at: u64,
+    expires_at: u64,
+    activation_seq: u64,
+    remaining_bytes: u64,
+    burned: bool,
+    exhausted: bool,
+    last_event_at: u64,
+) -> Result<QuotaSnapshot, StoreError> {
+    let total = u64::from(gb)
+        .checked_mul(GB)
+        .ok_or(StoreError::Corrupt("legacy quota is too large"))?;
+    if remaining_bytes > total {
+        return Err(StoreError::Corrupt(
+            "legacy remaining bytes exceed the quota",
+        ));
+    }
+    let expires_at = if activated_at == 0 || expires_at == u64::MAX {
+        // Legacy queued quotas had no validity clock yet. Migrate them to an
+        // absolute expiry measured from the last settled event so they keep a
+        // bounded lifetime under the new model.
+        last_event_at.saturating_add(u64::from(duration_h) * 3600)
+    } else {
+        expires_at
+    };
+    Ok(QuotaSnapshot {
+        id,
+        terms: Quota {
+            bytes: Some(total),
+            expires_at: Some(expires_at),
+            schedule,
+            priority,
+            burnable,
+        },
+        activation_seq,
+        remaining_bytes: Some(remaining_bytes),
+        used_bytes: total.saturating_sub(remaining_bytes),
+        burned,
+        exhausted,
+    })
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -100,22 +154,21 @@ impl TryFrom<LegacyV2SubscriptionSnapshot> for SubscriptionSnapshot {
                     ));
                 }
             };
-            quotas.push(QuotaSnapshot {
-                id: quota.id,
-                terms: Quota {
-                    gb,
-                    schedule: quota.terms.schedule,
-                    duration_h: quota.terms.duration_h,
-                    priority: quota.terms.priority,
-                    burnable: quota.terms.burnable,
-                },
-                activated_at: quota.activated_at,
-                expires_at: quota.expires_at,
-                activation_seq: quota.activation_seq,
-                remaining_bytes: quota.remaining_bytes,
-                burned: quota.burned,
-                exhausted: quota.exhausted,
-            });
+            quotas.push(convert_quota(
+                quota.id,
+                gb,
+                quota.terms.schedule,
+                quota.terms.duration_h,
+                quota.terms.priority,
+                quota.terms.burnable,
+                quota.activated_at,
+                quota.expires_at,
+                quota.activation_seq,
+                quota.remaining_bytes,
+                quota.burned,
+                quota.exhausted,
+                value.last_event_at,
+            )?);
         }
         Ok(SubscriptionSnapshot {
             version: SNAPSHOT_VERSION,
@@ -170,32 +223,100 @@ impl TryFrom<LegacyV3SubscriptionSnapshot> for SubscriptionSnapshot {
                 "unsupported legacy subscription snapshot version",
             ));
         }
+        let mut quotas = Vec::with_capacity(value.quotas.len());
+        for quota in value.quotas {
+            quotas.push(convert_quota(
+                quota.id,
+                quota.terms.gb,
+                quota.terms.schedule,
+                quota.terms.duration_h,
+                quota.terms.priority,
+                quota.terms.burnable,
+                quota.activated_at,
+                quota.expires_at,
+                quota.activation_seq,
+                quota.remaining_bytes,
+                quota.burned,
+                quota.exhausted,
+                value.last_event_at,
+            )?);
+        }
         Ok(SubscriptionSnapshot {
             version: SNAPSHOT_VERSION,
             id: value.id,
             last_event_at: value.last_event_at,
             next_quota_id: value.next_quota_id,
             next_activation_seq: value.next_activation_seq,
-            quotas: value
-                .quotas
-                .into_iter()
-                .map(|quota| QuotaSnapshot {
-                    id: quota.id,
-                    terms: Quota {
-                        gb: quota.terms.gb,
-                        schedule: quota.terms.schedule,
-                        duration_h: quota.terms.duration_h,
-                        priority: quota.terms.priority,
-                        burnable: quota.terms.burnable,
-                    },
-                    activated_at: quota.activated_at,
-                    expires_at: quota.expires_at,
-                    activation_seq: quota.activation_seq,
-                    remaining_bytes: quota.remaining_bytes,
-                    burned: quota.burned,
-                    exhausted: quota.exhausted,
-                })
-                .collect(),
+            quotas,
+        })
+    }
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct LegacyV4SubscriptionSnapshot {
+    version: u16,
+    id: u64,
+    last_event_at: u64,
+    next_quota_id: u64,
+    next_activation_seq: u64,
+    quotas: Vec<LegacyV4QuotaSnapshot>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct LegacyV4QuotaSnapshot {
+    id: u64,
+    terms: LegacyV4Quota,
+    activated_at: u64,
+    expires_at: u64,
+    activation_seq: u64,
+    remaining_bytes: u64,
+    burned: bool,
+    exhausted: bool,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct LegacyV4Quota {
+    gb: u32,
+    schedule: Option<Schedule>,
+    duration_h: u16,
+    priority: u8,
+    burnable: bool,
+}
+
+impl TryFrom<LegacyV4SubscriptionSnapshot> for SubscriptionSnapshot {
+    type Error = StoreError;
+
+    fn try_from(value: LegacyV4SubscriptionSnapshot) -> Result<Self, Self::Error> {
+        if value.version != 4 {
+            return Err(StoreError::Corrupt(
+                "unsupported legacy subscription snapshot version",
+            ));
+        }
+        let mut quotas = Vec::with_capacity(value.quotas.len());
+        for quota in value.quotas {
+            quotas.push(convert_quota(
+                quota.id,
+                quota.terms.gb,
+                quota.terms.schedule,
+                quota.terms.duration_h,
+                quota.terms.priority,
+                quota.terms.burnable,
+                quota.activated_at,
+                quota.expires_at,
+                quota.activation_seq,
+                quota.remaining_bytes,
+                quota.burned,
+                quota.exhausted,
+                value.last_event_at,
+            )?);
+        }
+        Ok(SubscriptionSnapshot {
+            version: SNAPSHOT_VERSION,
+            id: value.id,
+            last_event_at: value.last_event_at,
+            next_quota_id: value.next_quota_id,
+            next_activation_seq: value.next_activation_seq,
+            quotas,
         })
     }
 }
@@ -203,7 +324,7 @@ impl TryFrom<LegacyV3SubscriptionSnapshot> for SubscriptionSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::billing::{GB, Subscription};
+    use crate::billing::Subscription;
 
     fn legacy_v2(
         amount: LegacyAmount,
@@ -267,28 +388,81 @@ mod tests {
         }
     }
 
+    fn legacy_v4(activated_at: u64, expires_at: u64) -> LegacyV4SubscriptionSnapshot {
+        LegacyV4SubscriptionSnapshot {
+            version: 4,
+            id: 7,
+            last_event_at: 100,
+            next_quota_id: 1,
+            next_activation_seq: 1,
+            quotas: vec![LegacyV4QuotaSnapshot {
+                id: 0,
+                terms: LegacyV4Quota {
+                    gb: 2,
+                    schedule: None,
+                    duration_h: 24,
+                    priority: 1,
+                    burnable: true,
+                },
+                activated_at,
+                expires_at,
+                activation_seq: 0,
+                remaining_bytes: GB,
+                burned: false,
+                exhausted: false,
+            }],
+        }
+    }
+
     #[test]
     fn converts_a_v2_data_snapshot() {
         let snapshot: SubscriptionSnapshot = legacy_v2(LegacyAmount::Quota { gb: 1 }, 0, 0)
             .try_into()
             .unwrap();
         assert_eq!(snapshot.version, SNAPSHOT_VERSION);
-        assert_eq!(snapshot.quotas[0].terms.gb, 1);
+        assert_eq!(snapshot.quotas[0].terms.bytes, Some(GB));
+        assert_eq!(snapshot.quotas[0].terms.expires_at, Some(50 + 24 * 3600));
+        assert_eq!(snapshot.quotas[0].used_bytes, 0);
         let subscription = Subscription::from_snapshot(snapshot).unwrap();
         assert_eq!(subscription.id(), 7);
-        assert_eq!(subscription.quota(0).unwrap().remaining_bytes(), GB);
+        assert_eq!(subscription.quota(0).unwrap().remaining_bytes(), Some(GB));
     }
 
     #[test]
     fn converts_a_v3_snapshot() {
         let snapshot: SubscriptionSnapshot = legacy_v3().try_into().unwrap();
         assert_eq!(snapshot.version, SNAPSHOT_VERSION);
-        assert_eq!(snapshot.quotas[0].terms.gb, 2);
+        assert_eq!(snapshot.quotas[0].terms.bytes, Some(2 * GB));
         assert_eq!(snapshot.quotas[0].terms.priority, 1);
         assert!(snapshot.quotas[0].terms.burnable);
         let subscription = Subscription::from_snapshot(snapshot).unwrap();
         assert_eq!(subscription.id(), 7);
-        assert_eq!(subscription.quota(0).unwrap().remaining_bytes(), 2 * GB);
+        assert_eq!(subscription.quota(0).unwrap().remaining_bytes(), Some(2 * GB));
+    }
+
+    #[test]
+    fn converts_a_v4_started_snapshot() {
+        let snapshot: SubscriptionSnapshot =
+            legacy_v4(50, 50 + 24 * 3600).try_into().unwrap();
+        assert_eq!(snapshot.version, SNAPSHOT_VERSION);
+        assert_eq!(snapshot.quotas[0].terms.bytes, Some(2 * GB));
+        assert_eq!(
+            snapshot.quotas[0].terms.expires_at,
+            Some(50 + 24 * 3600)
+        );
+        assert_eq!(snapshot.quotas[0].remaining_bytes, Some(GB));
+        assert_eq!(snapshot.quotas[0].used_bytes, GB);
+        let subscription = Subscription::from_snapshot(snapshot).unwrap();
+        assert_eq!(subscription.quota(0).unwrap().remaining_bytes(), Some(GB));
+    }
+
+    #[test]
+    fn converts_a_v4_queued_snapshot_from_last_event() {
+        let snapshot: SubscriptionSnapshot = legacy_v4(0, u64::MAX).try_into().unwrap();
+        assert_eq!(
+            snapshot.quotas[0].terms.expires_at,
+            Some(100 + 24 * 3600)
+        );
     }
 
     #[test]

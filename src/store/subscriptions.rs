@@ -37,6 +37,11 @@ fn decode_subscription_summary_row(
     let user_id: i64 = row.try_get("user_id")?;
     let remaining_bytes = item.subscription.estimated_remaining_bytes();
     let overage_bytes = u64_from_i64(row.try_get("overage_bytes")?)?;
+    let net_remaining_bytes = remaining_bytes.map(|remaining| {
+        i64::try_from(remaining)
+            .unwrap_or(i64::MAX)
+            .saturating_sub(i64::try_from(overage_bytes).unwrap_or(i64::MAX))
+    });
     Ok(SubscriptionSummary {
         id: item.id,
         user_id: u64_from_i64(user_id)?,
@@ -46,9 +51,7 @@ fn decode_subscription_summary_row(
         active_quota_id: item.subscription.active().map(|quota| quota.id()),
         remaining_bytes,
         overage_bytes,
-        net_remaining_bytes: i64::try_from(remaining_bytes)
-            .unwrap_or(i64::MAX)
-            .saturating_sub(i64::try_from(overage_bytes).unwrap_or(i64::MAX)),
+        net_remaining_bytes,
         quotas: item.subscription.quotas().len(),
         last_event_at: item.subscription.last_event_at(),
         last_usage_at: row
@@ -379,6 +382,11 @@ impl PgStore {
                 .values()
                 .copied()
                 .fold(0u64, u64::saturating_add);
+            let net_remaining_bytes = remaining_bytes.map(|remaining| {
+                i64::try_from(remaining)
+                    .unwrap_or(i64::MAX)
+                    .saturating_sub(i64::try_from(overage_bytes).unwrap_or(i64::MAX))
+            });
             summaries.push(SubscriptionSummary {
                 id,
                 user_id,
@@ -388,9 +396,7 @@ impl PgStore {
                 active_quota_id: item.subscription.active().map(|quota| quota.id()),
                 remaining_bytes,
                 overage_bytes,
-                net_remaining_bytes: i64::try_from(remaining_bytes)
-                    .unwrap_or(i64::MAX)
-                    .saturating_sub(i64::try_from(overage_bytes).unwrap_or(i64::MAX)),
+                net_remaining_bytes,
                 quotas: item.subscription.quotas().len(),
                 last_event_at: item.subscription.last_event_at(),
                 last_usage_at: self.subscription_last_usage(id).await?,

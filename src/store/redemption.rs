@@ -245,7 +245,7 @@ impl PgStore {
         };
         let effective = now.max(subscription.last_event_at());
         subscription.advance(effective, 0)?;
-        subscription.activate(verified.quota, effective)?;
+        subscription.activate(verified.quota_at(effective)?, effective)?;
         control_version = control_version.saturating_add(1);
 
         let item = PersistedSubscription {

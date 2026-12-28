@@ -154,7 +154,7 @@ impl MasterService {
             epoch,
             version: u64::try_from(item.control_version).unwrap_or(0),
             remaining_bytes: if enabled {
-                item.subscription.estimated_remaining_bytes()
+                item.subscription.control_remaining_bytes()
             } else {
                 0
             },
@@ -173,11 +173,11 @@ impl MasterService {
         let active_until = match item.subscription.active() {
             Some(active) => {
                 let mut until = u64::MAX;
-                if !active.queued() {
-                    if active.expires_at() <= now {
+                if let Some(expires_at) = active.expires_at() {
+                    if expires_at <= now {
                         until = now;
                     } else {
-                        until = until.min(active.expires_at());
+                        until = until.min(expires_at);
                     }
                 }
                 if let Some(schedule) = active.terms().schedule {
@@ -375,11 +375,11 @@ impl MasterService {
             let Some(entitlement) = entitlements.get(&assigned.subscription_id) else {
                 continue;
             };
-            let exhausted = remaining
-                .get(&assigned.subscription_id)
-                .copied()
-                .unwrap_or(0)
-                == 0;
+            let exhausted = match remaining.get(&assigned.subscription_id) {
+                Some(Some(bytes)) => *bytes == 0,
+                Some(None) => false,
+                None => true,
+            };
             let blackhole = |inbound_id: Option<&str>, outbound_id: &str| {
                 exhausted
                     || !entitlement.allows_outbound(outbound_id)

@@ -243,7 +243,7 @@ impl Registry {
         let version = self.version(subscription_id)?;
         let enabled = subscription.active().is_some();
         let remaining_bytes = if enabled {
-            subscription.estimated_remaining_bytes()
+            subscription.control_remaining_bytes()
         } else {
             0
         };
@@ -265,7 +265,7 @@ impl Registry {
     }
 }
 
-fn fingerprint(subscription: &Subscription) -> (Option<u64>, u64) {
+fn fingerprint(subscription: &Subscription) -> (Option<u64>, Option<u64>) {
     (
         subscription.active().map(|quota| quota.id()),
         subscription.estimated_remaining_bytes(),
