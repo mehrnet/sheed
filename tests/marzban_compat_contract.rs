@@ -22,8 +22,7 @@ fn docs_path() -> PathBuf {
 }
 
 fn pretty_contract() -> String {
-    serde_json::to_string_pretty(&marzban_contract::contract())
-        .expect("marzban contract is JSON")
+    serde_json::to_string_pretty(&marzban_contract::contract()).expect("marzban contract is JSON")
 }
 
 fn read_pin(source: &str) -> Option<String> {

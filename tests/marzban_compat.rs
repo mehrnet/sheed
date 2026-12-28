@@ -114,10 +114,7 @@ async fn native_action(
 async fn marzban_token_admin_and_meta_endpoints(pool: sqlx::PgPool) {
     let (app, owner_token) = owner_app(&pool).await;
 
-    let form = format!(
-        "username=root&password={}",
-        form_encode(PASSWORD)
-    );
+    let form = format!("username=root&password={}", form_encode(PASSWORD));
     let (status, token_value) = raw(
         &app,
         "POST",
@@ -210,8 +207,15 @@ async fn marzban_token_admin_and_meta_endpoints(pool: sqlx::PgPool) {
         assert!(system.get(key).is_some(), "system missing {key}: {system}");
     }
 
-    let (status, inbounds) =
-        raw(&app, "GET", "/api/inbounds", Some(token), None, String::new()).await;
+    let (status, inbounds) = raw(
+        &app,
+        "GET",
+        "/api/inbounds",
+        Some(token),
+        None,
+        String::new(),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{inbounds}");
     assert!(inbounds.is_object());
 
@@ -235,8 +239,15 @@ async fn marzban_token_admin_and_meta_endpoints(pool: sqlx::PgPool) {
     )
     .await;
     let inbound_id = inbound["inbound_id"].as_str().unwrap();
-    let (status, inbounds) =
-        raw(&app, "GET", "/api/inbounds", Some(token), None, String::new()).await;
+    let (status, inbounds) = raw(
+        &app,
+        "GET",
+        "/api/inbounds",
+        Some(token),
+        None,
+        String::new(),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{inbounds}");
     assert_eq!(inbounds["shadowsocks"][0]["tag"], inbound_id);
     assert_eq!(inbounds["shadowsocks"][0]["protocol"], "shadowsocks");
@@ -344,7 +355,9 @@ async fn marzban_user_lifecycle_quota_update_usage_and_revoke(pool: sqlx::PgPool
     .await;
     assert_eq!(status, StatusCode::OK, "{list}");
     assert_eq!(list["total"], 1);
-    let subscription_id = list["subscriptions"][0]["subscription_id"].as_u64().unwrap();
+    let subscription_id = list["subscriptions"][0]["subscription_id"]
+        .as_u64()
+        .unwrap();
     let (status, native) = native_action(
         &app,
         &owner_token,
@@ -482,14 +495,8 @@ async fn marzban_user_lifecycle_quota_update_usage_and_revoke(pool: sqlx::PgPool
     assert!(restored["expire"].is_null());
     assert_eq!(restored["status"], "active");
 
-    let (status, reset) = request_json(
-        &app,
-        "POST",
-        "/api/user/alice_1/reset",
-        &token,
-        json!({}),
-    )
-    .await;
+    let (status, reset) =
+        request_json(&app, "POST", "/api/user/alice_1/reset", &token, json!({})).await;
     assert_eq!(status, StatusCode::OK, "{reset}");
     assert_eq!(reset["used_traffic"], 0);
     assert_eq!(reset["lifetime_used_traffic"], 400);
@@ -700,23 +707,11 @@ async fn marzban_scope_expired_and_next_plan_endpoints(pool: sqlx::PgPool) {
     assert_eq!(admin_filtered["total"], 1);
     assert_eq!(admin_filtered["users"][0]["username"], "reseller_user");
 
-    let (status, reset_forbidden) = request_json(
-        &app,
-        "POST",
-        "/api/users/reset",
-        &reseller_token,
-        json!({}),
-    )
-    .await;
+    let (status, reset_forbidden) =
+        request_json(&app, "POST", "/api/users/reset", &reseller_token, json!({})).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{reset_forbidden}");
-    let (status, reset_all) = request_json(
-        &app,
-        "POST",
-        "/api/users/reset",
-        &owner_marzban,
-        json!({}),
-    )
-    .await;
+    let (status, reset_all) =
+        request_json(&app, "POST", "/api/users/reset", &owner_marzban, json!({})).await;
     assert_eq!(status, StatusCode::OK, "{reset_all}");
     assert_eq!(reset_all["detail"], "Users successfully reset.");
 
