@@ -1,6 +1,6 @@
 # Action-manifest API, CLI, and web shell
 
-<!-- api-contract: 2e760e0eaf9780365766dfdbd18ecf131bd77fc418275589cc2340fc3e3b0691 -->
+<!-- api-contract: 183d8a8c4ef3d57efea0b1ffef71dd41de4f240e7c105e64771569adca14f80e -->
 
 The hash above pins this document to the content-addressed contract in
 [`api-contract.json`](api-contract.json). The contract covers actions, fields,

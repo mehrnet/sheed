@@ -4911,7 +4911,7 @@
       "category": "subscriptions",
       "confirm": null,
       "danger": "normal",
-      "description": "Activate an all-day or windowed prepaid quota on this subscription.",
+      "description": "Activate an all-day or windowed prepaid quota on this stacked-billing subscription.",
       "fields": [
         {
           "advanced": false,
@@ -5310,13 +5310,13 @@
         "title": "Create these users?"
       },
       "danger": "warning",
-      "description": "Create up to 1000 users atomically from a JSON array. Each item accepts `name`.",
+      "description": "Create up to 1000 users atomically from a JSON array. Each item accepts optional `name` and `billing_mode` (`stacked` default or `fixed`).",
       "fields": [
         {
           "advanced": false,
           "choices": [],
           "default": null,
-          "description": "JSON array, for example [{\"name\":\"alice\"},{\"name\":\"bob\"}]. Maximum 1000 users per request.",
+          "description": "JSON array of objects with optional `name` and `billing_mode` (`stacked` or `fixed`), for example [{\"name\":\"alice\"},{\"name\":\"bob\",\"billing_mode\":\"fixed\"}]. Maximum 1000 users per request.",
           "label": "Users (JSON)",
           "max": null,
           "min": null,
@@ -5556,7 +5556,7 @@
       "category": "subscriptions",
       "confirm": null,
       "danger": "normal",
-      "description": "Create a user with an optional name, starter quota, or provisioning template.",
+      "description": "Create a user with an optional name, billing mode, starter quota, or provisioning template.",
       "fields": [
         {
           "advanced": false,
@@ -5570,6 +5570,28 @@
           "placeholder": null,
           "required": false,
           "type": "string"
+        },
+        {
+          "advanced": false,
+          "choices": [
+            {
+              "label": "Stacked quotas",
+              "value": "stacked"
+            },
+            {
+              "label": "Fixed quota #0",
+              "value": "fixed"
+            }
+          ],
+          "default": "stacked",
+          "description": "Stacked adds quotas; fixed allows only one mutable quota #0 and rejects stacking.",
+          "label": "Billing mode",
+          "max": null,
+          "min": null,
+          "name": "billing_mode",
+          "placeholder": null,
+          "required": false,
+          "type": "select"
         },
         {
           "advanced": false,
@@ -5640,7 +5662,7 @@
       "category": "subscriptions",
       "confirm": null,
       "danger": "normal",
-      "description": "Create a user with no access group or quotas.",
+      "description": "Create a user with no access group or quotas in stacked or fixed billing mode.",
       "fields": [
         {
           "advanced": false,
@@ -5680,6 +5702,28 @@
           "placeholder": null,
           "required": false,
           "type": "string"
+        },
+        {
+          "advanced": false,
+          "choices": [
+            {
+              "label": "Stacked quotas",
+              "value": "stacked"
+            },
+            {
+              "label": "Fixed quota #0",
+              "value": "fixed"
+            }
+          ],
+          "default": "stacked",
+          "description": "Stacked adds quotas; fixed allows only one mutable quota #0 and rejects stacking.",
+          "label": "Billing mode",
+          "max": null,
+          "min": null,
+          "name": "billing_mode",
+          "placeholder": null,
+          "required": false,
+          "type": "select"
         }
       ],
       "id": "subscriptions.create_empty",
@@ -5918,6 +5962,65 @@
     {
       "audit_read": false,
       "category": "subscriptions",
+      "confirm": {
+        "body": "Switching to fixed requires an empty quota set or only quota #0. Switching to stacked keeps existing quotas.",
+        "confirm_label": "Set billing mode",
+        "danger": "warning",
+        "title": "Change this billing mode?"
+      },
+      "danger": "normal",
+      "description": "Switch a subscription between stacked quotas and fixed single-quota #0 billing.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "User ID",
+          "max": null,
+          "min": 0,
+          "name": "subscription_id",
+          "placeholder": null,
+          "required": true,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [
+            {
+              "label": "Stacked quotas",
+              "value": "stacked"
+            },
+            {
+              "label": "Fixed quota #0",
+              "value": "fixed"
+            }
+          ],
+          "default": null,
+          "description": "Stacked adds quotas; fixed allows only one mutable quota #0 and rejects stacking.",
+          "label": "Billing mode",
+          "max": null,
+          "min": null,
+          "name": "billing_mode",
+          "placeholder": null,
+          "required": true,
+          "type": "select"
+        }
+      ],
+      "id": "subscriptions.set_billing_mode",
+      "method": "POST",
+      "path": "/api/v1/actions/subscriptions.set_billing_mode",
+      "permissions": [
+        "subscriptions.write"
+      ],
+      "previewable": false,
+      "result": "Updated billing mode and snapshot summary.",
+      "safe": false,
+      "title": "Set billing mode"
+    },
+    {
+      "audit_read": false,
+      "category": "subscriptions",
       "confirm": null,
       "danger": "normal",
       "description": "Select the outbound for this user, optionally for one inbound.",
@@ -6062,6 +6165,64 @@
       "result": "JSON object",
       "safe": false,
       "title": "Unassign from node"
+    },
+    {
+      "audit_read": false,
+      "category": "subscriptions",
+      "confirm": null,
+      "danger": "normal",
+      "description": "Update the data allowance or expiry of a fixed-billing user's quota #0 in place, preserving used bytes.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "",
+          "label": "User ID",
+          "max": null,
+          "min": 0,
+          "name": "subscription_id",
+          "placeholder": null,
+          "required": true,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "New data allowance in bytes; 0 means unlimited. Omit to keep unchanged.",
+          "label": "Quota (bytes)",
+          "max": null,
+          "min": 0,
+          "name": "bytes",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "New absolute Unix expiry; 0 means never expires. Omit to keep unchanged.",
+          "label": "Expiry (Unix seconds)",
+          "max": null,
+          "min": 0,
+          "name": "expires_at",
+          "placeholder": null,
+          "required": false,
+          "type": "integer"
+        }
+      ],
+      "id": "subscriptions.update_quota",
+      "method": "POST",
+      "path": "/api/v1/actions/subscriptions.update_quota",
+      "permissions": [
+        "subscriptions.write"
+      ],
+      "previewable": false,
+      "result": "Updated quota #0 and snapshot summary.",
+      "safe": false,
+      "title": "Update fixed quota"
     },
     {
       "audit_read": false,
