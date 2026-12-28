@@ -1,0 +1,12 @@
+{
+  "surface": "cli",
+  "actions": [
+    {
+      "action": "server.status",
+      "entries": [
+        "sheed-panel status"
+      ],
+      "fields": []
+    }
+  ]
+}
