@@ -6612,7 +6612,7 @@
     },
     {
       "auth": "bearer",
-      "description": "List sheed inbounds mapped onto Marzban proxy protocols.",
+      "description": "List enabled sheed access groups as synthetic Marzban inbounds.",
       "method": "GET",
       "path": "/api/inbounds"
     },
