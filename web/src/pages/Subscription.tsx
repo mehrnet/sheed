@@ -163,23 +163,21 @@ function quotaStatus(quota: SubscriptionQuotaView): {
 } {
   if (quota.burned) return { label: pt("status.burned"), tone: "bad" };
   if (quota.exhausted) return { label: pt("status.exhausted"), tone: "bad" };
-  if (quota.queued) return { label: pt("status.queued"), tone: "" };
   if (quota.expired) return { label: pt("status.expired"), tone: "bad" };
   if (quota.active) return { label: pt("status.active"), tone: "ok" };
   return { label: pt("status.paused"), tone: "" };
 }
 
-function quotaRemaining(quota: SubscriptionQuotaView): number {
-  if (quota.burned) return 0;
+function quotaRemaining(quota: SubscriptionQuotaView): number | null {
+  if (quota.burned || quota.expired) return 0;
+  if (quota.remaining_bytes === null) return null;
   if (quota.net_remaining_bytes != null) return quota.net_remaining_bytes;
-  if (quota.expired) return 0;
-  const total = quota.total_bytes ?? 0;
-  return Math.min(quota.remaining_bytes ?? 0, total);
+  if (quota.total_bytes !== null) return Math.min(quota.remaining_bytes, quota.total_bytes);
+  return quota.remaining_bytes;
 }
 
 function quotaUsed(quota: SubscriptionQuotaView): number {
-  const total = quota.total_bytes ?? 0;
-  return Math.max(0, total - quotaRemaining(quota));
+  return quota.used_bytes;
 }
 
 function percent(remaining: number, total: number): number {
@@ -720,38 +718,42 @@ export function SubscriptionPage(props: { token: string }) {
                   <h2>{subscriptionName()}</h2>
                   <div class="sub-meta">
                     <Show
-                      when={view().total_bytes > 0}
+                      when={view().total_bytes !== 0}
                       fallback={<span>{pt("noByteQuota")}</span>}
                     >
                       <span>
                         {pt("usedOf", {
                           used: formatBytes(view().used_bytes),
-                          total: formatBytes(view().total_bytes),
+                          total:
+                            view().total_bytes === null
+                              ? pt("unlimited")
+                              : formatBytes(view().total_bytes ?? 0),
                         })}
                       </span>
-                      <span
-                        classList={{
-                          "negative-value":
-                            (view().net_remaining_bytes ?? view().remaining_bytes) < 0,
-                        }}
+                      <Show
+                        when={view().remaining_bytes !== null}
+                        fallback={<span>{pt("unlimited")}</span>}
                       >
-                        {pt("remaining", {
-                          value: formatBytes(
-                            view().net_remaining_bytes ?? view().remaining_bytes,
-                          ),
-                        })}
-                      </span>
+                        <span
+                          classList={{
+                            "negative-value":
+                              (view().net_remaining_bytes ?? view().remaining_bytes ?? 0) < 0,
+                          }}
+                        >
+                          {pt("remaining", {
+                            value: formatBytes(
+                              view().net_remaining_bytes ?? view().remaining_bytes ?? 0,
+                            ),
+                          })}
+                        </span>
+                      </Show>
                     </Show>
                     <span>
                       {pt("quotaCount", { count: view().quotas.length })}
                     </span>
                     <Show
                       when={view().expires_at}
-                      fallback={
-                        <Show when={view().total_bytes > 0}>
-                          <span>{pt("startsWhenActive")}</span>
-                        </Show>
-                      }
+                      fallback={<span>{pt("noExpiry")}</span>}
                     >
                       <span>{pt("expires", { date: formatDate(view().expires_at) })}</span>
                     </Show>
@@ -767,7 +769,7 @@ export function SubscriptionPage(props: { token: string }) {
                 </div>
                 <div class="sub-summary-quota">
                   <Show
-                    when={view().total_bytes > 0}
+                    when={view().total_bytes !== null && (view().total_bytes ?? 0) > 0}
                     fallback={
                       <span class={`sub-badge ${subscriptionStatus(view()).tone}`}>
                         {subscriptionStatus(view()).label}
@@ -775,13 +777,13 @@ export function SubscriptionPage(props: { token: string }) {
                     }
                   >
                     <QuotaRing
-                      total={view().total_bytes}
-                      remaining={view().net_remaining_bytes ?? view().remaining_bytes}
+                      total={view().total_bytes ?? 0}
+                      remaining={view().net_remaining_bytes ?? view().remaining_bytes ?? 0}
                       gradientId={`quota-gradient-${view().subscription_id}`}
                       center={`${Math.round(
                         percent(
-                          view().net_remaining_bytes ?? view().remaining_bytes,
-                          view().total_bytes,
+                          view().net_remaining_bytes ?? view().remaining_bytes ?? 0,
+                          view().total_bytes ?? 0,
                         ),
                       )}%`}
                       caption={pt("remainingCaption")}
@@ -1098,9 +1100,7 @@ export function SubscriptionPage(props: { token: string }) {
                     {(quota) => {
                       const status = () => quotaStatus(quota);
                       return (
-                        <article
-                          class={`sub-item sub-grant-item ${quota.queued ? "queued" : ""}`}
-                        >
+                        <article class="sub-item sub-grant-item">
                           <div class="sub-grant-body">
                             <div class="sub-item-head">
                               <strong class="mono">{pt("quota", { id: quota.quota_id })}</strong>
@@ -1110,48 +1110,55 @@ export function SubscriptionPage(props: { token: string }) {
                             </div>
                             <div class="sub-meta">
                               <Show
-                                when={(quota.total_bytes ?? 0) > 0}
+                                when={quota.total_bytes !== 0}
                                 fallback={<span>{pt("accessOnly")}</span>}
                               >
                                 <span>
                                   {pt("usedOf", {
                                     used: formatBytes(quotaUsed(quota)),
-                                    total: formatBytes(quota.total_bytes ?? 0),
+                                    total:
+                                      quota.total_bytes === null
+                                        ? pt("unlimited")
+                                        : formatBytes(quota.total_bytes),
                                   })}
                                 </span>
-                                <span classList={{ "negative-value": quotaRemaining(quota) < 0 }}>
-                                  {pt("remaining", {
-                                    value: formatBytes(quotaRemaining(quota)),
-                                  })}
-                                </span>
-                              </Show>
-                              <Show
-                                when={quota.queued}
-                                fallback={
-                                  <span>
-                                    {pt("expires", {
-                                      date: formatDate(quota.expires_at),
+                                <Show
+                                  when={quota.total_bytes !== null}
+                                  fallback={<span>{pt("unlimited")}</span>}
+                                >
+                                  <span
+                                    classList={{
+                                      "negative-value": (quotaRemaining(quota) ?? 0) < 0,
+                                    }}
+                                  >
+                                    {pt("remaining", {
+                                      value: formatBytes(quotaRemaining(quota) ?? 0),
                                     })}
                                   </span>
-                                }
-                              >
-                                <span>{pt("startsWhenActive")}</span>
+                                </Show>
                               </Show>
+                              <span>
+                                {quota.expires_at === null
+                                  ? pt("noExpiry")
+                                  : pt("expires", {
+                                      date: formatDate(quota.expires_at),
+                                    })}
+                              </span>
                             </div>
                           </div>
-                          <Show when={(quota.total_bytes ?? 0) > 0}>
+                          <Show when={quota.total_bytes !== null && (quota.total_bytes ?? 0) > 0}>
                             <QuotaRing
                               total={quota.total_bytes ?? 0}
-                              remaining={quotaRemaining(quota)}
+                              remaining={quotaRemaining(quota) ?? 0}
                               size="sm"
                               gradientId={`quota-gradient-${quota.quota_id}`}
                               center={`${Math.round(
                                 percent(
-                                  quotaRemaining(quota),
+                                  quotaRemaining(quota) ?? 0,
                                   quota.total_bytes ?? 0,
                                 ),
                               )}%`}
-                              caption={quota.queued ? pt("status.queued") : pt("remainingCaption")}
+                              caption={pt("remainingCaption")}
                             />
                           </Show>
                         </article>

@@ -10,6 +10,7 @@ import { ActionModalHost, ResourceTable, RowActionButton } from "../components/A
 import { createActionList, createActionState } from "../actionPage";
 import { catalogHintDetails } from "../hints";
 import { dateTime, num, t } from "../i18n";
+import { bytes } from "../components/ui";
 
 export function ProvisioningTemplates(props: { manifest: Manifest; refresh: number; focus?: string }) {
   const [editing, setEditing] = createSignal<string | null>(null);
@@ -56,8 +57,8 @@ export function ProvisioningTemplates(props: { manifest: Manifest; refresh: numb
         template_id: detail.template_id,
         name: detail.name,
         description: detail.description,
-        quota_gb: detail.quota_gb,
-        duration_h: detail.duration_h,
+        quota_bytes: detail.quota_bytes,
+        validity_seconds: detail.validity_seconds,
         burnable: detail.burnable,
         access_group_id: detail.access_group_id,
         enabled: detail.enabled,
@@ -128,20 +129,27 @@ export function ProvisioningTemplates(props: { manifest: Manifest; refresh: numb
                         </td>
                         <td>
                           <Show
-                            when={template.quota_gb > 0}
+                            when={template.quota_bytes !== null}
                             fallback={<span class="subtle">{t("catalog.noQuota")}</span>}
                           >
                             <span class="mono">
-                              {num(template.quota_gb)} {t("catalog.gib")}
+                              {template.quota_bytes === 0
+                                ? t("catalog.unlimited")
+                                : bytes(template.quota_bytes ?? 0)}
                             </span>
-                            <Show when={template.duration_h > 0}>
-                              <span class="subtle small">
-                                {" · "}
-                                {t("time.days", {
-                                  count: num(Math.round(template.duration_h / 24)),
-                                })}
-                              </span>
-                            </Show>
+                            <span class="subtle small">
+                              {" · "}
+                              {template.validity_seconds
+                                ? t("time.days", {
+                                    count: num(
+                                      Math.max(
+                                        1,
+                                        Math.round((template.validity_seconds ?? 0) / 86_400),
+                                      ),
+                                    ),
+                                  })
+                                : t("catalog.neverExpires")}
+                            </span>
                           </Show>
                         </td>
                         <td>

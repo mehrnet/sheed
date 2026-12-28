@@ -400,7 +400,12 @@ export function SubscriptionModal(props: {
                       class="table-info-button"
                     />
                   </div>
-                  <div class="detail-stat-value">{bytes(detail().summary.net_remaining_bytes ?? detail().summary.remaining_bytes)}</div>
+                  <div class="detail-stat-value">
+                    {detail().summary.net_remaining_bytes === null &&
+                    detail().summary.remaining_bytes === null
+                      ? t("common.unlimited")
+                      : bytes(detail().summary.net_remaining_bytes ?? detail().summary.remaining_bytes ?? 0)}
+                  </div>
                   <div class="stat-detail">{num(detail().summary.quotas)} {t("subscription.remainingUnit")}</div>
                 </div>
 
@@ -811,9 +816,15 @@ function shortId(value: string): string {
 }
 
 function templatePlan(pkg: ProvisioningTemplateSummary): string {
-  const quota = pkg.quota_gb > 0 ? `${pkg.quota_gb} GB` : "Access only";
-  const days = pkg.duration_h > 0 ? Math.round(pkg.duration_h / 24) : 0;
-  const duration = days > 0 ? `${days} days` : "no expiry";
+  const quota =
+    pkg.quota_bytes === null
+      ? "Access only"
+      : pkg.quota_bytes === 0
+        ? t("catalog.unlimited")
+        : bytes(pkg.quota_bytes);
+  const duration = pkg.validity_seconds
+    ? `${Math.max(1, Math.round(pkg.validity_seconds / 86_400))} days`
+    : t("catalog.neverExpires");
   return `${quota} · ${duration}`;
 }
 
@@ -824,19 +835,22 @@ function quotaState(
   if (quota.burned) return { label: t("subscription.burned"), tone: "danger" };
   if (quota.exhausted) return { label: t("subscription.exhausted"), tone: "muted" };
   if (quota.id === activeQuotaId) return { label: t("subscription.active"), tone: "ok" };
-  if (quota.activated_at === 0) {
-    return { label: t("subscription.queued"), tone: "muted" };
+  if (quota.terms.expires_at !== null && quota.terms.expires_at <= Date.now() / 1000) {
+    return { label: t("subscription.expired"), tone: "muted" };
   }
   return { label: t("subscription.paused"), tone: "muted" };
 }
 
 function quotaExpiry(quota: QuotaSnapshot): string {
-  if (quota.activated_at === 0) return t("subscription.startsWhenActive");
-  return dateTime(quota.expires_at);
+  if (quota.terms.expires_at === null) return t("subscription.noExpiry");
+  return dateTime(quota.terms.expires_at);
 }
 
 function quotaQuota(quota: QuotaSnapshot): string {
-  const remaining = quota.net_remaining_bytes ?? quota.remaining_bytes;
-  const total = quota.terms.gb * 1024 ** 3;
-  return `${bytes(remaining)} / ${bytes(total)}`;
+  const remaining = quota.remaining_bytes;
+  const total = quota.terms.bytes;
+  const remainingText =
+    remaining === null ? t("common.unlimited") : bytes(quota.net_remaining_bytes ?? remaining);
+  const totalText = total === null ? t("common.unlimited") : bytes(total);
+  return `${remainingText} / ${totalText}`;
 }
