@@ -1,0 +1,737 @@
+{
+  "surface": "web",
+  "actions": [
+    {
+      "action": "access_groups.delete",
+      "entries": [
+        "web/src/pages/AccessGroups.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "access_groups.get",
+      "entries": [
+        "web/src/pages/AccessGroups.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "access_groups.import",
+      "entries": [
+        "web/src/pages/AccessGroups.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "access_groups.list",
+      "entries": [
+        "web/src/pages/AccessGroups.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "access_groups.set_access",
+      "entries": [
+        "web/src/pages/AccessGroups.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "account.mfa.disable",
+      "entries": [
+        "web/src/components/AccountSettings.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "account.mfa.enable",
+      "entries": [
+        "web/src/components/AccountSettings.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "account.mfa.enroll",
+      "entries": [
+        "web/src/components/AccountSettings.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "account.password.change",
+      "entries": [
+        "web/src/components/AccountSettings.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "account.settings.get",
+      "entries": [
+        "web/src/components/AccountSettings.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "alerts.ack",
+      "entries": [
+        "web/src/pages/Logs.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "alerts.list",
+      "entries": [
+        "web/src/pages/Logs.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "api_keys.create",
+      "entries": [
+        "web/src/pages/ApiKeys.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "api_keys.delete",
+      "entries": [
+        "web/src/pages/ApiKeys.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "api_keys.list",
+      "entries": [
+        "web/src/components/AccountSettings.tsx",
+        "web/src/pages/ApiKeys.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "api_keys.update",
+      "entries": [
+        "web/src/pages/ApiKeys.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "inbounds.assign",
+      "entries": [
+        "web/src/pages/Inbounds.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "inbounds.delete",
+      "entries": [
+        "web/src/pages/Inbounds.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "inbounds.get",
+      "entries": [
+        "web/src/pages/Inbounds.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "inbounds.import",
+      "entries": [
+        "web/src/pages/Inbounds.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "inbounds.list",
+      "entries": [
+        "web/src/components/SubscriptionModal.tsx",
+        "web/src/pages/AccessGroups.tsx",
+        "web/src/pages/Inbounds.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "inbounds.set_enabled",
+      "entries": [
+        "web/src/pages/Inbounds.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "jobs.get",
+      "entries": [
+        "web/src/components/JobLifecycle.tsx",
+        "web/src/components/SubscriptionModal.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "jobs.list",
+      "entries": [
+        "web/src/pages/Logs.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "jobs.replay",
+      "entries": [
+        "web/src/components/JobLifecycle.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "journal.archive",
+      "entries": [
+        "web/src/pages/Logs.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "journal.checkpoint",
+      "entries": [
+        "web/src/pages/Logs.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "journal.checkpoints",
+      "entries": [
+        "web/src/pages/Logs.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "journal.export",
+      "entries": [
+        "web/src/pages/Logs.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "journal.get",
+      "entries": [
+        "web/src/components/Notifications.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "journal.list",
+      "entries": [
+        "web/src/components/LogModal.tsx",
+        "web/src/pages/Logs.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "journal.prune",
+      "entries": [
+        "web/src/pages/Logs.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "journal.verify",
+      "entries": [
+        "web/src/pages/Logs.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "nodes.drain",
+      "entries": [
+        "web/src/pages/Nodes.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "nodes.enroll",
+      "entries": [
+        "web/src/pages/Nodes.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "nodes.list",
+      "entries": [
+        "web/src/components/SubscriptionModal.tsx",
+        "web/src/pages/Fleet.tsx",
+        "web/src/pages/Nodes.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "nodes.provision",
+      "entries": [
+        "web/src/pages/Nodes.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "nodes.revoke",
+      "entries": [
+        "web/src/pages/Nodes.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "nodes.set_address",
+      "entries": [
+        "web/src/pages/Nodes.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "nodes.set_location",
+      "entries": [
+        "web/src/pages/Nodes.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "nodes.sync",
+      "entries": [
+        "web/src/pages/Nodes.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "nodes.update",
+      "entries": [
+        "web/src/pages/Nodes.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "notifications.ack",
+      "entries": [
+        "web/src/components/Notifications.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "notifications.hook.create",
+      "entries": [
+        "web/src/components/Notifications.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "notifications.hook.delete",
+      "entries": [
+        "web/src/components/Notifications.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "notifications.hooks",
+      "entries": [
+        "web/src/components/Notifications.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "notifications.list",
+      "entries": [
+        "web/src/components/Notifications.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "notifications.read",
+      "entries": [
+        "web/src/components/Notifications.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "notifications.read_all",
+      "entries": [
+        "web/src/components/Notifications.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "notifications.send",
+      "entries": [
+        "web/src/pages/Overview.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "outbounds.assign",
+      "entries": [
+        "web/src/pages/Outbounds.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "outbounds.delete",
+      "entries": [
+        "web/src/pages/Outbounds.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "outbounds.get",
+      "entries": [
+        "web/src/pages/Outbounds.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "outbounds.import",
+      "entries": [
+        "web/src/pages/Outbounds.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "outbounds.list",
+      "entries": [
+        "web/src/components/SubscriptionModal.tsx",
+        "web/src/pages/AccessGroups.tsx",
+        "web/src/pages/Outbounds.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "outbounds.set_enabled",
+      "entries": [
+        "web/src/pages/Outbounds.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "panel.update.check",
+      "entries": [
+        "web/src/pages/Overview.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "panel.update.set_mirror",
+      "entries": [
+        "web/src/pages/Overview.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "panel.update.start",
+      "entries": [
+        "web/src/pages/Overview.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "provisioning_templates.delete",
+      "entries": [
+        "web/src/pages/ProvisioningTemplates.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "provisioning_templates.get",
+      "entries": [
+        "web/src/pages/ProvisioningTemplates.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "provisioning_templates.import",
+      "entries": [
+        "web/src/pages/ProvisioningTemplates.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "provisioning_templates.list",
+      "entries": [
+        "web/src/components/SubscriptionModal.tsx",
+        "web/src/pages/ProvisioningTemplates.tsx",
+        "web/src/pages/Subscriptions.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "routing.graph",
+      "entries": [
+        "web/src/pages/Routing.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "server.status",
+      "entries": [
+        "web/src/pages/Overview.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "subscription.overrides.delete",
+      "entries": [
+        "web/src/pages/SubscriptionSettings.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "subscription.overrides.get",
+      "entries": [
+        "web/src/pages/SubscriptionSettings.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "subscription.overrides.update",
+      "entries": [
+        "web/src/pages/SubscriptionSettings.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "subscription.settings.get",
+      "entries": [
+        "web/src/pages/SubscriptionSettings.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "subscription.settings.update",
+      "entries": [
+        "web/src/pages/SubscriptionSettings.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "subscription.templates.create",
+      "entries": [
+        "web/src/pages/SubscriptionSettings.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "subscription.templates.delete",
+      "entries": [
+        "web/src/pages/SubscriptionSettings.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "subscription.templates.preview",
+      "entries": [
+        "web/src/pages/SubscriptionSettings.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "subscription.templates.update",
+      "entries": [
+        "web/src/pages/SubscriptionSettings.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "subscriptions.access",
+      "entries": [
+        "web/src/components/SubscriptionModal.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "subscriptions.activate_quota",
+      "entries": [
+        "web/src/components/SubscriptionModal.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "subscriptions.apply_template",
+      "entries": [
+        "web/src/components/SubscriptionModal.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "subscriptions.assign",
+      "entries": [
+        "web/src/components/SubscriptionModal.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "subscriptions.batch_activate_quota",
+      "entries": [
+        "web/src/pages/Subscriptions.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "subscriptions.batch_apply_template",
+      "entries": [
+        "web/src/pages/Subscriptions.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "subscriptions.batch_assign",
+      "entries": [
+        "web/src/pages/Subscriptions.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "subscriptions.batch_create",
+      "entries": [
+        "web/src/pages/Subscriptions.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "subscriptions.batch_delete",
+      "entries": [
+        "web/src/pages/Subscriptions.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "subscriptions.batch_unassign",
+      "entries": [
+        "web/src/pages/Subscriptions.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "subscriptions.burn_quota",
+      "entries": [
+        "web/src/components/SubscriptionModal.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "subscriptions.channels",
+      "entries": [
+        "web/src/components/SubscriptionModal.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "subscriptions.clear_route",
+      "entries": [
+        "web/src/components/SubscriptionModal.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "subscriptions.create",
+      "entries": [
+        "web/src/pages/Subscriptions.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "subscriptions.create_empty",
+      "entries": [
+        "web/src/pages/Subscriptions.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "subscriptions.get",
+      "entries": [
+        "web/src/api.ts"
+      ],
+      "fields": []
+    },
+    {
+      "action": "subscriptions.list",
+      "entries": [
+        "web/src/api.ts"
+      ],
+      "fields": []
+    },
+    {
+      "action": "subscriptions.rotate_token",
+      "entries": [
+        "web/src/components/SubscriptionModal.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "subscriptions.set_access_group",
+      "entries": [
+        "web/src/components/SubscriptionModal.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "subscriptions.set_assignments",
+      "entries": [
+        "web/src/components/SubscriptionModal.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "subscriptions.set_route",
+      "entries": [
+        "web/src/components/SubscriptionModal.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "subscriptions.set_user",
+      "entries": [
+        "web/src/components/SubscriptionModal.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "subscriptions.unassign",
+      "entries": [
+        "web/src/components/SubscriptionModal.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "system.backup",
+      "entries": [
+        "web/src/pages/Logs.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "vouchers.products.delete",
+      "entries": [
+        "web/src/pages/Vouchers.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "vouchers.products.list",
+      "entries": [
+        "web/src/pages/Vouchers.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "vouchers.products.set",
+      "entries": [
+        "web/src/pages/Vouchers.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "vouchers.redeem",
+      "entries": [
+        "web/src/pages/Vouchers.tsx"
+      ],
+      "fields": []
+    },
+    {
+      "action": "vouchers.redemptions.list",
+      "entries": [
+        "web/src/pages/Vouchers.tsx"
+      ],
+      "fields": []
+    }
+  ]
+}

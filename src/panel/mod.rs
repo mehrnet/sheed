@@ -38,6 +38,7 @@ mod subscription_headers;
 mod subscription_links;
 mod subscription_names;
 pub mod subscription_page;
+pub mod surface;
 pub mod telemetry;
 pub mod totp;
 pub mod updater;

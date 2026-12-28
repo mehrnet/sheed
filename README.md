@@ -30,7 +30,8 @@ key, certificates, runtime paths, and services.
 | [`src/control/`](src/control) | Node↔master control protocol, sequenced usage reports, snapshots/acks, resync, master hub, and the node poll loop. |
 | [`src/store/`](src/store) | Postgres-authoritative state, row-locked report/tick transactions, assignments, atomic voucher redemption, and LISTEN/NOTIFY. |
 | [`src/api.rs`](src/api.rs) | Shared action-manifest contract: actions, fields, choices, permissions, confirmations, and input validation. |
-| [`src/panel/`](src/panel) | Stateless master service, session/ack state, local + cross-process snapshot fan-out, connection actor/server, and the manifest-driven HTTP API + web shell. |
+| [`src/panel/`](src/panel) | Stateless master service, session/ack state, local + cross-process snapshot fan-out, connection actor/server, and the HTTP API + web shell. |
+| [`src/panel/surface.rs`](src/panel/surface.rs) | Curated CLI/TUI/WebUI surface catalogs and API/CLI/TUI/WebUI parity gap reporting. |
 | [`src/client.rs`](src/client.rs) | Manifest-driven API client: manifest rendering, typed field parsing, auto-login, and action execution. |
 | [`src/node/`](src/node) | The `sheed-node` binary modules: config, runtime, data plane, and OpenVPN auth helper. |
 | [`src/transport/`](src/transport) | mTLS server/client configs, client-certificate fingerprints, and CA/certificate provisioning helpers. |
@@ -51,14 +52,15 @@ boundary.
   redemption, stateless services safe for blue/green overlap, and a connection
   actor, readiness probes, graceful drain for blue/green upgrades, and an mTLS
   control listener with per-node certificate/token authentication.
-* `src/api` + `src/panel` API + web shell: one owner
-  capability manifest drives the HTTP API, dynamic CLI, and browser UI; the
-  panel uses Argon2 passwords and hashed bearer tokens. The browser UI is
-  SolidJS with manifest-driven navigation, dedicated node, inbound, and routing
+* `src/api` + `src/panel` API + web shell: one owner capability manifest
+  describes the HTTP API; the panel uses Argon2 passwords and hashed bearer
+  tokens. The browser UI is SolidJS with dedicated node, inbound, and routing
   pages, searchable and paginated subscriptions, action/detail modals,
-  WebSocket-first
-  invalidation with an HTTP long-poll fallback, and theme/locale controls
-  (English, Persian/RTL) in the account menu.
+  WebSocket-first invalidation with an HTTP long-poll fallback, and
+  theme/locale controls (English, Persian/RTL) in the account menu. The UI/CLI
+  are moving from runtime manifest rendering to curated surface catalogs;
+  [`docs/surface-parity.md`](docs/surface-parity.md) tracks the remaining
+  action/field gaps enforced by `tests/surface_parity.rs`.
 * `sheed-panel`: runnable panel instances with directory-scoped config, per-instance
   databases/secrets/runtime paths, local or remote CLI control, optional local
   certificate generation, node-certificate issuance, and systemd unit
@@ -119,7 +121,10 @@ for OpenVPN/AmneziaWG profile downloads, default routes, CCD generation, and
 routing isolation. `tests/panel_ui_parity.rs` enforces the API/UI contract:
 every action has a UI route or menu entry, every UI action exists in the
 manifest, modal field kinds and static payload fields match the API, and every
-UI path is documented. `docs/api-contract.json` is the content-addressed API
+UI path is documented. `tests/surface_parity.rs` checks the explicit curated
+CLI/TUI/WebUI catalogs against the API action catalog and pins the gap
+inventory in [`docs/surface-parity.md`](docs/surface-parity.md) and
+`docs/surface-gaps.json`. `docs/api-contract.json` is the content-addressed API
 surface snapshot; `docs/api.md` carries its hash.
 `tests/panel_api_contract.rs` also compares the router's actual routes against
 the documented endpoint catalog. When the contract changes, review the docs and
@@ -253,7 +258,7 @@ src/
   muv.rs                    voucher envelope
   id.rs                     machine-appointed ULID ids
   api.rs                    shared action-manifest contract
-  client.rs                 manifest-driven API client
+  client.rs                 API client for CLI commands
   replica.rs                subscription-page replica protocol
 
   billing/                  billing core
@@ -276,6 +281,7 @@ src/
   panel/                    panel service, HTTP API, and CLI
     actions/                action registry and handlers
     api/                    HTTP API and static web shell
+    surface.rs              curated CLI/TUI/WebUI parity catalogs
     config.rs               sheed.toml and instance discovery
     init.rs                 layout, master key, optional certificates
     serve.rs                control actor + HTTP API lifecycle
