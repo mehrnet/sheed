@@ -96,7 +96,8 @@ fn an_already_redeemed_token_stays_idempotent_after_its_claim_window() {
     // owner must not lose the account or activate anything twice.
     let replay = claim(&store, &key(), &t, now + 2 * 3600, 100).unwrap();
     assert!(replay.already_redeemed);
-    assert_eq!(replay.quota, first.quota);
+    assert_eq!(replay.quota.bytes, first.quota.bytes);
+    assert_eq!(replay.quota.priority, first.quota.priority);
 
     // It is still bound to that one subscription.
     assert_eq!(
