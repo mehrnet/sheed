@@ -44,6 +44,7 @@ mod assets;
 mod audit;
 mod events;
 mod login;
+mod marzban;
 mod subscription;
 mod vouchers;
 
@@ -377,6 +378,41 @@ pub fn router(state: ApiState) -> Router {
         .route("/api/v1/actions/{id}", post(run_action))
         .route("/api/v1/actions/{id}/preview", post(preview_action))
         .route("/api/v1/vouchers/redeem", post(public_redeem))
+        .route("/api/admin/token", post(marzban::admin_token))
+        .route("/api/admin", get(marzban::get_current_admin))
+        .route("/api/system", get(marzban::system_stats))
+        .route("/api/inbounds", get(marzban::inbounds))
+        .route("/api/core", get(marzban::core_stats))
+        .route(
+            "/api/user/{username}",
+            get(marzban::get_user)
+                .put(marzban::modify_user)
+                .delete(marzban::delete_user),
+        )
+        .route(
+            "/api/user/{username}/reset",
+            post(marzban::reset_user_usage),
+        )
+        .route(
+            "/api/user/{username}/revoke_sub",
+            post(marzban::revoke_user_subscription),
+        )
+        .route("/api/user/{username}/usage", get(marzban::get_user_usage))
+        .route(
+            "/api/user/{username}/active-next",
+            post(marzban::activate_next_plan),
+        )
+        .route(
+            "/api/user/{username}/set-owner",
+            axum::routing::put(marzban::set_user_owner),
+        )
+        .route("/api/users", get(marzban::get_users))
+        .route("/api/users/reset", post(marzban::reset_all_users_usage))
+        .route("/api/users/usage", get(marzban::get_users_usage))
+        .route(
+            "/api/users/expired",
+            get(marzban::get_expired_users).delete(marzban::delete_expired_users),
+        )
         .route("/api/v1/events/ticket", post(event_ticket))
         .route("/api/v1/events", get(events_socket))
         .route("/api/v1/events/poll", get(events_poll))
@@ -405,7 +441,12 @@ async fn security_headers(request: Request, next: Next) -> Response {
     let sensitive_api = path.starts_with("/api/v1/auth/")
         || path.starts_with("/api/v1/vouchers/")
         || path == "/api/v1/events/ticket"
-        || path.starts_with("/api/v1/actions/");
+        || path.starts_with("/api/v1/actions/")
+        || path.starts_with("/api/admin")
+        || path.starts_with("/api/user")
+        || path == "/api/system"
+        || path == "/api/inbounds"
+        || path == "/api/core";
     if sensitive_api || response.status().is_client_error() || response.status().is_server_error() {
         response
             .headers_mut()
@@ -590,8 +631,8 @@ struct Credentials {
 }
 
 #[derive(Debug, Serialize)]
-struct AuthResponse {
-    token: String,
+pub(super) struct AuthResponse {
+    pub(super) token: String,
     principal: Principal,
 }
 

@@ -284,6 +284,25 @@ impl Subscription {
         Ok(0)
     }
 
+    /// Reset a quota's usage counter and restore its full remaining allowance.
+    ///
+    /// Returns the number of used bytes cleared. The quota terms are unchanged;
+    /// a burned flag is preserved (burning is an audit event, not usage).
+    pub fn reset_quota_usage(&mut self, id: u64, now: u64) -> Result<u64, BillingError> {
+        if now < self.last_event_at {
+            return Err(BillingError::ClockWentBackwards);
+        }
+        let Some(quota) = self.quotas.iter_mut().find(|quota| quota.id == id) else {
+            return Ok(0);
+        };
+        let used = quota.used_bytes;
+        quota.used_bytes = 0;
+        quota.remaining_bytes = quota.terms.bytes;
+        quota.exhausted = false;
+        self.on_event(now)?;
+        Ok(used)
+    }
+
     /// Burn a quota. Remaining quota is forfeited.
     ///
     /// A quota whose minter did not set the `burnable` flag cannot be

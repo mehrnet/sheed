@@ -21,6 +21,7 @@ pub mod docs;
 pub mod events;
 pub mod links;
 pub mod live;
+pub mod marzban_contract;
 mod master;
 pub mod metrics;
 pub mod notifications;
