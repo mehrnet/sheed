@@ -814,9 +814,7 @@ impl NodeSession {
                         got: ack.node_id,
                     });
                 }
-                if ack.accepted {
-                    sink.observation_uploaded(&ack);
-                }
+                sink.observation_uploaded(&ack);
                 Ok(Vec::new())
             }
             Message::HeartbeatAck(ack) => {
