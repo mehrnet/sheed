@@ -56,10 +56,15 @@ pub enum ClientCommand {
     Me,
     /// Show master status (`server.status`).
     Status,
+    /// Open the interactive terminal UI.
+    Tui,
 }
 
 /// Execute one client command against `options.api_url`.
 pub async fn execute(command: ClientCommand, options: ClientOptions) -> Result<()> {
+    if matches!(&command, ClientCommand::Tui) {
+        return tui::run(options).await;
+    }
     let client =
         ApiClient::new(options.api_url.clone(), options.token.clone())?.with_credentials(&options);
 
@@ -116,11 +121,12 @@ pub async fn execute(command: ClientCommand, options: ClientOptions) -> Result<(
                 .await?;
             println!("{}", serde_json::to_string_pretty(&value)?);
         }
+        ClientCommand::Tui => unreachable!("handled before building the base client"),
     }
     Ok(())
 }
 
-struct ApiClient {
+pub struct ApiClient {
     http: HttpClient,
     base: String,
     base_url: reqwest::Url,
@@ -129,6 +135,27 @@ struct ApiClient {
 }
 
 impl ApiClient {
+    /// Build an authenticated API client from CLI/TUI connection options.
+    pub async fn from_options(options: &ClientOptions) -> Result<Self> {
+        Self::new(options.api_url.clone(), options.token.clone())?
+            .with_credentials(options)
+            .authenticated()
+            .await
+    }
+
+    /// Execute one panel action by id.
+    pub async fn action(&self, action_id: &str, body: &Value) -> Result<Value> {
+        let path = format!("/api/v1/actions/{action_id}");
+        validate_local_api_path(&path)?;
+        self.post(&path, body).await
+    }
+
+    /// Read the authenticated principal.
+    pub async fn principal(&self) -> Result<crate::api::Principal> {
+        let value = self.get("/api/v1/me").await?;
+        serde_json::from_value(value).context("decoding principal")
+    }
+
     fn new(base: String, token: Option<String>) -> Result<Self> {
         let base = base.trim_end_matches('/').to_owned();
         if base.is_empty() {
@@ -452,7 +479,7 @@ fn prompt_field(field: &Field) -> Result<Value> {
     parse_field_value(field, &raw)
 }
 
-fn parse_field_value(field: &Field, raw: &str) -> Result<Value> {
+pub(crate) fn parse_field_value(field: &Field, raw: &str) -> Result<Value> {
     let value = match field.kind {
         FieldKind::Integer => {
             let number: i64 = raw
@@ -538,3 +565,6 @@ fn confirm(action: &ActionSpec, yes: bool) -> Result<()> {
 
 #[cfg(test)]
 mod tests;
+
+pub mod curated;
+pub mod tui;

@@ -1,5 +1,5 @@
 import { createEffect, createSignal, For, on, onCleanup, onMount, Show, Switch, Match } from "solid-js";
-import { ApiError, errorMessage, fetchManifest, getToken, setToken, setupStatus } from "./api";
+import { ApiError, errorMessage, fetchPrincipal, getToken, setToken, setupStatus } from "./api";
 import { initRouter, matchRoute, path } from "./router";
 import { RealtimeClient } from "./realtime";
 import { connectionStatus, initNetworkMonitoring } from "./network";
@@ -22,7 +22,9 @@ import { ProvisioningTemplates } from "./pages/ProvisioningTemplates";
 import { Routing } from "./pages/Routing";
 import { Vouchers } from "./pages/Vouchers";
 import { Logs } from "./pages/Logs";
-import { Category, NotFound } from "./pages/Category";
+import { NotFound } from "./pages/Category";
+import { Admins } from "./pages/Admins";
+import { curatedManifest } from "./curated";
 import { Login } from "./pages/Login";
 import { NoOwner } from "./pages/NoOwner";
 import { t, tOr } from "./i18n";
@@ -37,8 +39,8 @@ export default function App() {
   const [refreshTick, setRefreshTick] = createSignal(0);
 
   async function loadManifest() {
-    const loaded = await fetchManifest();
-    setManifest(loaded);
+    const principal = await fetchPrincipal();
+    setManifest(curatedManifest(principal));
     setView("app");
   }
 
@@ -165,10 +167,12 @@ export default function App() {
         return <Routing refresh={refreshTick()} />;
       case "logs":
         return <Logs manifest={current} refresh={refreshTick()} active={key === routeKey()} />;
+      case "panel":
+        return <Admins manifest={current} refresh={refreshTick()} />;
       case "__not-found":
         return <NotFound />;
       default:
-        return <Category category={key} manifest={current} />;
+        return <NotFound />;
     }
   }
 

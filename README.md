@@ -32,7 +32,7 @@ key, certificates, runtime paths, and services.
 | [`src/api.rs`](src/api.rs) | Shared action-manifest contract: actions, fields, choices, permissions, confirmations, and input validation. |
 | [`src/panel/`](src/panel) | Stateless master service, session/ack state, local + cross-process snapshot fan-out, connection actor/server, and the HTTP API + web shell. |
 | [`src/panel/surface.rs`](src/panel/surface.rs) | Curated CLI/TUI/WebUI surface catalogs and API/CLI/TUI/WebUI parity gap reporting. |
-| [`src/client.rs`](src/client.rs) | Manifest-driven API client: manifest rendering, typed field parsing, auto-login, and action execution. |
+| [`src/client.rs`](src/client.rs) | API client shared by the curated CLI and TUI: typed field parsing, auto-login, and action execution. |
 | [`src/node/`](src/node) | The `sheed-node` binary modules: config, runtime, data plane, and OpenVPN auth helper. |
 | [`src/transport/`](src/transport) | mTLS server/client configs, client-certificate fingerprints, and CA/certificate provisioning helpers. |
 
@@ -173,20 +173,30 @@ target/debug/sheed-panel -C /tmp/sheed1 setup --username root
 
 # Serve it, then open the web UI and sign in.
 target/debug/sheed-panel -C /tmp/sheed1 serve
-target/debug/sheed-panel -C /tmp/sheed1 actions
-target/debug/sheed-panel -C /tmp/sheed1 run subscriptions.activate_quota \
-  --field subscription_id=1 --field gb=10 --yes
+
+# Curated CLI commands (the static catalog also drives --help).
+target/debug/sheed-panel -C /tmp/sheed1 users list
+target/debug/sheed-panel -C /tmp/sheed1 users create \
+  --name alice --quota-gb 10 --duration-h 720 --yes
+target/debug/sheed-panel -C /tmp/sheed1 users quota-add \
+  --subscription-id 1 --gb 10 --duration-h 720 --yes
+target/debug/sheed-panel -C /tmp/sheed1 nodes list --json
+target/debug/sheed-panel -C /tmp/sheed1 tui
 
 # Control a remote instance with a URL and credentials.
 target/debug/sheed-panel --api-url https://panel.example.com \
-  --user root --password '...' actions
+  --user root --password '...' nodes list
 ```
 
-Open `http://127.0.0.1:54330/` for the manifest-driven web shell. See
-[`docs/api.md`](docs/api.md) for the manifest schema, every action, permission
-scopes, error shape, and known gaps (notably: no idempotency keys yet).
-See [`docs/instances.md`](docs/instances.md) for the full configuration and
-multi-instance deployment model.
+Open `http://127.0.0.1:54330/` for the curated SolidJS web shell. The WebUI,
+CLI, and TUI each own a static catalog in `src/panel/surface/` and
+`web/src/surface.json`; `/api/v1/manifest` remains an API discoverability
+surface for external clients but no longer drives our own surfaces. See
+[`docs/surface-parity.md`](docs/surface-parity.md) for the API/CLI/TUI/WebUI
+coverage report. See [`docs/api.md`](docs/api.md) for the API contract,
+permission scopes, error shape, and known gaps (notably: no mandatory
+idempotency keys yet). See [`docs/instances.md`](docs/instances.md) for the
+full configuration and multi-instance deployment model.
 
 ## Data-plane node
 
@@ -213,9 +223,9 @@ target/debug/sheed-node -C /tmp/node5 init \
   --key /tmp/node5-certs/node.key
 
 # 4. On the panel: provision the token and fingerprint for the same ID.
-target/debug/sheed-panel -C /tmp/sheed1 run nodes.provision \
-  --field node_id=<printed-id> --field token=<token> \
-  --field cert_fingerprint=<fingerprint> --yes
+target/debug/sheed-panel -C /tmp/sheed1 nodes provision \
+  --node-id <printed-id> --token <token> \
+  --cert-fingerprint <fingerprint> --yes
 
 # 5. Run the node.
 target/debug/sheed-node -C /tmp/node5 run

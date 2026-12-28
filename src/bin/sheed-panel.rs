@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
 use serde_json::json;
 use sheed::client::{ClientCommand, ClientOptions};
 
@@ -183,16 +183,23 @@ enum Command {
     /// Show the authenticated principal.
     Me,
 
+    /// Open the interactive terminal UI.
+    Tui,
+
     /// Print the raw action manifest.
+    #[command(hide = true)]
     Manifest,
 
     /// List available actions.
+    #[command(hide = true)]
     Actions,
 
     /// Show one action's fields, permissions, and confirmation.
+    #[command(hide = true)]
     Show { action: String },
 
     /// Execute an action. Field values are `name=value`.
+    #[command(hide = true)]
     Run {
         action: String,
         #[arg(long = "field", value_name = "NAME=VALUE")]
@@ -207,6 +214,10 @@ enum Command {
 
     /// Show master status (`server.status`).
     Status,
+
+    /// Curated domain commands from the embedded CLI catalog.
+    #[command(external_subcommand)]
+    Curated(Vec<String>),
 }
 
 #[derive(Debug, Subcommand)]
@@ -231,9 +242,19 @@ async fn main() {
     }
 }
 
+fn parse_cli() -> Cli {
+    let mut command = Cli::command();
+    if let Ok(catalog) = sheed::panel::surface::cli::CliCatalog::parse() {
+        command = command.after_help(catalog.help_overview());
+    }
+    let matches = command.get_matches();
+    <Cli as Parser>::from_arg_matches(&matches).unwrap_or_else(|error| error.exit())
+}
+
 async fn run() -> Result<()> {
-    let cli = Cli::parse();
+    let cli = parse_cli();
     let instance = Instance::discover(cli.directory.clone(), cli.config.clone())?;
+    let connection = ConnectionFlags::from_cli(&cli);
 
     match cli.command {
         Command::Init {
@@ -411,34 +432,27 @@ async fn run() -> Result<()> {
                 }
             }
         }
+        Command::Tui => {
+            let options = connection.options(&instance, connection.save_token.clone())?;
+            sheed::client::tui::run(options).await?;
+        }
+        Command::Curated(args) => {
+            sheed::client::curated::run(&args, || {
+                connection.options(&instance, connection.save_token.clone())
+            })
+            .await?;
+        }
         command => {
             let command = to_client_command(command);
             let save_token = match &command {
-                ClientCommand::Login { .. } => cli
+                ClientCommand::Login { .. } => connection
                     .save_token
                     .clone()
                     .or_else(|| instance.config_path.exists().then(|| instance.token_path())),
-                _ => cli.save_token.clone(),
+                _ => connection.save_token.clone(),
             };
-            let token = if cli.token.is_some() {
-                cli.token.clone()
-            } else if cli.user.is_some() {
-                None
-            } else {
-                config::read_secret(&instance.token_path())?
-            };
-            let api_url = cli.api_url.clone().unwrap_or_else(|| instance.api_url());
-            sheed::client::execute(
-                command,
-                ClientOptions {
-                    api_url,
-                    token,
-                    username: cli.user.clone(),
-                    password: cli.password.clone(),
-                    save_token,
-                },
-            )
-            .await?;
+            let options = connection.options(&instance, save_token)?;
+            sheed::client::execute(command, options).await?;
         }
     }
     Ok(())
@@ -583,6 +597,44 @@ fn issue_node_cert(
     Ok(())
 }
 
+struct ConnectionFlags {
+    api_url: Option<String>,
+    token: Option<String>,
+    user: Option<String>,
+    password: Option<String>,
+    save_token: Option<PathBuf>,
+}
+
+impl ConnectionFlags {
+    fn from_cli(cli: &Cli) -> Self {
+        Self {
+            api_url: cli.api_url.clone(),
+            token: cli.token.clone(),
+            user: cli.user.clone(),
+            password: cli.password.clone(),
+            save_token: cli.save_token.clone(),
+        }
+    }
+
+    fn options(&self, instance: &Instance, save_token: Option<PathBuf>) -> Result<ClientOptions> {
+        let token = if self.token.is_some() {
+            self.token.clone()
+        } else if self.user.is_some() {
+            None
+        } else {
+            config::read_secret(&instance.token_path())?
+        };
+        let api_url = self.api_url.clone().unwrap_or_else(|| instance.api_url());
+        Ok(ClientOptions {
+            api_url,
+            token,
+            username: self.user.clone(),
+            password: self.password.clone(),
+            save_token,
+        })
+    }
+}
+
 fn to_client_command(command: Command) -> ClientCommand {
     match command {
         Command::Login { username, password } => ClientCommand::Login { username, password },
@@ -602,6 +654,7 @@ fn to_client_command(command: Command) -> ClientCommand {
             yes,
         },
         Command::Status => ClientCommand::Status,
+        Command::Tui => ClientCommand::Tui,
         other => unreachable!("not a client command: {other:?}"),
     }
 }

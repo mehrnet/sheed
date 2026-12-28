@@ -1,4 +1,4 @@
-import type { Manifest, SubscriptionPage, SubscriptionSummary } from "./types";
+import type { Principal, SubscriptionPage, SubscriptionSummary } from "./types";
 import { beginRequest, endRequest } from "./network";
 
 const TOKEN_KEY = "sheed_token";
@@ -93,8 +93,8 @@ export async function login(
   return response;
 }
 
-export async function fetchManifest(): Promise<Manifest> {
-  return request("/api/v1/manifest");
+export async function fetchPrincipal(): Promise<Principal> {
+  return request("/api/v1/me");
 }
 
 export async function runAction<T = unknown>(id: string, input: Record<string, unknown>): Promise<T> {

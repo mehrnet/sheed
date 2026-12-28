@@ -116,6 +116,39 @@ fn service_unit_uses_the_instance_directory() {
 }
 
 #[test]
+fn curated_commands_are_listed_and_expose_catalog_flags() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path().join("curated-cli");
+    sheed()
+        .args(["-C", root.to_str().unwrap(), "init", "--name", "curated"])
+        .assert()
+        .success();
+
+    sheed()
+        .args(["--help"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Curated commands"))
+        .stdout(predicate::str::contains("users"))
+        .stdout(predicate::str::contains("nodes"))
+        .stdout(predicate::str::contains("tui"));
+
+    sheed()
+        .args(["users", "create", "--help"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("--name"))
+        .stdout(predicate::str::contains("--template-id"))
+        .stdout(predicate::str::contains("--duration-h"));
+
+    sheed()
+        .args(["nodes", "update", "--help"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("--node-id"));
+}
+
+#[test]
 fn node_cert_issues_a_client_certificate_and_fingerprint() {
     let workspace = TempDir::new().unwrap();
     let root = workspace.path().join("five");

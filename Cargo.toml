@@ -31,7 +31,7 @@ anyhow = "1"
 argon2 = "0.5"
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
-clap = { version = "4", features = ["derive", "env"] }
+clap = { version = "4", features = ["derive", "env", "string"] }
 crossterm = "0.28"
 curve25519-dalek = "5.1"
 data-encoding = "2"
