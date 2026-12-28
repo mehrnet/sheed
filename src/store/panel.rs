@@ -40,6 +40,20 @@ impl PgStore {
         row.as_ref().map(panel_admin_from_row).transpose()
     }
 
+    pub async fn panel_admin_by_username(
+        &self,
+        username: &str,
+    ) -> Result<Option<PanelAdminSummary>, StoreError> {
+        let row = sqlx::query(
+            "SELECT id, username, role, disabled, permissions, own_permissions, created_at, password_changed_at, totp_enabled
+             FROM panel_users WHERE username = $1",
+        )
+        .bind(username)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref().map(panel_admin_from_row).transpose()
+    }
+
     pub async fn create_panel_admin(
         &self,
         username: &str,

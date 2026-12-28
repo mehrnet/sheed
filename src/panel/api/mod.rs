@@ -22,7 +22,7 @@ use axum::{
     http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
-    routing::{get, post},
+    routing::{delete, get, post, put},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -44,6 +44,7 @@ mod assets;
 mod audit;
 mod events;
 mod login;
+mod marzban;
 mod subscription;
 mod vouchers;
 
@@ -55,6 +56,16 @@ use subscription::subscription_token;
 use vouchers::public_redeem;
 
 use audit::{journal_action, journal_authorization_change, journal_denied, journal_security};
+use marzban::{
+    activate_next_plan as mz_active_next, admin_token as mz_admin_token, core_stats as mz_core,
+    create_user as mz_create_user, delete_expired_users as mz_delete_expired,
+    delete_user as mz_delete_user, get_current_admin as mz_current_admin,
+    get_expired_users as mz_expired, get_user as mz_get_user, get_user_usage as mz_user_usage,
+    get_users as mz_get_users, get_users_usage as mz_users_usage, inbounds as mz_inbounds,
+    modify_user as mz_modify_user, reset_all_users_usage as mz_reset_all,
+    reset_user_usage as mz_reset_usage, revoke_user_subscription as mz_revoke_sub,
+    set_user_owner as mz_set_owner, system_stats as mz_system,
+};
 
 pub(super) const CUSTOM_PAGE_CSP: &str = crate::subscription_render::PAGE_CSP;
 
@@ -377,6 +388,25 @@ pub fn router(state: ApiState) -> Router {
         .route("/api/v1/actions/{id}", post(run_action))
         .route("/api/v1/actions/{id}/preview", post(preview_action))
         .route("/api/v1/vouchers/redeem", post(public_redeem))
+        .route("/api/admin/token", post(mz_admin_token))
+        .route("/api/admin", get(mz_current_admin))
+        .route("/api/system", get(mz_system))
+        .route("/api/inbounds", get(mz_inbounds))
+        .route("/api/core", get(mz_core))
+        .route("/api/user", post(mz_create_user))
+        .route("/api/user/{username}", get(mz_get_user))
+        .route("/api/user/{username}", put(mz_modify_user))
+        .route("/api/user/{username}", delete(mz_delete_user))
+        .route("/api/user/{username}/reset", post(mz_reset_usage))
+        .route("/api/user/{username}/revoke_sub", post(mz_revoke_sub))
+        .route("/api/user/{username}/usage", get(mz_user_usage))
+        .route("/api/user/{username}/active-next", post(mz_active_next))
+        .route("/api/user/{username}/set-owner", put(mz_set_owner))
+        .route("/api/users", get(mz_get_users))
+        .route("/api/users/reset", post(mz_reset_all))
+        .route("/api/users/usage", get(mz_users_usage))
+        .route("/api/users/expired", get(mz_expired))
+        .route("/api/users/expired", delete(mz_delete_expired))
         .route("/api/v1/events/ticket", post(event_ticket))
         .route("/api/v1/events", get(events_socket))
         .route("/api/v1/events/poll", get(events_poll))
@@ -405,7 +435,12 @@ async fn security_headers(request: Request, next: Next) -> Response {
     let sensitive_api = path.starts_with("/api/v1/auth/")
         || path.starts_with("/api/v1/vouchers/")
         || path == "/api/v1/events/ticket"
-        || path.starts_with("/api/v1/actions/");
+        || path.starts_with("/api/v1/actions/")
+        || path.starts_with("/api/admin")
+        || path.starts_with("/api/user")
+        || path == "/api/system"
+        || path == "/api/inbounds"
+        || path == "/api/core";
     if sensitive_api || response.status().is_client_error() || response.status().is_server_error() {
         response
             .headers_mut()
@@ -590,8 +625,8 @@ struct Credentials {
 }
 
 #[derive(Debug, Serialize)]
-struct AuthResponse {
-    token: String,
+pub(super) struct AuthResponse {
+    pub(super) token: String,
     principal: Principal,
 }
 

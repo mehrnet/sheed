@@ -289,6 +289,101 @@ pub const HTTP_ROUTES: &[HttpRoutePolicy] = &[
         path: "/api/v1/vouchers/redeem",
         auth: RouteAuth::PublicVoucher,
     },
+    HttpRoutePolicy {
+        method: "POST",
+        path: "/api/admin/token",
+        auth: RouteAuth::Public,
+    },
+    HttpRoutePolicy {
+        method: "GET",
+        path: "/api/admin",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "GET",
+        path: "/api/system",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "GET",
+        path: "/api/inbounds",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "GET",
+        path: "/api/core",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "POST",
+        path: "/api/user",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "GET",
+        path: "/api/user/{username}",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "PUT",
+        path: "/api/user/{username}",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "DELETE",
+        path: "/api/user/{username}",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "POST",
+        path: "/api/user/{username}/reset",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "POST",
+        path: "/api/user/{username}/revoke_sub",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "POST",
+        path: "/api/user/{username}/active-next",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "PUT",
+        path: "/api/user/{username}/set-owner",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "GET",
+        path: "/api/user/{username}/usage",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "GET",
+        path: "/api/users",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "POST",
+        path: "/api/users/reset",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "GET",
+        path: "/api/users/usage",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "GET",
+        path: "/api/users/expired",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "DELETE",
+        path: "/api/users/expired",
+        auth: RouteAuth::Bearer,
+    },
 ];
 
 pub fn route_policy(method: &str, path: &str) -> Option<&'static HttpRoutePolicy> {

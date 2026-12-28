@@ -78,6 +78,10 @@ stored outside the billing snapshot:
   fixed billing allows only one mutable quota #0 and rejects stacked
   activations, template quota stacking, and voucher top-ups; updating quota
   #0 mutates capacity/expiry in place while preserving `used_bytes`;
+* frozen Marzban v0.8.4 compatibility mappings in `marzban_users`
+  (`username -> subscription_id`, opaque proxy/inbound settings, status,
+  note, reset strategy, next plan, and explicit reset usage balance); see
+  [`marzban-compat.md`](marzban-compat.md);
 * voucher product mappings (`voucher_products`) from `(provider_id, product_id)`
   to an Access Group and optional quota plan (`quota_bytes`, `validity_seconds`);
   legacy v1 tokens still carry their own quota terms, while contract v2 tokens
@@ -113,6 +117,23 @@ subscriptions(
 );
 CREATE INDEX subscriptions_next_event
     ON subscriptions (next_event_at) WHERE next_event_at IS NOT NULL;
+
+marzban_users(                     -- frozen Marzban v0.8.4 facade mapping
+    username TEXT PRIMARY KEY,
+    subscription_id BIGINT NOT NULL UNIQUE REFERENCES subscriptions(id) ON DELETE CASCADE,
+    status TEXT NOT NULL DEFAULT 'active',
+    data_limit_reset_strategy TEXT NOT NULL DEFAULT 'no_reset',
+    note TEXT,
+    proxies JSONB NOT NULL DEFAULT '{}'::jsonb,
+    inbounds JSONB NOT NULL DEFAULT '{}'::jsonb,
+    on_hold_timeout BIGINT,
+    on_hold_expire_duration BIGINT,
+    next_plan JSONB,
+    auto_delete_in_days INTEGER,
+    reset_used_traffic BIGINT NOT NULL DEFAULT 0,
+    created_at BIGINT NOT NULL,
+    updated_at BIGINT NOT NULL
+);
 
 assignments(
     node_id TEXT NOT NULL,          -- machine-appointed ULID

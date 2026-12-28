@@ -130,9 +130,12 @@ const ENDPOINTS: &[(&str, &str, &str, &str)] = &[
     ),
 ];
 
-pub fn documented_endpoints() -> &'static [(&'static str, &'static str, &'static str, &'static str)]
-{
+pub fn documented_endpoints() -> Vec<(&'static str, &'static str, &'static str, &'static str)> {
     ENDPOINTS
+        .iter()
+        .copied()
+        .chain(crate::panel::marzban_contract::ENDPOINTS.iter().copied())
+        .collect()
 }
 
 pub fn render_html() -> String {
@@ -252,7 +255,7 @@ th {{ color:var(--muted); font-weight:650; font-size:.72rem; text-transform:uppe
 <table><thead><tr><th>Method</th><th>Path</th><th>Auth</th><th>Purpose</th></tr></thead><tbody>
 "##
     );
-    for (method, path, auth, purpose) in ENDPOINTS {
+    for (method, path, auth, purpose) in documented_endpoints() {
         let _ = writeln!(
             out,
             "<tr><td><code>{}</code></td><td><code>{}</code></td><td>{}</td><td>{}</td></tr>",
