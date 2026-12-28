@@ -11,7 +11,7 @@ use crate::panel::marzban_contract::MARZBAN_CONTRACT_VERSION;
 use super::{MarzbanError, authenticate_marzban, can_read_record, model, now, store_error};
 use crate::panel::api::{ApiState, RequestMeta};
 
-pub(super) async fn system_stats(
+pub(crate) async fn system_stats(
     State(state): State<ApiState>,
     Extension(meta): Extension<RequestMeta>,
     headers: HeaderMap,
@@ -100,7 +100,7 @@ fn mapped_protocol(protocol: &str) -> Option<&'static str> {
     }
 }
 
-pub(super) async fn inbounds(
+pub(crate) async fn inbounds(
     State(state): State<ApiState>,
     Extension(meta): Extension<RequestMeta>,
     headers: HeaderMap,
@@ -145,7 +145,7 @@ pub(super) async fn inbounds(
     Ok(axum::Json(json!(grouped)))
 }
 
-pub(super) async fn core_stats(
+pub(crate) async fn core_stats(
     State(state): State<ApiState>,
     Extension(meta): Extension<RequestMeta>,
     headers: HeaderMap,

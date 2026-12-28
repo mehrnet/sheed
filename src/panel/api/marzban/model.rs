@@ -41,7 +41,9 @@ pub struct ParsedUserModify {
 }
 
 pub fn iso(unix: u64) -> String {
-    DateTime::<Utc>::from_timestamp(unix, 0)
+    i64::try_from(unix)
+        .ok()
+        .and_then(|value| DateTime::<Utc>::from_timestamp(value, 0))
         .map(|value| value.format("%Y-%m-%dT%H:%M:%S").to_string())
         .unwrap_or_else(|| "1970-01-01T00:00:00".to_owned())
 }

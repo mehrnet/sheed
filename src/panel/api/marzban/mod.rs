@@ -18,6 +18,8 @@ pub(super) use users::{
     reset_user_usage, revoke_user_subscription, set_user_owner,
 };
 
+use std::collections::BTreeMap;
+
 use axum::body::Bytes;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -193,10 +195,10 @@ fn percent_decode(input: &str) -> Result<String, MarzbanError> {
         .map_err(|_| MarzbanError::unprocessable("request body is not valid UTF-8"))
 }
 
-pub(super) fn parse_form(body: &Bytes) -> Result<Map<String, String>, MarzbanError> {
+pub(super) fn parse_form(body: &Bytes) -> Result<BTreeMap<String, String>, MarzbanError> {
     let text = std::str::from_utf8(body)
         .map_err(|_| MarzbanError::unprocessable("form body is not valid UTF-8"))?;
-    let mut fields = Map::new();
+    let mut fields = BTreeMap::new();
     for pair in text.split('&').filter(|pair| !pair.is_empty()) {
         let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
         fields.insert(percent_decode(key)?, percent_decode(value)?);

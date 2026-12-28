@@ -68,7 +68,7 @@ async fn visible_records(
         .collect())
 }
 
-pub(super) async fn create_user(
+pub(crate) async fn create_user(
     State(state): State<ApiState>,
     Extension(meta): Extension<RequestMeta>,
     headers: HeaderMap,
@@ -115,7 +115,7 @@ pub(super) async fn create_user(
     )))
 }
 
-pub(super) async fn get_user(
+pub(crate) async fn get_user(
     State(state): State<ApiState>,
     Extension(meta): Extension<RequestMeta>,
     headers: HeaderMap,
@@ -132,7 +132,7 @@ pub(super) async fn get_user(
     )))
 }
 
-pub(super) async fn get_users(
+pub(crate) async fn get_users(
     State(state): State<ApiState>,
     Extension(meta): Extension<RequestMeta>,
     headers: HeaderMap,
@@ -260,7 +260,7 @@ fn compare_field(
     }
 }
 
-pub(super) async fn modify_user(
+pub(crate) async fn modify_user(
     State(state): State<ApiState>,
     Extension(meta): Extension<RequestMeta>,
     headers: HeaderMap,
@@ -290,7 +290,7 @@ pub(super) async fn modify_user(
     )))
 }
 
-pub(super) async fn delete_user(
+pub(crate) async fn delete_user(
     State(state): State<ApiState>,
     Extension(meta): Extension<RequestMeta>,
     headers: HeaderMap,
@@ -308,7 +308,7 @@ pub(super) async fn delete_user(
     Ok(axum::Json(json!({ "detail": "User successfully deleted" })))
 }
 
-pub(super) async fn reset_user_usage(
+pub(crate) async fn reset_user_usage(
     State(state): State<ApiState>,
     Extension(meta): Extension<RequestMeta>,
     headers: HeaderMap,
@@ -334,7 +334,7 @@ pub(super) async fn reset_user_usage(
     )))
 }
 
-pub(super) async fn reset_all_users_usage(
+pub(crate) async fn reset_all_users_usage(
     State(state): State<ApiState>,
     Extension(meta): Extension<RequestMeta>,
     headers: HeaderMap,
@@ -357,7 +357,7 @@ pub(super) async fn reset_all_users_usage(
     Ok(axum::Json(json!({ "detail": "Users successfully reset." })))
 }
 
-pub(super) async fn revoke_user_subscription(
+pub(crate) async fn revoke_user_subscription(
     State(state): State<ApiState>,
     Extension(meta): Extension<RequestMeta>,
     headers: HeaderMap,
@@ -401,7 +401,7 @@ pub(super) async fn revoke_user_subscription(
     )))
 }
 
-pub(super) async fn get_user_usage(
+pub(crate) async fn get_user_usage(
     State(state): State<ApiState>,
     Extension(meta): Extension<RequestMeta>,
     headers: HeaderMap,
@@ -446,7 +446,7 @@ fn validate_usage_range(query: &[(String, String)]) -> Result<(), MarzbanError> 
     Ok(())
 }
 
-pub(super) async fn get_users_usage(
+pub(crate) async fn get_users_usage(
     State(state): State<ApiState>,
     Extension(meta): Extension<RequestMeta>,
     headers: HeaderMap,
@@ -502,7 +502,7 @@ fn expired_records(
         .collect())
 }
 
-pub(super) async fn get_expired_users(
+pub(crate) async fn get_expired_users(
     State(state): State<ApiState>,
     Extension(meta): Extension<RequestMeta>,
     headers: HeaderMap,
@@ -519,7 +519,7 @@ pub(super) async fn get_expired_users(
     Ok(axum::Json(json!(usernames)))
 }
 
-pub(super) async fn delete_expired_users(
+pub(crate) async fn delete_expired_users(
     State(state): State<ApiState>,
     Extension(meta): Extension<RequestMeta>,
     headers: HeaderMap,
@@ -551,7 +551,7 @@ pub(super) async fn delete_expired_users(
     Ok(axum::Json(json!(usernames)))
 }
 
-pub(super) async fn set_user_owner(
+pub(crate) async fn set_user_owner(
     State(state): State<ApiState>,
     Extension(meta): Extension<RequestMeta>,
     headers: HeaderMap,
@@ -587,7 +587,7 @@ pub(super) async fn set_user_owner(
     )))
 }
 
-pub(super) async fn activate_next_plan(
+pub(crate) async fn activate_next_plan(
     State(state): State<ApiState>,
     Extension(meta): Extension<RequestMeta>,
     headers: HeaderMap,

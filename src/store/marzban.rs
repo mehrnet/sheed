@@ -2,6 +2,7 @@
 
 use serde_json::Value;
 
+use super::overage::quota_overage_tx;
 use super::*;
 use crate::billing::{BillingMode, Subscription};
 
@@ -65,7 +66,10 @@ pub struct MarzbanUserUpdate {
     pub quota_expires_at: Option<Option<u64>>,
 }
 
-const MARZBAN_USER_SELECT: &str = "
+macro_rules! marzban_user_select {
+    ($suffix:literal) => {
+        concat!(
+            "
     SELECT m.username, m.status, m.data_limit_reset_strategy, m.note, m.proxies, m.inbounds,
            m.on_hold_timeout, m.on_hold_expire_duration, m.next_plan, m.auto_delete_in_days,
            m.reset_used_traffic, m.created_at, m.updated_at,
@@ -83,7 +87,11 @@ const MARZBAN_USER_SELECT: &str = "
     FROM marzban_users m
     JOIN subscriptions s ON s.id = m.subscription_id
     LEFT JOIN panel_users u ON u.id = s.managed_by
-";
+",
+            $suffix
+        )
+    };
+}
 
 fn optional_u64(value: Option<i64>, label: &'static str) -> Result<Option<u64>, StoreError> {
     value
@@ -134,8 +142,7 @@ async fn marzban_user_tx(
     tx: &mut Transaction<'_, Postgres>,
     username: &str,
 ) -> Result<Option<MarzbanUserRecord>, StoreError> {
-    let sql = format!("{MARZBAN_USER_SELECT} WHERE m.username = $1");
-    let row = sqlx::query(&sql)
+    let row = sqlx::query(marzban_user_select!(" WHERE m.username = $1"))
         .bind(username)
         .fetch_optional(&mut **tx)
         .await?;
@@ -162,8 +169,7 @@ impl PgStore {
         &self,
         username: &str,
     ) -> Result<Option<MarzbanUserRecord>, StoreError> {
-        let sql = format!("{MARZBAN_USER_SELECT} WHERE m.username = $1");
-        let row = sqlx::query(&sql)
+        let row = sqlx::query(marzban_user_select!(" WHERE m.username = $1"))
             .bind(username)
             .fetch_optional(&self.pool)
             .await?;
@@ -171,8 +177,9 @@ impl PgStore {
     }
 
     pub async fn list_marzban_users(&self) -> Result<Vec<MarzbanUserRecord>, StoreError> {
-        let sql = format!("{MARZBAN_USER_SELECT} ORDER BY m.username");
-        let rows = sqlx::query(&sql).fetch_all(&self.pool).await?;
+        let rows = sqlx::query(marzban_user_select!(" ORDER BY m.username"))
+            .fetch_all(&self.pool)
+            .await?;
         rows.iter().map(decode_marzban_user).collect()
     }
 

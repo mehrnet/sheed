@@ -8,7 +8,7 @@ use super::model::{admin_response, used_traffic};
 use super::{MarzbanError, authenticate_marzban, is_sudo, parse_form};
 use crate::panel::api::{ApiState, RequestMeta};
 
-pub(super) async fn admin_token(
+pub(crate) async fn admin_token(
     State(state): State<ApiState>,
     Extension(meta): Extension<RequestMeta>,
     body: Bytes,
@@ -38,7 +38,7 @@ pub(super) async fn admin_token(
     })))
 }
 
-pub(super) async fn get_current_admin(
+pub(crate) async fn get_current_admin(
     State(state): State<ApiState>,
     Extension(meta): Extension<RequestMeta>,
     headers: HeaderMap,
