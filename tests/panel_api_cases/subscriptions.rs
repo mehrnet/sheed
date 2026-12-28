@@ -12,7 +12,7 @@ async fn batch_quota_activation_and_errors(pool: sqlx::PgPool) {
         &app,
         &token,
         "subscriptions.batch_activate_quota",
-        json!({ "subscriptions": [1, 2], "gb": 5, "duration_h": 24 }),
+        json!({ "subscriptions": [1, 2], "bytes": 5368709120 }),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{value}");
@@ -42,7 +42,7 @@ async fn batch_quota_activation_and_errors(pool: sqlx::PgPool) {
         &app,
         &token,
         "subscriptions.batch_activate_quota",
-        json!({ "subscriptions": [1, 99], "gb": 1 }),
+        json!({ "subscriptions": [1, 99], "bytes": 1073741824 }),
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
@@ -77,8 +77,7 @@ async fn create_subscription_accepts_name_and_starter_package(pool: sqlx::PgPool
         "subscriptions.create",
         json!({
             "name": "alice",
-            "gb": 5,
-            "duration_h": 24,
+            "bytes": 5368709120,
         }),
     )
     .await;
@@ -134,8 +133,8 @@ async fn create_subscription_can_issue_a_user_template(pool: sqlx::PgPool) {
         json!({
             "name": "Eco",
             "description": "1 GB test",
-            "quota_gb": 1,
-            "duration_h": 720,
+            "quota_bytes": 1073741824,
+            "validity_seconds": 2592000,
             "burnable": true,
             "inbound_ids": [],
             "outbound_ids": [outbound_id],
@@ -404,8 +403,6 @@ async fn own_scope_cannot_mutate_shared_access_configuration(pool: sqlx::PgPool)
             "access_group_id": group_id,
             "name": "owner template",
             "description": "",
-            "quota_gb": 0,
-            "duration_h": 0,
             "burnable": false,
             "enabled": true
         }),
@@ -455,8 +452,6 @@ async fn own_scope_cannot_mutate_shared_access_configuration(pool: sqlx::PgPool)
             "access_group_id": group_id,
             "name": "admin template",
             "description": "",
-            "quota_gb": 0,
-            "duration_h": 0,
             "burnable": false,
             "enabled": true
         }),
@@ -541,8 +536,6 @@ async fn own_scope_channels_do_not_leak_sibling_subscriptions(pool: sqlx::PgPool
             "access_group_id": group_id,
             "name": "Shared template",
             "description": "",
-            "quota_gb": 0,
-            "duration_h": 0,
             "burnable": false,
             "enabled": true
         }),

@@ -25,8 +25,6 @@ async fn creating_with_disabled_template_group_leaves_no_orphan(pool: sqlx::PgPo
             "access_group_id": group_id,
             "name": "Disabled group template",
             "description": "",
-            "quota_gb": 0,
-            "duration_h": 0,
             "burnable": false,
             "enabled": true
         }),
@@ -54,8 +52,6 @@ async fn creating_with_disabled_template_group_leaves_no_orphan(pool: sqlx::PgPo
             "access_group_id": "missing-group",
             "name": "Broken template",
             "description": "",
-            "quota_gb": 0,
-            "duration_h": 0,
             "burnable": false,
             "enabled": true
         }),

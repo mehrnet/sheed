@@ -24,9 +24,9 @@ fn key() -> MasterKey {
 
 fn quota(gb: u32, hours: u16) -> Quota {
     Quota {
-        gb,
+        bytes: Some(u64::from(gb) * GB),
+        expires_at: Some(T0 + u64::from(hours) * 3600),
         schedule: None,
-        duration_h: hours,
         priority: 0,
         burnable: true,
     }

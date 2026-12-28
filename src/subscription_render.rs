@@ -275,10 +275,10 @@ mod tests {
         let replica = base.to_value();
         let live = SubscriptionPageContext {
             live: Some(SubscriptionLivePage {
-                total_bytes: 10,
-                remaining_bytes: 8,
+                total_bytes: Some(10),
+                remaining_bytes: Some(8),
                 overage_bytes: 0,
-                net_remaining_bytes: 8,
+                net_remaining_bytes: Some(8),
                 used_bytes: 2,
                 expires_at: None,
                 active: true,

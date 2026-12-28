@@ -5,7 +5,7 @@ mod common;
 use axum::http::StatusCode;
 use common::*;
 use serde_json::{Value, json};
-use sheed::billing::Quota;
+use sheed::billing::LegacyQuotaV1;
 use sheed::muv::{MasterKey, VoucherPayload, created_ts_at, issue};
 
 fn voucher_token(
@@ -19,7 +19,7 @@ fn voucher_token(
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs();
-    let quota = Quota {
+    let quota = LegacyQuotaV1 {
         gb,
         schedule: None,
         duration_h: 720,
@@ -152,7 +152,7 @@ async fn voucher_products_map_groups_and_topups_use_the_subscription_token(pool:
     assert_eq!(preview["details"]["top_up"], true);
     assert_eq!(preview["details"]["subscription_id"], 1);
     assert_eq!(preview["details"]["access_group_id"], eco);
-    assert_eq!(preview["details"]["quota"]["gb"], 5);
+    assert_eq!(preview["details"]["quota"]["bytes"], 5368709120);
 
     let (status, before) = action(
         &app,

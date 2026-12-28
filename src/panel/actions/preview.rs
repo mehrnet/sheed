@@ -27,7 +27,7 @@ pub async fn preview(
 async fn preview_activate(
     state: &ApiState,
     input: &Map<String, Value>,
-    now: u64,
+    _now: u64,
 ) -> Result<Value, ActionError> {
     let id = input.get_u64("subscription_id")?;
     let quota = data_quota(input)?;

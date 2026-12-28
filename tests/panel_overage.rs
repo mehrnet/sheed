@@ -18,7 +18,7 @@ async fn subscriptions_get_reports_negative_quota(pool: sqlx::PgPool) {
         &app,
         &token,
         "subscriptions.activate_quota",
-        json!({ "subscription_id": 1, "gb": 1, "duration_h": 720 }),
+        json!({ "subscription_id": 1, "bytes": 1073741824 }),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{value}");

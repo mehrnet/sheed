@@ -138,8 +138,6 @@ pub fn free_access_template(name: &str, inbound_id: &str) -> Value {
     json!({
         "name": name,
         "description": "",
-        "quota_gb": 0,
-        "duration_h": 0,
         "burnable": false,
         "inbound_ids": [inbound_id],
         "outbound_ids": [],

@@ -85,8 +85,8 @@ async fn create_template(
         json!({
             "name": name,
             "description": "",
-            "quota_gb": 10,
-            "duration_h": 720,
+            "quota_bytes": 10737418240,
+            "validity_seconds": 2592000,
             "burnable": false,
             "inbound_ids": [inbound],
             "outbound_ids": [outbound],
@@ -506,8 +506,6 @@ async fn create_subscription_template_failure_leaves_no_partial_rows(pool: sqlx:
             "access_group_id": group_id,
             "name": "disabled-template",
             "description": "",
-            "quota_gb": 0,
-            "duration_h": 0,
             "burnable": false,
             "enabled": true
         }),

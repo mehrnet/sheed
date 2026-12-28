@@ -647,7 +647,7 @@ async fn a_report_is_durable_across_service_restart(pool: sqlx::PgPool) {
         .unwrap();
     assert_eq!(
         persisted.subscription.estimated_remaining_bytes(),
-        10 * GB - 100
+        Some(10 * GB - 100)
     );
     assert_eq!(persisted.control_version, version);
 
@@ -697,7 +697,7 @@ async fn a_window_tick_is_durable(pool: sqlx::PgPool) {
         .unwrap()
         .unwrap();
     assert!(persisted.subscription.active().is_some());
-    assert_eq!(persisted.subscription.estimated_remaining_bytes(), 10 * GB);
+    assert_eq!(persisted.subscription.estimated_remaining_bytes(), Some(10 * GB));
 
     let conn = service.connect();
     let out = service

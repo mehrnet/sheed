@@ -93,9 +93,9 @@ async fn inserting_and_activating_persist(pool: sqlx::PgPool) {
             .activate(
                 9,
                 Quota {
-                    gb: 10,
+                    bytes: Some(10 * GB),
+                    expires_at: Some(T0 + 720 * 3600),
                     schedule: None,
-                    duration_h: 720,
                     priority: 0,
                     burnable: false,
                 },

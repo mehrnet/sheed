@@ -142,8 +142,6 @@ async fn invalid_inputs_return_clean_errors_and_leave_no_partial_writes(pool: sq
             "access_group_id": "missing-group",
             "name": "bad-template",
             "description": "",
-            "quota_gb": 0,
-            "duration_h": 0,
             "burnable": false,
             "enabled": true
         }),
@@ -227,8 +225,8 @@ async fn invalid_inputs_return_clean_errors_and_leave_no_partial_writes(pool: sq
             "access_group_id": disabled_group,
             "name": "disabled-template",
             "description": "",
-            "quota_gb": 1,
-            "duration_h": 1,
+            "quota_bytes": 1073741824,
+            "validity_seconds": 3600,
             "burnable": false,
             "enabled": true
         }),

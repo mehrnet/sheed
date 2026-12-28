@@ -178,18 +178,18 @@ async fn template_terms_are_validated_before_apply(pool: sqlx::PgPool) {
         "access_group_id": group_id,
         "name": "Too large",
         "description": "",
-        "quota_gb": 1,
-        "duration_h": 720,
+        "quota_bytes": 1073741824,
+        "validity_seconds": 2592000,
         "burnable": false,
         "enabled": true
     });
     let mut too_much = base.clone();
-    too_much["quota_gb"] = json!(u64::from(u32::MAX) + 1);
+    too_much["quota_bytes"] = json!(-1);
     let (status, value) = action(&app, &token, "provisioning_templates.import", too_much).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
 
     let mut too_long = base.clone();
-    too_long["duration_h"] = json!(8761);
+    too_long["validity_seconds"] = json!(-1);
     let (status, value) = action(&app, &token, "provisioning_templates.import", too_long).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
     assert!(
@@ -202,8 +202,8 @@ async fn template_terms_are_validated_before_apply(pool: sqlx::PgPool) {
 
     let mut valid = base;
     valid["name"] = json!("Valid edge");
-    valid["quota_gb"] = json!(u32::MAX);
-    valid["duration_h"] = json!(8760);
+    valid["quota_bytes"] = json!(4_611_686_018_427_387_904u64);
+    valid["validity_seconds"] = json!(31_536_000);
     let (status, template) = action(&app, &token, "provisioning_templates.import", valid).await;
     assert_eq!(status, StatusCode::OK, "{template}");
 }

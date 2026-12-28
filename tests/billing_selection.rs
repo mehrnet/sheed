@@ -20,26 +20,23 @@ fn priority_zero_preempts_and_restores() {
 }
 
 #[test]
-fn same_priority_queues_until_active_ends() {
+fn same_priority_prefers_earlier_expiry() {
     let mut s = Subscription::new(1);
     let long = s.activate(quota(100, 30 * 24, 5), T0).unwrap();
     let short = s.activate(quota(100, 10 * 24, 5), T0).unwrap();
-    assert_eq!(s.active().unwrap().id(), long);
-    assert!(s.quota(short).unwrap().queued());
-    s.burn(long, T0).unwrap();
     assert_eq!(s.active().unwrap().id(), short);
-    assert!(s.quota(short).unwrap().started());
+    s.burn(short, T0).unwrap();
+    assert_eq!(s.active().unwrap().id(), long);
 }
 
 #[test]
-fn later_quota_queues_until_active_ends() {
+fn later_quota_with_earlier_expiry_wins() {
     let mut s = Subscription::new(1);
     let long = s.activate(quota(100, 30 * 24, 5), T0).unwrap();
     let short = s.activate(quota(100, 10, 5), T0 + H).unwrap();
-    assert_eq!(s.active().unwrap().id(), long);
-    assert!(s.quota(short).unwrap().queued());
-    s.burn(long, T0 + H).unwrap();
     assert_eq!(s.active().unwrap().id(), short);
+    s.burn(short, T0 + H).unwrap();
+    assert_eq!(s.active().unwrap().id(), long);
 }
 
 #[test]
@@ -87,7 +84,7 @@ fn no_quota_after_expiry() {
     s.activate(quota(10, 1, 0), T0).unwrap();
     s.advance(T0 + H, 0).unwrap();
     assert!(s.active().is_none());
-    assert_eq!(s.estimated_remaining_bytes(), 0);
+    assert_eq!(s.estimated_remaining_bytes(), Some(0));
 }
 
 #[test]

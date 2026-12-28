@@ -619,8 +619,8 @@ async fn templates_issue_and_serve_a_subscription_url(pool: sqlx::PgPool) {
         json!({
             "name": "VIP",
             "description": "one location",
-            "quota_gb": 10,
-            "duration_h": 720,
+            "quota_bytes": 10737418240,
+            "validity_seconds": 2592000,
             "burnable": false,
             "inbound_ids": [],
             "outbound_ids": [],

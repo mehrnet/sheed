@@ -61,8 +61,8 @@ async fn fixture(app: &axum::Router, token: &str) -> Fixture {
         json!({
             "name": "Batch template",
             "description": "batch test",
-            "quota_gb": 10,
-            "duration_h": 24,
+            "quota_bytes": 10737418240,
+            "validity_seconds": 86400,
             "burnable": false,
             "inbound_ids": [inbound_id],
             "outbound_ids": [outbound_id],

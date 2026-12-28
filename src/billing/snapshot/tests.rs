@@ -7,9 +7,9 @@ const T0: u64 = 1_800_000_000;
 
 fn quota(gb: u32, hours: u16, priority: u8) -> Quota {
     Quota {
-        gb,
+        bytes: Some(u64::from(gb) * GB),
+        expires_at: Some(T0 + u64::from(hours) * 3600),
         schedule: None,
-        duration_h: hours,
         priority,
         burnable: true,
     }
@@ -17,14 +17,14 @@ fn quota(gb: u32, hours: u16, priority: u8) -> Quota {
 
 fn nightly(gb: u32, hours: u16, priority: u8) -> Quota {
     Quota {
-        gb,
+        bytes: Some(u64::from(gb) * GB),
+        expires_at: Some(T0 + u64::from(hours) * 3600),
         schedule: Some(Schedule {
             tz_offset_15m: 14,
             days: 0x7f,
             start_slot: 8,
             end_slot: 28,
         }),
-        duration_h: hours,
         priority,
         burnable: false,
     }
@@ -75,7 +75,7 @@ fn exhausted_quota_is_canonicalized() {
     let snapshot = s.snapshot();
     let restored = Subscription::from_snapshot(snapshot).unwrap();
     assert!(restored.quotas()[0].exhausted());
-    assert_eq!(restored.quotas()[0].remaining_bytes(), 0);
+    assert_eq!(restored.quotas()[0].remaining_bytes(), Some(0));
 }
 
 #[test]
@@ -94,18 +94,28 @@ fn rejects_corrupt_quota_state() {
     let base = rich_subscription().snapshot();
 
     let mut bad_expiry = base.clone();
-    bad_expiry.quotas[0].expires_at = 1;
+    bad_expiry.quotas[0].terms.expires_at = Some(0);
     assert!(Subscription::from_snapshot(bad_expiry).is_err());
 
     let mut over_quota = base.clone();
     if let Some(quota) = over_quota
         .quotas
         .iter_mut()
-        .find(|quota| quota.terms.gb == 10)
+        .find(|quota| quota.terms.bytes == Some(10 * GB))
     {
-        quota.remaining_bytes = 10 * GB + 1;
+        quota.remaining_bytes = Some(10 * GB + 1);
     }
     assert!(Subscription::from_snapshot(over_quota).is_err());
+
+    let mut mismatched = base.clone();
+    if let Some(quota) = mismatched
+        .quotas
+        .iter_mut()
+        .find(|quota| quota.terms.bytes == Some(10 * GB))
+    {
+        quota.remaining_bytes = Some(5 * GB);
+    }
+    assert!(Subscription::from_snapshot(mismatched).is_err());
 
     let mut duplicate = base.clone();
     duplicate.quotas[1].id = duplicate.quotas[0].id;
@@ -114,10 +124,6 @@ fn rejects_corrupt_quota_state() {
     let mut duplicate_seq = base.clone();
     duplicate_seq.quotas[1].activation_seq = duplicate_seq.quotas[0].activation_seq;
     assert!(Subscription::from_snapshot(duplicate_seq).is_err());
-
-    let mut activation_after_event = base.clone();
-    activation_after_event.quotas[0].activated_at = activation_after_event.last_event_at + 1;
-    assert!(Subscription::from_snapshot(activation_after_event).is_err());
 
     let mut next_id = base.clone();
     next_id.next_quota_id = next_id.quotas.iter().map(|quota| quota.id).max().unwrap();
