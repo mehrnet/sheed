@@ -998,6 +998,33 @@ library for embedding the same API and control actor.
 
 ---
 
+## Marzban v0.8.4 compatibility facade
+
+The panel exposes a frozen subset of the Marzban 0.8.4 HTTP API for existing
+bots and integrations. The normative contract snapshot is
+[`marzban-compat-contract.json`](marzban-compat-contract.json) with its hash
+pinned in [`marzban-compat.md`](marzban-compat.md).
+
+* `POST /api/admin/token` takes `application/x-www-form-urlencoded` `username`
+  and `password` (and optional `totp_code`) and returns
+  `{"access_token": "...", "token_type": "bearer"}`. The token is a normal
+  sheed panel bearer token and also works on `/api/v1/*`.
+* Users are mapped one-to-one to fixed-billing subscriptions through
+  `marzban_users` (migration `0062_marzban_compat.sql`). `expire` and
+  `data_limit` map to fixed quota `#0`; updates mutate quota `#0` in place and
+  preserve `used_bytes`. `0`/omitted input means unlimited data or never
+  expires; responses use `null`.
+* Supported user endpoints cover create/get/list/modify/delete, reset usage,
+  revoke subscription, active-next, set-owner, usage, and expired-user listing
+  and deletion. Read-only `GET /api/system`, `GET /api/inbounds`, and
+  `GET /api/core` metadata endpoints are also included.
+* Errors use `{"detail": "..."}` with Marzban-style status codes. The facade
+  keeps proxy settings opaque for API compatibility; assign Access Groups
+  through the native subscription API for actual node data-plane access.
+* Unsupported Marzban admin CRUD, nodes, hosts, core config/logs, and
+  user-template endpoints are outside this frozen contract. See
+  [`marzban-compat.md`](marzban-compat.md) for limits and mappings.
+
 ## Public subscription endpoint
 
 `GET /sub/{token}` is the public subscription-content route; the only other

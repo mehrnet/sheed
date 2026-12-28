@@ -104,6 +104,9 @@ The mode is master/store metadata outside the postcard snapshot.
     exhausted.
   * A burned fixed quota cannot be edited (`FixedQuotaBurned`). Clock
     monotonicity still applies.
+  * `Subscription::reset_quota_usage(id, now)` clears a quota's `used_bytes`
+    and restores `remaining_bytes` from its terms (used by the explicit reset
+    endpoints; the burned flag is preserved).
 * Store-only callers and actions must not bypass these rules with a generic
   `activate` on a fixed subscription.
 
@@ -447,6 +450,7 @@ The test suite enforces these:
 | Quota spill and conservation | `src/state.rs`, `tests/consumption.rs`, `tests/properties.rs` |
 | Burn | `src/state.rs`, `tests/selection.rs` |
 | Fixed billing mode / quota #0 mutation | `src/billing/state.rs`, `tests/store.rs`, `tests/panel_fixed_billing.rs` |
+| Frozen Marzban v0.8.4 compatibility facade | `src/panel/api/marzban`, `tests/marzban_compat.rs`, `tests/marzban_compat_contract.rs` |
 | Redemption/replay/concurrency | `src/redemption.rs`, `tests/redemption_flow.rs`, `tests/properties.rs` |
 | Throttle tiers | `src/throttle.rs`, `tests/soft_accounting.rs` |
 | Soft multi-node accounting | `src/node.rs`, `tests/soft_accounting.rs` |
