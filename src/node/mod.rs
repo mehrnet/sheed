@@ -17,6 +17,7 @@ pub mod l2tp_cli;
 mod log_spool;
 pub mod meter;
 pub mod metrics;
+pub mod observations;
 pub mod openvpn_auth;
 pub mod openvpn_management;
 pub mod planner;

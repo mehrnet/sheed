@@ -2431,3 +2431,10 @@ body.modal-open .toast { bottom: auto; top: 1rem; }
     display: inline; font-size: 0.7rem; font-weight: 600; white-space: nowrap;
   }
 }
+
+/* Direct subscription observation evidence */
+.sub-evidence { display: flex; flex-direction: column; gap: 0.65rem; }
+.sub-evidence-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; }
+.sub-evidence h3 { margin: 0.35rem 0 0; font-size: 0.9rem; }
+.sub-evidence-bar { height: 0.35rem; min-width: 6rem; border-radius: 999px; background: var(--line); overflow: hidden; margin-bottom: 0.2rem; }
+.sub-evidence-bar > span { display: block; height: 100%; border-radius: inherit; background: var(--accent); }

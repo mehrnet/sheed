@@ -152,8 +152,6 @@ export function SubscriptionSettings(props: { manifest: Manifest; refresh: numbe
     injectBodyComments: false,
   });
   const [headersDirty, setHeadersDirty] = createSignal(false);
-  const [enforceDeviceLimit, setEnforceDeviceLimit] = createSignal(false);
-  const [deviceLimitDirty, setDeviceLimitDirty] = createSignal(false);
 
   const [editorOpen, setEditorOpen] = createSignal(false);
   const [editingId, setEditingId] = createSignal<string | null>(null);
@@ -190,8 +188,6 @@ export function SubscriptionSettings(props: { manifest: Manifest; refresh: numbe
         setRulesDirty(false);
         setHeaders(parseHeaders(response.settings));
         setHeadersDirty(false);
-        setEnforceDeviceLimit(response.settings.enforce_device_limit === true);
-        setDeviceLimitDirty(false);
         setSettingsError(null);
       }
     } catch (cause) {
@@ -249,13 +245,6 @@ export function SubscriptionSettings(props: { manifest: Manifest; refresh: numbe
         settings.response_headers = normalized;
       } else {
         delete settings.response_headers;
-      }
-    }
-    if (deviceLimitDirty()) {
-      if (enforceDeviceLimit()) {
-        settings.enforce_device_limit = true;
-      } else {
-        delete settings.enforce_device_limit;
       }
     }
     if (rulesDirty()) {
@@ -601,28 +590,6 @@ export function SubscriptionSettings(props: { manifest: Manifest; refresh: numbe
                     <span>{t("subscriptionPage.headerBodyComments")}</span>
                   </label>
                 </div>
-                <SettingsSaveButton canWrite={canWrite()} saving={saving()} onSave={() => void saveSettings()} />
-              </section>
-
-              <section class="card form-card">
-                <div class="card-head">
-                  <div>
-                    <h2>{t("subscriptionPage.deviceTrackingTitle")}</h2>
-                    <p class="muted small">{t("subscriptionPage.deviceTrackingHint")}</p>
-                  </div>
-                </div>
-                <label class="checkbox-row">
-                  <input
-                    type="checkbox"
-                    checked={enforceDeviceLimit()}
-                    disabled={!canWrite()}
-                    onChange={(event) => {
-                      setEnforceDeviceLimit(event.currentTarget.checked);
-                      setDeviceLimitDirty(true);
-                    }}
-                  />
-                  <span>{t("subscriptionPage.enforceDeviceLimit")}</span>
-                </label>
                 <SettingsSaveButton canWrite={canWrite()} saving={saving()} onSave={() => void saveSettings()} />
               </section>
 

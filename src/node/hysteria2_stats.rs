@@ -20,11 +20,15 @@ use crate::sync::lock_or_recover;
 const POLL_INTERVAL: Duration = Duration::from_secs(10);
 
 /// Poll every rendered Hysteria 2 listener until the node process exits.
-pub async fn run(instance: NodeInstance, usage: SharedUsage) {
+pub async fn run(
+    instance: NodeInstance,
+    usage: SharedUsage,
+    observations: Option<crate::node::observations::ObservationTracker>,
+) {
     let mut warned = false;
     loop {
         tokio::time::sleep(POLL_INTERVAL).await;
-        match poll_once(&instance, &usage).await {
+        match poll_once(&instance, &usage, observations.as_ref()).await {
             Ok(()) => warned = false,
             Err(error) => {
                 if !warned {
@@ -36,7 +40,11 @@ pub async fn run(instance: NodeInstance, usage: SharedUsage) {
     }
 }
 
-async fn poll_once(instance: &NodeInstance, usage: &SharedUsage) -> Result<()> {
+async fn poll_once(
+    instance: &NodeInstance,
+    usage: &SharedUsage,
+    observations: Option<&crate::node::observations::ObservationTracker>,
+) -> Result<()> {
     let config_path = instance.hysteria2_config_path();
     let Some(directory) = config_path.parent() else {
         return Ok(());
@@ -64,6 +72,14 @@ async fn poll_once(instance: &NodeInstance, usage: &SharedUsage) -> Result<()> {
             let bytes = traffic.tx.saturating_add(traffic.rx);
             let entry = usage.entry(*subscription_id).or_insert(0);
             *entry = entry.saturating_add(bytes);
+            if let Some(tracker) = observations {
+                tracker.add_bytes(
+                    *subscription_id,
+                    "hysteria2",
+                    bytes,
+                    crate::node::observations::unix_now(),
+                );
+            }
         }
     }
     Ok(())

@@ -63,7 +63,6 @@ async fn fixture(app: &axum::Router, token: &str) -> Fixture {
             "description": "batch test",
             "quota_gb": 10,
             "duration_h": 24,
-            "device_limit": 2,
             "burnable": false,
             "inbound_ids": [inbound_id],
             "outbound_ids": [outbound_id],

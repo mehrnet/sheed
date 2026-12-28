@@ -1,34 +1,46 @@
-//! Read-only conversion of pre-v3 subscription snapshots.
+//! Read-only conversion of older subscription snapshots.
 //!
 //! Version 2 kept a shared roaming balance and a per-quota fractional
-//! remainder. Roaming is gone; conversion drops only fields that are provably
-//! zero and refuses to silently discard a non-zero balance or a roaming quota.
+//! remainder. Version 3 kept legacy concurrency fields. Both are dropped when
+//! converting to the current snapshot; a non-zero legacy roaming balance or a
+//! roaming quota is rejected instead of being silently discarded.
 
 use crate::billing::{Quota, QuotaSnapshot, SNAPSHOT_VERSION, Schedule, SubscriptionSnapshot};
 
 use crate::store::StoreError;
 
 pub(crate) fn decode(state: &[u8]) -> Result<SubscriptionSnapshot, StoreError> {
-    let legacy: LegacySubscriptionSnapshot = postcard::from_bytes(state)?;
-    legacy.try_into()
+    match state.first().copied() {
+        Some(2) => {
+            let legacy: LegacyV2SubscriptionSnapshot = postcard::from_bytes(state)?;
+            legacy.try_into()
+        }
+        Some(3) => {
+            let legacy: LegacyV3SubscriptionSnapshot = postcard::from_bytes(state)?;
+            legacy.try_into()
+        }
+        _ => Err(StoreError::Corrupt(
+            "unsupported legacy subscription snapshot version",
+        )),
+    }
 }
 
 #[derive(Debug, serde::Deserialize)]
-struct LegacySubscriptionSnapshot {
+struct LegacyV2SubscriptionSnapshot {
     version: u16,
     id: u64,
     balance_centi: u64,
     last_event_at: u64,
-    active_devices: u32,
+    _legacy_concurrency: u32,
     next_quota_id: u64,
     next_activation_seq: u64,
-    quotas: Vec<LegacyQuotaSnapshot>,
+    quotas: Vec<LegacyV2QuotaSnapshot>,
 }
 
 #[derive(Debug, serde::Deserialize)]
-struct LegacyQuotaSnapshot {
+struct LegacyV2QuotaSnapshot {
     id: u64,
-    terms: LegacyQuota,
+    terms: LegacyV2Quota,
     activated_at: u64,
     expires_at: u64,
     activation_seq: u64,
@@ -39,11 +51,11 @@ struct LegacyQuotaSnapshot {
 }
 
 #[derive(Debug, serde::Deserialize)]
-struct LegacyQuota {
+struct LegacyV2Quota {
     amount: LegacyAmount,
     schedule: Option<Schedule>,
     duration_h: u16,
-    device_limit: u8,
+    _legacy_byte: u8,
     priority: u8,
     burnable: bool,
 }
@@ -59,10 +71,10 @@ enum LegacyAmount {
     },
 }
 
-impl TryFrom<LegacySubscriptionSnapshot> for SubscriptionSnapshot {
+impl TryFrom<LegacyV2SubscriptionSnapshot> for SubscriptionSnapshot {
     type Error = StoreError;
 
-    fn try_from(value: LegacySubscriptionSnapshot) -> Result<Self, Self::Error> {
+    fn try_from(value: LegacyV2SubscriptionSnapshot) -> Result<Self, Self::Error> {
         if value.version != 2 {
             return Err(StoreError::Corrupt(
                 "unsupported legacy subscription snapshot version",
@@ -94,7 +106,6 @@ impl TryFrom<LegacySubscriptionSnapshot> for SubscriptionSnapshot {
                     gb,
                     schedule: quota.terms.schedule,
                     duration_h: quota.terms.duration_h,
-                    device_limit: quota.terms.device_limit,
                     priority: quota.terms.priority,
                     burnable: quota.terms.burnable,
                 },
@@ -110,10 +121,81 @@ impl TryFrom<LegacySubscriptionSnapshot> for SubscriptionSnapshot {
             version: SNAPSHOT_VERSION,
             id: value.id,
             last_event_at: value.last_event_at,
-            active_devices: value.active_devices,
             next_quota_id: value.next_quota_id,
             next_activation_seq: value.next_activation_seq,
             quotas,
+        })
+    }
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct LegacyV3SubscriptionSnapshot {
+    version: u16,
+    id: u64,
+    last_event_at: u64,
+    _legacy_concurrency: u32,
+    next_quota_id: u64,
+    next_activation_seq: u64,
+    quotas: Vec<LegacyV3QuotaSnapshot>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct LegacyV3QuotaSnapshot {
+    id: u64,
+    terms: LegacyV3Quota,
+    activated_at: u64,
+    expires_at: u64,
+    activation_seq: u64,
+    remaining_bytes: u64,
+    burned: bool,
+    exhausted: bool,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct LegacyV3Quota {
+    gb: u32,
+    schedule: Option<Schedule>,
+    duration_h: u16,
+    _legacy_byte: u8,
+    priority: u8,
+    burnable: bool,
+}
+
+impl TryFrom<LegacyV3SubscriptionSnapshot> for SubscriptionSnapshot {
+    type Error = StoreError;
+
+    fn try_from(value: LegacyV3SubscriptionSnapshot) -> Result<Self, Self::Error> {
+        if value.version != 3 {
+            return Err(StoreError::Corrupt(
+                "unsupported legacy subscription snapshot version",
+            ));
+        }
+        Ok(SubscriptionSnapshot {
+            version: SNAPSHOT_VERSION,
+            id: value.id,
+            last_event_at: value.last_event_at,
+            next_quota_id: value.next_quota_id,
+            next_activation_seq: value.next_activation_seq,
+            quotas: value
+                .quotas
+                .into_iter()
+                .map(|quota| QuotaSnapshot {
+                    id: quota.id,
+                    terms: Quota {
+                        gb: quota.terms.gb,
+                        schedule: quota.terms.schedule,
+                        duration_h: quota.terms.duration_h,
+                        priority: quota.terms.priority,
+                        burnable: quota.terms.burnable,
+                    },
+                    activated_at: quota.activated_at,
+                    expires_at: quota.expires_at,
+                    activation_seq: quota.activation_seq,
+                    remaining_bytes: quota.remaining_bytes,
+                    burned: quota.burned,
+                    exhausted: quota.exhausted,
+                })
+                .collect(),
         })
     }
 }
@@ -123,22 +205,26 @@ mod tests {
     use super::*;
     use crate::billing::{GB, Subscription};
 
-    fn legacy(amount: LegacyAmount, balance: u64, remainder: u64) -> LegacySubscriptionSnapshot {
-        LegacySubscriptionSnapshot {
+    fn legacy_v2(
+        amount: LegacyAmount,
+        balance: u64,
+        remainder: u64,
+    ) -> LegacyV2SubscriptionSnapshot {
+        LegacyV2SubscriptionSnapshot {
             version: 2,
             id: 7,
             balance_centi: balance,
             last_event_at: 100,
-            active_devices: 0,
+            _legacy_concurrency: 0,
             next_quota_id: 1,
             next_activation_seq: 1,
-            quotas: vec![LegacyQuotaSnapshot {
+            quotas: vec![LegacyV2QuotaSnapshot {
                 id: 0,
-                terms: LegacyQuota {
+                terms: LegacyV2Quota {
                     amount,
                     schedule: None,
                     duration_h: 24,
-                    device_limit: 0,
+                    _legacy_byte: 0,
                     priority: 0,
                     burnable: false,
                 },
@@ -153,11 +239,40 @@ mod tests {
         }
     }
 
+    fn legacy_v3() -> LegacyV3SubscriptionSnapshot {
+        LegacyV3SubscriptionSnapshot {
+            version: 3,
+            id: 7,
+            last_event_at: 100,
+            _legacy_concurrency: 3,
+            next_quota_id: 1,
+            next_activation_seq: 1,
+            quotas: vec![LegacyV3QuotaSnapshot {
+                id: 0,
+                terms: LegacyV3Quota {
+                    gb: 2,
+                    schedule: None,
+                    duration_h: 24,
+                    _legacy_byte: 4,
+                    priority: 1,
+                    burnable: true,
+                },
+                activated_at: 50,
+                expires_at: 50 + 24 * 3600,
+                activation_seq: 0,
+                remaining_bytes: 2 * GB,
+                burned: false,
+                exhausted: false,
+            }],
+        }
+    }
+
     #[test]
     fn converts_a_v2_data_snapshot() {
-        let snapshot: SubscriptionSnapshot = legacy(LegacyAmount::Quota { gb: 1 }, 0, 0)
-            .try_into()
-            .unwrap();
+        let snapshot: SubscriptionSnapshot =
+            legacy_v2(LegacyAmount::Quota { gb: 1 }, 0, 0)
+                .try_into()
+                .unwrap();
         assert_eq!(snapshot.version, SNAPSHOT_VERSION);
         assert_eq!(snapshot.quotas[0].terms.gb, 1);
         let subscription = Subscription::from_snapshot(snapshot).unwrap();
@@ -166,16 +281,33 @@ mod tests {
     }
 
     #[test]
+    fn converts_a_v3_snapshot() {
+        let snapshot: SubscriptionSnapshot = legacy_v3().try_into().unwrap();
+        assert_eq!(snapshot.version, SNAPSHOT_VERSION);
+        assert_eq!(snapshot.quotas[0].terms.gb, 2);
+        assert_eq!(snapshot.quotas[0].terms.priority, 1);
+        assert!(snapshot.quotas[0].terms.burnable);
+        let subscription = Subscription::from_snapshot(snapshot).unwrap();
+        assert_eq!(subscription.id(), 7);
+        assert_eq!(subscription.quota(0).unwrap().remaining_bytes(), 2 * GB);
+    }
+
+    #[test]
     fn refuses_to_discard_a_legacy_balance() {
         assert!(
-            SubscriptionSnapshot::try_from(legacy(LegacyAmount::Quota { gb: 1 }, 1, 0)).is_err()
+            SubscriptionSnapshot::try_from(legacy_v2(
+                LegacyAmount::Quota { gb: 1 },
+                1,
+                0
+            ))
+            .is_err()
         );
     }
 
     #[test]
     fn refuses_a_legacy_roaming_quota() {
         assert!(
-            SubscriptionSnapshot::try_from(legacy(
+            SubscriptionSnapshot::try_from(legacy_v2(
                 LegacyAmount::Roaming { centi_per_gb: 500 },
                 0,
                 0,
@@ -187,7 +319,12 @@ mod tests {
     #[test]
     fn refuses_a_legacy_roaming_remainder() {
         assert!(
-            SubscriptionSnapshot::try_from(legacy(LegacyAmount::Quota { gb: 1 }, 0, 1)).is_err()
+            SubscriptionSnapshot::try_from(legacy_v2(
+                LegacyAmount::Quota { gb: 1 },
+                0,
+                1
+            ))
+            .is_err()
         );
     }
 }

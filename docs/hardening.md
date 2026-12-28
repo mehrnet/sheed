@@ -172,9 +172,10 @@ rollback copy. The node binary name remains `sheed-node`.
   `subscriptions.channels`, `subscriptions.list`, `inbounds.list/get`,
   `access_groups.list`, `routing.graph`, and assignment/route validation) use
   repeatable-read snapshots or transactional validation.
-- Device-limit enforcement remains best-effort `x-hwid` telemetry and is
-  documented as not an authorization boundary; a server-issued device token is
-  required for a hard device limit.
+- Subscription observations are bounded and restart-safe: quota usage windows
+  update in the report transaction, source-IP windows use node SQLite outboxes
+  with idempotent acknowledged uploads, and both Postgres tables are pruned by
+  the retention job. Evidence is presented as direct observations only.
 - Non-empty deployments should verify a preserved legacy subscription URL after
   upgrade. Empty installations still apply the schema changes normally.
 
@@ -182,12 +183,13 @@ rollback copy. The node binary name remains `sheed-node`.
 
 - Both `systemctl is-active sheed-panel sheed-node` report `active`.
 - `GET /readyz` returns `ready`.
-- `_sqlx_migrations` has successful rows through `0056`; `packages` and
+- `_sqlx_migrations` has successful rows through `0057`; `packages` and
   `subscription_inbounds` are gone; `access_groups`, `provisioning_templates`,
   `voucher_products`, `redemptions.id`, `redemptions.token_hash`,
   `voucher_rate_limits`, `inbound_listener_groups_address`,
   `node_policy_versions`, `replica_revision_state`, `nodes.capabilities`,
-  `assignments.provisioned_by`, and `notification_outbox` exist, and legacy
+  `assignments.provisioned_by`, `notification_outbox`,
+  `subscription_usage_windows`, and `subscription_ip_windows` exist, and legacy
   `redemptions.token` rows are `NULL`.
 - `scripts/check-db-invariants.sh` passes against the upgraded database.
 - The panel manifest contains `access_groups.*`, `provisioning_templates.*`,

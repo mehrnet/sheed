@@ -20,7 +20,7 @@ In scope:
 * self-describing quotas carried in the token (`order_opts` v1);
 * activation, priority selection, calendar windows, validity;
 * quota consumption and validity;
-* burn, device limits, throttling;
+* burn, throttling;
 * soft multi-node accounting.
 
 Out of scope:
@@ -58,7 +58,7 @@ A quota is 16 bytes inside the voucher payload. `contract_id` **must** be
 | 2 | `days` | `u8` bitmask | bits 0–6 only, at least one bit; `0` otherwise |
 | 3 | `start_slot` | `u8` | `0..=95`; `0` otherwise |
 | 4 | `end_slot` | `u8` | `1..=96`; `0` otherwise |
-| 5 | `device_limit` | `u8` | `0` = unlimited |
+| 5 | reserved | `u8` | written as `0`; legacy values are ignored on decode |
 | 6–7 | `duration_h` | `u16` big-endian | `1..=8760` (one year) |
 | 8–11 | `amount` | `u32` big-endian | quota GiB, `>=1` |
 | 12 | `priority` | `u8` | `0` = highest |
@@ -69,7 +69,8 @@ Rules:
 * If the schedule flag is clear, bytes 1–4 **must** be zero. Non-canonical
   encodings are rejected.
 * `Quota::encode` validates before writing; `Quota::decode` validates
-  after reading. A decoded quota re-encodes to exactly the same bytes.
+  after reading. A decoded quota re-encodes canonically with reserved byte 5
+  written as zero; a legacy non-zero byte 5 is accepted and ignored.
 * Quota is stored in **GiB**; `1 GiB = 2^30` bytes.
 * `product_id` is reporting metadata only. The master has no catalog and no
   price tag.
@@ -131,8 +132,7 @@ A quota is **eligible** at `now` when all hold:
 1. not burned and not exhausted;
 2. `activated_at <= now < expires_at`;
 3. if a schedule exists, the window is open;
-4. `device_limit == 0` or `active_devices <= device_limit`;
-5. `remaining_bytes > 0`.
+4. `remaining_bytes > 0`.
 
 Among eligible quotas, choose the minimum key:
 
@@ -205,9 +205,10 @@ has only prepaid data quotas.
 * There is no credit, debit, wallet, or low-balance state.
 * `order_opts` kind bit `1` is rejected with
   `InvalidOrderOpts("roaming vouchers are no longer supported")`.
-* Snapshot schema version 3 drops `balance_centi` and `roam_remainder_num`.
-  The store converts version 2 rows only when the balance and roaming fields
-  are zero and every quota is a data quota; otherwise loading fails explicitly.
+* Snapshot schema version 4 drops legacy concurrency fields; version 3 and
+  version 2 snapshots are converted on read. The store converts version 2 rows
+  only when the balance and roaming fields are zero and every quota is a data
+  quota; otherwise loading fails explicitly.
 
 ## 10. Burn
 
@@ -221,19 +222,7 @@ has only prepaid data quotas.
 
 ---
 
-## 11. Device limit
-
-`device_limit` is the maximum concurrent device count for the quota.
-
-* `0` means unlimited.
-* Eligibility requires `active_devices <= device_limit`.
-* `active_devices` is supplied by the caller (master/node aggregate); the
-  billing core does not discover devices.
-* Changing the count immediately re-evaluates selection.
-
----
-
-## 12. Throttling
+## 11. Throttling
 
 The engine computes a target rate; the node applies it to its kernel
 meter/limiter. `ThrottlePolicy` is a table of absolute thresholds:
@@ -253,7 +242,7 @@ Throttling is deliberately hysteretic-free and stateless.
 
 ---
 
-## 13. Soft multi-node accounting
+## 12. Soft multi-node accounting
 
 There is no strict lease. WireGuard on node A and OpenVPN on node B may both
 serve the same subscription. The master ledger is authoritative; nodes keep a
@@ -304,7 +293,7 @@ at `acked_report_seq + 1`.
 
 ---
 
-## 14. Redemption
+## 13. Redemption
 
 ### 14.1 Envelope (`muv`)
 
@@ -361,7 +350,7 @@ storage to the caller.
 
 ---
 
-## 15. Invariants
+## 14. Invariants
 
 The test suite enforces these:
 
@@ -378,7 +367,7 @@ The test suite enforces these:
    `ClockWentBackwards`.
 7. **Schedule exactness** — `next_transition` is verified against a 15-minute
    slot oracle; adjacent open days do not generate phantom transitions.
-8. **Canonical encoding** — a decoded quota re-encodes byte-for-byte.
+8. **Canonical encoding** — a decoded quota re-encodes canonically, normalizing reserved byte 5 to zero.
 9. **Master never overcharges** — a report larger than the ledger charges the
    remainder and reports the excess as `unconsumed`.
 10. **Soft estimate safety** — acknowledged reports are not subtracted twice;
@@ -386,7 +375,7 @@ The test suite enforces these:
 
 ---
 
-## 16. Error and clock policy
+## 15. Error and clock policy
 
 * No silent fallbacks in the accounting path.
 * Arithmetic is checked where an overflow is representable; invalid
@@ -400,7 +389,7 @@ The test suite enforces these:
 
 ---
 
-## 17. Test matrix
+## 16. Test matrix
 
 | Area | Tests |
 |---|---|
@@ -409,7 +398,7 @@ The test suite enforces these:
 | Schedule boundaries, wrap, offsets, adjacent days | `src/time.rs`, `tests/schedule.rs`, `tests/properties.rs` |
 | Priority/expiry/sequence selection | `src/state.rs`, `tests/selection.rs`, `tests/properties.rs` |
 | Quota spill and conservation | `src/state.rs`, `tests/consumption.rs`, `tests/properties.rs` |
-| Burn and device limits | `src/state.rs`, `tests/selection.rs` |
+| Burn | `src/state.rs`, `tests/selection.rs` |
 | Redemption/replay/concurrency | `src/redemption.rs`, `tests/redemption_flow.rs`, `tests/properties.rs` |
 | Throttle tiers | `src/throttle.rs`, `tests/soft_accounting.rs` |
 | Soft multi-node accounting | `src/node.rs`, `tests/soft_accounting.rs` |
@@ -419,14 +408,16 @@ warnings`, and `cargo test --all-targets`.
 
 ---
 
-## 18. Versioning
+## 17. Versioning
 
 * `contract_id = 1` is frozen. Any change to the `order_opts` layout or
   semantics requires a new `contract_id`.
-* Durable state uses `SubscriptionSnapshot` schema version 3; see
+* Durable state uses `SubscriptionSnapshot` schema version 4; see
   [`persistence.md`](persistence.md). The roaming removal retired contract v1
-  kind bit `1` and bumped the snapshot schema.
-* Reserved bits/bytes must stay zero in v1. They are rejected, not ignored.
+  kind bit `1`; older snapshot schemas are converted on read.
+* Reserved flag bits and bytes 13–15 must stay zero in v1 and are rejected if
+  set. Byte 5 is reserved and written as zero; legacy values are ignored on
+  decode for token compatibility.
 * Old tokens remain redeemable only while their contract version is
   implemented. The current implementation supports contract 1 only.
 * `priority` is assigned by the minter; the master never invents a priority.

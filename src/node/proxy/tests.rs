@@ -29,6 +29,7 @@ fn settings(protocol: ProxyProtocol, auth: AuthMode) -> ProxySettings {
         users: Arc::new(Mutex::new(BTreeMap::new())),
         sessions: SessionRegistry::default(),
         usage: shared_usage(),
+        observations: None,
     }
 }
 

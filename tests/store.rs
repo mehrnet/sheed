@@ -64,3 +64,5 @@ mod audit;
 mod billing;
 #[path = "store_cases/metrics.rs"]
 mod metrics;
+#[path = "store_cases/observations.rs"]
+mod observations;

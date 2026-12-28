@@ -94,31 +94,6 @@ pub(crate) async fn get_subscription_access(
         .map_err(store_error)?;
     Ok(subscription_access_json(state, access))
 }
-pub(crate) async fn list_subscription_devices(
-    state: &ApiState,
-    input: &Map<String, Value>,
-) -> Result<Value, ActionError> {
-    let id = input.get_u64("subscription_id")?;
-    ensure_subscription(state, id).await?;
-    let devices = state
-        .store
-        .list_subscription_devices(id)
-        .await
-        .map_err(store_error)?;
-    Ok(json!({
-        "subscription_id": id,
-        "devices": devices.iter().map(|device| json!({
-            "subscription_id": device.subscription_id,
-            "hwid": device.hwid,
-            "device_os": device.device_os,
-            "ver_os": device.ver_os,
-            "device_model": device.device_model,
-            "user_agent": device.user_agent,
-            "first_seen_at": device.first_seen_at,
-            "last_seen_at": device.last_seen_at,
-        })).collect::<Vec<_>>(),
-    }))
-}
 /// Rotate the public bearer token for one subscription.
 pub(crate) async fn rotate_token(
     state: &ApiState,

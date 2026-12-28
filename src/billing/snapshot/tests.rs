@@ -10,7 +10,6 @@ fn quota(gb: u32, hours: u16, priority: u8) -> Quota {
         gb,
         schedule: None,
         duration_h: hours,
-        device_limit: 0,
         priority,
         burnable: true,
     }
@@ -26,7 +25,6 @@ fn nightly(gb: u32, hours: u16, priority: u8) -> Quota {
             end_slot: 28,
         }),
         duration_h: hours,
-        device_limit: 2,
         priority,
         burnable: false,
     }
@@ -37,7 +35,6 @@ fn rich_subscription() -> Subscription {
     s.activate(nightly(20, 720, 2), T0).unwrap();
     let quota_id = s.activate(quota(10, 720, 1), T0).unwrap();
     s.charge(GB);
-    s.set_active_devices(2, T0 + 1).unwrap();
     // Forfeit the unused quota.
     s.burn(quota_id, T0 + 2).unwrap();
     s
@@ -50,7 +47,6 @@ fn roundtrip_preserves_exact_state() {
     let restored = Subscription::from_snapshot(snapshot.clone()).unwrap();
 
     assert_eq!(restored.snapshot(), snapshot);
-    assert_eq!(restored.active_devices(), original.active_devices());
     assert_eq!(
         restored.active().map(|quota| quota.id()),
         original.active().map(|quota| quota.id())

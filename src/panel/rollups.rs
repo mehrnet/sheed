@@ -65,6 +65,10 @@ pub fn spawn(store: PgStore) {
                 let _ = store
                     .prune_node_metrics(before_1m, before_5m, before_1h)
                     .await;
+                let observation_cutoff = crate::panel::observations::retention_cutoff(now);
+                let _ = store
+                    .prune_subscription_observations(observation_cutoff, observation_cutoff)
+                    .await;
             }
             tokio::time::sleep(INTERVAL).await;
         }

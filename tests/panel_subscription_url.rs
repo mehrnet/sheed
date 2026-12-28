@@ -40,7 +40,6 @@ async fn subscription_url_serves_a_page_and_json(pool: sqlx::PgPool) {
             "description": "A test",
             "quota_gb": 10,
             "duration_h": 720,
-            "device_limit": 3,
             "burnable": true,
             "inbound_ids": [inbound_id],
             "outbound_ids": [outbound_id.clone()],
@@ -298,7 +297,6 @@ async fn subscription_url_serves_a_page_and_json(pool: sqlx::PgPool) {
             "gb": 100,
             "duration_h": 720,
             "priority": 10,
-            "device_limit": 0,
             "burnable": false
         }),
     )
@@ -543,4 +541,118 @@ async fn subscription_query_params_and_backslash_tokens_fail_cleanly(pool: sqlx:
             .unwrap();
         assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{query}");
     }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn subscription_page_and_admin_modal_expose_honest_observations(pool: sqlx::PgPool) {
+    let (app, token) = subscription_app(&pool, &"55".repeat(32), "vpn.test").await;
+    let inbound_id = import_inbound_id(&app, &token, standard_wireguard_inbound()).await;
+    let outbound_id = import_outbound_id(
+        &app,
+        &token,
+        json!({
+            "name": "lab-direct",
+            "protocol": "direct",
+            "settings": {},
+            "node_ids": [NODE_ID],
+            "enabled": true
+        }),
+    )
+    .await;
+    let (_, granted) = import_and_apply_template(
+        &app,
+        &token,
+        json!({
+            "name": "Evidence template",
+            "description": "",
+            "quota_gb": 10,
+            "duration_h": 720,
+            "burnable": false,
+            "inbound_ids": [inbound_id],
+            "outbound_ids": [outbound_id.clone()],
+            "enabled": true
+        }),
+        1,
+    )
+    .await;
+    set_default_route(&app, &token, 1, &outbound_id).await;
+    let base = subscription_path(granted["subscription_url"].as_str().unwrap());
+
+    let store = sheed::store::PgStore::from_pool(pool.clone());
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    store
+        .apply_reports(
+            &[sheed::store::ReportUpdate {
+                subscription_id: 1,
+                bytes: 1024,
+            }],
+            now + 1,
+        )
+        .await
+        .unwrap();
+    let batch = sheed::control::AccessObservationBatch {
+        node_id: sheed::id::parse(NODE_ID).unwrap(),
+        batch_id: 1,
+        rows: vec![sheed::control::AccessObservationRow {
+            subscription_id: 1,
+            protocol: "wireguard".into(),
+            ip: sheed::control::CompactIp::from_ip("2001:db8::44".parse().unwrap()),
+            started_at: now.saturating_sub(10),
+            ended_at: now,
+            bytes: 777,
+        }],
+    };
+    let input = sheed::store::NodeIngestInput {
+        node_id: NODE_ID.to_owned(),
+        boot_id: String::new(),
+        first_seq: 0,
+        last_seq: 0,
+        kind: "observations".into(),
+        payload: serde_json::to_vec(&batch).unwrap(),
+        records: batch.rows.len(),
+        received_at: now + 1,
+    };
+    store.enqueue_node_ingest(input, 10).await.unwrap();
+    store.process_node_ingest(10, now + 2).await.unwrap();
+
+    let response = app
+        .clone()
+        .oneshot(
+            request("GET", &format!("{base}?format=json"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let view: serde_json::Value = serde_json::from_str(&body_text(response).await).unwrap();
+    let observations = &view["observations"];
+    assert_eq!(observations["retention_days"], 30);
+    let usage = observations["quota_usage_windows"].as_array().unwrap();
+    assert_eq!(usage.len(), 1);
+    assert_eq!(usage[0]["bytes"], 1024);
+    assert!(usage[0]["started_at"].is_u64());
+    assert!(usage[0]["ended_at"].is_u64());
+    let ips = observations["ip_access_windows"].as_array().unwrap();
+    assert_eq!(ips.len(), 1);
+    assert_eq!(ips[0]["protocol"], "wireguard");
+    assert_eq!(ips[0]["ip"], "2001:db8::44");
+    assert_eq!(ips[0]["version"], 6);
+    assert_eq!(ips[0]["bytes"], 777);
+    assert!(ips[0].get("node_id").is_none());
+
+    let (status, detail) = action(
+        &app,
+        &token,
+        "subscriptions.get",
+        json!({ "subscription_id": 1 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    assert_eq!(detail["observations"]["quota_usage_windows"].as_array().unwrap().len(), 1);
+    assert_eq!(detail["observations"]["ip_access_windows"][0]["ip"], "2001:db8::44");
+    assert_eq!(detail["observations"]["ip_access_windows"][0]["node_id"], NODE_ID);
 }

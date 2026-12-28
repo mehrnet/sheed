@@ -185,6 +185,55 @@ impl MasterService {
         }
     }
 
+    pub(super) async fn on_access_observations(
+        &mut self,
+        connection_id: ConnectionId,
+        batch: AccessObservationBatch,
+        now: u64,
+    ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
+        if self.node_connections.get(&batch.node_id) != Some(&connection_id) {
+            return Ok(Vec::new());
+        }
+        if let Some(invalidated) = self.revalidate_session(connection_id, now).await? {
+            return Ok(invalidated);
+        }
+        let payload = serde_json::to_vec(&batch)
+            .map_err(|_| ServiceError::Corrupt("encoding access observation batch"))?;
+        let input = NodeIngestInput {
+            node_id: batch.node_id.to_string(),
+            boot_id: String::new(),
+            first_seq: 0,
+            last_seq: 0,
+            kind: "observations".to_owned(),
+            payload,
+            records: batch.rows.len(),
+            received_at: now,
+        };
+        let ack = match self
+            .store
+            .enqueue_node_ingest(input, node_ingest_max_rows())
+            .await
+        {
+            Ok(_) => crate::control::AccessObservationAck {
+                node_id: batch.node_id,
+                batch_id: batch.batch_id,
+                accepted: true,
+                retry_after_ms: 0,
+            },
+            Err(StoreError::Backpressure(_)) => crate::control::AccessObservationAck {
+                node_id: batch.node_id,
+                batch_id: batch.batch_id,
+                accepted: false,
+                retry_after_ms: 5_000,
+            },
+            Err(error) => return Err(error.into()),
+        };
+        Ok(vec![(
+            connection_id,
+            Message::AccessObservationAck(ack),
+        )])
+    }
+
     pub(super) async fn on_node_session_invalidated(
         &mut self,
         node_id: NodeId,

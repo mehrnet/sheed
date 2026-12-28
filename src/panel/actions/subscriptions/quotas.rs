@@ -53,22 +53,6 @@ pub(crate) async fn batch_activate(
         .map_err(store_error)?;
     Ok(batch_json(&changed))
 }
-pub(crate) async fn batch_set_devices(
-    state: &ApiState,
-    input: &Map<String, Value>,
-    now: u64,
-) -> Result<Value, ActionError> {
-    let ids = subscription_ids(input)?;
-    let devices = u32::try_from(input.get_u64("devices")?)
-        .map_err(|_| ActionError::bad_request("devices is too large"))?;
-    let changed = state
-        .store
-        .batch_set_active_devices(&ids, devices, now)
-        .await
-        .map_err(store_error)?;
-    Ok(batch_json(&changed))
-}
-
 pub(crate) async fn burn_quota(
     state: &ApiState,
     input: &Map<String, Value>,
@@ -112,34 +96,6 @@ pub(crate) async fn void_quota(
         "subscription_id": id,
         "quota_id": quota_id,
         "voided": true,
-        "control_version": persisted.control_version,
-    }))
-}
-pub(crate) async fn set_devices(
-    state: &ApiState,
-    input: &Map<String, Value>,
-    now: u64,
-) -> Result<Value, ActionError> {
-    let id = input.get_u64("subscription_id")?;
-    let devices = u32::try_from(input.get_u64("devices")?)
-        .map_err(|_| ActionError::bad_request("devices is too large"))?;
-    let previous = state
-        .store
-        .load_subscription(id)
-        .await
-        .map_err(store_error)?
-        .ok_or_else(|| ActionError::not_found(format!("user {id} does not exist")))?;
-    let previous_devices = previous.subscription.active_devices();
-    let persisted = state
-        .store
-        .set_active_devices(id, devices, now)
-        .await
-        .map_err(store_error)?
-        .ok_or_else(|| ActionError::not_found(format!("user {id} does not exist")))?;
-    Ok(json!({
-        "subscription_id": id,
-        "devices": devices,
-        "previous_devices": previous_devices,
         "control_version": persisted.control_version,
     }))
 }

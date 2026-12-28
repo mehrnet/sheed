@@ -11,17 +11,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::billing::quota::Quota;
 
-/// Version 3 removes the roaming balance and roaming remainder fields.
-/// Version 2 snapshots are converted by the store, which discards their
-/// balance and rejects roaming quotas.
-pub const SNAPSHOT_VERSION: u16 = 3;
+/// Version 4 drops legacy concurrency fields. Older snapshots are converted
+/// by the store, which rejects unsupported roaming balances/quotas.
+pub const SNAPSHOT_VERSION: u16 = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SubscriptionSnapshot {
     pub version: u16,
     pub id: u64,
     pub last_event_at: u64,
-    pub active_devices: u32,
     pub next_quota_id: u64,
     pub next_activation_seq: u64,
     pub quotas: Vec<QuotaSnapshot>,

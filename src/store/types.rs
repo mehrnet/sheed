@@ -483,8 +483,6 @@ pub struct ProvisioningTemplateRecord {
     pub quota_gb: u64,
     /// Default validity in hours; 0 means no default duration.
     pub duration_h: u16,
-    /// Default concurrent device limit; 0 means unlimited.
-    pub device_limit: u8,
     pub burnable: bool,
     pub created_at: u64,
     pub updated_at: u64,
@@ -499,7 +497,6 @@ pub struct ProvisioningTemplateInput {
     pub enabled: bool,
     pub quota_gb: u64,
     pub duration_h: u16,
-    pub device_limit: u8,
     pub burnable: bool,
 }
 

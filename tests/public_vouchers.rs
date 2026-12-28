@@ -24,7 +24,6 @@ async fn voucher(key: &MasterKey, product_id: u16, order_id: u32, gb: u32) -> St
         gb,
         schedule: None,
         duration_h: 720,
-        device_limit: 0,
         priority: 0,
         burnable: false,
     };

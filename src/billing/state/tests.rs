@@ -10,7 +10,6 @@ fn quota(gb: u32, hours: u16, priority: u8) -> Quota {
         gb,
         schedule: None,
         duration_h: hours,
-        device_limit: 0,
         priority,
         burnable: true,
     }
@@ -67,7 +66,6 @@ fn windows_pause_and_resume() {
         gb: 10,
         schedule: Some(sched),
         duration_h: 720,
-        device_limit: 0,
         priority: 0,
         burnable: false,
     };
@@ -81,25 +79,6 @@ fn windows_pause_and_resume() {
     assert_eq!(s.next_event(open), Some(boundary));
     s.on_event(boundary).unwrap();
     assert!(s.active().is_none());
-}
-
-#[test]
-fn device_limit_excludes_quota() {
-    let mut s = Subscription::new(1);
-    let p = Quota {
-        gb: 10,
-        schedule: None,
-        duration_h: 10,
-        device_limit: 1,
-        priority: 0,
-        burnable: false,
-    };
-    s.activate(p, T0).unwrap();
-    assert!(s.active().is_some());
-    s.set_active_devices(2, T0).unwrap();
-    assert!(s.active().is_none());
-    s.set_active_devices(1, T0).unwrap();
-    assert!(s.active().is_some());
 }
 
 #[test]
@@ -122,7 +101,6 @@ fn validity_is_calendar_and_ends_mid_window() {
         gb: 10,
         schedule: Some(sched),
         duration_h: 1,
-        device_limit: 0,
         priority: 0,
         burnable: false,
     };
@@ -220,9 +198,4 @@ fn clock_errors_do_not_mutate_state() {
     assert_eq!(s.burn(id, T0 - 1), Err(BillingError::ClockWentBackwards));
     assert!(!s.quota(id).unwrap().burned());
 
-    assert_eq!(
-        s.set_active_devices(5, T0 - 1),
-        Err(BillingError::ClockWentBackwards)
-    );
-    assert_eq!(s.active_devices(), 0);
 }

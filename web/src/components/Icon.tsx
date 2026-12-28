@@ -38,7 +38,6 @@ const icons: Record<string, string[]> = {
   "quota-plus": ["M21 8l-9-5-9 5 9 5 9-5z", "M3 8v8l9 5 9-5V8", "M12 13v8", "M16 16v6", "M19 19h-6"],
   wallet: ["M20 7H5a2 2 0 0 1 0-4h13v4", "M3 5v14a2 2 0 0 0 2 2h15V7H5a2 2 0 0 1-2-2z", "M16 13h.01"],
   flame: ["M12 22c4 0 7-3 7-7 0-4-3-6-4-9-1 2-2 3-4 4 0-3-2-5-3-7-1 4-5 7-5 12 0 4 3 7 6 7z"],
-  devices: ["M2 4h14v10H2z", "M2 18h14", "M18 8h4v12h-4z", "M20 16h.01"],
   link: ["M10 13a5 5 0 0 0 7.5.5l2-2a5 5 0 0 0-7-7l-1 1", "M14 11a5 5 0 0 0-7.5-.5l-2 2a5 5 0 0 0 7 7l1-1"],
   unlink: ["M9 17H7a5 5 0 0 1 0-10h2", "M15 7h2a5 5 0 0 1 0 10h-2", "M8 12h8", "M4 4l16 16"],
   "server-plus": ["M4 4h16v6H4z", "M4 14h9v6H4z", "M8 7h.01", "M8 17h.01", "M18 14v6", "M15 17h6"],
@@ -94,7 +93,6 @@ const OLD_ICON_IDS: Record<string, string> = {
   "user-plus": "groups",
   wallet: "wallet",
   flame: "spark",
-  devices: "groups",
   link: "link",
   eye: "eye",
   "eye-off": "eye-off",
@@ -120,7 +118,6 @@ export function actionIcon(id: string): string {
     case "subscriptions.apply_template": return "quota-plus";
     case "subscriptions.rotate_token": return "refresh";
     case "subscriptions.set_access_group": return "globe";
-    case "subscriptions.set_devices": return "devices";
     case "subscriptions.assign": return "link";
     case "subscriptions.unassign": return "unlink";
     case "vouchers.redeem": return "ticket";

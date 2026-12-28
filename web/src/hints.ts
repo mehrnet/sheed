@@ -45,19 +45,6 @@ export function remainingHintDetails(): HintDetails {
   };
 }
 
-export function devicesHintDetails(): HintDetails {
-  return {
-    sections: [
-      {
-        title: t("devices.doc.title"),
-        body: t("devices.doc.body"),
-        items: [t("devices.doc.itemActive"), t("devices.doc.itemZero")],
-      },
-    ],
-    note: t("devices.doc.note"),
-  };
-}
-
 export function assignmentHintDetails(): HintDetails {
   return {
     sections: [

@@ -177,7 +177,7 @@ mod tests {
     #[tokio::test]
     async fn publish_and_replay_after_cursor() {
         let hub = EventHub::new();
-        hub.publish("action", Some("subscriptions.set_devices"));
+        hub.publish("action", Some("subscriptions.create_empty"));
         let first = hub.cursor();
         hub.publish("action", Some("nodes.revoke"));
         assert_eq!(hub.after(0).len(), 2);

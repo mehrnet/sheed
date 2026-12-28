@@ -155,7 +155,6 @@ test("custom subscription template renders and runs sandboxed scripts", async ({
     access_group_id: accessGroup.access_group_id,
     quota_gb: 1,
     duration_h: 24,
-    device_limit: 1,
     burnable: false,
     enabled: true,
   });
@@ -224,7 +223,6 @@ test("batch create, apply template, and delete from the users table", async ({
     access_group_id: accessGroup.access_group_id,
     quota_gb: 10,
     duration_h: 24,
-    device_limit: 2,
     burnable: false,
     enabled: true,
   });

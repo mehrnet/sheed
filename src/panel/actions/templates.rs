@@ -43,9 +43,6 @@ pub(super) fn provisioning_templates_specs() -> Vec<ActionSpec> {
                 Field::new("duration_h", "Validity (hours)", FieldKind::Integer)
                     .default_value(0)
                     .description("Default validity in hours; 0 means no default."),
-                Field::new("device_limit", "Device limit", FieldKind::Integer)
-                    .default_value(0)
-                    .description("Concurrent devices; 0 means unlimited."),
                 Field::new("burnable", "Burnable", FieldKind::Boolean)
                     .default_value(false)
                     .description("Allow the holder to burn the allowance early."),
@@ -92,7 +89,6 @@ pub(super) fn provisioning_template_json(
         "enabled": template.enabled,
         "quota_gb": template.quota_gb,
         "duration_h": template.duration_h,
-        "device_limit": template.device_limit,
         "burnable": template.burnable,
         "created_at": template.created_at,
         "updated_at": template.updated_at,
@@ -177,13 +173,6 @@ pub(super) async fn import_provisioning_template(
             "`duration_h` must be 0 or at most 8760",
         ));
     }
-    let device_limit = u8::try_from(
-        input
-            .get("device_limit")
-            .and_then(Value::as_u64)
-            .unwrap_or(0),
-    )
-    .map_err(|_| ActionError::bad_request("device_limit is out of range"))?;
     let template_id = input.get_optional_string("template_id")?;
     if let Some(id) = template_id.as_deref() {
         validate_provisioning_template_id(id)?;
@@ -202,7 +191,6 @@ pub(super) async fn import_provisioning_template(
                     .unwrap_or(true),
                 quota_gb,
                 duration_h,
-                device_limit,
                 burnable: input
                     .get("burnable")
                     .and_then(Value::as_bool)

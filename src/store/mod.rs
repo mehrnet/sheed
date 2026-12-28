@@ -41,6 +41,7 @@ mod legacy_snapshot;
 mod metrics;
 mod nodes;
 mod notifications;
+mod observations;
 mod outbounds;
 mod overage;
 mod panel;
@@ -48,7 +49,6 @@ mod redemption;
 mod replica;
 mod reports;
 mod snapshot;
-mod subscription_devices;
 mod subscription_pages;
 mod subscriptions;
 mod templates;
@@ -63,11 +63,13 @@ pub use batch::{
 };
 pub use ingest::{NodeIngestInput, NodeIngestProcessed, node_ingest_max_rows};
 pub use metrics::MetricRollupRow;
+pub use observations::{
+    IpAccessWindowInput, IpAccessWindowRow, ObservationSummary, UsageWindowRow,
+};
 pub use panel::PanelAdminSummary;
 pub use redemption::CredentialGenerator;
 pub use replica::{ReplicaDeltaData, ReplicaRefresh, ReplicaUpdate};
 pub use snapshot::{NodePolicyData, NodePolicyTransaction, ReadSnapshot};
-pub use subscription_devices::{SubscriptionDeviceInput, SubscriptionDeviceRecord};
 pub use subscription_pages::{
     SubscriptionPageSettings, SubscriptionTemplateRecord, SubscriptionUserPage,
 };
@@ -383,8 +385,8 @@ fn decode_subscription(row: &sqlx::postgres::PgRow) -> Result<PersistedSubscript
         .first()
         .ok_or(StoreError::Corrupt("empty subscription snapshot"))?;
     let snapshot: SubscriptionSnapshot = match version {
-        2 => crate::store::legacy_snapshot::decode(&state)?,
-        3 => postcard::from_bytes(&state)?,
+        2 | 3 => crate::store::legacy_snapshot::decode(&state)?,
+        4 => postcard::from_bytes(&state)?,
         1 => {
             return Err(StoreError::Corrupt(
                 "subscription snapshot version 1 is no longer supported",

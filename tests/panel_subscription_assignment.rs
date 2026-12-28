@@ -47,7 +47,6 @@ async fn create_template(app: &axum::Router, token: &str, name: &str, inbound: &
             "description": "",
             "quota_gb": 10,
             "duration_h": 720,
-            "device_limit": 0,
             "burnable": false,
             "inbound_ids": [inbound],
             "outbound_ids": [],

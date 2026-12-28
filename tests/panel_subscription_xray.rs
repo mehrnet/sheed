@@ -119,7 +119,6 @@ async fn xray_subscriptions_include_custom_configs_and_defaults(pool: sqlx::PgPo
             "description": "Xray output",
             "quota_gb": 10,
             "duration_h": 720,
-            "device_limit": 3,
             "burnable": true,
             "inbound_ids": [ss_inbound_id.clone(), trojan_inbound_id.clone()],
             "outbound_ids": [outbound_id.clone()],

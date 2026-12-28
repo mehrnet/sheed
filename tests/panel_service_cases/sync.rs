@@ -1682,3 +1682,97 @@ async fn capability_changes_filter_policy_and_trigger_immediate_replan(pool: sql
         "filtered policy must still validate"
     );
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn observation_batches_are_negotiated_and_acknowledged_after_queueing(pool: sqlx::PgPool) {
+    let mut service = make_service(pool.clone(), key());
+    service.insert_empty_subscription(SUB, T0).await.unwrap();
+    let conn = service.connect();
+    let out = service
+        .handle(
+            conn,
+            Message::Hello(Hello {
+                protocol_version: PROTOCOL_VERSION,
+                node_id: node_a(),
+                epoch: EPOCH_A,
+                software_version: format!("test{OBSERVATION_FEATURE}"),
+                auth_token: "test-token".into(),
+            }),
+            T0,
+        )
+        .await
+        .unwrap();
+    assert!(
+        out.iter()
+            .any(|(_, message)| matches!(message, Message::ObservationReady))
+    );
+
+    let batch = AccessObservationBatch {
+        node_id: node_a(),
+        batch_id: 7,
+        rows: vec![AccessObservationRow {
+            subscription_id: SUB,
+            protocol: "socks".into(),
+            ip: CompactIp::from_ip("198.51.100.7".parse().unwrap()),
+            started_at: T0 + 1,
+            ended_at: T0 + 5,
+            bytes: 42,
+        }],
+    };
+    let out = service
+        .handle(
+            conn,
+            Message::AccessObservations(Box::new(batch)),
+            T0 + 6,
+        )
+        .await
+        .unwrap();
+    let ack = out
+        .iter()
+        .find_map(|(_, message)| match message {
+            Message::AccessObservationAck(ack) => Some(ack.clone()),
+            _ => None,
+        })
+        .expect("observation ack");
+    assert!(ack.accepted);
+    assert_eq!(ack.batch_id, 7);
+    assert_eq!(service.store().node_ingest_backlog().await.unwrap(), 1);
+
+    service.tick(T0 + 7).await.unwrap();
+    assert_eq!(service.store().node_ingest_backlog().await.unwrap(), 0);
+    let summary = service
+        .store()
+        .subscription_observations(SUB, 0, 10, 10)
+        .await
+        .unwrap();
+    assert_eq!(summary.ip_access_windows.len(), 1);
+    assert_eq!(
+        summary.ip_access_windows[0].ip,
+        "198.51.100.7".parse().unwrap()
+    );
+    assert_eq!(summary.ip_access_windows[0].bytes, 42);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn observation_ready_is_not_sent_to_legacy_nodes(pool: sqlx::PgPool) {
+    let mut service = make_service(pool, key());
+    let conn = service.connect();
+    let out = service
+        .handle(
+            conn,
+            Message::Hello(Hello {
+                protocol_version: PROTOCOL_VERSION,
+                node_id: node_a(),
+                epoch: EPOCH_A,
+                software_version: "test".into(),
+                auth_token: "test-token".into(),
+            }),
+            T0,
+        )
+        .await
+        .unwrap();
+    assert!(
+        out.iter()
+            .all(|(_, message)| !matches!(message, Message::ObservationReady))
+    );
+}

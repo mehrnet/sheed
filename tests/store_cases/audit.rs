@@ -172,23 +172,33 @@ async fn billing_notifications_carry_request_ids(pool: sqlx::PgPool) {
 
     with_request_context(
         RequestContext {
-            request_id: Some("req-devices-1".into()),
+            request_id: Some("req-quota-1".into()),
             actor: Some("root".into()),
             ..RequestContext::default()
         },
-        store.set_active_devices(1, 2, NOW + 1),
+        store.activate(
+            1,
+            crate::billing::Quota {
+                gb: 1,
+                schedule: None,
+                duration_h: 1,
+                priority: 0,
+                burnable: false,
+            },
+            NOW + 1,
+        ),
     )
     .await
     .unwrap();
 
     let notification = tokio::time::timeout(std::time::Duration::from_secs(3), listener.recv())
         .await
-        .expect("device notification timed out")
+        .expect("quota notification timed out")
         .unwrap();
     assert_eq!(notification.channel(), SUBSCRIPTION_CHANNEL);
     assert_eq!(
         notification.payload(),
-        "1:2:req-devices-1",
+        "1:2:req-quota-1",
         "notification must carry id, version, and request id"
     );
 }
@@ -370,10 +380,10 @@ async fn subscription_notifications_and_hooks(pool: sqlx::PgPool) {
     let store = PgStore::from_pool(pool);
     let input = NotificationInput {
         scope: "subscription".into(),
-        kind: "subscription.devices_set".into(),
+        kind: "subscription.quota_activated".into(),
         severity: "info".into(),
-        title: "Subscription #7 devices set".into(),
-        body: Some("2 devices".into()),
+        title: "Subscription #7 quota activated".into(),
+        body: Some("Quota activated".into()),
         context: None,
         source: Some("subscription".into()),
         source_id: Some("7".into()),
@@ -410,7 +420,7 @@ async fn subscription_notifications_and_hooks(pool: sqlx::PgPool) {
     let hook = store
         .create_notification_hook(
             "subscription",
-            Some("subscription.devices_set"),
+            Some("subscription.quota_activated"),
             "https://example.com/hook",
             Some("secret"),
             NOW,
@@ -419,14 +429,14 @@ async fn subscription_notifications_and_hooks(pool: sqlx::PgPool) {
         .unwrap();
     assert!(hook.enabled);
     let hooks = store
-        .enabled_notification_hooks("subscription", "subscription.devices_set")
+        .enabled_notification_hooks("subscription", "subscription.quota_activated")
         .await
         .unwrap();
     assert_eq!(hooks.len(), 1);
     assert!(hooks[0].secret.is_some());
     assert!(
         store
-            .enabled_notification_hooks("panel", "subscription.devices_set")
+            .enabled_notification_hooks("panel", "subscription.quota_activated")
             .await
             .unwrap()
             .is_empty()
@@ -788,7 +798,7 @@ async fn notification_hooks_insert_transactional_outbox_and_retry(pool: sqlx::Pg
     store
         .create_notification_hook(
             "subscription",
-            Some("subscription.devices_set"),
+            Some("subscription.quota_activated"),
             "https://hooks.example.invalid/sheed",
             Some("secret"),
             NOW,
@@ -797,9 +807,9 @@ async fn notification_hooks_insert_transactional_outbox_and_retry(pool: sqlx::Pg
         .unwrap();
     let input = NotificationInput {
         scope: "subscription".into(),
-        kind: "subscription.devices_set".into(),
+        kind: "subscription.quota_activated".into(),
         severity: "info".into(),
-        title: "Devices changed".into(),
+        title: "Quota changed".into(),
         body: None,
         context: None,
         source: Some("subscription".into()),
@@ -820,7 +830,7 @@ async fn notification_hooks_insert_transactional_outbox_and_retry(pool: sqlx::Pg
     assert_eq!(claimed.len(), 1);
     assert_eq!(claimed[0].attempts, 1);
     assert_eq!(claimed[0].url, "https://hooks.example.invalid/sheed");
-    assert_eq!(claimed[0].payload["kind"], "subscription.devices_set");
+    assert_eq!(claimed[0].payload["kind"], "subscription.quota_activated");
     // A claimed row is pushed forward so overlapping workers do not duplicate.
     assert!(
         store

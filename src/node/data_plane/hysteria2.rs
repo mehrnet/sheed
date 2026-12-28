@@ -301,7 +301,12 @@ impl Projection {
                     rendered
                         .users
                         .iter()
-                        .map(|(username, user)| (username.clone(), user.password.clone()))
+                        .map(|(username, user)| {
+                            (
+                                username.clone(),
+                                (user.password.clone(), user.subscription_id),
+                            )
+                        })
                         .collect(),
                 );
                 if !restarted

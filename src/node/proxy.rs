@@ -22,6 +22,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, copy, copy_b
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::{Semaphore, watch};
 
+use crate::node::observations::{ObservationTracker, unix_now};
 use crate::node::shadowsocks_stats::SharedUsage;
 use crate::sync::lock_or_recover;
 
@@ -86,6 +87,7 @@ pub struct ProxySettings {
     pub users: Arc<Mutex<BTreeMap<String, ProxyUser>>>,
     pub sessions: SessionRegistry,
     pub usage: SharedUsage,
+    pub observations: Option<ObservationTracker>,
 }
 
 impl ProxySettings {
@@ -414,6 +416,7 @@ fn authenticate(settings: &ProxySettings, username: &str, password: &str) -> Opt
 fn start_session(
     settings: &ProxySettings,
     user: Option<&ProxyUser>,
+    peer: SocketAddr,
     listener_shutdown: watch::Receiver<bool>,
 ) -> Result<(Option<u64>, u32, Kill, Option<SessionGuard>)> {
     let session_guard = user.map(|user| settings.sessions.register(user.subscription_id));
@@ -423,6 +426,15 @@ fn start_session(
         bail!("proxy credentials changed during authentication");
     }
     let subscription = user.map(|user| user.subscription_id);
+    if let (Some(subscription), Some(tracker)) = (subscription, &settings.observations) {
+        tracker.observe(
+            subscription,
+            protocol_name(settings.protocol),
+            peer.ip(),
+            0,
+            unix_now(),
+        );
+    }
     let mark = session_mark(settings, user);
     let kill = match &session_guard {
         Some(guard) => Kill::new(guard.receiver.clone()),
@@ -439,13 +451,30 @@ fn session_mark(settings: &ProxySettings, user: Option<&ProxyUser>) -> u32 {
         .unwrap_or(settings.fwmark)
 }
 
-fn record(settings: &ProxySettings, subscription: Option<u64>, bytes: u64) {
+fn protocol_name(protocol: ProxyProtocol) -> &'static str {
+    match protocol {
+        ProxyProtocol::Socks => "socks",
+        ProxyProtocol::Http => "http",
+        ProxyProtocol::Mixed => "mixed",
+    }
+}
+
+fn record(settings: &ProxySettings, subscription: Option<u64>, ip: IpAddr, bytes: u64) {
     let Some(subscription) = subscription else {
         return;
     };
     if let Ok(mut usage) = settings.usage.lock() {
         let entry = usage.entry(subscription).or_insert(0);
         *entry = entry.saturating_add(bytes);
+    }
+    if let Some(tracker) = &settings.observations {
+        tracker.observe(
+            subscription,
+            protocol_name(settings.protocol),
+            ip,
+            bytes,
+            unix_now(),
+        );
     }
 }
 
@@ -591,7 +620,7 @@ async fn socks5(
         None
     };
     let (subscription, mark, mut kill, _session_guard) =
-        start_session(&settings, user.as_ref(), listener_shutdown)?;
+        start_session(&settings, user.as_ref(), peer, listener_shutdown)?;
 
     let mut request = [0u8; 4];
     stream.read_exact(&mut request).await?;
@@ -607,7 +636,7 @@ async fn socks5(
             let bound = outbound.local_addr().unwrap_or(target);
             stream.write_all(&socks_reply(0x00, bound)).await?;
             let (to_target, to_client) = copy_until(&mut stream, &mut outbound, &mut kill).await?;
-            record(&settings, subscription, to_target + to_client);
+            record(&settings, subscription, peer.ip(), to_target + to_client);
         }
         0x03 if settings.udp => {
             let local_ip = stream
@@ -704,7 +733,7 @@ async fn udp_associate(
                     if let Some(client) = client {
                         let packet = wrap_udp(from, &buffer[..length]);
                         let sent = udp.send_to(&packet, client).await?;
-                        record(&settings, subscription, sent as u64);
+                        record(&settings, subscription, peer.ip(), sent as u64);
                     }
                 } else if from.ip() == peer.ip()
                     && let Some((target, offset)) = parse_udp_target(&buffer[..length]).await
@@ -715,7 +744,7 @@ async fn udp_associate(
                     }
                     targets.insert(target);
                     let sent = udp.send_to(&buffer[offset..length], target).await?;
-                    record(&settings, subscription, sent as u64);
+                    record(&settings, subscription, peer.ip(), sent as u64);
                 }
             }
         }
@@ -813,7 +842,7 @@ async fn http(
         },
     };
     let (subscription, mark, mut kill, _session_guard) =
-        start_session(&settings, user.as_ref(), listener_shutdown)?;
+        start_session(&settings, user.as_ref(), peer, listener_shutdown)?;
 
     if method.eq_ignore_ascii_case("CONNECT") {
         let target = parse_authority(&path, 443)?;
@@ -826,7 +855,7 @@ async fn http(
             outbound.write_all(&body).await?;
         }
         let (to_target, to_client) = copy_until(&mut stream, &mut outbound, &mut kill).await?;
-        record(&settings, subscription, to_target + to_client);
+        record(&settings, subscription, peer.ip(), to_target + to_client);
         return Ok(());
     }
 
@@ -847,8 +876,7 @@ async fn http(
         }
     }
     let received = copy_one(&mut outbound, &mut stream, &mut kill).await?;
-    record(&settings, subscription, sent + received);
-    let _ = peer;
+    record(&settings, subscription, peer.ip(), sent + received);
     Ok(())
 }
 

@@ -144,7 +144,6 @@ async fn invalid_inputs_return_clean_errors_and_leave_no_partial_writes(pool: sq
             "description": "",
             "quota_gb": 0,
             "duration_h": 0,
-            "device_limit": 0,
             "burnable": false,
             "enabled": true
         }),
@@ -230,7 +229,6 @@ async fn invalid_inputs_return_clean_errors_and_leave_no_partial_writes(pool: sq
             "description": "",
             "quota_gb": 1,
             "duration_h": 1,
-            "device_limit": 0,
             "burnable": false,
             "enabled": true
         }),
@@ -301,21 +299,16 @@ async fn invalid_inputs_return_clean_errors_and_leave_no_partial_writes(pool: sq
         .await
         .unwrap();
     store.set_subscription_manager(2, 1).await.unwrap();
-    let before = store.load_subscription(2).await.unwrap().unwrap();
+    let before = store.subscription_token(2).await.unwrap();
     let (status, value) = action(
         &app,
         &admin_token,
-        "subscriptions.set_devices",
-        json!({ "subscription_id": 2, "devices": 9 }),
+        "subscriptions.rotate_token",
+        json!({ "subscription_id": 2 }),
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
-    let after = store.load_subscription(2).await.unwrap().unwrap();
-    assert_eq!(
-        before.subscription.active_devices(),
-        after.subscription.active_devices()
-    );
-    assert_eq!(after.subscription.active_devices(), 0);
+    assert_eq!(store.subscription_token(2).await.unwrap(), before);
 }
 
 #[sqlx::test(migrations = "./migrations")]

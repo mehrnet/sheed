@@ -627,7 +627,6 @@ async fn outbounds_packages_and_subscription_routes_roundtrip(pool: sqlx::PgPool
                 enabled: true,
                 quota_gb: 10,
                 duration_h: 720,
-                device_limit: 3,
                 burnable: true,
             },
             NOW,

@@ -47,6 +47,7 @@ needs its config, certificates, token, and a data directory.
     sheed-node.pid
     desired-state.json
     wireguard.conf
+    observations.db
   data/
   logs/
 ```
@@ -756,6 +757,31 @@ through to the host's main routing table. Missing, disabled, or unassigned
 outbounds are blackholed. Subscriptions with no remaining quota are also sent
 to the blackhole table; this changes only their marks and does not restart any
 core.
+
+## 4a. Subscription identity, shared configs, and IP observations
+
+Each subscription is one identity for one user/device (Model A). Separate
+devices or people should obtain separate subscriptions; sharing one fetched
+config across multiple devices is unsupported and not recommended:
+
+* **WireGuard / AmneziaWG:** the config carries one keypair and tunnel
+  address. The server keeps one peer per key and only its latest endpoint, so
+  concurrent devices using the same config overwrite each other's endpoint.
+* **OpenVPN:** the config carries one username/certificate identity and the
+  current generator assigns one fixed CCD tunnel address per subscription.
+  Copying it does not create independent concurrent sessions.
+* **Proxies and Hysteria 2:** separate subscriptions have separate
+  credentials; shared configs share the same quota and cutoff behavior.
+
+Nodes also collect direct source-IP access windows where a core exposes client
+addresses (native proxies, OpenVPN status, WireGuard/AmneziaWG peer dumps, and
+Hysteria 2 auth). Windows are spooled locally in `state/observations.db`,
+uploaded as durable batches, and acknowledged only after the panel queues them.
+They are evidence only: no automatic freeze or limit is applied. Protocols
+without source-address reporting emit usage metering only and no IP windows.
+See [`observability.md`](observability.md).
+
+---
 
 ## 5. Connection and reconnection
 

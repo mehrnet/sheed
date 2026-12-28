@@ -27,7 +27,6 @@ fn voucher(key: &MasterKey, provider_id: u16, product_id: u16, order_id: u32, gb
         gb,
         schedule: None,
         duration_h: 720,
-        device_limit: 0,
         priority: 0,
         burnable: false,
     };
@@ -554,7 +553,6 @@ async fn failed_provisioning_rolls_back_redemption_and_actions(pool: sqlx::PgPoo
             "description": "",
             "quota_gb": 10,
             "duration_h": 720,
-            "device_limit": 0,
             "burnable": false,
             "enabled": true,
         }),
@@ -987,7 +985,6 @@ async fn batch_template_provisions_credentials_inside_transaction(pool: sqlx::Pg
             "description": "",
             "quota_gb": 5,
             "duration_h": 720,
-            "device_limit": 0,
             "burnable": false,
             "enabled": true,
         }),

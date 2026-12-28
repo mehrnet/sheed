@@ -154,6 +154,7 @@ export async function getSubscription(id: number): Promise<{
   inbound_ids: string[];
   outbound_ids: string[];
   assignments: string[];
+  observations: import("./types").SubscriptionObservations;
 }> {
   return runAction("subscriptions.get", { subscription_id: id });
 }

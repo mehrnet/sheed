@@ -334,6 +334,7 @@ impl Projection {
                     users: Arc::new(Mutex::new(users.clone())),
                     sessions: crate::node::proxy::SessionRegistry::default(),
                     usage: self.proxy_usage.clone(),
+                    observations: Some(self.observation_tracker.clone()),
                 };
                 let listener_signature = config.listener_signature();
                 let users_signature = config.users_signature();
@@ -383,5 +384,10 @@ impl Projection {
     /// Shared per-subscription bytes counted by the native proxy listeners.
     pub fn proxy_usage(&self) -> crate::node::shadowsocks_stats::SharedUsage {
         self.proxy_usage.clone()
+    }
+
+    /// Shared collector for source-IP access observation windows.
+    pub fn observation_tracker(&self) -> crate::node::observations::ObservationTracker {
+        self.observation_tracker.clone()
     }
 }

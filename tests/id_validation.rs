@@ -77,7 +77,6 @@ async fn api_and_store_reject_invalid_storage_identifiers(pool: sqlx::PgPool) {
             "description": "",
             "quota_gb": 0,
             "duration_h": 0,
-            "device_limit": 0,
             "burnable": false,
             "enabled": true
         }),
@@ -153,7 +152,6 @@ async fn api_and_store_reject_invalid_storage_identifiers(pool: sqlx::PgPool) {
                 enabled: true,
                 quota_gb: 0,
                 duration_h: 0,
-                device_limit: 0,
                 burnable: false,
             },
             1,

@@ -193,9 +193,6 @@ function inputMetrics(input: Record<string, unknown>): FlowMetric[] | undefined 
   if (Array.isArray(input.node_ids)) {
     metrics.push({ label: t("subscription.assignedNodes"), value: String(input.node_ids.length) });
   }
-  if (typeof input.devices === "number") {
-    metrics.push({ label: t("subscription.activeDevices"), value: num(input.devices) });
-  }
   if (typeof input.job_id === "number") {
     metrics.push({ label: t("flow.job"), value: `#${input.job_id}` });
   }
@@ -219,9 +216,6 @@ function previewMetrics(preview: Record<string, unknown>): FlowMetric[] | undefi
 
 function resultMetrics(result: Record<string, unknown>): FlowMetric[] | undefined {
   const metrics: FlowMetric[] = [];
-  if (typeof result.devices === "number") {
-    metrics.push({ label: t("subscription.activeDevices"), value: num(result.devices) });
-  }
   if (typeof result.quota_id === "number") {
     metrics.push({ label: t("flow.quota"), value: `#${result.quota_id}` });
   }

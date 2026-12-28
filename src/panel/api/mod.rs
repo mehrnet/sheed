@@ -57,7 +57,6 @@ use vouchers::public_redeem;
 use audit::{journal_action, journal_authorization_change, journal_denied, journal_security};
 
 pub(super) const CUSTOM_PAGE_CSP: &str = crate::subscription_render::PAGE_CSP;
-pub(super) const DEVICE_ACTIVE_WINDOW_SECS: u64 = 30 * 24 * 60 * 60;
 
 #[derive(Clone)]
 pub struct ApiState {

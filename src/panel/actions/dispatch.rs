@@ -36,10 +36,9 @@ pub async fn execute(
         "notifications.send" => send_notification(state, input, now).await,
         "journal.get" => get_journal_entry(state, input).await,
         "subscriptions.list" => list_subscriptions(state, principal, input).await,
-        "subscriptions.get" => get_subscription(state, input).await,
+        "subscriptions.get" => get_subscription(state, input, now).await,
         "subscriptions.channels" => list_channels(state, principal, input).await,
         "subscriptions.access" => get_subscription_access(state, input).await,
-        "subscriptions.devices" => list_subscription_devices(state, input).await,
         "subscriptions.set_access_group" => set_access_group(state, input, now).await,
         "subscriptions.set_route" => set_subscription_route(state, input, now).await,
         "subscriptions.clear_route" => clear_subscription_route(state, input, now).await,
@@ -49,7 +48,6 @@ pub async fn execute(
         "subscriptions.batch_activate_quota" => {
             batch_activate(state, input, now, data_quota(input)?).await
         }
-        "subscriptions.batch_set_devices" => batch_set_devices(state, input, now).await,
         "subscriptions.batch_assign" => batch_assign(state, input).await,
         "subscriptions.batch_unassign" => batch_unassign(state, input).await,
         "subscriptions.batch_create" => batch::create(state, principal, input, now).await,
@@ -57,7 +55,6 @@ pub async fn execute(
         "subscriptions.batch_apply_template" => batch::apply_template(state, input, now).await,
         "subscriptions.burn_quota" => burn_quota(state, input, now).await,
         "subscriptions.void_quota" => void_quota(state, input, now).await,
-        "subscriptions.set_devices" => set_devices(state, input, now).await,
         "subscriptions.assign" => assign(state, input).await,
         "subscriptions.unassign" => unassign(state, input).await,
         "subscriptions.set_user" => set_subscription_user(state, input).await,

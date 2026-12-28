@@ -11,13 +11,14 @@ import type {
   QuotaSnapshot,
   SubscriptionAccess,
   SubscriptionChannels,
+  SubscriptionObservations,
   SubscriptionSnapshot,
   SubscriptionSummary,
 } from "../types";
 import { Icon, actionIcon } from "./Icon";
 import { Menu } from "./Menu";
 import { InfoHint } from "./InfoHint";
-import { remainingHintDetails, devicesHintDetails, assignmentHintDetails } from "../hints";
+import { remainingHintDetails, assignmentHintDetails } from "../hints";
 import { ErrorPanel, Loading, bytes } from "./ui";
 import { ActionModalHost } from "./ActionPage";
 import { JsonView } from "./JsonView";
@@ -39,17 +40,7 @@ interface Detail {
   inbound_ids: string[];
   outbound_ids: string[];
   assignments: string[];
-}
-
-interface SubscriptionDevice {
-  subscription_id: number;
-  hwid: string;
-  device_os: string;
-  ver_os: string;
-  device_model: string;
-  user_agent: string;
-  first_seen_at: number;
-  last_seen_at: number;
+  observations: SubscriptionObservations;
 }
 
 export function SubscriptionModal(props: {
@@ -72,7 +63,6 @@ export function SubscriptionModal(props: {
   const [access, setAccess] = createSignal<SubscriptionAccess | null>(null);
   const [catalogInbounds, setCatalogInbounds] = createSignal<InboundSummary[]>([]);
   const [catalogOutbounds, setCatalogOutbounds] = createSignal<OutboundSummary[]>([]);
-  const [devices, setDevices] = createSignal<SubscriptionDevice[]>([]);
   const [catalog, setCatalog] = createSignal<ProvisioningTemplateSummary[]>([]);
   const [accessError, setAccessError] = createSignal<string | null>(null);
   const actionsState = createActionState(() => props.manifest);
@@ -100,6 +90,12 @@ export function SubscriptionModal(props: {
   const snapshot = () => data()?.snapshot;
   const assignments = () => data()?.assignments ?? [];
   const activeQuotaId = () => data()?.summary.active_quota_id ?? null;
+  const observations = () => data()?.observations;
+  const usageWindows = () =>
+    [...(observations()?.quota_usage_windows ?? [])].reverse().slice(0, 24);
+  const ipWindows = () => (observations()?.ip_access_windows ?? []).slice(0, 50);
+  const observedIpCount = () =>
+    new Set((observations()?.ip_access_windows ?? []).map((window) => window.ip)).size;
   const subscriptionUrl = () => {
     const value = data()?.subscription_url || canonicalUrl();
     if (!value) return "";
@@ -143,22 +139,18 @@ export function SubscriptionModal(props: {
   async function loadAccess() {
     setAccessError(null);
     try {
-      const [access, templates, inbounds, outbounds, deviceList] = await Promise.all([
+      const [access, templates, inbounds, outbounds] = await Promise.all([
         runAction<SubscriptionAccess>("subscriptions.access", {
           subscription_id: channelId(),
         }),
         runAction<{ templates: ProvisioningTemplateSummary[] }>("provisioning_templates.list", {}),
         runAction<{ inbounds: InboundSummary[] }>("inbounds.list", {}),
         runAction<{ outbounds: OutboundSummary[] }>("outbounds.list", {}),
-        runAction<{ devices: SubscriptionDevice[] }>("subscriptions.devices", {
-          subscription_id: channelId(),
-        }),
       ]);
       setAccess(access);
       setCatalog(templates.templates);
       setCatalogInbounds(inbounds.inbounds);
       setCatalogOutbounds(outbounds.outbounds);
-      setDevices(deviceList.devices);
     } catch (cause) {
       setAccessError(errorMessage(cause));
     }
@@ -183,7 +175,6 @@ export function SubscriptionModal(props: {
     setNodesDirty(false);
     setSelectedChannel(id);
     setData(null);
-    setDevices([]);
     void load(true);
     void loadAccess();
   }
@@ -414,43 +405,14 @@ export function SubscriptionModal(props: {
                 </div>
 
                 <div class="detail-stat">
-                  <div class="detail-stat-top">
-                    <span class="detail-stat-icon"><Icon name="devices" size={18} /></span>
-                    <Menu title={t("subscription.setDevices")}>
-                      <button
-                        class="menu-item"
-                        onClick={() => {
-                          const previous = detail().snapshot.active_devices;
-                          openAction(
-                            action("subscriptions.set_devices"),
-                            {},
-                            {
-                              label: t("common.undo"),
-                              run: async () => {
-                                await runAction("subscriptions.set_devices", {
-                                  subscription_id: channelId(),
-                                  devices: previous,
-                                });
-                              },
-                            },
-                          );
-                        }}
-                      >
-                        <Icon name="devices" size={15} /> {t("subscription.setDevices")}
-                      </button>
-                    </Menu>
+                  <span class="detail-stat-icon"><Icon name="globe" size={18} /></span>
+                  <div class="stat-label">{t("subscription.observedIps")}</div>
+                  <div class="detail-stat-value">{num(observedIpCount())}</div>
+                  <div class="stat-detail">
+                    {t("subscription.evidenceRetention", {
+                      days: num(observations()?.retention_days ?? 0),
+                    })}
                   </div>
-                  <div class="stat-label title-with-info">
-                    {t("subscription.activeDevices")}
-                    <InfoHint
-                      title={t("devices.infoTitle")}
-                      info={t("devices.info")}
-                      details={devicesHintDetails()}
-                      class="table-info-button"
-                    />
-                  </div>
-                  <div class="detail-stat-value">{num(detail().snapshot.active_devices)}</div>
-                  <div class="stat-detail">{t("subscription.deviceLimit")}: {detail().snapshot.quotas.find((quota) => !quota.burned && !quota.exhausted)?.terms.device_limit || t("subscription.unlimited")}</div>
                 </div>
 
                 <div class="detail-stat">
@@ -599,43 +561,73 @@ export function SubscriptionModal(props: {
               <section class="grant-section">
                 <div class="grant-section-head">
                   <div>
-                    <h3>{t("subscription.devices")}</h3>
+                    <h3>{t("subscription.observations")}</h3>
                     <p class="muted">
-                      {num(devices().length)} {t("subscription.devicesSeen")}
+                      {t("subscription.evidenceRetention", {
+                        days: num(observations()?.retention_days ?? 0),
+                      })}
                     </p>
                   </div>
                 </div>
+                <p class="muted small">{t("subscription.evidenceNote")}</p>
+
+                <h4>{t("subscription.usageWindows")}</h4>
                 <Show
-                  when={devices().length > 0}
-                  fallback={<p class="muted">{t("subscription.noDevices")}</p>}
+                  when={usageWindows().length > 0}
+                  fallback={<p class="muted">{t("subscription.noUsageWindows")}</p>}
                 >
                   <div class="table-scroll">
                     <table>
                       <thead>
                         <tr>
-                          <th>{t("subscription.device")}</th>
-                          <th>{t("subscription.deviceHwid")}</th>
-                          <th>{t("subscription.deviceUserAgent")}</th>
-                          <th>{t("subscription.deviceLastSeen")}</th>
+                          <th>{t("subscription.windowStart")}</th>
+                          <th>{t("subscription.windowEnd")}</th>
+                          <th>{t("subscription.bytesUsed")}</th>
                         </tr>
                       </thead>
                       <tbody>
-                        <For each={devices()}>
-                          {(device) => (
+                        <For each={usageWindows()}>
+                          {(window) => (
                             <tr>
-                              <td>
-                                <strong>
-                                  {device.device_model ||
-                                    device.device_os ||
-                                    t("subscription.unknownDevice")}
-                                </strong>
-                                <span class="muted small">
-                                  {[device.device_os, device.ver_os].filter(Boolean).join(" ")}
-                                </span>
+                              <td class="small">{dateTime(window.started_at)}</td>
+                              <td class="small">{dateTime(window.ended_at)}</td>
+                              <td>{bytes(window.bytes)}</td>
+                            </tr>
+                          )}
+                        </For>
+                      </tbody>
+                    </table>
+                  </div>
+                </Show>
+
+                <h4>{t("subscription.ipAccessWindows")}</h4>
+                <Show
+                  when={ipWindows().length > 0}
+                  fallback={<p class="muted">{t("subscription.noIpWindows")}</p>}
+                >
+                  <div class="table-scroll">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>{t("subscription.protocol")}</th>
+                          <th>{t("subscription.ipAddress")}</th>
+                          <th>{t("subscription.windowStart")}</th>
+                          <th>{t("subscription.windowEnd")}</th>
+                          <th>{t("subscription.bytesUsed")}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <For each={ipWindows()}>
+                          {(window) => (
+                            <tr>
+                              <td class="mono small">{window.protocol}</td>
+                              <td class="mono small">
+                                {window.ip}{" "}
+                                <span class="muted">v{window.version}</span>
                               </td>
-                              <td class="mono small">{device.hwid}</td>
-                              <td class="muted small">{device.user_agent || "—"}</td>
-                              <td class="small">{dateTime(device.last_seen_at)}</td>
+                              <td class="small">{dateTime(window.started_at)}</td>
+                              <td class="small">{dateTime(window.ended_at)}</td>
+                              <td>{bytes(window.bytes)}</td>
                             </tr>
                           )}
                         </For>

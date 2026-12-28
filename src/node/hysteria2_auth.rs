@@ -25,10 +25,13 @@ const MAX_BODY: usize = 8 * 1024;
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Shared user map and token derivation for the local auth endpoint.
+pub type Hysteria2AuthUser = (String, u64);
+
 #[derive(Clone)]
 pub struct Hysteria2Auth {
     secret: String,
-    groups: Arc<Mutex<BTreeMap<String, BTreeMap<String, String>>>>,
+    groups: Arc<Mutex<BTreeMap<String, BTreeMap<String, Hysteria2AuthUser>>>>,
+    observations: Option<crate::node::observations::ObservationTracker>,
 }
 
 impl Default for Hysteria2Auth {
@@ -43,6 +46,7 @@ impl Hysteria2Auth {
         Self {
             secret: URL_SAFE_NO_PAD.encode(secret),
             groups: Arc::new(Mutex::new(BTreeMap::new())),
+            observations: None,
         }
     }
 
@@ -52,19 +56,51 @@ impl Hysteria2Auth {
         URL_SAFE_NO_PAD.encode(&digest[..16])
     }
 
-    /// Replace the complete group -> username -> password map.
-    pub fn set_groups(&self, groups: BTreeMap<String, BTreeMap<String, String>>) {
+    pub fn set_observations(&mut self, observations: crate::node::observations::ObservationTracker) {
+        self.observations = Some(observations);
+    }
+
+    /// Replace the complete group -> username -> (password, subscription id) map.
+    pub fn set_groups(
+        &self,
+        groups: BTreeMap<String, BTreeMap<String, Hysteria2AuthUser>>,
+    ) {
         if let Ok(mut current) = self.groups.lock() {
             *current = groups;
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn authenticate(&self, token: &str, auth: &str) -> Option<String> {
+        self.authorize(token, auth, None)
+    }
+
+    pub(crate) fn authorize(
+        &self,
+        token: &str,
+        auth: &str,
+        addr: Option<&str>,
+    ) -> Option<String> {
         let (username, password) = auth.split_once(':')?;
         let groups = self.groups.lock().ok()?;
         let users = groups.get(token)?;
-        let expected = users.get(username)?;
-        (expected == password).then(|| username.to_owned())
+        let (expected, subscription_id) = users.get(username)?;
+        if expected != password {
+            return None;
+        }
+        if let (Some(tracker), Some(ip)) = (
+            &self.observations,
+            addr.and_then(parse_remote_ip),
+        ) {
+            tracker.observe(
+                *subscription_id,
+                "hysteria2",
+                ip,
+                0,
+                crate::node::observations::unix_now(),
+            );
+        }
+        Some(username.to_owned())
     }
 }
 
@@ -112,9 +148,26 @@ impl Drop for Hysteria2AuthServer {
     }
 }
 
+fn parse_remote_ip(value: &str) -> Option<std::net::IpAddr> {
+    let value = value.trim();
+    if value.is_empty() {
+        return None;
+    }
+    if let Ok(address) = value.parse::<std::net::SocketAddr>() {
+        return Some(address.ip());
+    }
+    if let Ok(ip) = value.parse::<std::net::IpAddr>() {
+        return Some(ip);
+    }
+    let (host, _) = value.rsplit_once(':')?;
+    host.trim_matches(['[', ']']).parse().ok()
+}
+
 #[derive(Deserialize)]
 struct AuthRequest {
     auth: String,
+    #[serde(default)]
+    addr: Option<String>,
 }
 
 async fn serve(mut stream: TcpStream, auth: Hysteria2Auth) -> Result<()> {
@@ -131,7 +184,7 @@ async fn serve(mut stream: TcpStream, auth: Hysteria2Auth) -> Result<()> {
     let Ok(request) = serde_json::from_slice::<AuthRequest>(&body) else {
         return respond(&mut stream, 400, "Bad Request", br#"{"ok":false}"#).await;
     };
-    let body = match auth.authenticate(token, &request.auth) {
+    let body = match auth.authorize(token, &request.auth, request.addr.as_deref()) {
         Some(id) => serde_json::json!({ "ok": true, "id": id }).to_string(),
         None => r#"{"ok":false}"#.to_owned(),
     };
@@ -216,7 +269,7 @@ mod tests {
         let token = auth.token("group");
         auth.set_groups(BTreeMap::from([(
             token.clone(),
-            BTreeMap::from([("alice".into(), "secret".into())]),
+            BTreeMap::from([("alice".into(), ("secret".into(), 7))]),
         )]));
         assert_eq!(
             auth.authenticate(&token, "alice:secret"),
@@ -232,7 +285,7 @@ mod tests {
         let token = auth.token("group");
         auth.set_groups(BTreeMap::from([(
             token.clone(),
-            BTreeMap::from([("alice".into(), "secret".into())]),
+            BTreeMap::from([("alice".into(), ("secret".into(), 7))]),
         )]));
         let server = Hysteria2AuthServer::start(auth).unwrap();
         let mut stream = TcpStream::connect(server.address()).await.unwrap();

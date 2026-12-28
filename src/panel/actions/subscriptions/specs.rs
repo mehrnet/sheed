@@ -78,14 +78,6 @@ pub(crate) fn subscriptions_specs_1() -> Vec<ActionSpec> {
                     .default_value(720)
                     .min(1)
                     .max(8760),
-                Field::new(
-                    "device_limit",
-                    "Starter device limit (0 unlimited)",
-                    FieldKind::Integer,
-                )
-                .default_value(0)
-                .min(0)
-                .max(255),
                 Field::new("burnable", "Starter quota may be burned", FieldKind::Boolean)
                     .default_value(false),
             ],
@@ -109,10 +101,6 @@ pub(crate) fn subscriptions_specs_1() -> Vec<ActionSpec> {
                     .max(8760),
                 Field::new("priority", "Priority (0 highest)", FieldKind::Integer)
                     .default_value(10)
-                    .min(0)
-                    .max(255),
-                Field::new("device_limit", "Device limit (0 unlimited)", FieldKind::Integer)
-                    .default_value(0)
                     .min(0)
                     .max(255),
                 Field::new("burnable", "User may burn", FieldKind::Boolean)
@@ -160,20 +148,6 @@ pub(crate) fn subscriptions_specs_1() -> Vec<ActionSpec> {
 }
 pub(crate) fn subscriptions_specs_2() -> Vec<ActionSpec> {
     vec![
-        ActionSpec::new(
-            "subscriptions.set_devices",
-            "Set active devices",
-            "Update the concurrent device count used by quota limits.",
-            "subscriptions",
-            vec!["subscriptions.write".into()],
-            vec![
-                sub_id(),
-                Field::new("devices", "Active devices", FieldKind::Integer)
-                    .required()
-                    .min(0)
-                    .max(u32::MAX as i64),
-            ],
-        ),
         ActionSpec::new(
             "subscriptions.assign",
             "Assign to node",
@@ -237,14 +211,6 @@ pub(crate) fn subscriptions_specs_2() -> Vec<ActionSpec> {
                     .default_value(10)
                     .min(0)
                     .max(255),
-                Field::new(
-                    "device_limit",
-                    "Device limit (0 unlimited)",
-                    FieldKind::Integer,
-                )
-                .default_value(0)
-                .min(0)
-                .max(255),
                 Field::new("burnable", "User may burn", FieldKind::Boolean).default_value(false),
                 schedule_field(),
             ],
@@ -252,25 +218,6 @@ pub(crate) fn subscriptions_specs_2() -> Vec<ActionSpec> {
         .confirm(Confirm::new(
             "Add a quota to the selected users?",
             "This adds a new quota to every selected user.",
-        ))
-        .danger(DangerLevel::Warning),
-        ActionSpec::new(
-            "subscriptions.batch_set_devices",
-            "Set devices on selected",
-            "Set the same active device count on every selected user.",
-            "subscriptions",
-            vec!["subscriptions.write".into()],
-            vec![
-                multi_sub_id(),
-                Field::new("devices", "Active devices", FieldKind::Integer)
-                    .required()
-                    .min(0)
-                    .max(u32::MAX as i64),
-            ],
-        )
-        .confirm(Confirm::new(
-            "Set the device count on the selected users?",
-            "Quota eligibility is re-evaluated for every selected user.",
         ))
         .danger(DangerLevel::Warning),
         ActionSpec::new(
@@ -324,17 +271,6 @@ pub(crate) fn subscriptions_specs_3() -> Vec<ActionSpec> {
         .safe()
         .audit_read()
         .result("Access group, quotas, and route plan."),
-        ActionSpec::new(
-            "subscriptions.devices",
-            "Subscription devices",
-            "List devices observed from subscription requests, newest first.",
-            "subscriptions",
-            vec!["subscriptions.read".into()],
-            vec![sub_id()],
-        )
-        .safe()
-        .audit_read()
-        .result("Observed devices and last-seen times."),
         ActionSpec::new(
             "subscriptions.set_user",
             "Set public user",

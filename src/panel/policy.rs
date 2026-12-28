@@ -58,20 +58,17 @@ const SUBSCRIPTION_ACTIONS: &[&str] = &[
     "subscriptions.batch_assign",
     "subscriptions.batch_create",
     "subscriptions.batch_delete",
-    "subscriptions.batch_set_devices",
     "subscriptions.batch_unassign",
     "subscriptions.burn_quota",
     "subscriptions.channels",
     "subscriptions.clear_route",
     "subscriptions.create",
     "subscriptions.create_empty",
-    "subscriptions.devices",
     "subscriptions.get",
     "subscriptions.list",
     "subscriptions.rotate_token",
     "subscriptions.set_access_group",
     "subscriptions.set_assignments",
-    "subscriptions.set_devices",
     "subscriptions.set_route",
     "subscriptions.set_user",
     "subscriptions.unassign",
@@ -349,17 +346,14 @@ fn target_fields(action_id: &str) -> &'static [TargetField] {
         | "subscriptions.batch_apply_template"
         | "subscriptions.batch_assign"
         | "subscriptions.batch_delete"
-        | "subscriptions.batch_set_devices"
         | "subscriptions.batch_unassign"
         | "subscriptions.burn_quota"
         | "subscriptions.channels"
         | "subscriptions.clear_route"
-        | "subscriptions.devices"
         | "subscriptions.get"
         | "subscriptions.rotate_token"
         | "subscriptions.set_access_group"
         | "subscriptions.set_assignments"
-        | "subscriptions.set_devices"
         | "subscriptions.set_route"
         | "subscriptions.unassign"
         | "subscriptions.void_quota" => &[TargetField::SubscriptionId, TargetField::Subscriptions],
@@ -510,9 +504,7 @@ mod tests {
         );
         for action in [
             "subscriptions.get",
-            "subscriptions.set_devices",
-            "subscriptions.batch_set_devices",
-            "subscriptions.apply_template",
+                            "subscriptions.apply_template",
             "subscriptions.rotate_token",
             "subscriptions.set_access_group",
         ] {

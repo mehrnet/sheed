@@ -51,7 +51,6 @@ fn quota(gb: u32, hours: u16, priority: u8) -> Quota {
         gb,
         schedule: None,
         duration_h: hours,
-        device_limit: 0,
         priority,
         burnable: true,
     }
@@ -67,7 +66,6 @@ fn nightly(gb: u32, hours: u16, priority: u8) -> Quota {
             end_slot: 28,
         }),
         duration_h: hours,
-        device_limit: 0,
         priority,
         burnable: true,
     }

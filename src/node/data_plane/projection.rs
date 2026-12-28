@@ -221,9 +221,11 @@ impl Projection {
             trojan_groups: BTreeMap::new(),
             proxy_groups: BTreeMap::new(),
             proxy_usage: crate::node::shadowsocks_stats::shared_usage(),
+            observation_tracker: crate::node::observations::ObservationTracker::new(),
             tunnel_usage: Arc::new(Mutex::new(BTreeMap::new())),
             tunnel_totals: BTreeMap::new(),
             wireguard_last: BTreeMap::new(),
+            amneziawg_last: BTreeMap::new(),
             openvpn_last: BTreeMap::new(),
             deferred_writes: false,
             dirty: false,
@@ -236,6 +238,9 @@ impl Projection {
             openvpn_args,
             apply,
         };
+        projection
+            .hysteria2_auth
+            .set_observations(projection.observation_tracker.clone());
         projection.restore_last_good(apply)?;
         Ok(Some(projection))
     }
