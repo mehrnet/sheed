@@ -462,7 +462,7 @@ async fn subscription_page_templates_and_overrides(pool: sqlx::PgPool) {
         json!({
             "name": "VIP",
             "description": "one location",
-            "quota_bytes": 10737418240,
+            "quota_bytes": 10737418240u64,
             "validity_seconds": 2592000,
             "burnable": false,
             "inbound_ids": [],

@@ -12,7 +12,7 @@ async fn batch_quota_activation_and_errors(pool: sqlx::PgPool) {
         &app,
         &token,
         "subscriptions.batch_activate_quota",
-        json!({ "subscriptions": [1, 2], "bytes": 5368709120 }),
+        json!({ "subscriptions": [1, 2], "bytes": 5368709120u64 }),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{value}");
@@ -77,7 +77,7 @@ async fn create_subscription_accepts_name_and_starter_package(pool: sqlx::PgPool
         "subscriptions.create",
         json!({
             "name": "alice",
-            "bytes": 5368709120,
+            "bytes": 5368709120u64,
         }),
     )
     .await;

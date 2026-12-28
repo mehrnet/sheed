@@ -152,7 +152,7 @@ async fn voucher_products_map_groups_and_topups_use_the_subscription_token(pool:
     assert_eq!(preview["details"]["top_up"], true);
     assert_eq!(preview["details"]["subscription_id"], 1);
     assert_eq!(preview["details"]["access_group_id"], eco);
-    assert_eq!(preview["details"]["quota"]["bytes"], 5368709120);
+    assert_eq!(preview["details"]["quota"]["bytes"], 5368709120u64);
 
     let (status, before) = action(
         &app,

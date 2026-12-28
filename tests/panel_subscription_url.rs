@@ -38,7 +38,7 @@ async fn subscription_url_serves_a_page_and_json(pool: sqlx::PgPool) {
         json!({
             "name": "Test template",
             "description": "A test",
-            "quota_bytes": 10737418240,
+            "quota_bytes": 10737418240u64,
             "validity_seconds": 2592000,
             "burnable": true,
             "inbound_ids": [inbound_id],
@@ -294,7 +294,7 @@ async fn subscription_url_serves_a_page_and_json(pool: sqlx::PgPool) {
         "subscriptions.activate_quota",
         json!({
             "subscription_id": 1,
-            "bytes": 107374182400,
+            "bytes": 107374182400u64,
             "priority": 10,
             "burnable": false
         }),
@@ -564,7 +564,7 @@ async fn subscription_page_and_admin_modal_expose_honest_observations(pool: sqlx
         json!({
             "name": "Evidence template",
             "description": "",
-            "quota_bytes": 10737418240,
+            "quota_bytes": 10737418240u64,
             "validity_seconds": 2592000,
             "burnable": false,
             "inbound_ids": [inbound_id],

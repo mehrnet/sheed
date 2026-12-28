@@ -41,7 +41,7 @@ async fn subscription_headers_are_configurable(pool: sqlx::PgPool) {
         json!({
             "name": "Test template",
             "description": "",
-            "quota_bytes": 10737418240,
+            "quota_bytes": 10737418240u64,
             "validity_seconds": 2592000,
             "burnable": false,
             "inbound_ids": [inbound_id],

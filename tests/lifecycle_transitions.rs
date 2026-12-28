@@ -85,7 +85,7 @@ async fn create_template(
         json!({
             "name": name,
             "description": "",
-            "quota_bytes": 10737418240,
+            "quota_bytes": 10737418240u64,
             "validity_seconds": 2592000,
             "burnable": false,
             "inbound_ids": [inbound],

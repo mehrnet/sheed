@@ -314,7 +314,7 @@ async fn preview_is_dry_run_and_journal_lists_actions_and_jobs(pool: sqlx::PgPoo
         &app,
         &token,
         "subscriptions.activate_quota",
-        json!({"subscription_id": 1, "bytes": 5368709120}),
+        json!({"subscription_id": 1, "bytes": 5368709120u64}),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{value}");

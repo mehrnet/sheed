@@ -264,7 +264,7 @@ async fn one_access_group_per_subscription_and_stacked_quotas(pool: sqlx::PgPool
         json!({
             "name": "Economy",
             "description": "Everyday browsing",
-            "quota_bytes": 5368709120,
+            "quota_bytes": 5368709120u64,
             "validity_seconds": 2592000,
             "burnable": false,
             "inbound_ids": [economy_inbound_id.clone()],
@@ -281,7 +281,7 @@ async fn one_access_group_per_subscription_and_stacked_quotas(pool: sqlx::PgPool
         json!({
             "name": "VIP",
             "description": "Fast dedicated location",
-            "quota_bytes": 53687091200,
+            "quota_bytes": 53687091200u64,
             "validity_seconds": 2592000,
             "burnable": false,
             "inbound_ids": [vip_inbound_id.clone()],
@@ -515,7 +515,7 @@ async fn direct_outbound_profiles_use_each_nodes_location(pool: sqlx::PgPool) {
         json!({
             "name": "Lab",
             "description": "",
-            "quota_bytes": 10737418240,
+            "quota_bytes": 10737418240u64,
             "validity_seconds": 2592000,
             "burnable": false,
             "inbound_ids": [inbound_id],
@@ -580,7 +580,7 @@ async fn reapplying_template_stacks_quotas_without_changing_access(pool: sqlx::P
         json!({
             "name": "Eco",
             "description": "5 GB · 7 days",
-            "quota_bytes": 5368709120,
+            "quota_bytes": 5368709120u64,
             "validity_seconds": 604800,
             "burnable": true,
             "inbound_ids": [inbound_id],
@@ -675,7 +675,7 @@ async fn multi_channel_user_exposes_each_subscription_independently(pool: sqlx::
         json!({
             "name": "Eco",
             "description": "5 GB · 7 days",
-            "quota_bytes": 5368709120,
+            "quota_bytes": 5368709120u64,
             "validity_seconds": 604800,
             "burnable": true,
             "inbound_ids": [inbound_id.clone()],
@@ -692,7 +692,7 @@ async fn multi_channel_user_exposes_each_subscription_independently(pool: sqlx::
         json!({
             "name": "Pro",
             "description": "10 GB · 7 days",
-            "quota_bytes": 10737418240,
+            "quota_bytes": 10737418240u64,
             "validity_seconds": 604800,
             "burnable": true,
             "inbound_ids": [inbound_id],

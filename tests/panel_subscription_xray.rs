@@ -117,7 +117,7 @@ async fn xray_subscriptions_include_custom_configs_and_defaults(pool: sqlx::PgPo
         json!({
             "name": "Xray template",
             "description": "Xray output",
-            "quota_bytes": 10737418240,
+            "quota_bytes": 10737418240u64,
             "validity_seconds": 2592000,
             "burnable": true,
             "inbound_ids": [ss_inbound_id.clone(), trojan_inbound_id.clone()],

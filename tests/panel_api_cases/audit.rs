@@ -465,7 +465,7 @@ async fn idempotency_key_replays_success_and_rejects_reuse(pool: sqlx::PgPool) {
                         .body(Body::from(
                             json!({
                                 "subscription_id": subscription_id,
-                                "bytes": 5368709120,
+                                "bytes": 5368709120u64,
                             })
                             .to_string(),
                         ))
@@ -557,7 +557,7 @@ async fn idempotency_key_replays_success_and_rejects_reuse(pool: sqlx::PgPool) {
                 .body(Body::from(
                     json!({
                         "subscription_id": 99,
-                        "bytes": 5368709120,
+                        "bytes": 5368709120u64,
                     })
                     .to_string(),
                 ))
@@ -680,7 +680,7 @@ async fn stale_admin_action_idempotency_key_fails_closed_without_double_apply(po
                 .body(Body::from(
                     json!({
                         "subscription_id": subscription_id,
-                        "bytes": 5368709120,
+                        "bytes": 5368709120u64,
                     })
                     .to_string(),
                 ))
