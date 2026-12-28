@@ -1018,9 +1018,15 @@ pinned in [`marzban-compat.md`](marzban-compat.md).
   revoke subscription, active-next, set-owner, usage, and expired-user listing
   and deletion. Read-only `GET /api/system`, `GET /api/inbounds`, and
   `GET /api/core` metadata endpoints are also included.
+* `GET /api/inbounds` exposes each enabled sheed Access Group as a synthetic
+  inbound under every Marzban proxy protocol key, with the Access Group ID as
+  `tag`. User `inbounds` tags resolve to one enabled Access Group (ID or unique
+  name) and assign it to the subscription, reconciling credentials/routes;
+  unknown/disabled tags are rejected and selections spanning multiple groups
+  conflict with `409`.
 * Errors use `{"detail": "..."}` with Marzban-style status codes. The facade
-  keeps proxy settings opaque for API compatibility; assign Access Groups
-  through the native subscription API for actual node data-plane access.
+  keeps proxy settings opaque for API compatibility while Access Group
+  selection drives the actual sheed data-plane access.
 * Unsupported Marzban admin CRUD, nodes, hosts, core config/logs, and
   user-template endpoints are outside this frozen contract. See
   [`marzban-compat.md`](marzban-compat.md) for limits and mappings.

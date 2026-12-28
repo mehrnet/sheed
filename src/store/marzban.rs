@@ -41,6 +41,7 @@ pub struct MarzbanUserRecord {
     pub created_at: u64,
     pub updated_at: u64,
     pub subscription_token: Option<String>,
+    pub access_group_id: Option<String>,
     pub managed_by: Option<u64>,
     pub manager_username: Option<String>,
     pub manager_is_sudo: bool,
@@ -73,7 +74,8 @@ macro_rules! marzban_user_select {
     SELECT m.username, m.status, m.data_limit_reset_strategy, m.note, m.proxies, m.inbounds,
            m.on_hold_timeout, m.on_hold_expire_duration, m.next_plan, m.auto_delete_in_days,
            m.reset_used_traffic, m.created_at, m.updated_at,
-           s.id, s.control_version, s.state, s.next_event_at, s.subscription_token, s.managed_by,
+           s.id, s.control_version, s.state, s.next_event_at, s.subscription_token,
+           s.access_group_id, s.managed_by,
            u.username AS manager_username,
            CASE
                WHEN u.id IS NULL THEN FALSE
@@ -131,6 +133,7 @@ fn decode_marzban_user(row: &PgRow) -> Result<MarzbanUserRecord, StoreError> {
         created_at: u64_from_i64(row.try_get("created_at")?)?,
         updated_at: u64_from_i64(row.try_get("updated_at")?)?,
         subscription_token: row.try_get("subscription_token")?,
+        access_group_id: row.try_get("access_group_id")?,
         managed_by: managed_by.map(u64_from_i64).transpose()?,
         manager_username: row.try_get("manager_username")?,
         manager_is_sudo: row.try_get("manager_is_sudo")?,

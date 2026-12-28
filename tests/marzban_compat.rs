@@ -219,26 +219,38 @@ async fn marzban_token_admin_and_meta_endpoints(pool: sqlx::PgPool) {
     assert_eq!(status, StatusCode::OK, "{inbounds}");
     assert!(inbounds.is_object());
 
-    // A sheed shadowsocks inbound appears under the Marzban protocol map.
-    let inbound = import_inbound(
+    // Every enabled sheed access group is exposed as a synthetic Marzban inbound
+    // under each supported proxy protocol.
+    let (status, group) = native_action(
         &app,
         &owner_token,
+        "access_groups.import",
         json!({
-            "name": "compat-ss",
-            "protocol": "shadowsocks",
-            "settings": {
-                "method": "2022-blake3-aes-128-gcm",
-                "port": 8388,
-                "listen": "0.0.0.0",
-                "mtu": 1400
-            },
-            "node_ids": [],
-            "users": [],
+            "name": "Compat Group",
+            "description": "",
+            "inbound_ids": [],
+            "outbound_ids": [],
             "enabled": true,
         }),
     )
     .await;
-    let inbound_id = inbound["inbound_id"].as_str().unwrap();
+    assert_eq!(status, StatusCode::OK, "{group}");
+    let group_id = group["access_group_id"].as_str().unwrap();
+    let (status, disabled_group) = native_action(
+        &app,
+        &owner_token,
+        "access_groups.import",
+        json!({
+            "name": "Disabled Group",
+            "description": "",
+            "inbound_ids": [],
+            "outbound_ids": [],
+            "enabled": false,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{disabled_group}");
+    let disabled_id = disabled_group["access_group_id"].as_str().unwrap();
     let (status, inbounds) = raw(
         &app,
         "GET",
@@ -249,9 +261,16 @@ async fn marzban_token_admin_and_meta_endpoints(pool: sqlx::PgPool) {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{inbounds}");
-    assert_eq!(inbounds["shadowsocks"][0]["tag"], inbound_id);
-    assert_eq!(inbounds["shadowsocks"][0]["protocol"], "shadowsocks");
-    assert_eq!(inbounds["shadowsocks"][0]["port"], 8388);
+    for protocol in ["vmess", "vless", "trojan", "shadowsocks"] {
+        let entries = inbounds[protocol].as_array().unwrap();
+        assert_eq!(entries.len(), 1, "{protocol}: {inbounds}");
+        assert_eq!(entries[0]["tag"], group_id);
+        assert_eq!(entries[0]["protocol"], protocol);
+        assert_eq!(entries[0]["network"], "tcp");
+        assert_eq!(entries[0]["tls"], "none");
+        assert_eq!(entries[0]["port"], 443);
+        assert!(entries.iter().all(|entry| entry["tag"] != disabled_id));
+    }
 
     let (status, core) = raw(&app, "GET", "/api/core", Some(token), None, String::new()).await;
     assert_eq!(status, StatusCode::OK, "{core}");
@@ -265,6 +284,21 @@ async fn marzban_user_lifecycle_quota_update_usage_and_revoke(pool: sqlx::PgPool
     let (app, owner_token) = owner_app(&pool).await;
     let token = marzban_token(&app, "root", PASSWORD).await;
     let store = PgStore::from_pool(pool.clone());
+    let (status, group) = native_action(
+        &app,
+        &owner_token,
+        "access_groups.import",
+        json!({
+            "name": "Alice Group",
+            "description": "",
+            "inbound_ids": [],
+            "outbound_ids": [],
+            "enabled": true,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{group}");
+    let group_id = group["access_group_id"].as_str().unwrap().to_owned();
 
     let (status, created) = request_json(
         &app,
@@ -274,7 +308,7 @@ async fn marzban_user_lifecycle_quota_update_usage_and_revoke(pool: sqlx::PgPool
         json!({
             "username": "alice_1",
             "proxies": {"vless": {}, "shadowsocks": {}},
-            "inbounds": {"vless": ["in-1"]},
+            "inbounds": {"vless": [group_id]},
             "expire": 0,
             "data_limit": 1000,
             "data_limit_reset_strategy": "no_reset",
@@ -296,7 +330,7 @@ async fn marzban_user_lifecycle_quota_update_usage_and_revoke(pool: sqlx::PgPool
         created["proxies"]["shadowsocks"]["method"],
         "chacha20-ietf-poly1305"
     );
-    assert_eq!(created["inbounds"]["vless"], json!(["in-1"]));
+    assert_eq!(created["inbounds"]["vless"], json!([group_id]));
     assert_eq!(created["inbounds"]["shadowsocks"], json!([]));
     assert_eq!(created["links"], json!([]));
     assert_eq!(created["excluded_inbounds"]["vless"], json!([]));
@@ -370,6 +404,7 @@ async fn marzban_user_lifecycle_quota_update_usage_and_revoke(pool: sqlx::PgPool
     assert_eq!(native["snapshot"]["quotas"].as_array().unwrap().len(), 1);
     assert_eq!(native["snapshot"]["quotas"][0]["id"], 0);
     assert_eq!(native["snapshot"]["quotas"][0]["terms"]["bytes"], 1000);
+    assert_eq!(native["access_group_id"], group_id.as_str());
 
     let (status, fetched) = raw(
         &app,
@@ -395,7 +430,7 @@ async fn marzban_user_lifecycle_quota_update_usage_and_revoke(pool: sqlx::PgPool
             "expire": expiry,
             "note": "updated",
             "proxies": {"trojan": {}},
-            "inbounds": {"trojan": ["in-t"]},
+            "inbounds": {"trojan": [group_id]},
             "next_plan": null
         }),
     )
@@ -407,7 +442,7 @@ async fn marzban_user_lifecycle_quota_update_usage_and_revoke(pool: sqlx::PgPool
     assert_eq!(updated["status"], "active");
     assert!(updated["proxies"]["trojan"]["password"].as_str().is_some());
     assert!(updated["proxies"].get("vless").is_none());
-    assert_eq!(updated["inbounds"]["trojan"], json!(["in-t"]));
+    assert_eq!(updated["inbounds"]["trojan"], json!([group_id]));
     assert!(updated["next_plan"].is_null());
 
     let now = unix_now();
@@ -847,4 +882,206 @@ async fn marzban_scope_expired_and_next_plan_endpoints(pool: sqlx::PgPool) {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{no_plan}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn marzban_synthetic_access_groups_resolve_and_reject_ambiguity(pool: sqlx::PgPool) {
+    let (app, owner_token) = owner_app(&pool).await;
+    let token = marzban_token(&app, "root", PASSWORD).await;
+
+    for (name, enabled, id) in [
+        ("Compat One", true, "compat_group_one"),
+        ("Compat Two", true, "compat_group_two"),
+        ("Compat Disabled", false, "compat_group_disabled"),
+    ] {
+        let (status, group) = native_action(
+            &app,
+            &owner_token,
+            "access_groups.import",
+            json!({
+                "access_group_id": id,
+                "name": name,
+                "description": "",
+                "inbound_ids": [],
+                "outbound_ids": [],
+                "enabled": enabled,
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{group}");
+    }
+    let group_one = "compat_group_one";
+    let group_two = "compat_group_two";
+
+    let (status, listed) = raw(
+        &app,
+        "GET",
+        "/api/inbounds",
+        Some(&token),
+        None,
+        String::new(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    for protocol in ["vmess", "vless", "trojan", "shadowsocks"] {
+        let tags = listed[protocol]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["tag"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(tags, vec![group_one, group_two]);
+    }
+
+    let (status, created) = request_json(
+        &app,
+        "POST",
+        "/api/user",
+        &token,
+        json!({
+            "username": "grouped_user",
+            "proxies": {"vless": {}},
+            "inbounds": {"vless": [group_one]}
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    assert_eq!(created["inbounds"]["vless"], json!([group_one]));
+    let (_, list) = native_action(
+        &app,
+        &owner_token,
+        "subscriptions.list",
+        json!({ "query": "grouped_user" }),
+    )
+    .await;
+    let id = list["subscriptions"][0]["subscription_id"]
+        .as_u64()
+        .unwrap();
+    let (_, detail) = native_action(
+        &app,
+        &owner_token,
+        "subscriptions.get",
+        json!({ "subscription_id": id }),
+    )
+    .await;
+    assert_eq!(detail["access_group_id"], group_one);
+
+    // The same group selected by a unique group name under another protocol is
+    // accepted and resolves to the same access group.
+    let (status, by_name) = request_json(
+        &app,
+        "POST",
+        "/api/user",
+        &token,
+        json!({
+            "username": "named_group_user",
+            "proxies": {"vless": {}, "vmess": {}},
+            "inbounds": {"vless": [group_one], "vmess": ["Compat One"]}
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{by_name}");
+    let (_, list) = native_action(
+        &app,
+        &owner_token,
+        "subscriptions.list",
+        json!({ "query": "named_group_user" }),
+    )
+    .await;
+    let named_id = list["subscriptions"][0]["subscription_id"]
+        .as_u64()
+        .unwrap();
+    let (_, detail) = native_action(
+        &app,
+        &owner_token,
+        "subscriptions.get",
+        json!({ "subscription_id": named_id }),
+    )
+    .await;
+    assert_eq!(detail["access_group_id"], group_one);
+
+    let (status, multi) = request_json(
+        &app,
+        "POST",
+        "/api/user",
+        &token,
+        json!({
+            "username": "multi_group_user",
+            "proxies": {"vless": {}, "vmess": {}},
+            "inbounds": {"vless": [group_one], "vmess": [group_two]}
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{multi}");
+    assert!(
+        multi["detail"]
+            .as_str()
+            .unwrap()
+            .contains("one access group")
+    );
+    let (status, missing) = raw(
+        &app,
+        "GET",
+        "/api/user/multi_group_user",
+        Some(&token),
+        None,
+        String::new(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{missing}");
+
+    let (status, unknown) = request_json(
+        &app,
+        "POST",
+        "/api/user",
+        &token,
+        json!({
+            "username": "unknown_group_user",
+            "proxies": {"vless": {}},
+            "inbounds": {"vless": ["does_not_exist"]}
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{unknown}");
+    assert!(
+        unknown["detail"]
+            .as_str()
+            .unwrap()
+            .contains("doesn't exist")
+    );
+
+    let (status, disabled) = request_json(
+        &app,
+        "POST",
+        "/api/user",
+        &token,
+        json!({
+            "username": "disabled_group_user",
+            "proxies": {"vless": {}},
+            "inbounds": {"vless": ["compat_group_disabled"]}
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{disabled}");
+    assert!(disabled["detail"].as_str().unwrap().contains("disabled"));
+
+    // Moving a user to another synthetic inbound moves its sheed access group.
+    let (status, moved) = request_json(
+        &app,
+        "PUT",
+        "/api/user/grouped_user",
+        &token,
+        json!({ "inbounds": {"vless": [group_two]} }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{moved}");
+    assert_eq!(moved["inbounds"]["vless"], json!([group_two]));
+    let (_, detail) = native_action(
+        &app,
+        &owner_token,
+        "subscriptions.get",
+        json!({ "subscription_id": id }),
+    )
+    .await;
+    assert_eq!(detail["access_group_id"], group_two);
 }
