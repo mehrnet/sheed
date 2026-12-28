@@ -27,7 +27,6 @@ async fn creating_with_disabled_template_group_leaves_no_orphan(pool: sqlx::PgPo
             "description": "",
             "quota_gb": 0,
             "duration_h": 0,
-            "device_limit": 0,
             "burnable": false,
             "enabled": true
         }),
@@ -57,7 +56,6 @@ async fn creating_with_disabled_template_group_leaves_no_orphan(pool: sqlx::PgPo
             "description": "",
             "quota_gb": 0,
             "duration_h": 0,
-            "device_limit": 0,
             "burnable": false,
             "enabled": true
         }),

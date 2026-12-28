@@ -122,6 +122,7 @@ pub(crate) async fn list_channels(
 pub(crate) async fn get_subscription(
     state: &ApiState,
     input: &Map<String, Value>,
+    now: u64,
 ) -> Result<Value, ActionError> {
     let id = input.get_u64("subscription_id")?;
     let mut snapshot = state.store.read_snapshot().await.map_err(store_error)?;
@@ -146,6 +147,16 @@ pub(crate) async fn get_subscription(
         .ok_or_else(|| ActionError::internal(format!("subscription {id} access is missing")))?;
     let token = snapshot.subscription_token(id).await.map_err(store_error)?;
     let overage = snapshot.quota_overage(id).await.map_err(store_error)?;
+    let observed = snapshot
+        .subscription_observations(
+            id,
+            crate::panel::observations::retention_cutoff(now),
+            crate::panel::observations::MAX_USAGE_WINDOWS,
+            crate::panel::observations::MAX_IP_WINDOWS,
+        )
+        .await
+        .map_err(store_error)?;
+    let observations = crate::panel::observations::summary_json(&observed, now, true);
     snapshot.finish().await.map_err(store_error)?;
     let (snapshot_value, overage_bytes) =
         overage::snapshot_with_overage(&overage, persisted.subscription.snapshot())?;
@@ -167,6 +178,7 @@ pub(crate) async fn get_subscription(
         "inbound_ids": access.inbound_ids,
         "outbound_ids": access.outbound_ids,
         "assignments": assignments.iter().map(|node| node.to_string()).collect::<Vec<_>>(),
+        "observations": observations,
     }))
 }
 pub(crate) async fn create(
@@ -213,9 +225,6 @@ pub(crate) async fn create(
     quota_input
         .entry("priority".to_owned())
         .or_insert_with(|| json!(10));
-    quota_input
-        .entry("device_limit".to_owned())
-        .or_insert_with(|| json!(0));
 
     let id = state
         .store

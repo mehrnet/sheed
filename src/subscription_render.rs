@@ -130,6 +130,7 @@ pub struct SubscriptionLivePage {
     pub active: bool,
     pub quotas: Vec<Value>,
     pub profiles: Vec<Value>,
+    pub observations: Value,
 }
 
 #[derive(Debug, Clone)]
@@ -181,6 +182,9 @@ impl SubscriptionPageContext {
             "active": live.map(|live| live.active),
             "quotas": live.map(|live| live.quotas.clone()).unwrap_or_default(),
             "profiles": live.map(|live| live.profiles.clone()).unwrap_or_default(),
+            "observations": live
+                .map(|live| live.observations.clone())
+                .unwrap_or(Value::Null),
             "replica": self.replica,
             "projection_version": self.projection_version,
             "voucher_state": self.voucher_state,
@@ -277,6 +281,7 @@ mod tests {
                 active: true,
                 quotas: vec![],
                 profiles: vec![],
+                observations: json!(null),
             }),
             replica: false,
             ..base

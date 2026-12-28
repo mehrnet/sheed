@@ -28,6 +28,23 @@ struct IngestMetric {
     value: u64,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+struct IngestObservationBatch {
+    node_id: crate::id::Id,
+    batch_id: u64,
+    rows: Vec<IngestObservationRow>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct IngestObservationRow {
+    subscription_id: u64,
+    protocol: String,
+    ip: crate::control::CompactIp,
+    started_at: u64,
+    ended_at: u64,
+    bytes: u64,
+}
+
 /// Maximum pending queue rows before the panel asks nodes to slow down.
 pub fn node_ingest_max_rows() -> i64 {
     std::env::var("SHEED_NODE_INGEST_MAX_ROWS")
@@ -151,6 +168,7 @@ impl PgStore {
         let mut entries = Vec::new();
         let mut metrics = Vec::new();
         let mut metrics_nodes = BTreeSet::new();
+        let mut observation_batches = Vec::new();
         for row in &rows {
             ids.push(row.try_get::<i64, _>("id")?);
             let kind: String = row.try_get("kind")?;
@@ -199,6 +217,43 @@ impl PgStore {
                         entries.push(entry);
                     }
                 },
+                "observations" => {
+                    match serde_json::from_slice::<IngestObservationBatch>(&payload) {
+                        Ok(batch) => {
+                            let node_id = batch.node_id.to_string();
+                            let rows = batch
+                                .rows
+                                .into_iter()
+                                .map(|row| IpAccessWindowInput {
+                                    subscription_id: row.subscription_id,
+                                    protocol: row.protocol,
+                                    ip: row.ip.to_ip(),
+                                    started_at: row.started_at,
+                                    ended_at: row.ended_at,
+                                    bytes: row.bytes,
+                                })
+                                .collect::<Vec<_>>();
+                            if !rows.is_empty() {
+                                observation_batches.push((node_id, rows));
+                            }
+                        }
+                        Err(error) => {
+                            let mut entry = JournalAppend::new(
+                                "node",
+                                "error",
+                                "Invalid node observation payload",
+                                now,
+                            );
+                            entry.status = Some("error".into());
+                            entry.error_code = Some("ingest_observations_decode".into());
+                            entry.context = Some(serde_json::json!({
+                                "error": error.to_string(),
+                                "bytes": payload.len(),
+                            }));
+                            entries.push(entry);
+                        }
+                    }
+                }
                 _ => {
                     let mut entry =
                         JournalAppend::new("node", "warn", "Unsupported node ingest payload", now);
@@ -211,6 +266,9 @@ impl PgStore {
 
         if !metrics.is_empty() {
             crate::store::metrics::insert_node_metrics_tx(&mut tx, &metrics, now).await?;
+        }
+        for (node_id, rows) in &observation_batches {
+            super::observations::upsert_ip_windows_tx(&mut tx, node_id, rows).await?;
         }
         crate::store::journal::insert_batch(&mut tx, &entries).await?;
         sqlx::query(

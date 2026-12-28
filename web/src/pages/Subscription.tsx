@@ -97,6 +97,18 @@ function formatDate(seconds: number | null): string {
   );
 }
 
+function formatDateTime(seconds: number): string {
+  return new Date(seconds * 1000).toLocaleString(
+    locale() === "fa" ? "fa-IR" : undefined,
+    {
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    },
+  );
+}
+
 function protocolLabel(protocol: string): string {
   switch (protocol) {
     case "wireguard":
@@ -875,6 +887,118 @@ export function SubscriptionPage(props: { token: string }) {
               </Show>
             </section>
 
+            <Show when={view().observations}>
+              {(observations) => {
+                const usage = () =>
+                  [...observations().quota_usage_windows].slice(-24).reverse();
+                const maxUsage = () =>
+                  Math.max(1, ...usage().map((window) => window.bytes));
+                const ipWindows = () => observations().ip_access_windows;
+                return (
+                  <section class="card sub-evidence">
+                    <div class="sub-evidence-head">
+                      <div>
+                        <p class="sub-eyebrow">{pt("evidence.eyebrow")}</p>
+                        <h2>{pt("evidence.title")}</h2>
+                      </div>
+                      <span class="muted small">
+                        {pt("evidence.retention", {
+                          days: observations().retention_days,
+                        })}
+                      </span>
+                    </div>
+                    <p class="muted small">{pt("evidence.note")}</p>
+
+                    <h3>{pt("evidence.usageTitle")}</h3>
+                    <Show
+                      when={usage().length > 0}
+                      fallback={
+                        <p class="muted small">{pt("evidence.usageEmpty")}</p>
+                      }
+                    >
+                      <div class="table-scroll">
+                        <table>
+                          <thead>
+                            <tr>
+                              <th>{pt("evidence.window")}</th>
+                              <th>{pt("evidence.usage")}</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            <For each={usage()}>
+                              {(window) => (
+                                <tr>
+                                  <td class="small">
+                                    {formatDateTime(window.started_at)} –{" "}
+                                    {formatDateTime(window.ended_at)}
+                                  </td>
+                                  <td>
+                                    <div class="sub-evidence-bar">
+                                      <span
+                                        style={{
+                                          width: `${Math.max(
+                                            2,
+                                            (window.bytes / maxUsage()) * 100,
+                                          )}%`,
+                                        }}
+                                      />
+                                    </div>
+                                    <span class="small">
+                                      {formatBytes(window.bytes)}
+                                    </span>
+                                  </td>
+                                </tr>
+                              )}
+                            </For>
+                          </tbody>
+                        </table>
+                      </div>
+                    </Show>
+
+                    <h3>{pt("evidence.ipTitle")}</h3>
+                    <Show
+                      when={ipWindows().length > 0}
+                      fallback={
+                        <p class="muted small">{pt("evidence.ipEmpty")}</p>
+                      }
+                    >
+                      <div class="table-scroll">
+                        <table>
+                          <thead>
+                            <tr>
+                              <th>{pt("evidence.protocol")}</th>
+                              <th>{pt("evidence.ip")}</th>
+                              <th>{pt("evidence.window")}</th>
+                              <th>{pt("evidence.usage")}</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            <For each={ipWindows()}>
+                              {(window) => (
+                                <tr>
+                                  <td class="mono small">
+                                    {protocolLabel(window.protocol)}
+                                  </td>
+                                  <td class="mono small">
+                                    {window.ip}{" "}
+                                    <span class="muted">v{window.version}</span>
+                                  </td>
+                                  <td class="small">
+                                    {formatDateTime(window.started_at)} –{" "}
+                                    {formatDateTime(window.ended_at)}
+                                  </td>
+                                  <td class="small">{formatBytes(window.bytes)}</td>
+                                </tr>
+                              )}
+                            </For>
+                          </tbody>
+                        </table>
+                      </div>
+                    </Show>
+                  </section>
+                );
+              }}
+            </Show>
 
           </main>
         )}

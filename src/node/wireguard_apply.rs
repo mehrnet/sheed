@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -127,6 +128,14 @@ impl WireGuardTools {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeerDump {
+    pub endpoint: Option<IpAddr>,
+    pub latest_handshake: u64,
+    pub rx: u64,
+    pub tx: u64,
+}
+
 pub struct WireGuardApplier {
     interface: String,
     tools: WireGuardTools,
@@ -203,12 +212,21 @@ impl WireGuardApplier {
     }
 
     /// Cumulative `rx + tx` bytes per peer public key.
+    pub fn peer_transfer(&mut self) -> Result<BTreeMap<String, (u64, u64)>> {
+        Ok(self
+            .peer_dump()?
+            .into_iter()
+            .map(|(key, peer)| (key, (peer.rx, peer.tx)))
+            .collect())
+    }
+
+    /// Latest endpoint, handshake time, and counters per peer public key.
     ///
     /// `wg show <iface> dump` is tab-separated. The first line describes the
     /// interface; each following line is a peer. Counters reset when the
     /// interface is recreated, which the control layer treats as a baseline
     /// reset.
-    pub fn peer_transfer(&mut self) -> Result<BTreeMap<String, (u64, u64)>> {
+    pub fn peer_dump(&mut self) -> Result<BTreeMap<String, PeerDump>> {
         let output = self.runner.run(&CommandSpec::new(
             self.tools.ctl(),
             ["show", self.interface.as_str(), "dump"],
@@ -217,7 +235,7 @@ impl WireGuardApplier {
             return Ok(BTreeMap::new());
         }
         let text = String::from_utf8_lossy(&output.stdout);
-        let mut transfer = BTreeMap::new();
+        let mut peers = BTreeMap::new();
         for line in text.lines().skip(1) {
             let fields: Vec<&str> = line.split('\t').collect();
             if fields.len() < 7 {
@@ -227,11 +245,21 @@ impl WireGuardApplier {
             if public_key.is_empty() {
                 continue;
             }
+            let endpoint = parse_endpoint_ip(fields[2]);
+            let latest_handshake = fields[4].trim().parse::<u64>().unwrap_or(0);
             let rx = fields[5].trim().parse::<u64>().unwrap_or(0);
             let tx = fields[6].trim().parse::<u64>().unwrap_or(0);
-            transfer.insert(public_key.to_owned(), (rx, tx));
+            peers.insert(
+                public_key.to_owned(),
+                PeerDump {
+                    endpoint,
+                    latest_handshake,
+                    rx,
+                    tx,
+                },
+            );
         }
-        Ok(transfer)
+        Ok(peers)
     }
 
     pub fn down(&mut self, config_path: &Path) -> Result<()> {
@@ -512,6 +540,21 @@ fn parse_config(text: &str) -> Result<ParsedConfig> {
     }
     parsed.interface = interface.join("\n");
     Ok(parsed)
+}
+
+fn parse_endpoint_ip(value: &str) -> Option<IpAddr> {
+    let value = value.trim();
+    if value.is_empty() || value == "(none)" {
+        return None;
+    }
+    if let Ok(address) = value.parse::<SocketAddr>() {
+        return Some(address.ip());
+    }
+    if let Ok(ip) = value.parse::<IpAddr>() {
+        return Some(ip);
+    }
+    let (host, _) = value.rsplit_once(':')?;
+    host.trim_matches(['[', ']']).parse().ok()
 }
 
 fn interface_name(config_path: &Path) -> Result<String> {

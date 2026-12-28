@@ -23,7 +23,6 @@ fn voucher_token(
         gb,
         schedule: None,
         duration_h: 720,
-        device_limit: 0,
         priority: 0,
         burnable: false,
     };

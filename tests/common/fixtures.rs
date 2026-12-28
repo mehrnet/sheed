@@ -140,7 +140,6 @@ pub fn free_access_template(name: &str, inbound_id: &str) -> Value {
         "description": "",
         "quota_gb": 0,
         "duration_h": 0,
-        "device_limit": 0,
         "burnable": false,
         "inbound_ids": [inbound_id],
         "outbound_ids": [],

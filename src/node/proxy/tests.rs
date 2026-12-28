@@ -29,6 +29,7 @@ fn settings(protocol: ProxyProtocol, auth: AuthMode) -> ProxySettings {
         users: Arc::new(Mutex::new(BTreeMap::new())),
         sessions: SessionRegistry::default(),
         usage: shared_usage(),
+        observations: None,
     }
 }
 
@@ -487,7 +488,7 @@ fn authenticated_sessions_prefer_the_subscription_mark() {
 #[test]
 fn shared_usage_is_updated() {
     let config = settings(ProxyProtocol::Socks, AuthMode::None);
-    record(&config, Some(9), 123);
+    record(&config, Some(9), "127.0.0.1".parse().unwrap(), 123);
     assert_eq!(config.usage.lock().unwrap().get(&9).copied(), Some(123));
     let _ = Arc::clone(&config.usage);
 }

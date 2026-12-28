@@ -58,7 +58,6 @@ export function ProvisioningTemplates(props: { manifest: Manifest; refresh: numb
         description: detail.description,
         quota_gb: detail.quota_gb,
         duration_h: detail.duration_h,
-        device_limit: detail.device_limit,
         burnable: detail.burnable,
         access_group_id: detail.access_group_id,
         enabled: detail.enabled,

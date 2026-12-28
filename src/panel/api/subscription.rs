@@ -274,6 +274,7 @@ pub(super) async fn subscription_token(
         .clone()
         .try_acquire_owned()
         .map_err(|_| ApiFailure::too_many_requests("too many concurrent subscription renders"))?;
+    let now = now_secs();
     let mut snapshot = state
         .store
         .read_snapshot()
@@ -316,21 +317,21 @@ pub(super) async fn subscription_token(
         .quota_overage(subscription_id)
         .await
         .map_err(|error| subscription_internal("reading quota overage", error))?;
+    let observed = snapshot
+        .subscription_observations(
+            subscription_id,
+            crate::panel::observations::retention_cutoff(now),
+            crate::panel::observations::MAX_USAGE_WINDOWS,
+            crate::panel::observations::MAX_IP_WINDOWS,
+        )
+        .await
+        .map_err(|error| subscription_internal("reading subscription observations", error))?;
+    let observations = crate::panel::observations::summary_json(&observed, now, false);
     let catalog = crate::panel::subscription_links::load_catalog_from(&mut snapshot).await?;
     snapshot
         .finish()
         .await
         .map_err(|error| subscription_internal("finishing subscription snapshot", error))?;
-    let now = now_secs();
-    enforce_subscription_devices(
-        &state,
-        subscription_id,
-        &persisted.subscription,
-        &resolved.settings,
-        &headers,
-        now,
-    )
-    .await?;
     let subscription_url = crate::subscription_token::url(state.public_url.as_str(), &token);
     let render_input = SubscriptionRenderInput {
         persisted,
@@ -339,6 +340,7 @@ pub(super) async fn subscription_token(
         resolved,
         current_access,
         overage,
+        observations,
         catalog,
         query,
         token,
@@ -372,6 +374,7 @@ struct SubscriptionRenderInput {
     resolved: crate::panel::subscription_page::ResolvedSubscriptionPage,
     current_access: crate::store::SubscriptionEntitlement,
     overage: std::collections::BTreeMap<u64, u64>,
+    observations: Value,
     catalog: SubscriptionCatalog,
     query: SubscriptionQuery,
     token: String,
@@ -388,6 +391,7 @@ fn render_subscription_response(input: SubscriptionRenderInput) -> Result<Respon
         resolved,
         current_access,
         overage,
+        observations,
         catalog,
         query,
         token,
@@ -522,6 +526,7 @@ fn render_subscription_response(input: SubscriptionRenderInput) -> Result<Respon
             active,
             quotas: quota_views,
             profiles,
+            observations,
         }),
         replica: false,
         projection_version: 0,
@@ -573,68 +578,6 @@ fn render_subscription_response(input: SubscriptionRenderInput) -> Result<Respon
         &subscription_headers.headers,
     ))
 }
-
-async fn enforce_subscription_devices(
-    state: &ApiState,
-    subscription_id: u64,
-    subscription: &crate::billing::Subscription,
-    page_settings: &Value,
-    headers: &HeaderMap,
-    now: u64,
-) -> Result<(), ApiFailure> {
-    let device_limit = subscription
-        .active()
-        .map(|quota| quota.terms().device_limit)
-        .or_else(|| {
-            subscription
-                .quotas()
-                .iter()
-                .find(|quota| !quota.burned())
-                .map(|quota| quota.terms().device_limit)
-        })
-        .unwrap_or(0);
-    let telemetry = crate::panel::subscription_devices::ClientTelemetry::from_headers(headers);
-    let enforce = page_settings
-        .get("enforce_device_limit")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let Some(device) = telemetry.device_input() else {
-        if enforce && device_limit > 0 {
-            return Err(ApiFailure::forbidden(
-                "device limit requires an x-hwid header",
-            ));
-        }
-        return Ok(());
-    };
-    if enforce && device_limit > 0 {
-        let admitted = state
-            .store
-            .admit_subscription_device(
-                subscription_id,
-                u64::from(device_limit),
-                now.saturating_sub(DEVICE_ACTIVE_WINDOW_SECS),
-                device,
-                now,
-            )
-            .await
-            .map_err(|error| subscription_internal("updating subscription devices", error))?;
-        if !admitted {
-            return Err(ApiFailure::forbidden(
-                "device limit reached for this subscription",
-            ));
-        }
-        return Ok(());
-    }
-    if let Err(error) = state
-        .store
-        .upsert_subscription_device(subscription_id, device, now)
-        .await
-    {
-        tracing::warn!(%error, "failed to record subscription device");
-    }
-    Ok(())
-}
-
 fn load_subscription_catalog(
     catalog: &SubscriptionCatalog,
     access: &crate::store::SubscriptionAccess,

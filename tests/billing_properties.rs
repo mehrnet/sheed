@@ -34,19 +34,15 @@ fn arb_quota() -> impl Strategy<Value = Quota> {
         prop::option::of(arb_schedule()),
         1u16..=8_760,
         any::<u8>(),
-        any::<u8>(),
         any::<bool>(),
     )
-        .prop_map(
-            |(gb, schedule, duration_h, device_limit, priority, burnable)| Quota {
-                gb,
-                schedule,
-                duration_h,
-                device_limit,
-                priority,
-                burnable,
-            },
-        )
+        .prop_map(|(gb, schedule, duration_h, priority, burnable)| Quota {
+            gb,
+            schedule,
+            duration_h,
+            priority,
+            burnable,
+        })
 }
 
 fn quota(gb: u32, hours: u16, priority: u8) -> Quota {
@@ -54,7 +50,6 @@ fn quota(gb: u32, hours: u16, priority: u8) -> Quota {
         gb,
         schedule: None,
         duration_h: hours,
-        device_limit: 0,
         priority,
         burnable: true,
     }
@@ -159,7 +154,9 @@ proptest! {
     ) {
         let bytes: [u8; 16] = bytes.try_into().unwrap();
         if let Ok(p) = Quota::decode(contract, &bytes) {
-            prop_assert_eq!(p.encode().unwrap(), bytes);
+            let mut canonical = bytes;
+            canonical[5] = 0;
+            prop_assert_eq!(p.encode().unwrap(), canonical);
         }
     }
 
@@ -196,7 +193,7 @@ proptest! {
         let expected = s
             .quotas()
             .iter()
-            .filter(|p| p.is_eligible(now, s.active_devices()))
+            .filter(|p| p.is_eligible(now))
             .min_by_key(|p| (p.terms().priority, p.expires_at(), p.activation_seq()))
             .map(|p| p.id());
         let actual = s.select(now).map(|i| s.quotas()[i].id());
@@ -205,7 +202,7 @@ proptest! {
         // Crossing a quota's expiry can never resurrect it.
         for p in s.quotas() {
             if now >= p.expires_at() {
-                prop_assert!(!p.is_eligible(now, s.active_devices()));
+                prop_assert!(!p.is_eligible(now));
             }
         }
     }
@@ -223,7 +220,7 @@ proptest! {
         if let Some(index) = s.select(now) {
             let chosen = &s.quotas()[index];
             for other in s.quotas() {
-                if other.is_eligible(now, s.active_devices()) {
+                if other.is_eligible(now) {
                     let chosen_key = (chosen.terms().priority, chosen.expires_at(), chosen.activation_seq());
                     let other_key = (other.terms().priority, other.expires_at(), other.activation_seq());
                     prop_assert!(chosen_key <= other_key);
@@ -289,7 +286,6 @@ fn quota_opts() -> [u8; 16] {
         gb: 10,
         schedule: None,
         duration_h: 720,
-        device_limit: 0,
         priority: 3,
         burnable: false,
     }

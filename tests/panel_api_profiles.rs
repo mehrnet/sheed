@@ -464,7 +464,6 @@ async fn subscription_page_templates_and_overrides(pool: sqlx::PgPool) {
             "description": "one location",
             "quota_gb": 10,
             "duration_h": 720,
-            "device_limit": 3,
             "burnable": false,
             "inbound_ids": [],
             "outbound_ids": [],

@@ -13,8 +13,8 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::control::node::ThrottleSink;
 use crate::control::{
-    InboundSet, MAX_METRICS_BATCH, MetricRollup, MetricsBatch, NodeHealth, NodeMetrics, NodePolicy,
-    RouteMetrics,
+    AccessObservationAck, AccessObservationBatch, InboundSet, MAX_METRICS_BATCH, MetricRollup,
+    MetricsBatch, NodeHealth, NodeMetrics, NodePolicy, RouteMetrics,
 };
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -75,6 +75,9 @@ pub struct NodeExecutor {
     accounting: Option<KernelAccounting>,
     shaper: Option<KernelShaper>,
     metrics: Option<MetricsStore>,
+    observations: Option<crate::node::observations::ObservationStore>,
+    next_observation_persist_ms: u64,
+    last_observation_prune: u64,
     route_subscriptions: BTreeMap<u64, u64>,
     meter_routes: Arc<Mutex<BTreeMap<u64, u64>>>,
     shape_targets: BTreeMap<u64, String>,
@@ -120,6 +123,13 @@ impl NodeExecutor {
         } else {
             None
         };
+        let observations = if projection.is_some() {
+            Some(crate::node::observations::ObservationStore::open(
+                &instance.observations_path(),
+            )?)
+        } else {
+            None
+        };
         Ok(Some(Self {
             node_id: node_id.to_string(),
             node_id_value: node_id,
@@ -128,6 +138,9 @@ impl NodeExecutor {
             accounting,
             shaper,
             metrics,
+            observations,
+            next_observation_persist_ms: 0,
+            last_observation_prune: 0,
             route_subscriptions: BTreeMap::new(),
             meter_routes: Arc::new(Mutex::new(BTreeMap::new())),
             shape_targets: BTreeMap::new(),
@@ -167,6 +180,36 @@ impl NodeExecutor {
         self.projection
             .as_ref()
             .map(crate::node::data_plane::Projection::proxy_usage)
+    }
+
+    pub fn observation_tracker(&self) -> Option<crate::node::observations::ObservationTracker> {
+        self.projection
+            .as_ref()
+            .map(crate::node::data_plane::Projection::observation_tracker)
+    }
+
+    fn persist_observations(&mut self, now_ms: u64) {
+        if now_ms < self.next_observation_persist_ms {
+            return;
+        }
+        self.next_observation_persist_ms = now_ms.saturating_add(5_000);
+        let Some(store) = self.observations.as_mut() else {
+            return;
+        };
+        let Some(projection) = self.projection.as_ref() else {
+            return;
+        };
+        let tracker = projection.observation_tracker();
+        if let Err(error) = store.persist(&tracker) {
+            eprintln!("recording access observations: {error:#}");
+        }
+        let now_secs = now_ms / 1000;
+        if now_secs.saturating_sub(self.last_observation_prune) >= 3_600 {
+            self.last_observation_prune = now_secs;
+            if let Err(error) = store.prune(now_secs) {
+                eprintln!("pruning access observations: {error:#}");
+            }
+        }
     }
 
     /// Duration of the last apply and the number of blackholed routes.
@@ -525,6 +568,9 @@ impl ThrottleSink for NodeExecutor {
         // watermark instead of resuming from a cursor the old peer never
         // acknowledged.
         self.metrics_cursor = None;
+        if let Some(store) = &mut self.observations {
+            store.begin_session();
+        }
     }
 
     fn apply(&mut self, subscription_id: u64, rate_bps: u64, enabled: bool) {
@@ -590,7 +636,31 @@ impl ThrottleSink for NodeExecutor {
     }
 
     fn metrics(&mut self, now_ms: u64) -> Option<NodeMetrics> {
+        self.persist_observations(now_ms);
         self.sample_metrics(now_ms)
+    }
+
+    fn observation_batch(&mut self, now_ms: u64) -> Option<AccessObservationBatch> {
+        self.persist_observations(now_ms);
+        let store = self.observations.as_mut()?;
+        match store.next_batch(self.node_id_value, now_ms / 1000) {
+            Ok(batch) => batch,
+            Err(error) => {
+                eprintln!("preparing access observation batch: {error:#}");
+                None
+            }
+        }
+    }
+
+    fn observation_uploaded(&mut self, ack: &AccessObservationAck) {
+        if ack.node_id != self.node_id_value {
+            return;
+        }
+        if let Some(store) = &mut self.observations
+            && let Err(error) = store.acknowledge(ack)
+        {
+            eprintln!("acknowledging access observations: {error:#}");
+        }
     }
 
     fn metrics_batch(&mut self, now_ms: u64) -> Option<MetricsBatch> {

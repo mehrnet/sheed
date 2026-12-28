@@ -87,7 +87,6 @@ async fn create_template(
             "description": "",
             "quota_gb": 10,
             "duration_h": 720,
-            "device_limit": 0,
             "burnable": false,
             "inbound_ids": [inbound],
             "outbound_ids": [outbound],
@@ -509,7 +508,6 @@ async fn create_subscription_template_failure_leaves_no_partial_rows(pool: sqlx:
             "description": "",
             "quota_gb": 0,
             "duration_h": 0,
-            "device_limit": 0,
             "burnable": false,
             "enabled": true
         }),

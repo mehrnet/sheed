@@ -88,10 +88,11 @@ pub async fn run(instance: NodeInstance) -> Result<()> {
     config.report_interval_ms = node.report_interval_ms;
     config.heartbeat_interval_ms = node.heartbeat_interval_ms;
     config.software_version = format!(
-        "sheed-node/{}{}{}",
+        "sheed-node/{}{}{}{}",
         env!("CARGO_PKG_VERSION"),
         crate::control::LOG_INGEST_FEATURE,
-        crate::control::LEASE_FEATURE
+        crate::control::LEASE_FEATURE,
+        crate::control::OBSERVATION_FEATURE
     );
     if instance.config.subscription_replica.enabled {
         config
@@ -140,6 +141,9 @@ pub async fn run(instance: NodeInstance) -> Result<()> {
         None
     };
     let executor = NodeExecutor::new(&instance, node_id)?;
+    let observation_tracker = executor
+        .as_ref()
+        .and_then(NodeExecutor::observation_tracker);
     // Usage comes from the same nftables counters that drive live metrics.
     let kernel = executor
         .as_ref()
@@ -163,6 +167,7 @@ pub async fn run(instance: NodeInstance) -> Result<()> {
         tokio::spawn(crate::node::hysteria2_stats::run(
             instance.clone(),
             usage.clone(),
+            observation_tracker.clone(),
         ));
         extra_usage.push(usage);
     }
@@ -718,6 +723,16 @@ impl ThrottleSink for LoggingSink {
     fn metrics_uploaded(&mut self, through_minute: u64) {
         if let Some(executor) = &mut self.executor {
             executor.metrics_uploaded(through_minute);
+        }
+    }
+
+    fn observation_batch(&mut self, now_ms: u64) -> Option<crate::control::AccessObservationBatch> {
+        self.executor.as_mut()?.observation_batch(now_ms)
+    }
+
+    fn observation_uploaded(&mut self, ack: &crate::control::AccessObservationAck) {
+        if let Some(executor) = &mut self.executor {
+            executor.observation_uploaded(ack);
         }
     }
 

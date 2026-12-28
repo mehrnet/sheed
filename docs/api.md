@@ -1,6 +1,6 @@
 # Action-manifest API, CLI, and web shell
 
-<!-- api-contract: 2e241518903e7f5e7f5e9fee8f3ac412d95c5bfeb46124c9aec3c06f05c810c8 -->
+<!-- api-contract: 6423e24c30b563380d2c4857c034d2ee717401e32581e5bb86b7078ae2ddf099 -->
 
 The hash above pins this document to the content-addressed contract in
 [`api-contract.json`](api-contract.json). The contract covers actions, fields,
@@ -146,13 +146,13 @@ The response is filtered to the caller's permissions.
   ],
   "actions": [
     {
-      "id": "subscriptions.set_devices",
-      "title": "Set active devices",
-      "description": "Update the concurrent device count used by quota limits.",
+      "id": "subscriptions.get",
+      "title": "Inspect user",
+      "description": "Return the exact persisted billing snapshot and a summary.",
       "category": "subscriptions",
       "method": "POST",
-      "path": "/api/v1/actions/subscriptions.set_devices",
-      "permissions": ["subscriptions.write"],
+      "path": "/api/v1/actions/subscriptions.get",
+      "permissions": ["subscriptions.read"],
       "fields": [
         {
           "name": "subscription_id",
@@ -166,26 +166,13 @@ The response is filtered to the caller's permissions.
           "max": null,
           "placeholder": null,
           "advanced": false
-        },
-        {
-          "name": "devices",
-          "label": "Active devices",
-          "description": "",
-          "type": "integer",
-          "required": true,
-          "default": null,
-          "choices": [],
-          "min": 0,
-          "max": 4294967295,
-          "placeholder": null,
-          "advanced": false
         }
       ],
       "confirm": null,
       "danger": "normal",
       "result": "JSON object",
-      "safe": false,
-      "previewable": true
+      "safe": true,
+      "previewable": false
     }
   ]
 }
@@ -217,13 +204,13 @@ bearer token. The HTML page is linked from the account menu as **API documentati
 - Confirmation is reserved for destructive or security-sensitive mutations:
   burn, voucher redemption, node provision/revoke/drain, API-token creation,
   and batch operations. Reversible single-subscription actions (quota
-  activation, set devices, assign/unassign) execute immediately.
+  activation, assign/unassign) execute immediately.
 - Successful mutations are reported as localized human summaries; the raw
   action response stays behind a `Details` disclosure. API-token creation shows
   the token once with a copy button.
 - Reversible actions raise a five-second toast with `Undo`. Undo issues the
-  inverse mutation: assign↔unassign, set devices restores the previous count,
-  and a quota activation is voided through `subscriptions.void_quota`. That operator action bypasses the quota's
+  inverse mutation: assign↔unassign, and a quota activation is voided through
+  `subscriptions.void_quota`. That operator action bypasses the quota's
   `burnable` flag and marks it spent so it can no longer be selected.
 
 ---
@@ -278,23 +265,20 @@ Infrastructure identifiers (`node_id`) are machine-appointed ULIDs: 26-character
 | `journal.get` | `audit.read` | `id` | Read one journal entry (hot or archived). Safe. |
 | `system.backup` | `backups.write` | `label` | Run `pg_dump` into `SHEED_BACKUP_DIR` and journal the result. |
 | `subscriptions.list` | `subscriptions.read` | `query`, `limit` (default 50, 1–1000), `cursor` | Search by id and keyset-paginate. Returns `subscriptions`, `total`, and `next_cursor`. Safe. |
-| `subscriptions.get` | `subscriptions.read` | `subscription_id` | Full persisted snapshot plus the Access Group, quota list, assignment list, subscription URL, and summary. Safe. |
+| `subscriptions.get` | `subscriptions.read` | `subscription_id` | Full persisted snapshot plus the Access Group, quota list, assignment list, subscription URL, summary, and bounded `observations` evidence. Safe. |
 | `subscriptions.create` | `subscriptions.write` | `name`, `template_id` (optional), starter quota fields | Creates a subscription and optionally applies a provisioning template. |
 | `subscriptions.create_empty` | `subscriptions.write` | `subscription_id` | Compatibility/import path; fails with `409` if it already exists. |
-| `subscriptions.activate_quota` | `subscriptions.write` | `subscription_id`, `gb`, `duration_h` (default 720), `priority` (default 10), `device_limit` (default 0), `burnable` (default false), `schedule` (advanced JSON) | Stacks a quota on the subscription. `priority` `0` is highest. |
+| `subscriptions.activate_quota` | `subscriptions.write` | `subscription_id`, `gb`, `duration_h` (default 720), `priority` (default 10), `burnable` (default false), `schedule` (advanced JSON) | Stacks a quota on the subscription. `priority` `0` is highest. |
 | `subscriptions.burn_quota` | `subscriptions.write` | `subscription_id`, `quota_id` | Danger; forfeits the quota. |
-| `subscriptions.set_devices` | `subscriptions.write` | `subscription_id`, `devices` | Active device count. |
 | `subscriptions.assign` | `subscriptions.write` | `node_id` (ULID), `subscription_id` | Idempotent. Missing subscription is `404`. |
 | `subscriptions.set_assignments` | `subscriptions.write` | `subscription_id`, `node_ids` (JSON array of ULIDs) | Queues the authoritative node set as a fleet job. An empty array removes all assignments. |
 | `subscriptions.unassign` | `subscriptions.write` | `node_id` (ULID), `subscription_id` | Returns `unassigned: true/false`. |
 | `subscriptions.batch_activate_quota` | `subscriptions.write` | `subscriptions`, quota fields | Adds the same quota to every selected subscription atomically. |
-| `subscriptions.batch_set_devices` | `subscriptions.write` | `subscriptions`, `devices` | Applies one device count to every selection. |
 | `subscriptions.batch_assign` / `batch_unassign` | `subscriptions.write` | `subscriptions`, `node_id` (ULID) | Assigns or removes the whole selection from one node. |
 | `subscriptions.batch_create` | `subscriptions.write` | `users` (JSON array, 1–1000 objects) | Creates users atomically. Each object accepts `name`; the caller becomes `managed_by`. |
 | `subscriptions.batch_delete` | `subscriptions.write` | `subscriptions` (JSON array, 1–1000 ids) | Danger; deletes users and cascades assignments, credentials, routes, notifications, and page overrides in one transaction. |
 | `subscriptions.batch_apply_template` | `subscriptions.write` | `subscriptions`, `template_id` | Applies the same provisioning template to every selected user atomically, including Access Group, default quota, routes, generated credentials, and auto-assignment to serving nodes. |
 | `subscriptions.access` | `subscriptions.read` | `subscription_id` | Stable fwmark, Access Group, quotas, allowed inbounds/outbounds, and route plan. Safe. |
-| `subscriptions.devices` | `subscriptions.read` | `subscription_id` | Devices observed from subscription requests, newest first. Safe. |
 | `subscriptions.apply_template` | `subscriptions.write` | `subscription_id`, `template_id` | Applies a provisioning template. Rejects a different Access Group; re-applying the same Access Group stacks its default quota. Returns the subscription URL. |
 | `subscriptions.set_access_group` | `subscriptions.write` | `subscription_id`, `access_group_id` | Sets the subscription's single Access Group and reconciles credentials, assignments, and routes. |
 | `subscriptions.rotate_token` | `subscriptions.write` | `subscription_id` | Rotates the subscription bearer token and returns the new public URL. The old URL is invalid immediately. |
@@ -329,7 +313,7 @@ Infrastructure identifiers (`node_id`) are machine-appointed ULIDs: 26-character
 | `access_groups.delete` | `subscriptions.write` | `access_group_id` | Danger; only unused groups can be deleted. |
 | `provisioning_templates.list` | `subscriptions.read` | — | Provisioning presets with an access group and default quota terms. Safe. |
 | `provisioning_templates.get` | `subscriptions.read` | `template_id` | One provisioning template. Safe. |
-| `provisioning_templates.import` | `subscriptions.write` | `template_id` (advanced), `access_group_id`, `name`, `description`, `quota_gb`, `duration_h`, `device_limit`, `burnable`, `enabled` | Creates or fully replaces a provisioning template. `quota_gb = 0` means access-only. |
+| `provisioning_templates.import` | `subscriptions.write` | `template_id` (advanced), `access_group_id`, `name`, `description`, `quota_gb`, `duration_h`, `burnable`, `enabled` | Creates or fully replaces a provisioning template. `quota_gb = 0` means access-only. |
 | `provisioning_templates.delete` | `subscriptions.write` | `template_id` | Danger; new subscriptions can no longer be provisioned from it. Existing subscriptions keep their Access Group. |
 | `nodes.revoke` | `nodes.write` | `node_id` (ULID), `revoked` (default true) | Danger. Missing node is `404`. |
 | `nodes.drain` | `nodes.write`, `system.write` | `deadline_seconds` (default 30, 1–3600), `reason` (`upgrade`/`shutdown`/`maintenance`) | Danger. `503` if no control server is attached. |
@@ -461,9 +445,8 @@ The response is a preview document, not the action result:
 }
 ```
 
-Previews are available for quota activation, burn/void, device changes,
-assignment changes, node provision/revoke/sync, job replay, and API-token
-creation. A preview never writes the ledger, assignments, jobs,
+Previews are available for quota activation, burn/void, assignment changes,
+node provision/revoke/sync, job replay, and API-token creation. A preview never writes the ledger, assignments, jobs,
 or tokens. The web action modal shows a **Preview** button for these actions
 and renders the summary, description, changes, warnings, and details before
 the operator runs the action.
@@ -730,6 +713,7 @@ They receive these top-level values:
 | `total_bytes`, `remaining_bytes`, `used_bytes`, `expires_at`, `active` | Aggregated quota summary (live panel render only) |
 | `quotas` | Stacked quota views for the subscription (live panel render only; empty on replicas) |
 | `profiles` | Reachable endpoints grouped by egress and node (live panel render only; empty on replicas) |
+| `observations` | Bounded usage and source-IP access windows (live panel render only; `null` on replicas) |
 | `settings` | Default settings merged with the user's settings |
 | `page_template` | Selected template metadata (`id`, `name`) |
 | `live_data` | `true` on the live panel render; `false` on replicas |
@@ -876,7 +860,7 @@ built into `web/dist` and embedded in the Rust binary).
 5. uses one History API route per category (`/`, `/subscriptions`, `/nodes`,
    `/vouchers`, `/logs`, `/access`) and serves the SPA shell for non-API GETs;
 6. keeps listings on the category page; subscription details open in one
-   scrollable modal with remaining, devices, assigned nodes, Access Group, stacked
+   scrollable modal with remaining, observed evidence, assigned nodes, Access Group, stacked
    maintenance menus. `…` menus open a new
    action modal on top; closing it returns to the subscription modal. Node
    assignment uses a multi-select dropdown with a tick button. Saving queues
@@ -884,7 +868,8 @@ built into `web/dist` and embedded in the Rust binary).
 7. shows one primary category action (for example Create subscription) and a
    quiet `…` menu for secondary operations;
 8. supports checkbox multi-select with batch actions in the `…` menu (quota,
-   devices, assign, unassign) for up to 1,000 selected subscriptions;
+   assign, unassign, apply template, delete) for up to 1,000 selected
+   subscriptions;
 9. renders field types, choices, defaults, advanced sections, and confirmation
    modals from the manifest;
 10. reports success as a localized summary with a human-readable JSON viewer
@@ -952,7 +937,7 @@ never appear in a URL.
 - **Idempotency is opt-in.** Mutating actions replay only when the client sends
   an `Idempotency-Key`; clients that omit it can still repeat a mutation.
 - **Undo is client-side compensation.** It runs the inverse action
-  (assign↔unassign, restore devices, void a new quota, restore revocation) and
+  (assign↔unassign, void a new quota, restore revocation) and
   can fail if state changed since the original action. It is not a server-side
   transactional rollback.
 - **Previews cover the main fleet-facing actions.** Batch actions and voucher
@@ -1175,16 +1160,15 @@ to the `base64` link body as `#subscription-userinfo:`, `#profile-title:`,
 `#profile-web-page-url:` and `#profile-update-interval:` lines before
 encoding.
 
-Client telemetry headers (`User-Agent`, `x-hwid`, `x-device-os`, `x-ver-os`,
-and `x-device-model`) are recorded per subscription when `x-hwid` is present.
-The last-seen time is refreshed on every request. `subscriptions.devices`
-lists the observed devices. Set `settings.enforce_device_limit` to `true` to
-reject a new `x-hwid` when the active quota device limit is already reached;
-devices not seen for 30 days do not count toward the limit. Device-limit
-enforcement is best-effort abuse telemetry: `x-hwid` is a client-supplied,
-rotatable/omittable header and is not an authorization boundary. Enforcing a
-hard device boundary requires a server-issued device token or per-device
-credentials; until then treat the count as advisory.
+Observation evidence is exposed as `observations` in the public subscription
+JSON and in `subscriptions.get`; see [`observability.md`](observability.md).
+The object carries bounded `quota_usage_windows` (`started_at`, `ended_at`,
+`bytes`) and `ip_access_windows` (`protocol`, `ip`, `version`, `started_at`,
+`ended_at`, `bytes`, plus `node_id` in the management response) within the
+configured retention window. Values are direct observations from node reports
+and supported protocol cores; the panel does not pair subscription fetches to
+inbound sessions or infer identity. Header-based client telemetry is not used
+for access decisions.
 
 An inbound can replace its generated config with a full template in
 `settings.subscription_xray_template` (a JSON object or JSON-encoded string).

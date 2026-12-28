@@ -371,10 +371,6 @@ function describe(actionId: string, body: Record<string, unknown>, result: unkno
       return t("result.assignDetail", { node: shortId(data.node_id ?? body.node_id) });
     case "subscriptions.unassign":
       return t("result.unassignDetail", { node: shortId(data.node_id ?? body.node_id) });
-    case "subscriptions.set_devices":
-      return t("result.devicesDetail", {
-        count: String(data.devices ?? body.devices ?? ""),
-      });
     case "subscriptions.burn_quota":
       return t("result.quotaBurnDetail", {
         id: String(data.quota_id ?? body.quota_id ?? ""),
@@ -412,8 +408,6 @@ function summarize(actionId: string, body: Record<string, unknown>, result: unkn
       return t("result.subscriptionCreated", { id: String(data.subscription_id ?? "") });
     case "subscriptions.activate_quota":
       return t("result.quotaActivated", { id: String(data.quota_id ?? "") });
-    case "subscriptions.set_devices":
-      return t("result.devicesSet", { count: String(data.devices ?? body.devices ?? "") });
     case "subscriptions.assign":
       return t("result.assigned", { node: shortId(data.node_id ?? body.node_id) });
     case "subscriptions.unassign":
@@ -421,7 +415,6 @@ function summarize(actionId: string, body: Record<string, unknown>, result: unkn
     case "subscriptions.burn_quota":
       return t("result.quotaBurned", { id: String(data.quota_id ?? body.quota_id ?? "") });
     case "subscriptions.batch_activate_quota":
-    case "subscriptions.batch_set_devices":
       return t("result.batchApplied", { count: String(data.applied ?? "") });
     case "subscriptions.batch_assign":
       return t("result.batchApplied", { count: String(data.applied ?? "") });
@@ -509,18 +502,6 @@ function automaticUndo(
           });
         },
       };
-    case "subscriptions.set_devices": {
-      const previous = data.previous_devices;
-      if (typeof previous !== "number") return null;
-      return {
-        run: async () => {
-          await runAction("subscriptions.set_devices", {
-            subscription_id: subscriptionId,
-            devices: previous,
-          });
-        },
-      };
-    }
     case "subscriptions.set_assignments": {
       const previous = data.previous_node_ids;
       if (!Array.isArray(previous)) return null;

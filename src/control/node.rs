@@ -10,10 +10,10 @@ use std::collections::BTreeMap;
 use crate::billing::{NodeEstimate, SoftSnapshot, ThrottlePolicy};
 
 use crate::control::protocol::{
-    Assign, Drain, ErrorCode, ErrorMessage, Heartbeat, HeartbeatAck, Hello, InboundSet, Lease,
-    MAX_FRAME_BYTES, MAX_STRING_BYTES, Message, NodeId, NodeIngestBatch, NodeLogAck, NodeLogEntry,
-    NodePolicy, PROTOCOL_VERSION, Report, ReportEntry, Resync, SessionEpoch, Snapshot,
-    SubscriptionId, Unassign, Welcome,
+    AccessObservationAck, AccessObservationBatch, Assign, Drain, ErrorCode, ErrorMessage,
+    Heartbeat, HeartbeatAck, Hello, InboundSet, Lease, MAX_FRAME_BYTES, MAX_STRING_BYTES, Message,
+    NodeId, NodeIngestBatch, NodeLogAck, NodeLogEntry, NodePolicy, PROTOCOL_VERSION, Report,
+    ReportEntry, Resync, SessionEpoch, Snapshot, SubscriptionId, Unassign, Welcome,
 };
 use crate::control::session_state::{
     NodeSessionState, PersistedLease, PersistedSubscription, SESSION_STATE_VERSION,
@@ -28,6 +28,8 @@ pub const MAX_REPORT_INTERVAL_MS: u32 = 300_000;
 pub const MIN_HEARTBEAT_INTERVAL_MS: u32 = 1_000;
 /// How often buffered rollups are offered to the master.
 pub const METRICS_UPLOAD_INTERVAL_MS: u32 = 30_000;
+/// How often buffered source-IP observation windows are offered to the master.
+pub const OBSERVATION_UPLOAD_INTERVAL_MS: u32 = 30_000;
 pub const MAX_HEARTBEAT_INTERVAL_MS: u32 = 300_000;
 pub const DEFAULT_REPORT_INTERVAL_MS: u32 = 10_000;
 pub const DEFAULT_HEARTBEAT_INTERVAL_MS: u32 = 30_000;
@@ -94,6 +96,15 @@ pub trait ThrottleSink {
 
     /// The master persisted every sample through this minute.
     fn metrics_uploaded(&mut self, _through_minute: u64) {}
+
+    /// Take buffered source-IP observation windows for upload. `None` skips
+    /// this interval or means another batch is still awaiting acknowledgement.
+    fn observation_batch(&mut self, _now_ms: u64) -> Option<AccessObservationBatch> {
+        None
+    }
+
+    /// The master accepted the identified observation batch.
+    fn observation_uploaded(&mut self, _ack: &AccessObservationAck) {}
 
     /// Whether this node has an enabled subscription-page replica store.
     fn replica_enabled(&self) -> bool {
@@ -318,6 +329,8 @@ pub struct NodeSession {
     next_metrics_upload_ms: u64,
     metrics_seq: u64,
     ingest_ready: bool,
+    observation_ready: bool,
+    next_observation_upload_ms: u64,
     replica_ready: bool,
     replica_next_request_ms: u64,
     replica_receiving: bool,
@@ -353,6 +366,8 @@ impl NodeSession {
             next_metrics_upload_ms: 0,
             metrics_seq: 0,
             ingest_ready: false,
+            observation_ready: false,
+            next_observation_upload_ms: 0,
             replica_ready: false,
             replica_next_request_ms: 0,
             replica_receiving: false,
@@ -374,6 +389,7 @@ impl NodeSession {
         self.registered = false;
         self.sync_pending = false;
         self.ingest_ready = false;
+        self.observation_ready = false;
         self.replica_ready = false;
         self.replica_receiving = false;
         self.replica_stream_generation = 0;
@@ -786,6 +802,21 @@ impl NodeSession {
                 }
                 Ok(Vec::new())
             }
+            Message::ObservationReady => {
+                self.observation_ready = true;
+                self.next_observation_upload_ms = now_ms;
+                Ok(Vec::new())
+            }
+            Message::AccessObservationAck(ack) => {
+                if ack.node_id != self.config.node_id {
+                    return Err(NodeError::NodeId {
+                        expected: self.config.node_id,
+                        got: ack.node_id,
+                    });
+                }
+                sink.observation_uploaded(&ack);
+                Ok(Vec::new())
+            }
             Message::HeartbeatAck(ack) => {
                 self.on_heartbeat_ack(ack);
                 Ok(Vec::new())
@@ -901,6 +932,14 @@ impl NodeSession {
             out.push(Message::MetricsBatch(Box::new(batch)));
             self.next_metrics_upload_ms =
                 now_ms.saturating_add(u64::from(METRICS_UPLOAD_INTERVAL_MS));
+        }
+
+        if self.observation_ready && now_ms >= self.next_observation_upload_ms {
+            if let Some(batch) = sink.observation_batch(now_ms) {
+                out.push(Message::AccessObservations(Box::new(batch)));
+            }
+            self.next_observation_upload_ms =
+                now_ms.saturating_add(u64::from(OBSERVATION_UPLOAD_INTERVAL_MS));
         }
 
         if self.replica_receiving

@@ -325,7 +325,7 @@ async fn action_journal_records_client_ip_user_agent_and_type(pool: sqlx::PgPool
     let response = app
         .clone()
         .oneshot(
-            request("POST", "/api/v1/actions/subscriptions.set_devices")
+            request("POST", "/api/v1/actions/subscriptions.rotate_token")
                 .header(header::CONTENT_TYPE, "application/json")
                 .header(header::AUTHORIZATION, format!("Bearer {token}"))
                 .header("x-request-id", "client-attr-1")
@@ -334,7 +334,7 @@ async fn action_journal_records_client_ip_user_agent_and_type(pool: sqlx::PgPool
                 .header("user-agent", "sheed-cli/9.9.9")
                 .header("x-forwarded-for", "203.0.113.9, 10.0.0.1")
                 .body(Body::from(
-                    json!({ "subscription_id": subscription_id, "devices": 1 }).to_string(),
+                    json!({ "subscription_id": subscription_id }).to_string(),
                 ))
                 .unwrap(),
         )
@@ -499,12 +499,12 @@ async fn idempotency_key_replays_success_and_rejects_reuse(pool: sqlx::PgPool) {
     let response = app
         .clone()
         .oneshot(
-            request("POST", "/api/v1/actions/subscriptions.set_devices")
+            request("POST", "/api/v1/actions/subscriptions.rotate_token")
                 .header(header::CONTENT_TYPE, "application/json")
                 .header(header::AUTHORIZATION, format!("Bearer {token}"))
                 .header("idempotency-key", "idem-quota-1")
                 .body(Body::from(
-                    json!({ "subscription_id": subscription_id, "devices": 1 }).to_string(),
+                    json!({ "subscription_id": subscription_id }).to_string(),
                 ))
                 .unwrap(),
         )

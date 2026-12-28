@@ -63,7 +63,6 @@ async fn exhausted_subscription_blackholes_all_its_routes(pool: sqlx::PgPool) {
         vec![vip_out.id.clone(), std_out.id.clone()],
         1,
         0,
-        0,
         true,
         T0,
     )
@@ -193,7 +192,6 @@ async fn direct_quota_top_up_unblocks_an_exhausted_subscription_route(pool: sqlx
         vec![outbound.id.clone()],
         1,
         0,
-        0,
         true,
         T0,
     )
@@ -269,7 +267,6 @@ async fn a_later_quota_top_up_keeps_the_route_open(pool: sqlx::PgPool) {
         vec![],
         vec![outbound.id.clone()],
         1,
-        0,
         0,
         true,
         T0,
@@ -352,7 +349,6 @@ async fn exhausting_one_subscription_leaves_other_subscriptions_routed(pool: sql
             vec![],
             vec![outbound.id.clone()],
             1,
-            0,
             0,
             true,
             T0,

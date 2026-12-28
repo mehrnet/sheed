@@ -10,7 +10,6 @@ pub async fn preview(
         "subscriptions.activate_quota" => preview_activate(state, input, now).await,
         "subscriptions.burn_quota" => preview_burn(state, input, false).await,
         "subscriptions.void_quota" => preview_burn(state, input, true).await,
-        "subscriptions.set_devices" => preview_set_devices(state, input, now).await,
         "subscriptions.assign" => preview_assign(state, input, true).await,
         "subscriptions.unassign" => preview_assign(state, input, false).await,
         "subscriptions.set_assignments" => preview_set_assignments(state, input).await,
@@ -214,46 +213,6 @@ async fn preview_burn(
             "remaining_bytes": quota.remaining_bytes(),
             "burnable": quota.terms().burnable,
         }),
-    ))
-}
-
-async fn preview_set_devices(
-    state: &ApiState,
-    input: &Map<String, Value>,
-    now: u64,
-) -> Result<Value, ActionError> {
-    let id = input.get_u64("subscription_id")?;
-    let devices = u32::try_from(input.get_u64("devices")?)
-        .map_err(|_| ActionError::bad_request("devices is too large"))?;
-    let persisted = load_preview_subscription(state, id).await?;
-    let before = persisted.subscription.active_devices();
-    let eligible = |value: u32| {
-        persisted
-            .subscription
-            .quotas()
-            .iter()
-            .filter(|quota| quota.is_eligible(now, value))
-            .count()
-    };
-    let before_eligible = eligible(before);
-    let after_eligible = eligible(devices);
-    let mut warnings = Vec::new();
-    if after_eligible < before_eligible {
-        warnings.push(format!(
-            "{} quota(s) may become ineligible.",
-            before_eligible - after_eligible
-        ));
-    }
-    Ok(preview_json(
-        "subscriptions.set_devices",
-        &format!("Active devices will change from {before} to {devices}."),
-        &format!("{after_eligible} quota(s) will be eligible with the new device count."),
-        json!([
-            {"field": "active_devices", "before": before, "after": devices},
-            {"field": "eligible_quotas", "before": before_eligible, "after": after_eligible},
-        ]),
-        warnings,
-        json!({"subscription_id": id, "devices": devices}),
     ))
 }
 

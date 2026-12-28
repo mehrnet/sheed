@@ -24,8 +24,6 @@ pub struct Quota {
     pub schedule: Option<Schedule>,
     /// Calendar validity in hours, 1..=8760, starting at activation.
     pub duration_h: u16,
-    /// Max concurrent devices; 0 = unlimited.
-    pub device_limit: u8,
     /// 0 = highest priority. Set by the minter.
     pub priority: u8,
     /// Whether the user may burn the quota before its natural end.
@@ -64,7 +62,9 @@ impl Quota {
             out[3] = s.start_slot;
             out[4] = s.end_slot;
         }
-        out[5] = self.device_limit;
+        // Byte 5 is reserved; older tokens may carry a legacy value that is
+        // ignored during decode.
+        out[5] = 0;
         out[6..8].copy_from_slice(&self.duration_h.to_be_bytes());
         out[8..12].copy_from_slice(&self.gb.to_be_bytes());
         out[12] = self.priority;
@@ -119,7 +119,6 @@ impl Quota {
             gb,
             schedule,
             duration_h,
-            device_limit: bytes[5],
             priority: bytes[12],
             burnable,
         };

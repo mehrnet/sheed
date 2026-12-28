@@ -72,18 +72,6 @@ impl PgStore {
         })
         .await
     }
-    pub async fn set_active_devices(
-        &self,
-        subscription_id: u64,
-        devices: u32,
-        now: u64,
-    ) -> Result<Option<PersistedSubscription>, StoreError> {
-        self.update(subscription_id, now, |subscription, effective| {
-            subscription.set_active_devices(devices, effective)?;
-            Ok(true)
-        })
-        .await
-    }
     pub async fn batch_activate(
         &self,
         subscription_ids: &[u64],
@@ -92,18 +80,6 @@ impl PgStore {
     ) -> Result<Vec<PersistedSubscription>, StoreError> {
         self.batch_update(subscription_ids, now, |subscription, effective| {
             subscription.activate(quota, effective)?;
-            Ok(true)
-        })
-        .await
-    }
-    pub async fn batch_set_active_devices(
-        &self,
-        subscription_ids: &[u64],
-        devices: u32,
-        now: u64,
-    ) -> Result<Vec<PersistedSubscription>, StoreError> {
-        self.batch_update(subscription_ids, now, |subscription, effective| {
-            subscription.set_active_devices(devices, effective)?;
             Ok(true)
         })
         .await

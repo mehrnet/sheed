@@ -79,7 +79,6 @@ async fn create_subscription_accepts_name_and_starter_package(pool: sqlx::PgPool
             "name": "alice",
             "gb": 5,
             "duration_h": 24,
-            "device_limit": 2,
         }),
     )
     .await;
@@ -137,7 +136,6 @@ async fn create_subscription_can_issue_a_user_template(pool: sqlx::PgPool) {
             "description": "1 GB test",
             "quota_gb": 1,
             "duration_h": 720,
-            "device_limit": 3,
             "burnable": true,
             "inbound_ids": [],
             "outbound_ids": [outbound_id],
@@ -331,16 +329,16 @@ async fn own_subscription_scope_filters_users(pool: sqlx::PgPool) {
     let (status, denied) = action(
         &app,
         &admin_token,
-        "subscriptions.set_devices",
-        json!({ "subscription_id": 1, "devices": 1 }),
+        "subscriptions.rotate_token",
+        json!({ "subscription_id": 1 }),
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{denied}");
     let (status, credit) = action(
         &app,
         &admin_token,
-        "subscriptions.set_devices",
-        json!({ "subscription_id": 2, "devices": 1 }),
+        "subscriptions.rotate_token",
+        json!({ "subscription_id": 2 }),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{credit}");
@@ -408,7 +406,6 @@ async fn own_scope_cannot_mutate_shared_access_configuration(pool: sqlx::PgPool)
             "description": "",
             "quota_gb": 0,
             "duration_h": 0,
-            "device_limit": 0,
             "burnable": false,
             "enabled": true
         }),
@@ -460,7 +457,6 @@ async fn own_scope_cannot_mutate_shared_access_configuration(pool: sqlx::PgPool)
             "description": "",
             "quota_gb": 0,
             "duration_h": 0,
-            "device_limit": 0,
             "burnable": false,
             "enabled": true
         }),
@@ -547,7 +543,6 @@ async fn own_scope_channels_do_not_leak_sibling_subscriptions(pool: sqlx::PgPool
             "description": "",
             "quota_gb": 0,
             "duration_h": 0,
-            "device_limit": 0,
             "burnable": false,
             "enabled": true
         }),

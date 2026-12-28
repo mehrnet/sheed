@@ -43,7 +43,6 @@ async fn subscription_headers_are_configurable(pool: sqlx::PgPool) {
             "description": "",
             "quota_gb": 10,
             "duration_h": 720,
-            "device_limit": 0,
             "burnable": false,
             "inbound_ids": [inbound_id],
             "outbound_ids": [outbound_id.clone()],

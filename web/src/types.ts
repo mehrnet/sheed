@@ -214,7 +214,6 @@ export interface ProvisioningTemplateSummary {
   enabled: boolean;
   quota_gb: number;
   duration_h: number;
-  device_limit: number;
   burnable: boolean;
   created_at: number;
   updated_at: number;
@@ -292,7 +291,6 @@ export interface QuotaSnapshot {
     gb: number;
     schedule: unknown;
     duration_h: number;
-    device_limit: number;
     priority: number;
     burnable: boolean;
   };
@@ -310,10 +308,33 @@ export interface SubscriptionSnapshot {
   version: number;
   id: number;
   last_event_at: number;
-  active_devices: number;
   next_quota_id: number;
   next_activation_seq: number;
   quotas: QuotaSnapshot[];
+}
+
+export interface SubscriptionUsageWindow {
+  started_at: number;
+  ended_at: number;
+  bytes: number;
+}
+
+export interface SubscriptionIpAccessWindow {
+  protocol: string;
+  ip: string;
+  version: number;
+  started_at: number;
+  ended_at: number;
+  bytes: number;
+  node_id?: string;
+}
+
+export interface SubscriptionObservations {
+  generated_at: number;
+  retention_days: number;
+  quota_usage_windows: SubscriptionUsageWindow[];
+  ip_access_windows: SubscriptionIpAccessWindow[];
+  notes?: Record<string, string>;
 }
 
 export interface SubscriptionAccess {
@@ -587,4 +608,5 @@ export interface SubscriptionView {
   active: boolean;
   quotas: SubscriptionQuotaView[];
   profiles: SubscriptionProfile[];
+  observations?: SubscriptionObservations | null;
 }

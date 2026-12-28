@@ -13,6 +13,8 @@
 //! master's authoritative remaining bytes and the highest report sequence
 //! included in them.
 
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
 use serde::{Deserialize, Serialize};
 
 /// Current protocol version. Bump this whenever the message schema changes
@@ -39,6 +41,9 @@ pub const LOG_INGEST_FEATURE: &str = "+ingest1";
 
 /// Software-version marker used to negotiate offline lease enforcement.
 pub const LEASE_FEATURE: &str = "+lease1";
+
+/// Software-version marker used to negotiate durable access-observation upload.
+pub const OBSERVATION_FEATURE: &str = "+obs1";
 
 /// Hard upper bound on reconnect/backpressure delay requested by the panel.
 pub const MAX_INGEST_RETRY_MS: u32 = 3_600_000;
@@ -84,6 +89,9 @@ pub const MAX_NODE_FEATURES: usize = 64;
 
 /// Hard upper bound on rollup samples in one backfill batch.
 pub const MAX_METRICS_BATCH: usize = 4096;
+
+/// Hard upper bound on source-IP observation rows in one upload batch.
+pub const MAX_ACCESS_WINDOWS: usize = 512;
 
 pub type NodeId = crate::id::Id;
 pub type SubscriptionId = u64;
@@ -161,6 +169,12 @@ pub enum Message {
     ReplicaManifestV2(crate::replica::ReplicaManifestV2),
     /// Versioned v2 incremental projection changes with contract metadata.
     ReplicaDeltaV2(Box<crate::replica::ReplicaDeltaV2>),
+    /// The panel accepts durable source-IP observation batches from this node.
+    ObservationReady,
+    /// Durable source-IP access windows observed by this node.
+    AccessObservations(Box<AccessObservationBatch>),
+    /// Acknowledgement of one observation upload batch.
+    AccessObservationAck(AccessObservationAck),
 }
 
 /// Desired data-plane state for one node. `settings` and `credentials` are
@@ -410,6 +424,58 @@ pub struct Lease {
     pub active_until: u64,
 }
 
+/// Compact, endian-independent IPv4/IPv6 representation for control frames.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CompactIp {
+    V4([u8; 4]),
+    V6([u8; 16]),
+}
+
+impl CompactIp {
+    pub fn from_ip(ip: IpAddr) -> Self {
+        match ip {
+            IpAddr::V4(ip) => Self::V4(ip.octets()),
+            IpAddr::V6(ip) => Self::V6(ip.octets()),
+        }
+    }
+
+    pub fn to_ip(self) -> IpAddr {
+        match self {
+            Self::V4(octets) => IpAddr::V4(Ipv4Addr::from(octets)),
+            Self::V6(octets) => IpAddr::V6(Ipv6Addr::from(octets)),
+        }
+    }
+}
+
+/// One source-IP access window observed by a node core.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccessObservationRow {
+    pub subscription_id: SubscriptionId,
+    pub protocol: String,
+    pub ip: CompactIp,
+    pub started_at: u64,
+    pub ended_at: u64,
+    pub bytes: u64,
+}
+
+/// A batch of durable observation windows that are identified and replaceable
+/// by their natural `(subscription, protocol, ip, started_at)` key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccessObservationBatch {
+    pub node_id: NodeId,
+    pub batch_id: u64,
+    pub rows: Vec<AccessObservationRow>,
+}
+
+/// Acknowledgement of one observation upload batch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccessObservationAck {
+    pub node_id: NodeId,
+    pub batch_id: u64,
+    pub accepted: bool,
+    pub retry_after_ms: u32,
+}
+
 /// Acknowledgement of node diagnostics through `through_seq`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NodeLogAck {
@@ -619,6 +685,9 @@ impl Message {
             Message::ReplicaLease(_) => "ReplicaLease",
             Message::ReplicaManifestV2(_) => "ReplicaManifestV2",
             Message::ReplicaDeltaV2(_) => "ReplicaDeltaV2",
+            Message::ObservationReady => "ObservationReady",
+            Message::AccessObservations(_) => "AccessObservations",
+            Message::AccessObservationAck(_) => "AccessObservationAck",
         }
     }
 
@@ -651,7 +720,8 @@ impl Message {
             | Message::HeartbeatAck(_)
             | Message::MetricsAck(_)
             | Message::IngestReady
-            | Message::ReplicaReady => Ok(()),
+            | Message::ReplicaReady
+            | Message::ObservationReady => Ok(()),
             Message::Assign(assign) => {
                 if request_id_too_long(&assign.request_id) {
                     Err(ProtocolError::InvalidMessage("assign request id too long"))
@@ -741,6 +811,42 @@ impl Message {
                     })
                 {
                     Err(ProtocolError::InvalidMessage("metrics batch too large"))
+                } else {
+                    Ok(())
+                }
+            }
+            Message::AccessObservations(batch) => {
+                let mut keys = std::collections::BTreeSet::new();
+                if batch.rows.is_empty()
+                    || batch.rows.len() > MAX_ACCESS_WINDOWS
+                    || batch.rows.iter().any(|row| {
+                        row.protocol.is_empty()
+                            || row.protocol.len() > MAX_STRING_BYTES
+                            || row.protocol.chars().any(|ch| ch.is_control())
+                            || row.started_at > row.ended_at
+                            || !keys.insert((
+                                row.subscription_id,
+                                row.protocol.as_str(),
+                                match row.ip {
+                                    CompactIp::V4(octets) => (4u8, octets.to_vec()),
+                                    CompactIp::V6(octets) => (6u8, octets.to_vec()),
+                                },
+                                row.started_at,
+                            ))
+                    })
+                {
+                    Err(ProtocolError::InvalidMessage(
+                        "invalid access observation batch",
+                    ))
+                } else {
+                    Ok(())
+                }
+            }
+            Message::AccessObservationAck(ack) => {
+                if ack.retry_after_ms > MAX_INGEST_RETRY_MS {
+                    Err(ProtocolError::InvalidMessage(
+                        "invalid access observation ack",
+                    ))
                 } else {
                     Ok(())
                 }

@@ -95,6 +95,23 @@ impl<'a> ReadSnapshot<'a> {
         overage::quota_overage_tx(&mut self.tx, subscription_id).await
     }
 
+    pub async fn subscription_observations(
+        &mut self,
+        subscription_id: u64,
+        since: u64,
+        usage_limit: usize,
+        ip_limit: usize,
+    ) -> Result<ObservationSummary, StoreError> {
+        observations::load_observation_summary_tx(
+            &mut self.tx,
+            subscription_id,
+            since,
+            usage_limit,
+            ip_limit,
+        )
+        .await
+    }
+
     pub async fn subscription_page_settings(
         &mut self,
     ) -> Result<SubscriptionPageSettings, StoreError> {

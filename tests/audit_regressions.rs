@@ -180,7 +180,6 @@ async fn template_terms_are_validated_before_apply(pool: sqlx::PgPool) {
         "description": "",
         "quota_gb": 1,
         "duration_h": 720,
-        "device_limit": 0,
         "burnable": false,
         "enabled": true
     });

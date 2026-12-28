@@ -4234,19 +4234,6 @@
         {
           "advanced": false,
           "choices": [],
-          "default": 0,
-          "description": "Concurrent devices; 0 means unlimited.",
-          "label": "Device limit",
-          "max": null,
-          "min": null,
-          "name": "device_limit",
-          "placeholder": null,
-          "required": false,
-          "type": "integer"
-        },
-        {
-          "advanced": false,
-          "choices": [],
           "default": false,
           "description": "Allow the holder to burn the allowance early.",
           "label": "Burnable",
@@ -4871,19 +4858,6 @@
         {
           "advanced": false,
           "choices": [],
-          "default": 0,
-          "description": "",
-          "label": "Device limit (0 unlimited)",
-          "max": 255,
-          "min": 0,
-          "name": "device_limit",
-          "placeholder": null,
-          "required": false,
-          "type": "integer"
-        },
-        {
-          "advanced": false,
-          "choices": [],
           "default": false,
           "description": "",
           "label": "User may burn",
@@ -5074,19 +5048,6 @@
           "max": 255,
           "min": 0,
           "name": "priority",
-          "placeholder": null,
-          "required": false,
-          "type": "integer"
-        },
-        {
-          "advanced": false,
-          "choices": [],
-          "default": 0,
-          "description": "",
-          "label": "Device limit (0 unlimited)",
-          "max": 255,
-          "min": 0,
-          "name": "device_limit",
           "placeholder": null,
           "required": false,
           "type": "integer"
@@ -5302,56 +5263,6 @@
       "result": "Deleted user ids.",
       "safe": false,
       "title": "Batch delete users"
-    },
-    {
-      "audit_read": false,
-      "category": "subscriptions",
-      "confirm": {
-        "body": "Quota eligibility is re-evaluated for every selected user.",
-        "confirm_label": "Confirm",
-        "danger": "warning",
-        "title": "Set the device count on the selected users?"
-      },
-      "danger": "warning",
-      "description": "Set the same active device count on every selected user.",
-      "fields": [
-        {
-          "advanced": true,
-          "choices": [],
-          "default": null,
-          "description": "JSON array of user ids (1–1000).",
-          "label": "Users",
-          "max": null,
-          "min": null,
-          "name": "subscriptions",
-          "placeholder": null,
-          "required": true,
-          "type": "json"
-        },
-        {
-          "advanced": false,
-          "choices": [],
-          "default": null,
-          "description": "",
-          "label": "Active devices",
-          "max": 4294967295,
-          "min": 0,
-          "name": "devices",
-          "placeholder": null,
-          "required": true,
-          "type": "integer"
-        }
-      ],
-      "id": "subscriptions.batch_set_devices",
-      "method": "POST",
-      "path": "/api/v1/actions/subscriptions.batch_set_devices",
-      "permissions": [
-        "subscriptions.write"
-      ],
-      "previewable": false,
-      "result": "JSON object",
-      "safe": false,
-      "title": "Set devices on selected"
     },
     {
       "audit_read": false,
@@ -5592,19 +5503,6 @@
         {
           "advanced": false,
           "choices": [],
-          "default": 0,
-          "description": "",
-          "label": "Starter device limit (0 unlimited)",
-          "max": 255,
-          "min": 0,
-          "name": "device_limit",
-          "placeholder": null,
-          "required": false,
-          "type": "integer"
-        },
-        {
-          "advanced": false,
-          "choices": [],
           "default": false,
           "description": "",
           "label": "Starter quota may be burned",
@@ -5684,38 +5582,6 @@
       "result": "The created user id.",
       "safe": false,
       "title": "Create empty user"
-    },
-    {
-      "audit_read": true,
-      "category": "subscriptions",
-      "confirm": null,
-      "danger": "normal",
-      "description": "List devices observed from subscription requests, newest first.",
-      "fields": [
-        {
-          "advanced": false,
-          "choices": [],
-          "default": null,
-          "description": "",
-          "label": "User ID",
-          "max": null,
-          "min": 0,
-          "name": "subscription_id",
-          "placeholder": null,
-          "required": true,
-          "type": "integer"
-        }
-      ],
-      "id": "subscriptions.devices",
-      "method": "POST",
-      "path": "/api/v1/actions/subscriptions.devices",
-      "permissions": [
-        "subscriptions.read"
-      ],
-      "previewable": false,
-      "result": "Observed devices and last-seen times.",
-      "safe": true,
-      "title": "Subscription devices"
     },
     {
       "audit_read": true,
@@ -5938,51 +5804,6 @@
       "result": "Queued job id, target nodes, and pending status.",
       "safe": false,
       "title": "Set node assignments"
-    },
-    {
-      "audit_read": false,
-      "category": "subscriptions",
-      "confirm": null,
-      "danger": "normal",
-      "description": "Update the concurrent device count used by quota limits.",
-      "fields": [
-        {
-          "advanced": false,
-          "choices": [],
-          "default": null,
-          "description": "",
-          "label": "User ID",
-          "max": null,
-          "min": 0,
-          "name": "subscription_id",
-          "placeholder": null,
-          "required": true,
-          "type": "integer"
-        },
-        {
-          "advanced": false,
-          "choices": [],
-          "default": null,
-          "description": "",
-          "label": "Active devices",
-          "max": 4294967295,
-          "min": 0,
-          "name": "devices",
-          "placeholder": null,
-          "required": true,
-          "type": "integer"
-        }
-      ],
-      "id": "subscriptions.set_devices",
-      "method": "POST",
-      "path": "/api/v1/actions/subscriptions.set_devices",
-      "permissions": [
-        "subscriptions.write"
-      ],
-      "previewable": true,
-      "result": "JSON object",
-      "safe": false,
-      "title": "Set active devices"
     },
     {
       "audit_read": false,

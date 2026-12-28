@@ -1,5 +1,5 @@
 //! Selection order: explicit priority, earliest expiry, windows, validity,
-//! burn, and device limits.
+//! and burn.
 
 mod common;
 
@@ -79,35 +79,6 @@ fn validity_end_switches_to_next_quota() {
     let report = s.advance(T0 + H, 10).unwrap();
     assert_eq!(report.total_bytes(), 10);
     assert_eq!(s.active().unwrap().id(), long);
-}
-
-#[test]
-fn device_limit_excludes_quotas() {
-    let mut s = Subscription::new(1);
-    let mut p = quota(10, 10, 0);
-    p.device_limit = 1;
-    s.activate(p, T0).unwrap();
-    assert!(s.active().is_some());
-    s.set_active_devices(2, T0).unwrap();
-    assert!(s.active().is_none());
-    s.set_active_devices(1, T0).unwrap();
-    assert!(s.active().is_some());
-}
-
-#[test]
-fn device_limit_falls_back_and_restores() {
-    let mut s = Subscription::new(1);
-    let mut limited = quota(10, 10, 0);
-    limited.device_limit = 1;
-    let limited_id = s.activate(limited, T0).unwrap();
-    let unlimited_id = s.activate(quota(10, 10, 1), T0).unwrap();
-    assert_eq!(s.active().unwrap().id(), limited_id);
-
-    s.set_active_devices(2, T0).unwrap();
-    assert_eq!(s.active().unwrap().id(), unlimited_id);
-
-    s.set_active_devices(1, T0).unwrap();
-    assert_eq!(s.active().unwrap().id(), limited_id);
 }
 
 #[test]

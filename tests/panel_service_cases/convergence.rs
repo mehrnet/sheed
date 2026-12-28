@@ -96,7 +96,6 @@ async fn inserting_and_activating_persist(pool: sqlx::PgPool) {
                     gb: 10,
                     schedule: None,
                     duration_h: 720,
-                    device_limit: 0,
                     priority: 0,
                     burnable: false,
                 },

@@ -111,7 +111,7 @@ impl QuotaState {
     }
 
     /// Whether this quota can be the selected charge at `now`.
-    pub fn is_eligible(&self, now: u64, active_devices: u32) -> bool {
+    pub fn is_eligible(&self, now: u64) -> bool {
         if self.burned || self.exhausted {
             return false;
         }
@@ -121,9 +121,6 @@ impl QuotaState {
         if let Some(s) = &self.terms.schedule
             && !s.is_open(now)
         {
-            return false;
-        }
-        if self.terms.device_limit != 0 && active_devices > u32::from(self.terms.device_limit) {
             return false;
         }
         self.remaining_bytes > 0
@@ -197,7 +194,6 @@ pub struct Subscription {
     quotas: Vec<QuotaState>,
     active: Option<usize>,
     last_event_at: u64,
-    active_devices: u32,
     next_quota_id: u64,
     next_activation_seq: u64,
 }
@@ -209,7 +205,6 @@ impl Subscription {
             quotas: Vec::new(),
             active: None,
             last_event_at: 0,
-            active_devices: 0,
             next_quota_id: 0,
             next_activation_seq: 0,
         }
@@ -229,10 +224,6 @@ impl Subscription {
 
     pub fn active(&self) -> Option<&QuotaState> {
         self.active.and_then(|i| self.quotas.get(i))
-    }
-
-    pub fn active_devices(&self) -> u32 {
-        self.active_devices
     }
 
     /// Add an already-paid quota at `now`. Validity starts now.
@@ -303,15 +294,6 @@ impl Subscription {
         p.mark_burned();
         self.on_event(now)?;
         Ok(true)
-    }
-
-    /// Update the concurrent device count and re-evaluate quota eligibility.
-    pub fn set_active_devices(&mut self, devices: u32, now: u64) -> Result<(), BillingError> {
-        if now < self.last_event_at {
-            return Err(BillingError::ClockWentBackwards);
-        }
-        self.active_devices = devices;
-        self.on_event(now)
     }
 
     /// Charge `bytes` to the currently selected quota. This does **not**
@@ -391,7 +373,7 @@ impl Subscription {
         self.quotas
             .iter()
             .enumerate()
-            .filter(|(_, p)| p.is_eligible(now, self.active_devices))
+            .filter(|(_, p)| p.is_eligible(now))
             .min_by_key(|(_, p)| (p.terms.priority, p.expires_at, p.activation_seq))
             .map(|(i, _)| i)
     }
@@ -430,7 +412,6 @@ impl Subscription {
             version: SNAPSHOT_VERSION,
             id: self.id,
             last_event_at: self.last_event_at,
-            active_devices: self.active_devices,
             next_quota_id: self.next_quota_id,
             next_activation_seq: self.next_activation_seq,
             quotas: self.quotas.iter().map(QuotaState::snapshot).collect(),
@@ -537,7 +518,6 @@ impl Subscription {
             quotas,
             active: None,
             last_event_at: snapshot.last_event_at,
-            active_devices: snapshot.active_devices,
             next_quota_id: snapshot.next_quota_id,
             next_activation_seq: snapshot.next_activation_seq,
         };

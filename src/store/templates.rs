@@ -29,7 +29,7 @@ pub(super) async fn load_template_for_apply_tx(
         None => return Err(StoreError::Conflict("access group not found")),
     }
     let template = sqlx::query(
-        "SELECT pt.access_group_id, pt.quota_gb, pt.duration_h, pt.device_limit,
+        "SELECT pt.access_group_id, pt.quota_gb, pt.duration_h,
                 pt.burnable, pt.enabled
          FROM provisioning_templates pt
          WHERE pt.template_id = $1
@@ -52,8 +52,6 @@ pub(super) async fn load_template_for_apply_tx(
     let quota_gb = u64_from_i64(template.try_get("quota_gb")?)?;
     let duration_h = u16::try_from(template.try_get::<i32, _>("duration_h")?)
         .map_err(|_| StoreError::Corrupt("template duration out of range"))?;
-    let device_limit = u8::try_from(template.try_get::<i32, _>("device_limit")?)
-        .map_err(|_| StoreError::Corrupt("template device limit out of range"))?;
     let burnable: bool = template.try_get("burnable")?;
     let quota_terms = if quota_gb > 0 {
         let gb = u32::try_from(quota_gb)
@@ -62,7 +60,6 @@ pub(super) async fn load_template_for_apply_tx(
             gb,
             schedule: None,
             duration_h: if duration_h == 0 { 720 } else { duration_h },
-            device_limit,
             priority: 0,
             burnable,
         })
@@ -106,7 +103,7 @@ pub(super) async fn provisioning_template_tx(
 ) -> Result<Option<ProvisioningTemplateRecord>, StoreError> {
     let row = sqlx::query(
         "SELECT template_id, access_group_id, name, description, enabled, quota_gb,
-                duration_h, device_limit, burnable, created_at, updated_at
+                duration_h, burnable, created_at, updated_at
          FROM provisioning_templates WHERE template_id = $1",
     )
     .bind(template_id)
@@ -124,8 +121,6 @@ pub(super) async fn provisioning_template_tx(
         quota_gb: u64_from_i64(row.try_get("quota_gb")?)?,
         duration_h: u16::try_from(row.try_get::<i32, _>("duration_h")?)
             .map_err(|_| StoreError::Corrupt("template duration out of range"))?,
-        device_limit: u8::try_from(row.try_get::<i32, _>("device_limit")?)
-            .map_err(|_| StoreError::Corrupt("template device limit out of range"))?,
         burnable: row.try_get("burnable")?,
         created_at: u64_from_i64(row.try_get("created_at")?)?,
         updated_at: u64_from_i64(row.try_get("updated_at")?)?,
@@ -138,7 +133,7 @@ impl PgStore {
     ) -> Result<Vec<ProvisioningTemplateRecord>, StoreError> {
         let rows = sqlx::query(
             "SELECT template_id, access_group_id, name, description, enabled, quota_gb,
-                    duration_h, device_limit, burnable, created_at, updated_at
+                    duration_h, burnable, created_at, updated_at
              FROM provisioning_templates ORDER BY created_at, template_id",
         )
         .fetch_all(&self.pool)
@@ -154,8 +149,6 @@ impl PgStore {
                     quota_gb: u64_from_i64(row.try_get("quota_gb")?)?,
                     duration_h: u16::try_from(row.try_get::<i32, _>("duration_h")?)
                         .map_err(|_| StoreError::Corrupt("template duration out of range"))?,
-                    device_limit: u8::try_from(row.try_get::<i32, _>("device_limit")?)
-                        .map_err(|_| StoreError::Corrupt("template device limit out of range"))?,
                     burnable: row.try_get("burnable")?,
                     created_at: u64_from_i64(row.try_get("created_at")?)?,
                     updated_at: u64_from_i64(row.try_get("updated_at")?)?,
@@ -190,8 +183,8 @@ impl PgStore {
         let row = sqlx::query(
             "INSERT INTO provisioning_templates
                 (template_id, access_group_id, name, description, enabled, quota_gb,
-                 duration_h, device_limit, burnable, created_at, updated_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10)
+                 duration_h, burnable, created_at, updated_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)
              ON CONFLICT (template_id) DO UPDATE SET
                 access_group_id = EXCLUDED.access_group_id,
                 name = EXCLUDED.name,
@@ -199,7 +192,6 @@ impl PgStore {
                 enabled = EXCLUDED.enabled,
                 quota_gb = EXCLUDED.quota_gb,
                 duration_h = EXCLUDED.duration_h,
-                device_limit = EXCLUDED.device_limit,
                 burnable = EXCLUDED.burnable,
                 updated_at = EXCLUDED.updated_at
              RETURNING created_at, updated_at",
@@ -211,7 +203,6 @@ impl PgStore {
         .bind(input.enabled)
         .bind(i64::try_from(input.quota_gb).unwrap_or(i64::MAX))
         .bind(i32::from(input.duration_h))
-        .bind(i32::from(input.device_limit))
         .bind(input.burnable)
         .bind(now)
         .fetch_one(&mut *tx)
@@ -225,7 +216,6 @@ impl PgStore {
             enabled: input.enabled,
             quota_gb: input.quota_gb,
             duration_h: input.duration_h,
-            device_limit: input.device_limit,
             burnable: input.burnable,
             created_at: u64_from_i64(row.try_get("created_at")?)?,
             updated_at: u64_from_i64(row.try_get("updated_at")?)?,

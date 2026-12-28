@@ -129,7 +129,6 @@ async fn tunnel_uris_are_served_in_base64_xray_and_hybrid(pool: sqlx::PgPool) {
             "description": "",
             "quota_gb": 0,
             "duration_h": 0,
-            "device_limit": 0,
             "burnable": false,
             "inbound_ids": [wg_id.clone(), awg_id.clone(), ovpn_id.clone()],
             "outbound_ids": [outbound_id.clone()],

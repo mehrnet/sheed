@@ -5,12 +5,12 @@ use std::sync::Arc;
 
 use crate::billing::{Quota, Subscription};
 use crate::control::{
-    Assign, ConnectionId, ErrorCode, HeartbeatAck, Hello, InboundSpec, InboundUser, LEASE_FEATURE,
-    LOG_INGEST_FEATURE, Lease, ListenerGroup, MAX_METRICS_BATCH, MAX_REPORTS_PER_MESSAGE,
-    MAX_STRING_BYTES, MasterConfig, Message, MetricsAck, MetricsBatch, NodeId, NodeIngestBatch,
-    NodeLogAck, NodeMetrics, NodePolicy, NodeStateReport, OutboundSpec, PROTOCOL_VERSION,
-    PolicyRoute, Report, Resync, SessionEpoch, Snapshot, SubscriptionId, Unassign, UnassignReason,
-    Welcome,
+    AccessObservationBatch, Assign, ConnectionId, ErrorCode, HeartbeatAck, Hello, InboundSpec,
+    InboundUser, LEASE_FEATURE, LOG_INGEST_FEATURE, Lease, ListenerGroup, MAX_METRICS_BATCH,
+    MAX_REPORTS_PER_MESSAGE, MAX_STRING_BYTES, MasterConfig, Message, MetricsAck, MetricsBatch,
+    NodeId, NodeIngestBatch, NodeLogAck, NodeMetrics, NodePolicy, NodeStateReport, OutboundSpec,
+    PROTOCOL_VERSION, PolicyRoute, Report, Resync, SessionEpoch, Snapshot, SubscriptionId,
+    Unassign, UnassignReason, Welcome,
 };
 use crate::muv::MasterKey;
 use crate::panel::{LiveMetrics, ServiceError};
@@ -315,6 +315,10 @@ impl MasterService {
             Message::MetricsBatch(batch) => {
                 self.on_metrics_batch(connection_id, *batch, now).await?
             }
+            Message::AccessObservations(batch) => {
+                self.on_access_observations(connection_id, *batch, now)
+                    .await?
+            }
             Message::Error(_) => Vec::new(),
             other => vec![(
                 connection_id,
@@ -587,20 +591,6 @@ impl MasterService {
             Some(item) => self.snapshots_for_item(&item, None).await,
             None => Ok(Vec::new()),
         }
-    }
-
-    pub async fn set_active_devices(
-        &mut self,
-        subscription_id: SubscriptionId,
-        devices: u32,
-        now: u64,
-    ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
-        let item = self
-            .store
-            .set_active_devices(subscription_id, devices, now)
-            .await?
-            .ok_or(ServiceError::UnknownSubscription(subscription_id))?;
-        self.snapshots_for_item(&item, None).await
     }
 }
 

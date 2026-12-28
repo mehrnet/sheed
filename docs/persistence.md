@@ -31,7 +31,7 @@ versions, policy checksums, and node credentials.
 
 | Layer | Responsibility |
 |---|---|
-| `sheed-billing` | Pure engine. `SubscriptionSnapshot` v1 captures its exact state. |
+| `sheed-billing` | Pure engine. `SubscriptionSnapshot` captures its exact state. |
 | `sheed-store` | Postgres schema, row-locked report/tick transactions, assignments, atomic voucher redemption, `LISTEN/NOTIFY`. |
 | `sheed-master` | `MasterService`: stateless ledger operations, sessions/acks, local snapshot fan-out, redemption/admin API. |
 | `src/panel::server` | Actor-owned service, per-connection queues, Postgres notification listener, insecure TCP helper. |
@@ -40,17 +40,17 @@ versions, policy checksums, and node credentials.
 
 ## 2. Snapshot format
 
-`sheed-billing::snapshot::SubscriptionSnapshot` (schema version **3**) is a
+`sheed-billing::snapshot::SubscriptionSnapshot` (schema version **4**) is a
 postcard-serialized blob containing:
 
-* subscription id, `last_event_at`, active device count;
+* subscription id and `last_event_at`;
 * next quota id and next activation sequence;
 * every quota: terms, activation/expiry, activation sequence, remaining bytes,
   burned/exhausted flags.
 
-Version 2 blobs are converted on read when they have no balance, no roaming
-remainder, and no roaming quota. Any other version 2 state is rejected instead
-of silently discarding value.
+Version 3 and version 2 blobs are converted on read. Version 2 conversion is
+refused if it has a non-zero balance, roaming remainder, or roaming quota.
+Any unsupported state is rejected instead of silently discarding value.
 
 `Subscription::from_snapshot` validates every invariant before accepting the
 state. Corrupt state is rejected, not normalized (except a quota persisted at
@@ -78,6 +78,9 @@ stored outside the billing snapshot:
   subscription and quota. This stays outside the postcard snapshot so existing
   states remain readable; the UI derives `net_remaining_bytes = remaining -
   overage`.
+* `subscription_usage_windows` (hourly quota usage buckets, applied with the
+  report transaction) and `subscription_ip_windows` (idempotent source-IP
+  access windows uploaded by nodes); see [`observability.md`](observability.md).
 
 ---
 
@@ -395,7 +398,7 @@ Nodes expose `sheed-node snapshot create|verify|restore`. A snapshot directory
 is staged, fsynced, and renamed atomically. `manifest.json` hashes every file
 and records the log-spool index, including per-segment checksums and the acked
 sequence watermark. The default snapshot contains only non-secret metadata: a redacted config,
-desired/session state, executor status, the metrics database, and the spool
+desired/session state, executor status, the metrics and observations databases, and the spool
 index. Rendered endpoint configs (WireGuard/OpenVPN/L2TP/Shadowsocks/Hysteria),
 certificates, the node token, and the full config are omitted because they
 contain credentials or private keys. `--include-certs`/`--include-secrets`
@@ -556,7 +559,7 @@ Every ledger operation reads/writes Postgres. The service methods:
 | `handle` (Hello/report/heartbeat) | Load assignments/snapshots or apply a report transaction. |
 | `tick` | `tick_due` with `SKIP LOCKED`; local snapshot fan-out; durable reconciliation of connected sessions against assignment versions, policy checksums, and node credentials/revocation so missed notifications self-heal. |
 | `handle_event` | React to another process's `NOTIFY`. |
-| `activate` / `burn` / `set_active_devices` | Row-locked read-modify-write in the store. |
+| `activate` / `burn` / quota updates | Row-locked read-modify-write in the store. |
 | `assign` / `unassign` | Assignment row + notification + local replay/diff. |
 | `redeem` | Store transaction + local snapshot fan-out. |
 | `insert_subscription` | Initial version-1 state. |

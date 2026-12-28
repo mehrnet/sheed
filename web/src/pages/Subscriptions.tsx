@@ -20,7 +20,6 @@ import { num, t, tOr } from "../i18n";
 
 const BATCH_BUTTONS: Array<{ id: string; icon: string; label: string }> = [
   { id: "subscriptions.batch_activate_quota", icon: "quota-plus", label: "bulk.quota" },
-  { id: "subscriptions.batch_set_devices", icon: "devices", label: "bulk.devices" },
   { id: "subscriptions.batch_assign", icon: "link", label: "bulk.assign" },
   { id: "subscriptions.batch_unassign", icon: "unlink", label: "bulk.unassign" },
   { id: "subscriptions.batch_apply_template", icon: "quota-plus", label: "bulk.applyTemplate" },

@@ -506,6 +506,10 @@ impl NodeInstance {
         self.state_dir().join("metrics.db")
     }
 
+    pub fn observations_path(&self) -> PathBuf {
+        self.state_dir().join("observations.db")
+    }
+
     pub fn session_state_path(&self) -> PathBuf {
         self.state_dir().join("session-state.json")
     }

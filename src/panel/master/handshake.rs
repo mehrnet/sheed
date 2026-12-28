@@ -163,6 +163,9 @@ impl MasterService {
         };
         let replica_ready = replica_version > 0;
         let ingest_ready = hello.software_version.contains(LOG_INGEST_FEATURE);
+        let observation_ready = hello
+            .software_version
+            .contains(crate::control::OBSERVATION_FEATURE);
 
         self.sessions.insert(
             connection_id,
@@ -268,6 +271,9 @@ impl MasterService {
         }
         if replica_ready {
             out.push((connection_id, Message::ReplicaReady));
+        }
+        if observation_ready {
+            out.push((connection_id, Message::ObservationReady));
         }
         out.push((
             connection_id,

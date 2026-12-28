@@ -10,7 +10,6 @@ fn nightly() -> Quota {
             end_slot: 28,
         }),
         duration_h: 720,
-        device_limit: 0,
         priority: 1,
         burnable: false,
     }
@@ -35,7 +34,6 @@ fn all_day_golden_encoding() {
         gb: 100,
         schedule: None,
         duration_h: 720,
-        device_limit: 0,
         priority: 2,
         burnable: false,
     };
@@ -81,7 +79,6 @@ fn rejects_non_canonical_schedule_bytes() {
         gb: 1,
         schedule: None,
         duration_h: 1,
-        device_limit: 0,
         priority: 0,
         burnable: false,
     }
@@ -135,4 +132,12 @@ fn rejects_out_of_range_days_and_offsets() {
     assert!(p.validate().is_ok());
     p.schedule.as_mut().unwrap().tz_offset_15m = -48;
     assert!(p.validate().is_ok());
+}
+
+#[test]
+fn legacy_reserved_byte_is_ignored_but_reencoded_as_zero() {
+    let mut enc = nightly().encode().unwrap();
+    enc[5] = 7;
+    assert_eq!(Quota::decode(1, &enc).unwrap(), nightly());
+    assert_eq!(Quota::decode(1, &enc).unwrap().encode().unwrap()[5], 0);
 }

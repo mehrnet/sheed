@@ -354,6 +354,9 @@ fn copy_sensitive_state(
         if name == "metrics.db"
             || name == "metrics.db-wal"
             || name == "metrics.db-shm"
+            || name == "observations.db"
+            || name == "observations.db-wal"
+            || name == "observations.db-shm"
             || name == "replica.db"
             || name == "replica.db-wal"
             || name == "replica.db-shm"
@@ -386,6 +389,10 @@ fn copy_sensitive_state(
 
 fn copy_databases(instance: &NodeInstance, stage: &Path) -> Result<()> {
     vacuum_into(&instance.metrics_path(), &stage.join("state/metrics.db"))?;
+    vacuum_into(
+        &instance.observations_path(),
+        &stage.join("state/observations.db"),
+    )?;
     vacuum_into(&instance.replica_db_path(), &stage.join("state/replica.db"))?;
     Ok(())
 }

@@ -152,8 +152,6 @@ fn build_quota(input: &Map<String, Value>, gb: u32) -> Result<Quota, ActionError
         .map_err(|_| ActionError::bad_request("duration_h is too large"))?;
     let priority = u8::try_from(input.get_u64("priority")?)
         .map_err(|_| ActionError::bad_request("priority is too large"))?;
-    let device_limit = u8::try_from(input.get_u64("device_limit")?)
-        .map_err(|_| ActionError::bad_request("device_limit is too large"))?;
     let burnable = input
         .get("burnable")
         .and_then(Value::as_bool)
@@ -169,7 +167,6 @@ fn build_quota(input: &Map<String, Value>, gb: u32) -> Result<Quota, ActionError
         gb,
         schedule,
         duration_h,
-        device_limit,
         priority,
         burnable,
     })
@@ -359,7 +356,6 @@ pub fn specs() -> Vec<ActionSpec> {
             "subscriptions.activate_quota"
                 | "subscriptions.burn_quota"
                 | "subscriptions.void_quota"
-                | "subscriptions.set_devices"
                 | "subscriptions.assign"
                 | "subscriptions.unassign"
                 | "subscriptions.set_assignments"

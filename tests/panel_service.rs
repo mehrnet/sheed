@@ -7,10 +7,11 @@ use std::time::Duration;
 
 use sheed::billing::{GB, Quota};
 use sheed::control::{
-    Assign, ConnectionId, ErrorCode, Heartbeat, Hello, LEASE_FEATURE, LOG_INGEST_FEATURE,
-    MasterConfig, Message, MetricRollup, MetricsAck, MetricsBatch, NodeCapabilities, NodeHealth,
-    NodeId, NodeIngestBatch, NodeLogEntry, NodeMetrics, NodeStateReport, PROTOCOL_VERSION, Report,
-    ReportEntry, RouteMetrics, Snapshot,
+    AccessObservationBatch, AccessObservationRow, Assign, CompactIp, ConnectionId, ErrorCode,
+    Heartbeat, Hello, LEASE_FEATURE, LOG_INGEST_FEATURE, MasterConfig, Message, MetricRollup,
+    MetricsAck, MetricsBatch, NodeCapabilities, NodeHealth, NodeId, NodeIngestBatch, NodeLogEntry,
+    NodeMetrics, NodeStateReport, OBSERVATION_FEATURE, PROTOCOL_VERSION, Report, ReportEntry,
+    RouteMetrics, Snapshot,
 };
 use sheed::muv::MasterKey;
 use sheed::panel::{MasterService, PeerIdentity, ServiceEvent};
@@ -55,7 +56,6 @@ async fn provisioning_template(
     outbound_ids: Vec<String>,
     quota_gb: u64,
     duration_h: u16,
-    device_limit: u8,
     burnable: bool,
     now: u64,
 ) -> ProvisioningTemplateRecord {
@@ -83,7 +83,6 @@ async fn provisioning_template(
                 enabled: true,
                 quota_gb,
                 duration_h,
-                device_limit,
                 burnable,
             },
             now,

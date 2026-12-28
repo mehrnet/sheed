@@ -65,6 +65,13 @@ impl PgStore {
                 .bind(now_i64(effective)?)
                 .execute(&mut *tx)
                 .await?;
+                observations::record_usage_window_tx(
+                    &mut tx,
+                    update.subscription_id,
+                    effective,
+                    update.bytes,
+                )
+                .await?;
             }
             results.push(ReportApply::Applied(AppliedReport {
                 subscription_id: update.subscription_id,

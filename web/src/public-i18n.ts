@@ -21,8 +21,6 @@ const en: Record<string, string> = {
   "noExpiry": "No expiry",
   "days": "{count} days",
   "hours": "{count}h",
-  "devices": "{count} devices",
-  "unlimitedDevices": "Unlimited devices",
   "expires": "Expires {date}",
   "startsWhenActive": "Starts when active",
   "status.revoked": "revoked",
@@ -60,7 +58,21 @@ const en: Record<string, string> = {
   "quota": "Quota #{id}",
   "copy": "Copy",
   "footer":
-    "Powered by sheed · quota is updated as your devices report usage.",
+    "Powered by sheed · quota is updated from node usage reports.",
+  "evidence.eyebrow": "Observed",
+  "evidence.title": "Usage and access evidence",
+  "evidence.note":
+    "These are direct observations from the panel and node cores. Quota usage is aggregated hourly; source-IP visibility depends on the protocol, NAT, and any proxy in front of the node. No fetch-to-session pairing or device identity is inferred.",
+  "evidence.retention": "Retained for {days} days",
+  "evidence.usageTitle": "Quota usage windows",
+  "evidence.usageEmpty": "No quota usage windows have been recorded yet.",
+  "evidence.ipTitle": "Source-IP access windows",
+  "evidence.ipEmpty":
+    "No source-IP access windows have been recorded yet. Not every protocol reports client addresses.",
+  "evidence.window": "Window",
+  "evidence.usage": "Usage",
+  "evidence.protocol": "Protocol",
+  "evidence.ip": "Source IP",
 
   "guide.amneziawg.summary":
     "AmneziaWG is a WireGuard-compatible tunnel with traffic obfuscation for restrictive networks. Use the AmneziaWG app, not a plain WireGuard app.",
@@ -147,8 +159,6 @@ const fa: Record<string, string> = {
   "noExpiry": "بدون انقضا",
   "days": "{count} روز",
   "hours": "{count} ساعت",
-  "devices": "{count} دستگاه",
-  "unlimitedDevices": "دستگاه‌های نامحدود",
   "expires": "انقضا {date}",
   "startsWhenActive": "با فعال‌شدن آغاز می‌شود",
   "status.revoked": "لغوشده",
@@ -186,7 +196,21 @@ const fa: Record<string, string> = {
   "quota": "سهمیه #{id}",
   "copy": "کپی",
   "footer":
-    "قدرت‌گرفته از sheed · سهمیه با گزارش مصرف دستگاه‌ها به‌روزرسانی می‌شود.",
+    "قدرت‌گرفته از sheed · سهمیه با گزارش مصرف نودها به‌روزرسانی می‌شود.",
+  "evidence.eyebrow": "مشاهده‌شده",
+  "evidence.title": "شواهد مصرف و دسترسی",
+  "evidence.note":
+    "این‌ها مشاهده‌های مستقیم پنل و هسته‌های نود هستند. مصرف سهمیه به‌صورت ساعتی تجمیع می‌شود؛ مشاهدهٔ آی‌پی مبدأ به پروتکل، NAT و پراکسی جلوی نود بستگی دارد. هیچ تطبیق دریافت اشتراک با نشست یا تشخیص هویت دستگاه انجام نمی‌شود.",
+  "evidence.retention": "نگهداری برای {days} روز",
+  "evidence.usageTitle": "بازه‌های مصرف سهمیه",
+  "evidence.usageEmpty": "هنوز بازهٔ مصرف سهمیه‌ای ثبت نشده است.",
+  "evidence.ipTitle": "بازه‌های دسترسی آی‌پی مبدأ",
+  "evidence.ipEmpty":
+    "هنوز بازهٔ دسترسی آی‌پی مبدأ ثبت نشده است. همهٔ پروتکل‌ها نشانی کلاینت را گزارش نمی‌کنند.",
+  "evidence.window": "بازه",
+  "evidence.usage": "مصرف",
+  "evidence.protocol": "پروتکل",
+  "evidence.ip": "آی‌پی مبدأ",
 
   "guide.amneziawg.summary":
     "AmneziaWG یک تونل سازگار با WireGuard همراه با پنهان‌سازی ترافیک برای شبکه‌های محدود است. از برنامه AmneziaWG استفاده کنید، نه WireGuard ساده.",

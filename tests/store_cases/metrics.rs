@@ -112,7 +112,6 @@ async fn subscription_routes_use_the_subscription_access_group(pool: sqlx::PgPoo
                 enabled: true,
                 quota_gb: 1,
                 duration_h: 0,
-                device_limit: 0,
                 burnable: false,
             },
             NOW,
