@@ -526,12 +526,13 @@ async fn fixed_billing_rejects_voucher_topups_until_switched_back(pool: sqlx::Pg
     .await;
     assert_eq!(status, StatusCode::OK, "{updated}");
 
-    let subscription_token: String =
-        sqlx::query_scalar("SELECT subscription_token FROM subscriptions WHERE id = 1")
-            .fetch_one(&pool)
-            .await
-            .unwrap()
-            .unwrap();
+    let subscription_token = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT subscription_token FROM subscriptions WHERE id = 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap()
+    .unwrap();
     let top_up = voucher_token(&key, 0, 1, 10, 5);
     let (status, preview_error) = preview(
         &app,

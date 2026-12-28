@@ -479,11 +479,11 @@ async fn fixed_billing_mutates_quota_zero_in_place(pool: sqlx::PgPool) {
         .await
         .unwrap()
         .unwrap();
-    let quota = updated.subscription.quota(0).unwrap();
-    assert_eq!(quota.used_bytes(), GB);
-    assert_eq!(quota.remaining_bytes(), Some(GB));
-    assert_eq!(quota.terms().bytes, Some(2 * GB));
-    assert_eq!(quota.terms().expires_at, original_expiry);
+    let current = updated.subscription.quota(0).unwrap();
+    assert_eq!(current.used_bytes(), GB);
+    assert_eq!(current.remaining_bytes(), Some(GB));
+    assert_eq!(current.terms().bytes, Some(2 * GB));
+    assert_eq!(current.terms().expires_at, original_expiry);
     let loaded = store.load_subscription(1).await.unwrap().unwrap();
     assert_eq!(loaded.subscription.quota(0).unwrap().used_bytes(), GB);
     assert_eq!(
@@ -505,19 +505,19 @@ async fn fixed_billing_mutates_quota_zero_in_place(pool: sqlx::PgPool) {
         .await
         .unwrap()
         .unwrap();
-    let quota = shrunk.subscription.quota(0).unwrap();
-    assert_eq!(quota.remaining_bytes(), Some(0));
-    assert!(quota.exhausted());
-    assert_eq!(quota.used_bytes(), GB);
+    let current = shrunk.subscription.quota(0).unwrap();
+    assert_eq!(current.remaining_bytes(), Some(0));
+    assert!(current.exhausted());
+    assert_eq!(current.used_bytes(), GB);
 
     let unlimited = store
         .set_fixed_quota(1, Some(None), Some(None), NOW + 3)
         .await
         .unwrap()
         .unwrap();
-    let quota = unlimited.subscription.quota(0).unwrap();
-    assert_eq!(quota.terms().bytes, None);
-    assert_eq!(quota.remaining_bytes(), None);
-    assert_eq!(quota.terms().expires_at, None);
-    assert!(!quota.exhausted());
+    let current = unlimited.subscription.quota(0).unwrap();
+    assert_eq!(current.terms().bytes, None);
+    assert_eq!(current.remaining_bytes(), None);
+    assert_eq!(current.terms().expires_at, None);
+    assert!(!current.exhausted());
 }
