@@ -31,6 +31,7 @@ anyhow = "1"
 argon2 = "0.5"
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
+chrono = "0.4"
 clap = { version = "4", features = ["derive", "env", "string"] }
 crossterm = "0.28"
 curve25519-dalek = "5.1"
@@ -71,7 +72,6 @@ zstd = "0.13"
 
 [dev-dependencies]
 assert_cmd = "2"
-chrono = "0.4"
 http-body-util = "0.1"
 predicates = "3"
 proptest = "1"
