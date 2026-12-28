@@ -6044,6 +6044,32 @@
           "max": null,
           "placeholder": null,
           "advanced": false
+        },
+        {
+          "name": "quota_bytes",
+          "label": "Plan data (bytes)",
+          "description": "Optional product-plan allowance in bytes for new product-plan vouchers; 0 means unlimited. Omit to keep access-only legacy tokens.",
+          "type": "integer",
+          "required": false,
+          "default": null,
+          "choices": [],
+          "min": 0,
+          "max": null,
+          "placeholder": null,
+          "advanced": false
+        },
+        {
+          "name": "validity_seconds",
+          "label": "Plan validity (seconds)",
+          "description": "Validity from redemption of new product-plan vouchers; 0 or omitted means never expires.",
+          "type": "integer",
+          "required": false,
+          "default": null,
+          "choices": [],
+          "min": 0,
+          "max": null,
+          "placeholder": null,
+          "advanced": true
         }
       ]
     },

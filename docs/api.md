@@ -286,9 +286,9 @@ Infrastructure identifiers (`node_id`) are machine-appointed ULIDs: 26-character
 | `subscriptions.set_access_group` | `subscriptions.write` | `subscription_id`, `access_group_id` | Sets the subscription's single Access Group and reconciles credentials, assignments, and routes. |
 | `subscriptions.rotate_token` | `subscriptions.write` | `subscription_id` | Rotates the subscription bearer token and returns the new public URL. The old URL is invalid immediately. |
 | `subscriptions.set_route` | `subscriptions.write` | `subscription_id`, `outbound_id`, `inbound_id` (advanced) | Selects the route; omitted `inbound_id` is the subscription-wide default. The outbound and optional inbound must already be allowed. |
-| `vouchers.products.list` | `subscriptions.read` | — | List voucher `(provider_id, product_id)` to Access Group mappings. Safe. |
+| `vouchers.products.list` | `subscriptions.read` | — | List voucher `(provider_id, product_id)` mappings to Access Groups and quota plans. Safe. |
 | `vouchers.redemptions.list` | `subscriptions.read` | optional `provider_id`, `subscription_id`, `limit` (1–200), `cursor` | List redeemed voucher orders newest first without returning voucher tokens. Own-data admins see only redemptions for subscriptions they manage. Safe. |
-| `vouchers.products.set` | `vouchers.write` | `provider_id`, `product_id`, `access_group_id` | Map a voucher product to the Access Group it may bootstrap or top up. |
+| `vouchers.products.set` | `vouchers.write` | `provider_id`, `product_id`, `access_group_id`, optional `quota_bytes`, optional `validity_seconds` | Map a voucher product to the Access Group and quota plan it may bootstrap or top up. `quota_bytes = 0` means unlimited data; omit for legacy token-carried quota only. `validity_seconds` is measured from redemption; 0/omitted means never. |
 | `vouchers.products.delete` | `vouchers.write` | `provider_id`, `product_id` | Remove a voucher product mapping. |
 | `vouchers.redeem` | `vouchers.write` | `token` (secret), optional `subscription_token` (secret) | Admin-only and previewable. Omit `subscription_token` to bootstrap; provide it to top up that subscription. Atomic and single-use; rejects mismatched Access Groups. Failed attempts are rate limited per admin and actor IP. |
 | `nodes.list` | `nodes.read` | — | Safe. |
