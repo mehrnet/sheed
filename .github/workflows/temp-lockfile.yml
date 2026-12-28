@@ -14,8 +14,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
         with:
           toolchain: stable
-      - name: Update lockfile
-        run: cargo generate-lockfile
+      - name: Update lockfile minimally
+        run: cargo metadata --format-version 1 >/dev/null
       - name: Commit lockfile
         run: |
           if git diff --quiet Cargo.lock; then
