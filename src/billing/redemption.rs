@@ -204,8 +204,10 @@ pub fn claim<S: RedemptionStore + ?Sized>(
     }
 
     // A new claim must be inside its claim window and not unreasonably far in
-    // the future.
+    // the future. Resolve the quota before inserting so an unsupported token
+    // never consumes a redemption slot.
     verified.verify_time(now)?;
+    let quota = verified.quota_at(now)?;
 
     let record = RedemptionRecord {
         key: order,
@@ -216,7 +218,7 @@ pub fn claim<S: RedemptionStore + ?Sized>(
 
     match store.insert_if_absent(record) {
         StoreResult::Inserted => Ok(ClaimedQuota {
-            quota: verified.quota_at(now)?,
+            quota,
             provider_id: verified.provider_id,
             product_id: verified.product_id,
             order_id: verified.order_id,
