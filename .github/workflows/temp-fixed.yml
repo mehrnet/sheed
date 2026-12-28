@@ -1,8 +1,6 @@
 name: temp-fixed
 on:
   push:
-    paths:
-      - '.github/workflows/temp-fixed.yml'
   workflow_dispatch:
 permissions:
   contents: read

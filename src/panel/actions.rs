@@ -143,7 +143,7 @@ fn schedule_field() -> Field {
 }
 
 fn parse_billing_mode_value(value: &str) -> Result<BillingMode, ActionError> {
-    BillingMode::parse(value).map_err(|reason| ActionError::bad_request(reason))
+    BillingMode::parse(value).map_err(ActionError::bad_request)
 }
 
 fn optional_billing_mode(input: &Map<String, Value>) -> Result<BillingMode, ActionError> {
