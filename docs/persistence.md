@@ -74,6 +74,10 @@ stored outside the billing snapshot:
 * the subscription's single `access_group_id` and opaque public
   `subscription_token` (may contain `/` or other URL-safe path characters for
   custom aliases);
+* the subscription's `billing_mode` column (`stacked` default or `fixed`):
+  fixed billing allows only one mutable quota #0 and rejects stacked
+  activations, template quota stacking, and voucher top-ups; updating quota
+  #0 mutates capacity/expiry in place while preserving `used_bytes`;
 * voucher product mappings (`voucher_products`) from `(provider_id, product_id)`
   to an Access Group and optional quota plan (`quota_bytes`, `validity_seconds`);
   legacy v1 tokens still carry their own quota terms, while contract v2 tokens
@@ -101,6 +105,8 @@ Migrations live in `migrations` and run automatically on
 subscriptions(
     id BIGINT PRIMARY KEY,
     control_version BIGINT NOT NULL,
+    billing_mode TEXT NOT NULL DEFAULT 'stacked'
+        CHECK (billing_mode IN ('stacked', 'fixed')),
     state BYTEA NOT NULL,          -- postcard(SubscriptionSnapshot)
     next_event_at BIGINT,          -- first time-driven event, for tick queries
     updated_at BIGINT NOT NULL
@@ -517,7 +523,8 @@ blue/green panels, and gives operators one audit trail.
    * existing → reconcile exact token and target; return `AlreadyRedeemed`;
    * new → enforce claim window/future skew.
 3. Bootstrap allocates `nextval('subscription_id_seq')`; top-up locks the
-   target row and requires it to exist.
+   target row and requires it to exist and use stacked billing mode (fixed
+   subscriptions reject voucher stacking).
 4. `INSERT ... ON CONFLICT (provider_id, order_id) DO NOTHING`. If another
    transaction won, re-read and reconcile.
 5. Load/create the subscription, clamp `now` to `last_event_at`, advance with
@@ -567,7 +574,7 @@ Every ledger operation reads/writes Postgres. The service methods:
 | `handle` (Hello/report/heartbeat) | Load assignments/snapshots or apply a report transaction. |
 | `tick` | `tick_due` with `SKIP LOCKED`; local snapshot fan-out; durable reconciliation of connected sessions against assignment versions, policy checksums, and node credentials/revocation so missed notifications self-heal. |
 | `handle_event` | React to another process's `NOTIFY`. |
-| `activate` / `burn` / quota updates | Row-locked read-modify-write in the store. |
+| `activate` / `burn` / fixed quota updates / billing mode changes | Row-locked read-modify-write in the store; fixed mode rejects stacked activation and mutates quota #0 in place. |
 | `assign` / `unassign` | Assignment row + notification + local replay/diff. |
 | `redeem` | Store transaction + local snapshot fan-out. |
 | `insert_subscription` | Initial version-1 state. |

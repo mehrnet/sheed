@@ -446,3 +446,78 @@ async fn concurrent_bootstrap_has_one_winner(pool: sqlx::PgPool) {
     assert_eq!(loaded.subscriptions.len(), 1);
     assert_eq!(loaded.subscriptions[0].subscription.quotas().len(), 1);
 }
+
+#[sqlx::test]
+async fn fixed_billing_mutates_quota_zero_in_place(pool: sqlx::PgPool) {
+    let store = PgStore::from_pool(pool);
+    let mut subscription = Subscription::new(1);
+    subscription.activate(quota(10, 720, 0), NOW).unwrap();
+    subscription.charge(GB);
+    let original_expiry = subscription.quota(0).unwrap().terms().expires_at;
+    store
+        .insert_subscription(&subscription, 1, NOW)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        store.subscription_billing_mode(1).await.unwrap(),
+        Some(BillingMode::Stacked)
+    );
+    let switched = store
+        .set_billing_mode(1, BillingMode::Fixed, NOW)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(switched.control_version, 2);
+    assert_eq!(
+        store.subscription_billing_mode(1).await.unwrap(),
+        Some(BillingMode::Fixed)
+    );
+
+    let updated = store
+        .set_fixed_quota(1, Some(Some(2 * GB)), None, NOW + 1)
+        .await
+        .unwrap()
+        .unwrap();
+    let current = updated.subscription.quota(0).unwrap();
+    assert_eq!(current.used_bytes(), GB);
+    assert_eq!(current.remaining_bytes(), Some(GB));
+    assert_eq!(current.terms().bytes, Some(2 * GB));
+    assert_eq!(current.terms().expires_at, original_expiry);
+    let loaded = store.load_subscription(1).await.unwrap().unwrap();
+    assert_eq!(loaded.subscription.quota(0).unwrap().used_bytes(), GB);
+    assert_eq!(
+        loaded.subscription.quota(0).unwrap().remaining_bytes(),
+        Some(GB)
+    );
+
+    let error = store
+        .activate(1, quota(1, 10, 1), NOW + 2)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        StoreError::Billing(BillingError::FixedBillingNoStacking)
+    ));
+
+    let shrunk = store
+        .set_fixed_quota(1, Some(Some(GB / 2)), None, NOW + 2)
+        .await
+        .unwrap()
+        .unwrap();
+    let current = shrunk.subscription.quota(0).unwrap();
+    assert_eq!(current.remaining_bytes(), Some(0));
+    assert!(current.exhausted());
+    assert_eq!(current.used_bytes(), GB);
+
+    let unlimited = store
+        .set_fixed_quota(1, Some(None), Some(None), NOW + 3)
+        .await
+        .unwrap()
+        .unwrap();
+    let current = unlimited.subscription.quota(0).unwrap();
+    assert_eq!(current.terms().bytes, None);
+    assert_eq!(current.remaining_bytes(), None);
+    assert_eq!(current.terms().expires_at, None);
+    assert!(!current.exhausted());
+}

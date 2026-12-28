@@ -16,7 +16,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::billing::{
-    BillingError, ProviderOrder, RedemptionRecord, Subscription, SubscriptionSnapshot, verify_claim,
+    BillingError, BillingMode, ProviderOrder, RedemptionRecord, Subscription, SubscriptionSnapshot,
+    verify_claim,
 };
 use crate::id::Id;
 use crate::muv::MasterKey;
@@ -374,6 +375,22 @@ async fn backfill_redemption_tokens_tx(
         updated = updated.saturating_add(1);
     }
     Ok(updated)
+}
+
+pub(super) fn parse_billing_mode(value: &str) -> Result<BillingMode, StoreError> {
+    BillingMode::parse(value).map_err(|_| StoreError::Corrupt("invalid subscription billing mode"))
+}
+
+pub(super) async fn billing_mode_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    id: u64,
+) -> Result<Option<BillingMode>, StoreError> {
+    let value: Option<String> =
+        sqlx::query_scalar("SELECT billing_mode FROM subscriptions WHERE id = $1")
+            .bind(id_i64(id)?)
+            .fetch_optional(&mut **tx)
+            .await?;
+    value.as_deref().map(parse_billing_mode).transpose()
 }
 
 fn decode_subscription(row: &sqlx::postgres::PgRow) -> Result<PersistedSubscription, StoreError> {

@@ -69,9 +69,11 @@ const SUBSCRIPTION_ACTIONS: &[&str] = &[
     "subscriptions.rotate_token",
     "subscriptions.set_access_group",
     "subscriptions.set_assignments",
+    "subscriptions.set_billing_mode",
     "subscriptions.set_route",
     "subscriptions.set_user",
     "subscriptions.unassign",
+    "subscriptions.update_quota",
     "subscriptions.void_quota",
 ];
 
@@ -358,8 +360,10 @@ fn target_fields(action_id: &str) -> &'static [TargetField] {
         | "subscriptions.rotate_token"
         | "subscriptions.set_access_group"
         | "subscriptions.set_assignments"
+        | "subscriptions.set_billing_mode"
         | "subscriptions.set_route"
         | "subscriptions.unassign"
+        | "subscriptions.update_quota"
         | "subscriptions.void_quota" => &[TargetField::SubscriptionId, TargetField::Subscriptions],
         _ => &[],
     }

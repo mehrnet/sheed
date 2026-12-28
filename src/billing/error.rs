@@ -25,6 +25,12 @@ pub enum BillingError {
     NoEligibleQuota,
     #[error("quota is not burnable")]
     NotBurnable,
+    #[error("fixed billing cannot stack quotas")]
+    FixedBillingNoStacking,
+    #[error("fixed billing requires quota #0 only")]
+    FixedQuotaInvariant,
+    #[error("fixed quota #0 is burned")]
+    FixedQuotaBurned,
     #[error("arithmetic overflow")]
     Overflow,
     #[error("clock moved backwards")]

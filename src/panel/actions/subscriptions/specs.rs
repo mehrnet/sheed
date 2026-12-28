@@ -1,5 +1,18 @@
 use super::*;
 
+fn billing_mode_field(required: bool) -> Field {
+    let field = Field::new("billing_mode", "Billing mode", FieldKind::Select)
+        .choices([("stacked", "Stacked quotas"), ("fixed", "Fixed quota #0")])
+        .description(
+            "Stacked adds quotas; fixed allows only one mutable quota #0 and rejects stacking.",
+        );
+    if required {
+        field.required()
+    } else {
+        field.default_value("stacked")
+    }
+}
+
 pub(crate) fn subscriptions_specs_1() -> Vec<ActionSpec> {
     vec![
         ActionSpec::new(
@@ -45,7 +58,7 @@ pub(crate) fn subscriptions_specs_1() -> Vec<ActionSpec> {
         ActionSpec::new(
             "subscriptions.create_empty",
             "Create empty user",
-            "Create a user with no access group or quotas.",
+            "Create a user with no access group or quotas in stacked or fixed billing mode.",
             "subscriptions",
             vec!["subscriptions.write".into()],
             vec![
@@ -55,18 +68,20 @@ pub(crate) fn subscriptions_specs_1() -> Vec<ActionSpec> {
                 ),
                 Field::new("name", "Name", FieldKind::String)
                     .description("Optional channel display name."),
+                billing_mode_field(false),
             ],
         )
         .result("The created user id."),
         ActionSpec::new(
             "subscriptions.create",
             "Create user",
-            "Create a user with an optional name, starter quota, or provisioning template.",
+            "Create a user with an optional name, billing mode, starter quota, or provisioning template.",
             "subscriptions",
             vec!["subscriptions.write".into()],
             vec![
                 Field::new("name", "Name", FieldKind::String)
                     .description("Optional display name."),
+                billing_mode_field(false),
                 Field::new("template_id", "Provisioning template", FieldKind::String)
                     .description(
                         "Optional provisioning template. It sets the user's Access Group and default quota terms.",
@@ -89,7 +104,7 @@ pub(crate) fn subscriptions_specs_1() -> Vec<ActionSpec> {
         ActionSpec::new(
             "subscriptions.activate_quota",
             "Add quota",
-            "Activate an all-day or windowed prepaid quota on this subscription.",
+            "Activate an all-day or windowed prepaid quota on this stacked-billing subscription.",
             "subscriptions",
             vec!["subscriptions.write".into()],
             vec![
@@ -110,6 +125,44 @@ pub(crate) fn subscriptions_specs_1() -> Vec<ActionSpec> {
                 schedule_field(),
             ],
         ),
+        ActionSpec::new(
+            "subscriptions.update_quota",
+            "Update fixed quota",
+            "Update the data allowance or expiry of a fixed-billing user's quota #0 in place, preserving used bytes.",
+            "subscriptions",
+            vec!["subscriptions.write".into()],
+            vec![
+                sub_id(),
+                Field::new("bytes", "Quota (bytes)", FieldKind::Integer)
+                    .min(0)
+                    .description(
+                        "New data allowance in bytes; 0 means unlimited. Omit to keep unchanged.",
+                    ),
+                Field::new("expires_at", "Expiry (Unix seconds)", FieldKind::Integer)
+                    .min(0)
+                    .description(
+                        "New absolute Unix expiry; 0 means never expires. Omit to keep unchanged.",
+                    ),
+            ],
+        )
+        .result("Updated quota #0 and snapshot summary."),
+        ActionSpec::new(
+            "subscriptions.set_billing_mode",
+            "Set billing mode",
+            "Switch a subscription between stacked quotas and fixed single-quota #0 billing.",
+            "subscriptions",
+            vec!["subscriptions.write".into()],
+            vec![sub_id(), billing_mode_field(true)],
+        )
+        .confirm(
+            Confirm::new(
+                "Change this billing mode?",
+                "Switching to fixed requires an empty quota set or only quota #0. Switching to stacked keeps existing quotas.",
+            )
+            .confirm_label("Set billing mode")
+            .danger(DangerLevel::Warning),
+        )
+        .result("Updated billing mode and snapshot summary."),
         ActionSpec::new(
             "subscriptions.burn_quota",
             "Burn quota",

@@ -12,7 +12,7 @@ fn nid(n: u128) -> sheed::id::Id {
     sheed::id::Id::from(n)
 }
 
-use sheed::billing::{BillingError, GB, Subscription};
+use sheed::billing::{BillingError, BillingMode, GB, Subscription};
 use sheed::store::{
     AccessGroupInput, InboundInput, InboundUserInput, JournalAppend, ListenerGroupInput,
     MetricRollupRow, NODE_SESSION_CHANNEL, NODE_SYNC_CHANNEL, NodeIngestInput, NotificationCursor,

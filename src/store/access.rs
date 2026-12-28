@@ -451,11 +451,14 @@ pub(super) async fn apply_template_body_tx(
     let mut persisted = load_subscription_tx(tx, subscription_id, true)
         .await?
         .ok_or(StoreError::UnknownSubscription(subscription_id))?;
-    let existing_group: Option<String> =
-        sqlx::query_scalar("SELECT access_group_id FROM subscriptions WHERE id = $1")
+    let mode_row =
+        sqlx::query("SELECT access_group_id, billing_mode FROM subscriptions WHERE id = $1")
             .bind(id_i64(subscription_id)?)
             .fetch_one(&mut **tx)
             .await?;
+    let existing_group: Option<String> = mode_row.try_get("access_group_id")?;
+    let mode_value: String = mode_row.try_get("billing_mode")?;
+    let billing_mode = parse_billing_mode(&mode_value)?;
     if let Some(existing) = existing_group
         && existing != access_group_id
     {
@@ -480,6 +483,11 @@ pub(super) async fn apply_template_body_tx(
     .await?;
 
     let quota_id = if let Some(terms) = quota_terms {
+        if billing_mode == crate::billing::BillingMode::Fixed
+            && !persisted.subscription.quotas().is_empty()
+        {
+            return Err(crate::billing::BillingError::FixedBillingNoStacking.into());
+        }
         let effective = now.max(persisted.subscription.last_event_at());
         let quota_id = persisted.subscription.activate(terms, effective)?;
         persisted.control_version = persisted.control_version.saturating_add(1);

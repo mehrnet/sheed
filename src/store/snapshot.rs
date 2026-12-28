@@ -53,6 +53,23 @@ impl<'a> ReadSnapshot<'a> {
         ledger::load_subscriptions_tx(&mut self.tx, subscription_ids).await
     }
 
+    pub async fn subscription_billing_mode(
+        &mut self,
+        subscription_id: u64,
+    ) -> Result<Option<BillingMode>, StoreError> {
+        let row = sqlx::query("SELECT billing_mode FROM subscriptions WHERE id = $1")
+            .bind(id_i64(subscription_id)?)
+            .fetch_optional(&mut *self.tx)
+            .await?;
+        match row {
+            Some(row) => {
+                let value: String = row.try_get("billing_mode")?;
+                Ok(Some(parse_billing_mode(&value)?))
+            }
+            None => Ok(None),
+        }
+    }
+
     pub async fn subscription_name(
         &mut self,
         subscription_id: u64,

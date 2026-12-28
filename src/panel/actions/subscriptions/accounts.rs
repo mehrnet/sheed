@@ -35,6 +35,7 @@ pub(crate) async fn list_subscriptions(
             "subscription_id": item.id,
             "user_id": item.user_id,
             "name": item.name,
+            "billing_mode": item.billing_mode.as_str(),
             "control_version": item.control_version,
             "access_group_id": item.access_group_id,
             "active_quota_id": item.active_quota_id,
@@ -100,6 +101,7 @@ pub(crate) async fn list_channels(
         entries.push(json!({
             "subscription_id": channel.id,
             "name": channel.name,
+            "billing_mode": channel.billing_mode.as_str(),
             "access_group_id": channel.access_group_id,
             "inbound_ids": access.inbound_ids,
             "outbound_ids": access.outbound_ids,
@@ -133,6 +135,11 @@ pub(crate) async fn get_subscription(
         .ok_or_else(|| ActionError::not_found(format!("user {id} does not exist")))?;
     let assignments = snapshot.nodes_for(id).await.map_err(store_error)?;
     let name = snapshot.subscription_name(id).await.map_err(store_error)?;
+    let billing_mode = snapshot
+        .subscription_billing_mode(id)
+        .await
+        .map_err(store_error)?
+        .ok_or_else(|| ActionError::not_found(format!("user {id} does not exist")))?;
     let user_id = snapshot
         .user_id_for_subscription(id)
         .await
@@ -160,7 +167,11 @@ pub(crate) async fn get_subscription(
     snapshot.finish().await.map_err(store_error)?;
     let (snapshot_value, overage_bytes) =
         overage::snapshot_with_overage(&overage, persisted.subscription.snapshot())?;
-    let mut summary = subscription_json(&persisted.subscription, persisted.control_version);
+    let mut summary = subscription_json(
+        &persisted.subscription,
+        persisted.control_version,
+        billing_mode,
+    );
     summary["access_group_id"] = json!(access.access_group_id);
     summary["overage_bytes"] = json!(overage_bytes);
     summary["net_remaining_bytes"] = match persisted.subscription.estimated_remaining_bytes() {
@@ -174,6 +185,7 @@ pub(crate) async fn get_subscription(
         "subscription_id": id,
         "user_id": user_id,
         "name": name,
+        "billing_mode": billing_mode.as_str(),
         "control_version": persisted.control_version,
         "snapshot": snapshot_value,
         "summary": summary,
@@ -192,6 +204,7 @@ pub(crate) async fn create(
     now: u64,
 ) -> Result<Value, ActionError> {
     let name = input.get_optional_string("name")?;
+    let billing_mode = optional_billing_mode(input)?;
     let template_id = input.get_optional_string("template_id")?;
     if let Some(template_id) = &template_id {
         let mut snapshot = state.store.read_snapshot().await.map_err(store_error)?;
@@ -274,6 +287,7 @@ pub(crate) async fn create(
             &subscription,
             name.as_deref(),
             1,
+            billing_mode,
             principal.user_id,
             1,
             template_id.as_deref(),
@@ -303,6 +317,7 @@ pub(crate) async fn create(
         json!({
             "subscription_id": id,
             "name": name,
+            "billing_mode": billing_mode.as_str(),
             "template_id": template_id,
             "access_group_id": access_group_id,
             "quota_id": quota_id,
@@ -313,6 +328,7 @@ pub(crate) async fn create(
     Ok(json!({
         "subscription_id": id,
         "name": name,
+        "billing_mode": billing_mode.as_str(),
         "template_id": template_id,
         "access_group_id": access_group_id,
         "subscription_url": subscription_url_value,
@@ -334,6 +350,7 @@ pub(crate) async fn create_empty(
     }
     let user_id = input.get("user_id").and_then(Value::as_u64).unwrap_or(id);
     let name = input.get_optional_string("name")?;
+    let billing_mode = optional_billing_mode(input)?;
     let subscription = Subscription::new(id);
     state
         .store
@@ -341,6 +358,7 @@ pub(crate) async fn create_empty(
             &subscription,
             name.as_deref(),
             user_id,
+            billing_mode,
             principal.user_id,
             1,
             now,
@@ -357,11 +375,22 @@ pub(crate) async fn create_empty(
         "info",
         format!("User #{id} created"),
         None,
-        json!({ "subscription_id": id, "user_id": user_id, "name": name }),
+        json!({
+            "subscription_id": id,
+            "user_id": user_id,
+            "name": name,
+            "billing_mode": billing_mode.as_str(),
+        }),
         now,
     )
     .await;
-    Ok(json!({ "subscription_id": id, "user_id": user_id, "name": name, "created": true }))
+    Ok(json!({
+        "subscription_id": id,
+        "user_id": user_id,
+        "name": name,
+        "billing_mode": billing_mode.as_str(),
+        "created": true,
+    }))
 }
 pub(crate) async fn set_subscription_user(
     state: &ApiState,

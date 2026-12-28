@@ -190,7 +190,7 @@ impl PgStore {
             }
             RedeemTarget::TopUp(id) => {
                 let row = sqlx::query(
-                    "SELECT access_group_id, subscription_token
+                    "SELECT access_group_id, subscription_token, billing_mode
                      FROM subscriptions WHERE id = $1 FOR UPDATE",
                 )
                 .bind(id_i64(id)?)
@@ -199,6 +199,12 @@ impl PgStore {
                 let Some(row) = row else {
                     return Err(StoreError::NoSuchAccount(id));
                 };
+                let mode_value: String = row.try_get("billing_mode")?;
+                if parse_billing_mode(&mode_value)? == crate::billing::BillingMode::Fixed {
+                    return Err(StoreError::Conflict(
+                        "fixed billing cannot stack voucher quotas; update quota #0 instead",
+                    ));
+                }
                 let current_token: Option<String> = row.try_get("subscription_token")?;
                 if let Some(expected) = expected_subscription_token
                     && current_token.as_deref() != Some(expected)

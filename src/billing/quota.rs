@@ -10,6 +10,33 @@ use serde::{Deserialize, Serialize};
 use crate::billing::error::BillingError;
 use crate::billing::time::Schedule;
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BillingMode {
+    #[default]
+    Stacked,
+    Fixed,
+}
+
+impl BillingMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Stacked => "stacked",
+            Self::Fixed => "fixed",
+        }
+    }
+
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "stacked" => Ok(Self::Stacked),
+            "fixed" => Ok(Self::Fixed),
+            other => Err(format!(
+                "invalid billing_mode `{other}`; expected `stacked` or `fixed`"
+            )),
+        }
+    }
+}
+
 pub const CONTRACT_ID: u8 = 1;
 /// Product-plan voucher contract: order_opts is reserved/zero and the quota
 /// comes from the panel's voucher product catalog.

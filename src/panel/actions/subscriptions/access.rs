@@ -9,6 +9,7 @@ fn redemption_action_response(state: &ApiState, result: &crate::store::RedeemRes
     json!({
         "outcome": outcome,
         "subscription_id": result.subscription_id,
+        "billing_mode": BillingMode::Stacked.as_str(),
         "access_group_id": result.access_group_id,
         "subscription_url": result
             .subscription_token
@@ -16,7 +17,11 @@ fn redemption_action_response(state: &ApiState, result: &crate::store::RedeemRes
             .map(|token| subscription_url(state, token))
             .unwrap_or_default(),
         "control_version": result.control_version,
-        "summary": subscription_json(&result.subscription, result.control_version),
+        "summary": subscription_json(
+            &result.subscription,
+            result.control_version,
+            BillingMode::Stacked,
+        ),
     })
 }
 

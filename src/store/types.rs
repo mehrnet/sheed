@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 
-use crate::billing::{BillingError, ChargeReport, Subscription};
+use crate::billing::{BillingError, BillingMode, ChargeReport, Subscription};
 use crate::id::Id;
 
 pub const SUBSCRIPTION_CHANNEL: &str = "sheed_subscription";
@@ -747,6 +747,7 @@ pub struct SubscriptionSummary {
     pub id: u64,
     pub user_id: u64,
     pub name: Option<String>,
+    pub billing_mode: BillingMode,
     pub control_version: i64,
     pub access_group_id: Option<String>,
     pub active_quota_id: Option<u64>,

@@ -7,18 +7,20 @@ async fn insert_subscription_row(
     subscription: &Subscription,
     name: Option<&str>,
     user_id: u64,
+    billing_mode: BillingMode,
     control_version: i64,
     now: u64,
 ) -> Result<(), StoreError> {
     let blob = postcard::to_stdvec(&subscription.snapshot())?;
     sqlx::query(
         "INSERT INTO subscriptions
-            (id, user_id, name, control_version, state, next_event_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+            (id, user_id, name, billing_mode, control_version, state, next_event_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
     )
     .bind(id_i64(subscription.id())?)
     .bind(id_i64(user_id)?)
     .bind(name)
+    .bind(billing_mode.as_str())
     .bind(control_version)
     .bind(blob)
     .bind(next_event_at(subscription)?)
@@ -35,6 +37,7 @@ fn decode_subscription_summary_row(
     let item = decode_subscription(row)?;
     let name: Option<String> = row.try_get("name")?;
     let user_id: i64 = row.try_get("user_id")?;
+    let billing_mode: String = row.try_get("billing_mode")?;
     let remaining_bytes = item.subscription.estimated_remaining_bytes();
     let overage_bytes = u64_from_i64(row.try_get("overage_bytes")?)?;
     let net_remaining_bytes = remaining_bytes.map(|remaining| {
@@ -46,6 +49,7 @@ fn decode_subscription_summary_row(
         id: item.id,
         user_id: u64_from_i64(user_id)?,
         name,
+        billing_mode: parse_billing_mode(&billing_mode)?,
         control_version: item.control_version,
         access_group_id: row.try_get("access_group_id")?,
         active_quota_id: item.subscription.active().map(|quota| quota.id()),
@@ -66,8 +70,8 @@ pub(super) async fn list_subscription_summaries_tx(
     limit: usize,
 ) -> Result<Vec<SubscriptionSummary>, StoreError> {
     let rows = sqlx::query(
-        "SELECT id, user_id, name, control_version, state, next_event_at, last_usage_at,
-                access_group_id,
+        "SELECT id, user_id, name, billing_mode, control_version, state, next_event_at,
+                last_usage_at, access_group_id,
                 COALESCE((SELECT SUM(bytes) FROM subscription_quota_overage o
                           WHERE o.subscription_id = subscriptions.id), 0)::bigint AS overage_bytes
          FROM subscriptions ORDER BY id LIMIT $1",
@@ -83,8 +87,8 @@ pub(super) async fn channel_summaries_for_user_tx(
     user_id: u64,
 ) -> Result<Vec<SubscriptionSummary>, StoreError> {
     let rows = sqlx::query(
-        "SELECT id, user_id, name, control_version, state, next_event_at, last_usage_at,
-                access_group_id,
+        "SELECT id, user_id, name, billing_mode, control_version, state, next_event_at,
+                last_usage_at, access_group_id,
                 COALESCE((SELECT SUM(bytes) FROM subscription_quota_overage o
                           WHERE o.subscription_id = subscriptions.id), 0)::bigint AS overage_bytes
          FROM subscriptions
@@ -137,8 +141,8 @@ pub(super) async fn list_subscriptions_page_scoped_tx(
         .filter(|value| !value.is_empty())
         .map(|value| format!("%{}%", escape_like(value)));
     let rows = sqlx::query(
-        "SELECT id, user_id, name, control_version, state, next_event_at, last_usage_at,
-                access_group_id,
+        "SELECT id, user_id, name, billing_mode, control_version, state, next_event_at,
+                last_usage_at, access_group_id,
                 COALESCE((SELECT SUM(bytes) FROM subscription_quota_overage o
                           WHERE o.subscription_id = subscriptions.id), 0)::bigint
                     AS overage_bytes
@@ -231,6 +235,19 @@ impl PgStore {
             .await?;
         u64_from_i64(id)
     }
+    /// Billing mode for one subscription. `None` means it does not exist.
+    pub async fn subscription_billing_mode(
+        &self,
+        id: u64,
+    ) -> Result<Option<BillingMode>, StoreError> {
+        let value: Option<String> =
+            sqlx::query_scalar("SELECT billing_mode FROM subscriptions WHERE id = $1")
+                .bind(id_i64(id)?)
+                .fetch_optional(&self.pool)
+                .await?;
+        value.as_deref().map(parse_billing_mode).transpose()
+    }
+
     /// Insert a subscription using an explicitly supplied id.
     ///
     /// The generated-id sequence is advanced in the same transaction so later
@@ -240,12 +257,22 @@ impl PgStore {
         subscription: &Subscription,
         name: Option<&str>,
         user_id: u64,
+        billing_mode: BillingMode,
         manager_id: u64,
         control_version: i64,
         now: u64,
     ) -> Result<(), StoreError> {
         let mut tx = self.pool.begin().await?;
-        insert_subscription_row(&mut tx, subscription, name, user_id, control_version, now).await?;
+        insert_subscription_row(
+            &mut tx,
+            subscription,
+            name,
+            user_id,
+            billing_mode,
+            control_version,
+            now,
+        )
+        .await?;
         sqlx::query(
             "SELECT setval(
                  'subscription_id_seq',
@@ -312,7 +339,16 @@ impl PgStore {
         now: u64,
     ) -> Result<(), StoreError> {
         let mut tx = self.pool.begin().await?;
-        insert_subscription_row(&mut tx, subscription, name, user_id, control_version, now).await?;
+        insert_subscription_row(
+            &mut tx,
+            subscription,
+            name,
+            user_id,
+            BillingMode::Stacked,
+            control_version,
+            now,
+        )
+        .await?;
         tx.commit().await?;
         Ok(())
     }
@@ -387,10 +423,16 @@ impl PgStore {
                     .unwrap_or(i64::MAX)
                     .saturating_sub(i64::try_from(overage_bytes).unwrap_or(i64::MAX))
             });
+            let billing_mode: String =
+                sqlx::query_scalar("SELECT billing_mode FROM subscriptions WHERE id = $1")
+                    .bind(id_i64(id)?)
+                    .fetch_one(&self.pool)
+                    .await?;
             summaries.push(SubscriptionSummary {
                 id,
                 user_id,
                 name,
+                billing_mode: parse_billing_mode(&billing_mode)?,
                 control_version: item.control_version,
                 access_group_id: self.subscription_access_group(id).await?,
                 active_quota_id: item.subscription.active().map(|quota| quota.id()),

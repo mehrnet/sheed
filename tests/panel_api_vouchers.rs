@@ -496,3 +496,98 @@ async fn product_plan_voucher_requires_a_configured_plan(pool: sqlx::PgPool) {
             .contains("no quota plan")
     );
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn fixed_billing_rejects_voucher_topups_until_switched_back(pool: sqlx::PgPool) {
+    let (app, token) = owner_app(&pool).await;
+    let key = key();
+    let group = create_group(&app, &token, "Fixed voucher group").await;
+    map_product(&app, &token, 0, 1, &group).await;
+    let _ = create_empty_subscription_input(
+        &app,
+        &token,
+        json!({ "subscription_id": 1, "billing_mode": "fixed" }),
+    )
+    .await;
+    let (status, assigned) = action(
+        &app,
+        &token,
+        "subscriptions.set_access_group",
+        json!({ "subscription_id": 1, "access_group_id": group }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{assigned}");
+    let (status, updated) = action(
+        &app,
+        &token,
+        "subscriptions.update_quota",
+        json!({ "subscription_id": 1, "bytes": 1000 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+
+    let subscription_token = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT subscription_token FROM subscriptions WHERE id = 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap()
+    .unwrap();
+    let top_up = voucher_token(&key, 0, 1, 10, 5);
+    let (status, preview_error) = preview(
+        &app,
+        &token,
+        "vouchers.redeem",
+        json!({ "token": top_up, "subscription_token": subscription_token }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{preview_error}");
+    let (status, redeem_error) = action(
+        &app,
+        &token,
+        "vouchers.redeem",
+        json!({ "token": top_up, "subscription_token": subscription_token }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{redeem_error}");
+    assert!(
+        redeem_error["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("fixed billing")
+    );
+    let recorded: Option<i64> =
+        sqlx::query_scalar("SELECT 1 FROM redemptions WHERE provider_id = 0 AND order_id = 10")
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
+    assert!(recorded.is_none());
+    let (_, detail) = action(
+        &app,
+        &token,
+        "subscriptions.get",
+        json!({ "subscription_id": 1 }),
+    )
+    .await;
+    assert_eq!(detail["summary"]["quotas"], 1);
+    assert_eq!(detail["summary"]["remaining_bytes"], 1000);
+
+    let (status, switched) = action(
+        &app,
+        &token,
+        "subscriptions.set_billing_mode",
+        json!({ "subscription_id": 1, "billing_mode": "stacked" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{switched}");
+    let (status, topped) = action(
+        &app,
+        &token,
+        "vouchers.redeem",
+        json!({ "token": top_up, "subscription_token": subscription_token }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{topped}");
+    assert_eq!(topped["outcome"], "topped_up");
+    assert_eq!(topped["summary"]["quotas"], 2);
+}

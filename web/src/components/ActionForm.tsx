@@ -414,6 +414,10 @@ function summarize(actionId: string, body: Record<string, unknown>, result: unkn
       return t("result.unassigned", { node: shortId(data.node_id ?? body.node_id) });
     case "subscriptions.burn_quota":
       return t("result.quotaBurned", { id: String(data.quota_id ?? body.quota_id ?? "") });
+    case "subscriptions.update_quota":
+      return t("result.quotaUpdated");
+    case "subscriptions.set_billing_mode":
+      return t("result.billingModeChanged");
     case "subscriptions.batch_activate_quota":
       return t("result.batchApplied", { count: String(data.applied ?? "") });
     case "subscriptions.batch_assign":

@@ -15,12 +15,14 @@ use super::*;
 #[derive(Debug, Clone)]
 pub struct NewSubscriptionInput {
     pub name: Option<String>,
+    pub billing_mode: crate::billing::BillingMode,
 }
 
 #[derive(Debug, Clone)]
 pub struct CreatedSubscription {
     pub subscription_id: u64,
     pub name: Option<String>,
+    pub billing_mode: crate::billing::BillingMode,
 }
 
 #[derive(Debug, Clone)]
@@ -68,6 +70,7 @@ impl PgStore {
                 &subscription,
                 input.name.as_deref(),
                 id,
+                input.billing_mode,
                 Some(manager_id),
                 1,
                 now,
@@ -76,6 +79,7 @@ impl PgStore {
             created.push(CreatedSubscription {
                 subscription_id: id,
                 name: input.name.clone(),
+                billing_mode: input.billing_mode,
             });
         }
         tx.commit().await?;
@@ -92,6 +96,7 @@ impl PgStore {
         subscription: &Subscription,
         name: Option<&str>,
         user_id: u64,
+        billing_mode: crate::billing::BillingMode,
         manager_id: u64,
         control_version: i64,
         template_id: Option<&str>,
@@ -118,6 +123,7 @@ impl PgStore {
                 subscription,
                 name,
                 user_id,
+                billing_mode,
                 Some(manager_id),
                 control_version,
                 now,
@@ -141,6 +147,7 @@ impl PgStore {
                 subscription,
                 name,
                 user_id,
+                billing_mode,
                 Some(manager_id),
                 control_version,
                 now,
@@ -274,7 +281,7 @@ impl PgStore {
             .await?;
 
         let rows = sqlx::query(
-            "SELECT id, control_version, state, next_event_at, access_group_id
+            "SELECT id, control_version, state, next_event_at, access_group_id, billing_mode
              FROM subscriptions WHERE id = ANY($1)
              ORDER BY id FOR UPDATE",
         )
@@ -284,8 +291,11 @@ impl PgStore {
         ensure_all_present(&ids, &rows)?;
         let mut subscriptions = BTreeMap::new();
         let mut existing_groups = BTreeMap::new();
+        let mut billing_modes = BTreeMap::new();
         for row in &rows {
             let item = decode_subscription(row)?;
+            let mode = row.try_get::<String, _>("billing_mode")?;
+            billing_modes.insert(item.id, parse_billing_mode(&mode)?);
             existing_groups.insert(
                 item.id,
                 row.try_get::<Option<String>, _>("access_group_id")?,
@@ -311,6 +321,12 @@ impl PgStore {
                 .ok_or(StoreError::UnknownSubscription(entry.subscription_id))?;
             let effective = now.max(item.subscription.last_event_at());
             let quota_id = if let Some(terms) = &quota_terms {
+                if billing_modes.get(&entry.subscription_id)
+                    == Some(&crate::billing::BillingMode::Fixed)
+                    && !item.subscription.quotas().is_empty()
+                {
+                    return Err(crate::billing::BillingError::FixedBillingNoStacking.into());
+                }
                 let quota_id = item.subscription.activate(*terms, effective)?;
                 item.control_version = item.control_version.saturating_add(1);
                 item.next_event_at = next_event_at(&item.subscription)?;
@@ -485,6 +501,7 @@ async fn insert_subscription_tx(
     subscription: &Subscription,
     name: Option<&str>,
     user_id: u64,
+    billing_mode: crate::billing::BillingMode,
     manager_id: Option<u64>,
     control_version: i64,
     now: u64,
@@ -492,12 +509,14 @@ async fn insert_subscription_tx(
     let blob = postcard::to_stdvec(&subscription.snapshot())?;
     sqlx::query(
         "INSERT INTO subscriptions
-            (id, user_id, name, managed_by, control_version, state, next_event_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+            (id, user_id, name, billing_mode, managed_by, control_version, state,
+             next_event_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
     )
     .bind(id_i64(subscription.id())?)
     .bind(id_i64(user_id)?)
     .bind(name)
+    .bind(billing_mode.as_str())
     .bind(manager_id.map(id_i64).transpose()?)
     .bind(control_version)
     .bind(blob)

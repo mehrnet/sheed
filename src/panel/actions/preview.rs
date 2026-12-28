@@ -32,6 +32,17 @@ async fn preview_activate(
     let id = input.get_u64("subscription_id")?;
     let quota = data_quota(input)?;
     quota.validate().map_err(billing_action_error)?;
+    let mode = state
+        .store
+        .subscription_billing_mode(id)
+        .await
+        .map_err(store_error)?
+        .ok_or_else(|| ActionError::not_found(format!("user {id} does not exist")))?;
+    if mode == BillingMode::Fixed {
+        return Err(billing_action_error(
+            crate::billing::BillingError::FixedBillingNoStacking,
+        ));
+    }
     let persisted = load_preview_subscription(state, id).await?;
     let snapshot = persisted.subscription.snapshot();
     let next_id = snapshot.next_quota_id;
@@ -118,6 +129,16 @@ async fn preview_redeem(
     let mut before_quotas = 0usize;
     let mut before_group = None;
     if let Some(id) = existing_id {
+        let mode = snapshot
+            .subscription_billing_mode(id)
+            .await
+            .map_err(store_error)?
+            .ok_or_else(|| ActionError::not_found(format!("user {id} does not exist")))?;
+        if mode == BillingMode::Fixed {
+            return Err(ActionError::conflict(
+                "fixed billing cannot stack voucher quotas; update quota #0 instead",
+            ));
+        }
         let group = snapshot
             .subscription_access_group(id)
             .await

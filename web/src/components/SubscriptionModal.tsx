@@ -7,6 +7,7 @@ import type {
   Manifest,
   NodeSummary,
   OutboundSummary,
+  BillingMode,
   ProvisioningTemplateSummary,
   QuotaSnapshot,
   SubscriptionAccess,
@@ -32,6 +33,7 @@ interface Detail {
   subscription_id: number;
   user_id: number;
   name: string | null;
+  billing_mode: BillingMode;
   control_version: number;
   snapshot: SubscriptionSnapshot;
   summary: SubscriptionSummary;
@@ -83,11 +85,21 @@ export function SubscriptionModal(props: {
       "subscriptions.set_user",
       "subscriptions.rotate_token",
       "subscriptions.set_access_group",
+      "subscriptions.set_billing_mode",
     ].flatMap((id) => {
       const candidate = action(id);
       return candidate ? [candidate] : [];
     });
   const snapshot = () => data()?.snapshot;
+  const fixedBilling = () => data()?.billing_mode === "fixed";
+  const fixedQuota = () => snapshot()?.quotas.find((quota) => quota.id === 0);
+  const updateQuotaDefaults = () => {
+    const quota = fixedQuota();
+    return {
+      bytes: quota?.terms.bytes ?? 0,
+      expires_at: quota?.terms.expires_at ?? 0,
+    };
+  };
   const assignments = () => data()?.assignments ?? [];
   const activeQuotaId = () => data()?.summary.active_quota_id ?? null;
   const observations = () => data()?.observations;
@@ -333,7 +345,17 @@ export function SubscriptionModal(props: {
               <Menu title={t("common.moreActions")}>
                 <For each={advancedActions()}>
                   {(item) => (
-                    <button class="menu-item" onClick={() => openAction(item)}>
+                    <button
+                      class="menu-item"
+                      onClick={() =>
+                        openAction(
+                          item,
+                          item.id === "subscriptions.set_billing_mode"
+                            ? { billing_mode: data()?.billing_mode ?? "stacked" }
+                            : undefined,
+                        )
+                      }
+                    >
                       <Icon name={actionIcon(item.id)} size={15} />
                       {tOr(`actions.${item.id}.title`, item.title)}
                     </button>
@@ -657,6 +679,8 @@ export function SubscriptionModal(props: {
                       {access()?.access_group_id ?? t("subscription.noAccessGroup")}
                       {" · "}
                       {num(snapshot()?.quotas.length ?? 0)} {t("common.quotas")}
+                      {" · "}
+                      {billingModeLabel(detail().billing_mode)}
                     </p>
                   </div>
                   <Menu
@@ -739,6 +763,21 @@ export function SubscriptionModal(props: {
                               </span>
                             </div>
                             <div class="row-actions">
+                              <Show when={fixedBilling() && quota.id === 0 && !quota.burned}>
+                                <button
+                                  class="icon-button"
+                                  onClick={() =>
+                                    openAction(
+                                      action("subscriptions.update_quota"),
+                                      updateQuotaDefaults(),
+                                    )
+                                  }
+                                  title={t("subscription.updateQuota")}
+                                  aria-label={t("subscription.updateQuota")}
+                                >
+                                  <Icon name="template" size={15} />
+                                </button>
+                              </Show>
                               <Show when={!quota.burned && !quota.exhausted}>
                                 <button
                                   class="icon-button danger-hover"
@@ -774,15 +813,39 @@ export function SubscriptionModal(props: {
                     </For>
                   </div>
                 </Show>
-                <Menu label={t("subscription.addQuota")} icon="quota-plus" title={t("subscription.addQuota")}>
-                  <button
-                    class="menu-item"
-                    onClick={() => openAction(action("subscriptions.activate_quota"))}
-                  >
-                    <Icon name="quota-plus" size={15} />
-                    {t("subscription.addQuota")}
-                  </button>
-                </Menu>
+                <Show
+                  when={!fixedBilling()}
+                  fallback={
+                    <Menu
+                      label={t("subscription.updateQuota")}
+                      icon="quota-plus"
+                      title={t("subscription.updateQuota")}
+                    >
+                      <button
+                        class="menu-item"
+                        onClick={() =>
+                          openAction(
+                            action("subscriptions.update_quota"),
+                            updateQuotaDefaults(),
+                          )
+                        }
+                      >
+                        <Icon name="quota-plus" size={15} />
+                        {t("subscription.updateQuota")}
+                      </button>
+                    </Menu>
+                  }
+                >
+                  <Menu label={t("subscription.addQuota")} icon="quota-plus" title={t("subscription.addQuota")}>
+                    <button
+                      class="menu-item"
+                      onClick={() => openAction(action("subscriptions.activate_quota"))}
+                    >
+                      <Icon name="quota-plus" size={15} />
+                      {t("subscription.addQuota")}
+                    </button>
+                  </Menu>
+                </Show>
               </section>
 
               <details class="advanced">
@@ -826,6 +889,10 @@ function templatePlan(pkg: ProvisioningTemplateSummary): string {
     ? `${Math.max(1, Math.round(pkg.validity_seconds / 86_400))} days`
     : t("catalog.neverExpires");
   return `${quota} · ${duration}`;
+}
+
+function billingModeLabel(mode: BillingMode): string {
+  return mode === "fixed" ? t("billingMode.fixed") : t("billingMode.stacked");
 }
 
 function quotaState(

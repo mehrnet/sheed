@@ -247,10 +247,13 @@ export interface ApiEvent {
   at: number;
 }
 
+export type BillingMode = "stacked" | "fixed";
+
 export interface SubscriptionSummary {
   subscription_id: number;
   user_id: number;
   name: string | null;
+  billing_mode: BillingMode;
   control_version: number;
   access_group_id: string | null;
   active_quota_id: number | null;
@@ -265,6 +268,7 @@ export interface SubscriptionSummary {
 export interface SubscriptionChannel {
   subscription_id: number;
   name: string | null;
+  billing_mode: BillingMode;
   access_group_id: string | null;
   inbound_ids: string[];
   outbound_ids: string[];

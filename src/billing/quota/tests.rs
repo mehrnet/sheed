@@ -208,3 +208,13 @@ fn current_quota_rejects_zero_sentinels_and_bad_schedule() {
     });
     assert_eq!(quota.validate(), Err(BillingError::InvalidSchedule));
 }
+
+#[test]
+fn billing_modes_parse_and_default_to_stacked() {
+    assert_eq!(BillingMode::default(), BillingMode::Stacked);
+    assert_eq!(BillingMode::parse("stacked"), Ok(BillingMode::Stacked));
+    assert_eq!(BillingMode::parse("fixed"), Ok(BillingMode::Fixed));
+    assert_eq!(BillingMode::Stacked.as_str(), "stacked");
+    assert_eq!(BillingMode::Fixed.as_str(), "fixed");
+    assert!(BillingMode::parse("other").is_err());
+}

@@ -50,6 +50,8 @@ pub async fn execute(
         "subscriptions.create" => create(state, principal, input, now).await,
         "subscriptions.create_empty" => create_empty(state, principal, input, now).await,
         "subscriptions.activate_quota" => activate(state, input, now, data_quota(input)?).await,
+        "subscriptions.update_quota" => update_quota(state, input, now).await,
+        "subscriptions.set_billing_mode" => set_billing_mode(state, input, now).await,
         "subscriptions.batch_activate_quota" => {
             batch_activate(state, input, now, data_quota(input)?).await
         }

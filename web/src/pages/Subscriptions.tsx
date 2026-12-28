@@ -71,6 +71,7 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
       a.control_version === b.control_version &&
       a.active_quota_id === b.active_quota_id &&
       a.remaining_bytes === b.remaining_bytes &&
+      a.billing_mode === b.billing_mode &&
       a.access_group_id === b.access_group_id &&
       a.quotas === b.quotas &&
       a.last_event_at === b.last_event_at
@@ -377,7 +378,7 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
       const choices = templateChoices(response.templates);
       const fields: Field[] = action.fields
         .filter((field) =>
-          ["name", "template_id"].includes(field.name),
+          ["name", "billing_mode", "template_id"].includes(field.name),
         )
         .map((field) =>
           field.name === "template_id"
@@ -393,7 +394,7 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
       open({
         ...action,
         description:
-          "Create a user and optionally apply a provisioning template.",
+          "Create a user with a billing mode and optionally apply a provisioning template.",
         fields,
       });
     } catch (cause) {
@@ -575,6 +576,9 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
                               <span class="mono strong">#{item.subscription_id}</span>
                               <Show when={item.name}>
                                 <span class="user-cell-name">{item.name}</span>
+                              </Show>
+                              <Show when={item.billing_mode === "fixed"}>
+                                <span class="subtle small">{t("billingMode.fixed")}</span>
                               </Show>
                             </span>
                           </span>
