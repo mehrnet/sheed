@@ -5,6 +5,8 @@
 pub enum BillingError {
     #[error("unsupported order_opts contract {0}")]
     UnsupportedContract(u8),
+    #[error("product-plan voucher must be resolved from the voucher product catalog")]
+    ProductPlanRequired,
     #[error("invalid order_opts: {0}")]
     InvalidOrderOpts(&'static str),
     #[error("invalid schedule")]

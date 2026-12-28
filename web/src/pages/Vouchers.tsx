@@ -10,7 +10,7 @@ import { Menu } from "../components/Menu";
 import { PageHeader } from "../components/PageHeader";
 import { vouchersHintDetails } from "../hints";
 import { dateTime, num, t, tOr } from "../i18n";
-import { ErrorPanel, Loading } from "../components/ui";
+import { ErrorPanel, Loading, bytes } from "../components/ui";
 import { ActionModalHost, RowActionButton } from "../components/ActionPage";
 import { createActionList, createActionState } from "../actionPage";
 
@@ -110,6 +110,7 @@ export function Vouchers(props: { manifest: Manifest }) {
                   <th>{t("vouchers.colProvider")}</th>
                   <th>{t("vouchers.colProduct")}</th>
                   <th>{t("catalog.colAccessGroup")}</th>
+                  <th>{t("catalog.colQuota")}</th>
                   <th>{t("catalog.colUpdated")}</th>
                   <th />
                 </tr>
@@ -121,6 +122,31 @@ export function Vouchers(props: { manifest: Manifest }) {
                       <td class="mono">{num(product.provider_id)}</td>
                       <td class="mono">{num(product.product_id)}</td>
                       <td class="mono">{product.access_group_id}</td>
+                      <td>
+                        <Show
+                          when={product.quota_bytes !== null}
+                          fallback={<span class="muted">{t("vouchers.legacyPlan")}</span>}
+                        >
+                          <span class="mono">
+                            {product.quota_bytes === 0
+                              ? t("common.unlimited")
+                              : bytes(product.quota_bytes ?? 0)}
+                          </span>
+                          <span class="subtle small">
+                            {" · "}
+                            {product.validity_seconds
+                              ? t("time.days", {
+                                  count: num(
+                                    Math.max(
+                                      1,
+                                      Math.round((product.validity_seconds ?? 0) / 86_400),
+                                    ),
+                                  ),
+                                })
+                              : t("common.neverExpires")}
+                          </span>
+                        </Show>
+                      </td>
                       <td>{dateTime(product.updated_at)}</td>
                       <td class="row-action">
                         <div class="row-actions">
@@ -134,6 +160,8 @@ export function Vouchers(props: { manifest: Manifest }) {
                                   provider_id: product.provider_id,
                                   product_id: product.product_id,
                                   access_group_id: product.access_group_id,
+                                  quota_bytes: product.quota_bytes,
+                                  validity_seconds: product.validity_seconds,
                                 })
                               }
                             />

@@ -43,7 +43,14 @@ async fn map_voucher_product(store: &PgStore, provider_id: u16, product_id: u16)
         .await
         .unwrap();
     store
-        .set_voucher_product(provider_id, product_id, &group.access_group_id, NOW)
+        .set_voucher_product(
+            provider_id,
+            product_id,
+            &group.access_group_id,
+            None,
+            None,
+            NOW,
+        )
         .await
         .unwrap();
     group.access_group_id

@@ -62,6 +62,8 @@ pub enum StoreError {
     Conflict(&'static str),
     #[error("voucher product {provider_id}/{product_id} is not mapped to an access group")]
     VoucherProductUnmapped { provider_id: u16, product_id: u16 },
+    #[error("voucher product {provider_id}/{product_id} has no quota plan")]
+    VoucherProductPlanMissing { provider_id: u16, product_id: u16 },
     #[error("voucher product requires access group {expected}, but subscription has {actual:?}")]
     VoucherAccessGroupMismatch {
         expected: String,
@@ -577,6 +579,11 @@ pub struct VoucherProductRecord {
     pub provider_id: u16,
     pub product_id: u16,
     pub access_group_id: String,
+    /// Product-plan data allowance in bytes: `None` = not configured,
+    /// `Some(0)` = unlimited, `Some(n)` = n bytes.
+    pub quota_bytes: Option<u64>,
+    /// Product-plan validity from redemption in seconds; `None` = never.
+    pub validity_seconds: Option<u64>,
     pub created_at: u64,
     pub updated_at: u64,
 }

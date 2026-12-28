@@ -664,6 +664,12 @@ pub(crate) fn store_error(error: StoreError) -> ActionError {
         } => ActionError::bad_request(format!(
             "voucher product {provider_id}/{product_id} is not mapped to an access group"
         )),
+        StoreError::VoucherProductPlanMissing {
+            provider_id,
+            product_id,
+        } => ActionError::bad_request(format!(
+            "voucher product {provider_id}/{product_id} has no quota plan configured"
+        )),
         StoreError::VoucherAccessGroupMismatch { expected, actual } => {
             ActionError::conflict(format!(
                 "voucher requires access group {expected}, but subscription has {}",

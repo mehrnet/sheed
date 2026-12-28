@@ -66,7 +66,6 @@ async fn preview_redeem(
     let token = input.get_str("token")?;
     let verified = crate::billing::verify_claim(&state.key, token).map_err(action_billing_error)?;
     verified.verify_time(now).map_err(action_billing_error)?;
-    let quota = verified.quota_at(now).map_err(action_billing_error)?;
     let subscription_token = input
         .get_optional_string("subscription_token")?
         .map(|value| value.trim().to_owned())
@@ -94,6 +93,18 @@ async fn preview_redeem(
         Some(false) => return Err(ActionError::bad_request("access group is disabled")),
         Some(true) => {}
     }
+    let quota = match verified.legacy_quota {
+        Some(legacy) => legacy.to_quota(now).map_err(action_billing_error)?,
+        None => {
+            let bytes = product.quota_bytes.ok_or_else(|| {
+                ActionError::bad_request(format!(
+                    "voucher product {}/{} has no quota plan configured",
+                    verified.provider_id, verified.product_id
+                ))
+            })?;
+            Quota::from_product_plan(bytes, product.validity_seconds, now)
+        }
+    };
     let existing_id = match &subscription_token {
         Some(subscription_token) => Some(
             snapshot

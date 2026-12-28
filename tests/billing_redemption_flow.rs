@@ -351,10 +351,10 @@ fn unsupported_contract_and_invalid_quota_are_rejected() {
     let mut master = Master::new();
     let key = master.key.clone();
 
-    let unsupported = issue_token(&key, t, 24, 0, 1, 2, quota(10, 720, 0).encode().unwrap());
+    let unsupported = issue_token(&key, t, 24, 0, 1, 3, quota(10, 720, 0).encode().unwrap());
     assert_eq!(
         master.redeem(&unsupported, Target::Bootstrap, t),
-        Err(FlowError::Billing(BillingError::UnsupportedContract(2)))
+        Err(FlowError::Billing(BillingError::UnsupportedContract(3)))
     );
 
     // Quota kind, duration 1h, amount 0 -> invalid.
