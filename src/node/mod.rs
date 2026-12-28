@@ -32,6 +32,7 @@ pub mod snapshot;
 pub mod state;
 pub mod strongswan;
 pub mod trojan_stats;
+pub mod updater;
 pub mod wireguard_apply;
 
 pub use config::{Config, NodeInstance};

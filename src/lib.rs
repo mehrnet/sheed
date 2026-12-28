@@ -13,8 +13,11 @@ pub mod subscription_render;
 pub mod subscription_token;
 mod sync;
 pub mod transport;
+pub mod update;
 pub mod url_util;
 mod validation;
+
+pub const VERSION: &str = update::VERSION;
 
 #[cfg(feature = "panel")]
 pub mod client;

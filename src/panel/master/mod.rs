@@ -36,6 +36,7 @@ struct Session {
     assignments: BTreeSet<SubscriptionId>,
     sent_versions: BTreeMap<SubscriptionId, u64>,
     lease_ready: bool,
+    update_ready: bool,
     replica_ready: bool,
     replica_version: u32,
     replica_generation: u64,
@@ -289,6 +290,14 @@ impl MasterService {
         self.live.clone()
     }
 
+    /// Whether a connected node negotiated dashboard-triggered updates.
+    pub fn node_update_ready(&self, node_id: NodeId) -> Option<bool> {
+        let connection_id = self.node_connections.get(&node_id)?;
+        self.sessions
+            .get(connection_id)
+            .map(|session| session.update_ready)
+    }
+
     pub async fn handle(
         &mut self,
         connection_id: ConnectionId,
@@ -317,6 +326,10 @@ impl MasterService {
             }
             Message::AccessObservations(batch) => {
                 self.on_access_observations(connection_id, *batch, now)
+                    .await?
+            }
+            Message::NodeUpdateProgress(progress) => {
+                self.on_node_update_progress(connection_id, progress, now)
                     .await?
             }
             Message::Error(_) => Vec::new(),

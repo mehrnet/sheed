@@ -72,6 +72,8 @@ pub struct ApiState {
     pub public_url: PublicUrl,
     /// Instance certificate directory, used for panel-owned CAs.
     pub certs_dir: std::path::PathBuf,
+    /// Writable directory for staged panel/nodes update artifacts.
+    pub updates_dir: std::path::PathBuf,
     /// Per-process login and password-spray limiter.
     pub login_limiter: Arc<Mutex<LoginLimiter>>,
     /// Per-process limiter for voucher redemption/preview attempts.
@@ -110,6 +112,7 @@ impl ApiState {
             public_url: PublicUrl::parse("http://127.0.0.1:54330")
                 .expect("default public URL is valid"),
             certs_dir: std::path::PathBuf::from("certs"),
+            updates_dir: std::path::PathBuf::from("updates"),
             login_limiter: Arc::new(Mutex::new(LoginLimiter::from_env())),
             voucher_limiter: Arc::new(Mutex::new(LoginLimiter::from_env_named(
                 "SHEED_VOUCHER_WINDOW_SECS",
@@ -153,6 +156,11 @@ impl ApiState {
 
     pub fn with_certs_dir(mut self, dir: std::path::PathBuf) -> Self {
         self.certs_dir = dir;
+        self
+    }
+
+    pub fn with_updates_dir(mut self, dir: std::path::PathBuf) -> Self {
+        self.updates_dir = dir;
         self
     }
 
@@ -455,7 +463,7 @@ where
     let mut entry = JournalAppend::new("system", "info", "API started", now_secs());
     entry.status = Some("serving".into());
     entry.context = Some(json!({
-        "version": env!("CARGO_PKG_VERSION"),
+        "version": crate::update::VERSION,
         "pid": std::process::id(),
     }));
     let _ = state.store.append_journal(entry).await;

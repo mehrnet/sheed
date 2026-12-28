@@ -139,6 +139,17 @@ fn check_rejects_stale_unknown_config_fields() {
 }
 
 #[test]
+fn update_subcommand_exposes_check_and_mirror_options() {
+    sheed_node()
+        .args(["update", "--help"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("--check"))
+        .stdout(predicate::str::contains("--mirror"))
+        .stdout(predicate::str::contains("--version"));
+}
+
+#[test]
 fn openvpn_auth_subcommand_accepts_and_rejects_credentials() {
     use sha2::{Digest, Sha256};
 

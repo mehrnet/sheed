@@ -253,6 +253,52 @@ fn messages_roundtrip() {
 }
 
 #[test]
+fn update_messages_roundtrip_and_enforce_bounds() {
+    let command = NodeUpdateCommand {
+        job_id: 7,
+        target_version: "0.1.5".into(),
+        tag: "v0.1.5".into(),
+        asset_name: "sheed-node-linux-amd64".into(),
+        download_url:
+            "https://github.com/mehrnet/sheed/releases/download/v0.1.5/sheed-node-linux-amd64"
+                .into(),
+        checksum_sha256: "a".repeat(64),
+        size: Some(1024),
+    };
+    let message = Message::NodeUpdate(command.clone());
+    assert!(message.validate().is_ok());
+    let decoded = decode(&encode(&message).unwrap()).unwrap();
+    assert_eq!(decoded, message);
+
+    let progress = Message::NodeUpdateProgress(NodeUpdateProgress {
+        node_id: crate::id::Id::from(7u128),
+        job_id: 7,
+        status: "downloading".into(),
+        progress: 50,
+        bytes_downloaded: 512,
+        bytes_total: Some(1024),
+        message: Some("downloading".into()),
+        error: None,
+    });
+    assert!(progress.validate().is_ok());
+    let decoded = decode(&encode(&progress).unwrap()).unwrap();
+    assert_eq!(decoded, progress);
+    assert!(Message::UpdateReady.validate().is_ok());
+
+    let mut bad_progress = progress;
+    if let Message::NodeUpdateProgress(value) = &mut bad_progress {
+        value.progress = 101;
+    }
+    assert!(bad_progress.validate().is_err());
+
+    let mut bad_command = Message::NodeUpdate(command);
+    if let Message::NodeUpdate(value) = &mut bad_command {
+        value.checksum_sha256 = "zz".into();
+    }
+    assert!(bad_command.validate().is_err());
+}
+
+#[test]
 fn oversized_report_is_rejected() {
     let message = Message::Report(Report {
         epoch: 1,

@@ -368,6 +368,62 @@ export interface NodeSummary {
   cores?: CoreCapability[];
   core_health?: CoreMetrics[];
   features?: string[];
+  software_version?: string | null;
+  version?: string | null;
+  update_supported?: boolean;
+  update_available?: boolean;
+  update_job?: UpdateJob | null;
+}
+
+export type UpdateJobStatus =
+  | "queued"
+  | "preparing"
+  | "downloading"
+  | "verifying"
+  | "installing"
+  | "restarting"
+  | "completed"
+  | "failed";
+
+export interface UpdateJob {
+  id: number;
+  target: "panel" | "node";
+  node_id: string | null;
+  from_version: string | null;
+  target_version: string;
+  status: UpdateJobStatus;
+  progress: number;
+  message: string | null;
+  error: string | null;
+  asset_name: string | null;
+  source_url: string | null;
+  bytes_total: number | null;
+  bytes_downloaded: number;
+  requested_by: string | null;
+  request_id: string | null;
+  created_at: number;
+  started_at: number | null;
+  finished_at: number | null;
+  updated_at: number;
+}
+
+export interface PanelUpdateStatus {
+  current_version: string;
+  latest_version: string | null;
+  latest_tag: string | null;
+  release_url: string | null;
+  published_at: string | null;
+  checked_at: number | null;
+  mirror_url: string | null;
+  update_available: boolean;
+  job: UpdateJob | null;
+}
+
+export interface NodesUpdateSummary {
+  latest_version: string | null;
+  latest_tag: string | null;
+  checked_at: number | null;
+  mirror_url: string | null;
 }
 
 export type JobStatus = "pending" | "applied" | "failed";
@@ -422,6 +478,7 @@ export interface ServerStatus {
   started_at: number;
   now: number;
   version: string;
+  update: PanelUpdateStatus;
 }
 
 export interface AlertState {

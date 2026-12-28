@@ -2877,6 +2877,43 @@
     },
     {
       "audit_read": false,
+      "category": "nodes",
+      "confirm": {
+        "body": "The node downloads the release from GitHub or the configured mirror, verifies its checksum, and restarts. Data-plane processes reconnect after restart.",
+        "confirm_label": "Update",
+        "danger": "warning",
+        "title": "Update this node?"
+      },
+      "danger": "warning",
+      "description": "Send the latest official sheed-node release to an online node. The node downloads, checksum-verifies, and restarts itself.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "Machine-appointed 26-character node ULID.",
+          "label": "Node ID",
+          "max": null,
+          "min": null,
+          "name": "node_id",
+          "placeholder": null,
+          "required": true,
+          "type": "string"
+        }
+      ],
+      "id": "nodes.update",
+      "method": "POST",
+      "path": "/api/v1/actions/nodes.update",
+      "permissions": [
+        "nodes.write"
+      ],
+      "previewable": false,
+      "result": "Node update job.",
+      "safe": false,
+      "title": "Update node"
+    },
+    {
+      "audit_read": false,
       "category": "overview",
       "confirm": null,
       "danger": "normal",
@@ -4071,6 +4108,79 @@
       "result": "The updated panel admin.",
       "safe": false,
       "title": "Update panel admin"
+    },
+    {
+      "audit_read": false,
+      "category": "overview",
+      "confirm": null,
+      "danger": "normal",
+      "description": "Fetch the latest official sheed release metadata from GitHub.",
+      "fields": [],
+      "id": "panel.update.check",
+      "method": "POST",
+      "path": "/api/v1/actions/panel.update.check",
+      "permissions": [
+        "system.write"
+      ],
+      "previewable": false,
+      "result": "Current version, cached latest release, mirror setting, and job status.",
+      "safe": true,
+      "title": "Check for panel update"
+    },
+    {
+      "audit_read": false,
+      "category": "overview",
+      "confirm": null,
+      "danger": "warning",
+      "description": "Configure an optional base URL or template for third-party release asset downloads. Leave empty to download from GitHub.",
+      "fields": [
+        {
+          "advanced": false,
+          "choices": [],
+          "default": null,
+          "description": "Base replacing https://github.com/mehrnet/sheed/releases/download, or a template using {tag}, {version}, and {asset}. Empty clears it.",
+          "label": "Mirror URL",
+          "max": null,
+          "min": null,
+          "name": "mirror_url",
+          "placeholder": null,
+          "required": false,
+          "type": "string"
+        }
+      ],
+      "id": "panel.update.set_mirror",
+      "method": "POST",
+      "path": "/api/v1/actions/panel.update.set_mirror",
+      "permissions": [
+        "system.write"
+      ],
+      "previewable": false,
+      "result": "Current version, cached latest release, mirror setting, and job status.",
+      "safe": false,
+      "title": "Set update mirror"
+    },
+    {
+      "audit_read": false,
+      "category": "overview",
+      "confirm": {
+        "body": "The selected release is downloaded, checksum-verified, and staged. The panel process restarts in place; active API requests are interrupted.",
+        "confirm_label": "Update",
+        "danger": "warning",
+        "title": "Update the panel?"
+      },
+      "danger": "warning",
+      "description": "Download, verify, and stage the latest official panel binary, then restart the panel process.",
+      "fields": [],
+      "id": "panel.update.start",
+      "method": "POST",
+      "path": "/api/v1/actions/panel.update.start",
+      "permissions": [
+        "system.write"
+      ],
+      "previewable": false,
+      "result": "Panel update job status.",
+      "safe": false,
+      "title": "Update panel"
     },
     {
       "audit_read": false,

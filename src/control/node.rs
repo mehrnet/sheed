@@ -12,8 +12,9 @@ use crate::billing::{NodeEstimate, SoftSnapshot, ThrottlePolicy};
 use crate::control::protocol::{
     AccessObservationAck, AccessObservationBatch, Assign, Drain, ErrorCode, ErrorMessage,
     Heartbeat, HeartbeatAck, Hello, InboundSet, Lease, MAX_FRAME_BYTES, MAX_STRING_BYTES, Message,
-    NodeId, NodeIngestBatch, NodeLogAck, NodeLogEntry, NodePolicy, PROTOCOL_VERSION, Report,
-    ReportEntry, Resync, SessionEpoch, Snapshot, SubscriptionId, Unassign, Welcome,
+    NodeId, NodeIngestBatch, NodeLogAck, NodeLogEntry, NodePolicy, NodeUpdateCommand,
+    PROTOCOL_VERSION, Report, ReportEntry, Resync, SessionEpoch, Snapshot, SubscriptionId,
+    Unassign, Welcome,
 };
 use crate::control::session_state::{
     NodeSessionState, PersistedLease, PersistedSubscription, SESSION_STATE_VERSION,
@@ -147,6 +148,16 @@ pub trait ThrottleSink {
     fn replica_resume(&self) -> Option<(u64, u64)> {
         None
     }
+
+    /// Accept a dashboard-triggered update command from the panel.
+    fn update_command(&mut self, _command: &NodeUpdateCommand) -> bool {
+        false
+    }
+
+    /// Drain update progress messages produced by the node updater.
+    fn poll_update_messages(&mut self) -> Vec<Message> {
+        Vec::new()
+    }
 }
 
 #[derive(Debug, Default)]
@@ -258,7 +269,7 @@ impl NodeConfig {
     pub fn new(node_id: NodeId) -> Self {
         Self {
             node_id,
-            software_version: format!("sheed-control/{}", env!("CARGO_PKG_VERSION")),
+            software_version: format!("sheed-control/{}", crate::update::VERSION),
             auth_token: NodeToken::new(""),
             report_interval_ms: DEFAULT_REPORT_INTERVAL_MS,
             heartbeat_interval_ms: DEFAULT_HEARTBEAT_INTERVAL_MS,
@@ -331,6 +342,7 @@ pub struct NodeSession {
     ingest_ready: bool,
     observation_ready: bool,
     next_observation_upload_ms: u64,
+    update_ready: bool,
     replica_ready: bool,
     replica_next_request_ms: u64,
     replica_receiving: bool,
@@ -368,6 +380,7 @@ impl NodeSession {
             ingest_ready: false,
             observation_ready: false,
             next_observation_upload_ms: 0,
+            update_ready: false,
             replica_ready: false,
             replica_next_request_ms: 0,
             replica_receiving: false,
@@ -390,6 +403,7 @@ impl NodeSession {
         self.sync_pending = false;
         self.ingest_ready = false;
         self.observation_ready = false;
+        self.update_ready = false;
         self.replica_ready = false;
         self.replica_receiving = false;
         self.replica_stream_generation = 0;
@@ -807,6 +821,17 @@ impl NodeSession {
                 self.next_observation_upload_ms = now_ms;
                 Ok(Vec::new())
             }
+            Message::UpdateReady => {
+                self.update_ready = true;
+                Ok(Vec::new())
+            }
+            Message::NodeUpdate(command) => {
+                if !self.registered || !self.update_ready || !sink.update_command(&command) {
+                    return Err(NodeError::Unexpected("NodeUpdate"));
+                }
+                Ok(Vec::new())
+            }
+            Message::NodeUpdateProgress(_) => Err(NodeError::Unexpected("NodeUpdateProgress")),
             Message::AccessObservationAck(ack) => {
                 if ack.node_id != self.config.node_id {
                     return Err(NodeError::NodeId {
@@ -969,6 +994,7 @@ impl NodeSession {
             }));
             self.next_heartbeat_ms = now_ms.saturating_add(u64::from(self.heartbeat_interval_ms));
         }
+        out.extend(sink.poll_update_messages());
         out
     }
 

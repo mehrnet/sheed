@@ -299,7 +299,8 @@ pub(super) async fn list_nodes_tx(
 ) -> Result<Vec<NodeSummary>, StoreError> {
     let rows = sqlx::query(
         "SELECT id, revoked, created_at, last_seen_at, cert_fingerprint, address,
-                    display_name, country, country_name, capabilities
+                    display_name, country, country_name, capabilities,
+                    software_version, software_version_at
              FROM nodes ORDER BY id",
     )
     .fetch_all(&mut **tx)
@@ -311,6 +312,7 @@ pub(super) async fn list_nodes_tx(
             let created_at: i64 = row.try_get("created_at")?;
             let last_seen_at: Option<i64> = row.try_get("last_seen_at")?;
             let fingerprint: Vec<u8> = row.try_get("cert_fingerprint")?;
+            let software_version_at: Option<i64> = row.try_get("software_version_at")?;
             Ok(NodeSummary {
                 id: parse_id(&id)?,
                 revoked,
@@ -322,6 +324,8 @@ pub(super) async fn list_nodes_tx(
                 country: row.try_get("country")?,
                 country_name: row.try_get("country_name")?,
                 capabilities: row.try_get("capabilities")?,
+                software_version: row.try_get("software_version")?,
+                software_version_at: software_version_at.map(u64_from_i64).transpose()?,
             })
         })
         .collect()

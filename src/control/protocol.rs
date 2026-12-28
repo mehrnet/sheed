@@ -45,6 +45,18 @@ pub const LEASE_FEATURE: &str = "+lease1";
 /// Software-version marker used to negotiate durable access-observation upload.
 pub const OBSERVATION_FEATURE: &str = "+obs1";
 
+/// Software-version marker used to negotiate dashboard-triggered node updates.
+pub const UPDATE_FEATURE: &str = "+update1";
+
+/// Hard upper bound on update progress/error text.
+pub const MAX_UPDATE_MESSAGE_BYTES: usize = 512;
+
+/// Hard upper bound on an update asset download URL.
+pub const MAX_UPDATE_URL_BYTES: usize = 2048;
+
+/// Hard upper bound on one update asset size.
+pub const MAX_UPDATE_ASSET_BYTES: u64 = 512 * 1024 * 1024;
+
 /// Hard upper bound on reconnect/backpressure delay requested by the panel.
 pub const MAX_INGEST_RETRY_MS: u32 = 3_600_000;
 
@@ -175,6 +187,38 @@ pub enum Message {
     AccessObservations(Box<AccessObservationBatch>),
     /// Acknowledgement of one observation upload batch.
     AccessObservationAck(AccessObservationAck),
+    /// The panel supports dashboard-triggered node updates for this session.
+    UpdateReady,
+    /// Download and apply one official sheed-node release asset.
+    NodeUpdate(NodeUpdateCommand),
+    /// Progress report for a dashboard-triggered node update.
+    NodeUpdateProgress(NodeUpdateProgress),
+}
+
+/// One update command sent by the master after negotiating `+update1`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeUpdateCommand {
+    pub job_id: u64,
+    /// Normalized version without a leading `v`, for example `0.1.5`.
+    pub target_version: String,
+    /// Release tag, for example `v0.1.5`.
+    pub tag: String,
+    pub asset_name: String,
+    pub download_url: String,
+    pub checksum_sha256: String,
+    pub size: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeUpdateProgress {
+    pub node_id: NodeId,
+    pub job_id: u64,
+    pub status: String,
+    pub progress: u8,
+    pub bytes_downloaded: u64,
+    pub bytes_total: Option<u64>,
+    pub message: Option<String>,
+    pub error: Option<String>,
 }
 
 /// Desired data-plane state for one node. `settings` and `credentials` are
@@ -688,6 +732,9 @@ impl Message {
             Message::ObservationReady => "ObservationReady",
             Message::AccessObservations(_) => "AccessObservations",
             Message::AccessObservationAck(_) => "AccessObservationAck",
+            Message::UpdateReady => "UpdateReady",
+            Message::NodeUpdate(_) => "NodeUpdate",
+            Message::NodeUpdateProgress(_) => "NodeUpdateProgress",
         }
     }
 
@@ -721,7 +768,10 @@ impl Message {
             | Message::MetricsAck(_)
             | Message::IngestReady
             | Message::ReplicaReady
-            | Message::ObservationReady => Ok(()),
+            | Message::ObservationReady
+            | Message::UpdateReady => Ok(()),
+            Message::NodeUpdate(command) => validate_node_update_command(command),
+            Message::NodeUpdateProgress(progress) => validate_node_update_progress(progress),
             Message::Assign(assign) => {
                 if request_id_too_long(&assign.request_id) {
                     Err(ProtocolError::InvalidMessage("assign request id too long"))
@@ -935,6 +985,66 @@ fn node_log_entry_too_large(entry: &NodeLogEntry) -> bool {
             .context
             .as_ref()
             .is_some_and(|context| context.len() > MAX_LOG_MESSAGE_BYTES)
+}
+
+fn validate_node_update_command(command: &NodeUpdateCommand) -> Result<(), ProtocolError> {
+    let url_ok = (command.download_url.starts_with("https://")
+        || command.download_url.starts_with("http://"))
+        && command.download_url.len() <= MAX_UPDATE_URL_BYTES
+        && !command
+            .download_url
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace());
+    let checksum_ok = command.checksum_sha256.len() == 64
+        && command
+            .checksum_sha256
+            .chars()
+            .all(|ch| ch.is_ascii_hexdigit());
+    let fields_ok = !command.target_version.is_empty()
+        && command.target_version.len() <= MAX_STRING_BYTES
+        && !command.tag.is_empty()
+        && command.tag.len() <= MAX_STRING_BYTES
+        && !command.asset_name.is_empty()
+        && command.asset_name.len() <= MAX_STRING_BYTES
+        && !command
+            .asset_name
+            .chars()
+            .any(|ch| ch.is_control() || ch == '/')
+        && command
+            .size
+            .is_none_or(|size| size <= MAX_UPDATE_ASSET_BYTES);
+    if !url_ok || !checksum_ok || !fields_ok {
+        return Err(ProtocolError::InvalidMessage("invalid node update command"));
+    }
+    Ok(())
+}
+
+fn validate_node_update_progress(progress: &NodeUpdateProgress) -> Result<(), ProtocolError> {
+    let status_ok = matches!(
+        progress.status.as_str(),
+        "queued"
+            | "preparing"
+            | "downloading"
+            | "verifying"
+            | "installing"
+            | "restarting"
+            | "completed"
+            | "failed"
+    );
+    let text_ok = progress
+        .message
+        .as_ref()
+        .is_none_or(|text| text.len() <= MAX_UPDATE_MESSAGE_BYTES)
+        && progress
+            .error
+            .as_ref()
+            .is_none_or(|text| text.len() <= MAX_UPDATE_MESSAGE_BYTES);
+    if !status_ok || progress.progress > 100 || !text_ok {
+        return Err(ProtocolError::InvalidMessage(
+            "invalid node update progress",
+        ));
+    }
+    Ok(())
 }
 
 fn inbound_spec_too_large(inbound: &InboundSpec) -> bool {

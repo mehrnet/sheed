@@ -66,6 +66,9 @@ cancel a partially-read frame.
 | `MetricsBatch` | node → master | Buffered minute rollups for offline backfill. Carries the node id, boot id, and `(minute, scope, key, metric, value)` samples. Sent about every 30 seconds when completed minutes are pending. |
 | `MetricsAck` | master → node | Highest whole minute persisted from a `MetricsBatch`. The node advances its upload watermark and stops resending that minute. |
 | `NodeState` | node → master | Applied desired-state generations, the applied policy checksum, the last apply error, and the node's capabilities. Sent within a second of an apply and refreshed every 30 seconds. |
+| `UpdateReady` | master → node | The master accepts dashboard-triggered updates; sent only to nodes advertising `+update1`. |
+| `NodeUpdate` | master → node | One verified release command for a node job: job id, target version/tag, asset name, download URL, SHA-256 checksum, and optional size. |
+| `NodeUpdateProgress` | node → master | Progress for a dashboard-triggered update: job id, status, percent, bytes, message, and error. |
 
 `ConnectionId` is a server-local routing handle; it never appears on the wire.
 

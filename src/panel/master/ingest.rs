@@ -231,6 +231,43 @@ impl MasterService {
         Ok(vec![(connection_id, Message::AccessObservationAck(ack))])
     }
 
+    pub(super) async fn on_node_update_progress(
+        &mut self,
+        connection_id: ConnectionId,
+        progress: crate::control::NodeUpdateProgress,
+        now: u64,
+    ) -> Result<Vec<(ConnectionId, Message)>, ServiceError> {
+        let Some(session) = self.sessions.get(&connection_id).cloned() else {
+            return Ok(vec![(
+                connection_id,
+                Message::error(ErrorCode::NotRegistered, "send Hello first"),
+            )]);
+        };
+        if session.node_id != progress.node_id
+            || self.node_connections.get(&progress.node_id) != Some(&connection_id)
+        {
+            return Ok(Vec::new());
+        }
+        if let Some(invalidated) = self.revalidate_session(connection_id, now).await? {
+            return Ok(invalidated);
+        }
+        let _ = self
+            .store
+            .apply_node_update_progress(crate::store::NodeUpdateProgressInput {
+                node_id: progress.node_id,
+                job_id: progress.job_id,
+                status: &progress.status,
+                progress: progress.progress,
+                message: progress.message.as_deref(),
+                error: progress.error.as_deref(),
+                bytes_downloaded: progress.bytes_downloaded,
+                bytes_total: progress.bytes_total,
+                now,
+            })
+            .await?;
+        Ok(Vec::new())
+    }
+
     pub(super) async fn on_node_session_invalidated(
         &mut self,
         node_id: NodeId,

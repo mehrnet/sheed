@@ -20,7 +20,7 @@ use sheed::node::snapshot::{self, SnapshotOptions};
 #[derive(Debug, Parser)]
 #[command(
     name = "sheed-node",
-    version,
+    version = sheed::VERSION,
     about = "Lightweight sheed data-plane node agent"
 )]
 struct Cli {
@@ -97,6 +97,31 @@ enum Command {
 
     /// Run the node control loop in the foreground.
     Run,
+
+    /// Check for or install an official sheed-node release.
+    Update {
+        /// Only check the latest release version.
+        #[arg(long)]
+        check: bool,
+        /// Release tag or version to install (default: latest release).
+        #[arg(long, value_name = "VERSION")]
+        version: Option<String>,
+        /// Optional mirror base URL or template for release asset downloads.
+        #[arg(long, value_name = "URL")]
+        mirror: Option<String>,
+        /// Do not prompt for confirmation.
+        #[arg(long)]
+        yes: bool,
+        /// Install the binary without restarting the service.
+        #[arg(long)]
+        no_restart: bool,
+        /// systemd unit to restart when active.
+        #[arg(long, default_value = "sheed-node", value_name = "UNIT")]
+        unit: String,
+        /// Emit machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
 
     /// Create, verify, or restore a local node snapshot.
     Snapshot {
@@ -310,6 +335,30 @@ async fn run() -> Result<()> {
         Command::Run => {
             let instance = instance.require_config()?;
             runtime::run(instance).await?;
+        }
+        Command::Update {
+            check,
+            version,
+            mirror,
+            yes,
+            no_restart,
+            unit,
+            json,
+        } => {
+            let instance = instance.require_config()?;
+            sheed::node::updater::cli_update(
+                instance,
+                sheed::node::updater::NodeUpdateOptions {
+                    check,
+                    version,
+                    mirror,
+                    yes,
+                    no_restart,
+                    unit,
+                    json,
+                },
+            )
+            .await?;
         }
         Command::Snapshot { action } => match action {
             SnapshotCommand::Create {

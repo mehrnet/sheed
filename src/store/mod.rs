@@ -55,6 +55,7 @@ mod templates;
 mod tokens;
 mod totp;
 mod types;
+mod updates;
 mod voucher_limits;
 mod voucher_products;
 pub use access::AppliedTemplate;

@@ -182,6 +182,8 @@ fn grouped_shadowsocks_ws_outbound_uses_the_public_client_endpoint() {
             country: None,
             country_name: None,
             capabilities: None,
+            software_version: None,
+            software_version_at: None,
         }],
         outbounds: vec![OutboundRecord {
             id: "direct".into(),
