@@ -68,6 +68,7 @@ impl PersistedObservation {
     }
 }
 
+#[derive(Default)]
 struct TrackerInner {
     windows: BTreeMap<WindowKey, WindowState>,
     current: BTreeMap<(u64, String, IpAddr), WindowKey>,
@@ -79,16 +80,6 @@ struct TrackerInner {
 #[derive(Clone, Default)]
 pub struct ObservationTracker {
     inner: Arc<Mutex<TrackerInner>>,
-}
-
-impl Default for TrackerInner {
-    fn default() -> Self {
-        Self {
-            windows: BTreeMap::new(),
-            current: BTreeMap::new(),
-            latest_ip: BTreeMap::new(),
-        }
-    }
 }
 
 impl ObservationTracker {
@@ -192,11 +183,11 @@ impl ObservationTracker {
         let mut inner = lock_or_recover(&self.inner);
         for (key, revision) in rows {
             let mut remove = false;
-            if let Some(state) = inner.windows.get_mut(key) {
-                if state.revision == *revision {
-                    state.dirty = false;
-                    remove = !state.active;
-                }
+            if let Some(state) = inner.windows.get_mut(key)
+                && state.revision == *revision
+            {
+                state.dirty = false;
+                remove = !state.active;
             }
             if remove {
                 inner.windows.remove(key);

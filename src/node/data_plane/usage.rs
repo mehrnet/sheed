@@ -68,6 +68,7 @@ pub(super) fn accumulate_tunnel_usage_with_deltas(
     deltas
 }
 
+#[cfg(test)]
 pub(super) fn accumulate_tunnel_usage(
     totals: &mut BTreeMap<u64, u64>,
     last: &mut BTreeMap<u64, u64>,
@@ -101,6 +102,7 @@ fn read_openvpn_usage(
     }
 }
 
+#[cfg(test)]
 pub(super) fn add_openvpn_usage(
     path: &Path,
     users: &BTreeMap<String, u64>,
