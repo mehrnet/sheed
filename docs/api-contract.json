@@ -6587,6 +6587,72 @@
   ],
   "endpoints": [
     {
+      "auth": "bearer",
+      "description": "Delete one compatibility user and its subscription.",
+      "method": "DELETE",
+      "path": "/api/user/{username}"
+    },
+    {
+      "auth": "bearer",
+      "description": "Delete expired or limited compatibility users.",
+      "method": "DELETE",
+      "path": "/api/users/expired"
+    },
+    {
+      "auth": "bearer",
+      "description": "Read the current Marzban-compatible admin object.",
+      "method": "GET",
+      "path": "/api/admin"
+    },
+    {
+      "auth": "bearer",
+      "description": "Read compatibility core status.",
+      "method": "GET",
+      "path": "/api/core"
+    },
+    {
+      "auth": "bearer",
+      "description": "List sheed inbounds mapped onto Marzban proxy protocols.",
+      "method": "GET",
+      "path": "/api/inbounds"
+    },
+    {
+      "auth": "bearer",
+      "description": "Read system and compatibility user counts.",
+      "method": "GET",
+      "path": "/api/system"
+    },
+    {
+      "auth": "bearer",
+      "description": "Read one compatibility user.",
+      "method": "GET",
+      "path": "/api/user/{username}"
+    },
+    {
+      "auth": "bearer",
+      "description": "Read compatibility usage for one user.",
+      "method": "GET",
+      "path": "/api/user/{username}/usage"
+    },
+    {
+      "auth": "bearer",
+      "description": "List compatibility users with Marzban filters and sorting.",
+      "method": "GET",
+      "path": "/api/users"
+    },
+    {
+      "auth": "bearer",
+      "description": "List expired or limited compatibility usernames.",
+      "method": "GET",
+      "path": "/api/users/expired"
+    },
+    {
+      "auth": "bearer",
+      "description": "Read aggregate compatibility usage.",
+      "method": "GET",
+      "path": "/api/users/usage"
+    },
+    {
       "auth": "public",
       "description": "Machine-readable documentation and action catalog.",
       "method": "GET",
@@ -6665,6 +6731,42 @@
       "path": "/sub/{{token}}"
     },
     {
+      "auth": "public",
+      "description": "Authenticate a panel admin and issue a Marzban-compatible bearer token.",
+      "method": "POST",
+      "path": "/api/admin/token"
+    },
+    {
+      "auth": "bearer",
+      "description": "Create a fixed-billing subscription from a Marzban user payload.",
+      "method": "POST",
+      "path": "/api/user"
+    },
+    {
+      "auth": "bearer",
+      "description": "Activate the stored next plan for one compatibility user.",
+      "method": "POST",
+      "path": "/api/user/{username}/active-next"
+    },
+    {
+      "auth": "bearer",
+      "description": "Reset usage for one compatibility user.",
+      "method": "POST",
+      "path": "/api/user/{username}/reset"
+    },
+    {
+      "auth": "bearer",
+      "description": "Rotate subscription credentials and token for one compatibility user.",
+      "method": "POST",
+      "path": "/api/user/{username}/revoke_sub"
+    },
+    {
+      "auth": "bearer",
+      "description": "Reset usage for every compatibility user.",
+      "method": "POST",
+      "path": "/api/users/reset"
+    },
+    {
       "auth": "bearer",
       "description": "Execute one management action.",
       "method": "POST",
@@ -6693,6 +6795,18 @@
       "description": "Redeem a voucher to bootstrap a subscription or top up an authenticated subscription.",
       "method": "POST",
       "path": "/api/v1/vouchers/redeem"
+    },
+    {
+      "auth": "bearer",
+      "description": "Modify one compatibility user and update fixed quota #0 in place.",
+      "method": "PUT",
+      "path": "/api/user/{username}"
+    },
+    {
+      "auth": "bearer",
+      "description": "Assign one compatibility user to another panel admin.",
+      "method": "PUT",
+      "path": "/api/user/{username}/set-owner"
     }
   ],
   "scopes": [
