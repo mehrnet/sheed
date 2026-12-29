@@ -697,7 +697,7 @@ async fn pasarguard_user_lifecycle_quota_groups_and_revoke(pool: sqlx::PgPool) {
             "data_limit": 2000,
             "expire": expiry,
             "note": "updated",
-            "proxy_settings": {"trojan": {}},
+            "proxy_settings": {"trojan": {"password": "old-trojan-password"}},
             "group_ids": [second_group],
             "next_plan": null
         }),
@@ -709,7 +709,10 @@ async fn pasarguard_user_lifecycle_quota_groups_and_revoke(pool: sqlx::PgPool) {
     assert_eq!(updated["note"], "updated");
     assert_eq!(updated["status"], "active");
     assert_eq!(updated["group_ids"], json!([second_group]));
-    assert!(updated["proxy_settings"]["trojan"].is_object());
+    assert_eq!(
+        updated["proxy_settings"]["trojan"]["password"],
+        "old-trojan-password"
+    );
     assert!(updated["proxy_settings"].get("vless").is_none());
     assert!(updated["next_plan"].is_null());
 
