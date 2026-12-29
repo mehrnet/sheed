@@ -791,7 +791,7 @@ async fn exercise_lifecycle_user_update_and_quota(
     .await;
     assert_eq!(status, StatusCode::OK, "{native}");
     assert_eq!(native["billing_mode"], "fixed");
-    assert_eq!(native["access_group_id"], first_access.as_str());
+    assert_eq!(native["access_group_id"], first_access);
     assert_eq!(native["snapshot"]["quotas"].as_array().unwrap().len(), 1);
     assert_eq!(native["snapshot"]["quotas"][0]["id"], 0);
     assert_eq!(native["snapshot"]["quotas"][0]["terms"]["bytes"], 1000);
