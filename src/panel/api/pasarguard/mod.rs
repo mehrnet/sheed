@@ -107,7 +107,7 @@ pub(super) fn store_error(error: StoreError) -> PasarguardError {
         StoreError::Billing(error) => PasarguardError::bad_request(error.to_string()),
         other => {
             tracing::error!(%other, "pasarguard compatibility store error");
-            PasarguardError::internal()
+            PasarguardError::new(StatusCode::INTERNAL_SERVER_ERROR, format!("debug: {other}"))
         }
     }
 }

@@ -462,6 +462,7 @@ async fn pasarguard_token_admin_meta_groups_and_roles(pool: sqlx::PgPool) {
     let second = &groups["groups"][1];
     assert_eq!(second["name"], "Second Group");
     assert_eq!(second["is_disabled"], true);
+    let second_group_id = second["id"].as_i64().unwrap();
     let (status, simple) = raw(
         &app,
         "GET",
@@ -477,7 +478,7 @@ async fn pasarguard_token_admin_meta_groups_and_roles(pool: sqlx::PgPool) {
     let (status, group) = raw(
         &app,
         "GET",
-        &format!("/api/group/{enabled_id}"),
+        &format!("/api/group/{second_group_id}"),
         Some(token),
         None,
         String::new(),
@@ -1227,7 +1228,9 @@ async fn pasarguard_subscription_links_and_update_history(pool: sqlx::PgPool) {
     let (app, owner_token) = owner_app(&pool).await;
     let token = pasarguard_token(&app, "root", PASSWORD).await;
     seed_node(&app, &owner_token, &"33".repeat(32), "vpn.test").await;
-    let inbound = import_inbound(&app, &owner_token, standard_wireguard_inbound()).await;
+    let mut inbound_input = standard_wireguard_inbound();
+    inbound_input["users"] = json!([]);
+    let inbound = import_inbound(&app, &owner_token, inbound_input).await;
     let inbound_id = inbound["inbound_id"].as_str().unwrap().to_owned();
     let outbound_id = import_direct_outbound(&app, &owner_token).await;
     create_access_group(
