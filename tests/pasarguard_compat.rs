@@ -441,7 +441,7 @@ async fn pasarguard_token_admin_meta_groups_and_roles(pool: sqlx::PgPool) {
         true,
     )
     .await;
-    let enabled_id = create_access_group(
+    create_access_group(
         &app,
         &owner_token,
         "Second Group",
