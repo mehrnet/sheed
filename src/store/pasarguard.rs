@@ -121,12 +121,6 @@ fn optional_u64(value: Option<i64>, label: &'static str) -> Result<Option<u64>, 
         .transpose()
 }
 
-fn optional_i32(value: Option<i64>, label: &'static str) -> Result<Option<i32>, StoreError> {
-    value
-        .map(|value| i32::try_from(value).map_err(|_| StoreError::Corrupt(label)))
-        .transpose()
-}
-
 fn to_i64(value: u64, label: &'static str) -> Result<i64, StoreError> {
     i64::try_from(value).map_err(|_| StoreError::Corrupt(label))
 }
@@ -140,7 +134,7 @@ fn decode_pasarguard_user(row: &PgRow) -> Result<PasarguardUserRecord, StoreErro
     let on_hold_timeout: Option<i64> = row.try_get("on_hold_timeout")?;
     let on_hold_expire_duration: Option<i64> = row.try_get("on_hold_expire_duration")?;
     let managed_by: Option<i64> = row.try_get("managed_by")?;
-    let hwid_limit: Option<i64> = row.try_get("hwid_limit")?;
+    let hwid_limit: Option<i32> = row.try_get("hwid_limit")?;
     Ok(PasarguardUserRecord {
         username: row.try_get("username")?,
         persisted,
@@ -154,11 +148,8 @@ fn decode_pasarguard_user(row: &PgRow) -> Result<PasarguardUserRecord, StoreErro
             "pasarguard on_hold_expire_duration out of range",
         )?,
         next_plan: row.try_get("next_plan")?,
-        auto_delete_in_days: optional_i32(
-            row.try_get("auto_delete_in_days")?,
-            "pasarguard auto_delete_in_days out of range",
-        )?,
-        hwid_limit: optional_i32(hwid_limit, "pasarguard hwid_limit out of range")?,
+        auto_delete_in_days: row.try_get("auto_delete_in_days")?,
+        hwid_limit,
         reset_used_traffic: u64_from_i64(row.try_get("reset_used_traffic")?)?,
         created_at: u64_from_i64(row.try_get("created_at")?)?,
         updated_at: u64_from_i64(row.try_get("updated_at")?)?,
