@@ -321,16 +321,14 @@ pub(super) async fn subscription_token(
     let mut matched_suffix = None;
     if subscription_id.is_none()
         && let Some((base, suffix)) = pasarguard_candidate
-    {
-        if let Some(id) = snapshot
+        && let Some(id) = snapshot
             .subscription_id_for_token(&base)
             .await
             .map_err(|error| subscription_internal("reading subscription", error))?
-        {
-            subscription_id = Some(id);
-            effective_token = base;
-            matched_suffix = Some(suffix);
-        }
+    {
+        subscription_id = Some(id);
+        effective_token = base;
+        matched_suffix = Some(suffix);
     }
     let Some(subscription_id) = subscription_id else {
         return Err(ApiFailure::not_found("subscription unavailable"));

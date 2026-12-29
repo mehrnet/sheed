@@ -167,16 +167,6 @@ pub(super) fn require_permission(
     }
 }
 
-pub(super) fn require_owner(principal: &Principal) -> Result<(), PasarguardError> {
-    if is_owner(principal) {
-        Ok(())
-    } else {
-        Err(PasarguardError::forbidden(
-            "Only the owner can perform this action",
-        ))
-    }
-}
-
 pub(super) fn can_read_all(principal: &Principal) -> bool {
     is_owner(principal) || principal.can_all("subscriptions.read")
 }
