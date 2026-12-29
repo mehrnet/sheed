@@ -39,7 +39,6 @@ mod jobs;
 mod journal;
 mod ledger;
 mod legacy_snapshot;
-mod marzban;
 mod metrics;
 mod nodes;
 mod notifications;
@@ -47,6 +46,7 @@ mod observations;
 mod outbounds;
 mod overage;
 mod panel;
+mod pasarguard;
 mod redemption;
 mod replica;
 mod reports;
@@ -65,12 +65,15 @@ pub use batch::{
     BatchTemplateEntry, BatchTemplateResult, CreatedSubscription, NewSubscriptionInput,
 };
 pub use ingest::{NodeIngestInput, NodeIngestProcessed, node_ingest_max_rows};
-pub use marzban::{MarzbanUserRecord, MarzbanUserUpdate, NewMarzbanUser};
 pub use metrics::MetricRollupRow;
 pub use observations::{
     IpAccessWindowInput, IpAccessWindowRow, ObservationSummary, UsageWindowRow,
 };
 pub use panel::PanelAdminSummary;
+pub use pasarguard::{
+    NewPasarguardUser, PasarguardGroupRecord, PasarguardUserRecord, PasarguardUserUpdate,
+    SubscriptionUpdateRecord,
+};
 pub use redemption::CredentialGenerator;
 pub use replica::{ReplicaDeltaData, ReplicaRefresh, ReplicaUpdate};
 pub use snapshot::{NodePolicyData, NodePolicyTransaction, ReadSnapshot};
