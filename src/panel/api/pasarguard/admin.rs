@@ -605,7 +605,7 @@ pub(crate) async fn get_role(
     built_in_roles()
         .into_iter()
         .find(|role| role["id"].as_i64() == Some(role_id))
-        .map(role_response)
+        .map(|role| role_response(&role))
         .map(axum::Json)
         .ok_or_else(|| PasarguardError::not_found("Role not found"))
 }

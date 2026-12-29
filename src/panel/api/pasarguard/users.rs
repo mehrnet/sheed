@@ -212,7 +212,7 @@ pub(crate) async fn create_user(
         .map_err(store_error)?;
     let mut subscription = Subscription::new(id);
     subscription
-        .set_fixed_quota(parsed.data_limit, parsed.expire, now)
+        .set_fixed_quota(Some(parsed.data_limit), Some(parsed.expire), now)
         .map_err(|error| store_error(error.into()))?;
     let record = state
         .store
