@@ -301,7 +301,42 @@ pub const HTTP_ROUTES: &[HttpRoutePolicy] = &[
     },
     HttpRoutePolicy {
         method: "GET",
+        path: "/api/admins",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "GET",
+        path: "/api/admins/simple",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "GET",
+        path: "/api/admin-roles",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "GET",
+        path: "/api/admin-roles/simple",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "GET",
+        path: "/api/admin-role/{role_id}",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "GET",
         path: "/api/system",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "GET",
+        path: "/api/system/users",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "GET",
+        path: "/api/system/resources",
         auth: RouteAuth::Bearer,
     },
     HttpRoutePolicy {
@@ -311,7 +346,22 @@ pub const HTTP_ROUTES: &[HttpRoutePolicy] = &[
     },
     HttpRoutePolicy {
         method: "GET",
-        path: "/api/core",
+        path: "/api/inbounds/details",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "GET",
+        path: "/api/groups",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "GET",
+        path: "/api/groups/simple",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "GET",
+        path: "/api/group/{group_id}",
         auth: RouteAuth::Bearer,
     },
     HttpRoutePolicy {
@@ -335,8 +385,63 @@ pub const HTTP_ROUTES: &[HttpRoutePolicy] = &[
         auth: RouteAuth::Bearer,
     },
     HttpRoutePolicy {
+        method: "GET",
+        path: "/api/user/by-username/{username}",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "PUT",
+        path: "/api/user/by-username/{username}",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "DELETE",
+        path: "/api/user/by-username/{username}",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "GET",
+        path: "/api/user/by-id/{user_id}",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "PUT",
+        path: "/api/user/by-id/{user_id}",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "DELETE",
+        path: "/api/user/by-id/{user_id}",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "PUT",
+        path: "/api/user/{username}/disabled",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "PUT",
+        path: "/api/user/by-username/{username}/disabled",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "PUT",
+        path: "/api/user/by-id/{user_id}/disabled",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
         method: "POST",
         path: "/api/user/{username}/reset",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "POST",
+        path: "/api/user/by-username/{username}/reset",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "POST",
+        path: "/api/user/by-id/{user_id}/reset",
         auth: RouteAuth::Bearer,
     },
     HttpRoutePolicy {
@@ -346,12 +451,42 @@ pub const HTTP_ROUTES: &[HttpRoutePolicy] = &[
     },
     HttpRoutePolicy {
         method: "POST",
-        path: "/api/user/{username}/active-next",
+        path: "/api/user/by-username/{username}/revoke_sub",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "POST",
+        path: "/api/user/by-id/{user_id}/revoke_sub",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "POST",
+        path: "/api/user/{username}/active_next",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "POST",
+        path: "/api/user/by-username/{username}/active_next",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "POST",
+        path: "/api/user/by-id/{user_id}/active_next",
         auth: RouteAuth::Bearer,
     },
     HttpRoutePolicy {
         method: "PUT",
-        path: "/api/user/{username}/set-owner",
+        path: "/api/user/{username}/set_owner",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "PUT",
+        path: "/api/user/by-username/{username}/set_owner",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "PUT",
+        path: "/api/user/by-id/{user_id}/set_owner",
         auth: RouteAuth::Bearer,
     },
     HttpRoutePolicy {
@@ -361,7 +496,52 @@ pub const HTTP_ROUTES: &[HttpRoutePolicy] = &[
     },
     HttpRoutePolicy {
         method: "GET",
+        path: "/api/user/by-username/{username}/usage",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "GET",
+        path: "/api/user/by-id/{user_id}/usage",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "GET",
+        path: "/api/user/{username}/sub_update",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "GET",
+        path: "/api/user/by-username/{username}/sub_update",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "GET",
+        path: "/api/user/by-id/{user_id}/sub_update",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "GET",
+        path: "/api/user/{user_id}/subscription/{client_type}",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "GET",
+        path: "/api/user/{user_id}/hwids",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "POST",
+        path: "/api/user/{user_id}/hwids/reset",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "GET",
         path: "/api/users",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "GET",
+        path: "/api/users/simple",
         auth: RouteAuth::Bearer,
     },
     HttpRoutePolicy {
@@ -382,6 +562,36 @@ pub const HTTP_ROUTES: &[HttpRoutePolicy] = &[
     HttpRoutePolicy {
         method: "DELETE",
         path: "/api/users/expired",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "POST",
+        path: "/api/users/bulk/delete",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "POST",
+        path: "/api/users/bulk/reset",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "POST",
+        path: "/api/users/bulk/disable",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "POST",
+        path: "/api/users/bulk/enable",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "POST",
+        path: "/api/users/bulk/revoke_sub",
+        auth: RouteAuth::Bearer,
+    },
+    HttpRoutePolicy {
+        method: "PUT",
+        path: "/api/users/bulk/set_owner",
         auth: RouteAuth::Bearer,
     },
 ];

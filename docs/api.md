@@ -998,38 +998,49 @@ library for embedding the same API and control actor.
 
 ---
 
-## Marzban v0.8.4 compatibility facade
+## PasarGuard v5.6.0 compatibility facade
 
-The panel exposes a frozen subset of the Marzban 0.8.4 HTTP API for existing
-bots and integrations. The normative contract snapshot is
-[`marzban-compat-contract.json`](marzban-compat-contract.json) with its hash
-pinned in [`marzban-compat.md`](marzban-compat.md).
+The panel exposes a frozen subset of the PasarGuard 5.6.0 HTTP API used by
+current seller bots (Mirza PasarGuard mode, PasarguardBot, Faoxima, and
+PGClockBot). The normative contract snapshot is
+[`pasarguard-compat-contract.json`](pasarguard-compat-contract.json) with its
+hash pinned in [`pasarguard-compat.md`](pasarguard-compat.md). The older Marzban
+0.8.4 paths and response shapes have been removed.
 
 * `POST /api/admin/token` takes `application/x-www-form-urlencoded` `username`
-  and `password` (and optional `totp_code`) and returns
+  and `password` (plus optional `totp_code`) and returns
   `{"access_token": "...", "token_type": "bearer"}`. The token is a normal
-  sheed panel bearer token and also works on `/api/v1/*`.
+  sheed panel bearer token and also works on `/api/v1/*`. Other facade endpoints
+  accept either that bearer token or an existing sheed API key via `X-Api-Key`
+  (or `Authorization: ApiKey`).
 * Users are mapped one-to-one to fixed-billing subscriptions through
-  `marzban_users` (migration `0062_marzban_compat.sql`). `expire` and
-  `data_limit` map to fixed quota `#0`; updates mutate quota `#0` in place and
-  preserve `used_bytes`. `0`/omitted input means unlimited data or never
-  expires; responses use `null`.
-* Supported user endpoints cover create/get/list/modify/delete, reset usage,
-  revoke subscription, active-next, set-owner, usage, and expired-user listing
-  and deletion. Read-only `GET /api/system`, `GET /api/inbounds`, and
-  `GET /api/core` metadata endpoints are also included.
-* `GET /api/inbounds` exposes each enabled sheed Access Group as a synthetic
-  inbound under every Marzban proxy protocol key, with the Access Group ID as
-  `tag`. User `inbounds` tags resolve to one enabled Access Group (ID or unique
-  name) and assign it to the subscription, reconciling credentials/routes;
-  unknown/disabled tags are rejected and selections spanning multiple groups
-  conflict with `409`.
-* Errors use `{"detail": "..."}` with Marzban-style status codes. The facade
-  keeps proxy settings opaque for API compatibility while Access Group
-  selection drives the actual sheed data-plane access.
-* Unsupported Marzban admin CRUD, nodes, hosts, core config/logs, and
-  user-template endpoints are outside this frozen contract. See
-  [`marzban-compat.md`](marzban-compat.md) for limits and mappings.
+  `pasarguard_users` (migrations `0062_marzban_compat.sql` and
+  `0063_pasarguard_compat.sql`). The subscription ID is the PasarGuard numeric
+  user `id`; `data_limit` and `expire` map to quota `#0` and update it in place
+  while preserving used bytes. Responses carry PasarGuard `proxy_settings`,
+  `group_ids`, timestamps, statuses, `subscription_url`, and `admin` fields.
+* Supported user endpoints cover create/get/list/simple-list/modify/delete by
+  username and numeric ID, disabled toggle, reset usage, revoke subscription,
+  active-next, set-owner, usage, sub-update history, per-user subscription
+  rendering, HWID read/reset stubs, expired-user cleanup, and bulk actions.
+* `GET /api/groups` maps each sheed Access Group to a stable numeric PasarGuard
+  group ID. User `group_ids` must select at most one enabled group; it is then
+  assigned to the subscription's single Access Group with credentials/routes
+  reconciled. Unknown/disabled groups return `422`; multiple groups return
+  `409`. `GET /api/inbounds` returns sheed inbound IDs as `list[str]`.
+* `GET /api/user/.../sub_update` reports recent subscription fetches (user
+  agent, IP, HWID). Public `/sub/<token>/links` returns plain newline-separated
+  share links for seller bots; `/xray`, `/links_base64`, `/wireguard`,
+  `/openvpn`, and `/link` mirror supported native formats. `subscription_url`
+  remains the native sheed `/sub/<token>` URL.
+* Errors use `{"detail": "..."}` with PasarGuard-style status codes.
+* Admin roles are read-only built-ins mapped from sheed scopes (`owner`,
+  `administrator`, `operator`); admin writes, per-admin quotas/limits, custom
+  roles, user templates, group mutations, nodes, hosts, cores, settings, and
+  API-key management are outside this frozen contract. Disabled/on-hold status
+  is stored and returned but not yet projected into node enforcement; calendar
+  reset strategies are not scheduled. See
+  [`pasarguard-compat.md`](pasarguard-compat.md) for limits and mappings.
 
 ## Public subscription endpoint
 

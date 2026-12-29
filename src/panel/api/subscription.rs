@@ -226,11 +226,39 @@ fn filter_access_outbounds(
         .collect()
 }
 
+fn pasarguard_subscription_suffix(raw: &str) -> Option<(String, String)> {
+    const SUFFIXES: &[&str] = &[
+        "links",
+        "links_base64",
+        "xray",
+        "wireguard",
+        "openvpn",
+        "link",
+        "info",
+        "raw",
+        "apps",
+        "usage",
+        "clash",
+        "clash_meta",
+        "sing_box",
+        "outline",
+        "block",
+    ];
+    let (base, suffix) = raw.rsplit_once('/')?;
+    if base.is_empty() {
+        return None;
+    }
+    let suffix = suffix.to_ascii_lowercase();
+    SUFFIXES
+        .contains(&suffix.as_str())
+        .then(|| (base.to_owned(), suffix))
+}
+
 pub(super) async fn subscription_token(
     State(state): State<ApiState>,
     Extension(meta): Extension<RequestMeta>,
     Path(token): Path<String>,
-    Query(query): Query<SubscriptionQuery>,
+    Query(mut query): Query<SubscriptionQuery>,
     headers: HeaderMap,
 ) -> Result<Response, ApiFailure> {
     let limit_keys = vec![format!(
@@ -250,6 +278,11 @@ pub(super) async fn subscription_token(
     }
     crate::subscription_token::validate(&token)
         .map_err(|_| ApiFailure::not_found("subscription unavailable"))?;
+    let pasarguard_candidate = pasarguard_subscription_suffix(&token);
+    if let Some((base, _)) = &pasarguard_candidate {
+        crate::subscription_token::validate(base)
+            .map_err(|_| ApiFailure::not_found("subscription unavailable"))?;
+    }
     if [
         query.format.as_deref(),
         query.inbound.as_deref(),
@@ -280,13 +313,43 @@ pub(super) async fn subscription_token(
         .read_snapshot()
         .await
         .map_err(|error| subscription_internal("reading subscription snapshot", error))?;
-    let Some(subscription_id) = snapshot
-        .subscription_id_for_token(&token)
+    let mut effective_token = token;
+    let mut subscription_id = snapshot
+        .subscription_id_for_token(&effective_token)
         .await
-        .map_err(|error| subscription_internal("reading subscription", error))?
-    else {
+        .map_err(|error| subscription_internal("reading subscription", error))?;
+    let mut matched_suffix = None;
+    if subscription_id.is_none()
+        && let Some((base, suffix)) = pasarguard_candidate
+    {
+        if let Some(id) = snapshot
+            .subscription_id_for_token(&base)
+            .await
+            .map_err(|error| subscription_internal("reading subscription", error))?
+        {
+            subscription_id = Some(id);
+            effective_token = base;
+            matched_suffix = Some(suffix);
+        }
+    }
+    let Some(subscription_id) = subscription_id else {
         return Err(ApiFailure::not_found("subscription unavailable"));
     };
+    if let Some(suffix) = matched_suffix {
+        match suffix.as_str() {
+            "links" => query.format = Some("__pg_links".into()),
+            "links_base64" => query.format = Some("base64".into()),
+            "xray" => query.format = Some("xray".into()),
+            "wireguard" => query.format = Some("wireguard".into()),
+            "openvpn" => query.format = Some("openvpn".into()),
+            "link" => query.format = Some("link".into()),
+            _ => {
+                return Err(ApiFailure::not_found(
+                    "subscription client format not supported",
+                ));
+            }
+        }
+    }
     let Some(persisted) = snapshot
         .load_subscription(subscription_id)
         .await
@@ -332,7 +395,30 @@ pub(super) async fn subscription_token(
         .finish()
         .await
         .map_err(|error| subscription_internal("finishing subscription snapshot", error))?;
-    let subscription_url = crate::subscription_token::url(state.public_url.as_str(), &token);
+    let user_agent = headers
+        .get(header::USER_AGENT)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_owned();
+    let hwid = headers
+        .get("x-hwid")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    if let Err(error) = state
+        .store
+        .record_subscription_update(
+            subscription_id,
+            &user_agent,
+            meta.actor_ip.as_deref(),
+            hwid.as_deref(),
+            now,
+        )
+        .await
+    {
+        tracing::warn!(%error, subscription_id, "recording subscription update failed");
+    }
+    let subscription_url =
+        crate::subscription_token::url(state.public_url.as_str(), &effective_token);
     let render_input = SubscriptionRenderInput {
         persisted,
         subscription_name,
@@ -343,7 +429,7 @@ pub(super) async fn subscription_token(
         observations,
         catalog,
         query,
-        token,
+        token: effective_token,
         headers,
         now,
         subscription_url,
@@ -729,6 +815,27 @@ fn render_subscription_format(
         format: format_name,
     } = ctx;
     match format_name {
+        Some("__pg_links") => {
+            let links = subscription_links(
+                catalog,
+                access,
+                query.inbound.as_deref(),
+                query.node.as_deref(),
+            )?;
+            if links.is_empty() {
+                return Err(ApiFailure::not_found(
+                    "this subscription has no shareable inbound",
+                ));
+            }
+            Ok(Some(apply_subscription_headers(
+                (
+                    [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+                    links.join("\n"),
+                )
+                    .into_response(),
+                &subscription_headers.headers,
+            )))
+        }
         Some("wireguard") => {
             let config = wireguard_config(
                 catalog,

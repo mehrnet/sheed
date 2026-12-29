@@ -44,7 +44,7 @@ mod assets;
 mod audit;
 mod events;
 mod login;
-mod marzban;
+mod pasarguard;
 mod subscription;
 mod vouchers;
 
@@ -56,15 +56,26 @@ use subscription::subscription_token;
 use vouchers::public_redeem;
 
 use audit::{journal_action, journal_authorization_change, journal_denied, journal_security};
-use marzban::{
-    activate_next_plan as mz_active_next, admin_token as mz_admin_token, core_stats as mz_core,
-    create_user as mz_create_user, delete_expired_users as mz_delete_expired,
-    delete_user as mz_delete_user, get_current_admin as mz_current_admin,
-    get_expired_users as mz_expired, get_user as mz_get_user, get_user_usage as mz_user_usage,
-    get_users as mz_get_users, get_users_usage as mz_users_usage, inbounds as mz_inbounds,
-    modify_user as mz_modify_user, reset_all_users_usage as mz_reset_all,
-    reset_user_usage as mz_reset_usage, revoke_user_subscription as mz_revoke_sub,
-    set_user_owner as mz_set_owner, system_stats as mz_system,
+use pasarguard::{
+    activate_next_plan as pg_active_next, admin_token as pg_admin_token,
+    bulk_delete as pg_bulk_delete, bulk_disable as pg_bulk_disable, bulk_enable as pg_bulk_enable,
+    bulk_reset as pg_bulk_reset, bulk_revoke_subs as pg_bulk_revoke,
+    bulk_set_owner as pg_bulk_set_owner, create_user as pg_create_user,
+    delete_expired_users as pg_delete_expired, delete_user as pg_delete_user,
+    get_current_admin as pg_current_admin, get_expired_users as pg_expired,
+    get_role as pg_get_role, get_user as pg_get_user, get_user_hwids as pg_user_hwids,
+    get_user_sub_update as pg_user_sub_update, get_user_subscription as pg_user_subscription,
+    get_user_usage as pg_user_usage, get_users as pg_get_users,
+    get_users_simple as pg_get_users_simple, get_users_usage as pg_users_usage, group as pg_group,
+    groups as pg_groups, groups_simple as pg_groups_simple, inbound_details as pg_inbound_details,
+    inbounds as pg_inbounds, list_admins as pg_list_admins,
+    list_admins_simple as pg_list_admins_simple, list_roles as pg_list_roles,
+    list_roles_simple as pg_list_roles_simple, modify_user as pg_modify_user,
+    reset_all_users_usage as pg_reset_all, reset_user_hwids as pg_reset_user_hwids,
+    reset_user_usage as pg_reset_usage, revoke_user_subscription as pg_revoke_sub,
+    set_user_disabled as pg_set_user_disabled, set_user_owner as pg_set_owner,
+    system_resources as pg_system_resources, system_stats as pg_system,
+    system_users as pg_system_users,
 };
 
 pub(super) const CUSTOM_PAGE_CSP: &str = crate::subscription_render::PAGE_CSP;
@@ -388,25 +399,97 @@ pub fn router(state: ApiState) -> Router {
         .route("/api/v1/actions/{id}", post(run_action))
         .route("/api/v1/actions/{id}/preview", post(preview_action))
         .route("/api/v1/vouchers/redeem", post(public_redeem))
-        .route("/api/admin/token", post(mz_admin_token))
-        .route("/api/admin", get(mz_current_admin))
-        .route("/api/system", get(mz_system))
-        .route("/api/inbounds", get(mz_inbounds))
-        .route("/api/core", get(mz_core))
-        .route("/api/user", post(mz_create_user))
-        .route("/api/user/{username}", get(mz_get_user))
-        .route("/api/user/{username}", put(mz_modify_user))
-        .route("/api/user/{username}", delete(mz_delete_user))
-        .route("/api/user/{username}/reset", post(mz_reset_usage))
-        .route("/api/user/{username}/revoke_sub", post(mz_revoke_sub))
-        .route("/api/user/{username}/usage", get(mz_user_usage))
-        .route("/api/user/{username}/active-next", post(mz_active_next))
-        .route("/api/user/{username}/set-owner", put(mz_set_owner))
-        .route("/api/users", get(mz_get_users))
-        .route("/api/users/reset", post(mz_reset_all))
-        .route("/api/users/usage", get(mz_users_usage))
-        .route("/api/users/expired", get(mz_expired))
-        .route("/api/users/expired", delete(mz_delete_expired))
+        .route("/api/admin/token", post(pg_admin_token))
+        .route("/api/admin", get(pg_current_admin))
+        .route("/api/admins", get(pg_list_admins))
+        .route("/api/admins/simple", get(pg_list_admins_simple))
+        .route("/api/admin-roles", get(pg_list_roles))
+        .route("/api/admin-roles/simple", get(pg_list_roles_simple))
+        .route("/api/admin-role/{role_id}", get(pg_get_role))
+        .route("/api/system", get(pg_system))
+        .route("/api/system/users", get(pg_system_users))
+        .route("/api/system/resources", get(pg_system_resources))
+        .route("/api/inbounds", get(pg_inbounds))
+        .route("/api/inbounds/details", get(pg_inbound_details))
+        .route("/api/groups", get(pg_groups))
+        .route("/api/groups/simple", get(pg_groups_simple))
+        .route("/api/group/{group_id}", get(pg_group))
+        .route("/api/user", post(pg_create_user))
+        .route("/api/user/{username}", get(pg_get_user))
+        .route("/api/user/{username}", put(pg_modify_user))
+        .route("/api/user/{username}", delete(pg_delete_user))
+        .route("/api/user/by-username/{username}", get(pg_get_user))
+        .route("/api/user/by-username/{username}", put(pg_modify_user))
+        .route("/api/user/by-username/{username}", delete(pg_delete_user))
+        .route("/api/user/by-id/{user_id}", get(pg_get_user))
+        .route("/api/user/by-id/{user_id}", put(pg_modify_user))
+        .route("/api/user/by-id/{user_id}", delete(pg_delete_user))
+        .route("/api/user/{username}/disabled", put(pg_set_user_disabled))
+        .route(
+            "/api/user/by-username/{username}/disabled",
+            put(pg_set_user_disabled),
+        )
+        .route(
+            "/api/user/by-id/{user_id}/disabled",
+            put(pg_set_user_disabled),
+        )
+        .route("/api/user/{username}/reset", post(pg_reset_usage))
+        .route(
+            "/api/user/by-username/{username}/reset",
+            post(pg_reset_usage),
+        )
+        .route("/api/user/by-id/{user_id}/reset", post(pg_reset_usage))
+        .route("/api/user/{username}/revoke_sub", post(pg_revoke_sub))
+        .route(
+            "/api/user/by-username/{username}/revoke_sub",
+            post(pg_revoke_sub),
+        )
+        .route("/api/user/by-id/{user_id}/revoke_sub", post(pg_revoke_sub))
+        .route("/api/user/{username}/active_next", post(pg_active_next))
+        .route(
+            "/api/user/by-username/{username}/active_next",
+            post(pg_active_next),
+        )
+        .route(
+            "/api/user/by-id/{user_id}/active_next",
+            post(pg_active_next),
+        )
+        .route("/api/user/{username}/set_owner", put(pg_set_owner))
+        .route(
+            "/api/user/by-username/{username}/set_owner",
+            put(pg_set_owner),
+        )
+        .route("/api/user/by-id/{user_id}/set_owner", put(pg_set_owner))
+        .route("/api/user/{username}/usage", get(pg_user_usage))
+        .route("/api/user/by-username/{username}/usage", get(pg_user_usage))
+        .route("/api/user/by-id/{user_id}/usage", get(pg_user_usage))
+        .route("/api/user/{username}/sub_update", get(pg_user_sub_update))
+        .route(
+            "/api/user/by-username/{username}/sub_update",
+            get(pg_user_sub_update),
+        )
+        .route(
+            "/api/user/by-id/{user_id}/sub_update",
+            get(pg_user_sub_update),
+        )
+        .route(
+            "/api/user/{user_id}/subscription/{client_type}",
+            get(pg_user_subscription),
+        )
+        .route("/api/user/{user_id}/hwids", get(pg_user_hwids))
+        .route("/api/user/{user_id}/hwids/reset", post(pg_reset_user_hwids))
+        .route("/api/users", get(pg_get_users))
+        .route("/api/users/simple", get(pg_get_users_simple))
+        .route("/api/users/reset", post(pg_reset_all))
+        .route("/api/users/usage", get(pg_users_usage))
+        .route("/api/users/expired", get(pg_expired))
+        .route("/api/users/expired", delete(pg_delete_expired))
+        .route("/api/users/bulk/delete", post(pg_bulk_delete))
+        .route("/api/users/bulk/reset", post(pg_bulk_reset))
+        .route("/api/users/bulk/disable", post(pg_bulk_disable))
+        .route("/api/users/bulk/enable", post(pg_bulk_enable))
+        .route("/api/users/bulk/revoke_sub", post(pg_bulk_revoke))
+        .route("/api/users/bulk/set_owner", put(pg_bulk_set_owner))
         .route("/api/v1/events/ticket", post(event_ticket))
         .route("/api/v1/events", get(events_socket))
         .route("/api/v1/events/poll", get(events_poll))
@@ -438,9 +521,10 @@ async fn security_headers(request: Request, next: Next) -> Response {
         || path.starts_with("/api/v1/actions/")
         || path.starts_with("/api/admin")
         || path.starts_with("/api/user")
-        || path == "/api/system"
-        || path == "/api/inbounds"
-        || path == "/api/core";
+        || path.starts_with("/api/system")
+        || path.starts_with("/api/inbounds")
+        || path.starts_with("/api/groups")
+        || path.starts_with("/api/group/");
     if sensitive_api || response.status().is_client_error() || response.status().is_server_error() {
         response
             .headers_mut()
