@@ -5,7 +5,7 @@ mod common;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::body::Body;
-use axum::http::{Request, StatusCode, header};
+use axum::http::StatusCode;
 use common::*;
 use serde_json::{Value, json};
 use sheed::store::{PgStore, ReportApply, ReportUpdate};
@@ -199,6 +199,7 @@ async fn seed_node(app: &axum::Router, token: &str, fingerprint: &str, address: 
 }
 
 #[sqlx::test(migrations = "./migrations")]
+#[allow(clippy::too_many_lines)]
 async fn pasarguard_token_admin_meta_groups_and_roles(pool: sqlx::PgPool) {
     let (app, owner_token) = owner_app(&pool).await;
     seed_node(&app, &owner_token, &"11".repeat(32), "vpn.test").await;
@@ -500,6 +501,7 @@ async fn pasarguard_token_admin_meta_groups_and_roles(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+#[allow(clippy::too_many_lines)]
 async fn pasarguard_user_lifecycle_quota_groups_and_revoke(pool: sqlx::PgPool) {
     let (app, owner_token) = owner_app(&pool).await;
     let token = pasarguard_token(&app, "root", PASSWORD).await;
@@ -952,6 +954,7 @@ async fn pasarguard_user_lifecycle_quota_groups_and_revoke(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+#[allow(clippy::too_many_lines)]
 async fn pasarguard_scope_admins_bulk_and_expired(pool: sqlx::PgPool) {
     let (app, owner_token) = owner_app(&pool).await;
     let owner_pg = pasarguard_token(&app, "root", PASSWORD).await;
@@ -1219,6 +1222,7 @@ async fn pasarguard_scope_admins_bulk_and_expired(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+#[allow(clippy::too_many_lines)]
 async fn pasarguard_subscription_links_and_update_history(pool: sqlx::PgPool) {
     let (app, owner_token) = owner_app(&pool).await;
     let token = pasarguard_token(&app, "root", PASSWORD).await;
