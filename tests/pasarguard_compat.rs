@@ -823,7 +823,7 @@ async fn pasarguard_user_lifecycle_quota_groups_and_revoke(pool: sqlx::PgPool) {
     let (status, next_plan) = request_json(
         &app,
         "PUT",
-        &format!("/api/user/{subscription_id}"),
+        &format!("/api/user/by-id/{subscription_id}"),
         &token,
         json!({
             "next_plan": {
