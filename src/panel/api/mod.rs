@@ -380,6 +380,7 @@ fn generate_request_id() -> String {
     hex::encode(bytes)
 }
 
+#[rustfmt::skip]
 pub fn router(state: ApiState) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
@@ -425,57 +426,27 @@ pub fn router(state: ApiState) -> Router {
         .route("/api/user/by-id/{user_id}", put(pg_modify_user))
         .route("/api/user/by-id/{user_id}", delete(pg_delete_user))
         .route("/api/user/{username}/disabled", put(pg_set_user_disabled))
-        .route(
-            "/api/user/by-username/{username}/disabled",
-            put(pg_set_user_disabled),
-        )
-        .route(
-            "/api/user/by-id/{user_id}/disabled",
-            put(pg_set_user_disabled),
-        )
+        .route("/api/user/by-username/{username}/disabled", put(pg_set_user_disabled))
+        .route("/api/user/by-id/{user_id}/disabled", put(pg_set_user_disabled))
         .route("/api/user/{username}/reset", post(pg_reset_usage))
-        .route(
-            "/api/user/by-username/{username}/reset",
-            post(pg_reset_usage),
-        )
+        .route("/api/user/by-username/{username}/reset", post(pg_reset_usage))
         .route("/api/user/by-id/{user_id}/reset", post(pg_reset_usage))
         .route("/api/user/{username}/revoke_sub", post(pg_revoke_sub))
-        .route(
-            "/api/user/by-username/{username}/revoke_sub",
-            post(pg_revoke_sub),
-        )
+        .route("/api/user/by-username/{username}/revoke_sub", post(pg_revoke_sub))
         .route("/api/user/by-id/{user_id}/revoke_sub", post(pg_revoke_sub))
         .route("/api/user/{username}/active_next", post(pg_active_next))
-        .route(
-            "/api/user/by-username/{username}/active_next",
-            post(pg_active_next),
-        )
-        .route(
-            "/api/user/by-id/{user_id}/active_next",
-            post(pg_active_next),
-        )
+        .route("/api/user/by-username/{username}/active_next", post(pg_active_next))
+        .route("/api/user/by-id/{user_id}/active_next", post(pg_active_next))
         .route("/api/user/{username}/set_owner", put(pg_set_owner))
-        .route(
-            "/api/user/by-username/{username}/set_owner",
-            put(pg_set_owner),
-        )
+        .route("/api/user/by-username/{username}/set_owner", put(pg_set_owner))
         .route("/api/user/by-id/{user_id}/set_owner", put(pg_set_owner))
         .route("/api/user/{username}/usage", get(pg_user_usage))
         .route("/api/user/by-username/{username}/usage", get(pg_user_usage))
         .route("/api/user/by-id/{user_id}/usage", get(pg_user_usage))
         .route("/api/user/{username}/sub_update", get(pg_user_sub_update))
-        .route(
-            "/api/user/by-username/{username}/sub_update",
-            get(pg_user_sub_update),
-        )
-        .route(
-            "/api/user/by-id/{user_id}/sub_update",
-            get(pg_user_sub_update),
-        )
-        .route(
-            "/api/user/{user_id}/subscription/{client_type}",
-            get(pg_user_subscription),
-        )
+        .route("/api/user/by-username/{username}/sub_update", get(pg_user_sub_update))
+        .route("/api/user/by-id/{user_id}/sub_update", get(pg_user_sub_update))
+        .route("/api/user/{user_id}/subscription/{client_type}", get(pg_user_subscription))
         .route("/api/user/{user_id}/hwids", get(pg_user_hwids))
         .route("/api/user/{user_id}/hwids/reset", post(pg_reset_user_hwids))
         .route("/api/users", get(pg_get_users))

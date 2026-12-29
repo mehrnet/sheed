@@ -199,7 +199,6 @@ async fn seed_node(app: &axum::Router, token: &str, fingerprint: &str, address: 
 }
 
 #[sqlx::test(migrations = "./migrations")]
-#[allow(clippy::too_many_lines)]
 async fn pasarguard_token_admin_meta_groups_and_roles(pool: sqlx::PgPool) {
     let (app, owner_token) = owner_app(&pool).await;
     seed_node(&app, &owner_token, &"11".repeat(32), "vpn.test").await;
@@ -487,11 +486,14 @@ async fn pasarguard_token_admin_meta_groups_and_roles(pool: sqlx::PgPool) {
     assert_eq!(status, StatusCode::OK, "{group}");
     assert_eq!(group["name"], "Second Group");
 
-    // Removed Marzban endpoints must no longer exist.
-    let (status, old_core) = raw(&app, "GET", "/api/core", Some(token), None, String::new()).await;
+    assert_removed_marzban_routes(&app, token).await;
+}
+
+async fn assert_removed_marzban_routes(app: &axum::Router, token: &str) {
+    let (status, old_core) = raw(app, "GET", "/api/core", Some(token), None, String::new()).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{old_core}");
     let (status, old_route) = request_json(
-        &app,
+        app,
         "PUT",
         "/api/user/alice/set-owner?admin_username=root",
         token,
@@ -502,7 +504,6 @@ async fn pasarguard_token_admin_meta_groups_and_roles(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-#[allow(clippy::too_many_lines)]
 async fn pasarguard_user_lifecycle_quota_groups_and_revoke(pool: sqlx::PgPool) {
     let (app, owner_token) = owner_app(&pool).await;
     let token = pasarguard_token(&app, "root", PASSWORD).await;
@@ -660,201 +661,16 @@ async fn pasarguard_user_lifecycle_quota_groups_and_revoke(pool: sqlx::PgPool) {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{disabled}");
     assert!(disabled["detail"].as_str().unwrap().contains("disabled"));
 
-    let (status, native) = native_action(
+    exercise_lifecycle_user_update_and_quota(
         &app,
+        &token,
         &owner_token,
-        "subscriptions.get",
-        json!({ "subscription_id": subscription_id }),
+        &store,
+        subscription_id,
+        &first_access,
+        second_group,
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{native}");
-    assert_eq!(native["billing_mode"], "fixed");
-    assert_eq!(native["access_group_id"], first_access.as_str());
-    assert_eq!(native["snapshot"]["quotas"].as_array().unwrap().len(), 1);
-    assert_eq!(native["snapshot"]["quotas"][0]["id"], 0);
-    assert_eq!(native["snapshot"]["quotas"][0]["terms"]["bytes"], 1000);
-
-    let (status, fetched) = raw(
-        &app,
-        "GET",
-        &format!("/api/user/by-id/{subscription_id}"),
-        Some(&token),
-        None,
-        String::new(),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{fetched}");
-    assert_eq!(fetched["username"], "alice_1");
-    assert_eq!(fetched["data_limit"], 1000);
-
-    let expiry = 1_893_456_000u64;
-    let (status, updated) = request_json(
-        &app,
-        "PUT",
-        &format!("/api/user/by-id/{subscription_id}"),
-        &token,
-        json!({
-            "data_limit": 2000,
-            "expire": expiry,
-            "note": "updated",
-            "proxy_settings": {"trojan": {"password": "old-trojan-password"}},
-            "group_ids": [second_group],
-            "next_plan": null
-        }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{updated}");
-    assert_eq!(updated["data_limit"], 2000);
-    assert_eq!(updated["expire"].as_str(), Some("2030-01-01T00:00:00Z"));
-    assert_eq!(updated["note"], "updated");
-    assert_eq!(updated["status"], "active");
-    assert_eq!(updated["group_ids"], json!([second_group]));
-    assert_eq!(
-        updated["proxy_settings"]["trojan"]["password"],
-        "old-trojan-password"
-    );
-    assert!(updated["proxy_settings"].get("vless").is_none());
-    assert!(updated["next_plan"].is_null());
-
-    let now = unix_now();
-    let applied = store
-        .apply_reports(
-            &[ReportUpdate {
-                subscription_id,
-                bytes: 400,
-            }],
-            now,
-        )
-        .await
-        .unwrap();
-    assert!(matches!(applied.as_slice(), [ReportApply::Applied(_)]));
-
-    let (status, used) = raw(
-        &app,
-        "GET",
-        "/api/user/alice_1",
-        Some(&token),
-        None,
-        String::new(),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{used}");
-    assert_eq!(used["used_traffic"], 400);
-    assert_eq!(used["lifetime_used_traffic"], 400);
-
-    let (status, limited) = request_json(
-        &app,
-        "PUT",
-        "/api/user/alice_1",
-        &token,
-        json!({ "data_limit": 300 }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{limited}");
-    assert_eq!(limited["used_traffic"], 400);
-    assert_eq!(limited["status"], "limited");
-    let (status, unlimited) = request_json(
-        &app,
-        "PUT",
-        "/api/user/alice_1",
-        &token,
-        json!({ "data_limit": 0 }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{unlimited}");
-    assert!(unlimited["data_limit"].is_null());
-    assert_eq!(unlimited["status"], "active");
-
-    let (status, disabled) = request_json(
-        &app,
-        "PUT",
-        &format!("/api/user/by-id/{subscription_id}/disabled"),
-        &token,
-        json!({ "disabled": true }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{disabled}");
-    assert_eq!(disabled["status"], "disabled");
-    let (status, enabled) = request_json(
-        &app,
-        "PUT",
-        &format!("/api/user/by-id/{subscription_id}/disabled"),
-        &token,
-        json!({ "disabled": false }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{enabled}");
-    assert_eq!(enabled["status"], "active");
-
-    let (status, reset) = request_json(
-        &app,
-        "POST",
-        &format!("/api/user/by-id/{subscription_id}/reset"),
-        &token,
-        json!({}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{reset}");
-    assert_eq!(reset["used_traffic"], 0);
-    assert_eq!(reset["lifetime_used_traffic"], 400);
-
-    let (status, usage) = raw(
-        &app,
-        "GET",
-        &format!("/api/user/by-id/{subscription_id}/usage?period=hour"),
-        Some(&token),
-        None,
-        String::new(),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{usage}");
-    assert_eq!(usage["period"], "hour");
-    assert!(usage["start"].is_string());
-    assert!(usage["end"].is_string());
-    assert!(usage["stats"].is_object());
-    let (status, all_usage) = raw(
-        &app,
-        "GET",
-        "/api/users/usage",
-        Some(&token),
-        None,
-        String::new(),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{all_usage}");
-
-    let (status, next_plan) = request_json(
-        &app,
-        "PUT",
-        &format!("/api/user/by-id/{subscription_id}"),
-        &token,
-        json!({
-            "next_plan": {
-                "data_limit": 5000,
-                "expire": 3600,
-                "add_remaining_traffic": false
-            }
-        }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{next_plan}");
-    assert_eq!(next_plan["next_plan"]["data_limit"], 5000);
-    let (status, activated) = request_json(
-        &app,
-        "POST",
-        &format!("/api/user/by-id/{subscription_id}/active_next"),
-        &token,
-        json!({}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{activated}");
-    assert_eq!(activated["data_limit"], 5000);
-    assert_eq!(activated["status"], "active");
-    assert!(activated["next_plan"].is_null());
-    let activated_expiry = activated["expire"].as_str().unwrap();
-    assert_eq!(activated_expiry.len(), 20);
-    assert!(activated_expiry.ends_with('Z'));
-
     let (status, reseller) = native_action(
         &app,
         &owner_token,
@@ -957,8 +773,212 @@ async fn pasarguard_user_lifecycle_quota_groups_and_revoke(pool: sqlx::PgPool) {
     assert_eq!(status, StatusCode::NOT_FOUND, "{missing}");
 }
 
+async fn exercise_lifecycle_user_update_and_quota(
+    app: &axum::Router,
+    token: &str,
+    owner_token: &str,
+    store: &PgStore,
+    subscription_id: u64,
+    first_access: &str,
+    second_group: i64,
+) {
+    let (status, native) = native_action(
+        app,
+        owner_token,
+        "subscriptions.get",
+        json!({ "subscription_id": subscription_id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{native}");
+    assert_eq!(native["billing_mode"], "fixed");
+    assert_eq!(native["access_group_id"], first_access.as_str());
+    assert_eq!(native["snapshot"]["quotas"].as_array().unwrap().len(), 1);
+    assert_eq!(native["snapshot"]["quotas"][0]["id"], 0);
+    assert_eq!(native["snapshot"]["quotas"][0]["terms"]["bytes"], 1000);
+
+    let (status, fetched) = raw(
+        app,
+        "GET",
+        &format!("/api/user/by-id/{subscription_id}"),
+        Some(token),
+        None,
+        String::new(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{fetched}");
+    assert_eq!(fetched["username"], "alice_1");
+    assert_eq!(fetched["data_limit"], 1000);
+
+    let expiry = 1_893_456_000u64;
+    let (status, updated) = request_json(
+        app,
+        "PUT",
+        &format!("/api/user/by-id/{subscription_id}"),
+        token,
+        json!({
+            "data_limit": 2000,
+            "expire": expiry,
+            "note": "updated",
+            "proxy_settings": {"trojan": {"password": "old-trojan-password"}},
+            "group_ids": [second_group],
+            "next_plan": null
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    assert_eq!(updated["data_limit"], 2000);
+    assert_eq!(updated["expire"].as_str(), Some("2030-01-01T00:00:00Z"));
+    assert_eq!(updated["note"], "updated");
+    assert_eq!(updated["status"], "active");
+    assert_eq!(updated["group_ids"], json!([second_group]));
+    assert_eq!(
+        updated["proxy_settings"]["trojan"]["password"],
+        "old-trojan-password"
+    );
+    assert!(updated["proxy_settings"].get("vless").is_none());
+    assert!(updated["next_plan"].is_null());
+
+    let now = unix_now();
+    let applied = store
+        .apply_reports(
+            &[ReportUpdate {
+                subscription_id,
+                bytes: 400,
+            }],
+            now,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(applied.as_slice(), [ReportApply::Applied(_)]));
+
+    let (status, used) = raw(
+        app,
+        "GET",
+        "/api/user/alice_1",
+        Some(token),
+        None,
+        String::new(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{used}");
+    assert_eq!(used["used_traffic"], 400);
+    assert_eq!(used["lifetime_used_traffic"], 400);
+
+    let (status, limited) = request_json(
+        app,
+        "PUT",
+        "/api/user/alice_1",
+        token,
+        json!({ "data_limit": 300 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{limited}");
+    assert_eq!(limited["used_traffic"], 400);
+    assert_eq!(limited["status"], "limited");
+    let (status, unlimited) = request_json(
+        app,
+        "PUT",
+        "/api/user/alice_1",
+        token,
+        json!({ "data_limit": 0 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{unlimited}");
+    assert!(unlimited["data_limit"].is_null());
+    assert_eq!(unlimited["status"], "active");
+
+    let (status, disabled) = request_json(
+        app,
+        "PUT",
+        &format!("/api/user/by-id/{subscription_id}/disabled"),
+        token,
+        json!({ "disabled": true }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{disabled}");
+    assert_eq!(disabled["status"], "disabled");
+    let (status, enabled) = request_json(
+        app,
+        "PUT",
+        &format!("/api/user/by-id/{subscription_id}/disabled"),
+        token,
+        json!({ "disabled": false }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{enabled}");
+    assert_eq!(enabled["status"], "active");
+
+    let (status, reset) = request_json(
+        app,
+        "POST",
+        &format!("/api/user/by-id/{subscription_id}/reset"),
+        token,
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reset}");
+    assert_eq!(reset["used_traffic"], 0);
+    assert_eq!(reset["lifetime_used_traffic"], 400);
+
+    let (status, usage) = raw(
+        app,
+        "GET",
+        &format!("/api/user/by-id/{subscription_id}/usage?period=hour"),
+        Some(token),
+        None,
+        String::new(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{usage}");
+    assert_eq!(usage["period"], "hour");
+    assert!(usage["start"].is_string());
+    assert!(usage["end"].is_string());
+    assert!(usage["stats"].is_object());
+    let (status, all_usage) = raw(
+        app,
+        "GET",
+        "/api/users/usage",
+        Some(token),
+        None,
+        String::new(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{all_usage}");
+
+    let (status, next_plan) = request_json(
+        app,
+        "PUT",
+        &format!("/api/user/by-id/{subscription_id}"),
+        token,
+        json!({
+            "next_plan": {
+                "data_limit": 5000,
+                "expire": 3600,
+                "add_remaining_traffic": false
+            }
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{next_plan}");
+    assert_eq!(next_plan["next_plan"]["data_limit"], 5000);
+    let (status, activated) = request_json(
+        app,
+        "POST",
+        &format!("/api/user/by-id/{subscription_id}/active_next"),
+        token,
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{activated}");
+    assert_eq!(activated["data_limit"], 5000);
+    assert_eq!(activated["status"], "active");
+    assert!(activated["next_plan"].is_null());
+    let activated_expiry = activated["expire"].as_str().unwrap();
+    assert_eq!(activated_expiry.len(), 20);
+    assert!(activated_expiry.ends_with('Z'));
+}
+
 #[sqlx::test(migrations = "./migrations")]
-#[allow(clippy::too_many_lines)]
 async fn pasarguard_scope_admins_bulk_and_expired(pool: sqlx::PgPool) {
     let (app, owner_token) = owner_app(&pool).await;
     let owner_pg = pasarguard_token(&app, "root", PASSWORD).await;
@@ -1226,7 +1246,6 @@ async fn pasarguard_scope_admins_bulk_and_expired(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-#[allow(clippy::too_many_lines)]
 async fn pasarguard_subscription_links_and_update_history(pool: sqlx::PgPool) {
     let (app, owner_token) = owner_app(&pool).await;
     let token = pasarguard_token(&app, "root", PASSWORD).await;
