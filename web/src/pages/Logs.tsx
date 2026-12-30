@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, on, onMount, Show } from "solid-js";
+import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import { errorMessage, runAction } from "../api";
 import type { JournalCounts, JournalEntry, Manifest } from "../types";
 import { ExtraActions } from "../components/ExtraActions";
@@ -339,7 +339,7 @@ export function Logs(props: { manifest: Manifest; refresh: number }) {
         void fetchPage(null, false, true);
       }
     }, LIVE_REFRESH_MS);
-    return () => window.clearInterval(timer);
+    onCleanup(() => window.clearInterval(timer));
   });
 
   createEffect(
