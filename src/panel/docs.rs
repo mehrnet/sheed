@@ -150,7 +150,9 @@ const GUIDE_LINKS: &[(&str, &str)] = &[
     ("errors", "Errors and replay"),
 ];
 
-const WRENCH_LOGO_SVG: &str = r##"<svg class="brand-svg" viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="docs-tile" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#0f172a"/><stop offset="1" stop-color="#12142e"/></linearGradient><linearGradient id="docs-wrench" x1="10" y1="54" x2="54" y2="10" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#4f46e5"/><stop offset="0.55" stop-color="#8b5cf6"/><stop offset="1" stop-color="#e879f9"/></linearGradient></defs><rect x="2" y="2" width="60" height="60" rx="16" fill="url(#docs-tile)"/><g transform="translate(11 11) scale(1.75)"><path fill="url(#docs-wrench)" d="M22.7 19l-9.1-9.1c.9-2.3.4-5-1.5-6.9-2-2-5-2.4-7.4-1.3L9 6 6 9 1.6 4.7C.4 7.1.9 10.1 2.9 12.1c1.9 1.9 4.6 2.4 6.9 1.5l9.1 9.1c.4.4 1 .4 1.4 0l2.3-2.3c.4-.4.4-1 0-1.4z"/></g></svg>"##;
+const GEAR_LOGO_SVG: &str = r##"<svg class="brand-svg" viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="docs-tile" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#0f172a"/><stop offset="1" stop-color="#12142e"/></linearGradient><linearGradient id="docs-gear" x1="10" y1="54" x2="54" y2="10" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#4f46e5"/><stop offset="0.55" stop-color="#8b5cf6"/><stop offset="1" stop-color="#e879f9"/></linearGradient></defs><rect x="2" y="2" width="60" height="60" rx="16" fill="url(#docs-tile)"/><g transform="translate(11 11) scale(1.75)"><path fill="url(#docs-gear)" fill-rule="evenodd" d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/></g></svg>"##;
+
+const DOCS_FAVICON: &str = "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PGRlZnM+PGxpbmVhckdyYWRpZW50IGlkPSJkb2NzLXRpbGUiIHgxPSIwIiB5MT0iMCIgeDI9IjY0IiB5Mj0iNjQiIGdyYWRpZW50VW5pdHM9InVzZXJTcGFjZU9uVXNlIj48c3RvcCBvZmZzZXQ9IjAiIHN0b3AtY29sb3I9IiMwZjE3MmEiLz48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiMxMjE0MmUiLz48L2xpbmVhckdyYWRpZW50PjxsaW5lYXJHcmFkaWVudCBpZD0iZG9jcy1nZWFyIiB4MT0iMTAiIHkxPSI1NCIgeDI9IjU0IiB5Mj0iMTAiIGdyYWRpZW50VW5pdHM9InVzZXJTcGFjZU9uVXNlIj48c3RvcCBvZmZzZXQ9IjAiIHN0b3AtY29sb3I9IiM0ZjQ2ZTUiLz48c3RvcCBvZmZzZXQ9IjAuNTUiIHN0b3AtY29sb3I9IiM4YjVjZjYiLz48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiNlODc5ZjkiLz48L2xpbmVhckdyYWRpZW50PjwvZGVmcz48cmVjdCB4PSIyIiB5PSIyIiB3aWR0aD0iNjAiIGhlaWdodD0iNjAiIHJ4PSIxNiIgZmlsbD0idXJsKCNkb2NzLXRpbGUpIi8+PGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMTEgMTEpIHNjYWxlKDEuNzUpIj48cGF0aCBmaWxsPSJ1cmwoI2RvY3MtZ2VhcikiIGZpbGwtcnVsZT0iZXZlbm9kZCIgZD0iTTE5LjE0IDEyLjk0Yy4wNC0uMy4wNi0uNjEuMDYtLjk0IDAtLjMyLS4wMi0uNjQtLjA3LS45NGwyLjAzLTEuNThjLjE4LS4xNC4yMy0uNDEuMTItLjYxbC0xLjkyLTMuMzJjLS4xMi0uMjItLjM3LS4yOS0uNTktLjIybC0yLjM5Ljk2Yy0uNS0uMzgtMS4wMy0uNy0xLjYyLS45NGwtLjM2LTIuNTRjLS4wNC0uMjQtLjI0LS40MS0uNDgtLjQxaC0zLjg0Yy0uMjQgMC0uNDMuMTctLjQ3LjQxbC0uMzYgMi41NGMtLjU5LjI0LTEuMTMuNTctMS42Mi45NGwtMi4zOS0uOTZjLS4yMi0uMDgtLjQ3IDAtLjU5LjIyTDIuNzQgOC44N2MtLjEyLjIxLS4wOC40Ny4xMi42MWwyLjAzIDEuNThjLS4wNS4zLS4wOS42My0uMDkuOTRzLjAyLjY0LjA3Ljk0bC0yLjAzIDEuNThjLS4xOC4xNC0uMjMuNDEtLjEyLjYxbDEuOTIgMy4zMmMuMTIuMjIuMzcuMjkuNTkuMjJsMi4zOS0uOTZjLjUuMzggMS4wMy43IDEuNjIuOTRsLjM2IDIuNTRjLjA1LjI0LjI0LjQxLjQ4LjQxaDMuODRjLjI0IDAgLjQ0LS4xNy40Ny0uNDFsLjM2LTIuNTRjLjU5LS4yNCAxLjEzLS41NiAxLjYyLS45NGwyLjM5Ljk2Yy4yMi4wOC40NyAwIC41OS0uMjJsMS45Mi0zLjMyYy4xMi0uMjIuMDctLjQ3LS4xMi0uNjFsLTIuMDEtMS41OHpNMTIgMTUuNmMtMS45OCAwLTMuNi0xLjYyLTMuNi0zLjZzMS42Mi0zLjYgMy42LTMuNiAzLjYgMS42MiAzLjYgMy42LTEuNjIgMy42LTMuNiAzLjZ6Ii8+PC9nPjwvc3ZnPg==";
 
 const DOCS_CSS: &str = r##"
 :root {
@@ -621,7 +623,11 @@ pub fn render_html() -> String {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#0f1417">
 <title>sheed API documentation</title>
-<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="icon" type="image/svg+xml" href=""##,
+    );
+    out.push_str(DOCS_FAVICON);
+    out.push_str(
+        r##"">
 <style>"##,
     );
     out.push_str(DOCS_CSS);
@@ -665,7 +671,7 @@ fn render_left_sidebar(out: &mut String, specs: &[ActionSpec]) {
         r##"<aside class="sidebar left-sidebar" id="sidebar" aria-label="Documentation navigation">
 <div class="sidebar-head"><div class="brand">"##,
     );
-    out.push_str(WRENCH_LOGO_SVG);
+    out.push_str(GEAR_LOGO_SVG);
     out.push_str(
         r##"<span class="brand-copy"><strong>sheed</strong><small>API docs</small></span></div><button type="button" class="sidebar-close" data-menu-close aria-label="Close navigation">&times;</button></div>
 <div class="sidebar-scroll"><nav class="side-nav">
@@ -1246,8 +1252,11 @@ mod tests {
         assert!(!html.contains("Open sheed panel"));
         assert!(!html.contains("href=\"/\""));
         assert!(html.contains("rel=\"icon\""));
-        assert!(html.contains("href=\"/favicon.svg\""));
+        assert!(html.contains("data:image/svg+xml;base64,"));
+        assert!(!html.contains("href=\"/favicon.svg\""));
         assert!(html.contains("brand-svg"));
+        assert!(html.contains("docs-gear"));
+        assert!(!html.contains("docs-wrench"));
         assert!(html.contains("https://github.com/mehrnet/sheed"));
         assert!(html.contains("OpenAPI document"));
         assert!(html.contains("data-doc-section"));
