@@ -679,12 +679,16 @@ pub fn marzban_inbounds_for(record: &PasarguardUserRecord, proxies: &Value) -> V
         .unwrap_or_else(|| derived_inbounds(record, proxies))
 }
 
-pub fn user_response(public_url: &str, record: &PasarguardUserRecord, now: u64) -> Value {
+pub fn user_response(
+    subscription_base_url: &str,
+    record: &PasarguardUserRecord,
+    now: u64,
+) -> Value {
     let used = used_traffic(record);
     let subscription_url = record
         .subscription_token
         .as_deref()
-        .map(|token| crate::subscription_token::url(public_url, token))
+        .map(|token| crate::subscription_token::url_from_base(subscription_base_url, token))
         .unwrap_or_default();
     let proxies = marzban_proxies(record);
     let inbounds = marzban_inbounds_for(record, &proxies);

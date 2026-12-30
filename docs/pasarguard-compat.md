@@ -73,7 +73,8 @@ forbidden scope/ownership `403`, and missing resources `404`.
   Sheed node access and rendered links are governed by the mapped Access Group,
   not by Xray proxies. `proxy_settings` is not used to generate Xray configs.
 * **Subscription URLs:** `subscription_url` is the native sheed `/sub/<token>`
-  URL. PasarGuard client suffixes are accepted on public subscription URLs:
+  rooted at the panel origin plus `api.sub_base_path` (default `sub/`).
+  PasarGuard client suffixes are accepted on public subscription URLs:
   `/sub/<token>/links` returns plain newline-separated share links (used by
   Mirza and Faoxima and as a fallback by other bots), while `/links_base64`,
   `/xray`, `/wireguard`, `/openvpn`, and `/link` mirror supported native

@@ -62,10 +62,18 @@ pub async fn serve(instance: Instance, options: ServeOptions) -> Result<()> {
     }
     let public_url = crate::url_util::PublicUrl::parse(&instance.api_url())
         .map_err(|reason| anyhow::anyhow!("invalid api.public_url or api.listen URL: {reason}"))?;
+    let subscription_base_path =
+        crate::subscription_token::normalize_base_path(&config.api.sub_base_path)
+            .map_err(|reason| anyhow::anyhow!("invalid api.sub_base_path: {reason}"))?;
+    let replica_upstream_url = if subscription_base_path == "sub" {
+        public_url.origin()
+    } else {
+        crate::subscription_token::base_url(&public_url.origin(), &subscription_base_path)
+    };
 
     let mut master_config = MasterConfig {
         require_node_auth: config.control.require_node_auth,
-        public_url: public_url.as_str().to_owned(),
+        public_url: replica_upstream_url,
         ..MasterConfig::default()
     };
     if tls_paths.is_none() && master_config.require_node_auth {
@@ -150,10 +158,11 @@ pub async fn serve(instance: Instance, options: ServeOptions) -> Result<()> {
             eprintln!("reverse control entries ignored: control TLS is not configured");
         }
     }
-    let api_state = ApiState::new(store, key, handle.state(), Some(handle.clone()))
+    let mut api_state = ApiState::new(store, key, handle.state(), Some(handle.clone()))
         .with_public_url(Some(public_url.clone()))
         .with_certs_dir(instance.certs_dir())
         .with_updates_dir(updates_dir);
+    api_state.subscription_base_path = subscription_base_path;
     let _pid = PidGuard::create(&instance)?;
 
     let api_display = if config.api.public_url.is_some() {

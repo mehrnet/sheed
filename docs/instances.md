@@ -95,7 +95,8 @@ id = "01J..."   # machine-appointed by init; do not choose a number
 
 [api]
 listen = "127.0.0.1:54330"
-# public_url = "https://panel1.example.com"
+# public_url = "https://panel1.example.com/panel"
+# sub_base_path = "sub/"
 
 [control]
 listen = "127.0.0.1:54331"
@@ -154,6 +155,27 @@ automation. Database credentials are redacted as `postgres://***@host/db`.
 2. `api.public_url`
 3. `http://<api.listen>`, with `0.0.0.0`/`[::]` mapped to loopback
 4. default `http://127.0.0.1:54330`
+
+### Panel and subscription base paths
+
+`api.public_url` is the panel base URL: its scheme, host/port, and optional
+path component are the panel base path (for example
+`https://panel1.example.com/panel`). The CLI and panel API clients use it as
+the prefix for `/api/v1/...`, `/mb/api/...`, and `/pg/api/...`.
+
+Public subscription links are independent. `api.sub_base_path` defaults to
+`sub/` and is resolved against the origin (scheme + host/port) of the panel base
+URL, without inheriting the panel base path. With the example above:
+
+* panel base: `https://panel1.example.com/panel`
+* subscription base: `https://panel1.example.com/sub/`
+* concrete subscription URL: `https://panel1.example.com/sub/<token>`
+
+Setting `sub_base_path = "links/"` changes subscription URLs to
+`https://panel1.example.com/links/<token>` while leaving the panel base path
+unchanged. The default `/sub/<token>` route remains an alias for existing links.
+A reverse proxy that exposes a panel base path must route that prefix to sheed;
+the subscription prefix is configured separately and should be routed directly.
 
 ---
 

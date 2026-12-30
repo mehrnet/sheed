@@ -677,7 +677,7 @@ pub fn effective_status(record: &PasarguardUserRecord, now: u64) -> &'static str
 }
 
 pub fn user_response(
-    public_url: &str,
+    subscription_base_url: &str,
     record: &PasarguardUserRecord,
     group_ids: &[i64],
     now: u64,
@@ -686,7 +686,7 @@ pub fn user_response(
     let subscription_url = record
         .subscription_token
         .as_deref()
-        .map(|token| crate::subscription_token::url(public_url, token))
+        .map(|token| crate::subscription_token::url_from_base(subscription_base_url, token))
         .unwrap_or_default();
     let admin = record
         .managed_by

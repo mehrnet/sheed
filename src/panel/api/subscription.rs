@@ -415,8 +415,8 @@ pub(super) async fn subscription_token(
     {
         tracing::warn!(%error, subscription_id, "recording subscription update failed");
     }
-    let subscription_url =
-        crate::subscription_token::url(state.public_url.as_str(), &effective_token);
+    let subscription_url = state.subscription_url(&effective_token);
+    let subscription_path = state.subscription_path(&effective_token);
     let render_input = SubscriptionRenderInput {
         persisted,
         subscription_name,
@@ -431,6 +431,7 @@ pub(super) async fn subscription_token(
         headers,
         now,
         subscription_url,
+        subscription_path,
     };
     let timeout_duration = state.subscription_render_timeout;
     let rendered = tokio::time::timeout(
@@ -465,6 +466,7 @@ struct SubscriptionRenderInput {
     headers: HeaderMap,
     now: u64,
     subscription_url: String,
+    subscription_path: String,
 }
 
 fn render_subscription_response(input: SubscriptionRenderInput) -> Result<Response, ApiFailure> {
@@ -482,6 +484,7 @@ fn render_subscription_response(input: SubscriptionRenderInput) -> Result<Respon
         headers,
         now,
         subscription_url,
+        subscription_path,
     } = input;
     let subscription_id = persisted.id;
     let has_quotas = !persisted.subscription.quotas().is_empty();
@@ -587,7 +590,7 @@ fn render_subscription_response(input: SubscriptionRenderInput) -> Result<Respon
         (i128::from(remaining) - i128::from(overage_bytes))
             .clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
     });
-    let base_path = crate::subscription_token::path(&token);
+    let base_path = subscription_path;
     let profiles = if serviceable {
         build_profiles(&inbounds, &outbounds, &current_access, &base_path)
     } else {

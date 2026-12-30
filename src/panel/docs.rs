@@ -193,11 +193,22 @@ th {{ color:var(--muted); font-weight:650; font-size:.72rem; text-transform:uppe
 </style>
 </head>
 <body>
-<header><div class="wrap bar"><a class="brand" href="/">sheed<span> API</span></a><nav><a href="#auth">Auth</a><a href="#scopes">Scopes</a><a href="#page-templates">Templates</a><a href="#endpoints">Endpoints</a><a href="#actions">Actions</a><a href="/api/v1/docs">JSON</a><a href="/">Panel</a></nav></div></header>
+<header><div class="wrap bar"><a class="brand" href="/">sheed<span> API</span></a><nav><a href="#base-paths">Base paths</a><a href="#auth">Auth</a><a href="#scopes">Scopes</a><a href="#compatibility">Compatibility</a><a href="#page-templates">Templates</a><a href="#endpoints">Endpoints</a><a href="#actions">Actions</a><a href="/api/v1/docs">JSON</a><a href="/">Panel</a></nav></div></header>
 <main class="wrap">
 <h1>Panel management API</h1>
 <p class="lede">One permission-aware action contract for subscriptions, quotas, nodes, inbounds, outbounds, accounts, logs, backups, and the panel itself. The manifest is the source of truth: the CLI and web UI render exactly what this page documents.</p>
 <div class="note">Base URL: <code>https://&lt;panel-host&gt;</code>. All action endpoints use bearer authentication and JSON bodies. Unknown fields are rejected; missing required fields return <code>400</code>.</div>
+
+<h2 id="base-paths" class="anchor">Panel and subscription base paths</h2>
+<p>The panel base path and the subscription base path are independent settings:</p>
+<table><thead><tr><th>Concept</th><th>Setting</th><th>Example</th><th>Result</th></tr></thead><tbody>
+<tr><td>Panel base</td><td><code>api.public_url</code> (scheme, host, optional path)</td><td><code>https://panel.example/panel</code></td><td>Panel UI and APIs are externally addressed under <code>/panel</code>; the native API is <code>https://panel.example/panel/api/v1/...</code>, Marzban is <code>https://panel.example/panel/mb</code>, and PasarGuard is <code>https://panel.example/panel/pg</code>.</td></tr>
+<tr><td>Subscription base path</td><td><code>api.sub_base_path</code> (default <code>sub/</code>)</td><td><code>sub/</code></td><td>Subscription URLs are built from the panel origin only: <code>https://panel.example/sub/&lt;token&gt;</code>. They are never nested under the panel base path.</td></tr>
+</tbody></table>
+<pre>[api]
+public_url = "https://panel.example/panel"  # panel base path: /panel
+sub_base_path = "sub/"                     # -> https://panel.example/sub/&lt;token&gt;</pre>
+<p class="small muted">Change <code>sub_base_path</code> (for example to <code>links/</code>) without moving the panel. The subscription base path is resolved against the origin of <code>public_url</code>, and all facades return absolute subscription URLs using it. The legacy <code>/sub/&lt;token&gt;</code> route remains accepted as an alias when a custom subscription base path is configured.</p>
 
 <h2 id="auth" class="anchor">Authentication</h2>
 <div class="grid">
@@ -251,6 +262,32 @@ th {{ color:var(--muted); font-weight:650; font-size:.72rem; text-transform:uppe
 </ul>
 <pre>&lt;h1&gt;&#123;&#123; settings.title &#125;&#125;&lt;/h1&gt;
 &lt;p&gt;&#123;&#123; name &#125;&#125;&lt;/p&gt;</pre>
+
+<h2 id="compatibility" class="anchor">Marzban and PasarGuard compatibility facades</h2>
+<p>sheed exposes one native API and two frozen compatibility projections over the same subscriptions and billing ledger. Compatibility facades are translation layers, not second panels: they do not keep separate users, quotas, or access data.</p>
+<table><thead><tr><th>Surface</th><th>Base prefix</th><th>Authentication and purpose</th></tr></thead><tbody>
+<tr><td>sheed native API</td><td><code>/api/v1</code></td><td>Always enabled. Bearer tokens or panel API keys; full action manifest and management surface.</td></tr>
+<tr><td>Marzban v0.8.4 facade</td><td><code>/mb</code> (bots append <code>/api/...</code>)</td><td>Bearer login via <code>POST /mb/api/admin/token</code>. Frozen Marzban user/admin/system/inbounds shapes.</td></tr>
+<tr><td>PasarGuard v5.6.0 facade</td><td><code>/pg</code> (bots append <code>/api/...</code>)</td><td>Bearer or <code>X-Api-Key</code>; <code>POST /pg/api/admin/token</code> and <code>/pg/openapi.json</code>. Frozen PasarGuard user/group/admin/system shapes.</td></tr>
+</tbody></table>
+<p>Both facades share the compatibility user mapping table, so a user created through one prefix is visible through the other. Quota updates mutate fixed-billing quota #0 in place and preserve used bytes. Subscription fetches update the shared history table exposed by PasarGuard <code>/pg/api/user/.../sub_update</code>.</p>
+<h3>Concept translation</h3>
+<table><thead><tr><th>sheed element</th><th>Marzban v0.8.4</th><th>PasarGuard v5.6.0</th></tr></thead><tbody>
+<tr><td>Subscription / customer</td><td>User keyed by <code>username</code> (no numeric user ID); <code>/mb/api/user/&lt;username&gt;</code>.</td><td>User with numeric <code>id</code> equal to the subscription ID; <code>/pg/api/user/&lt;username&gt;</code>, <code>/pg/api/user/by-id/&lt;id&gt;</code>, and <code>/pg/api/user/by-username/&lt;username&gt;</code>.</td></tr>
+<tr><td>Fixed quota #0</td><td><code>data_limit</code> (bytes) and <code>expire</code> (absolute Unix time), with <code>data_limit_reset_strategy</code> metadata.</td><td><code>data_limit</code> and ISO 8601 <code>expire</code>; quota #0 updated in place. Unlimited/never is <code>null</code> on output and <code>0</code>/null on input.</td></tr>
+<tr><td>Access Group</td><td>Synthetic inbound under <code>vmess</code>, <code>vless</code>, <code>trojan</code>, and <code>shadowsocks</code>; tag is the Access Group ID. User <code>inbounds</code> tags select one enabled group.</td><td>Stable numeric PasarGuard group ID mapped to one sheed Access Group; <code>GET /pg/api/groups</code> lists them. User <code>group_ids</code> selects at most one enabled group.</td></tr>
+<tr><td>Subscription token and URL</td><td><code>subscription_url</code> is absolute, rooted at the subscription base path; <code>links</code> is empty in the frozen response.</td><td><code>subscription_url</code> is absolute, rooted at the subscription base path; per-user subscription rendering supports native links/Xray formats.</td></tr>
+<tr><td>Traffic and status</td><td><code>used_traffic</code> / <code>lifetime_used_traffic</code>; <code>active</code>, <code>disabled</code>, <code>on_hold</code>, plus derived <code>limited</code> and <code>expired</code>.</td><td><code>used_traffic</code> / <code>lifetime_used_traffic</code>; same status projection, plus bulk and expired cleanup endpoints.</td></tr>
+<tr><td>Proxy metadata</td><td><code>proxies</code> and per-protocol <code>inbounds</code> JSON metadata; actual node access and credentials come from the Access Group.</td><td><code>proxy_settings</code> opaque JSON metadata; actual node access and credentials come from the Access Group. HWID fields are stored but not enforced.</td></tr>
+<tr><td>Panel admin</td><td>Admin with <code>is_sudo</code> derived from owner/<code>*</code>; own-data admins see only their managed subscriptions.</td><td>Read-only built-in roles <code>owner</code>, <code>administrator</code>, and <code>operator</code> derived from sheed scopes; <code>/pg/api/admins</code> exposes ownership and traffic totals.</td></tr>
+<tr><td>Audit and fetch history</td><td><code>sub_updated_at</code> and <code>sub_last_user_agent</code> response fields are reserved.</td><td><code>/pg/api/user/.../sub_update</code> lists bounded per-user-agent fetch history (time, IP, HWID).</td></tr>
+<tr><td>Out of scope</td><td>Admin CRUD, nodes, hosts, core logs, and user templates are not projected; use <code>/api/v1</code>.</td><td>Admin writes, per-admin limits, custom roles, templates, group mutations, nodes/hosts/cores/settings, and API-key management are not projected; use <code>/api/v1</code>.</td></tr>
+</tbody></table>
+<ul>
+<li>Every compatibility username maps one-to-one to a fixed-billing subscription. Switching a subscription to stacked billing through the native API makes facade quota writes reject with <code>409</code>.</li>
+<li>Stored <code>disabled</code> and <code>on_hold</code> status is returned by both facades but is not yet projected into node traffic enforcement; calendar reset strategies are stored but not scheduled.</li>
+<li>Mutations that delete a subscription with voucher redemption history still follow the native <code>409</code> retention rule.</li>
+</ul>
 
 <h2 id="endpoints" class="anchor">HTTP endpoints</h2>
 <table><thead><tr><th>Method</th><th>Path</th><th>Auth</th><th>Purpose</th></tr></thead><tbody>
@@ -503,6 +540,69 @@ pub fn render_json() -> Value {
             .map(|duration| duration.as_secs())
             .unwrap_or(0),
         "owner": { "role": "owner", "permissions": ["*"] },
+        "base_paths": {
+            "panel_base": "api.public_url path component (optional)",
+            "panel_base_setting": "api.public_url",
+            "subscription_base_setting": "api.sub_base_path",
+            "subscription_default": crate::subscription_token::DEFAULT_BASE_PATH,
+            "native_api": "/api/v1",
+            "marzban_compat": "/mb (clients call /mb/api/...)",
+            "pasarguard_compat": "/pg (clients call /pg/api/...)"
+        },
+        "compatibility": {
+            "shared_mapping": true,
+            "marzban": {
+                "version": crate::panel::marzban_contract::MARZBAN_CONTRACT_VERSION,
+                "base_path": "/mb",
+                "token_endpoint": "/mb/api/admin/token",
+                "subscription_url_base": "subscription base path on the panel origin"
+            },
+            "pasarguard": {
+                "version": crate::panel::pasarguard_contract::PASARGUARD_CONTRACT_VERSION,
+                "base_path": "/pg",
+                "token_endpoint": "/pg/api/admin/token",
+                "openapi_endpoint": "/pg/openapi.json",
+                "subscription_url_base": "subscription base path on the panel origin"
+            },
+            "mappings": {
+                "customer": {
+                    "sheed": "fixed-billing subscription",
+                    "marzban": "user keyed by username",
+                    "pasarguard": "user whose numeric id equals the subscription id"
+                },
+                "access_group": {
+                    "sheed": "one Access Group per subscription",
+                    "marzban": "synthetic inbound tags per protocol resolved to one Access Group",
+                    "pasarguard": "numeric group id mapped to one Access Group"
+                },
+                "quota": {
+                    "sheed": "quota #0 byte limit and absolute expiry",
+                    "marzban": "data_limit and absolute expire",
+                    "pasarguard": "data_limit and ISO 8601 expire"
+                },
+                "subscription_token": {
+                    "sheed": "opaque subscription token",
+                    "marzban": "absolute subscription_url at the subscription base path",
+                    "pasarguard": "absolute subscription_url at the subscription base path"
+                },
+                "access_and_credentials": {
+                    "sheed": "Access Group routes and provisioned credentials",
+                    "marzban": "proxies/inbounds metadata projected from the Access Group",
+                    "pasarguard": "proxy_settings metadata and group_ids projected from the Access Group"
+                },
+                "admin": {
+                    "sheed": "panel admin with explicit scopes",
+                    "marzban": "admin with is_sudo",
+                    "pasarguard": "read-only built-in role derived from scopes"
+                }
+            },
+            "limits": [
+                "Disabled and on-hold status is not projected into node enforcement.",
+                "Calendar quota reset strategies are not scheduled.",
+                "Fixed billing only; stacked quotas are not exposed by compatibility facades.",
+                "Admin writes, user templates, infrastructure management, and API-key management use the native API."
+            ]
+        },
         "account_model": {
             "panel_accounts": ["owner", "admin"],
             "admin_permissions": "Each admin has an explicit array of permission scopes.",
@@ -541,8 +641,25 @@ mod tests {
         assert!(html.contains("api_keys.create"));
         assert!(html.contains("Panel admins and tokens"));
         assert!(html.contains("POST /api/v1/actions/"));
+        assert!(html.contains("Panel and subscription base paths"));
+        assert!(html.contains("Marzban and PasarGuard compatibility facades"));
+        assert!(html.contains("sub_base_path"));
+        assert!(html.contains("Access Group"));
         let json = render_json();
         assert_eq!(json["version"], 1);
+        assert_eq!(
+            json["base_paths"]["subscription_default"],
+            crate::subscription_token::DEFAULT_BASE_PATH
+        );
+        assert_eq!(json["compatibility"]["marzban"]["base_path"], "/mb");
+        assert_eq!(json["compatibility"]["pasarguard"]["base_path"], "/pg");
+        assert_eq!(json["compatibility"]["shared_mapping"], true);
+        assert!(
+            json["compatibility"]["mappings"]["customer"]["sheed"]
+                .as_str()
+                .unwrap()
+                .contains("fixed-billing")
+        );
         assert!(
             json["actions"]
                 .as_array()

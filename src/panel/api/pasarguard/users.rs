@@ -114,7 +114,7 @@ async fn user_response(
         .await
         .map_err(store_error)?;
     Ok(model::user_response(
-        state.public_url.as_str(),
+        &state.subscription_base_url(),
         record,
         &group_ids_for(record, &groups),
         now,
@@ -425,7 +425,7 @@ pub(crate) async fn get_users(
         .take(limit.unwrap_or(usize::MAX))
         .map(|record| {
             model::user_response(
-                state.public_url.as_str(),
+                &state.subscription_base_url(),
                 &record,
                 &group_ids_for(&record, &groups),
                 now,
